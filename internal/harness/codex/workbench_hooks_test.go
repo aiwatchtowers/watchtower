@@ -1,4 +1,4 @@
-package devpack
+package codex
 
 import (
 	"flag"
@@ -13,10 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/devpack"
 )
 
-var updateCodexGolden = flag.Bool("update", false, "rewrite testdata/codex_launch_args.golden")
+var updateCodexGolden = flag.Bool("update", false, "rewrite testdata/devpack/codex_launch_args.golden")
 
 // goldenWatchtowerBin is the watchtower path the golden launch args are built
 // for: the CLI store path, with the space the quoting must survive.
@@ -83,7 +83,7 @@ func assertCodexLaunchArgsGolden(t *testing.T) {
 	la, err := CodexLaunchArgs(&config.Config{}, goldenWatchtowerBin, 7, func() (string, error) { return codexBin, nil })
 	require.NoError(t, err)
 	got := strings.Join(la.Args, "\n") + "\n"
-	path := filepath.Join("testdata", "codex_launch_args.golden")
+	path := filepath.Join("testdata", "devpack", "codex_launch_args.golden")
 	if *updateCodexGolden {
 		require.NoError(t, os.WriteFile(path, []byte(got), 0o644))
 	}
@@ -142,7 +142,7 @@ func assertHookCommandsRun(t *testing.T, bin string) {
 			for _, h := range g.Hooks {
 				out, err := exec.Command("/bin/sh", "-c", h.Command).Output()
 				require.NoError(t, err, h.Command)
-				wantArgs := strings.TrimPrefix(hooks[i].Command, shellQuote(bin)+" ")
+				wantArgs := strings.TrimPrefix(hooks[i].Command, devpack.ShellQuote(bin)+" ")
 				assert.Equal(t, bin+"|"+strings.ReplaceAll(wantArgs, " ", "|")+"|", string(out))
 				i++
 			}
@@ -198,7 +198,7 @@ func TestCodexHookOverrides_Degenerate(t *testing.T) {
 func TestTOMLString_EscapesRoundTrip(t *testing.T) {
 	for _, s := range []string{"", `a"b`, `c:\path`, "tab\there", "nl\nx", "bell\a", "del\x7f", "ünï"} {
 		var got string
-		decodeTOMLValue(t, codex.TOMLString(s), &got)
+		decodeTOMLValue(t, TOMLString(s), &got)
 		assert.Equal(t, s, got)
 	}
 }
@@ -252,9 +252,9 @@ func TestCodexLaunchArgs_NotFound(t *testing.T) {
 		"empty":      func() (string, error) { return "", nil },
 		"gone":       func() (string, error) { return "/nonexistent/codex", nil },
 		"a dir":      func() (string, error) { return t.TempDir(), nil },
-		"error":      func() (string, error) { return "", ErrCodexNotFound },
+		"error":      func() (string, error) { return "", devpack.ErrCodexNotFound },
 	} {
 		_, err := CodexLaunchArgs(&config.Config{}, "/w", 1, find)
-		assert.ErrorIs(t, err, ErrCodexNotFound, name)
+		assert.ErrorIs(t, err, devpack.ErrCodexNotFound, name)
 	}
 }

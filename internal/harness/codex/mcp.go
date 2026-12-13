@@ -238,7 +238,7 @@ func watchtowerEntry(key, dbPath string, extra, envVars []string) string {
 // proposals the owner approves in the app, and a Quick Connection exposes
 // only its QC-02 read-only tools (enabled_tools) — the claude chat's
 // --allowedTools twin. The workbench server does the same
-// (devpack.CodexMCPOverrides).
+// (CodexMCPOverrides).
 const approveTools = `default_tools_approval_mode="approve"`
 
 // externalEntries is one table per mountable Quick Connection (a key not in

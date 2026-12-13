@@ -1,4 +1,4 @@
-package devpack
+package codex
 
 import (
 	"bytes"
@@ -18,13 +18,13 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/devpack"
 	"watchtower/internal/sessionagent"
 )
 
 // codexExcludeLines are the folder-relative paths the codex install makes
 // git-invisible: the skill copies, nothing else.
-var codexExcludeLines = []string{".agents/skills/" + WorkbenchSkillName + "/", codexFlowExcludeLine}
+var codexExcludeLines = []string{".agents/skills/" + devpack.WorkbenchSkillName + "/", devpack.CodexFlowExcludeLine}
 
 // ErrCodexHooksNotEditable means a folder's .codex/config.toml holds our
 // imported hooks in a shape the installer does not rewrite in place (an
@@ -53,26 +53,26 @@ type CodexStatus struct {
 	ImportedDuplicates bool
 	TrustError         string
 
-	SkillState State
+	SkillState devpack.State
 	// GroupPrompt: the skill copy knows the group first prompt
-	// (skillKnowsGroupPrompt); set by a status only.
+	// (SkillKnowsGroupPrompt); set by a status only.
 	GroupPrompt bool
 	// FlowState and SingleFileLayout are the preset's outcome beside the
 	// skill copy, as WorkbenchInstallReport's Flow and SingleFileLayout.
-	FlowState         State
+	FlowState         devpack.State
 	SingleFileLayout  bool
 	DuplicatesRemoved bool
 }
 
-// StartCodexAppServer is codex.StartAppServer's shape, a seam for tests.
-type StartCodexAppServer func(ctx context.Context, bin string, extraArgs, env []string) (codex.AppServer, error)
+// StartCodexAppServer is StartAppServer's shape, a seam for tests.
+type StartCodexAppServer func(ctx context.Context, bin string, extraArgs, env []string) (AppServer, error)
 
 // CodexAppServer returns the app-server factory the codex install and status
 // use: it resolves the codex binary (cfg's codex_path, else find; none is
 // ErrCodexNotFound) and starts it with codexAppServerArgs(bin), with the
 // binary's directory in front of PATH so a node shim finds node.
-func CodexAppServer(ctx context.Context, cfg *config.Config, bin string, find func() (string, error), start StartCodexAppServer) func() (codex.AppServer, error) {
-	return func() (codex.AppServer, error) {
+func CodexAppServer(ctx context.Context, cfg *config.Config, bin string, find func() (string, error), start StartCodexAppServer) func() (AppServer, error) {
+	return func() (AppServer, error) {
 		codexBin, err := resolveCodexBinary(cfg, find)
 		if err != nil {
 			return nil, err
@@ -91,7 +91,7 @@ func CodexFound(cfg *config.Config, find func() (string, error)) bool {
 // CodexSkillInstalled reports whether folder holds the workbench skill's
 // codex copy, in any state (a resync then refreshes it even without codex).
 func CodexSkillInstalled(folder string) bool {
-	return exists(filepath.Join(folder, ".agents", "skills", WorkbenchSkillName, "SKILL.md"))
+	return devpack.Exists(filepath.Join(folder, ".agents", "skills", devpack.WorkbenchSkillName, "SKILL.md"))
 }
 
 // codexAppServerArgs are the flags the trust step starts the app-server
@@ -118,11 +118,11 @@ func envWithPathPrepend(env []string, dir string) []string {
 }
 
 // codexHookRefs names every hook of bin's codex hook set for the trust step.
-func codexHookRefs(bin string) []codex.HookRef {
+func codexHookRefs(bin string) []HookRef {
 	set := CodexHookSet(bin)
-	refs := make([]codex.HookRef, 0, len(set))
+	refs := make([]HookRef, 0, len(set))
 	for _, h := range set {
-		refs = append(refs, codex.HookRef{Event: h.Event, Command: h.Command})
+		refs = append(refs, HookRef{Event: h.Event, Command: h.Command})
 	}
 	return refs
 }
@@ -134,25 +134,25 @@ func codexHookRefs(bin string) []codex.HookRef {
 // (srv answers ErrCodexNotFound) is no error: Found is false and the trust
 // step is skipped. It never writes projects.* or any key but our own
 // hooks.state entries (I4). Every step runs; the failures come back joined.
-func InstallCodex(ctx context.Context, o WorkbenchInstallOptions, srv func() (codex.AppServer, error)) (CodexStatus, error) {
-	if err := o.validateCodex(); err != nil {
+func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv func() (AppServer, error)) (CodexStatus, error) {
+	if err := validateCodex(o); err != nil {
 		return CodexStatus{}, err
 	}
-	if !isDir(o.Folder) {
+	if !devpack.IsDir(o.Folder) {
 		return CodexStatus{}, codexFolderGone(o)
 	}
 	var st CodexStatus
 	var errs []error
-	if _, err := EnsureGitExclude(ctx, o.Folder, codexExcludeLines); err != nil {
+	if _, err := devpack.EnsureGitExclude(ctx, o.Folder, codexExcludeLines); err != nil {
 		errs = append(errs, err)
 	}
-	var sk SkillStatus
-	if err := skillDirsInside(o.Folder, o.codexSkillsDir(), o.coreSkill(), o.flowSkill()); err != nil {
+	var sk devpack.SkillStatus
+	if err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill()); err != nil {
 		errs = append(errs, err)
 	} else {
-		var flow SkillStatus
+		var flow devpack.SkillStatus
 		var pairErrs []error
-		sk, flow, st.SingleFileLayout, pairErrs = installSkillPair(o.codexSkillsDir(), o)
+		sk, flow, st.SingleFileLayout, pairErrs = devpack.InstallSkillPair(o.CodexSkillsDir(), o)
 		st.FlowState = flow.State
 		errs = append(errs, pairErrs...)
 	}
@@ -175,32 +175,32 @@ func InstallCodex(ctx context.Context, o WorkbenchInstallOptions, srv func() (co
 // .codex, and the exclude line of a path that is gone. It never touches the
 // hook trust in ~/.codex/config.toml: one launch-flag trust key serves every
 // folder (C4), so another workbench may still need it.
-func RemoveCodex(ctx context.Context, o WorkbenchInstallOptions) (SkillStatus, error) {
-	if err := o.validateCodex(); err != nil {
-		return SkillStatus{}, err
+func RemoveCodex(ctx context.Context, o devpack.WorkbenchInstallOptions) (devpack.SkillStatus, error) {
+	if err := validateCodex(o); err != nil {
+		return devpack.SkillStatus{}, err
 	}
-	if !isDir(o.Folder) {
-		return SkillStatus{}, codexFolderGone(o)
+	if !devpack.IsDir(o.Folder) {
+		return devpack.SkillStatus{}, codexFolderGone(o)
 	}
 	var errs []error
-	var sk SkillStatus
-	err := skillDirsInside(o.Folder, o.codexSkillsDir(), o.coreSkill(), o.flowSkill())
+	var sk devpack.SkillStatus
+	err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill())
 	if err == nil {
-		if sk, err = removeSkill(o.codexSkillsDir(), o.coreSkill()); err != nil {
+		if sk, err = devpack.RemoveSkill(o.CodexSkillsDir(), o.CoreSkill()); err != nil {
 			errs = append(errs, err)
 		}
-		if _, err := removeSkill(o.codexSkillsDir(), o.flowSkill()); err != nil {
+		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), o.FlowSkill()); err != nil {
 			errs = append(errs, err)
 		}
-		removeIfEmpty(o.codexSkillsDir())
-		removeIfEmpty(filepath.Join(o.Folder, ".agents"))
+		devpack.RemoveIfEmpty(o.CodexSkillsDir())
+		devpack.RemoveIfEmpty(filepath.Join(o.Folder, ".agents"))
 	} else {
 		errs = append(errs, err)
 	}
 	if _, err := dedupeImportedHooks(o.Folder, o.WorkbenchID); err != nil {
 		errs = append(errs, err)
 	}
-	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, codexExcludeLines)); err != nil {
+	if err := devpack.RemoveGitExclude(ctx, o.Folder, devpack.GoneExcludeLines(o.Folder, codexExcludeLines)); err != nil {
 		errs = append(errs, err)
 	}
 	return sk, errors.Join(errs...)
@@ -213,30 +213,30 @@ func RemoveCodex(ctx context.Context, o WorkbenchInstallOptions) (SkillStatus, e
 // for codex) is not asked about trust — the answer is unused — so Found
 // comes from resolve alone and no app-server starts. Only a bad option or a
 // gone folder is an error.
-func StatusCodex(ctx context.Context, o WorkbenchInstallOptions, resolve func() error, srv func() (codex.AppServer, error)) (CodexStatus, error) {
-	if err := o.validateCodex(); err != nil {
+func StatusCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, resolve func() error, srv func() (AppServer, error)) (CodexStatus, error) {
+	if err := validateCodex(o); err != nil {
 		return CodexStatus{}, err
 	}
-	if !isDir(o.Folder) {
+	if !devpack.IsDir(o.Folder) {
 		return CodexStatus{}, codexFolderGone(o)
 	}
 	var st CodexStatus
-	sk, err := statusSkill(o.codexSkillsDir(), o.coreSkill())
+	sk, err := devpack.StatusSkill(o.CodexSkillsDir(), o.CoreSkill())
 	if err != nil {
 		return CodexStatus{}, err
 	}
 	if o.OverlaysUnread {
-		sk = keptState(sk)
+		sk = devpack.KeptState(sk)
 	}
 	st.SkillState = sk.State
-	st.GroupPrompt = skillKnowsGroupPrompt(sk.Path)
+	st.GroupPrompt = devpack.SkillKnowsGroupPrompt(sk.Path)
 	// An outdated copy (StateUpdated: a previously shipped version) is set
 	// up and needs a Repair, not "never set up"; SkillState says which.
-	st.Skill = sk.State != StateMissing
+	st.Skill = sk.State != devpack.StateMissing
 	st.ImportedDuplicates = hasImportedDuplicates(o.Folder, o.WorkbenchID)
 	// Status reports, it does not fail: the trust failure goes on the wire.
 	var trustErr error
-	if sk.State == StateMissing {
+	if sk.State == devpack.StateMissing {
 		st.Found, trustErr = codexResolved(resolve)
 	} else {
 		st.HooksTrusted, st.Found, trustErr = trustCodexHooks(ctx, o, srv, false)
@@ -253,7 +253,7 @@ func codexResolved(resolve func() error) (found bool, err error) {
 	switch err := resolve(); {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, ErrCodexNotFound):
+	case errors.Is(err, devpack.ErrCodexNotFound):
 		return false, nil
 	default:
 		return false, err
@@ -271,10 +271,10 @@ func ResolveCodex(cfg *config.Config, find func() (string, error)) error {
 // trusted and, with write, trusts the rest. trusted is nil when codex could
 // not be asked; found is false only when no codex binary was resolved
 // (ErrCodexNotFound is no error, ErrCodexUnresolved is).
-func trustCodexHooks(ctx context.Context, o WorkbenchInstallOptions, srv func() (codex.AppServer, error), write bool) (trusted *bool, found bool, err error) {
+func trustCodexHooks(ctx context.Context, o devpack.WorkbenchInstallOptions, srv func() (AppServer, error), write bool) (trusted *bool, found bool, err error) {
 	s, err := srv()
 	switch {
-	case errors.Is(err, ErrCodexNotFound):
+	case errors.Is(err, devpack.ErrCodexNotFound):
 		return nil, false, nil
 	case errors.Is(err, ErrCodexUnresolved):
 		return nil, false, err
@@ -289,13 +289,13 @@ func trustCodexHooks(ctx context.Context, o WorkbenchInstallOptions, srv func() 
 	return trusted, true, err
 }
 
-func askCodexTrust(ctx context.Context, o WorkbenchInstallOptions, s codex.AppServer, write bool) (*bool, error) {
+func askCodexTrust(ctx context.Context, o devpack.WorkbenchInstallOptions, s AppServer, write bool) (*bool, error) {
 	entries, err := s.ListHooks(ctx, o.Folder)
 	if err != nil {
 		return nil, err
 	}
-	matched, missing := codex.MatchSessionFlagHooks(entries, codexHookRefs(o.Bin))
-	untrusted := slices.DeleteFunc(slices.Clone(matched), codex.HookEntry.Trusted)
+	matched, missing := MatchSessionFlagHooks(entries, codexHookRefs(o.Bin))
+	untrusted := slices.DeleteFunc(slices.Clone(matched), HookEntry.Trusted)
 	if write && len(untrusted) > 0 {
 		if err := s.TrustHooks(ctx, untrusted); err != nil {
 			return nil, err
@@ -310,7 +310,7 @@ func askCodexTrust(ctx context.Context, o WorkbenchInstallOptions, s codex.AppSe
 	return &ok, nil
 }
 
-func (o WorkbenchInstallOptions) validateCodex() error {
+func validateCodex(o devpack.WorkbenchInstallOptions) error {
 	switch {
 	case o.WorkbenchID <= 0:
 		return fmt.Errorf("workbench id must be positive, got %d", o.WorkbenchID)
@@ -322,11 +322,7 @@ func (o WorkbenchInstallOptions) validateCodex() error {
 	return nil
 }
 
-func (o WorkbenchInstallOptions) codexSkillsDir() string {
-	return filepath.Join(o.Folder, ".agents", "skills")
-}
-
-func codexFolderGone(o WorkbenchInstallOptions) error {
+func codexFolderGone(o devpack.WorkbenchInstallOptions) error {
 	return fmt.Errorf("workbench folder %s no longer exists; if it comes back, run 'watchtower integrate codex --workbench %d --remove'",
 		o.Folder, o.WorkbenchID)
 }
@@ -346,19 +342,13 @@ func codexConfigTOMLPath(folder string) string {
 type malformedFileError struct{ file, reason string }
 
 func (e *malformedFileError) Error() string { return "malformed " + e.file + ": " + e.reason }
-func (e *malformedFileError) Unwrap() error { return ErrMalformedSettings }
+func (e *malformedFileError) Unwrap() error { return devpack.ErrMalformedSettings }
 
 // ourHookSuffixes are the command tails that mark a hook as the workbench's
 // own: every Claude hook of workbenchID (current and pre-rename spellings)
 // and every codex hook.
 func ourHookSuffixes(workbenchID int64) []string {
-	var out []string
-	for _, spec := range ownedHookSpecs {
-		out = append(out, spec.suffix(workbenchID))
-		if l := spec.legacySuffix(workbenchID); l != "" {
-			out = append(out, l)
-		}
-	}
+	out := devpack.OwnedHookSuffixes(workbenchID)
 	for _, r := range sessionagent.MustFor(agentkind.Codex).HookSpecs() {
 		out = append(out, " "+r.Subcommand)
 	}
@@ -368,11 +358,11 @@ func ourHookSuffixes(workbenchID int64) []string {
 // isOurImportedHook reports whether hook object h runs one of our commands
 // (with any watchtower binary, I2).
 func isOurImportedHook(h any, workbenchID int64) bool {
-	cmd, ok := hookCommand(h)
+	cmd, ok := devpack.HookCommand(h)
 	if !ok {
 		return false
 	}
-	return slices.ContainsFunc(ourHookSuffixes(workbenchID), func(s string) bool { return endsInOurCommand(cmd, s) })
+	return slices.ContainsFunc(ourHookSuffixes(workbenchID), func(s string) bool { return devpack.EndsInOurCommand(cmd, s) })
 }
 
 // dedupeImportedHooks removes our hook commands from the folder's
@@ -387,7 +377,7 @@ func dedupeImportedHooks(folder string, workbenchID int64) (changed bool, err er
 	jsonChanged, jsonErr := dedupeCodexHooksJSON(folder, codexHooksJSONPath(folder), workbenchID)
 	tomlChanged, tomlErr := dedupeCodexConfigTOML(folder, codexConfigTOMLPath(folder), workbenchID)
 	if jsonChanged || tomlChanged {
-		removeIfEmpty(filepath.Join(folder, ".codex"))
+		devpack.RemoveIfEmpty(filepath.Join(folder, ".codex"))
 	}
 	return jsonChanged || tomlChanged, errors.Join(jsonErr, tomlErr)
 }
@@ -427,7 +417,7 @@ func rawNamesOurHook(raw []byte, workbenchID int64) bool {
 func anyOurImportedHook(hooks map[string]any, workbenchID int64) bool {
 	for _, v := range hooks {
 		groups, ok := v.([]any)
-		if ok && anyHook(groups, func(h any) bool { return isOurImportedHook(h, workbenchID) }) {
+		if ok && devpack.AnyHook(groups, func(h any) bool { return isOurImportedHook(h, workbenchID) }) {
 			return true
 		}
 	}
@@ -499,7 +489,7 @@ func withoutOurImportedHooks(hooks map[string]any, workbenchID int64) bool {
 		if !ok {
 			continue
 		}
-		kept, ch := withoutHooks(groups, func(h any) bool { return isOurImportedHook(h, workbenchID) })
+		kept, ch := devpack.WithoutHooks(groups, func(h any) bool { return isOurImportedHook(h, workbenchID) })
 		if !ch {
 			continue
 		}
@@ -535,7 +525,7 @@ func dedupeCodexHooksJSON(folder, file string, workbenchID int64) (bool, error) 
 	if len(hooks) == 0 {
 		delete(doc, "hooks")
 	}
-	target, err := resolveSymlinkInside(file, folder)
+	target, err := devpack.ResolveSymlinkInside(file, folder)
 	if err != nil {
 		return false, err
 	}
@@ -545,7 +535,7 @@ func dedupeCodexHooksJSON(folder, file string, workbenchID int64) (bool, error) 
 		}
 		return true, nil
 	}
-	return true, writeSettings(target, doc, filePerm(file, 0o644))
+	return true, devpack.WriteSettings(target, doc, devpack.FilePerm(file, 0o644))
 }
 
 func dedupeCodexConfigTOML(folder, file string, workbenchID int64) (bool, error) {
@@ -579,7 +569,7 @@ func dedupeCodexConfigTOML(folder, file string, workbenchID int64) (bool, error)
 	if !reflect.DeepEqual(normalizeHooksDoc(got), normalizeHooksDoc(expect)) {
 		return false, fmt.Errorf("%w (%s)", ErrCodexHooksNotEditable, file)
 	}
-	target, err := resolveSymlinkInside(file, folder)
+	target, err := devpack.ResolveSymlinkInside(file, folder)
 	if err != nil {
 		return false, err
 	}
@@ -589,7 +579,7 @@ func dedupeCodexConfigTOML(folder, file string, workbenchID int64) (bool, error)
 		}
 		return true, nil
 	}
-	return true, atomicWriteFile(target, []byte(edited), filePerm(file, 0o644))
+	return true, devpack.AtomicWriteFile(target, []byte(edited), devpack.FilePerm(file, 0o644))
 }
 
 // cloneTOMLDoc deep-copies a decoded document's maps and slices.
@@ -708,7 +698,7 @@ func editTOMLWithoutOurHooks(text string, hooks map[string]any, workbenchID int6
 	drop := map[int]bool{} // section index → removed
 	for event, v := range hooks {
 		groups, ok := v.([]any)
-		if !ok || !anyHook(groups, func(h any) bool { return isOurImportedHook(h, workbenchID) }) {
+		if !ok || !devpack.AnyHook(groups, func(h any) bool { return isOurImportedHook(h, workbenchID) }) {
 			continue
 		}
 		if err := markOurHookSections(secs, event, groups, workbenchID, drop); err != nil {
@@ -732,7 +722,7 @@ func markOurHookSections(secs []tomlSection, event string, groups []any, workben
 		return fmt.Errorf("%w: hooks.%s is not written as [[hooks.%s]] tables", ErrCodexHooksNotEditable, event, event)
 	}
 	for g, idx := range byGroup {
-		_, hs, ok := groupHooks(groups[g])
+		_, hs, ok := devpack.GroupHooks(groups[g])
 		if !ok || len(idx)-1 != len(hs) {
 			return fmt.Errorf("%w: the handlers of hooks.%s are not written as [[hooks.%s.hooks]] tables", ErrCodexHooksNotEditable, event, event)
 		}

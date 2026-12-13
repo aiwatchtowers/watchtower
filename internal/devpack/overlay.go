@@ -80,7 +80,7 @@ func PackSkill(name string) (Skill, bool) {
 // it is and its state returned; a pre-v10 single-file workbench core is
 // left for the workbench install and reported StateDrifted. It never
 // creates a copy. The caller checks
-// that skillsDir stays inside its folder (skillDirsInside): a symlinked
+// that skillsDir stays inside its folder (SkillDirsInside): a symlinked
 // skills directory is not guarded here.
 func RerenderSkill(skillsDir, name string, lines []string) (State, error) {
 	s, ok := PackSkill(name)
@@ -94,7 +94,7 @@ func RerenderSkill(skillsDir, name string, lines []string) (State, error) {
 		}
 		// A pre-v10 core carries the methodology itself: rewriting it
 		// alone would drop the methodology without the preset beside it.
-		// The workbench install splits it (installSkillPair); here it is
+		// The workbench install splits it (InstallSkillPair); here it is
 		// left as it is and reported as not rendered (StateDrifted).
 		file := filepath.Join(skillsDir, name, "SKILL.md")
 		if single, err := carriesMethodology(file); err == nil && single {
@@ -137,7 +137,7 @@ func RerenderSkill(skillsDir, name string, lines []string) (State, error) {
 // folder: it refuses (ErrSymlinkOutsideFolder) when skillsDir or the skill's
 // directory links outside folder, and writes nothing there (PROJ-04).
 func RerenderFolderSkill(folder, skillsDir, name string, lines []string) (State, error) {
-	if err := skillDirsInside(folder, skillsDir, Skill{Name: name}); err != nil {
+	if err := SkillDirsInside(folder, skillsDir, Skill{Name: name}); err != nil {
 		return "", err
 	}
 	return RerenderSkill(skillsDir, name, lines)
@@ -148,16 +148,17 @@ func (ov Overlays) overlaid(s Skill) Skill {
 	return Render(s, ov[s.Name])
 }
 
-// coreSkill and flowSkill are the workbench core and preset rendered with
-// the options' overlays.
-func (o WorkbenchInstallOptions) coreSkill() Skill { return o.Overlays.overlaid(workbenchSkill()) }
-func (o WorkbenchInstallOptions) flowSkill() Skill { return o.Overlays.overlaid(flowSkill()) }
+// CoreSkill is the workbench core skill rendered with the options' overlays.
+func (o WorkbenchInstallOptions) CoreSkill() Skill { return o.Overlays.overlaid(workbenchSkill()) }
 
-// keptState is how a copy reads when the overlays could not be read and it
+// FlowSkill is the workbench preset skill rendered with the options' overlays.
+func (o WorkbenchInstallOptions) FlowSkill() Skill { return o.Overlays.overlaid(flowSkill()) }
+
+// KeptState is how a copy reads when the overlays could not be read and it
 // was not written: one that matches our sidecar (possibly rendered with the
 // owner's lines) is reported current, not "updated" — nothing was updated,
 // and no Repair is due for it.
-func keptState(st SkillStatus) SkillStatus {
+func KeptState(st SkillStatus) SkillStatus {
 	if st.State == StateUpdated {
 		st.State = StateUnchanged
 	}

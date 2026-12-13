@@ -91,7 +91,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 **Test guards:**
 - `internal/devpack/workbench_watchman_guard_test.go::TestWATCHMAN05_GuardInstalledOnlyByIntegrate` (one entry in its own `"*"` group, a second install changes nothing, the removal takes it out, no other file of the package names its spec)
-- supporting: `internal/devpack/codex_hooks_test.go::TestCodexHookSet_GoldenOrderAndTimeouts`; `internal/devpack/workbench_ask_guard_test.go::TestProj04_AskGuardReplacesOurEditedPromptAndKeepsOwnerHooks` (four `PreToolUse` groups)
+- supporting: `internal/harness/codex/workbench_hooks_test.go::TestCodexHookSet_GoldenOrderAndTimeouts`; `internal/devpack/workbench_ask_guard_test.go::TestProj04_AskGuardReplacesOurEditedPromptAndKeepsOwnerHooks` (four `PreToolUse` groups)
 
 **Locked since:** 2026-11-18
 

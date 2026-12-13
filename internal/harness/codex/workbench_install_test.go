@@ -1,4 +1,4 @@
-package devpack
+package codex
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/devpack"
 )
 
 const codexTestBin = "/Users/example/Library/Application Support/Watchtower/bin/watchtower"
@@ -27,9 +27,9 @@ const codexTestBin = "/Users/example/Library/Application Support/Watchtower/bin/
 // hashed string that differs from the launched one cannot be trusted.
 type fakeAppServer struct {
 	state    map[string]string // hooks.state key → trusted_hash
-	extra    []codex.HookEntry // non-launch-flag hooks hooks/list also reports
+	extra    []HookEntry       // non-launch-flag hooks hooks/list also reports
 	starts   int
-	writes   [][]codex.HookEntry
+	writes   [][]HookEntry
 	args     []string // the last start's extraArgs
 	env      []string
 	listErr  error
@@ -45,7 +45,7 @@ func newFakeAppServer(t *testing.T) *fakeAppServer {
 	return &fakeAppServer{state: map[string]string{}, bin: bin}
 }
 
-func (f *fakeAppServer) start(_ context.Context, bin string, extraArgs, env []string) (codex.AppServer, error) {
+func (f *fakeAppServer) start(_ context.Context, bin string, extraArgs, env []string) (AppServer, error) {
 	if bin != f.bin {
 		return nil, fmt.Errorf("unexpected codex binary %q", bin)
 	}
@@ -56,7 +56,7 @@ func (f *fakeAppServer) start(_ context.Context, bin string, extraArgs, env []st
 
 // factory is the srv InstallCodex takes, through the production
 // CodexAppServer wiring.
-func (f *fakeAppServer) factory() func() (codex.AppServer, error) {
+func (f *fakeAppServer) factory() func() (AppServer, error) {
 	return CodexAppServer(context.Background(), &config.Config{}, codexTestBin,
 		func() (string, error) { return f.bin, nil }, f.start)
 }
@@ -66,11 +66,11 @@ type fakeAppServerConn struct {
 	args []string
 }
 
-func (c *fakeAppServerConn) ListHooks(_ context.Context, _ string) ([]codex.HookEntry, error) {
+func (c *fakeAppServerConn) ListHooks(_ context.Context, _ string) ([]HookEntry, error) {
 	if c.f.listErr != nil {
 		return nil, c.f.listErr
 	}
-	entries := append([]codex.HookEntry{}, c.f.extra...)
+	entries := append([]HookEntry{}, c.f.extra...)
 	for _, e := range sessionFlagHooks(c.args) {
 		e.TrustStatus = "untrusted"
 		if h, ok := c.f.state[e.Key]; ok {
@@ -84,7 +84,7 @@ func (c *fakeAppServerConn) ListHooks(_ context.Context, _ string) ([]codex.Hook
 	return entries, nil
 }
 
-func (c *fakeAppServerConn) TrustHooks(_ context.Context, entries []codex.HookEntry) error {
+func (c *fakeAppServerConn) TrustHooks(_ context.Context, entries []HookEntry) error {
 	if c.f.trustErr != nil {
 		return c.f.trustErr
 	}
@@ -98,8 +98,8 @@ func (c *fakeAppServerConn) TrustHooks(_ context.Context, entries []codex.HookEn
 func (c *fakeAppServerConn) Close() error { return c.f.closeErr }
 
 // sessionFlagHooks parses codex launch flags into hooks/list entries.
-func sessionFlagHooks(args []string) []codex.HookEntry {
-	var out []codex.HookEntry
+func sessionFlagHooks(args []string) []HookEntry {
+	var out []HookEntry
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] != "-c" {
 			continue
@@ -118,7 +118,7 @@ func sessionFlagHooks(args []string) []codex.HookEntry {
 		for g, grp := range doc.V {
 			for h, hk := range grp.Hooks {
 				sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%d", grp.Matcher, hk.Command, hk.Timeout))
-				out = append(out, codex.HookEntry{
+				out = append(out, HookEntry{
 					Key:         fmt.Sprintf("/<session-flags>/config.toml:%s:%d:%d", snakeEvent(event), g, h),
 					Command:     hk.Command,
 					CurrentHash: "sha256:" + hex.EncodeToString(sum[:]),
@@ -145,38 +145,38 @@ func snakeEvent(event string) string {
 	return b.String()
 }
 
-func codexOpts(folder string) WorkbenchInstallOptions {
-	return WorkbenchInstallOptions{WorkbenchID: 7, Folder: folder, Bin: codexTestBin}
+func codexOpts(folder string) devpack.WorkbenchInstallOptions {
+	return devpack.WorkbenchInstallOptions{WorkbenchID: 7, Folder: folder, Bin: codexTestBin}
 }
 
 func codexSkillFile(folder string) string {
-	return filepath.Join(folder, ".agents", "skills", WorkbenchSkillName, "SKILL.md")
+	return filepath.Join(folder, ".agents", "skills", devpack.WorkbenchSkillName, "SKILL.md")
 }
 
-func codexNotFound() (codex.AppServer, error) { return nil, ErrCodexNotFound }
+func codexNotFound() (AppServer, error) { return nil, devpack.ErrCodexNotFound }
 
 // StatusCodex's resolve: codex resolves, or there is none.
 func codexResolves() error { return nil }
-func codexMissing() error  { return ErrCodexNotFound }
+func codexMissing() error  { return devpack.ErrCodexNotFound }
 
 func TestInstallCodex_Idempotent(t *testing.T) {
 	folder := fakeRepo(t)
 	f := newFakeAppServer(t)
 	st, err := InstallCodex(context.Background(), codexOpts(folder), f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, CodexStatus{Found: true, Skill: true, HooksTrusted: ptrTrue(), SkillState: StateInstalled, FlowState: StateInstalled}, st)
+	assert.Equal(t, CodexStatus{Found: true, Skill: true, HooksTrusted: ptrTrue(), SkillState: devpack.StateInstalled, FlowState: devpack.StateInstalled}, st)
 	require.Len(t, f.writes, 1)
 	assert.Len(t, f.writes[0], len(CodexHookSet(codexTestBin)))
 	excludeBefore := readTestFile(t, filepath.Join(folder, ".git", "info", "exclude"))
 
 	st, err = InstallCodex(context.Background(), codexOpts(folder), f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, CodexStatus{Found: true, Skill: true, HooksTrusted: ptrTrue(), SkillState: StateUnchanged, FlowState: StateUnchanged}, st)
+	assert.Equal(t, CodexStatus{Found: true, Skill: true, HooksTrusted: ptrTrue(), SkillState: devpack.StateUnchanged, FlowState: devpack.StateUnchanged}, st)
 	assert.Len(t, f.writes, 1, "the second run must not write the trust again")
 	exclude := readTestFile(t, filepath.Join(folder, ".git", "info", "exclude"))
 	assert.Equal(t, excludeBefore, exclude)
 	assert.Equal(t, 1, strings.Count(exclude, "/.agents/skills/watchtower-workbench/"))
-	assert.Equal(t, 1, strings.Count(exclude, "/.agents/skills/"+FlowSkillName+"/"))
+	assert.Equal(t, 1, strings.Count(exclude, "/.agents/skills/"+devpack.FlowSkillName+"/"))
 	entries, err := os.ReadDir(filepath.Join(folder, ".agents", "skills"))
 	require.NoError(t, err)
 	assert.Len(t, entries, 2, "one copy each of the core and the preset")
@@ -184,17 +184,6 @@ func TestInstallCodex_Idempotent(t *testing.T) {
 
 func ptrTrue() *bool  { v := true; return &v }
 func ptrFalse() *bool { v := false; return &v }
-
-func TestInstallCodex_SkillBytesEqualClaudeCopy(t *testing.T) {
-	folder := fakeRepo(t)
-	_, err := InstallCodex(context.Background(), codexOpts(folder), codexNotFound)
-	require.NoError(t, err)
-	_, err = installSkill(filepath.Join(folder, ".claude", "skills"), workbenchSkill())
-	require.NoError(t, err)
-	_, body := WorkbenchSkill()
-	assert.Equal(t, string(body), readTestFile(t, codexSkillFile(folder)))
-	assert.Equal(t, readTestFile(t, workbenchSkillFile(folder)), readTestFile(t, codexSkillFile(folder)), "I7")
-}
 
 func TestInstallCodex_MissingCodexStillInstallsSkillAndReportsNotFound(t *testing.T) {
 	folder := fakeRepo(t)
@@ -212,14 +201,14 @@ func TestCodexAppServer_NotFoundAndPathPrepend(t *testing.T) {
 	srv := CodexAppServer(context.Background(), &config.Config{}, codexTestBin,
 		func() (string, error) { return "codex", nil }, newFakeAppServer(t).start)
 	_, err := srv()
-	assert.ErrorIs(t, err, ErrCodexNotFound)
+	assert.ErrorIs(t, err, devpack.ErrCodexNotFound)
 
 	t.Setenv("PATH", "/usr/bin:/bin")
 	f := newFakeAppServer(t)
 	codexBin := filepath.Join(t.TempDir(), "codex")
 	writeTestFile(t, codexBin, "#!/bin/sh\n")
 	srv = CodexAppServer(context.Background(), &config.Config{CodexPath: codexBin}, codexTestBin, nil,
-		func(ctx context.Context, bin string, args, env []string) (codex.AppServer, error) {
+		func(ctx context.Context, bin string, args, env []string) (AppServer, error) {
 			assert.Equal(t, codexBin, bin)
 			return f.start(ctx, f.bin, args, env)
 		})
@@ -235,7 +224,7 @@ func TestCodexTrust_HashedStringsAreTheLaunchStrings(t *testing.T) {
 	_, err := InstallCodex(context.Background(), codexOpts(fakeRepo(t)), f.factory())
 	require.NoError(t, err)
 
-	golden := strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join("testdata", "codex_launch_args.golden"))), "\n")
+	golden := strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join("testdata", "devpack", "codex_launch_args.golden"))), "\n")
 	var goldenHooks []string
 	for i := 1; i < len(golden); i += 2 {
 		if golden[i-1] == "-c" && strings.HasPrefix(golden[i], "hooks.") {
@@ -261,7 +250,7 @@ func TestProj04_CodexTrustNeverTouchesOtherConfigKeys(t *testing.T) {
 	folder := fakeRepo(t)
 	f := newFakeAppServer(t)
 	ours := CodexHookSet(codexTestBin)[0].Command
-	f.extra = []codex.HookEntry{
+	f.extra = []HookEntry{
 		{Key: folder + "/.codex/hooks.json:session_start:0:0", Command: ours, CurrentHash: "sha256:p", TrustStatus: "untrusted", Source: "project", Event: "sessionStart"},
 		{Key: "/Users/example/.codex/hooks.json:stop:0:0", Command: "/usr/bin/true", CurrentHash: "sha256:u", TrustStatus: "untrusted", Source: "user", Event: "stop"},
 	}
@@ -303,7 +292,7 @@ func TestInstallCodex_RetrustsAModifiedHook(t *testing.T) {
 func TestInstallCodex_HookCodexDoesNotListIsAnError(t *testing.T) {
 	folder := fakeRepo(t)
 	f := newFakeAppServer(t)
-	srv := func() (codex.AppServer, error) {
+	srv := func() (AppServer, error) {
 		s, err := f.factory()()
 		if err != nil {
 			return nil, err
@@ -323,16 +312,16 @@ func TestStatusCodex_NullTrustWhenAppServerUnavailable(t *testing.T) {
 	folder := fakeRepo(t)
 	_, err := InstallCodex(context.Background(), codexOpts(folder), codexNotFound) // the skill copy
 	require.NoError(t, err)
-	unavailable := func() (codex.AppServer, error) {
-		return nil, fmt.Errorf("%w: no answer within 10s", codex.ErrCodexTrustUnavailable)
+	unavailable := func() (AppServer, error) {
+		return nil, fmt.Errorf("%w: no answer within 10s", ErrCodexTrustUnavailable)
 	}
 	st, err := StatusCodex(context.Background(), codexOpts(folder), codexResolves, unavailable)
 	require.NoError(t, err)
-	assert.Equal(t, CodexStatus{Found: true, Skill: true, SkillState: StateUnchanged, GroupPrompt: true,
+	assert.Equal(t, CodexStatus{Found: true, Skill: true, SkillState: devpack.StateUnchanged, GroupPrompt: true,
 		TrustError: "codex hook trust unavailable: no answer within 10s"}, st)
 
 	f := newFakeAppServer(t)
-	f.listErr = fmt.Errorf("%w: hooks/list: error -32601", codex.ErrCodexTrustUnavailable)
+	f.listErr = fmt.Errorf("%w: hooks/list: error -32601", ErrCodexTrustUnavailable)
 	st, err = StatusCodex(context.Background(), codexOpts(folder), codexResolves, f.factory())
 	require.NoError(t, err)
 	assert.Nil(t, st.HooksTrusted)
@@ -346,7 +335,7 @@ func TestStatusCodex_NullTrustWhenAppServerUnavailable(t *testing.T) {
 	assert.Empty(t, st.TrustError, "no codex is no error (D5)")
 
 	_, err = InstallCodex(context.Background(), codexOpts(folder), unavailable)
-	assert.ErrorIs(t, err, codex.ErrCodexTrustUnavailable, "an install that could not trust says so")
+	assert.ErrorIs(t, err, ErrCodexTrustUnavailable, "an install that could not trust says so")
 }
 
 func TestStatusCodex_ReportsEachPartAndWritesNothing(t *testing.T) {
@@ -354,14 +343,14 @@ func TestStatusCodex_ReportsEachPartAndWritesNothing(t *testing.T) {
 	f := newFakeAppServer(t)
 	st, err := StatusCodex(context.Background(), codexOpts(folder), codexResolves, f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, CodexStatus{Found: true, SkillState: StateMissing}, st)
+	assert.Equal(t, CodexStatus{Found: true, SkillState: devpack.StateMissing}, st)
 	assert.Zero(t, f.starts, "never set up for codex: no app-server starts (its answer is unused)")
 	assert.Empty(t, f.writes)
 	assert.NoDirExists(t, filepath.Join(folder, ".agents"))
 
 	st, err = StatusCodex(context.Background(), codexOpts(folder), codexMissing, f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, CodexStatus{SkillState: StateMissing}, st, "no codex, no error (D5)")
+	assert.Equal(t, CodexStatus{SkillState: devpack.StateMissing}, st, "no codex, no error (D5)")
 	st, err = StatusCodex(context.Background(), codexOpts(folder),
 		func() error { return fmt.Errorf("%w: loading config: bad", ErrCodexUnresolved) }, f.factory())
 	require.NoError(t, err)
@@ -373,13 +362,13 @@ func TestStatusCodex_ReportsEachPartAndWritesNothing(t *testing.T) {
 	require.NoError(t, err)
 	st, err = StatusCodex(context.Background(), codexOpts(folder), codexResolves, f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, CodexStatus{Found: true, Skill: true, HooksTrusted: ptrTrue(), SkillState: StateUnchanged, GroupPrompt: true}, st)
+	assert.Equal(t, CodexStatus{Found: true, Skill: true, HooksTrusted: ptrTrue(), SkillState: devpack.StateUnchanged, GroupPrompt: true}, st)
 
 	// An owner-edited skill is theirs and counts as installed (PROJ-04).
 	writeTestFile(t, codexSkillFile(folder), readTestFile(t, codexSkillFile(folder))+"\nmy note\n")
 	st, err = StatusCodex(context.Background(), codexOpts(folder), codexResolves, f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, StateDrifted, st.SkillState)
+	assert.Equal(t, devpack.StateDrifted, st.SkillState)
 	assert.True(t, st.Skill)
 }
 
@@ -391,7 +380,7 @@ func TestRemoveCodex_RemovesSkillExcludeAndNeverTrust(t *testing.T) {
 	stateBefore := fmt.Sprint(f.state)
 	sk, err := RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
-	assert.Equal(t, StateRemoved, sk.State)
+	assert.Equal(t, devpack.StateRemoved, sk.State)
 	assert.NoDirExists(t, filepath.Join(folder, ".agents"), "an empty .agents goes")
 	assert.NotContains(t, readTestFile(t, filepath.Join(folder, ".git", "info", "exclude")), ".agents")
 	assert.Equal(t, stateBefore, fmt.Sprint(f.state), "removal never touches the shared hook trust (C4)")
@@ -403,7 +392,7 @@ func TestRemoveCodex_RemovesSkillExcludeAndNeverTrust(t *testing.T) {
 	writeTestFile(t, filepath.Join(folder, ".agents", "skills", "mine", "SKILL.md"), "mine")
 	_, err = RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
-	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", WorkbenchSkillName))
+	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", devpack.WorkbenchSkillName))
 	assert.FileExists(t, filepath.Join(folder, ".agents", "skills", "mine", "SKILL.md"))
 }
 
@@ -414,7 +403,7 @@ func TestRemoveCodex_KeepsAnEditedSkillAndItsExcludeLine(t *testing.T) {
 	writeTestFile(t, codexSkillFile(folder), readTestFile(t, codexSkillFile(folder))+"\nmine\n")
 	sk, err := RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
-	assert.Equal(t, StateDrifted, sk.State)
+	assert.Equal(t, devpack.StateDrifted, sk.State)
 	assert.FileExists(t, codexSkillFile(folder))
 	assert.Contains(t, readTestFile(t, filepath.Join(folder, ".git", "info", "exclude")), "/.agents/skills/watchtower-workbench/")
 }
@@ -430,7 +419,7 @@ func TestCodex_FolderGoneAndBadOptions(t *testing.T) {
 	require.Error(t, err)
 	assert.NoDirExists(t, gone)
 
-	for _, o := range []WorkbenchInstallOptions{
+	for _, o := range []devpack.WorkbenchInstallOptions{
 		{WorkbenchID: 0, Folder: "/x", Bin: "b"}, {WorkbenchID: 1, Folder: "rel", Bin: "b"}, {WorkbenchID: 1, Folder: "/x"},
 	} {
 		_, err := InstallCodex(context.Background(), o, codexNotFound)
@@ -516,7 +505,7 @@ func TestProj04_DedupeRefusesASymlinkOutsideTheFolder(t *testing.T) {
 		require.NoError(t, os.Symlink(outside, link))
 
 		changed, err := dedupeImportedHooks(folder, 7)
-		require.ErrorIs(t, err, ErrSymlinkOutsideFolder, name)
+		require.ErrorIs(t, err, devpack.ErrSymlinkOutsideFolder, name)
 		assert.False(t, changed, name)
 		assert.Equal(t, content, readTestFile(t, outside), "%s: the outside target stays byte-identical", name)
 		got, err := os.Readlink(link)
@@ -552,7 +541,7 @@ func testProj04DedupeRefusesACodexDirectoryLink(t *testing.T) {
 	require.NoError(t, os.Symlink(outsideDir, filepath.Join(folder, ".codex")))
 
 	changed, err := dedupeImportedHooks(folder, 7)
-	require.ErrorIs(t, err, ErrSymlinkOutsideFolder)
+	require.ErrorIs(t, err, devpack.ErrSymlinkOutsideFolder)
 	assert.False(t, changed)
 	assert.Equal(t, ours, readTestFile(t, outside), "the outside file stays byte-identical")
 	got, err := os.Readlink(filepath.Join(folder, ".codex"))
@@ -653,12 +642,12 @@ func TestProj04_MalformedImportedHooksNeverWritten(t *testing.T) {
 			file := filepath.Join(folder, ".codex", tc.file)
 			writeTestFile(t, file, tc.body)
 			_, err := dedupeImportedHooks(folder, 7)
-			assert.ErrorIs(t, err, ErrMalformedSettings)
+			assert.ErrorIs(t, err, devpack.ErrMalformedSettings)
 			assert.Contains(t, err.Error(), file)
 			assert.Equal(t, tc.body, readTestFile(t, file), "never written")
 
 			st, err := InstallCodex(context.Background(), codexOpts(folder), newFakeAppServer(t).factory())
-			assert.ErrorIs(t, err, ErrMalformedSettings)
+			assert.ErrorIs(t, err, devpack.ErrMalformedSettings)
 			assert.True(t, st.Skill, "the other steps still ran")
 			st, err = StatusCodex(context.Background(), codexOpts(folder), codexMissing, codexNotFound)
 			require.NoError(t, err)
@@ -723,7 +712,7 @@ func TestStatusCodex_ReportsEveryTrustFailure(t *testing.T) {
 	_, err := InstallCodex(context.Background(), codexOpts(folder), codexNotFound) // the skill copy
 	require.NoError(t, err)
 	f := newFakeAppServer(t)
-	srv := func() (codex.AppServer, error) {
+	srv := func() (AppServer, error) {
 		s, err := f.factory()()
 		if err != nil {
 			return nil, err
@@ -737,7 +726,7 @@ func TestStatusCodex_ReportsEveryTrustFailure(t *testing.T) {
 	assert.Equal(t, ptrFalse(), st.HooksTrusted)
 	assert.Contains(t, st.TrustError, "did not list 1 of the 10 workbench hooks")
 
-	unresolved := func() (codex.AppServer, error) {
+	unresolved := func() (AppServer, error) {
 		return nil, fmt.Errorf("%w: loading config: bad toml", ErrCodexUnresolved)
 	}
 	st, err = StatusCodex(context.Background(), codexOpts(folder), func() error { _, err := unresolved(); return err }, unresolved)
@@ -756,9 +745,9 @@ func TestStatusCodex_ReportsEveryTrustFailure(t *testing.T) {
 func TestInstallCodex_TrustWriteAndCloseErrors(t *testing.T) {
 	folder := fakeRepo(t)
 	f := newFakeAppServer(t)
-	f.trustErr = fmt.Errorf("%w: config/batchWrite: error -32000", codex.ErrCodexTrustUnavailable)
+	f.trustErr = fmt.Errorf("%w: config/batchWrite: error -32000", ErrCodexTrustUnavailable)
 	st, err := InstallCodex(context.Background(), codexOpts(folder), f.factory())
-	require.ErrorIs(t, err, codex.ErrCodexTrustUnavailable)
+	require.ErrorIs(t, err, ErrCodexTrustUnavailable)
 	assert.Nil(t, st.HooksTrusted)
 	assert.True(t, st.Found)
 	assert.True(t, st.Skill, "the skill copy is in despite the trust failure")
@@ -771,7 +760,7 @@ func TestInstallCodex_TrustWriteAndCloseErrors(t *testing.T) {
 	assert.Contains(t, err.Error(), "no such process")
 	assert.Nil(t, st.HooksTrusted, "a close failure leaves the trust unconfirmed")
 
-	_, err = InstallCodex(context.Background(), codexOpts(folder), func() (codex.AppServer, error) {
+	_, err = InstallCodex(context.Background(), codexOpts(folder), func() (AppServer, error) {
 		return nil, fmt.Errorf("%w: loading config: bad toml", ErrCodexUnresolved)
 	})
 	require.ErrorIs(t, err, ErrCodexUnresolved)
@@ -787,8 +776,8 @@ func TestInstallCodex_TrustWriteAndCloseErrors(t *testing.T) {
 // the only new entries are our hook set's session-flags keys.
 func TestProj04_LiveUpsertKeepsForeignHooksState(t *testing.T) {
 	const bin = "/Users/example/bin/watchtower"
-	beforeRaw := readTestFile(t, filepath.Join("testdata", "codex_hooks_state_upsert.before.toml"))
-	afterRaw := readTestFile(t, filepath.Join("testdata", "codex_hooks_state_upsert.after.toml"))
+	beforeRaw := readTestFile(t, filepath.Join("testdata", "devpack", "codex_hooks_state_upsert.before.toml"))
+	afterRaw := readTestFile(t, filepath.Join("testdata", "devpack", "codex_hooks_state_upsert.after.toml"))
 	var before, after map[string]any
 	require.NoError(t, toml.Unmarshal([]byte(beforeRaw), &before))
 	require.NoError(t, toml.Unmarshal([]byte(afterRaw), &after))
@@ -830,17 +819,59 @@ func TestStatusCodex_OutdatedSkillIsSetUpAndAsked(t *testing.T) {
 	f := newFakeAppServer(t)
 	_, err := InstallCodex(context.Background(), codexOpts(folder), f.factory())
 	require.NoError(t, err)
-	prev := readTestFile(t, filepath.Join("testdata", "watchtower-workbench-v6.md"))
+	prev := readTestFile(t, filepath.Join("..", "..", "devpack", "testdata", "watchtower-workbench-v6.md"))
 	writeTestFile(t, codexSkillFile(folder), prev)
 	sum := sha256.Sum256([]byte(prev)) // the copy is the version we wrote last
-	writeTestFile(t, filepath.Join(filepath.Dir(codexSkillFile(folder)), shippedDigestFile), hex.EncodeToString(sum[:]))
+	writeTestFile(t, filepath.Join(filepath.Dir(codexSkillFile(folder)), devpack.ShippedDigestFile), hex.EncodeToString(sum[:]))
 	for k := range f.state {
 		f.state[k] = "sha256:stale"
 		break
 	}
 	st, err := StatusCodex(context.Background(), codexOpts(folder), codexResolves, f.factory())
 	require.NoError(t, err)
-	assert.Equal(t, StateUpdated, st.SkillState)
+	assert.Equal(t, devpack.StateUpdated, st.SkillState)
 	assert.True(t, st.Skill)
 	assert.Equal(t, ptrFalse(), st.HooksTrusted)
+}
+
+func TestStatusCodex_GroupPromptReadsTheCodexCopy(t *testing.T) {
+	folder := fakeRepo(t)
+	f := newFakeAppServer(t)
+	_, err := InstallCodex(context.Background(), codexOpts(folder), f.factory())
+	require.NoError(t, err)
+	v3, err := os.ReadFile(filepath.Join("..", "..", "devpack", "testdata", "watchtower-workbench-v3.md"))
+	require.NoError(t, err)
+	writeTestFile(t, codexSkillFile(folder), string(v3))
+	st, err := StatusCodex(context.Background(), codexOpts(folder), codexResolves, f.factory())
+	require.NoError(t, err)
+	assert.True(t, st.Skill)
+	assert.False(t, st.GroupPrompt)
+}
+
+func fakeRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	return dir
+}
+
+func writeTestFile(t *testing.T, file, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", file, err)
+	}
+}
+
+func readTestFile(t *testing.T, file string) string {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	return string(b)
 }

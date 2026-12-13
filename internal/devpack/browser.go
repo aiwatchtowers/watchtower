@@ -63,7 +63,7 @@ func BrowserRegistered(ctx context.Context, o BrowserOptions) (place string, on 
 	o = o.atPlace()
 	on, err = mcpGet(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true)
 	if err != nil {
-		return o.Folder, false, browserManual(err, "cd "+shellQuote(o.Folder)+" && claude mcp get "+BrowserMCPServerName)
+		return o.Folder, false, browserManual(err, "cd "+ShellQuote(o.Folder)+" && claude mcp get "+BrowserMCPServerName)
 	}
 	return o.Folder, on, nil
 }
@@ -119,7 +119,7 @@ func browserAddCommand(o BrowserOptions) string {
 	args := o.browserAddArgs()
 	quoted := make([]string, len(args))
 	for i, a := range args {
-		quoted[i] = shellQuote(a)
+		quoted[i] = ShellQuote(a)
 	}
-	return "cd " + shellQuote(o.Folder) + " && claude " + strings.Join(quoted, " ")
+	return "cd " + ShellQuote(o.Folder) + " && claude " + strings.Join(quoted, " ")
 }

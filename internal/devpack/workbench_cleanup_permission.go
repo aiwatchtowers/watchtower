@@ -20,16 +20,16 @@ const (
 )
 
 // cleanupAllowRule is the allow rule for bin, quoted the way the hook
-// commands quote it (shellQuote), so it matches CleanupCommand's text.
+// commands quote it (ShellQuote), so it matches CleanupCommand's text.
 func cleanupAllowRule(bin string) string {
-	return cleanupRulePrefix + shellQuote(bin) + cleanupRuleSuffix
+	return cleanupRulePrefix + ShellQuote(bin) + cleanupRuleSuffix
 }
 
 // CleanupCommand is the exact command the session brief names for sessionID
 // (`<bin> workbench cleanup --session <id>`): the one cleanupAllowRule
 // matches.
 func CleanupCommand(bin string, sessionID int64) string {
-	return shellQuote(bin) + " workbench cleanup --session " + strconv.FormatInt(sessionID, 10)
+	return ShellQuote(bin) + " workbench cleanup --session " + strconv.FormatInt(sessionID, 10)
 }
 
 // isOurCleanupRule reports whether rule is a cleanup allow rule of ours,
@@ -152,7 +152,7 @@ func InstallCleanupPermission(dir, bin string) (bool, error) {
 	return editCleanupRules(dir, func(allow []any) ([]any, bool) {
 		return upsertCleanupRule(allow, want)
 	}, func(_, target string, settings map[string]any, mode os.FileMode) error {
-		return writeSettings(target, settings, mode)
+		return WriteSettings(target, settings, mode)
 	})
 }
 
@@ -222,6 +222,6 @@ func HasCleanupPermission(dir string) (bool, error) {
 // overview of session sessionID's folder (spec 2026-10-24-finish-whole-ticket,
 // gate 2), quoted as CleanupCommand quotes bin.
 func ReviewOverviewCommand(bin string, workbenchID, sessionID int64) string {
-	return shellQuote(bin) + " workbench review overview --workbench " + strconv.FormatInt(workbenchID, 10) +
+	return ShellQuote(bin) + " workbench review overview --workbench " + strconv.FormatInt(workbenchID, 10) +
 		" --session " + strconv.FormatInt(sessionID, 10) + " --json"
 }

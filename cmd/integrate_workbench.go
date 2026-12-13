@@ -134,7 +134,7 @@ func removeWorkbenchInstall(ctx context.Context, cfg *config.Config, p *db.Workb
 	if !isExistingDir(p.FolderPath) { // the Claude removal already said so
 		return err
 	}
-	_, codexErr := devpack.RemoveCodex(ctx, o)
+	_, codexErr := codex.RemoveCodex(ctx, o)
 	return errors.Join(err, codexErr, removeWorkbenchBrowser(ctx, cfg, p, false))
 }
 
@@ -231,7 +231,7 @@ func codexShutdownContext(ctx context.Context) (context.Context, context.CancelF
 
 // codexAppServerStart starts codex's app-server for the hook trust step. A
 // seam: cmd's TestMain stubs it out so no test runs a real codex.
-var codexAppServerStart devpack.StartCodexAppServer = codex.StartAppServer
+var codexAppServerStart codex.StartCodexAppServer = codex.StartAppServer
 
 // codexAppServerFor is the app-server factory for o's trust step, with cfg's
 // codex_path (nil: loaded from --config) or else codexFindBinary.
@@ -247,12 +247,12 @@ func codexStatusSources(ctx context.Context, cfg *config.Config, o devpack.Workb
 	if cfg == nil {
 		var err error
 		if cfg, err = config.Load(flagConfig); err != nil {
-			err = fmt.Errorf("%w: loading config: %w", devpack.ErrCodexUnresolved, err)
+			err = fmt.Errorf("%w: loading config: %w", codex.ErrCodexUnresolved, err)
 			return func() error { return err }, func() (codex.AppServer, error) { return nil, err }
 		}
 	}
-	return func() error { return devpack.ResolveCodex(cfg, codexFindBinary) },
-		devpack.CodexAppServer(ctx, cfg, o.Bin, codexFindBinary, codexAppServerStart)
+	return func() error { return codex.ResolveCodex(cfg, codexFindBinary) },
+		codex.CodexAppServer(ctx, cfg, o.Bin, codexFindBinary, codexAppServerStart)
 }
 
 // runCodexInstall is `integrate codex --workbench N`: the skill copy, the
@@ -265,7 +265,7 @@ func runCodexInstall(ctx context.Context, w io.Writer, p *db.Workbench) error {
 	}
 	ctx, cancel := codexShutdownContext(ctx)
 	defer cancel()
-	st, err := devpack.InstallCodex(ctx, o, codexAppServerFor(ctx, nil, o))
+	st, err := codex.InstallCodex(ctx, o, codexAppServerFor(ctx, nil, o))
 	fmt.Fprintf(w, "Workbench %d (%s), codex:\n", p.ID, p.FolderPath)
 	printCodexInstallBody(w, st, err)
 	if err != nil {
@@ -276,7 +276,7 @@ func runCodexInstall(ctx context.Context, w io.Writer, p *db.Workbench) error {
 
 // printCodexInstallBody is the per-piece part of a codex install report
 // (also `workbench resync`'s).
-func printCodexInstallBody(w io.Writer, st devpack.CodexStatus, err error) {
+func printCodexInstallBody(w io.Writer, st codex.CodexStatus, err error) {
 	if st.SkillState != "" {
 		fmt.Fprintf(w, "  skill    %s%s (.agents/skills/%s)\n", st.SkillState, skillStateNote(st.SkillState), devpack.WorkbenchSkillName)
 	}
@@ -292,9 +292,9 @@ func printCodexInstallBody(w io.Writer, st devpack.CodexStatus, err error) {
 	fmt.Fprintf(w, "  trust    %s\n", codexTrustLine(st, err))
 }
 
-func codexTrustLine(st devpack.CodexStatus, err error) string {
+func codexTrustLine(st codex.CodexStatus, err error) string {
 	switch {
-	case !st.Found && errors.Is(err, devpack.ErrCodexUnresolved):
+	case !st.Found && errors.Is(err, codex.ErrCodexUnresolved):
 		return "skipped — could not tell which codex to use (see problems)"
 	case !st.Found:
 		return "skipped — codex not found; install codex and run this again"
@@ -315,7 +315,7 @@ func runCodexRemove(ctx context.Context, w io.Writer, p *db.Workbench) error {
 	if err != nil {
 		return err
 	}
-	sk, rmErr := devpack.RemoveCodex(ctx, o)
+	sk, rmErr := codex.RemoveCodex(ctx, o)
 	fmt.Fprintf(w, "Workbench %d (%s): codex removal ran.\n", p.ID, p.FolderPath)
 	if sk.State == devpack.StateDrifted || sk.State == devpack.StateForeign {
 		fmt.Fprintf(w, "  kept: skill %s %s%s (%s)\n", sk.Name, sk.State, skillStateNote(sk.State), sk.Path)
@@ -647,7 +647,7 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	codexCtx, cancel := codexShutdownContext(ctx)
 	defer cancel()
 	resolve, srv := codexStatusSources(codexCtx, nil, o)
-	cs, err := devpack.StatusCodex(codexCtx, o, resolve, srv)
+	cs, err := codex.StatusCodex(codexCtx, o, resolve, srv)
 	if err != nil {
 		return err
 	}
@@ -698,7 +698,7 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	return nil
 }
 
-func codexStatusLine(cs devpack.CodexStatus) string {
+func codexStatusLine(cs codex.CodexStatus) string {
 	trust := "unknown"
 	if cs.HooksTrusted != nil {
 		trust = fmt.Sprint(*cs.HooksTrusted)

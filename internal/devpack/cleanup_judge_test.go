@@ -105,7 +105,7 @@ func TestWorkbenchSkillCopyUnedited(t *testing.T) {
 			}
 			write("SKILL.md", tc.content)
 			if tc.sidecar != "" {
-				write(shippedDigestFile, tc.sidecar)
+				write(ShippedDigestFile, tc.sidecar)
 			}
 			if tc.extra != "" {
 				write(tc.extra, "x\n")

@@ -47,7 +47,7 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("determining the watchtower binary path: %w", err)
 		}
-		la, err := devpack.CodexLaunchArgs(cfg, bin, launchArgsFlagWorkbench, codexFindBinary)
+		la, err := codex.CodexLaunchArgs(cfg, bin, launchArgsFlagWorkbench, codexFindBinary)
 		if errors.Is(err, devpack.ErrCodexNotFound) {
 			if werr := writeJSON(cmd.OutOrStdout(), map[string]string{"error": "codex_not_found"}); werr != nil {
 				return werr

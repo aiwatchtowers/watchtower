@@ -167,7 +167,7 @@ func (g *CodexGenerator) run(ctx context.Context, profile providers.InvocationPr
 // `--setting-sources project,local` (or "" for a read run). A read-folder run
 // turns shell_tool back on (Client.execArgs): codex reads files through it.
 // Workbench terminal sessions are the owner's own codex and get none of
-// these (devpack.CodexLaunchArgs). shell_tool=false is the gate for
+// these (CodexLaunchArgs). shell_tool=false is the gate for
 // UnifiedExec too (codex 0.166 core/src/tools/spec_plan.rs add_shell_tools);
 // unified_exec=false alone is insufficient on that version; shell_snapshot*
 // are separate gates of the login-shell helper (core/src/shell_snapshot.rs).

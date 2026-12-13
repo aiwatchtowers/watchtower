@@ -62,20 +62,20 @@ func Install(skillsDir string, ov Overlays) ([]SkillStatus, error) {
 
 // InstallMissing is Install when the overlays could not be read: a skill
 // with no copy is installed plain, an existing copy is only reported
-// (statusSkill), so it never loses the owner's overlay lines over a database
+// (StatusSkill), so it never loses the owner's overlay lines over a database
 // error.
 func InstallMissing(skillsDir string) ([]SkillStatus, error) {
 	skills := Skills()
 	out := make([]SkillStatus, 0, len(skills))
 	for _, s := range skills {
-		st, err := statusSkill(skillsDir, s)
+		st, err := StatusSkill(skillsDir, s)
 		if err == nil && st.State == StateMissing {
 			st, err = installSkill(skillsDir, s)
 		}
 		if err != nil {
 			return out, err
 		}
-		out = append(out, keptState(st))
+		out = append(out, KeptState(st))
 	}
 	return out, nil
 }
@@ -170,7 +170,7 @@ func Status(skillsDir string, ov Overlays) ([]SkillStatus, error) {
 	skills := Skills()
 	out := make([]SkillStatus, 0, len(skills))
 	for _, s := range skills {
-		st, err := statusSkill(skillsDir, ov.overlaid(s))
+		st, err := StatusSkill(skillsDir, ov.overlaid(s))
 		if err != nil {
 			return out, err
 		}
@@ -179,9 +179,9 @@ func Status(skillsDir string, ov Overlays) ([]SkillStatus, error) {
 	return out, nil
 }
 
-// statusSkill is Status's decision for exactly one skill; the project
+// StatusSkill is Status's decision for exactly one skill; the project
 // install reports its own skill through it too.
-func statusSkill(skillsDir string, s Skill) (SkillStatus, error) {
+func StatusSkill(skillsDir string, s Skill) (SkillStatus, error) {
 	file := filepath.Join(skillsDir, s.Name, "SKILL.md")
 	if _, err := os.Stat(file); os.IsNotExist(err) {
 		return SkillStatus{Name: s.Name, State: StateMissing, Path: file}, nil
@@ -210,7 +210,7 @@ func Remove(skillsDir string) ([]SkillStatus, error) {
 	skills := Skills()
 	out := make([]SkillStatus, 0, len(skills))
 	for _, s := range skills {
-		st, err := removeSkill(skillsDir, s)
+		st, err := RemoveSkill(skillsDir, s)
 		if err != nil {
 			return out, err
 		}
@@ -219,9 +219,9 @@ func Remove(skillsDir string) ([]SkillStatus, error) {
 	return out, nil
 }
 
-// removeSkill is Remove's decision for exactly one skill: only a marked,
+// RemoveSkill is Remove's decision for exactly one skill: only a marked,
 // un-edited copy is deleted, by name, with its sidecar.
-func removeSkill(skillsDir string, s Skill) (SkillStatus, error) {
+func RemoveSkill(skillsDir string, s Skill) (SkillStatus, error) {
 	dir := filepath.Join(skillsDir, s.Name)
 	file := filepath.Join(dir, "SKILL.md")
 
@@ -246,7 +246,7 @@ func removeSkill(skillsDir string, s Skill) (SkillStatus, error) {
 	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 		return SkillStatus{}, fmt.Errorf("removing %s: %w", file, err)
 	}
-	if err := os.Remove(filepath.Join(dir, shippedDigestFile)); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(filepath.Join(dir, ShippedDigestFile)); err != nil && !os.IsNotExist(err) {
 		return SkillStatus{}, fmt.Errorf("removing sidecar in %s: %w", dir, err)
 	}
 	// Best-effort: only an empty directory is dropped. Any companion
@@ -257,13 +257,13 @@ func removeSkill(skillsDir string, s Skill) (SkillStatus, error) {
 	return SkillStatus{Name: s.Name, State: StateRemoved, Path: file}, nil
 }
 
-// The sidecar records the digest of what WE last wrote, which is how a pack
-// upgrade is told apart from a user edit. It lives next to the skill file and
-// is deleted alongside it, by name, in Remove.
-const shippedDigestFile = ".watchtower-shipped"
+// ShippedDigestFile is the sidecar beside a skill file. It records the
+// digest of what WE last wrote, which is how a pack upgrade is told apart
+// from a user edit, and is deleted alongside the skill, by name, in Remove.
+const ShippedDigestFile = ".watchtower-shipped"
 
 func writeShippedDigest(dir, digest string) error {
-	return writeFileNoFollow(filepath.Join(dir, shippedDigestFile), []byte(digest+"\n"))
+	return writeFileNoFollow(filepath.Join(dir, ShippedDigestFile), []byte(digest+"\n"))
 }
 
 // ErrSymlinkInPlace means a file the installer writes (a SKILL.md, its
@@ -297,7 +297,7 @@ func writeFileNoFollow(p string, data []byte) error {
 }
 
 func readShippedDigest(dir string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(dir, shippedDigestFile))
+	b, err := os.ReadFile(filepath.Join(dir, ShippedDigestFile))
 	if os.IsNotExist(err) {
 		return "", nil
 	}

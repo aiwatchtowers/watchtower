@@ -1,7 +1,6 @@
-package devpack
+package codex
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,15 +10,9 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/devpack"
 	"watchtower/internal/sessionagent"
 )
-
-// ErrCodexNotFound means no codex binary could be resolved: neither
-// codex_path from config nor the binary lookup gave an absolute path to a
-// file. `workbench launch-args` turns it into exit code 3 and
-// {"error":"codex_not_found"}.
-var ErrCodexNotFound = errors.New("codex binary not found")
 
 // CodexMCPServerName is the MCP server name the workbench mounts in codex.
 // Codex names its tools mcp__<name with '-' as '_'>__<tool>.
@@ -60,7 +53,7 @@ func CodexHookSet(bin string) []CodexHook {
 		hooks = append(hooks, CodexHook{
 			Event:      r.Event,
 			Matcher:    r.Matcher,
-			Command:    shellQuote(bin) + " " + r.Subcommand,
+			Command:    devpack.ShellQuote(bin) + " " + r.Subcommand,
 			TimeoutSec: r.TimeoutSec,
 			Group:      r.Group,
 		})
@@ -112,11 +105,11 @@ func codexEventGroups(byGroup map[int][]CodexHook) string {
 func codexGroup(handlers []CodexHook) string {
 	hs := make([]string, 0, len(handlers))
 	for _, h := range handlers {
-		hs = append(hs, fmt.Sprintf(`{type="command",command=%s,timeout=%d}`, codex.TOMLString(h.Command), h.TimeoutSec))
+		hs = append(hs, fmt.Sprintf(`{type="command",command=%s,timeout=%d}`, TOMLString(h.Command), h.TimeoutSec))
 	}
 	matcher := ""
 	if m := handlers[0].Matcher; m != "" {
-		matcher = "matcher=" + codex.TOMLString(m) + ","
+		matcher = "matcher=" + TOMLString(m) + ","
 	}
 	return "{" + matcher + "hooks=[" + strings.Join(hs, ",") + "]}"
 }
@@ -130,17 +123,12 @@ func CodexMCPOverrides(bin string, workbenchID int64) []string {
 	key := "mcp_servers." + CodexMCPServerName + "."
 	args := []string{"mcp", "--workbench", strconv.FormatInt(workbenchID, 10), "--agent", "codex"}
 	return []string{
-		"-c", key + "command=" + codex.TOMLString(bin),
-		"-c", key + "args=" + codex.TOMLStringArray(args),
+		"-c", key + "command=" + TOMLString(bin),
+		"-c", key + "args=" + TOMLStringArray(args),
 		"-c", key + `default_tools_approval_mode="approve"`,
-		"-c", key + "env_vars=" + codex.TOMLStringArray([]string{codexSessionEnvVar}),
+		"-c", key + "env_vars=" + TOMLStringArray([]string{codexSessionEnvVar}),
 	}
 }
-
-// LaunchArgs is how the Desktop starts codex for a workbench terminal
-// session (sessionagent.LaunchArgs, which the codex adapter's start command
-// reads).
-type LaunchArgs = sessionagent.LaunchArgs
 
 // CodexLaunchArgs resolves the codex binary and builds its launch flags for
 // workbench workbenchID, with bin the watchtower binary the MCP server and the
@@ -148,17 +136,17 @@ type LaunchArgs = sessionagent.LaunchArgs
 // answer (an absolute path to a file). find returns ErrCodexNotFound (or any error) when it has none.
 // Args: the update check off, the MCP overrides, then the hook overrides (spec §4.2).
 // The caller appends `[resume <id>] -- <prompt>`.
-func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find func() (string, error)) (LaunchArgs, error) {
+func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find func() (string, error)) (devpack.LaunchArgs, error) {
 	codexBin, err := resolveCodexBinary(cfg, find)
 	if err != nil {
-		return LaunchArgs{}, err
+		return devpack.LaunchArgs{}, err
 	}
 	// The update notice takes Enter as consent to `npm install -g`, and the
 	// Desktop types owner answers into the TUI with Enter.
 	args := []string{"-c", codexNoUpdateCheck}
 	args = append(args, CodexMCPOverrides(bin, workbenchID)...)
 	args = append(args, CodexHookOverrides(CodexHookSet(bin))...)
-	return LaunchArgs{Binary: codexBin, PathPrepend: filepath.Dir(codexBin), Args: args}, nil
+	return devpack.LaunchArgs{Binary: codexBin, PathPrepend: filepath.Dir(codexBin), Args: args}, nil
 }
 
 func resolveCodexBinary(cfg *config.Config, find func() (string, error)) (string, error) {
@@ -170,8 +158,8 @@ func resolveCodexBinary(cfg *config.Config, find func() (string, error)) (string
 		return "", err
 	}
 	if !isAbsFile(p) {
-		// codex.FindBinary answers a bare "codex" when it finds nothing.
-		return "", fmt.Errorf("%w: lookup gave %q", ErrCodexNotFound, p)
+		// FindBinary answers a bare "codex" when it finds nothing.
+		return "", fmt.Errorf("%w: lookup gave %q", devpack.ErrCodexNotFound, p)
 	}
 	return p, nil
 }

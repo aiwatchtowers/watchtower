@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/sessionagent"
 )
 
 // The workbench skill is embedded apart from the generic pack: it only makes
@@ -169,7 +171,7 @@ type WorkbenchStatus struct {
 
 	// GroupPrompt: the skill a Claude Code session here reads — the
 	// current one, else the old one in a legacy folder — knows the
-	// group first prompt (skillKnowsGroupPrompt).
+	// group first prompt (SkillKnowsGroupPrompt).
 	GroupPrompt bool
 }
 
@@ -203,7 +205,7 @@ func FlowSkill() (name string, body []byte) {
 }
 
 // flowSkill wraps FlowSkill in the pack's Skill shape, so the preset goes
-// through the same DEV-04 decision (installSkill/planFor/removeSkill).
+// through the same DEV-04 decision (installSkill/planFor/RemoveSkill).
 func flowSkill() Skill {
 	name, body := FlowSkill()
 	sum := sha256.Sum256(body)
@@ -254,14 +256,14 @@ func WorkbenchMCPCommand(o WorkbenchInstallOptions) string {
 	args := o.mcpAddArgs()
 	quoted := make([]string, len(args))
 	for i, a := range args {
-		quoted[i] = shellQuote(a)
+		quoted[i] = ShellQuote(a)
 	}
-	return "cd " + shellQuote(o.Folder) + " && claude " + strings.Join(quoted, " ")
+	return "cd " + ShellQuote(o.Folder) + " && claude " + strings.Join(quoted, " ")
 }
 
 // mcpRemoveCommand is the manual removal of the registration named server.
 func mcpRemoveCommand(o WorkbenchInstallOptions, server string) string {
-	return "cd " + shellQuote(o.Folder) + " && claude mcp remove --scope local " + server
+	return "cd " + ShellQuote(o.Folder) + " && claude mcp remove --scope local " + server
 }
 
 // InstallWorkbench makes the folder ready for Claude Code: exclude lines
@@ -285,7 +287,7 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 	if err := o.validate(); err != nil {
 		return WorkbenchInstallReport{}, err
 	}
-	if !isDir(o.Folder) {
+	if !IsDir(o.Folder) {
 		return WorkbenchInstallReport{}, folderGone(o)
 	}
 	rep := WorkbenchInstallReport{MCPCommand: WorkbenchMCPCommand(o)}
@@ -294,7 +296,7 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 	// names the old registration too.
 	hadLegacyHooks, hooksErr := HasLegacyHooks(o.Folder, o.WorkbenchID)
 	legacySkillDir := filepath.Join(o.skillsDir(), LegacySkillName)
-	legacyFolder := hadLegacyHooks || exists(legacySkillDir)
+	legacyFolder := hadLegacyHooks || Exists(legacySkillDir)
 	var errs []error
 	var err error
 	if rep.Excluded, err = EnsureGitExclude(ctx, o.Folder, workbenchExcludeLines); err != nil {
@@ -315,17 +317,17 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
 	var errs []error
 	var err error
-	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
+	if err = SkillDirsInside(o.Folder, o.skillsDir(), o.CoreSkill(), o.FlowSkill(), legacySkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var pairErrs []error
-		rep.Skill, rep.Flow, rep.SingleFileLayout, pairErrs = installSkillPair(o.skillsDir(), o)
+		rep.Skill, rep.Flow, rep.SingleFileLayout, pairErrs = InstallSkillPair(o.skillsDir(), o)
 		errs = append(errs, pairErrs...)
-		if rep.LegacySkill, err = removeSkill(o.skillsDir(), legacySkill()); err != nil {
+		if rep.LegacySkill, err = RemoveSkill(o.skillsDir(), legacySkill()); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, []string{legacySkillExcludeLine})); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, GoneExcludeLines(o.Folder, []string{legacySkillExcludeLine})); err != nil {
 		errs = append(errs, err)
 	}
 	var hookErr error
@@ -353,7 +355,7 @@ func RemoveWorkbench(ctx context.Context, o WorkbenchInstallOptions) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
-	if !isDir(o.Folder) {
+	if !IsDir(o.Folder) {
 		return folderGone(o)
 	}
 	errs := removeWorkbenchSettings(o)
@@ -365,11 +367,11 @@ func RemoveWorkbench(ctx context.Context, o WorkbenchInstallOptions) error {
 		errs = append(errs, err)
 	}
 	if !errors.Is(skillsErr, ErrSymlinkOutsideFolder) {
-		removeIfEmpty(o.skillsDir())
-		removeIfEmpty(filepath.Join(o.Folder, ".claude"))
+		RemoveIfEmpty(o.skillsDir())
+		RemoveIfEmpty(filepath.Join(o.Folder, ".claude"))
 	}
 	lines := append(append([]string{}, workbenchExcludeLines...), legacySkillExcludeLine)
-	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, lines)); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, GoneExcludeLines(o.Folder, lines)); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -415,12 +417,12 @@ func refusedFileReported(reported []error, err error) bool {
 // and the pre-rename one —, unless the skills directory leads outside the
 // folder: then nothing is removed and that refusal is returned (PROJ-04).
 func removeWorkbenchSkills(o WorkbenchInstallOptions) error {
-	if err := skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
+	if err := SkillDirsInside(o.Folder, o.skillsDir(), o.CoreSkill(), o.FlowSkill(), legacySkill()); err != nil {
 		return err
 	}
 	var errs []error
-	for _, s := range []Skill{o.coreSkill(), o.flowSkill(), legacySkill()} {
-		if _, err := removeSkill(o.skillsDir(), s); err != nil {
+	for _, s := range []Skill{o.CoreSkill(), o.FlowSkill(), legacySkill()} {
+		if _, err := RemoveSkill(o.skillsDir(), s); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -433,16 +435,16 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 	if err := o.validate(); err != nil {
 		return WorkbenchStatus{}, err
 	}
-	if !isDir(o.Folder) {
+	if !IsDir(o.Folder) {
 		return WorkbenchStatus{}, folderGone(o)
 	}
 	ps := WorkbenchStatus{ClaudeFound: true}
 	var errs []error
 	var err error
-	if ps.Skill, err = statusSkill(o.skillsDir(), o.coreSkill()); err != nil {
+	if ps.Skill, err = StatusSkill(o.skillsDir(), o.CoreSkill()); err != nil {
 		errs = append(errs, err)
 	} else if o.OverlaysUnread {
-		ps.Skill = keptState(ps.Skill)
+		ps.Skill = KeptState(ps.Skill)
 	}
 	if ps.LegacySkill, err = statusLegacySkill(o.skillsDir()); err != nil {
 		errs = append(errs, err)
@@ -460,11 +462,11 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 	}
 	ps.MCP = ps.CurrentMCP || ps.LegacyMCP
 	ps.Legacy = ps.LegacyMCP || ps.LegacyHooks || ps.LegacySkill.State == StateUnchanged
-	ps.GroupPrompt = skillKnowsGroupPrompt(ps.Skill.Path)
+	ps.GroupPrompt = SkillKnowsGroupPrompt(ps.Skill.Path)
 	// The old skill is the one read only while the folder is legacy and has
 	// nothing newer — the Swift twin is WorkbenchInstallStatus.vocabulary.
 	if ps.Skill.State == StateMissing && ps.Legacy && ps.LegacySkill.State != StateMissing {
-		ps.GroupPrompt = skillKnowsGroupPrompt(ps.LegacySkill.Path)
+		ps.GroupPrompt = SkillKnowsGroupPrompt(ps.LegacySkill.Path)
 	}
 	return ps, errors.Join(errs...)
 }
@@ -475,14 +477,14 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 // testPromptsNameTheFoldersSkill): a skill that names it has rules for it.
 const groupPromptMarker = "Work on group #"
 
-// skillKnowsGroupPrompt reports whether the skill file at path names the
+// SkillKnowsGroupPrompt reports whether the skill file at path names the
 // group first prompt, so the Desktop may send it (board #476). It checks the
 // content, not the pack version: an owner-edited copy (PROJ-04) knows what it
 // says, and the rules' heading moved to the methodology preset in v10 while
 // the prompt stayed in the core skill. A missing file knows nothing (the
 // Desktop then sends the target prompt); an unreadable one has already
-// failed the status in statusSkill, which reports it.
-func skillKnowsGroupPrompt(path string) bool {
+// failed the status in StatusSkill, which reports it.
+func SkillKnowsGroupPrompt(path string) bool {
 	b, err := os.ReadFile(path)
 	return err == nil && bytes.Contains(b, []byte(groupPromptMarker))
 }
@@ -525,9 +527,9 @@ func statusHooks(o WorkbenchInstallOptions, ps *WorkbenchStatus) []error {
 }
 
 // statusLegacySkill is the pre-rename skill's state: StateUnchanged for our
-// un-edited copy (the one a resync removes), otherwise what statusSkill says.
+// un-edited copy (the one a resync removes), otherwise what StatusSkill says.
 func statusLegacySkill(skillsDir string) (SkillStatus, error) {
-	st, err := statusSkill(skillsDir, legacySkill())
+	st, err := StatusSkill(skillsDir, legacySkill())
 	if st.State == StateUpdated { // matches the sidecar we wrote: ours, as shipped
 		st.State = StateUnchanged
 	}
@@ -550,6 +552,12 @@ func (o WorkbenchInstallOptions) validate() error {
 
 func (o WorkbenchInstallOptions) skillsDir() string {
 	return filepath.Join(o.Folder, ".claude", "skills")
+}
+
+// CodexSkillsDir is the folder's Codex skills directory, .agents/skills,
+// where the Codex install keeps its copy of the workbench skills.
+func (o WorkbenchInstallOptions) CodexSkillsDir() string {
+	return filepath.Join(o.Folder, ".agents", "skills")
 }
 
 // bothMalformed: the second hook step hit the same malformed settings file
@@ -743,39 +751,50 @@ func mcpNameByte(b byte) bool {
 	return b == '-' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
-// goneExcludeLines are those of lines whose path no longer exists. A
+// GoneExcludeLines are those of lines whose path no longer exists. A
 // surviving path (an edited skill, the owner's own settings) keeps its line.
-func goneExcludeLines(folder string, lines []string) []string {
+func GoneExcludeLines(folder string, lines []string) []string {
 	var gone []string
 	for _, l := range lines {
-		if !exists(filepath.Join(folder, filepath.FromSlash(strings.TrimSuffix(l, "/")))) {
+		if !Exists(filepath.Join(folder, filepath.FromSlash(strings.TrimSuffix(l, "/")))) {
 			gone = append(gone, l)
 		}
 	}
 	return gone
 }
 
-// exists reports whether p is there at all (a dangling symlink counts).
-func exists(p string) bool {
+// Exists reports whether p is there at all (a dangling symlink counts).
+func Exists(p string) bool {
 	_, err := os.Lstat(p)
 	return !errors.Is(err, os.ErrNotExist)
 }
+
+// ErrCodexNotFound means no codex binary could be resolved: neither
+// codex_path from config nor the binary lookup gave an absolute path to a
+// file. `workbench launch-args` turns it into exit code 3 and
+// {"error":"codex_not_found"}.
+var ErrCodexNotFound = errors.New("codex binary not found")
+
+// LaunchArgs is how the Desktop starts codex for a workbench terminal
+// session (sessionagent.LaunchArgs, which the codex adapter's start command
+// reads).
+type LaunchArgs = sessionagent.LaunchArgs
 
 func folderGone(o WorkbenchInstallOptions) error {
 	return fmt.Errorf("workbench folder %s no longer exists; if it comes back, run 'watchtower integrate remove --workbench %d' (or, in that folder: claude mcp remove --scope local %s, and %s for a folder set up before the Workbench rename)",
 		o.Folder, o.WorkbenchID, WorkbenchMCPServerName, LegacyMCPServerName)
 }
 
-func isDir(p string) bool {
+// IsDir reports whether p is a directory (following a symlink).
+func IsDir(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
 }
 
-// removeIfEmpty drops a directory only when nothing is left in it.
-// skillDirsInside refuses the skills directory of the folder when a
+// SkillDirsInside refuses the skills directory of the folder when a
 // .claude/.agents, skills or skill directory link leads outside it
 // (ErrSymlinkOutsideFolder, PROJ-04): nothing is written or removed there.
-func skillDirsInside(folder, skillsDir string, skills ...Skill) error {
+func SkillDirsInside(folder, skillsDir string, skills ...Skill) error {
 	for _, s := range skills {
 		dir := filepath.Join(skillsDir, s.Name)
 		if _, err := dirInside(dir, dir, folder, leftoverSkill); err != nil {
@@ -785,15 +804,16 @@ func skillDirsInside(folder, skillsDir string, skills ...Skill) error {
 	return nil
 }
 
-func removeIfEmpty(dir string) {
+// RemoveIfEmpty drops a directory only when nothing is left in it.
+func RemoveIfEmpty(dir string) {
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
 		_ = os.Remove(dir)
 	}
 }
 
-// shellQuote single-quotes s unless it is made only of characters no POSIX
+// ShellQuote single-quotes s unless it is made only of characters no POSIX
 // shell treats specially.
-func shellQuote(s string) string {
+func ShellQuote(s string) string {
 	if s != "" && strings.IndexFunc(s, unsafeShellRune) < 0 {
 		return s
 	}
