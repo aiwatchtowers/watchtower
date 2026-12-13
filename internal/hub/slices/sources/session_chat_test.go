@@ -59,6 +59,10 @@ type chatRig struct {
 	live    map[int64]time.Time
 	active  bool
 	nudges  int
+	// liveRead is the source's Live (nil: no activity); liveCalls counts
+	// its calls.
+	liveRead  func(ctx context.Context, sessionID int64) (*sessionfeed.Live, error)
+	liveCalls int
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -85,6 +89,16 @@ func (r *chatRig) source(fetch ChatFetch, timing ChatTiming) *SessionChatSource 
 			r.calls = append(r.calls, itoa(int(id))+"/"+toolUseID)
 			r.mu.Unlock()
 			return fetch(ctx, id, toolUseID)
+		},
+		Live: func(ctx context.Context, id int64) (*sessionfeed.Live, error) {
+			r.mu.Lock()
+			r.liveCalls++
+			read := r.liveRead
+			r.mu.Unlock()
+			if read == nil {
+				return nil, nil
+			}
+			return read(ctx, id)
 		},
 		Liveness: func() Liveness {
 			r.mu.Lock()
@@ -234,9 +248,23 @@ func TestFeed05_UnlinkedPhoneDropsPayloadsForGood(t *testing.T) {
 func TestFeed05_MatchesKitFixtureKeys(t *testing.T) {
 	fixture := kitFixture(t, "workbench/session_chat.json")
 	_, main := encodeChatJSON(t, []sessionfeed.Entry{feedEntry(0, "hi")}, "")
-	assertWireShape(t, main, fixture, "agent_id", "partial")
+	assertWireShape(t, main, fixture, "agent_id", "partial", "activity")
 	if _, ok := main["agent_id"]; ok {
 		t.Fatal("the main feed carries agent_id")
+	}
+	// A live main chat carries activity, every key of it (and of current and
+	// latest, checked nested) in the fixture; a subagent's payload never.
+	r, src := liveRig(t, func() (*sessionfeed.Live, error) { return liveSnapshot(true), nil })
+	r.watch(7, "", "")
+	r.watch(7, "a1b2", "toolu_01a")
+	src.RunDue(context.Background())
+	liveMain := stored(t, src, "7")
+	assertWireShape(t, liveMain, fixture, "agent_id", "partial")
+	if _, ok := liveMain["activity"].(map[string]any); !ok {
+		t.Fatalf("a live main chat has no activity: %v", liveMain)
+	}
+	if _, ok := stored(t, src, "7-a1b2")["activity"]; ok {
+		t.Fatal("a subagent payload carries activity")
 	}
 	// partial marks a cold open's tail only: absent on a short chat and on
 	// the full payload of a long one.
@@ -249,7 +277,10 @@ func TestFeed05_MatchesKitFixtureKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	tail := decode(t, tailBytes)
-	assertWireShape(t, tail, fixture, "agent_id")
+	assertWireShape(t, tail, fixture, "agent_id", "activity")
+	if _, ok := tail["activity"]; ok {
+		t.Fatal("the tail carries activity")
+	}
 	if tail["partial"] != true || len(chatEntries(t, tail)) != ChatTailEntries {
 		t.Fatalf("tail partial %v, %d entries", tail["partial"], len(chatEntries(t, tail)))
 	}
