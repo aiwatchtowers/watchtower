@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -496,7 +497,11 @@ func applyEdit(t CurrentText, find, replace string) (string, bool) {
 		}
 		switch {
 		case t.Destination == DestCodexRulesAllow:
-			after = appendCodexRules(t.Text, replace)
+			d, err := codexRules()
+			if err != nil {
+				return "", false
+			}
+			after = d.CoachAppendRules(t.Text, replace)
 		case t.Text == "":
 			after = replace
 		case strings.HasSuffix(t.Text, "\n"):
@@ -515,7 +520,7 @@ func applyEdit(t CurrentText, find, replace string) (string, bool) {
 		after = t.Text[:i] + replace + t.Text[i+len(find):]
 	}
 	if lineDestinations[t.Destination] || t.Destination == DestSettingsAllow {
-		after = strings.Join(nonEmptyLines(after), "\n")
+		after = strings.Join(NonEmptyLines(after), "\n")
 	}
 	return after, true
 }
@@ -562,7 +567,7 @@ func ValidateAfter(t CurrentText, after string) error {
 			return err
 		}
 		total := 0
-		for _, line := range nonEmptyLines(after) {
+		for _, line := range NonEmptyLines(after) {
 			if err := prompts.ValidateAddition(line); err != nil {
 				return err
 			}
@@ -574,11 +579,11 @@ func ValidateAfter(t CurrentText, after string) error {
 		return nil
 	case DestSettingsAllow:
 		had := map[string]bool{}
-		for _, r := range nonEmptyLines(t.Text) {
+		for _, r := range NonEmptyLines(t.Text) {
 			had[r] = true
 		}
 		now := map[string]bool{}
-		for _, r := range nonEmptyLines(after) {
+		for _, r := range NonEmptyLines(after) {
 			now[r] = true
 			if !had[r] && !SafeAllowRule(r) {
 				return fmt.Errorf("allow rule %q is not a safe read, search, build or test command", r)
@@ -594,13 +599,17 @@ func ValidateAfter(t CurrentText, after string) error {
 		}
 		return nil
 	case DestCodexRulesAllow:
-		return validateCodexRules(t.Text, after)
+		d, err := codexRules()
+		if err != nil {
+			return err
+		}
+		return d.CoachValidateRules(t.Text, after)
 	case DestPackOverlay:
 		if !slices.Contains(devpack.PackSkillNames(), t.Skill) {
 			return fmt.Errorf("%s is not a Watchtower pack skill", t.Skill)
 		}
 		total := 0
-		for _, line := range nonEmptyLines(after) {
+		for _, line := range NonEmptyLines(after) {
 			if strings.ContainsRune(line, '\r') {
 				return errors.New("every overlay line must be one line")
 			}
@@ -635,6 +644,10 @@ var safeAllowVerbs = map[string]bool{
 	"cargo test": true, "npm test": true, "pytest": true,
 }
 
+// SafeAllowVerbs lists safeAllowVerbs, sorted; the Codex harness module's
+// rules table mirrors it.
+func SafeAllowVerbs() []string { return slices.Sorted(maps.Keys(safeAllowVerbs)) }
+
 // SafeAllowRule is whether rule is exactly Bash(<verb>:*) for a verb in
 // safeAllowVerbs. A bare Bash, any other tool and any other shape are refused.
 func SafeAllowRule(rule string) bool {
@@ -646,7 +659,8 @@ func SafeAllowRule(rule string) bool {
 	return ok && safeAllowVerbs[verb]
 }
 
-func nonEmptyLines(s string) []string {
+// NonEmptyLines is the trimmed non-blank lines of s.
+func NonEmptyLines(s string) []string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimSpace(l); l != "" {

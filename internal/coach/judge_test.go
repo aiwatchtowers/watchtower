@@ -440,10 +440,10 @@ func TestJudge_NoCutForCodexRulesAllow(t *testing.T) {
 	d := openDBs(t)
 	wb, _ := d.workbench(t, "a", 1)
 	d.steadyRuns(t, "codex", wb, 5, 5)
-	rule := CodexRuleLine([]string{"ls"})
+	rule := ruleLs
 	// The rules file is there and holds the added line: still no cut.
 	home := t.TempDir()
-	writeFile(t, filepath.Join(home, ".codex", codexRulesRel), rule+"\n")
+	writeFile(t, filepath.Join(home, ".codex", mustCodexRules().CoachRulesRel()), rule+"\n")
 	id := propose(t, d, db.CoachProposal{Destination: DestCodexRulesAllow, Signal: agentreport.SignalRepeatRuns, BeforeText: "", AfterText: rule + "\n"})
 	require.NoError(t, d.MarkCoachAccepted(id, rule+"\n", "", "", db.CoachBaseline{Value: fl(5), N: 6}, judgeDecided))
 	j, c, err := judge(d.DB, d.al, home, judgeDecided.Add(15*24*time.Hour), nil)

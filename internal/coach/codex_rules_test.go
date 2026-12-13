@@ -12,47 +12,26 @@ import (
 	"watchtower/internal/db"
 )
 
-func TestCodexSafeAllowTable_EqualsClaudeTable(t *testing.T) {
-	claude := map[string]bool{}
-	for v := range safeAllowVerbs {
-		claude[strings.Join(strings.Fields(v), " ")] = true
-	}
-	codex := map[string]bool{}
-	for _, p := range codexSafeAllowPatterns {
-		codex[strings.Join(p, " ")] = true
-	}
-	assert.Equal(t, claude, codex)
-	assert.Len(t, codexSafeAllowPatterns, len(codex), "no repeats")
-}
-
-func TestCodexRuleLine_Format(t *testing.T) {
-	// Codex's own serialization (execpolicy amend.rs): JSON tokens joined by ", ".
-	assert.Equal(t, `prefix_rule(pattern=["go", "test"], decision="allow")`, CodexRuleLine([]string{"go", "test"}))
-	assert.Equal(t, `prefix_rule(pattern=["cat"], decision="allow")`, CodexRuleLine([]string{"cat"}))
-}
-
-func TestCodexSafeAllowRule(t *testing.T) {
-	for _, p := range codexSafeAllowPatterns {
-		assert.True(t, CodexSafeAllowRule(CodexRuleLine(p)), p)
-	}
-	for _, l := range []string{
-		`prefix_rule(pattern=["rm"], decision="allow")`,
-		`prefix_rule(pattern=["go", "test", "-exec"], decision="allow")`,
-		`prefix_rule(pattern=["go", "test"], decision="prompt")`,
-		`prefix_rule(pattern=["go",  "test"], decision="allow")`,
-		` prefix_rule(pattern=["go", "test"], decision="allow")`,
-		`prefix_rule(pattern=["make"], decision="allow")`,
-		"",
-	} {
-		assert.False(t, CodexSafeAllowRule(l), l)
-	}
-}
-
 var (
-	ruleCat  = CodexRuleLine([]string{"cat"})
-	ruleLs   = CodexRuleLine([]string{"ls"})
+	ruleCat  = `prefix_rule(pattern=["cat"], decision="allow")`
+	ruleLs   = `prefix_rule(pattern=["ls"], decision="allow")`
 	ruleMake = `prefix_rule(pattern=["make"], decision="allow")`
 )
+
+// mustCodexRules is the Codex module's rules dialect, which register_test.go
+// registers for this test binary.
+func mustCodexRules() CodexRules {
+	d, err := codexRules()
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+// codexRulesPath is the Codex rules file below e's Codex home.
+func codexRulesPath(e Env) string {
+	return filepath.Join(e.codexHome(), mustCodexRules().CoachRulesRel())
+}
 
 func TestValidateAfter_CodexRulesOnlyGrow(t *testing.T) {
 	before := "# mine\n" + ruleMake + "\n" + ruleLs + "\n"
@@ -75,7 +54,7 @@ func TestValidateAfter_CodexRulesOnlyGrow(t *testing.T) {
 		require.Error(t, err, name)
 		assert.Equal(t, tc.want, err.Error(), name)
 	}
-	big := CurrentText{Destination: DestCodexRulesAllow, Text: "#" + strings.Repeat("x", claudeMDMaxBytes-len(ruleCat)) + "\n"}
+	big := CurrentText{Destination: DestCodexRulesAllow, Text: "#" + strings.Repeat("x", ClaudeMDMaxBytes-len(ruleCat)) + "\n"}
 	require.EqualError(t, ValidateAfter(big, big.Text+ruleCat+"\n"), "the Codex rules file would be over its size limit")
 	// A line glued to an unterminated last line is not a new line.
 	unterminated := CurrentText{Destination: DestCodexRulesAllow, Text: ruleMake}
@@ -94,7 +73,7 @@ func TestApplyEdit_CodexRulesAppendOnly(t *testing.T) {
 
 func rulesProposal(before, add string) db.CoachProposal {
 	return db.CoachProposal{Destination: DestCodexRulesAllow, BeforeText: before,
-		AfterText: appendCodexRules(before, add)}
+		AfterText: mustCodexRules().CoachAppendRules(before, add)}
 }
 
 func TestAccept_CodexRulesAppendsAndRollbackRemovesOnlyItsLines(t *testing.T) {
@@ -186,13 +165,6 @@ func TestAccept_CodexRulesStatusFailureRestoresBytes(t *testing.T) {
 	assert.Equal(t, original+"\n"+ruleCat+"\n", readFile(t, path))
 	require.NoError(t, w.undo())
 	assert.Equal(t, original, readFile(t, path), "byte for byte")
-}
-
-func TestRemoveCodexRules(t *testing.T) {
-	assert.Equal(t, "a\nb\n", removeCodexRules("a\n"+ruleCat+"\nb\n", []string{ruleCat}))
-	assert.Equal(t, "a\n", removeCodexRules("a\n"+ruleCat, []string{ruleCat}))
-	assert.Equal(t, ruleCat+"\n", removeCodexRules(ruleCat+"\n"+ruleCat+"\n", []string{ruleCat}), "one occurrence")
-	assert.Equal(t, "a\n", removeCodexRules("a\n", []string{ruleCat}), "missing line skipped")
 }
 
 func TestCodexRules_SymlinkedCodexHomeWorks(t *testing.T) {

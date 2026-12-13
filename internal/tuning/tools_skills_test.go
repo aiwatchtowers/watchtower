@@ -303,13 +303,13 @@ func TestGetAgentInstructions_HomeFiles(t *testing.T) {
 	put(t, filepath.Join(f.home, ".claude", "CLAUDE.md"), "Run tests.\n")
 	put(t, filepath.Join(f.home, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(go test:*)"]}}`)
 	put(t, filepath.Join(f.home, ".codex", "AGENTS.md"), "Be brief.\n")
-	put(t, filepath.Join(f.home, ".codex", "rules", "default.rules"), coach.CodexRuleLine([]string{"ls"})+"\n")
+	put(t, filepath.Join(f.home, ".codex", "rules", "default.rules"), `prefix_rule(pattern=["ls"], decision="allow")`+"\n")
 	rows := f.rows(t, "get_agent_instructions", `{}`)
 	for dest, want := range map[string]string{
 		coach.DestClaudeMDUser:      "Run tests.\n",
 		coach.DestSettingsAllow:     "Bash(go test:*)",
 		coach.DestCodexAgentsMDUser: "Be brief.\n",
-		coach.DestCodexRulesAllow:   coach.CodexRuleLine([]string{"ls"}) + "\n",
+		coach.DestCodexRulesAllow:   `prefix_rule(pattern=["ls"], decision="allow")` + "\n",
 	} {
 		r := find(rows, map[string]any{"destination": dest})
 		require.NotNil(t, r, dest)

@@ -16,7 +16,7 @@ import (
 
 // The owner's text files the coach edits besides ~/.claude/CLAUDE.md: the
 // Claude Code and Codex user skills and ~/.codex/AGENTS.md (spec §4.3). They
-// follow CLAUDE.md's rules — a regular UTF-8 file up to claudeMDMaxBytes, an
+// follow CLAUDE.md's rules — a regular UTF-8 file up to ClaudeMDMaxBytes, an
 // exact-text replace through an atomic write that re-reads the file just
 // before the rename — and also refuse a symlink at any folder between the
 // home root and the file. Errors name the destination label, never the path
@@ -236,14 +236,14 @@ func (f textFile) read(root, path string) (raw []byte, mode fs.FileMode, exists 
 	if !fi.Mode().IsRegular() {
 		return nil, 0, false, f.notRegular
 	}
-	if fi.Size() > claudeMDMaxBytes {
+	if fi.Size() > ClaudeMDMaxBytes {
 		return nil, 0, false, f.tooBig
 	}
 	raw, err = os.ReadFile(path)
 	if err != nil {
 		return nil, 0, false, settingsErr("reading "+f.label, err)
 	}
-	if len(raw) > claudeMDMaxBytes || !utf8.Valid(raw) {
+	if len(raw) > ClaudeMDMaxBytes || !utf8.Valid(raw) {
 		return nil, 0, false, f.tooBig
 	}
 	return raw, fi.Mode().Perm(), true, nil
@@ -324,7 +324,11 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 	case DestCodexAgentsMDUser:
 		return under(agentsMDKind, e.codexHome(), "AGENTS.md", true)
 	case DestCodexRulesAllow:
-		return under(codexRulesKind, e.codexHome(), codexRulesRel, false)
+		d, err := codexRules()
+		if err != nil {
+			return userFile{}, err
+		}
+		return under(codexRulesKind, e.codexHome(), d.CoachRulesRel(), false)
 	}
 	return userFile{}, errNotSupported
 }

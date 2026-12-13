@@ -94,7 +94,7 @@ func (a *Applier) linesStillHold(p db.CoachProposal) (bool, error) {
 		return false, err
 	}
 	added := linesAdded(p.BeforeText, p.AfterText)
-	left := countLines(added)
+	left := CountLines(added)
 	tagged := 0
 	for _, r := range rows {
 		if r.ProposalID != p.ID {
@@ -119,7 +119,7 @@ func (a *Applier) writeLines(p db.CoachProposal, after string, now time.Time) (w
 	if err != nil {
 		return written{}, err
 	}
-	want := countLines(nonEmptyLines(after))
+	want := CountLines(NonEmptyLines(after))
 	var kept, removed []lineRow
 	var removeIDs []int64
 	for _, r := range rows {
@@ -136,7 +136,7 @@ func (a *Applier) writeLines(p db.CoachProposal, after string, now time.Time) (w
 		have[strings.TrimSpace(r.Text)]++
 	}
 	var add []lineRow
-	for _, line := range nonEmptyLines(after) {
+	for _, line := range NonEmptyLines(after) {
 		if have[line] > 0 {
 			have[line]--
 			continue
@@ -173,12 +173,12 @@ func (a *Applier) restoreLines(p db.CoachProposal, now time.Time) error {
 		}
 		left[strings.TrimSpace(r.Text)]++
 	}
-	gone := countLines(nonEmptyLines(p.BeforeText))
-	for _, l := range nonEmptyLines(p.AfterText) {
+	gone := CountLines(NonEmptyLines(p.BeforeText))
+	for _, l := range NonEmptyLines(p.AfterText) {
 		gone[l]--
 	}
 	var add []lineRow
-	for _, l := range nonEmptyLines(p.BeforeText) {
+	for _, l := range NonEmptyLines(p.BeforeText) {
 		if gone[l] <= 0 {
 			continue
 		}
@@ -206,7 +206,7 @@ func (a *Applier) rerenderPack(skill string) (updated, drifted int) {
 		log.Printf("coach: re-rendering pack skill %s: %s", skill, logredact.Body([]byte(err.Error())))
 		return 0, 0
 	}
-	lines := nonEmptyLines(joinLines(rows))
+	lines := NonEmptyLines(joinLines(rows))
 	count := func(st devpack.State) {
 		switch st {
 		case devpack.StateUpdated:

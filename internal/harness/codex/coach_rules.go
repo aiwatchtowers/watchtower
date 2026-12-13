@@ -1,4 +1,4 @@
-package coach
+package codex
 
 import (
 	"encoding/json"
@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"watchtower/internal/coach"
 )
 
-// The Codex rules destination: <codexHome>/rules/default.rules, the file Codex
+// The Codex rules destination of the coach (coach.CodexRules): <codexHome>/rules/default.rules, the file Codex
 // itself appends an approved command's prefix_rule to. The coach only appends
 // lines from codexSafeAllowPatterns, the Codex form of safeAllowVerbs; Rollback
 // removes only the lines its proposal added.
@@ -23,10 +25,8 @@ import (
 // a rule Codex already appended is seen as present. A prefix_rule matches any
 // command that starts with the pattern's tokens, like Bash(<verb>:*).
 
-var errCodexRulesMissing = errors.New("the Codex rules file does not exist")
-
-// codexSafeAllowPatterns is safeAllowVerbs in Codex form; a test keeps the two
-// equal.
+// codexSafeAllowPatterns is coach.SafeAllowVerbs in Codex form; a test keeps
+// the two equal.
 var codexSafeAllowPatterns = [][]string{{"cat"}, {"ls"}, {"grep"}, {"head"}, {"tail"},
 	{"go", "test"}, {"go", "build"}, {"go", "vet"}, {"swift", "test"}, {"swift", "build"},
 	{"cargo", "test"}, {"npm", "test"}, {"pytest"}}
@@ -58,13 +58,6 @@ func CodexSafeAllowRule(line string) bool { return codexSafeAllowLines[line] }
 // codexRulesRel is the rules file below the Codex home.
 var codexRulesRel = filepath.Join("rules", "default.rules")
 
-// codexRulesPath is <codexHome>/rules/default.rules.
-func codexRulesPath(e Env) string { return filepath.Join(e.codexHome(), codexRulesRel) }
-
-var codexRulesKind = textFile{label: "default.rules", tmp: ".default.rules.coach-*",
-	notRegular: fmt.Errorf("default.rules %w", errUnsafeFile), tooBig: fmt.Errorf("default.rules %w", errUnsafeFile),
-	changed: errors.New("default.rules changed while it was being written"), missing: errCodexRulesMissing}
-
 // appendCodexRules is text with the lines of add appended, each
 // newline-terminated as Codex appends them.
 func appendCodexRules(text, add string) string {
@@ -79,7 +72,7 @@ func appendCodexRules(text, add string) string {
 // statement is invalid Starlark) the file does not have yet; blank lines are
 // allowed.
 func validateCodexRules(before, after string) error {
-	if len(after) > claudeMDMaxBytes {
+	if len(after) > coach.ClaudeMDMaxBytes {
 		// The reader refuses a bigger file, which would block the undo and Rollback.
 		return errors.New("the Codex rules file would be over its size limit")
 	}
@@ -100,7 +93,7 @@ func validateCodexRules(before, after string) error {
 	if len(lines) == 0 {
 		return errors.New("the Codex rules already have every rule")
 	}
-	have := countLines(nonEmptyLines(before))
+	have := coach.CountLines(coach.NonEmptyLines(before))
 	for _, l := range lines {
 		if have[l] > 0 {
 			return errors.New("the Codex rules already have every rule")
@@ -123,4 +116,20 @@ func removeCodexRules(text string, rules []string) string {
 		}
 	}
 	return strings.Join(lines, "")
+}
+
+// CoachRulesRel is codexRulesRel (coach.CodexRules).
+func (module) CoachRulesRel() string { return codexRulesRel }
+
+// CoachAppendRules is appendCodexRules (coach.CodexRules).
+func (module) CoachAppendRules(text, add string) string { return appendCodexRules(text, add) }
+
+// CoachValidateRules is validateCodexRules (coach.CodexRules).
+func (module) CoachValidateRules(before, after string) error {
+	return validateCodexRules(before, after)
+}
+
+// CoachRemoveRules is removeCodexRules (coach.CodexRules).
+func (module) CoachRemoveRules(text string, rules []string) string {
+	return removeCodexRules(text, rules)
 }
