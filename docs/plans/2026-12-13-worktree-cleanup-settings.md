@@ -20,7 +20,8 @@
   - With no owner, it takes the strictest mode across the repository's workbenches and the **union** of their cache lists.
   - Strictest is `leave` > `caches_only` > `remove_merged`.
   - Under the union, a detected kind is off only if every workbench switched it off, and an added path counts if any workbench lists it.
-  - Several owners in different workbenches use the same strictest-mode and union rule.
+  - Owners in several workbenches likewise take the strictest of their modes and the union of their lists (D12).
+- The mode is re-read in every re-check, the cache prune's `mayPrune` included. A switch to `leave` stops the next prune; `caches_only` still prunes caches.
 - The new reason code is exactly `cleanup_setting`. It goes in `closeGroups` under `GroupKeptOnPurpose`. `leftWork` treats it as may-change.
 - Detected kinds:
   - unchanged: `.build` (proof `workspace-state.json` inside) and `DerivedData` (proof by content, any name);
@@ -60,7 +61,7 @@
 | T4 | F6, F10, F13, F18, P2, P3, P4, P5, P5a, P5c, P6, P7 |
 | T5 | F14, F15, P19, P25 |
 | T6 | F4, F16, P16, P17, P18 |
-| T7 | F2, F3, P13, P15, P26, P27 |
+| T7 | F2, F3, P13, P15, P26, P27, the §4.5 empty state and "not detected now" |
 | T8 | docs, the amendment, and the README row (spec §10, §11) |
 
 A row whose tests span several tasks (P13, F2, F14, P16, P17, P21) is owned by the task that finishes it. Each test is written in the task named after it in the steps below.
@@ -211,7 +212,7 @@ func (b *builder) cacheSet(w worktree) CacheSet                  // T3: the requ
 **Depends on:** Task 3
 
 **Files:**
-- Modify: `internal/sessioncleanup/plan.go` (`Request.keepWorktrees`, `settingsOf`), `auto.go` (`sessionPart` skips `leave` without saving a result, `autoApply` sets keep, `leftWork`), `repopass.go` (`passRepo.workbenchIDs []int64`, `passCandidates` drops `leave`, `passBatch` sets keep, `finishPending` only when all workbenches are `remove_merged`), `apply.go` (the removal re-check), `reasons.go` (the reason and `closeGroups`)
+- Modify: `internal/sessioncleanup/plan.go` (`Request.keepWorktrees`, `settingsOf`), `builds.go` (`mayPrune` refuses when the fresh `settingsOf(w)` mode is `leave` and the pass is automatic: the prune stops as `check_failed`, "the workbench's cleanup setting changed"), `auto.go` (`sessionPart` skips `leave` without saving a result, `autoApply` sets keep, `leftWork`), `repopass.go` (`passRepo.workbenchIDs []int64`, `passCandidates` drops `leave`, `passBatch` sets keep, `finishPending` only when all workbenches are `remove_merged`), `apply.go` (the removal re-check), `reasons.go` (the reason and `closeGroups`)
 - Modify (compile only): `followups_test.go`, `pending_test.go` (`passRepo{…}` literals)
 - Regenerate: `internal/sessioncleanup/testdata/reason_codes.json` (`-update`), `outcome_groups.json`
 - Modify Swift: `WatchtowerDesktop/Sources/WatchtowerCore/Services/SessionAutoCleanupOutcome.swift`, `SessionCleanupPresentation.swift`, `WatchtowerKit/Sources/WatchtowerKit/Workbench/CleanupReasonText.swift`
@@ -235,11 +236,12 @@ func (b *builder) settingsOf(w worktree) (mode db.WorktreeCleanupMode, set Cache
   - `TestProj18_OwnersInTwoWorkbenchesTakeTheStrictest`.
   - `TestProj18_PendingBranchesWaitOutsideRemoveMerged`.
   - `TestProj18_ModeChangedMidApplyStopsTheNextStep`: the `Store` flips to `leave` before the second removal. The second item is `check_failed` with detail "the workbench's cleanup setting changed", and the rest are `not_attempted`.
+  - `TestProj18_ModeChangedMidApplyStopsTheNextPrune`: in the session part, the fake `Store` flips to `leave` after the first `mayPrune`. The second cache folder stays outside trash and the prune reports `check_failed`. A flip to `caches_only` instead lets both prunes go.
   - `TestProj18_SettingsReadFailureRemovesNothing`.
   - `TestProj18_OwnerReadFailureUsesNoSettings`.
   - `TestProj18_LeaveOverTheWindowIsCleanedByTheRepositoryPass`: an owner ended 20 days ago, the mode was `leave` and then `remove_merged`, and the worktree is 72 h idle under `.claude/worktrees`. The repository pass removes it.
   - `TestLeftWork_CleanupSettingIsRetried`.
-- [ ] **Step 2: Run them to make sure they fail.** Run `go test ./internal/sessioncleanup -run 'TestProj18_(CachesOnly|LeaveEverything|LeaveOver|ExplicitDelete|ApplyClose|SweepIgnores|OwnedWorktree|UnownedWorktree|OwnersInTwo|PendingBranchesWait|ModeChanged|SettingsReadFailureRemoves|OwnerReadFailure)|TestLeftWork_CleanupSetting'`. Expected: FAIL.
+- [ ] **Step 2: Run them to make sure they fail.** Run `go test ./internal/sessioncleanup -run 'TestProj18_(CachesOnly|LeaveEverything|LeaveOver|ExplicitDelete|ApplyClose|SweepIgnores|OwnedWorktree|UnownedWorktree|OwnersInTwo|PendingBranchesWait|ModeChangedMidApply|SettingsReadFailureRemoves|OwnerReadFailure)|TestLeftWork_CleanupSetting'`. Expected: FAIL.
 - [ ] **Step 3: Implement** to the spec §3.1 and §4.2. Add `cleanup_setting` to `closeGroups` and run `go test ./internal/sessioncleanup -run TestReasonCodesFixture -update`. Then hand-add the code to `outcome_groups.json` and give it the group `kept_on_purpose` in the Swift and Kit tables. Desktop words: "Kept by this workbench's cleanup setting".
 - [ ] **Step 4: Run the guards.** Each must PASS.
   - `go test ./internal/sessioncleanup ./internal/daemon`
@@ -319,7 +321,8 @@ Behaviour:
 
 **Files:**
 - Modify: `WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+PageScreen.swift` (`ProjectSetupSection.worktrees` between `.board` and `.watchman`), `WatchtowerDesktop/Sources/Views/Workbench/ProjectSetupScreen.swift` (stack the new section), `WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift`
-- Create: `WatchtowerDesktop/Sources/Views/Workbench/ProjectSetupWorktreesSection.swift`, `WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+WorktreeCleanup.swift`, `WatchtowerDesktop/Sources/WatchtowerCore/Models/WorktreeCleanupSettings.swift` (Decodable for the T5 JSON), `WatchtowerDesktop/Tests/WorktreeCleanupSettingsTests.swift`
+- Create: `WatchtowerDesktop/Sources/Views/Workbench/ProjectSetupWorktreesSection.swift`, `WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+WorktreeCleanup.swift`, `WatchtowerDesktop/Sources/WatchtowerCore/Models/WorktreeCleanupSettings.swift` (Decodable for the T5 JSON), `WatchtowerDesktop/Tests/WorktreeCleanupSettingsTests.swift`, `WatchtowerDesktop/Tests/DesignShots/DesignShotFixtures+WorktreeCleanup.swift` (fixtures on `acme`: detected and added rows, an empty list, and an off row not detected now)
+- Modify: `WatchtowerDesktop/Tests/DesignShots/DesignShotCatalog.swift` (register the three shots, per `docs/design/desktop-style-guide.md` "See your screen")
 - Modify test: `WatchtowerDesktop/Tests/ProjectSetupScreenTests.swift` (rename `testTheThreeSectionsInOrder` to `testTheFourSectionsInOrder`, asserting `[.workflow, .board, .worktrees, .watchman]`)
 
 **Interfaces:**
@@ -340,10 +343,12 @@ Behaviour:
   - `testReopenShowsTheStoredState`.
   - `testDiskLineShowsPartial`: "≥".
   - `testDiskLineLoadsLazilyAndShowsPartial`: loaded after settings, cancelled on leave.
+  - `testEmptyListShowsTheMockupText`: with no rows, the text is exactly "No cache folders found in this project's files. Add one if your build leaves one."
+  - `testOffRowNotDetectedReadsNotDetectedNow`: an off row with `detected: false` shows "not detected now".
   - The three mode captions equal the Global Constraints strings.
 - [ ] **Step 2: Run them to make sure they fail.** Run `make test-swift FILTER='ProjectSetupScreenTests|WorktreeCleanupSettingsTests'`. Expected: FAIL.
 - [ ] **Step 3: Implement** from the DesignKit `SettingsSection`/`SettingRow`, following the approved mockup (`docs/design/mockups/worktree-cleanup/`) with the §8.2 captions. Writes are not optimistic: the state is replaced by the returned JSON.
-- [ ] **Step 4: Run** `make test-swift FILTER='ProjectSetupScreenTests|WorktreeCleanupSettingsTests'`, then `make lint-swift`. Expected: PASS. Then run `make desktop-shots DESKTOP_SHOTS=<scratch dir>` and compare the section with the mockup.
+- [ ] **Step 4: Run** `make test-swift FILTER='ProjectSetupScreenTests|WorktreeCleanupSettingsTests'`, then `make lint-swift`. Expected: PASS. Then run `make desktop-shots DESKTOP_SHOTS=<scratch dir>`, open the light and dark PNGs of the three shots, and compare them with the mockup.
 - [ ] **Step 5:** Commit with `feat(desktop): Worktrees section in Project setup (#2987)`.
 
 ### Task 8: Docs, guide and the PROJ-18 amendment
