@@ -419,7 +419,7 @@ func fullStartFreshWorkspace(t *testing.T) keyWorkspace {
 	w.writeEncrypted(t, dbkey.NewStore(kc), "watchtower.db", "agentlog.db")
 	for _, name := range []string{
 		"watchtower.db-wal", "watchtower.db-shm", "agentlog.db-wal", "agentlog.db-shm",
-		dbkey.RecoveryFile, dbkey.DevKeyFile,
+		dbkey.PendingFile, dbkey.RecoveryFile, dbkey.DevKeyFile,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(w.dir, name), []byte(name), 0o600))
 	}
@@ -484,4 +484,40 @@ func TestStartFresh_ResumesAfterAPartWayFailure(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(w.dir, name))
 		assert.FileExists(t, filepath.Join(w.dir, name+".unreadable-"+startFreshStamp))
 	}
+}
+
+// TestStartFresh_SetsAsidePendingSidecar: a pending sidecar whose key still
+// loads goes with the database, so the next creating open mints a clean key
+// instead of promoting the old pending one.
+func TestStartFresh_SetsAsidePendingSidecar(t *testing.T) {
+	w := newKeyWorkspace(t)
+	kc := w.macWorkspace(t)
+	kc.Wipe()
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	startFreshSeams(t, false)
+	// A pending key with live Keychain items, as a creation that crashed
+	// before its commit leaves it.
+	otherDir := t.TempDir()
+	p, err := dbkey.NewStore(kc).Mint(otherDir)
+	require.NoError(t, err)
+	pendingID := p.Sidecar().KeyID
+	pending, err := os.ReadFile(filepath.Join(otherDir, dbkey.PendingFile))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(w.dir, dbkey.PendingFile), pending, 0o600))
+
+	code, stdout, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, `"dbkey.json.pending.unreadable-`+startFreshStamp+`"`)
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.PendingFile))
+	setAside, err := os.ReadFile(filepath.Join(w.dir, dbkey.PendingFile+".unreadable-"+startFreshStamp))
+	require.NoError(t, err)
+	assert.Equal(t, pending, setAside)
+
+	key, err := dbkey.NewStore(kc).ForNew(w.dir)
+	require.NoError(t, err)
+	clear(key)
+	sc, err := dbkey.ReadSidecar(w.dir)
+	require.NoError(t, err)
+	assert.NotEqual(t, pendingID, sc.KeyID, "a clean key, not the old pending one")
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.PendingFile))
 }

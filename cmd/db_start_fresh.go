@@ -27,8 +27,8 @@ var dbStartFreshCmd = &cobra.Command{
 	Short: "Set aside a database this Mac can't unlock, so Watchtower starts empty",
 	Long: `Sets aside the workspace's database when this Mac cannot unlock it (its
 key is missing, or the key does not open it): watchtower.db, agentlog.db,
-their -wal/-shm files and the key files (dbkey.json, dbkey.recovery,
-dbkey.dev) are renamed to <name>.unreadable-<UTC time> in the same folder.
+their -wal/-shm files and the key files (dbkey.json, dbkey.json.pending,
+dbkey.recovery, dbkey.dev) are renamed to <name>.unreadable-<UTC time> in the same folder.
 Nothing is deleted: the set-aside database still opens later with its key or
 its recovery phrase. Watchtower then starts empty. A run stopped part-way
 is finished by running it again.
@@ -180,14 +180,16 @@ func needsStartFresh(path string) error {
 
 // startFreshFiles are the names Start fresh sets aside, when present, in
 // order: agentlog.db with its WAL and shared-memory files, the key files
-// (the recovery file and a dev key file go with the database they open),
+// (the recovery file, a dev key file and a pending sidecar go with the
+// database they open; a pending one left behind would hand the next
+// creating open the old key),
 // then watchtower.db's WAL and shared-memory files and watchtower.db itself
 // last. Until that last rename the workspace still reads as needing Start
 // fresh (needsStartFresh answers not_needed once watchtower.db is gone), so
 // a run that stops part-way is finished by a re-run.
 var startFreshFiles = []string{
 	"agentlog.db", "agentlog.db-wal", "agentlog.db-shm",
-	dbkey.SidecarFile, dbkey.RecoveryFile, dbkey.DevKeyFile,
+	dbkey.SidecarFile, dbkey.PendingFile, dbkey.RecoveryFile, dbkey.DevKeyFile,
 	"watchtower.db-wal", "watchtower.db-shm", "watchtower.db",
 }
 

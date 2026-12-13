@@ -973,24 +973,27 @@ func TestStatus_OtherKeys(t *testing.T) {
 		setAsideID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		staleID    = "cccccccccccccccccccccccccccccccc"
 		strayID    = "11111111111111111111111111111111"
+		pendingID  = "dddddddddddddddddddddddddddddddd"
 	)
 	dir := t.TempDir()
 	s, f := newMacStore(t)
 	seedMac(t, f, dir, testKeyID)
-	for _, id := range []string{setAsideID, staleID, strayID} {
+	for _, id := range []string{setAsideID, staleID, strayID, pendingID} {
 		seedMacItems(t, f, id, dbkey.KeyLen)
 	}
 	writeFile(t, dir, dbkey.SidecarFile+".unreadable-"+fixedStamp, sidecarJSON(t, setAsideID, dbkey.KindMac))
 	writeFile(t, dir, dbkey.SidecarFile+".stale-"+fixedStamp, sidecarJSON(t, staleID, dbkey.KindMac))
+	writeFile(t, dir, dbkey.PendingFile+".unreadable-"+fixedStamp, sidecarJSON(t, pendingID, dbkey.KindMac))
 	n := len(f.Calls())
 
 	st := s.Status(dir)
-	want := []dbkey.OtherKey{{KeyID: strayID}, {KeyID: setAsideID, SetAside: true}, {KeyID: staleID, SetAside: true}}
+	want := []dbkey.OtherKey{{KeyID: strayID}, {KeyID: setAsideID, SetAside: true}, {KeyID: staleID, SetAside: true},
+		{KeyID: pendingID, SetAside: true}}
 	if !slices.Equal(st.OtherKeys, want) || st.Keychain != "ok" {
 		t.Fatalf("Status = %+v, want other keys %+v and keychain ok", st, want)
 	}
 	for _, c := range f.Calls()[n:] {
-		for _, id := range []string{setAsideID, staleID, strayID} {
+		for _, id := range []string{setAsideID, staleID, strayID, pendingID} {
 			if strings.HasSuffix(c, id) {
 				t.Fatalf("Status touched another key: %s", c)
 			}
