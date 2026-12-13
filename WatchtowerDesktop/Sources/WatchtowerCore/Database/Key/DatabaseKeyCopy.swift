@@ -1,7 +1,7 @@
 /// The key screen's and the Start fresh confirm's text, copied from spec
-/// §8.1 (canonical: where another source differs, §8.1 wins). The recovery
-/// sheet, Settings → System → Database, the Prepare sheet and the Home card
-/// bring their own text with their screens.
+/// §8.1 (canonical: where another source differs, §8.1 wins), and the Enter
+/// recovery phrase sheet's. Settings → System → Database, the Prepare sheet
+/// and the Home card bring their own text with their screens.
 package enum DatabaseKeyCopy {
     // MARK: - Key screen titles
 
@@ -57,4 +57,17 @@ package enum DatabaseKeyCopy {
     /// database aside.
     package static let startFreshConfirmButton = "Start Fresh"
     package static let cancelButton = "Cancel"
+
+    // MARK: - Enter recovery phrase sheet
+
+    package static let recoverySheetTitle = "Enter your recovery phrase"
+    package static let recoveryPhraseHint = "24 letters and digits, in six groups of four"
+    package static let unlockButton = "Unlock"
+    /// The working state's line, beside its spinner.
+    package static let unlockingLine = "Unlocking…"
+    package static let unlockedTitle = "Unlocked"
+    package static let unlockedBody = "Your accounts keep working. Pair your iPhone again in Settings → Mobile. "
+        + "Your recovery phrase still works with copies of this folder: once you've moved, make a new one or "
+        + "forget it in Settings → System → Database."
+    package static let continueButton = "Continue"
 }

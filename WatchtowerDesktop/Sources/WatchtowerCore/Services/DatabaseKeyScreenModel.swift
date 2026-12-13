@@ -1,12 +1,14 @@
 import Foundation
 
-/// What the key screen shows for one `DatabaseKeyFailure` (spec §8, §8.1:
-/// canonical text, default buttons and layout). Pure: the view renders it,
-/// AppState runs its actions. This is the variant without a usable recovery
-/// file; the recovery variants come with Enter recovery phrase….
+/// What the key screen shows for one `DatabaseKeyFailure` and the
+/// workspace's recovery file (spec §8, §8.1: canonical text, default buttons
+/// and layout). Pure: the view renders it, AppState runs its actions.
 package struct DatabaseKeyScreenModel: Equatable, Sendable {
     /// A key screen button.
     package enum Action: Hashable, Sendable {
+        /// Opens the Enter recovery phrase sheet; only for a missing key
+        /// with a recovery file that matches the sidecar.
+        case enterRecoveryPhrase
         /// Sets the database aside (`watchtower db start-fresh`), after the
         /// confirm; only when the key is lost.
         case startFresh
@@ -21,6 +23,7 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
 
         package var title: String {
             switch self {
+            case .enterRecoveryPhrase: DatabaseKeyCopy.enterRecoveryPhraseButton
             case .startFresh: DatabaseKeyCopy.startFreshButton
             case .checkAgain: DatabaseKeyCopy.checkAgainButton
             case .tryAgain: DatabaseKeyCopy.tryAgainButton
@@ -56,9 +59,26 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
     /// The button Return presses.
     package let defaultAction: Action
 
-    package init(failure: DatabaseKeyFailure) {
+    /// `recovery` is the workspace's `dbkey.recovery` (read once per screen
+    /// appearance and on Check Again). It shapes only the `.keyMissing`
+    /// variant: a key that loads but does not open the file (`.wrongKey`) is
+    /// not helped by the phrase.
+    package init(failure: DatabaseKeyFailure, recovery: RecoveryFileState = .absent) {
         switch failure {
-        case .keyMissing, .wrongKey:
+        case .keyMissing:
+            title = DatabaseKeyCopy.keyLostTitle
+            secondary = nil
+            switch recovery {
+            case .ready:
+                body = DatabaseKeyCopy.recoveryFileReadyBody
+                actions = [.enterRecoveryPhrase, .startFresh, .quit]
+                defaultAction = .enterRecoveryPhrase
+            case .absent, .corrupt, .otherKey:
+                body = Self.lostKeyBody(recovery)
+                actions = [.startFresh, .checkAgain, .quit]
+                defaultAction = .checkAgain
+            }
+        case .wrongKey:
             title = DatabaseKeyCopy.keyLostTitle
             body = DatabaseKeyCopy.noRecoveryFileBody
             secondary = nil
@@ -88,6 +108,15 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
             secondary = nil
             actions = [.tryAgain, .reportProblem, .quit]
             defaultAction = .tryAgain
+        }
+    }
+
+    /// The lost-key body when the phrase cannot be entered.
+    private static func lostKeyBody(_ recovery: RecoveryFileState) -> String {
+        switch recovery {
+        case .corrupt: DatabaseKeyCopy.recoveryFileDamagedBody
+        case .otherKey: DatabaseKeyCopy.recoveryFileOtherDatabaseBody
+        case .absent, .ready: DatabaseKeyCopy.noRecoveryFileBody
         }
     }
 }

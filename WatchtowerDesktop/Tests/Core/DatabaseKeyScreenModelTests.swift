@@ -91,6 +91,56 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         }
     }
 
+    // MARK: - The recovery file (Task 14)
+
+    private static let recoveryStates: [RecoveryFileState] = [
+        .absent, .ready(createdAt: "2026-12-12T10:00:00Z"), .corrupt, .otherKey
+    ]
+
+    /// A missing key: the buttons, default and body follow the recovery file.
+    func testKeyMissingVariantsPerRecoveryFile() {
+        let expected: [(RecoveryFileState, [Action], Action, String)] = [
+            (.ready(createdAt: "2026-12-12T10:00:00Z"), [.enterRecoveryPhrase, .startFresh, .quit], .enterRecoveryPhrase,
+             "The key that opens it stays on the Mac that created it. Enter the recovery phrase you made on your old Mac."),
+            (.absent, [.startFresh, .checkAgain, .quit], .checkAgain, DatabaseKeyCopy.noRecoveryFileBody),
+            (.corrupt, [.startFresh, .checkAgain, .quit], .checkAgain,
+             "This folder's recovery file is damaged and can't be used. If your old Mac still works, make a new "
+                + "recovery phrase there and move again. Otherwise, start fresh."),
+            (.otherKey, [.startFresh, .checkAgain, .quit], .checkAgain,
+             "This folder's recovery file belongs to a different Watchtower database. If your old Mac still works, "
+                + "make a new recovery phrase there and move again. Otherwise, start fresh.")
+        ]
+        for (recovery, actions, defaultAction, body) in expected {
+            let model = DatabaseKeyScreenModel(failure: .keyMissing, recovery: recovery)
+            XCTAssertEqual(model.title, "Watchtower can't unlock its database on this Mac.", "\(recovery)")
+            XCTAssertEqual(model.actions, actions, "\(recovery)")
+            XCTAssertEqual(model.defaultAction, defaultAction, "\(recovery)")
+            XCTAssertEqual(model.body, body, "\(recovery)")
+        }
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .keyMissing), DatabaseKeyScreenModel(failure: .keyMissing, recovery: .absent))
+    }
+
+    /// Enter recovery phrase only for a missing key with a ready file: a
+    /// wrong key is not helped by the phrase, and the other failures ignore
+    /// the file.
+    func testEnterRecoveryPhraseOnlyWithAReadyFileAndAMissingKey() {
+        for failure in Self.allFailures {
+            for recovery in Self.recoveryStates {
+                let model = DatabaseKeyScreenModel(failure: failure, recovery: recovery)
+                let offers = model.actions.contains(.enterRecoveryPhrase)
+                let isReady = if case .ready = recovery { true } else { false }
+                XCTAssertEqual(offers, failure == .keyMissing && isReady, "\(failure) \(recovery)")
+                if failure != .keyMissing {
+                    XCTAssertEqual(model, DatabaseKeyScreenModel(failure: failure), "\(failure) \(recovery)")
+                }
+            }
+        }
+    }
+
+    func testEnterRecoveryPhraseTitle() {
+        XCTAssertEqual(Action.enterRecoveryPhrase.title, "Enter recovery phrase…")
+    }
+
     // MARK: - db start-fresh --json
 
     func testDecodesTheSuccessLine() {
