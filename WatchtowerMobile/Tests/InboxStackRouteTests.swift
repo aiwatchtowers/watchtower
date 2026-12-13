@@ -15,6 +15,8 @@ final class InboxStackRouteTests: XCTestCase {
         XCTAssertEqual(NowStackScreen.resolve(SessionRoute(id: 12)), .session(12))
         XCTAssertEqual(NowStackScreen.resolve(chat), .sessionChat(chat))
         XCTAssertEqual(NowStackScreen.resolve(BoardTargetRoute(id: 400)), .boardTarget(400))
+        XCTAssertEqual(NowStackScreen.resolve(UsageRoute()), .usage)
+        XCTAssertNil(NowStackScreen.resolve(AppsRoute.usage), "the Apps tile's route is on the Apps stack")
         XCTAssertNil(NowStackScreen.resolve(InboxRoute.folder(1)), "the Inbox maps its own routes")
         XCTAssertNil(NowStackScreen.resolve(InboxRoute.card("c1")))
         XCTAssertNil(NowStackScreen.resolve(InboxRoute.notDelivered), "Not delivered is mapped once, by the Inbox's own routes")
