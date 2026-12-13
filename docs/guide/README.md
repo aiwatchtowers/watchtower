@@ -88,6 +88,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Methodology](features/workbench/methodology.md) — the workflow file, **Project Setup…** and the ask guard that shape how agents work
 - [Your instructions](features/workbench/instructions.md) — standing directions for every agent and AI chat (`remember:` adds one from a chat), a target procedure, and suggestions from what you repeat
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
+- [Agent browser](features/workbench/agent-browser.md) — let a session's agent work on the websites you allow, in its own Chrome, and see what it did
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
 - [Tuning session](features/tuning-session.md) — press Tune to start an agent session that finds why your agents or Watchtower's prompts cost or fail, and accept the edits it proposes to a prompt, skill or instruction file
@@ -99,6 +100,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 ## Automations & AI
 
 - [Chats](features/ai-chat.md) — ask the assistant about your work or about Watchtower, from its tab or with ⌘/ over any tab; attach files, organize chats into projects
+- [Lists, links and long pastes](features/ai-chat-composer.md) — list continuation, link and paste chips in every chat's message box
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
 - [Writing and changing things from Chats](features/ai-chat-actions.md) — proposals you approve: tasks, Jira, Slack messages, Confluence edits, automation drafts

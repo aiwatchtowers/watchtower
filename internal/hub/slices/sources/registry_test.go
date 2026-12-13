@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -51,10 +52,21 @@ func TestAllowedAddsCalendarTranscriptsAndRecordingJobs(t *testing.T) {
 	got := registryKinds(t, policy.MobileAllowed)
 	want := append(append([]string(nil), workbenchOnlyKinds...), "calendar_event", "meeting_transcript", "recording_job",
 		"chat_list", "chat_feed", "chat_page", "chat_search", "inbox_folder", "inbox_card", "inbox_brief_day",
-		"orchestrator_chat")
+		"orchestrator_chat", "usage")
 	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("allowed kinds = %v", got)
+	}
+}
+
+// usage (plan limits and AI spend, #2819) is published only under allowed
+// (D9): a workbench_only hub builds no usage source.
+func TestWorkbenchOnlyPublishesNoUsage(t *testing.T) {
+	if got := registryKinds(t, policy.MobileWorkbenchOnly); slices.Contains(got, "usage") {
+		t.Errorf("usage published in workbench_only: %v", got)
+	}
+	if got := registryKinds(t, policy.MobileAllowed); !slices.Contains(got, "usage") {
+		t.Errorf("usage missing in allowed: %v", got)
 	}
 }
 

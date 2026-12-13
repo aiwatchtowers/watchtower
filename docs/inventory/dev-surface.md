@@ -44,6 +44,17 @@ every other `mcp` flag and exits unless the run's socket and token are in
 its environment. AGENT-01's connect-mode note covers it; `integrate`
 never registers it, and plain `watchtower mcp` is unchanged.
 
+**Browser mode (note, agent browser board #2816, spec `docs/superpowers/specs/2026-12-12-agent-browser-design.md`):**
+`watchtower mcp --browser --workbench N` is not this surface either. It is
+a second MCP server, registered per folder as `watchtower-browser` only by
+`watchtower browser enable` (`internal/devpack/browser.go`; `integrate` and
+`InstallWorkbench` never register it). It mounts only the `browser_*` tools
+of `internal/agentbrowser`, none of the data or workbench tools, refuses
+every other `mcp` flag, and writes only its own tables (`browser_grants`,
+`browser_logins`, `browser_audit`, `browser_sign_ins`) plus the grant and sign-in asks. Its
+contracts are BROWSER-01..04 (`agent-browser.md`); plain `watchtower mcp`
+and `--workbench` are unchanged.
+
 **Observable:** Every tool on the plain `watchtower mcp` surface is a read. The real enforcement is
 connection-level: `cmd/mcp.go` calls `database.SetReadOnly()` before serving,
 which flips the connection to `PRAGMA query_only=ON` (`internal/db/db.go`'s
@@ -450,6 +461,7 @@ unreviewed write path into the owner's whole app — or off the machine.
 
 ## Changelog
 
+- 2026-12-13 (agent browser, board #2816): no contract change — DEV-01's scope gains a note that `mcp --browser --workbench N` is the agent browser's own server (`watchtower-browser`, registered only by `watchtower browser enable`, other `mcp` flags refused), not this surface; its contracts are BROWSER-01..04 in `agent-browser.md`. The workbench server, `InstallWorkbench` and `registerWorkbenchMCP` are untouched.
 - 2026-12-12 (main merged into the Watchman v2 umbrella, #2732 with board #1260 and ask #1168): marker bump only — the workbench skill is pack **v29**: main's v28 text plus #2732's `doc_type: design` and the order design, spec, plan (the umbrella's own v27 never reached main). The v28 text joins the adopt-by-digest list (`v28CoreSHA256`) and the DEV-04 fixtures (`internal/devpack/testdata/watchtower-workbench-v28.md`). No tool, contract or guard changed; the watchtower-flow preset is v16.
 - 2026-12-12 (no-link-fetch, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, **owner approved in ask #1168**): marker bump only — the workbench skill is pack **v28**: its `search_knowledge` line keeps only the image half of the media reader line (`kb.MediaReaderLine`), since Watchtower never opens links and no link summary exists. The v27 text (board #1260) joins the adopt-by-digest list (`v27CoreSHA256`) and the DEV-04 fixtures (`internal/devpack/testdata/watchtower-workbench-v27.md`). No tool, contract or guard changed; the watchtower-flow preset stays v15.
 - 2026-12-11 (board #1260): marker bump only — the workbench skill is pack **v27**: the `ask_owner` line names a decision that needs a document (`kind: review`, `doc_path`, `doc_type: other` and `questions`); **When to ask** says a decision whose context does not fit the 2000-character summary goes into a `.md` file of the folder filed as such a review (without `doc_type: other` a file under `specs/` or named `*-design.md` counts as a spec, gets the independent reviewer and needs Approve); **The answer** says a review with questions answered without a verdict is a decision, acted on as a question's. The v26 text joins the adopt-by-digest list (`v26CoreSHA256`) and the DEV-04 fixtures (`internal/devpack/testdata/watchtower-workbench-v26.md`). No tool, contract or guard changed; the watchtower-flow preset is unchanged.

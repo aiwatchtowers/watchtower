@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -279,6 +281,39 @@ func TestReadLLMUsage_Empty(t *testing.T) {
 	snap, err := d.ReadLLMUsage(context.Background(), time.Time{}, nil)
 	if err != nil || snap.SinceFound || len(snap.Groups) != 0 || len(snap.Present) != 0 {
 		t.Fatalf("empty ledger = %+v, %v", snap, err)
+	}
+}
+
+// Every ledger query runs under the read's ctx, not only BeginTx: on a
+// transaction opened under a live ctx, each query with a cancelled one
+// stops with context.Canceled. (Cancelling mid-statement is timing-bound,
+// so the pre-cancelled query is what is pinned; a ctx cancelled before
+// ReadLLMUsage starts fails at BeginTx.)
+func TestReadLLMUsageQueriesTakeTheContext(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.InsertLLMCalls([]llmusage.Call{llmCall("c1", llmAt, "watchtower", "p", "daemon", "haiku")}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reads := map[string]func() error{
+		"groups": func() error { _, err := llmUsageRows(ctx, tx, time.Time{}); return err },
+		"runs":   func() error { _, err := llmAutomationRuns(ctx, tx, time.Time{}); return err },
+		"since":  func() error { _, _, err := llmLedgerSince(ctx, tx); return err },
+		"ids":    func() error { _, err := llmCallIDsPresent(ctx, tx, []string{"c1"}); return err },
+	}
+	for name, read := range reads {
+		if err := read(); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s read under a cancelled ctx = %v", name, err)
+		}
+	}
+	if _, err := d.ReadLLMUsage(ctx, time.Time{}, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("ReadLLMUsage under a cancelled ctx = %v", err)
 	}
 }
 

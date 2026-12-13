@@ -182,6 +182,11 @@ type hubRuntime struct {
 	lastContact time.Time
 	// storedContact: the last phone contact hub_meta holds (desktop_facts.go).
 	storedContact time.Time
+	// contacts: this run's last admitted contact per phone, keyed by the
+	// uppercase device id; savedContacts: the ones savePhoneContact stored
+	// (desktop_facts.go). Not pruned on unlink: bounded by the phones seen in
+	// one run.
+	contacts, savedContacts map[string]time.Time
 	// ckAccount: the iCloud account the bridge last reported (desktop_facts.go).
 	ckAccount transport.Account
 	// ckReadFail is the class of the last failed account read and
@@ -661,12 +666,19 @@ func (h *hubRuntime) touch() {
 	h.mu.Unlock()
 }
 
-// noteContact records an admitted phone contact at at; an earlier time never
-// lowers the last one.
-func (h *hubRuntime) noteContact(at time.Time) {
+// noteContact records device's admitted contact at at, for the hub and for
+// that phone; an earlier time never lowers either.
+func (h *hubRuntime) noteContact(device string, at time.Time) {
+	key := strings.ToUpper(device)
 	h.mu.Lock()
 	if at.After(h.lastContact) {
 		h.lastContact = at
+	}
+	if at.After(h.contacts[key]) {
+		if h.contacts == nil {
+			h.contacts = map[string]time.Time{}
+		}
+		h.contacts[key] = at
 	}
 	h.mu.Unlock()
 }

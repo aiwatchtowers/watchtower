@@ -221,6 +221,10 @@ type Options struct {
 	// Activity reads what a session's agent does at the moment, for the
 	// progress the phone gets; the slice redacts it. nil = no Now.
 	Activity watchmangoal.ActivityFunc
+	// PlanUsageEnabled reads the plan limits setting and UsageSpend builds
+	// the AI spend, for the usage slice (#2819). nil = enabled / no spend.
+	PlanUsageEnabled func() (bool, error)
+	UsageSpend       func(ctx context.Context, now time.Time) (sources.UsageSpend, error)
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)

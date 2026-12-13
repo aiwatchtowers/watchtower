@@ -404,6 +404,7 @@ final class AppEnvironment {
     }
     var workbenchReplica: WorkbenchReplicaModel { activeSession.workbenchReplica }
     var calendarReplica: CalendarReplicaModel { activeSession.calendarReplica }
+    var usageReplica: UsageReplicaModel { activeSession.usageReplica }
     var chats: ChatsCenter { activeSession.chats }
     var inbox: InboxCenter { activeSession.inbox }
     var watchmanSettings: WatchmanSettingsCenter { activeSession.watchmanSettings }

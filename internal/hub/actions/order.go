@@ -333,7 +333,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 		}
 	}
 	if run {
-		p.contact(now) // admitted: the phone was in touch
+		p.contact(b.id.String(), now) // admitted: the phone was in touch
 	}
 	if run && reg.opts.nonIdempotent(a) {
 		claimed, err := p.claim(ctx, b, r, o, a, key, plain, reg.opts.ReceivedEcho, now, ps)

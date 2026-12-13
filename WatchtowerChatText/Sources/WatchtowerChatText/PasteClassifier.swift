@@ -12,18 +12,18 @@ public enum PasteAction: Equatable, Sendable {
     case attachImage
     /// PDF data with no image beside it.
     case attachPDF
-    /// The normal text insert, unchanged. `offerAsFile` → the text is long
-    /// enough (and small enough to attach) that the composer offers to
-    /// attach it as a file instead.
-    case insertText(offerAsFile: Bool)
+    /// The normal text insert; the composer decides whether a long one
+    /// (`PasteClassifier.isLong`) becomes a chip.
+    case insertText
 }
 
 public enum PasteClassifier {
-    /// A paste of this many characters or more gets the "Attach as file" offer.
     /// The text attachment limit (ChatWire `ChatAttachmentLimits.textLimit`, pinned equal by
     /// `ChatUITests.testPasteClassifierTextLimitMatchesAttachmentLimits`).
     public static let textAttachmentLimit: Int64 = 256 * 1_024
-    public static let longTextThreshold = 10_000
+    /// A paste is long from this many lines, or this many characters (ask #2387, every surface).
+    public static let longTextLines = 15
+    public static let longTextCharacters = 2_000
     /// Name of the attachment made from a long text paste.
     public static let pastedTextName = "Pasted text.txt"
 
@@ -49,19 +49,19 @@ public enum PasteClassifier {
         let hasImage = types.contains(where: isImageType)
         let hasPDF = types.contains(pdfType)
         if let text, !(hasImage && isLinkOrBlank(text)) {
-            return .insertText(offerAsFile: offersFile(text))
+            return .insertText
         }
         // An image and a PDF together are one selection rendered twice
         // (Preview, Keynote); the image is the smaller, model-friendlier copy.
         if hasImage { return .attachImage }
         if hasPDF { return .attachPDF }
-        return .insertText(offerAsFile: false)
+        return .insertText
     }
 
-    /// Long, but still within the text attachment limit — an offer that
-    /// could only fail is not made.
-    private static func offersFile(_ text: String) -> Bool {
-        text.count >= longTextThreshold && Int64(text.utf8.count) <= textAttachmentLimit
+    /// A paste of `longTextLines` lines or `longTextCharacters` characters or more: the composer shows it as a
+    /// `[Pasted text #N +L lines]` chip.
+    public static func isLong(_ text: String) -> Bool {
+        PasteTokens.lineCount(text) >= longTextLines || text.count >= longTextCharacters
     }
 
     private static func isLinkOrBlank(_ text: String) -> Bool {

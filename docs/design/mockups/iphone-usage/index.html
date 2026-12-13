@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iPhone Usage — plan limits and AI spend (mockup)</title>
+<meta name="claude:search" content="A design mockup of an iPhone app showing subscription plan limits and AI spending. Several phone frames side by side: an inbox with a one-line limits summary, an apps grid with a Usage tile, and a Usage screen with progress bars and spend totals. Like an iOS settings or battery usage screen.">
+<style>
+  :root {
+    --page: #ffffff; --card: #f0f0f2; --text: #000; --secondary: #8a8a8e; --sep: #d8d8dc;
+    --blue: #0a84ff; --orange: #f0913a; --red: #ff3b30; --green: #34c759; --teal: #30b0c7; --purple: #af52de;
+    --track: #e2e2e6; --outer: #f5f5f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme=light]) { --page: #000; --card: #1c1c1e; --text: #fff; --secondary: #8d8d93; --sep: #38383a; --track: #3a3a3c; --outer: #111; }
+  }
+  :root[data-theme=dark] { --page: #000; --card: #1c1c1e; --text: #fff; --secondary: #8d8d93; --sep: #38383a; --track: #3a3a3c; --outer: #111; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: var(--outer); color: var(--text);
+         font: 15px/1.35 -apple-system, "SF Pro Text", system-ui, sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .lede { color: var(--secondary); max-width: 900px; margin: 0 0 28px; }
+  .row { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+  .frame { width: 390px; }
+  .frame > .cap { font-weight: 600; margin: 0 0 4px; }
+  .frame > .note { color: var(--secondary); font-size: 13px; margin: 0 0 10px; min-height: 36px; }
+  .phone { background: var(--page); border-radius: 44px; border: 1px solid var(--sep); padding: 54px 16px 24px; min-height: 760px; position: relative; overflow: hidden; }
+  .new { outline: 2px dashed var(--blue); outline-offset: 3px; border-radius: 10px; }
+  .header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .chip { background: var(--card); border-radius: 18px; padding: 5px 12px; color: var(--secondary); font-size: 14px; white-space: nowrap; }
+  .chip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; background: var(--green); margin-right: 6px; }
+  .chip .dot.off { background: var(--secondary); }
+  .all { margin-left: auto; color: var(--blue); font-size: 17px; }
+  .meta { font-size: 13px; color: var(--secondary); }
+  .limits-line { display: flex; align-items: center; gap: 6px; padding: 6px 2px; font-size: 13px; color: var(--secondary); }
+  .limits-line .chev { margin-left: auto; }
+  .warn { color: var(--orange); }
+  .hit { color: var(--red); }
+  h2 { font-size: 24px; margin: 18px 0 8px; display: flex; align-items: center; gap: 8px; }
+  .badge { background: var(--orange); color: #000; font-size: 14px; font-weight: 700; border-radius: 12px; padding: 1px 8px; }
+  .card { background: var(--card); border-radius: 18px; padding: 12px 14px; margin-bottom: 10px; }
+  .card .t { font-size: 17px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .tile { background: var(--card); border-radius: 18px; padding: 16px; min-height: 112px; display: flex; flex-direction: column; gap: 4px; }
+  .tile .ic { font-size: 26px; flex: 1; }
+  .tile .t { font-weight: 600; font-size: 16px; }
+  .nav { display: flex; align-items: center; margin: -10px 0 6px; color: var(--blue); font-size: 17px; }
+  .title { font-size: 32px; font-weight: 700; margin: 4px 0 12px; }
+  .section { font-size: 13px; text-transform: uppercase; color: var(--secondary); margin: 16px 4px 6px; letter-spacing: .02em; }
+  .prov { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .prov .name { font-weight: 600; font-size: 17px; }
+  .lim { margin: 8px 0; }
+  .lim .top { display: flex; font-size: 15px; }
+  .lim .top .pct { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .bar { height: 6px; background: var(--track); border-radius: 3px; margin: 5px 0 3px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 3px; background: var(--blue); }
+  .bar.w > i { background: var(--orange); } .bar.h > i { background: var(--red); }
+  .more { border-top: 1px solid var(--sep); margin-top: 8px; padding-top: 6px; }
+  .more .lim .top { font-size: 14px; color: var(--secondary); }
+  .seg { display: flex; background: var(--track); border-radius: 9px; padding: 2px; margin-bottom: 10px; }
+  .seg span { flex: 1; text-align: center; font-size: 13px; padding: 5px 0; border-radius: 7px; }
+  .seg .on { background: var(--page); font-weight: 600; }
+  .total { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .kv { display: flex; padding: 7px 0; border-top: 1px solid var(--sep); }
+  .kv:first-of-type { border-top: 0; }
+  .kv .v { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .foot { text-align: center; margin-top: 10px; }
+  .tabbar { position: absolute; left: 16px; right: 16px; bottom: 18px; background: var(--card); border-radius: 30px; display: flex; justify-content: space-around; padding: 10px 0; font-size: 11px; color: var(--text); opacity: .96; }
+  .tabbar .on { color: var(--blue); }
+  .legend { margin-top: 28px; max-width: 900px; color: var(--secondary); font-size: 13px; }
+  .legend b { color: var(--text); }
+</style>
+</head>
+<body>
+<h1>iPhone: plan limits and AI spend</h1>
+<p class="lede">Board #2819. Decisions: asks #2365 and #2368 — limits plus spend, read-only (no refresh from the phone), an Apps tile plus a line at the top of Inbox, no widget, no forecast chart. Dashed blue outline = what is new; everything else is today's screen as the app draws it (Inbox root from the screenshot tour's <code>inbox-root</code> frame, Apps from <code>AppsView</code>). Sample data, no live install.</p>
+
+<div class="row">
+  <!-- 1. Inbox root -->
+  <div class="frame">
+    <p class="cap">1 · Inbox, top</p>
+    <p class="note">One line in Now's top blocks, under the header row (after Relay banner / outbox / background-AI line). Tap → Usage screen.</p>
+    <div class="phone">
+      <div class="header"><span class="chip"><span class="dot"></span>Acme Mac · online ⌄</span><span class="all">All ▾</span></div>
+      <div class="limits-line new">◔ Claude 5h 42% · week 61% · Codex 18% · today $3.20<span class="chev">›</span></div>
+      <h2>Waiting for you <span class="badge">3</span></h2>
+      <div class="card"><div class="t">Check the archive menu</div><div class="meta">Acme · Archive closed targets · ask #111</div></div>
+      <div class="card"><div class="t">Review the ask guard plan</div><div class="meta">Acme · Ask guard v2 · ask #110</div></div>
+      <h2>Working <span style="color:var(--secondary);font-weight:400">2</span></h2>
+      <div class="card"><div class="t">Session report</div><div class="meta">Acme · Working · running tests</div></div>
+      <div class="tabbar"><span class="on">Inbox</span><span>Workbench</span><span>Chats</span><span>Apps</span></div>
+    </div>
+  </div>
+
+  <!-- 1b. Inbox line states -->
+  <div class="frame">
+    <p class="cap">1b · The line's states</p>
+    <p class="note">Orange from 80 % or a reached-soon window; red at 100 %. The highest Codex bucket stands for Codex, like the Mac menu bar.</p>
+    <div class="phone" style="min-height:auto;padding-top:24px">
+      <div class="meta">Normal</div>
+      <div class="limits-line">◔ Claude 5h 42% · week 61% · Codex 18% · today $3.20<span class="chev">›</span></div>
+      <div class="meta">Near a limit</div>
+      <div class="limits-line"><span class="warn">◔ Claude 5h 86%</span> · week 61% · Codex 18% · today $3.20<span class="chev">›</span></div>
+      <div class="meta">Limit reached</div>
+      <div class="limits-line"><span class="hit">◔ Claude 5h 100% · resets 16:30</span> · Codex 18%<span class="chev">›</span></div>
+      <div class="meta">Stale (Mac away or numbers older than 15 min)</div>
+      <div class="limits-line">◔ Limits as of 14:05 · Claude 42% · Codex 18%<span class="chev">›</span></div>
+      <div class="meta">Only Codex has a plan (Claude on an API key)</div>
+      <div class="limits-line">◔ Codex 5h 18% · week 33% · today $3.20<span class="chev">›</span></div>
+      <div class="meta">Plan limits off on the Mac, or no numbers yet</div>
+      <div class="limits-line">◔ AI today $3.20<span class="chev">›</span></div>
+      <div class="meta">No usage data from this tower at all (older Mac app) — no line.</div>
+    </div>
+  </div>
+
+  <!-- 2. Apps -->
+  <div class="frame">
+    <p class="cap">2 · Apps</p>
+    <p class="note">A fifth tile, Usage, after Towers. Subtitle = the same short numbers; orange/red tint follows the line.</p>
+    <div class="phone">
+      <div class="header"><span class="chip"><span class="dot"></span>Acme Mac · online ⌄</span></div>
+      <div class="card"><div class="t">Weekly sync · Room 3</div><div class="meta">14:30 – 15:00</div></div>
+      <div class="grid">
+        <div class="tile"><span class="ic" style="color:var(--red)">▦</span><span class="t">Calendar</span><span class="meta">Next: Weekly sync, 14:30</span></div>
+        <div class="tile"><span class="ic" style="color:var(--purple)">∿</span><span class="t">Recordings</span><span class="meta">Recaps and voice notes</span></div>
+        <div class="tile"><span class="ic" style="color:var(--green)">▭</span><span class="t">Towers</span><span class="meta">2 linked</span></div>
+        <div class="tile"><span class="ic" style="color:var(--secondary)">⚙</span><span class="t">Settings</span><span class="meta">Relay, diagnostics</span></div>
+        <div class="tile new"><span class="ic" style="color:var(--teal)">◔</span><span class="t">Usage</span><span class="meta">Claude 42% · Codex 18%</span></div>
+      </div>
+      <div class="tabbar"><span>Inbox</span><span>Workbench</span><span>Chats</span><span class="on">Apps</span></div>
+    </div>
+  </div>
+
+  <!-- 3. Usage screen -->
+  <div class="frame">
+    <p class="cap">3 · Usage</p>
+    <p class="note">Pushed from the tile (Apps stack) and from the Inbox line (Inbox stack). Read-only; pull-to-refresh only re-reads what the Mac published.</p>
+    <div class="phone new" style="outline-offset:-2px">
+      <div class="nav">‹ Apps</div>
+      <div class="title">Usage</div>
+      <div class="section">Plan limits</div>
+      <div class="card">
+        <div class="prov"><span class="name">Claude</span><span class="meta">Max</span></div>
+        <div class="lim"><div class="top">5 hours<span class="pct">42%</span></div><div class="bar"><i style="width:42%"></i></div><div class="meta">Resets 16:30</div></div>
+        <div class="lim"><div class="top">Week<span class="pct">61%</span></div><div class="bar"><i style="width:61%"></i></div><div class="meta">Resets Mon 09:00</div></div>
+        <div class="more"><div class="lim"><div class="top">Week · Opus<span class="pct">12%</span></div><div class="bar"><i style="width:12%"></i></div></div></div>
+      </div>
+      <div class="card">
+        <div class="prov"><span class="name">Codex</span><span class="meta">Pro</span></div>
+        <div class="lim"><div class="top">5 hours<span class="pct">18%</span></div><div class="bar"><i style="width:18%"></i></div><div class="meta">Resets 17:10</div></div>
+        <div class="lim"><div class="top">Week<span class="pct">33%</span></div><div class="bar"><i style="width:33%"></i></div><div class="meta">Resets Thu 11:00</div></div>
+      </div>
+      <div class="section">AI spend on this tower</div>
+      <div class="card">
+        <div class="seg"><span class="on">Today</span><span>7 days</span><span>30 days</span></div>
+        <div class="total">$3.20</div><div class="meta" style="margin-bottom:6px">1.2M tokens · 214 calls</div>
+        <div class="kv">Watchtower<span class="v">$1.10</span></div>
+        <div class="kv">Your automations<span class="v">$0.40</span></div>
+        <div class="kv">Chats<span class="v">$1.20</span></div>
+        <div class="kv">Workbenches<span class="v">≈ $0.50</span></div>
+      </div>
+      <div class="meta foot">From Acme Mac · updated 2 min ago</div>
+    </div>
+  </div>
+
+  <!-- 3b. Usage states -->
+  <div class="frame">
+    <p class="cap">3b · Usage, other states</p>
+    <p class="note">Each provider card keeps its own state; spend shows whatever the Mac published.</p>
+    <div class="phone" style="min-height:auto;padding-top:24px">
+      <div class="meta">Mac away — last published numbers, greyed bars</div>
+      <div class="card" style="opacity:.6">
+        <div class="prov"><span class="name">Claude</span><span class="meta">as of 14:05</span></div>
+        <div class="lim"><div class="top">5 hours<span class="pct">42%</span></div><div class="bar"><i style="width:42%;background:var(--secondary)"></i></div></div>
+      </div>
+      <div class="meta">Claude on an API key / cloud provider</div>
+      <div class="card"><div class="prov"><span class="name">Claude</span></div><div class="meta">Plan limits don't apply: Claude Code signs in with an API key.</div></div>
+      <div class="meta">Read failed on the Mac</div>
+      <div class="card"><div class="prov"><span class="name">Codex</span></div><div class="meta">Couldn't read Codex limits on the Mac (timeout). The Mac retries on its own.</div></div>
+      <div class="meta">Plan limits off on the Mac</div>
+      <div class="card"><div class="meta">Plan limits are off on the Mac (Feature Manager). AI spend below is still counted.</div></div>
+      <div class="meta">Spend: the ledger only started recently</div>
+      <div class="card"><div class="seg"><span>Today</span><span>7 days</span><span class="on">30 days</span></div><div class="total">$41.80</div><div class="meta">Counted since 2 Dec</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="legend">
+  <p><b>Not in this design:</b> forecast lines and history charts (Mac only), a refresh button, a home-screen widget, notifications on the phone, per-purpose rows under Watchtower (the Mac's Usage tab keeps them).</p>
+</div>
+</body>
+</html>

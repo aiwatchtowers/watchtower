@@ -394,6 +394,7 @@ struct WorkchatView: View {
                 title: card.title,
                 options: model.askOptions[askID] ?? [],
                 isAnswering: env.askAnswerer.isSending(askID) || isAnswerPending(askID),
+                failure: answerFailure(askID),
                 onPick: { pick(askID, $0) },
                 onOpen: { openAsk = AskRoute(id: askID) }
             )
@@ -504,6 +505,15 @@ struct WorkchatView: View {
         replica.snapshot.pending.contains {
             $0.action.kind == .askAnswer && $0.entityRecordName == AskAnswerer.recordName(askID) && $0.state == .pending
         }
+    }
+
+    /// Why the ask's last answer did not land, worded as on Now; the form closes on Send, so the card says it.
+    private func answerFailure(_ askID: Int64) -> String? {
+        guard let ask = replica.snapshot.asks.first(where: { $0.id == askID }) else { return nil }
+        return NowAnswer.of(
+            ask, pending: replica.snapshot.pending, flushStopped: false, macOnline: true, writing: false,
+            overlay: replica.snapshot.answerOverlay(askID)
+        ).failureText
     }
 
     /// Allow once (after the Bash confirmation) or Deny.

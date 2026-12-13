@@ -260,6 +260,7 @@ final class InboxTuneSession: Identifiable {
     static let fieldConfig: ChatComposerFieldConfig = {
         var config = ChatComposerFieldConfig(placeholder: TuneText.placeholder)
         config.stopOnlyWhenActive = true
+        config.chipsKey = "phone.tune"
         return config
     }()
 }
