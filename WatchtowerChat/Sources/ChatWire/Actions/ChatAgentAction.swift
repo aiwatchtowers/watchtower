@@ -142,6 +142,13 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             || (status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool))
     }
 
+    /// A failed row that waits on the owner's Retry — not dismissed, not a no-retry tool's, not a session call's — is
+    /// also closed by Reject (board #1237, Go `Registry.Reject`: failed → rejected, its error kept), so a failure the
+    /// owner will not retry leaves the Inbox.
+    public var canRejectFailure: Bool {
+        status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool) && !isSessionApplied
+    }
+
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
     /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the project Watchman chat's
@@ -174,8 +181,8 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// (`ConnectorCallProposal.awaitsDismissal`, `AgentActionQueries`).
     public var isSessionApplied: Bool { Self.sessionAppliedTools.contains(tool) }
 
-    /// Go's `Tool.AppliedBySession` tools: a claude.ai connector call and a chat's built-in call
-    /// (`builtin_tool_call`, #2595) — only the chat whose CLI request waits runs them, so they are out of Approve all
+    /// Go's `Tool.AppliedBySession` tools (`internal/tools/testdata/session_applied_tools.json`): a claude.ai
+    /// connector call and a chat's built-in call (`builtin_tool_call`, #2595) — only the chat whose CLI request waits runs them, so they are out of Approve all
     /// and an approved one waiting for its session offers no Retry. A built-in card still offers its own
     /// digest-pinned Approve (`AgentActionCard.pendingApproval` is `.plain` for it; only a connector call is
     /// `.session`).

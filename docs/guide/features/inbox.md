@@ -60,19 +60,19 @@ The root also holds these entries:
 
 ### Needs approval
 <!-- learn
-id: inbox-needs-approval
+id: inbox-needs-approval-close
 title: Approve what the assistant proposes
-text: Every proposed action and due reminder waits in **Needs approval** for your **Approve**, **Reject** or **Done**.
+text: Proposed actions and due reminders wait in **Needs approval**; **Reject** also closes a failed one you won't retry.
 area: communication
 level: basics
 kind: feature
-since: 0.28.0
+since: next
 action: nav:inbox
-replaces: [inbox-proposals]
-changed: Proposals and due reminders moved from Needs your decision to their own folder.
+replaces: [inbox-needs-approval]
+changed: Reject closes a failed action; one unanswered for 7 days or bound for a gone Slack workspace closes itself.
 -->
 
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. Each approval is one card with **Approve**, **Reject** and **Edit…** in its body, **Retry** after a failure (**Dismiss** where retrying is unsafe); a reminder has **Done** and **Snooze 1h**. An approval a row can't show (a Confluence edit) has no **Approve** there: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
+**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A Confluence edit has no **Approve** in a row: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
 
 ### Waiting for me
 <!-- learn

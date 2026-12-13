@@ -29,6 +29,27 @@ final class AgentActionCardDecisionTests: XCTestCase {
                        "a superseded button row offers no Retry")
     }
 
+    /// Board #1237: a failed row that waits on a Retry also draws Reject, which closes it (Go `Registry.Reject`), on any
+    /// screen that may answer; never a pending, approved, settled, no-retry or session-call row, nor a hidden row.
+    func testFailedRowOffersRejectBesideRetry() {
+        XCTAssertTrue(action().canRejectFailure)
+        let offers = { (action: ChatAgentAction, state: ChatApprovalState?) in
+            AgentActionCard.offersSettledReject(for: action, services: self.wired, state: state)
+        }
+        XCTAssertTrue(offers(action(), nil))
+        XCTAssertFalse(offers(action(status: "approved", error: ""), nil))
+        XCTAssertFalse(offers(action(status: "pending", error: ""), nil), "a pending row's Reject is in its pending buttons")
+        XCTAssertFalse(offers(action(dismissedAt: "2026-12-08T09:00:00Z"), nil), "a settled failure is closed already")
+        XCTAssertFalse(offers(action(tool: "propose_inbox_route"), nil))
+        XCTAssertFalse(offers(unknownOutcome, nil))
+        let hidden = ChatApprovalState(showsButtons: false, canAnswer: true, line: nil)
+        XCTAssertFalse(offers(action(), hidden))
+        var olderHub = wired
+        olderHub.rejectsFailures = false
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(), services: olderHub, state: nil),
+                       "a side that would not take it offers none")
+    }
+
     /// A dismissed failed row is settled (a workbench merge closed a chat proposal, Go `db.SettleAgentActionsTx`):
     /// no Retry, whatever its tool.
     func testDismissedFailedRowOffersNoRetry() {
@@ -68,6 +89,17 @@ final class AgentActionCardDecisionTests: XCTestCase {
         let names = try JSONDecoder().decode(
             [String].self, from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/no_retry_tools.json")))
         XCTAssertEqual(ChatAgentAction.noRetryTools, Set(names))
+    }
+
+    /// ChatAgentAction.sessionAppliedTools equals Go's `internal/tools/testdata/session_applied_tools.json` (the
+    /// registry's AppliedBySession tools, pinned in cmd), so the two never drift.
+    func testSessionAppliedToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self,
+            from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/session_applied_tools.json")))
+        XCTAssertEqual(ChatAgentAction.sessionAppliedTools, Set(names))
     }
 
     /// #2732 S7: the Watchman chat's tools are the `watchman_*` names of the same Go fixture (all three are NoRetry,

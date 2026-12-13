@@ -56,12 +56,13 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
 
     func testWorkbenchActionKindsAreFrozen() {
         XCTAssertEqual(
-            ActionKind.allCases.dropLast(15).suffix(28).map(\.rawValue),
+            // 28 kinds plus session_close
+            ActionKind.allCases.dropLast(15).suffix(29).map(\.rawValue),
             [
                 "ask_answer", "board_target_status", "board_target_priority", "board_comment_add",
                 "board_comment_reply", "board_target_create", "session_start", "session_input",
                 "session_input_cancel", "session_finish_request", "session_stop", "session_report_request",
-                "permission_answer", "session_interrupt", "session_chat_request", "automation_run",
+                "permission_answer", "session_interrupt", "session_chat_request", "automation_run", "session_close",
                 "chat_new", "chat_turn", "chat_cancel", "chat_feed_request", "chat_page", "chat_search", "chat_read",
                 "chat_branch_select", "chat_manage", "chat_action_answer", "chat_entity_search", "chat_skills_list"
             ]
@@ -1054,6 +1055,16 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             wire("session_finish_request", entity: "31", params: "{}")
         )
         try assertParams(SessionStopParams(), entityID: "31", wire("session_stop", entity: "31", params: "{}"))
+        try assertParams(
+            SessionCloseParams(stop: true),
+            entityID: "31",
+            wire("session_close", entity: "31", params: #"{"stop":true}"#)
+        )
+        try assertParams(
+            SessionCloseParams(stop: false),
+            entityID: "31",
+            wire("session_close", entity: "31", params: #"{"stop":false}"#)
+        )
         try assertParams(
             SessionReportRequestParams(),
             entityID: "31",
