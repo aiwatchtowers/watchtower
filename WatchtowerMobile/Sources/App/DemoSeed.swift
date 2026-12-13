@@ -124,6 +124,7 @@ enum DemoSeed {
             + (try calendarRecords(now: now))
             + (try Chat.records(now: now))
             + (try Inbox.records(now: now))
+            + (try usageRecords(now: now))
     }
 }
 

@@ -16,8 +16,11 @@ struct MacDetailRoute: Hashable {
 
 /// An Apps tile's screen, pushed on the Apps stack (three tabs spec §3), in the tiles' order.
 enum AppsRoute: Hashable, CaseIterable {
-    case calendar, recordings, macs, settings
+    case calendar, recordings, macs, settings, usage
 }
+
+/// The Usage screen pushed on the Inbox stack from the usage line (the Apps tile pushes `AppsRoute.usage`).
+struct UsageRoute: Hashable {}
 
 /// The selected tab and each tab's stack, owned by `AppEnvironment` so a
 /// screen outside the tab (the recorder's "See recordings") can route.
