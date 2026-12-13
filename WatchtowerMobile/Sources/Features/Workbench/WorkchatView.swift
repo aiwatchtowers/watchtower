@@ -417,13 +417,14 @@ struct WorkchatView: View {
     @ViewBuilder
     private func liveLine(_ session: TerminalSessionState) -> some View {
         if WorkchatLiveLineModel.shows(
-            live: session.live, stateKind: session.stateKind, activity: chat.chat?.activity, fromKeptCopy: chat.keptAt != nil
+            live: session.live, stateKind: session.stateKind, stateGlyph: session.stateGlyph, activity: chat.chat?.activity,
+            fromKeptCopy: chat.keptAt != nil
         ) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let mac = env.macReachability(now: context.date)
                 if let line = WorkchatLiveLineModel.make(
-                    stateKind: session.stateKind, stateAt: session.stateAt, activity: chat.chat?.activity,
-                    macOnline: mac.isOnline, fromKeptCopy: chat.keptAt != nil, dataAt: chat.keptAt ?? mac.asOf
+                    stateKind: session.stateKind, stateGlyph: session.stateGlyph, stateAt: session.stateAt,
+                    activity: chat.chat?.activity, macOnline: mac.isOnline, fromKeptCopy: chat.keptAt != nil, dataAt: chat.keptAt ?? mac.asOf
                 ) {
                     WorkchatLiveLineRow(model: line, now: context.date)
                 }

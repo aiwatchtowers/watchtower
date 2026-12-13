@@ -26,37 +26,57 @@ struct WorkchatLiveLineModel: Equatable {
     /// Whether the row shows at all; the view's gate, so its second's tick runs only then. The composer plays no
     /// part: a session the phone cannot type to still shows what its agent does.
     static func shows(
-        live: Bool, stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?, fromKeptCopy: Bool
+        live: Bool,
+        stateKind: TerminalSessionState.Kind,
+        stateGlyph: String?,
+        activity: SessionChat.Activity?,
+        fromKeptCopy: Bool
     ) -> Bool {
-        live && agentWorks(stateKind: stateKind, activity: activity, fromKeptCopy: fromKeptCopy)
+        live && agentWorks(stateKind: stateKind, stateGlyph: stateGlyph, activity: activity, fromKeptCopy: fromKeptCopy)
     }
 
     /// The hub sends background work (agents or shells after the turn) and live sub-sessions after the turn as
     /// Working too; the chat's `activity` tells them apart: no turn and no tool running means the main agent sits at
-    /// its prompt. Without `activity` (an older hub, no chat read yet) the state decides, and so it does from a kept
-    /// copy: that copy's "no turn" may predate a turn started since, on the Mac with no phone bubble to cover it. The
-    /// payload carries no read time to compare with `state_at`, so a fresh record's "no turn" is trusted; its first
-    /// read of a new turn can lag the hook's Working by one read (T2 kicks that read on the state change). A tool
-    /// running counts as work either way.
-    static func agentWorks(stateKind: TerminalSessionState.Kind, activity: SessionChat.Activity?, fromKeptCopy: Bool) -> Bool {
+    /// its prompt. Without `activity` (an older hub, no chat read yet) the state decides. A tool running counts as
+    /// work either way. The payload carries no read time to compare with `state_at`, so a fresh record's "no turn" is
+    /// trusted; its first read of a new turn can lag the hook's Working by one read (T2 kicks that read on the state
+    /// change).
+    ///
+    /// A kept copy's "no turn" may predate a turn started since, on the Mac with no phone bubble to cover it, so there
+    /// the hook's Working wins, unless the hub's state glyph marks the Working as background work
+    /// (`backgroundGlyphs`): then the copy's "no turn" agrees with the hook and the row stays hidden. Background work
+    /// with open asks carries the ask glyph instead, the same as a plain Working with asks; that case is ambiguous and
+    /// the row shows.
+    static func agentWorks(
+        stateKind: TerminalSessionState.Kind, stateGlyph: String?, activity: SessionChat.Activity?, fromKeptCopy: Bool
+    ) -> Bool {
         guard stateKind == .working else { return false }
-        guard let activity, !fromKeptCopy else { return true }
-        return activity.turnActive || activity.current != nil
+        guard let activity, !activity.turnActive, activity.current == nil else { return true }
+        return fromKeptCopy && !backgroundGlyphs.contains(stateGlyph ?? "")
     }
+
+    /// The hub's glyphs for its Working kinds that are not the main agent's turn (`sessionState.glyph()` in
+    /// `internal/hub/slices/sources/terminal_session.go`): background agents ("person.2.fill"), background shells
+    /// or live sub-sessions ("hourglass"). A plain Working has no glyph, or an ask glyph while asks are open.
+    static let backgroundGlyphs: Set<String> = ["person.2.fill", "hourglass"]
 
     /// nil hides the row. `dataAt` is the stale data's own time (the heartbeat's data time while the Mac is
     /// away, the kept copy's time); without it the newest time the line carries stands in.
     static func make(
         stateKind: TerminalSessionState.Kind,
+        stateGlyph: String?,
         stateAt: Date?,
         activity: SessionChat.Activity?,
         macOnline: Bool,
         fromKeptCopy: Bool,
         dataAt: Date? = nil
     ) -> Self? {
-        guard agentWorks(stateKind: stateKind, activity: activity, fromKeptCopy: fromKeptCopy) else { return nil }
+        guard agentWorks(stateKind: stateKind, stateGlyph: stateGlyph, activity: activity, fromKeptCopy: fromKeptCopy)
+        else { return nil }
         let kind: Kind
         let since: Date?
+        let stale = !macOnline || fromKeptCopy
+        var asOf = stale ? dataAt ?? newest(stateAt, activity) : nil
         let turnStart = activity?.turnAt ?? stateAt
         if let current = activity?.current {
             kind = .tool(current.tool, current.summary)
@@ -70,9 +90,9 @@ struct WorkchatLiveLineModel: Equatable {
             // hook says the agent works.
             kind = .thinking
             since = stateAt
+            // The line comes from the hook, whose `state_at` may be newer than the kept copy's time.
+            if stale { asOf = [asOf, stateAt].compactMap(\.self).max() }
         }
-        let stale = !macOnline || fromKeptCopy
-        let asOf = stale ? dataAt ?? newest(stateAt, activity) : nil
         return Self(kind: kind, since: since, stale: stale, asOf: asOf)
     }
 

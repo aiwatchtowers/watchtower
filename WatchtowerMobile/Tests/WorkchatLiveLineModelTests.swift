@@ -12,10 +12,19 @@ final class WorkchatLiveLineModelTests: XCTestCase {
         activity: SessionChat.Activity?,
         macOnline: Bool = true,
         fromKeptCopy: Bool = false,
+        glyph: String? = "",
         dataAt: Date? = nil
     ) -> WorkchatLiveLineModel? {
         WorkchatLiveLineModel.make(
-            stateKind: kind, stateAt: stateAt, activity: activity, macOnline: macOnline, fromKeptCopy: fromKeptCopy, dataAt: dataAt
+            stateKind: kind, stateGlyph: glyph, stateAt: stateAt, activity: activity, macOnline: macOnline,
+            fromKeptCopy: fromKeptCopy, dataAt: dataAt
+        )
+    }
+
+    /// The view's gate for a live Working session.
+    private func gate(_ activity: SessionChat.Activity?, fromKeptCopy: Bool, glyph: String? = "") -> Bool {
+        WorkchatLiveLineModel.shows(
+            live: true, stateKind: .working, stateGlyph: glyph, activity: activity, fromKeptCopy: fromKeptCopy
         )
     }
 
@@ -55,7 +64,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     /// so no "Thinking…" (fix round 2; replaces "the hook's Working wins over turn_active == false").
     func testBackgroundWorkWithoutTurnHidesRow() {
         XCTAssertNil(make(stateAt: t0, activity: .init(turnActive: false), fromKeptCopy: false))
-        XCTAssertFalse(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: false), fromKeptCopy: false))
+        XCTAssertFalse(gate(.init(turnActive: false), fromKeptCopy: false))
     }
 
     /// A kept copy's "no turn" may predate a turn the owner started on the Mac since: the hook's Working wins.
@@ -64,7 +73,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
             turnActive: false, turnAt: t0, latest: .init(tool: "Read", summary: "a.go", startedAt: t0, completedAt: t0)
         )
         let stateAt = t0.addingTimeInterval(600)
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: stale, fromKeptCopy: true))
+        XCTAssertTrue(gate(stale, fromKeptCopy: true))
         let line = try XCTUnwrap(make(stateAt: stateAt, activity: stale, fromKeptCopy: true, dataAt: t0))
         XCTAssertEqual(line.kind, .thinking)
         XCTAssertEqual(line.text, "Thinking…")
@@ -76,7 +85,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     /// time, so the record is trusted (fix round 3).
     func testFreshRecordNoTurnHidesRow() {
         let fresh = SessionChat.Activity(turnActive: false, turnAt: t0)
-        XCTAssertFalse(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: fresh, fromKeptCopy: false))
+        XCTAssertFalse(gate(fresh, fromKeptCopy: false))
         XCTAssertNil(make(stateAt: t0.addingTimeInterval(5), activity: fresh))
     }
 
@@ -86,9 +95,53 @@ final class WorkchatLiveLineModelTests: XCTestCase {
         XCTAssertEqual(line.kind, .tool("Bash", "go test"))
     }
 
+    /// The hub sends background agents ("person.2.fill") and background shells or live sub-sessions ("hourglass")
+    /// as Working; a kept copy's "no turn" agrees with that, so the row stays hidden (fix round 4).
+    func testKeptCopyBackgroundGlyphNoTurnHidesRow() {
+        let noTurn = SessionChat.Activity(turnActive: false, turnAt: t0)
+        for glyph in ["person.2.fill", "hourglass"] {
+            XCTAssertNil(make(stateAt: t0, activity: noTurn, fromKeptCopy: true, glyph: glyph, dataAt: t0), glyph)
+            XCTAssertFalse(gate(noTurn, fromKeptCopy: true, glyph: glyph), glyph)
+        }
+    }
+
+    /// A plain Working (no glyph) over a kept copy's "no turn": the hook overtook the copy, "Thinking…".
+    func testKeptCopyPlainWorkingGlyphShowsThinking() throws {
+        let noTurn = SessionChat.Activity(turnActive: false, turnAt: t0)
+        let line = try XCTUnwrap(make(stateAt: t0, activity: noTurn, fromKeptCopy: true, glyph: "", dataAt: t0))
+        XCTAssertEqual(line.text, "Thinking…")
+    }
+
+    /// An open ask's glyph on Working is ambiguous (plain or background work with asks): the row shows.
+    func testKeptCopyAskGlyphShowsThinking() throws {
+        let noTurn = SessionChat.Activity(turnActive: false, turnAt: t0)
+        let line = try XCTUnwrap(make(stateAt: t0, activity: noTurn, fromKeptCopy: true, glyph: "questionmark", dataAt: t0))
+        XCTAssertEqual(line.kind, .thinking)
+    }
+
+    /// A tool running in the kept copy shows even on a background glyph.
+    func testKeptCopyBackgroundGlyphRunningToolShowsTool() throws {
+        let running = SessionChat.Activity(
+            turnActive: false, turnAt: t0, current: .init(tool: "Bash", summary: "go test", startedAt: t0)
+        )
+        let line = try XCTUnwrap(make(stateAt: t0, activity: running, fromKeptCopy: true, glyph: "person.2.fill", dataAt: t0))
+        XCTAssertEqual(line.text, "Bash · go test")
+    }
+
+    /// The hook overtook the kept copy: the "Thinking…" line is the hook's, so "as of" is its `state_at`, not the
+    /// older kept time (fix round 4).
+    func testKeptCopyOvertakenByHookIsAsOfStateAt() throws {
+        let noTurn = SessionChat.Activity(turnActive: false, turnAt: t0)
+        let stateAt = t0.addingTimeInterval(60)
+        let line = try XCTUnwrap(make(stateAt: stateAt, activity: noTurn, fromKeptCopy: true, glyph: "", dataAt: t0))
+        XCTAssertEqual(line.kind, .thinking)
+        XCTAssertTrue(line.stale)
+        XCTAssertEqual(line.asOf, stateAt)
+    }
+
     func testGateShowsActiveTurnAndUnknownActivity() {
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: .init(turnActive: true), fromKeptCopy: false))
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: nil, fromKeptCopy: false))
+        XCTAssertTrue(gate(.init(turnActive: true), fromKeptCopy: false))
+        XCTAssertTrue(gate(nil, fromKeptCopy: false))
     }
 
     /// A tool still running with the turn flag off (a read between the two): the tool shows.
@@ -96,7 +149,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
         let activity = SessionChat.Activity(
             turnActive: false, turnAt: t0, current: .init(tool: "Bash", summary: "make", startedAt: t0.addingTimeInterval(4))
         )
-        XCTAssertTrue(WorkchatLiveLineModel.shows(live: true, stateKind: .working, activity: activity, fromKeptCopy: false))
+        XCTAssertTrue(gate(activity, fromKeptCopy: false))
         let line = try XCTUnwrap(make(stateAt: t0, activity: activity))
         XCTAssertEqual(line.kind, .tool("Bash", "make"))
         XCTAssertEqual(line.since, t0.addingTimeInterval(4))
@@ -161,7 +214,9 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     }
 
     private func shows(_ session: TerminalSessionState) -> Bool {
-        WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind, activity: nil, fromKeptCopy: false)
+        WorkchatLiveLineModel.shows(
+            live: session.live, stateKind: session.stateKind, stateGlyph: session.stateGlyph, activity: nil, fromKeptCopy: false
+        )
     }
 
     /// Spec §v1 limits: a Codex session gets the line but no composer (an older Mac's record, no `phone` key).
