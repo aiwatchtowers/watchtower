@@ -4,25 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
-
-	"watchtower/internal/agentfiles"
-	"watchtower/internal/db"
 )
-
-// SessionModel reads only the selected session's main conversation. Discovery
-// and transcript syntax belong to the adapter, not to review consumers.
-func (claudeAdapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, homes Homes) (string, error) {
-	path, err := claudeMainTranscript(ctx, database, session, homes.Claude())
-	if err != nil || path == "" {
-		return "", err
-	}
-	return TranscriptModel(ctx, path, false)
-}
 
 // TranscriptModel scans a bounded-record snapshot, retaining the most recent
 // actual model and excluding subagents and synthetic assistant messages.
@@ -80,43 +65,4 @@ func TranscriptModel(ctx context.Context, path string, codex bool) (string, erro
 		model = fallback
 	}
 	return strings.TrimSpace(model), nil
-}
-
-// Locate only this session's main transcript; discovery errors must fail the
-// review rather than silently selecting the default model.
-func claudeMainTranscript(ctx context.Context, database *db.DB, session *db.TerminalSession, home string) (string, error) {
-	id := session.ClaudeSessionID.String
-	if id == "" {
-		ledger, err := database.ListTerminalAgentSessions(session.ID)
-		if err != nil {
-			return "", err
-		}
-		if len(ledger) == 0 {
-			return "", nil
-		}
-		id = ledger[len(ledger)-1].AgentSessionID
-	}
-	if filepath.Base(id) != id {
-		return "", fmt.Errorf("invalid main conversation id")
-	}
-	roots := append([]string{session.FolderPath}, agentfiles.WorktreeRoots(ctx, session.FolderPath)...)
-	dirs, err := agentfiles.CandidateDirs(filepath.Join(home, "projects"), roots)
-	if err != nil {
-		return "", err
-	}
-	for _, dir := range dirs {
-		path := filepath.Join(dir, id+".jsonl")
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		return path, nil
-	}
-	return "", nil
 }

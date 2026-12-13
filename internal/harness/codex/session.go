@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/claudesession"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
@@ -98,7 +97,7 @@ func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, fold
 // when every one the rollout knows has finished, and unknown — which ends
 // the count, as before this read existed (spec 2026-10-12 §6.3) — when there
 // is no rollout, it cannot be read, or a subagent's status is unknown.
-func (adapter) Probe(row sessionagent.Row, _ claudesession.ProcInfo, now time.Time) (outcome, raw string, err error) {
+func (adapter) Probe(row sessionagent.Row, _ sessionagent.ProcInfo, now time.Time) (outcome, raw string, err error) {
 	path, ok := LocateRollout(row.Home, row.SessionID, row.TranscriptPath)
 	if !ok {
 		return sessionagent.ProbeUnknown, "", nil

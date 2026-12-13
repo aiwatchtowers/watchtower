@@ -7,8 +7,6 @@
 package sessionagent
 
 import (
-	"os"
-
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +16,6 @@ import (
 	"watchtower/internal/config"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/claudesession"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
@@ -67,7 +64,7 @@ type Adapter interface {
 	SessionModel(context.Context, *db.DB, *db.TerminalSession, Homes) (string, error)
 	// Probe is the verdict on a session whose background count went stale:
 	// one of the Probe* outcomes, with the raw status it was read from.
-	Probe(row Row, procs claudesession.ProcInfo, now time.Time) (outcome, raw string, err error)
+	Probe(row Row, procs ProcInfo, now time.Time) (outcome, raw string, err error)
 	// Watch is the agent's pull signals, ok false when the agent reports
 	// every turn end through its hooks.
 	Watch() (Puller, bool)
@@ -114,20 +111,6 @@ type Adapter interface {
 type Finders struct {
 	Claude func() string
 	Env    harness.Env
-}
-
-// resolveBinary mirrors claude.FindBinary / codex.FindBinary: a configured
-// path that exists and is not a directory wins over any lookup.
-func resolveBinary(override string, find func() (string, error)) string {
-	if override != "" {
-		if info, err := os.Stat(override); err == nil && !info.IsDir() {
-			return override
-		}
-	}
-	if p, err := find(); err == nil {
-		return p
-	}
-	return ""
 }
 
 // Row is what an adapter reads of a terminal session.
@@ -236,13 +219,12 @@ const (
 // package (plan 2026-12-13-harness-modules-phase0, Task 2).
 type sessionModule interface{ SessionAdapter() Adapter }
 
-// adapterList is every session adapter: Claude's (here until it moves into
-// its module) and each registered module's. It is read on every call, never
+// adapterList is every session adapter: each registered module's. It is read on every call, never
 // cached, so a caller that runs before a module's init (a package variable
 // of a package that sorts before internal/harness/all) is not frozen without
 // it; Check is the start-time verdict (TestSessionAgent_AdaptersMatchAgentKindRegistry).
 func adapterList() []Adapter {
-	list := []Adapter{claudeAdapter{}}
+	var list []Adapter
 	for _, h := range harness.With[sessionModule]() {
 		m, _ := harness.As[sessionModule](h)
 		list = append(list, m.SessionAdapter())

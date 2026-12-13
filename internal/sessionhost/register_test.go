@@ -1,5 +1,8 @@
 package sessionhost_test
 
-// The sessionhost tests that read a Codex session reach the Codex harness module
-// through the registry; this import registers it for the whole test binary.
-import _ "watchtower/internal/harness/codex"
+// The sessionhost tests reach the Claude and Codex harness modules through the
+// registry; these imports register them for the whole test binary.
+import (
+	_ "watchtower/internal/harness/claude"
+	_ "watchtower/internal/harness/codex"
+)

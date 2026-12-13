@@ -219,7 +219,6 @@ internal/sessionstart/
 internal/terminal/
 internal/harness/claude/
 internal/harness/codex/
-internal/claudesession/
 internal/gitbin/
 internal/workbenchgit/
 internal/workbenchfolders/

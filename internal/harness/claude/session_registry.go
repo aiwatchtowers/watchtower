@@ -1,23 +1,22 @@
-// Package claudesession reads Claude Code's local session registry (pure
-// reads: no DB, no network). It is a Claude Code internal, not a documented
-// API: an entry it cannot match degrades to "not found", and callers treat
-// not found as gone; a registry or process table that cannot answer at all is
-// an error.
-package claudesession
+// Claude Code's local session registry (pure reads: no DB, no network),
+// moved here from internal/claudesession. It is a Claude Code internal, not a
+// documented API: an entry it cannot match degrades to "not found", and
+// callers treat not found as gone; a registry or process table that cannot
+// answer at all is an error.
+
+package claude
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"watchtower/internal/sessionagent"
 )
 
 // Entry is one running Claude Code process's registry entry
@@ -50,7 +49,7 @@ type entryJSON struct {
 // sessions dir, is (_, false, nil). Several entries can carry one session id
 // (a stale file left by a crash, then a --resume under a new pid): a live one
 // wins over a dead one, then the newest statusUpdatedAt.
-func FindSessionWith(configDir, sessionID string, p ProcInfo) (Entry, bool, error) {
+func FindSessionWith(configDir, sessionID string, p sessionagent.ProcInfo) (Entry, bool, error) {
 	if sessionID == "" {
 		return Entry{}, false, nil
 	}
@@ -109,7 +108,7 @@ func matchingEntries(dir string, files []fs.DirEntry, sessionID string) ([]Entry
 
 // liveNewestEntry picks among several entries of one session id: a live one
 // wins over a dead one, then the newest statusUpdatedAt.
-func liveNewestEntry(matches []Entry, p ProcInfo) (Entry, error) {
+func liveNewestEntry(matches []Entry, p sessionagent.ProcInfo) (Entry, error) {
 	best := matches[0]
 	bestAlive, err := AliveWith(best, p)
 	if err != nil {
@@ -149,21 +148,11 @@ func readEntry(path string) (Entry, bool) {
 	return e, true
 }
 
-// ProcInfo is the process table seam for AliveWith: SystemProcs in
-// production, a fake in tests (callers outside this package included).
-type ProcInfo interface {
-	Exists(pid int) bool
-	// Start is the process's start time as `ps -o lstart=` prints it in UTC.
-	// An error means the table could not answer (a timeout, a failed fork,
-	// a non-zero exit), never that the process is gone.
-	Start(pid int) (string, error)
-}
-
 // AliveWith reports whether the entry's process still runs in the process
 // table p. When the entry carries a procStart, the live process's start time
 // must match it, so a reused pid is not alive. An error means liveness is
 // unknown: callers must not read it as dead.
-func AliveWith(e Entry, p ProcInfo) (bool, error) {
+func AliveWith(e Entry, p sessionagent.ProcInfo) (bool, error) {
 	if e.PID <= 0 || !p.Exists(e.PID) {
 		return false, nil
 	}
@@ -181,32 +170,4 @@ func AliveWith(e Entry, p ProcInfo) (bool, error) {
 // day of month with a space).
 func sameStart(a, b string) bool {
 	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
-}
-
-// psTimeout bounds one ps call.
-const psTimeout = 2 * time.Second
-
-// SystemProcs is the live process table: kill(pid, 0) and ps.
-type SystemProcs struct{}
-
-func (SystemProcs) Exists(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// Start runs ps. A pid that exited after Exists makes ps exit non-zero too:
-// that is an error here, and the caller's next probe sees it gone.
-func (SystemProcs) Start(pid int) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), psTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
-	// Claude Code writes procStart as ps prints it in UTC and the C locale
-	// (checked against live entries on 2.1.295): the local zone would never
-	// match on a machine outside UTC.
-	cmd.Env = append(os.Environ(), "TZ=UTC", "LC_ALL=C")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("ps -p %d: %w", pid, err)
-	}
-	return strings.TrimSpace(string(out)), nil
 }
