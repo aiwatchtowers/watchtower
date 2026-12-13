@@ -102,6 +102,40 @@ extension AppState {
         openNavLink(url)
     }
 
+    /// The page's **Open** for module `id`: opens its screen through
+    /// `openModuleFromTour` when the module has one and it shows now; an
+    /// unknown id, a module with no screen or a hidden one leaves the tour up.
+    func openTourModule(_ id: String, in modules: [WelcomeTourModule]) {
+        guard let opens = modules.first(where: { $0.id == id })?.opens,
+              visibleHelpScreenIDs.contains(opens) else { return }
+        openModuleFromTour(id, opens: opens)
+    }
+
+    /// The tour's dimmed modules (`WT_DATA.hidden`): every module whose
+    /// screen is hidden now, with why. A module with no screen of its own
+    /// (`opens` nil) is never listed. `ManagedPolicy` has no feature key, so
+    /// no feature is turned off by the organization yet: the policy set is
+    /// empty and the reasons are Settings or a missing connection.
+    func welcomeTourHiddenModules(_ modules: [WelcomeTourModule]) -> [WelcomeTourHiddenModule] {
+        let visible = visibleHelpScreenIDs
+        let disabled = featureVisibility.disabledFeatureIDs
+        let connected = featureVisibility.connectedSources
+        return modules.compactMap { module in
+            guard let opens = module.opens, !visible.contains(opens) else { return nil }
+            // An Inbox nav host (Briefings, Tracks…) hides with the Inbox.
+            let destination = SidebarDestination(rawValue: opens)
+                ?? (InboxRoute.aliasHosts.contains(opens) ? .inbox : nil)
+            guard let destination, let reason = SidebarVisibility.hiddenReason(
+                requiredFeatures: destination.requiredFeatures,
+                requiredSources: destination.requiredSources,
+                disabledFeatures: disabled,
+                policyDisabledFeatures: [],
+                connected: connected
+            ) else { return nil }
+            return WelcomeTourHiddenModule(id: module.id, reason: reason.text)
+        }
+    }
+
     /// What's New holds while the tour is up (it comes up once it closes).
     private func setWelcomeTourShown(_ shown: Bool) {
         welcomeTour.isShown = shown

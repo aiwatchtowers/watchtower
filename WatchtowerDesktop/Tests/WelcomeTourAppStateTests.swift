@@ -285,4 +285,53 @@ final class WelcomeTourAppStateTests: XCTestCase {
         state.evaluateWelcomeTourAutoShow()
         XCTAssertFalse(state.isWelcomeTourShown)
     }
+
+    // MARK: - The tour screen's modules
+
+    private static let dataFolder = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // WatchtowerDesktop
+        .appendingPathComponent("Sources/WelcomeTourWeb/data")
+
+    func testHiddenModulesCarryTheirReasons() throws {
+        let state = try appState()
+        let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.disabledFeatureIDs = ["memory"]
+        state.featureVisibility.connectedSources = ConnectedSources(slack: true)
+        let hidden = Dictionary(uniqueKeysWithValues: state.welcomeTourHiddenModules(modules).map { ($0.id, $0.reason) })
+        XCTAssertEqual(hidden["people-memory"], "Turned off in Settings → Features.")
+        XCTAssertEqual(hidden["meetings"], "Shows up once you connect a calendar.")
+        XCTAssertNil(hidden["inbox"])
+        XCTAssertNil(hidden["your-day"], "an Inbox nav host shows with the Inbox")
+        XCTAssertNil(hidden["iphone"], "no screen of its own: neither hidden nor openable")
+        XCTAssertEqual(Set(hidden.keys), ["people-memory", "meetings"])
+    }
+
+    func testNothingHiddenWhenEverythingIsOn() throws {
+        let state = try appState()
+        let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.disabledFeatureIDs = []
+        state.featureVisibility.connectedSources = .all
+        XCTAssertEqual(state.welcomeTourHiddenModules(modules), [])
+    }
+
+    func testOpenTourModuleOpensOnlyAVisibleScreen() throws {
+        let state = try appState()
+        let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.connectedSources = ConnectedSources(slack: true)
+        state.selectedDestination = .home
+
+        state.openWelcomeTour()
+        state.openTourModule("meetings", in: modules)
+        XCTAssertTrue(state.isWelcomeTourShown, "a hidden module's screen does not open")
+        state.openTourModule("iphone", in: modules)
+        XCTAssertTrue(state.isWelcomeTourShown, "no screen of its own")
+        state.openTourModule("no-such-module", in: modules)
+        XCTAssertTrue(state.isWelcomeTourShown)
+        XCTAssertEqual(state.selectedDestination, .home)
+
+        state.openTourModule("people", in: modules)
+        XCTAssertFalse(state.isWelcomeTourShown)
+        XCTAssertEqual(state.selectedDestination, .people)
+    }
 }
