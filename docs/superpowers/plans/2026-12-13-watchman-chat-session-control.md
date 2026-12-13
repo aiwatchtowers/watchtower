@@ -43,9 +43,10 @@
 | 6 | 3 |
 | 7 | none |
 | 8 | 6 |
-| 9 | 1–8 |
+| 10 | 3 |
+| 9 | 1–8, 10 |
 
-Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9. Tasks 5 and 6 both touch `internal/orchestrator/tools.go` (`ToolDeps`, `StartRequest`) and `cmd/orchestrator_tools.go`: Task 5 merges first, and Task 6's lane rebases on it before its review.
+Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; Task 10 runs after 3, in parallel with 5/6/8; then 9. Tasks 5 and 6 both touch `internal/orchestrator/tools.go` (`ToolDeps`, `StartRequest`) and `cmd/orchestrator_tools.go`: Task 5 merges first, and Task 6's lane rebases on it before its review.
 
 ---
 
@@ -180,11 +181,47 @@ Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; then 9. Tasks 5 
 - Modify: `internal/inboxfeed/act_approval.go:212` (`noRetryReason(t *tools.Tool, surface string)`), `internal/inboxfeed/approvaltext.go` (`close_session` title), `WatchtowerChat/Sources/ChatWire/Actions/ChatAgentAction.swift` (`askAgainNote` by the row's `surface`), the WatchtowerChat `ActionToolCatalog.swift` (`close_session` title), `WatchtowerChat/Sources/ChatWire/Actions/ActionSummaryLines.swift` only if the next test fails (it should already read `result_json.line` for any surface).
 - Test: `internal/inboxfeed/…_test.go`, `WatchtowerChat/Tests/ChatWireTests/ChatAgentActionTests.swift`, `ActionHeadlineTests.swift`.
 
-- [ ] **Step 1: Failing tests** `TestRetryNote_BySurface` (watchman → "Ask Watchman to propose it again."; orchestrator → today's note), `TestRetryAction_NoRetryNamesTheToolsChat` keyed on the row's surface with both surfaces asserted, `TestApprovalText_CloseSession`, Swift: `close_session` offers no Retry, the note by surface, the headline title, and `ChatAgentActionTests.testDoneGoalChatRowShowsResultLine`: a done `close_session` row on surface `watchman` with `result_json` `{"line":"Closed #12: worktree removed"}` shows that line under the card (spec §7).
+- [ ] **Step 1: Failing tests** `TestRetryNote_BySurface` (watchman → "Ask Watchman to do it again." — no longer "propose", Task 10; orchestrator → today's note), `TestRetryAction_NoRetryNamesTheToolsChat` keyed on the row's surface with both surfaces asserted, `TestApprovalText_CloseSession`, Swift: `close_session` offers no Retry, the note by surface, the headline title, and `ChatAgentActionTests.testDoneGoalChatRowShowsResultLine`: a done `close_session` row on surface `watchman` with `result_json` `{"line":"Closed #12: worktree removed"}` shows that line under the card (spec §7).
 - [ ] **Step 2:** run → FAIL.
 - [ ] **Step 3: Implement** per Files.
 - [ ] **Step 4:** `go test ./internal/inboxfeed`, `make test-swift FILTER='ChatAgentActionTests|ActionHeadlineTests'`, `make lint-swift` → PASS.
 - [ ] **Step 5: Commit** `feat(watchman): goal chat titles, retry note by surface, Mac turn origin (#2986)`.
+
+### Task 10: The three watchman_* tools run without a card (ask #2543)
+
+Owner decision, ask #2543, «Всё 1–4 без апрува»: `watchman_agent_line`, `watchman_instruction_set` and `watchman_goal_set` execute on the goal chat's owner turn like the session tools. This changes AGENT-04.
+
+**Files:**
+- `internal/watchmangoal/actions.go`, `chatTool`: drop `AlwaysAsk: true` and keep `NoRetry`.
+- `internal/tools/surfaces.go`: delete `WatchmanCardTool` and its callers.
+- `internal/tools/registry.go`: the nil-gate fail-closed on surface watchman loses its card exception.
+- `internal/orchestrator/access.go`:
+  - `WatchmanTurnGate` loses its allowlist and becomes `a.Allows`.
+  - `GoalToolGrants` gains `watchman_agent_line: Typing`, `watchman_instruction_set: Permissions` and `watchman_goal_set: Permissions`. These follow the console's `message_session`, `set_instructions` and `set_goal`.
+- `internal/db/migrations/00233_watchman_chat_session_trust.sql`: seed `execute` for the three names on surface `watchman` in Up, and delete them in Down. 00233 is not in main yet, so it is edited in place.
+- `internal/watchmangoal/compose.go`, `chatToolRules`:
+  - Drop the proposal line.
+  - All of the chat's tools act at once unless the owner's trust setting asks for a card.
+  - Report what the result says.
+- The instruction and goal writes record the text they replaced in the action row's result (`previous`), so the owner can see what was overwritten. agent_line has no undo, because a typed line cannot be untyped.
+
+**Tests:**
+- `TestWatchmanChat_NoArmDisarmTool` stops asserting `AlwaysAsk`. The owner approved this in ask #2543; the guard's no-arm/disarm assertion stays.
+- `TestAgent04_WatchmanChatMountsExactlyTheSpecSet` asserts that the three tools are not AlwaysAsk and are NoRetry.
+- `TestWatchmanTurn_AgentLineExecutesOnMacTurn`: action applied, no card.
+- `TestWatchmanTurn_GoalSetRefusedOnPhoneWithoutPermissions`.
+- `TestWatchmanTurn_StaleTurnOnlyReads`.
+- `TestWatchmanTurn_NoGateRefusesAll`: the former card tools are refused with no gate too.
+- `TestMigration00233_SeedsNineAndDownKeepsOwnerAsk`.
+- `TestInstructionSet_ResultCarriesPrevious` and `TestGoalSet_ResultCarriesPrevious`.
+- `TestGoalSet_CASStillRefusesAChangedGoal`.
+- Guards to run: `TestAgent04*`, `TestAgent07*`, `TestWATCHMAN04*`, `TestWatchmanChat_*`, `TestLLMTRANSPORT*`, the registry NoRetry test, and `TestSchemaGolden` if the snapshot sees the seed.
+
+**Verify:**
+- `go test ./internal/watchmangoal ./internal/tools ./internal/orchestrator ./internal/db -run 'Migration00233|SchemaGolden'`
+- `go test ./cmd -run 'TestAgent04|TestAgent07|TestWATCHMAN04|TestWatchmanChat_|TestWatchmanTurn_|TestMCP_NoWatchmanSettingsWrite'`
+
+**Commit:** `feat(watchman): goal chat's own tools act without a card (#2986, ask #2543)`.
 
 ### Task 9: Docs
 
