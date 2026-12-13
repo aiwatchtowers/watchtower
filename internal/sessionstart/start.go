@@ -1426,6 +1426,17 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, err
 		}
 	}
+	// One reopen of a row at a time, across processes (lockReopen): the
+	// second lists the host after the first launched and answers its run.
+	// The lock is let go once the host holds the launch, not after the
+	// launch watch, so a later open answers at once.
+	unlock, err := lockReopen(ctx, d.DBPath, r.id)
+	if err != nil {
+		return handlers.StartResult{}, err
+	}
+	var unlockOnce sync.Once
+	release := func() { unlockOnce.Do(unlock) }
+	defer release()
 	c, done, err := d.lease(ctx)
 	if err != nil {
 		return handlers.StartResult{}, err
@@ -1450,6 +1461,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	m := Mode{Agent: r.kind, SessionID: r.agentSessionID, Resume: r.agentSessionID != ""}
 	run, err := launch(ctx, d, c, r.id, r.folder, m, codex, "", "")
+	release()
 	if err == nil {
 		err = watchLaunch(ctx, d, c, r.id, run, agent)
 	}

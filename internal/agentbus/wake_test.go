@@ -236,6 +236,37 @@ func TestWake_OnlyClaudeWithAConversation(t *testing.T) {
 	// A claude row always stores its conversation (the table's CHECK).
 }
 
+// Codex is not woken in v1 (owner ruling, #2965): a Codex run fires its
+// SessionStart hook only with its first prompt, so a resumed Codex run that
+// nobody types into never reports a state and the line gate never opens for
+// the message the wake was for. The row waits, and says why.
+func TestWake_CodexNotWokenInV1(t *testing.T) {
+	b := newBench(t)
+	got := b.decide(b.session("codex", 0, 0), 0, nil)
+	assert.Equal(t, WakeDecision{Reason: "a codex session is not woken by a message"}, got)
+}
+
+// A finished child of the armed subtree that runs again (its parent woke
+// it, or the owner opened it) holds the subtree like any live session.
+func TestWake_ArmedSubtreeCountsALiveFinishedSession(t *testing.T) {
+	b := newBench(t)
+	root := b.target("in_progress", 0)
+	leafA := b.target("in_progress", root)
+	leafB := b.target("todo", root)
+	_, err := b.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
+		root, b.now.Format(time.RFC3339))
+	require.NoError(t, err)
+	receiver := b.session("claude", 0, leafA)
+	finished := b.session("claude", 0, leafB)
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), finished)
+	require.NoError(t, err)
+
+	got := b.decide(receiver, 0, map[int64]bool{finished: true})
+	assert.False(t, got.OK)
+	assert.Contains(t, got.Reason, "another session of its Watchman target runs")
+	assert.True(t, b.decide(receiver, 0, map[int64]bool{}).OK, "stopped, it holds nothing")
+}
+
 func TestWake_DeletingOrGoneNotWakeable(t *testing.T) {
 	b := newBench(t)
 	r := b.session("claude", 0, 0)
@@ -251,11 +282,13 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 	r := b.session("claude", 0, 0)
 	other := b.session("claude", 0, 0)
 
-	id, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	id, opened, err := OpenWake(ctx, b.d, r, b.wb, b.now)
 	require.NoError(t, err)
-	again, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	assert.True(t, opened)
+	again, opened, err := OpenWake(ctx, b.d, r, b.wb, b.now)
 	require.NoError(t, err)
 	assert.Equal(t, id, again, "one open wake per session")
+	assert.False(t, opened, "the second call opened nothing: the caller must not launch on it")
 
 	require.NoError(t, FinishWake(ctx, b.d, id, WakeResumed, "", b.now))
 	require.NoError(t, FinishWake(ctx, b.d, id, WakeFailed, "late", b.now), "a settled wake stays")
@@ -263,9 +296,9 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 	require.NoError(t, b.d.QueryRow(`SELECT state FROM session_wakes WHERE id = ?`, id).Scan(&state))
 	assert.Equal(t, WakeResumed, state)
 
-	liveID, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	liveID, _, err := OpenWake(ctx, b.d, r, b.wb, b.now)
 	require.NoError(t, err)
-	deadID, err := OpenWake(ctx, b.d, other, b.wb, b.now)
+	deadID, _, err := OpenWake(ctx, b.d, other, b.wb, b.now)
 	require.NoError(t, err)
 	require.NoError(t, ResolveOrphanWakes(ctx, b.d, map[int64]bool{r: true}, b.now))
 	var reason *string

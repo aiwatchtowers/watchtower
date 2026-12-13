@@ -3,6 +3,7 @@ package sessionstart
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,6 +71,62 @@ func TestWake_ConcurrentOpenAnswersTheLiveRun(t *testing.T) {
 	now, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 	require.True(t, ok)
 	assert.Equal(t, first.Launch, now.Launch, "one launch")
+}
+
+// Two opens of one stopped session that overlap — the daemon's wake and a
+// Desktop open, from real goroutines — launch it once: the second waits on
+// the row's reopen lock, then lists the host and answers the first's run.
+func TestWake_OverlappingOpensLaunchOnce(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	row := w.existingSession(tid)
+
+	var once sync.Once
+	firstHolds, secondAtLock := make(chan struct{}), make(chan struct{})
+	reopenLocking = func(int64) {
+		select {
+		case <-firstHolds: // the second open, at the lock the first holds
+			once.Do(func() { close(secondAtLock) })
+		default:
+		}
+	}
+	reopenLocked = func(int64) {
+		select {
+		case <-firstHolds:
+		default:
+			close(firstHolds)
+			<-secondAtLock // hold the lock until the second open is at it
+		}
+	}
+	t.Cleanup(func() { reopenLocking, reopenLocked = nil, nil })
+
+	port := w.resumePort(time.Nanosecond) // the first open: a short launch watch
+	d := w.deps()
+	d.LaunchWatch = time.Nanosecond // without the lock it would launch too: fail, not hang
+	var (
+		wg      sync.WaitGroup
+		wakeErr error
+		openRes handlers.StartResult
+		openErr error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		wakeErr = port.Resume(context.Background(), row)
+	}()
+	go func() {
+		defer wg.Done()
+		<-firstHolds
+		openRes, openErr = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	}()
+	wg.Wait()
+
+	require.NoError(t, wakeErr)
+	require.NoError(t, openErr)
+	assert.Equal(t, row, openRes.SessionID)
+	assert.Equal(t, StateRunning, openRes.State, "the second open answers the first's run")
+	run := w.launched(row)
+	assert.Equal(t, uint64(1), run.Launch, "one launch: the host's per-row counter never reached 2")
 }
 
 // A run that ends within the launch watch (the agent refused to resume: its

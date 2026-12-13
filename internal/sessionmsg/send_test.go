@@ -3,6 +3,7 @@ package sessionmsg
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -141,6 +142,24 @@ func TestSend_ResultNamesWakingOrWaiting(t *testing.T) {
 	_, err = Send(t.Context(), b.d, func(context.Context) (map[int64]bool, error) { return nil, errors.New("down") }, from, claude, "hi")
 	require.Error(t, err)
 	assert.Equal(t, 2, messageCount(t, b.d))
+}
+
+// A stopped receiver whose folder is gone can never run again: Send
+// refuses folder_gone and queues nothing (the deliverer would fail it on
+// its next tick).
+func TestSend_FolderGoneRefusedUpFront(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	to := b.session(t, b.wb, "claude", "Worker", 0)
+	gone := filepath.Join(t.TempDir(), "gone")
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, gone, to)
+	require.NoError(t, err)
+
+	_, err = Send(t.Context(), b.d, runSet(from), from, to, "hi")
+	require.Error(t, err)
+	assert.Equal(t, CodeFolderGone, refusalCode(err))
+	assert.True(t, strings.HasPrefix(err.Error(), "folder_gone: "), "D42 form: %q", err)
+	assert.Zero(t, messageCount(t, b.d))
 }
 
 func TestSendRefusesEveryNonPeerTarget(t *testing.T) {

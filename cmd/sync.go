@@ -75,6 +75,7 @@ import (
 	"watchtower/internal/ui"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfolders"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -1075,8 +1076,12 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// a host as the Desktop's open does.
 	messagePort := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
 	defer func() { _ = messagePort.Close() }()
+	// A wake rechecks the workbench and launches under the merge's
+	// folder-membership lock (lockFolders), so a workbench mid-merge waits.
+	folderLock := workbenchfolders.LockPath(cfg.WorkspaceDir())
 	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf,
-		Maintain: agentBusUpkeep()})
+		Maintain:   agentBusUpkeep(),
+		FolderLock: func() (func(), bool, error) { return fsutil.TryLockFile(folderLock) }})
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))

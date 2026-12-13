@@ -37,19 +37,25 @@ const (
 // it at start with no live run.
 const ReasonUnknownAfterRestart = "unknown_after_restart"
 
+// ReasonStaleOpenWake is a waking row's reason when a later wake found it
+// still open (its settle was never written): it is settled, not relaunched.
+const ReasonStaleOpenWake = "stale_open_wake"
+
 // stampLayout is the session_wakes timestamps' format (the column default's).
 const stampLayout = "2006-01-02T15:04:05Z"
 
 func stamp(t time.Time) string { return t.UTC().Format(stampLayout) }
 
-// WakeDecision is Wakeable's answer. OK: wake it. FolderGone: never
-// wakeable, the message fails at once (Path is the missing folder). Else
-// Reason says, in a few words, why the message waits for the next run.
+// WakeDecision is Wakeable's answer. OK: wake it (Workbench is the
+// receiver's workbench as read). FolderGone: never wakeable, the message
+// fails at once (Path is the missing folder). Else Reason says, in a few
+// words, why the message waits for the next run.
 type WakeDecision struct {
 	OK         bool
 	Reason     string
 	FolderGone bool
 	Path       string
+	Workbench  int64
 }
 
 func wait(reason string) WakeDecision { return WakeDecision{Reason: reason} }
@@ -64,9 +70,7 @@ type receiverRow struct {
 
 // Wakeable says whether a queued message from sender to the stopped session
 // receiver may resume it now (spec §4.4): the workbench's switch is on; the
-// receiver is a Claude session (its row always stores its conversation; a Codex run
-// reports its first hook only with its first prompt, so a resumed Codex run
-// never reaches the line gate: it waits for its next run); its folder is on
+// receiver is a Claude session (see notWakeableKind); its folder is on
 // disk (agent_cwd and the launch folder, else FolderGone); a finished one
 // only for its parent; not being deleted; its target not closed; no other
 // session of its armed Watchman subtree in live; within the limits and the
@@ -93,7 +97,7 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 		return wait("agent wakes are off for this workbench"), nil
 	}
 	if r.kind != string(agentkind.Claude) {
-		return wait("a " + r.kind + " session is not woken by a message"), nil
+		return wait(notWakeableKind(r.kind)), nil
 	}
 	if r.finished && (!r.parent.Valid || r.parent.Int64 != sender) {
 		return wait("it finished; only its parent may wake it"), nil
@@ -101,7 +105,19 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 	if d, err := targetRule(ctx, q, r, receiver, live); err != nil || !d.OK {
 		return d, err
 	}
-	return limits(ctx, q, receiver, r.workbench.Int64, now)
+	d, err := limits(ctx, q, receiver, r.workbench.Int64, now)
+	d.Workbench = r.workbench.Int64
+	return d, err
+}
+
+// notWakeableKind is the reason a session of kind is not woken (v1 wakes
+// only Claude). A Codex run fires its SessionStart hook lazily, with its
+// first prompt, so a resumed Codex run that no one types into never
+// reports a state, and the deliverer's line gate (sessionline) never opens
+// for the message the wake was for: the message waits for the run its
+// owner opens. A kind this version does not know is never launched.
+func notWakeableKind(kind string) string {
+	return "a " + kind + " session is not woken by a message"
 }
 
 func loadReceiver(ctx context.Context, q db.Querier, id int64) (receiverRow, bool, error) {
@@ -156,7 +172,8 @@ func targetRule(ctx context.Context, q db.Querier, r receiverRow, receiver int64
 	if err != nil || root == 0 {
 		return WakeDecision{OK: err == nil}, err
 	}
-	ids, err := db.WatchmanTargetSessionsIn(ctx, q, root)
+	// Finished sessions count too: a resumed finished child runs again.
+	ids, err := db.WatchmanSubtreeSessionsIn(ctx, q, root)
 	if err != nil {
 		return WakeDecision{}, err
 	}
@@ -192,20 +209,25 @@ func limits(ctx context.Context, q db.Querier, receiver, wb int64, now time.Time
 	return WakeDecision{OK: true}, nil
 }
 
-// OpenWake records a wake of sessionID as waking and returns its id; a
-// session has at most one open wake (the partial unique index), so a second
-// call while one is open returns that one's id.
-func OpenWake(ctx context.Context, d *db.DB, sessionID, workbenchID int64, now time.Time) (int64, error) {
-	if _, err := d.ExecContext(ctx, `INSERT OR IGNORE INTO session_wakes (session_id, workbench_id, state, created_at)
-		VALUES (?, ?, 'waking', ?)`, sessionID, workbenchID, stamp(now)); err != nil {
-		return 0, fmt.Errorf("opening a wake of session %d: %w", sessionID, err)
+// OpenWake records a wake of sessionID as waking and returns its id with
+// opened true. A session has at most one open wake (the partial unique
+// index): when one is open already, nothing is inserted and its id comes
+// back with opened false — the caller settles it, never launches on it.
+func OpenWake(ctx context.Context, d *db.DB, sessionID, workbenchID int64, now time.Time) (id int64, opened bool, err error) {
+	res, err := d.ExecContext(ctx, `INSERT OR IGNORE INTO session_wakes (session_id, workbench_id, state, created_at)
+		VALUES (?, ?, 'waking', ?)`, sessionID, workbenchID, stamp(now))
+	if err != nil {
+		return 0, false, fmt.Errorf("opening a wake of session %d: %w", sessionID, err)
 	}
-	var id int64
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("opening a wake of session %d: %w", sessionID, err)
+	}
 	if err := d.QueryRowContext(ctx, `SELECT id FROM session_wakes WHERE session_id = ? AND state = 'waking'`,
 		sessionID).Scan(&id); err != nil {
-		return 0, fmt.Errorf("reading the open wake of session %d: %w", sessionID, err)
+		return 0, false, fmt.Errorf("reading the open wake of session %d: %w", sessionID, err)
 	}
-	return id, nil
+	return id, n == 1, nil
 }
 
 // FinishWake settles open wake id as state (resumed or failed) with reason;

@@ -48,6 +48,10 @@ const (
 	CodeNotRunning       = "not_running"
 	CodeTooLong          = "too_long"
 	CodeEmpty            = "empty"
+	// CodeFolderGone: the stopped receiver's folder is gone, so it can
+	// never run again; nothing is queued (the deliverer would fail the row
+	// folder_gone on its next tick).
+	CodeFolderGone = ReasonFolderGone
 )
 
 // The reasons a queued row fails with; the sender reads them in
@@ -226,7 +230,8 @@ type SendResult struct {
 // Send queues text from session from to session to and answers at once with
 // the row's id and the path it takes (spec 2026-12-13 §4.4); the daemon
 // delivers it and wakes a stopped receiver. The target must be another agent
-// session of the same workbench, running or not; every refusal is a
+// session of the same workbench, running or not (a stopped one whose folder
+// is gone is refused folder_gone); every refusal is a
 // *workbenchfolders.Refusal and writes nothing. The path is the deliverer's
 // rule read now (agentbus.Wakeable), not a promise: the deliverer re-checks
 // it on its tick.
@@ -252,6 +257,9 @@ func Send(ctx context.Context, d *db.DB, runs RunsFunc, from, to int64, text str
 		dec, err := agentbus.Wakeable(ctx, d, to, from, live, time.Now())
 		if err != nil {
 			return SendResult{}, err //nolint:wrapcheck // Wakeable names the read
+		}
+		if dec.FolderGone {
+			return SendResult{}, refuse(CodeFolderGone, "#%d's folder is gone (%s); it cannot run again.", to, dec.Path)
 		}
 		res = SendResult{State: StateWaking}
 		if !dec.OK {

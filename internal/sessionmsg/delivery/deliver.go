@@ -26,8 +26,11 @@ import (
 // TickInterval is how often the deliverer looks at the queue without a wake.
 const TickInterval = 2 * time.Second
 
-// HeldLifetime is how long a message (or failure line) may wait held before
-// it fails; a finished line waits as long as its parent row exists.
+// HeldLifetime is how long a message (or a notice) may wait held by a live
+// receiver before it fails, counted from when it was queued or, when later,
+// from the start of the receiver's current run (a row that waited for that
+// run is not old for it). A finish line waits as long as its parent row
+// exists; QueuedLifetime still caps every other row from when it was queued.
 const HeldLifetime = 24 * time.Hour
 
 // submitSettle is the pause between the paste and its Return (the hub's).
@@ -64,6 +67,9 @@ type Deliverer struct {
 	// time: the agent bus's upkeep (cmd/sync.go agentBusUpkeep), on the
 	// deliverer's one goroutine so it never races a claim.
 	Maintain func(ctx context.Context, now time.Time)
+	// FolderLock, when set, is taken around every wake (wake.go): a wake
+	// never runs while a merge or a folder change does. Unset: no lock.
+	FolderLock FolderLock
 
 	once      sync.Once
 	wake      chan struct{}
@@ -187,10 +193,10 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	if _, running := runs[to]; !running {
-		d.noRun(ctx, m, m.WorkbenchID, runs, tried)
+		d.noRun(ctx, m, runs, tried)
 		return
 	}
-	if m.Kind != sessionmsg.KindFinished && d.expired(m) {
+	if !finishLine(m) && (d.olderThan(m, QueuedLifetime) || d.heldTooLong(m, runs[to])) {
 		d.fail(ctx, m, d.expiryReason(m.ID), false)
 		return
 	}
@@ -200,7 +206,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	if !ok || live.Exited {
-		d.noRun(ctx, m, m.WorkbenchID, runs, tried)
+		d.noRun(ctx, m, runs, tried)
 		return
 	}
 	now := d.now()
@@ -340,23 +346,42 @@ func (d *Deliverer) settleRow(ctx context.Context, id int64, state, reason strin
 	}
 }
 
-// tellSender queues line to the sender of m (a failure row marked as the
-// deliverer's notice, delivered through the same path; a notice never
-// wakes its stopped receiver); a sender row that is gone is told nothing.
+// tellSender queues line to the sender of m (senderNotice); a sender row
+// that is gone is told nothing.
 func (d *Deliverer) tellSender(ctx context.Context, m db.SessionMessage, line string) {
-	if m.Kind != sessionmsg.KindMessage || !m.FromSessionID.Valid {
+	n := senderNotice(m, line)
+	if n == nil {
 		return
 	}
-	if _, err := d.DB.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: m.WorkbenchID,
-		FromSessionID: m.ToSessionID, ToSessionID: m.FromSessionID, Kind: sessionmsg.KindFailure, Text: line, Notice: true}); err != nil {
+	if _, err := d.DB.InsertSessionMessage(ctx, *n); err != nil {
 		d.logf("telling session %d about message %d: %v", m.FromSessionID.Int64, m.ID, err)
 	}
 }
 
-// expired: a held row older than HeldLifetime by the deliverer's clock. A
-// created_at that does not parse never expires.
-func (d *Deliverer) expired(m db.SessionMessage) bool {
-	return d.olderThan(m, HeldLifetime)
+// senderNotice is line as the row to m's sender: a failure row marked as
+// the deliverer's notice, delivered through the same path (a notice never
+// wakes its stopped receiver). nil when m is no message or has no sender.
+func senderNotice(m db.SessionMessage, line string) *db.SessionMessage {
+	if m.Kind != sessionmsg.KindMessage || !m.FromSessionID.Valid {
+		return nil
+	}
+	return &db.SessionMessage{WorkbenchID: m.WorkbenchID, FromSessionID: m.ToSessionID, ToSessionID: m.FromSessionID,
+		Kind: sessionmsg.KindFailure, Text: line, Notice: true}
+}
+
+// heldTooLong: a row held by a live receiver longer than HeldLifetime, by
+// the deliverer's clock, counted from the later of its queueing and the
+// start of the receiver's current run. A created_at that does not parse
+// never expires.
+func (d *Deliverer) heldTooLong(m db.SessionMessage, runStarted time.Time) bool {
+	at, err := time.Parse(time.RFC3339, m.CreatedAt)
+	if err != nil {
+		return false
+	}
+	if runStarted.After(at) {
+		at = runStarted
+	}
+	return d.now().Sub(at) > HeldLifetime
 }
 
 // resolveOrphanWakes settles the wakes an earlier daemon left waking; a

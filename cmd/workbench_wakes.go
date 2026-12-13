@@ -11,7 +11,8 @@ import (
 
 // `workbench wakes on|off` is the owner's switch for agent wakes (spec
 // 2026-12-13 §4.4): off, a message to a stopped session waits for its next
-// run. The Desktop's toggle runs it; an agent may not flip it.
+// run. The owner runs it from a terminal (v1 has no Desktop toggle); an
+// agent may not flip it.
 var workbenchWakesCmd = &cobra.Command{
 	Use:   "wakes",
 	Short: "Turn agent wakes on or off for a workbench",

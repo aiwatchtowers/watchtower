@@ -42,6 +42,28 @@ func (w *world) pastWake(t *testing.T, id int64, state string, at time.Time) {
 	require.NoError(t, err)
 }
 
+// target inserts an open target of w's workbench under parent (0: none).
+func (w *world) target(t *testing.T, parent int64) int64 {
+	t.Helper()
+	var p any
+	if parent > 0 {
+		p = parent
+	}
+	res, err := w.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id, status)
+		VALUES ('ship', '2026-12-01', '2026-12-31', ?, ?, 'in_progress')`, w.wb, p)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// bind sets session id's target.
+func (w *world) bind(t *testing.T, id, target int64) {
+	t.Helper()
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, id)
+	require.NoError(t, err)
+}
+
 // notice queues the deliverer's notice (a failure row, notice = 1) to id.
 func (w *world) notice(t *testing.T, from, to int64, text string) int64 {
 	t.Helper()
@@ -228,9 +250,9 @@ func TestWake_FolderVanishesBeforeLaunchFailsWake(t *testing.T) {
 func TestWake_WakingAtRestartResolves(t *testing.T) {
 	w := newWorld(t)
 	up, down := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-	upWake, err := agentbus.OpenWake(t.Context(), w.d, up, w.wb, w.now)
+	upWake, _, err := agentbus.OpenWake(t.Context(), w.d, up, w.wb, w.now)
 	require.NoError(t, err)
-	_, err = agentbus.OpenWake(t.Context(), w.d, down, w.wb, w.now)
+	_, _, err = agentbus.OpenWake(t.Context(), w.d, down, w.wb, w.now)
 	require.NoError(t, err)
 	w.port.setRun(up, runStart, true)
 
@@ -341,7 +363,7 @@ func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 func TestOwnerChat_NeverWakesAStoppedSession(t *testing.T) {
 	w := newWorld(t)
 	to := w.session(t, "Worker", "waiting", 0)
-	id := w.queue(t, sessionmsg.KindMessage, 0, to, "from the owner chat")
+	id := w.queue(t, sessionmsg.KindMessage, 0, to, sessionmsg.OwnerChatHeader+"\nfrom the owner chat")
 
 	w.del.Tick(t.Context())
 	assert.Empty(t, w.port.resumes())
@@ -358,4 +380,149 @@ func TestMaintainRunsEveryTick(t *testing.T) {
 	w.port.hostDown = true
 	d.Tick(t.Context())
 	assert.Equal(t, []time.Time{w.now, w.now}, at)
+}
+
+// Fix round 1, item 1: a row that waited days for its receiver's next run
+// is delivered when that run comes, not expired by the 24 h live hold (it
+// counts from the run's start); a start-failure line likewise.
+func TestWake_RowQueuedTwoDaysIsDeliveredWhenItsReceiverWakes(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	child := w.session(t, "API", "waiting", to)
+	msg := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	fail := w.queue(t, sessionmsg.KindFailure, child, to, sessionmsg.FailureLine(child, sessionmsg.StartFailureReason("boom")))
+
+	w.now = sentAt.Add(2 * 24 * time.Hour)
+	w.port.resumeAt = w.now
+	w.del.Tick(t.Context())
+	require.Equal(t, []int64{to}, w.port.resumes())
+	w.setState(t, to, "waiting", w.now.Add(time.Minute), false) // the woken run's first hook
+	w.now = w.now.Add(2 * time.Minute)
+	w.del.Tick(t.Context())
+	assert.Equal(t, "delivered", w.row(t, msg).state)
+	w.setState(t, to, "waiting", w.now.Add(time.Minute), false)
+	w.now = w.now.Add(2 * time.Minute)
+	w.del.Tick(t.Context())
+	assert.Equal(t, "delivered", w.row(t, fail).state, "a start-failure line never expires")
+
+	// The 24 h hold still runs from the run's start, and 7 days from the
+	// queueing still cap a message.
+	late := w.queue(t, sessionmsg.KindMessage, from, to, "later")
+	w.setState(t, to, "approval", w.now, false)
+	w.now = sentAt.Add(QueuedLifetime + time.Second)
+	w.del.Tick(t.Context())
+	assert.Equal(t, row{state: "failed", reason: "expired"}, w.row(t, late))
+}
+
+// Item 3: one tick wakes one session of an armed Watchman subtree; the
+// woken one counts as live for the rest of the tick.
+func TestWake_OneTickWakesOneSessionOfAnArmedSubtree(t *testing.T) {
+	w := newWorld(t)
+	root := w.target(t, 0)
+	leafA, leafB := w.target(t, root), w.target(t, root)
+	_, err := w.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
+		root, w.now.Format(time.RFC3339))
+	require.NoError(t, err)
+	from := w.session(t, "Lead", "waiting", 0)
+	a, b := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.bind(t, a, leafA)
+	w.bind(t, b, leafB)
+	w.queue(t, sessionmsg.KindMessage, from, a, "one")
+	w.queue(t, sessionmsg.KindMessage, from, b, "two")
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, []int64{a}, w.port.resumes())
+}
+
+// Item 5: a wake row left open (its settle never written) is settled, and
+// nothing launches on it; the cooldown then holds the next wake.
+func TestWake_StaleOpenWakeIsSettledNotRelaunched(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	_, opened, err := agentbus.OpenWake(t.Context(), w.d, to, w.wb, w.now.Add(-time.Minute))
+	require.NoError(t, err)
+	require.True(t, opened)
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Equal(t, []string{"failed"}, w.wakeStates(t, to))
+	assert.Equal(t, "queued", w.row(t, id).state)
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes(), "the failed wake's cooldown holds")
+}
+
+// Item 6: the waiting mark and the sender's line are one transaction: a
+// failing line insert leaves the row unmarked, and the next tick sends both.
+func TestWake_WaitingMarkAndLineLandTogether(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	require.NoError(t, agentbus.SetWakes(t.Context(), w.d, w.wb, false, w.now))
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	_, err := w.d.Exec(`CREATE TRIGGER no_notice BEFORE INSERT ON session_messages WHEN NEW.notice = 1
+		BEGIN SELECT RAISE(ABORT, 'notice refused'); END`)
+	require.NoError(t, err)
+
+	w.del.Tick(t.Context())
+	var reason string
+	require.NoError(t, w.d.QueryRow(`SELECT reason FROM session_messages WHERE id = ?`, id).Scan(&reason))
+	assert.Empty(t, reason, "the mark rolled back with the line")
+	assert.Empty(t, w.toSession(t, from))
+
+	_, err = w.d.Exec(`DROP TRIGGER no_notice`)
+	require.NoError(t, err)
+	w.del.Tick(t.Context())
+	told := w.toSession(t, from)
+	require.Len(t, told, 1)
+	assert.Equal(t, sessionmsg.WaitingLine(to, "agent wakes are off for this workbench"), told[0].Text)
+}
+
+// Item 7: a wake waits while the workbench folders lock is held (a merge
+// runs), and reads the rule again under the lock (a merge that flipped the
+// switch stops it).
+func TestWake_MergeLockDefersAndRechecks(t *testing.T) {
+	t.Run("lock held", func(t *testing.T) {
+		w := newWorld(t)
+		from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+		w.del.FolderLock = func() (func(), bool, error) { return nil, false, nil }
+		id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Empty(t, w.wakeStates(t, to))
+		assert.Equal(t, row{state: "queued"}, w.row(t, id))
+		assert.Empty(t, w.toSession(t, from), "no one is told: a later tick wakes it")
+
+		w.del.FolderLock = func() (func(), bool, error) { return func() {}, true, nil }
+		w.del.Tick(t.Context())
+		assert.Equal(t, []int64{to}, w.port.resumes(), "the lock free, the wake goes")
+	})
+	t.Run("switch flipped by the merge", func(t *testing.T) {
+		w := newWorld(t)
+		from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+		w.del.FolderLock = func() (func(), bool, error) {
+			require.NoError(t, agentbus.SetWakes(context.Background(), w.d, w.wb, false, w.now))
+			return func() {}, true, nil
+		}
+		w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Empty(t, w.wakeStates(t, to))
+	})
+}
+
+// Item 9: a peer message whose sender row was deleted (from_session_id set
+// NULL) is no owner relay: it still wakes its receiver.
+func TestWake_MessageOfADeletedSenderStillWakes(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	header := sessionmsg.Header(db.TerminalSession{ID: from, Title: "A"}, "acme")
+	id := w.queue(t, sessionmsg.KindMessage, from, to, sessionmsg.Body(from, header, "hi"))
+	_, err := w.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, from)
+	require.NoError(t, err)
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, []int64{to}, w.port.resumes())
+	assert.Equal(t, "queued", w.row(t, id).state)
 }

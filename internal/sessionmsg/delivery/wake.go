@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -21,15 +22,30 @@ func finishLine(m db.SessionMessage) bool {
 	return m.Kind == sessionmsg.KindFinished || (m.Kind == sessionmsg.KindFailure && !m.Notice)
 }
 
-// ownerChat is a row the Watchman chat relay queued: it has no sender, and
-// it never wakes a session (spec §4.4 "The owner chat path does not change").
+// ownerChat is a row the Watchman chat relay queued (SendFromOwnerChat):
+// its text starts with sessionmsg.OwnerChatHeader. It never wakes a session
+// (spec §4.4 "The owner chat path does not change"). A peer's message whose
+// sender row was deleted (from_session_id ON DELETE SET NULL) keeps its peer
+// header and is no owner relay.
 func ownerChat(m db.SessionMessage) bool {
-	return m.Kind == sessionmsg.KindMessage && !m.FromSessionID.Valid
+	return m.Kind == sessionmsg.KindMessage && strings.HasPrefix(m.Text, sessionmsg.OwnerChatHeader+"\n")
 }
 
 // wakes is one tick's wake attempts: receiver → the Resume's error (nil:
-// resumed). Several rows to one stopped receiver cause one wake.
+// resumed; errWakeDeferred: no attempt this tick). Several rows to one
+// stopped receiver cause one wake.
 type wakes map[int64]error
+
+// errWakeDeferred marks a receiver this tick did not try to wake: the
+// workbench folders lock is held (a merge or a folder change runs), the rule
+// changed under the lock, or a stale open wake was settled instead. Its
+// rows wait for a later tick; no one is told.
+var errWakeDeferred = errors.New("wake deferred")
+
+// FolderLock takes the workbench folders lock without waiting (the one
+// `workbench merge` and every folder change hold, workbenchfolders.LockPath):
+// ok false when another process holds it.
+type FolderLock func() (unlock func(), ok bool, err error)
 
 // noRun is a queued row's turn while its receiver has no live run. An owner
 // chat row fails not_running as before; a message or a notice past
@@ -37,7 +53,7 @@ type wakes map[int64]error
 // stopped receiver reads it on its next run); a message or a finish line
 // wakes its receiver when agentbus.Wakeable says so, else waits (a
 // message's sender told why once). A receiver whose folder is gone fails the row.
-func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, workbench int64, runs map[int64]time.Time, tried wakes) {
+func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int64]time.Time, tried wakes) {
 	if ownerChat(m) {
 		d.fail(ctx, m, sessionmsg.ReasonNotRunning, false)
 		return
@@ -51,15 +67,12 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, workbench in
 	}
 	to := m.ToSessionID.Int64
 	if err, done := tried[to]; done {
-		if err != nil {
+		if err != nil && !errors.Is(err, errWakeDeferred) {
 			d.wakeFailed(ctx, m, err)
 		}
 		return
 	}
-	live := make(map[int64]bool, len(runs))
-	for id := range runs {
-		live[id] = true
-	}
+	live := liveSet(runs, tried)
 	dec, err := agentbus.Wakeable(ctx, d.DB, to, m.FromSessionID.Int64, live, d.now())
 	if err != nil {
 		d.logf("message %d: %v", m.ID, err)
@@ -69,31 +82,78 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, workbench in
 	case dec.FolderGone:
 		d.failLine(ctx, m, sessionmsg.ReasonFolderGone, false, sessionmsg.FolderGoneLine(to, dec.Path))
 	case !dec.OK:
-		changed, err := d.DB.MarkSessionMessageWaiting(ctx, m.ID, dec.Reason)
-		if err != nil {
-			d.logf("%v", err)
-			return
-		}
-		if changed && m.Kind == sessionmsg.KindMessage {
+		var notice *db.SessionMessage
+		if m.Kind == sessionmsg.KindMessage {
 			// A finish line's sender is the finished child: no one to tell.
-			d.tellSender(ctx, m, sessionmsg.WaitingLine(to, dec.Reason))
+			notice = senderNotice(m, sessionmsg.WaitingLine(to, dec.Reason))
+		}
+		if _, err := d.DB.MarkSessionMessageWaiting(ctx, m.ID, dec.Reason, notice); err != nil {
+			d.logf("%v", err)
 		}
 	default:
-		err := d.wakeSession(ctx, to, workbench)
+		err := d.wakeSession(ctx, to, m.FromSessionID.Int64, live)
 		tried[to] = err
-		if err != nil {
+		if err != nil && !errors.Is(err, errWakeDeferred) {
 			d.wakeFailed(ctx, m, err)
 		}
 	}
 }
 
-// wakeSession opens a wake row, resumes session id through the port and
-// settles the row resumed or failed. A crash between the open and the
-// settle leaves the row waking; the next Start resolves it.
-func (d *Deliverer) wakeSession(ctx context.Context, id, workbench int64) error {
-	wake, err := agentbus.OpenWake(ctx, d.DB, id, workbench, d.now())
+// liveSet is the sessions with a run: the host's list, plus every session
+// this tick woke (the list was read before the wake), so a second session
+// of the same armed Watchman subtree is not woken in the same tick.
+func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
+	live := make(map[int64]bool, len(runs)+len(tried))
+	for id := range runs {
+		live[id] = true
+	}
+	for id, err := range tried {
+		if err == nil {
+			live[id] = true
+		}
+	}
+	return live
+}
+
+// wakeSession wakes session id under the workbench folders lock: a merge
+// (or any folder change) that holds it defers the wake to a later tick, and
+// the rule is read again under the lock — a merge that landed since the
+// first read may have moved the session or flipped the switch. Then it
+// opens a wake row, resumes the session through the port and settles the
+// row resumed or failed. A wake row found already open (its settle was
+// never written) is settled stale and nothing launches. A crash between the
+// open and the settle leaves the row waking; the next Start resolves it.
+func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[int64]bool) error {
+	if d.FolderLock != nil {
+		unlock, ok, err := d.FolderLock()
+		if err != nil {
+			d.logf("waking session %d: taking the workbench folders lock: %v", id, err)
+			return errWakeDeferred
+		}
+		if !ok {
+			return errWakeDeferred // a merge or a folder change runs: a later tick
+		}
+		defer unlock()
+	}
+	dec, err := agentbus.Wakeable(ctx, d.DB, id, sender, live, d.now())
 	if err != nil {
-		return err //nolint:wrapcheck // OpenWake names the session
+		d.logf("waking session %d: %v", id, err)
+		return errWakeDeferred
+	}
+	if !dec.OK {
+		return errWakeDeferred // the next tick reads the new rule and tells the sender
+	}
+	wake, opened, err := agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, d.now())
+	if err != nil {
+		d.logf("%v", err)
+		return errWakeDeferred
+	}
+	if !opened {
+		d.logf("waking session %d: wake %d was left open; settled, not relaunched", id, wake)
+		if ferr := agentbus.FinishWake(ctx, d.DB, wake, agentbus.WakeFailed, agentbus.ReasonStaleOpenWake, d.now()); ferr != nil {
+			d.logf("%v", ferr)
+		}
+		return errWakeDeferred
 	}
 	err = d.Port.Resume(ctx, id)
 	state, reason := agentbus.WakeResumed, ""
@@ -107,13 +167,20 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, workbench int64) error 
 	return err
 }
 
-// wakeFailed keeps m queued and tells its sender the wake failed; the row is
-// marked waiting, so the cooldown that follows sends it no second line.
+// wakeFailed keeps m queued and tells its sender the wake failed, in one
+// transaction with marking the row waiting.
 func (d *Deliverer) wakeFailed(ctx context.Context, m db.SessionMessage, err error) {
-	if _, merr := d.DB.MarkSessionMessageWaiting(ctx, m.ID, "wake failed"); merr != nil {
+	line := sessionmsg.WakeFailedLine(m.ToSessionID.Int64, err)
+	changed, merr := d.DB.MarkSessionMessageWaiting(ctx, m.ID, "wake failed", senderNotice(m, line))
+	if merr != nil {
 		d.logf("%v", merr)
+		return
 	}
-	d.tellSender(ctx, m, sessionmsg.WakeFailedLine(m.ToSessionID.Int64, err))
+	if !changed {
+		// Already marked (the waiting line went earlier): this failure is
+		// news, so it goes on its own.
+		d.tellSender(ctx, m, line)
+	}
 }
 
 // olderThan: m was queued more than age ago by the deliverer's clock. A

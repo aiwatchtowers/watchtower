@@ -118,6 +118,9 @@ func TestSendToSession_RefusalsQueueNothing(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	from := seedTerminalSession(t, fx.d, fx.a)
 	stopped := seedTerminalSession(t, fx.d, fx.a)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, t.TempDir(), stopped)
+	require.NoError(t, err)
+	gone := seedTerminalSession(t, fx.d, fx.a) // its folder does not exist
 	elsewhere := seedTerminalSession(t, fx.d, fx.b)
 	w := newMessageWorld(t)
 	reg := messageRegistry(t, fx.d, from, w.deps(from, elsewhere))
@@ -133,8 +136,13 @@ func TestSendToSession_RefusalsQueueNothing(t *testing.T) {
 		assert.True(t, strings.HasPrefix(refusal(t, err), c.want), "%s → %q", c.want, refusal(t, err))
 	}
 	outside := messageRegistry(t, fx.d, 0, w.deps(stopped))
-	_, err := proposeIn(t, outside, fx.a, "send_to_session", fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, stopped))
+	_, err = proposeIn(t, outside, fx.a, "send_to_session", fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, stopped))
 	assert.Equal(t, "send_to_session needs a Watchtower terminal session", refusal(t, err))
+	// A stopped peer whose folder is gone can never run: Send refuses it.
+	rc, err := proposeIn(t, reg, fx.a, "send_to_session", fmt.Sprintf(`{"session_id":%d,"text":"hi","reason":"r"}`, gone))
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.True(t, strings.HasPrefix(rc.Error, "folder_gone: "), "%+v", rc)
 	assert.Empty(t, queuedMessages(t, fx.d))
 
 	// A stopped peer is no refusal (spec 2026-12-13 §4.4): it is queued, and

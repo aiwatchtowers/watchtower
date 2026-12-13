@@ -120,14 +120,24 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 // session host's to say): the start path keeps one live session per nearest
 // armed target and its subtree (D3).
 func (db *DB) WatchmanTargetSessions(targetID int64) ([]int64, error) {
-	return WatchmanTargetSessionsIn(context.Background(), db, targetID)
-}
-
-// WatchmanTargetSessionsIn is WatchmanTargetSessions read through q.
-func WatchmanTargetSessionsIn(ctx context.Context, q Querier, targetID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
+	return readSessionIDs(context.Background(), db, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
 		WHERE ts.target_id IN (SELECT id FROM down) AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
 		ORDER BY ts.id`, targetID)
+}
+
+// WatchmanSubtreeSessionsIn is every agent session bound to targetID or
+// anywhere in its subtree, finished ones included (a finished session runs
+// again when its parent wakes it or the owner opens it: whether a run is
+// live is the session host's to say), read through q. A row being deleted
+// (#1716) is left out.
+func WatchmanSubtreeSessionsIn(ctx context.Context, q Querier, targetID int64) ([]int64, error) {
+	return readSessionIDs(ctx, q, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
+		WHERE ts.target_id IN (SELECT id FROM down) AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+		ORDER BY ts.id`, targetID)
+}
+
+func readSessionIDs(ctx context.Context, q Querier, query string, targetID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, query, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions of target %d: %w", targetID, err)
 	}

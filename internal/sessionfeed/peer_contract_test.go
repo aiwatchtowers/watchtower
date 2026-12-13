@@ -2,6 +2,7 @@ package sessionfeed_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -48,4 +49,31 @@ func TestPeerLineWithWokeLineStillParses(t *testing.T) {
 	require.Len(t, res.Entries, 1)
 	assert.Equal(t, &sessionfeed.PeerRef{Direction: "in", Kind: "message", SessionID: 7, Title: "API work", Folder: "acme-api"}, res.Entries[0].Peer)
 	assert.Equal(t, woke+"\nrun it", res.Entries[0].Text)
+}
+
+// Every line the deliverer types into a sender's session about its message,
+// as internal/sessionmsg writes it, is Watchtower's words (SDEC-01): never
+// the owner's, so record_decision never takes one as an owner quote.
+func TestDeliveryLinesMatchTheDeliverer(t *testing.T) {
+	lines := []string{
+		sessionmsg.FailureLine(5, "expired"),
+		sessionmsg.FailureLine(0, "expired"),
+		sessionmsg.TypedLine(5),
+		sessionmsg.WaitingLine(5, "agent wakes are off for this workbench"),
+		sessionmsg.FolderGoneLine(5, "/tmp/acme-gone"),
+		sessionmsg.WakeFailedLine(5, errors.New("the resumed run ended at once")),
+	}
+	var in strings.Builder
+	for i, text := range lines {
+		content, err := json.Marshal(text)
+		require.NoError(t, err)
+		in.WriteString(`{"type":"user","uuid":"u` + string(rune('1'+i)) + `","message":{"role":"user","content":` + string(content) + "}}\n")
+	}
+	res, err := sessionfeed.Parse(strings.NewReader(in.String()), 0, "c")
+	require.NoError(t, err)
+	require.Len(t, res.Entries, len(lines))
+	for i, e := range res.Entries {
+		assert.Equal(t, sessionfeed.KindWatchtower, e.Kind, lines[i])
+		assert.Equal(t, sessionfeed.ViaDelivery, e.Via, lines[i])
+	}
 }
