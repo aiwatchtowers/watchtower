@@ -258,6 +258,16 @@ func (s *Store) recoverOrMint(dir string) ([]byte, error) {
 	p, err := readSidecarFile(pendingPath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		// No sidecar and no pending key beside an encrypted watchtower.db:
+		// its key is lost, and a new key would never open it.
+		state, cerr := dbfile.Classify(filepath.Join(dir, mainDatabaseFile))
+		if cerr != nil {
+			return nil, cerr
+		}
+		if state == dbfile.Encrypted {
+			return nil, fmt.Errorf("%w: %s is encrypted and %s has no key for it",
+				ErrKeyMissing, mainDatabaseFile, SidecarFile)
+		}
 		return s.mintAndCommit(dir)
 	case errors.Is(err, ErrSidecarCorrupt):
 		// A torn pending file: written before any Keychain item, so

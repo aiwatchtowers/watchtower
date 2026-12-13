@@ -870,7 +870,7 @@ func TestUnlock_FileCheckedBeforePhrase(t *testing.T) {
 			if _, err := w.unlock(t, badInput); !errors.Is(err, c.want) {
 				t.Fatalf("Unlock = %v, want %v (the file's error, not the phrase's)", err, c.want)
 			}
-			if _, err := w.s.UnlockPrecheck(w.dir); !errors.Is(err, c.want) {
+			if _, err := w.s.UnlockPrecheck(w.dir, w.verifier(new(int))); !errors.Is(err, c.want) {
 				t.Fatalf("UnlockPrecheck = %v, want %v", err, c.want)
 			}
 		})
@@ -900,7 +900,7 @@ func TestUnlockPrecheck_StepsOneToFive(t *testing.T) {
 	}
 	check := func(t *testing.T, w recWorkspace, f *dbkeytest.FakeKeychain, wantAlready bool, want error) {
 		t.Helper()
-		res, err := w.s.UnlockPrecheck(w.dir)
+		res, err := w.s.UnlockPrecheck(w.dir, w.verifier(new(int)))
 		if !errors.Is(err, want) || (want == nil && err != nil) || res.AlreadyUnlocked != wantAlready {
 			t.Fatalf("UnlockPrecheck = %+v, %v; want already=%v, %v", res, err, wantAlready, want)
 		}
@@ -942,6 +942,24 @@ func TestUnlockPrecheck_StepsOneToFive(t *testing.T) {
 			}
 		}
 	})
+	t.Run("3 a loaded key that does not open the database", func(t *testing.T) {
+		w, f := prep(t)
+		seedItems(t, f, recID, randomKey(t))
+		check(t, w, nil, false, dbkey.ErrLoadedKeyWrong)
+		_, err := w.s.UnlockPrecheck(w.dir, w.verifier(new(int)))
+		if errors.Is(err, dbkey.ErrRecoveryOtherKey) {
+			t.Fatalf("UnlockPrecheck = %v reads as another database's recovery file", err)
+		}
+	})
+	t.Run("3 a check that fails for another reason", func(t *testing.T) {
+		w, f := prep(t)
+		seedItems(t, f, recID, w.key)
+		busy := errors.New("database is locked")
+		res, err := w.s.UnlockPrecheck(w.dir, func([]byte) error { return busy })
+		if !errors.Is(err, busy) || errors.Is(err, dbkey.ErrLoadedKeyWrong) || res.AlreadyUnlocked {
+			t.Fatalf("UnlockPrecheck = %+v, %v; want the check's error, not already unlocked", res, err)
+		}
+	})
 	t.Run("4 missing", func(t *testing.T) {
 		w, f := prep(t)
 		if err := os.Remove(filepath.Join(w.dir, dbkey.RecoveryFile)); err != nil {
@@ -980,8 +998,8 @@ func TestUnlock_AlreadyUnlocked(t *testing.T) {
 	if err != nil || !res.AlreadyUnlocked || res.SidecarWritten {
 		t.Fatalf("Unlock = %+v, %v; want already unlocked", res, err)
 	}
-	if calls != 0 {
-		t.Fatal("verify ran")
+	if calls != 1 {
+		t.Fatalf("verify ran %d times, want once (step 3 checks the loaded key)", calls)
 	}
 	requireNothingWritten(t, w, n, before)
 }
@@ -1002,7 +1020,7 @@ func TestUnlock_NotNeededForDevAndPlaintext(t *testing.T) {
 			}
 			writeFile(t, dir, "watchtower.db", encryptedPage)
 			s := store()
-			if _, err := s.UnlockPrecheck(dir); !errors.Is(err, dbkey.ErrRecoveryNotNeeded) {
+			if _, err := s.UnlockPrecheck(dir, nil); !errors.Is(err, dbkey.ErrRecoveryNotNeeded) {
 				t.Fatalf("UnlockPrecheck = %v, want ErrRecoveryNotNeeded", err)
 			}
 			if _, err := s.Unlock(dir, []byte(badInput), nil); !errors.Is(err, dbkey.ErrRecoveryNotNeeded) {
@@ -1013,7 +1031,7 @@ func TestUnlock_NotNeededForDevAndPlaintext(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, dir, "watchtower.db", plaintextPage)
 			s := store()
-			if _, err := s.UnlockPrecheck(dir); !errors.Is(err, dbkey.ErrRecoveryNotNeeded) {
+			if _, err := s.UnlockPrecheck(dir, nil); !errors.Is(err, dbkey.ErrRecoveryNotNeeded) {
 				t.Fatalf("UnlockPrecheck = %v, want ErrRecoveryNotNeeded", err)
 			}
 			if _, err := s.Unlock(dir, []byte(badInput), nil); !errors.Is(err, dbkey.ErrRecoveryNotNeeded) {

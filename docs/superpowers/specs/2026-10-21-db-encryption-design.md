@@ -531,8 +531,9 @@ A login password change does not lose it.
   - **recovery file damaged, or from another database:** the same buttons as with no file, with a body
     naming which of the two it is.
 - **Start fresh** (after a confirm alert) renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*`,
-  `dbkey.json` and `dbkey.recovery` to `<name>.unreadable-<date>` (never deleted, so the set-aside
-  database can still be opened later with its key or phrase) and runs onboarding.
+  `dbkey.json` and `dbkey.recovery` to `<name>.unreadable-<date>`, a `-wal`/`-shm` file to
+  `<main>.unreadable-<date>-wal`/`-shm` so it stays paired with its main file (never deleted, so the
+  set-aside database can still be opened later with its key or phrase) and runs onboarding.
 - The daemon and the CLI fail with the same message and exit non-zero. Hooks fail open.
 - **Recovery is the owner-held phrase only, and only when the owner made one.** There is no escrow, no
   iCloud Keychain and no file Watchtower writes on its own. Why a user-held phrase is acceptable and
@@ -560,9 +561,9 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
 
 - **Key screen** (main window, where `AmbiguousWorkspaceView` shows today; the app icon above the title
   as there). Title: "Watchtower can't unlock its database on this Mac." Default button per variant:
-  recovery file ready → **Enter recovery phrase…**; no file, damaged, other database, wrong key →
-  **Check Again**; locked to the signed app → **Quit**; key not available yet and couldn't read its key →
-  **Try Again**.
+  recovery file ready → **Enter recovery phrase…**; no file, damaged, other database → **Check Again**;
+  wrong key → **Report a Problem…**; locked to the signed app → **Quit**; key not available yet and
+  couldn't read its key → **Try Again**.
   - No recovery file, body: "The key that opens it stays on the Mac that created it, and this folder has
     no recovery file. If your old Mac still works, open Watchtower there, choose Settings → System →
     Database → Prepare to move to a new Mac…, then move again or copy its `dbkey.recovery` into this
@@ -570,6 +571,9 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
   - Damaged: "This folder's recovery file is damaged and can't be used. If your old Mac still works, make
     a new recovery phrase there and move again. Otherwise, start fresh." Other database: the same with
     "belongs to a different Watchtower database" in place of "is damaged and can't be used".
+  - Wrong key (a key loads but does not open the file), body: "The key on this Mac doesn't open this
+    database, and a recovery phrase can't help. Start fresh, or send a report with Report a Problem… so
+    we can look into it." **Start fresh**, **Report a Problem…**, **Quit**.
   - Locked to the signed app, the title is replaced by the §5.4 sentence; **Quit** only.
   - Key not available yet, title: "Watchtower's database key is not available yet." **Try Again**, **Quit**.
   - Couldn't read its key, title: "Watchtower couldn't read its database key."; secondary text
@@ -657,8 +661,9 @@ the owner made.
     data opens; a wrong phrase, not a phrase, a damaged file, a file from another `key_id`, a key that
     opens nothing, a crash mid-unlock, two unlockers at once, and replace (the old phrase stops working);
     the Go↔Swift recovery fixture (header rules and phrase normalization);
-  - the phrase on the pasteboard: written with the concealed type (`org.nspasteboard.ConcealedType`),
-    cleared after two minutes only if the pasteboard still holds it (its `changeCount` is unchanged), and
+  - the phrase on the pasteboard: written with the concealed type (`org.nspasteboard.ConcealedType`)
+    and kept to this Mac (`prepareForNewContents(with: .currentHostOnly)`, so Universal Clipboard never
+    carries it), cleared after two minutes only if the pasteboard still holds it (its `changeCount` is unchanged), and
     left alone if the owner copied something else meanwhile — tested with an injected pasteboard and
     clock, no real wait;
   - the `cache_size` measurement (§5.5): raw numbers on the board, the verdict in the feature note (O6);

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -170,6 +171,52 @@ func TestECIESFixture(t *testing.T) {
 	defer releaseKey(otherKey)
 	if _, err := unwrapWithKey(otherKey, blob); !errors.Is(err, ErrUnwrapRejected) {
 		t.Errorf("unwrap with another key = %v, want ErrUnwrapRejected", err)
+	}
+	// A flipped tag byte and a short blob are refused the same way.
+	flipped := slices.Clone(blob)
+	flipped[len(flipped)-1] ^= 0x01
+	if _, err := unwrapWithKey(key, flipped); !errors.Is(err, ErrUnwrapRejected) {
+		t.Errorf("unwrap with a flipped tag = %v, want ErrUnwrapRejected", err)
+	}
+	if _, err := unwrapWithKey(key, blob[:20]); !errors.Is(err, ErrUnwrapRejected) {
+		t.Errorf("unwrap of a short blob = %v, want ErrUnwrapRejected", err)
+	}
+}
+
+// TestUnwrapErr_Mapping: only (OSStatus domain, -50) is key loss.
+func TestUnwrapErr_Mapping(t *testing.T) {
+	cases := []struct {
+		name     string
+		domain   unwrapDomain
+		code     int32
+		want     error
+		rejected bool
+	}{
+		{"osstatus -50 refused the blob", unwrapOSStatus, -50, ErrUnwrapRejected, true},
+		{"no CFError", unwrapNoError, -26276, ErrKeychain, false},
+		{"other domain -50", unwrapOtherDomain, -50, ErrKeychain, false},
+		{"osstatus other code", unwrapOSStatus, -26275, ErrKeychain, false},
+		{"osstatus item not found", unwrapOSStatus, -25300, ErrKeychain, false},
+		{"osstatus locked", unwrapOSStatus, -25308, ErrLocked, false},
+		{"osstatus no entitlement", unwrapOSStatus, -34018, ErrNoEntitlement, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := unwrapErr(c.domain, c.code)
+			if !errors.Is(err, c.want) {
+				t.Errorf("unwrapErr = %v, want %v", err, c.want)
+			}
+			if errors.Is(err, ErrUnwrapRejected) != c.rejected {
+				t.Errorf("unwrapErr = %v, rejected want %v", err, c.rejected)
+			}
+			if errors.Is(err, ErrKeyMissing) {
+				t.Errorf("unwrapErr = %v reads as key loss", err)
+			}
+		})
+	}
+	var oe *OSStatusError
+	if err := unwrapErr(unwrapOtherDomain, 7); !errors.As(err, &oe) || oe.Status != 7 {
+		t.Errorf("other domain = %v, want *OSStatusError", err)
 	}
 }
 

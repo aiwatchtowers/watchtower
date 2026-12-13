@@ -111,6 +111,34 @@ final class DatabaseKeyFixtureTests: XCTestCase {
         }
     }
 
+    /// A blob cut short is refused the same way (OSStatus -50).
+    func testShortBlobIsKeyMissing() throws {
+        let fixture = try loadFixture()
+        let key = try Self.importPrivateKey(Self.hex(fixture.privateKeyX963Hex))
+        let blob = try Self.hex(fixture.wrappedHex).prefix(20)
+        XCTAssertThrowsError(try DatabaseKeyCrypto.unwrap(blob: Data(blob), privateKey: key)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .keyMissing)
+        }
+    }
+
+    /// Go's TestUnwrapErr_Mapping: only (OSStatus domain, -50) is key loss.
+    func testUnwrapFailureMapping() {
+        let cases: [(String?, Int?, DatabaseKeyFailure)] = [
+            (NSOSStatusErrorDomain, -50, .keyMissing),
+            (nil, nil, .keychain(status: errSecInternalError)),
+            ("CryptoTokenKit", -50, .keychain(status: -50)),
+            ("com.apple.LocalAuthentication", -3, .keychain(status: -3)),
+            (NSOSStatusErrorDomain, Int(errSecDecode), .keychain(status: errSecDecode)),
+            (NSOSStatusErrorDomain, Int(errSecItemNotFound), .keychain(status: errSecItemNotFound)),
+            (NSOSStatusErrorDomain, Int(errSecInteractionNotAllowed), .locked),
+            (NSOSStatusErrorDomain, Int(errSecMissingEntitlement), .notThisBuild)
+        ]
+        for (domain, code, want) in cases {
+            XCTAssertEqual(DatabaseKeyCrypto.unwrapFailure(domain: domain, code: code), want,
+                           "\(domain ?? "nil") \(code.map(String.init) ?? "nil")")
+        }
+    }
+
     /// Go refuses an empty blob before Security sees it: errSecDecode, a
     /// Keychain error and never key loss.
     func testEmptyBlobIsKeychainError() throws {

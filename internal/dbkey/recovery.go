@@ -408,10 +408,11 @@ type unlockPlan struct {
 
 // UnlockPrecheck runs Unlock's steps 1–5 without the lock and writes
 // nothing, so a caller learns of a recovery file that is missing, damaged or
-// another key's (and of "not needed" and "already unlocked") before it asks
-// for the phrase. Unlock runs them again under the lock.
-func (s *Store) UnlockPrecheck(dir string) (UnlockResult, error) {
-	_, already, err := s.unlockCheck(dir)
+// another key's (and of "not needed", "already unlocked" and a loaded key
+// that does not open the database) before it asks for the phrase. verify is
+// Unlock's. Unlock runs them again under the lock.
+func (s *Store) UnlockPrecheck(dir string, verify func(key []byte) error) (UnlockResult, error) {
+	_, already, err := s.unlockCheck(dir, verify)
 	if err != nil {
 		return UnlockResult{}, err
 	}
@@ -419,7 +420,7 @@ func (s *Store) UnlockPrecheck(dir string) (UnlockResult, error) {
 }
 
 // unlockCheck is steps 1–5 of an unlock (spec §5.8).
-func (s *Store) unlockCheck(dir string) (unlockPlan, bool, error) {
+func (s *Store) unlockCheck(dir string, verify func(key []byte) error) (unlockPlan, bool, error) {
 	// 1. Files only: a dev key or a plaintext database needs no phrase.
 	sc, scErr := ReadSidecar(dir)
 	hasSidecar := scErr == nil
@@ -438,13 +439,22 @@ func (s *Store) unlockCheck(dir string) (unlockPlan, bool, error) {
 	if err != nil {
 		return unlockPlan{}, false, err
 	}
-	// 3. A key that loads: already unlocked. Only a missing key goes on;
-	// any other failure (a locked Keychain) is returned, so an unlock
-	// never replaces a key that is only unavailable for now.
+	// 3. A key that loads and opens watchtower.db: already unlocked. A key
+	// that loads but does not open it is ErrLoadedKeyWrong (a phrase cannot
+	// help). Only a missing key goes on; any other failure (a locked
+	// Keychain) is returned, so an unlock never replaces a key that is only
+	// unavailable for now.
 	key, err := s.Existing(dir)
 	if err == nil {
+		verr := verify(key)
 		clear(key)
-		return unlockPlan{}, true, nil
+		switch {
+		case verr == nil:
+			return unlockPlan{}, true, nil
+		case errors.Is(verr, ErrRecoveryOtherKey):
+			return unlockPlan{}, false, fmt.Errorf("%w (%v)", ErrLoadedKeyWrong, verr)
+		}
+		return unlockPlan{}, false, fmt.Errorf("dbkey: checking this Mac's key on %s: %w", mainDatabaseFile, verr)
 	}
 	if !errors.Is(err, ErrKeyMissing) {
 		return unlockPlan{}, false, err
@@ -492,7 +502,7 @@ func (s *Store) Unlock(dir string, phrase []byte, verify func(key []byte) error)
 		return UnlockResult{}, err
 	}
 	defer unlock()
-	plan, already, err := s.unlockCheck(dir)
+	plan, already, err := s.unlockCheck(dir, verify)
 	if err != nil {
 		return UnlockResult{}, err
 	}

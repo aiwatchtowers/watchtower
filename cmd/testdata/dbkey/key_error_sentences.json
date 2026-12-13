@@ -6,5 +6,5 @@
   "ErrNoEntitlement": "This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace.",
   "ErrNoKeySource": "This Watchtower build can't open encrypted databases. Use the installed app's watchtower command.",
   "ErrSidecarCorrupt": "Watchtower couldn't read its database key. Its key file (dbkey.json) is damaged.",
-  "ErrWrongKey": "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh)."
+  "ErrWrongKey": "Watchtower's database key on this Mac doesn't open its database, and a recovery phrase can't help. Start fresh in Watchtower, or send a report with Report a Problem (watchtower db start-fresh)."
 }

@@ -100,11 +100,23 @@ final class RecoveryUnlockModelTests: XCTestCase {
         }
     }
 
+    /// `wrong_key`: no phrase helps, so the sheet closes for the wrong-key
+    /// variant and the phrase goes.
+    func testWrongKeyClosesTheSheet() async {
+        cli.unlockAnswers = [.failure(Self.refusal(.wrongKey))]
+        let model = makeModel()
+        model.edit(Self.phrase)
+        await model.unlock()
+        XCTAssertEqual(closes, [.wrongKey])
+        XCTAssertEqual(model.text, "", "the phrase is cleared")
+        XCTAssertEqual(model.phase, .entry)
+    }
+
     /// Every other code, and a launch failure, stays in the sheet with its
     /// sentence and the text.
     func testEveryOtherCodeStaysInTheSheet() async {
         var failures = RecoveryErrorCode.allCases
-            .filter { !RecoveryUnlockModel.rereadCodes.contains($0) }
+            .filter { !RecoveryUnlockModel.rereadCodes.contains($0) && $0 != .wrongKey }
             .map(Self.refusal)
         failures.append(.launch("Watchtower couldn't finish (exit code 2)."))
         XCTAssertTrue(failures.contains(Self.refusal(.unknown)))

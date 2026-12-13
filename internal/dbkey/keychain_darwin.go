@@ -195,12 +195,23 @@ static CFDataRef wt_dbkey_encrypt(SecKeyRef priv, const void *plain, int n, CFIn
 // wt_dbkey_decrypt unwraps blob with priv. The CFData it returns is
 // immutable and cannot be zeroed: the Go caller copies it, releases it and
 // clears its own copy.
-static CFDataRef wt_dbkey_decrypt(SecKeyRef priv, const void *blob, int n, CFIndex *code) {
+// On failure *domain says where *code comes from: WT_DBKEY_NO_ERROR (no
+// CFError at all), WT_DBKEY_OSSTATUS (kCFErrorDomainOSStatus) or
+// WT_DBKEY_OTHER_DOMAIN.
+enum { WT_DBKEY_NO_ERROR = 0, WT_DBKEY_OSSTATUS = 1, WT_DBKEY_OTHER_DOMAIN = 2 };
+static CFDataRef wt_dbkey_decrypt(SecKeyRef priv, const void *blob, int n, CFIndex *code, int *domain) {
 	CFDataRef in = CFDataCreate(NULL, blob, n);
 	CFErrorRef err = NULL;
 	CFDataRef out = SecKeyCreateDecryptedData(priv, WT_DBKEY_ALG, in, &err);
 	CFRelease(in);
 	if (out == NULL) {
+		if (err == NULL) {
+			*domain = WT_DBKEY_NO_ERROR;
+		} else if (CFEqual(CFErrorGetDomain(err), kCFErrorDomainOSStatus)) {
+			*domain = WT_DBKEY_OSSTATUS;
+		} else {
+			*domain = WT_DBKEY_OTHER_DOMAIN;
+		}
 		*code = wt_dbkey_code(err);
 	}
 	return out;
@@ -289,7 +300,6 @@ static int wt_dbkey_app_identifier(char *buf, int cap) {
 import "C"
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -486,19 +496,49 @@ func unwrapWithKey(priv C.SecKeyRef, blob []byte) ([]byte, error) {
 		return nil, &OSStatusError{Op: "unwrap", Status: -26275} // errSecDecode
 	}
 	var code C.CFIndex
+	var domain C.int
 	secCall()
-	out := C.wt_dbkey_decrypt(priv, unsafe.Pointer(&blob[0]), C.int(len(blob)), &code)
+	out := C.wt_dbkey_decrypt(priv, unsafe.Pointer(&blob[0]), C.int(len(blob)), &code, &domain)
 	if out == 0 {
-		err := statusErr("unwrap", int32(code))
-		if errors.Is(err, ErrLocked) || errors.Is(err, ErrNoEntitlement) {
-			return nil, err
-		}
-		// The key was found and refused the blob: the only Unwrap failure
-		// the store reads as key loss.
-		return nil, fmt.Errorf("%w: %w", ErrUnwrapRejected, err)
+		return nil, unwrapErr(unwrapDomain(domain), int32(code))
 	}
 	defer C.CFRelease(C.CFTypeRef(out))
 	return cfBytes(out), nil
+}
+
+// unwrapDomain is the CFError domain of a failed decrypt (the C enum).
+type unwrapDomain int
+
+const (
+	unwrapNoError     unwrapDomain = C.WT_DBKEY_NO_ERROR
+	unwrapOSStatus    unwrapDomain = C.WT_DBKEY_OSSTATUS
+	unwrapOtherDomain unwrapDomain = C.WT_DBKEY_OTHER_DOMAIN
+)
+
+// errSecParam is what SecKeyCreateDecryptedData reports, in the OSStatus
+// domain, when the key was found and refused the blob (a wrong key, a
+// flipped tag, a short blob).
+const errSecParam = -50
+
+// unwrapErr classifies a failed decrypt. Only (OSStatus domain, -50) is
+// ErrUnwrapRejected, the one Unwrap failure the store reads as key loss.
+// A missing CFError is ErrKeychain; a locked device or a missing
+// entitlement keeps its own class; everything else is an *OSStatusError
+// (Keychain trouble, retried), never key loss.
+func unwrapErr(domain unwrapDomain, code int32) error {
+	switch domain {
+	case unwrapNoError:
+		return fmt.Errorf("%w: unwrap failed with no error", ErrKeychain)
+	case unwrapOSStatus:
+		switch code {
+		case errSecParam:
+			return fmt.Errorf("%w: %w", ErrUnwrapRejected, &OSStatusError{Op: "unwrap", Status: code})
+		case errSecInteractionNotAllowed, errSecMissingEntitlement:
+			return statusErr("unwrap", code)
+		}
+	case unwrapOtherDomain:
+	}
+	return &OSStatusError{Op: "unwrap", Status: code}
 }
 
 // importPrivateKeyX963 makes an in-memory P-256 private key from its X9.63

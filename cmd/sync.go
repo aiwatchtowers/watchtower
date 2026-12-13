@@ -9,7 +9,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -61,6 +63,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/service"
 	"watchtower/internal/sessionmsg/delivery"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/skills"
@@ -701,9 +704,17 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	var database *db.DB
 	if syncFlagDaemon {
+		var unpublish func()
+		if unpublish, err = publishWaitingDaemon(pidFilePath(cfg)); err != nil {
+			return err
+		}
+		defer unpublish()
 		database, err = openDaemonDatabase(ctx, cfg.DBPath(), logger)
 		if errors.Is(err, errStoppedWaitingForKey) {
 			return nil
+		}
+		if err != nil {
+			return daemonOpenFailed(logger, err)
 		}
 	} else {
 		database, err = db.Open(cfg.DBPath())
@@ -813,6 +824,26 @@ func runSync(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// publishWaitingDaemon writes daemon.pid before the daemon opens its
+// database, so `sync stop`, `db start-fresh` and the app see a daemon that
+// waits for a locked key and can stop it. From here on the sync-trigger and
+// automation-wake signals are caught and dropped until daemon.Run installs
+// its own handlers: their default action would end the process. daemon.Run
+// writes the same file again and removes it when it returns; the returned
+// func removes it on every exit path (a no-op once Run has).
+func publishWaitingDaemon(pidPath string) (unpublish func(), err error) {
+	sink := make(chan os.Signal, 1)
+	signal.Notify(sink, daemon.TriggerSignal, daemon.AutomationWakeSignal)
+	if err := daemon.WritePID(pidPath); err != nil {
+		signal.Stop(sink)
+		return nil, fmt.Errorf("writing pid file: %w", err)
+	}
+	return func() {
+		daemon.RemovePID(pidPath)
+		signal.Stop(sink)
+	}, nil
+}
+
 // daemonKeyRetry is how long the daemon waits before it opens its database
 // again while the key is locked (before the first login after a restart).
 // A var for tests.
@@ -825,10 +856,9 @@ var errStoppedWaitingForKey = errors.New("stopped while waiting for the database
 // openDaemonDatabase opens the daemon's database, after the schema upgrade
 // the root's pre-run deferred on a locked key (schemaUpgradeDeferred). A
 // locked key is retried every daemonKeyRetry, with one log line in all,
-// until ctx ends (errStoppedWaitingForKey). Any other error — every other
-// key failure, db.ErrNoKeySource included — is returned at once and never
-// retried: the daemon exits 1 with its sentence (printFinalError) in
-// daemon.log.
+// until ctx ends (errStoppedWaitingForKey), and one more line when the key
+// comes. Any other error — every other key failure, db.ErrNoKeySource
+// included — is returned at once and never retried (daemonOpenFailed).
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
 	w := keyWait{logger: logger}
 	if schemaUpgradeDeferred.Load() {
@@ -845,8 +875,44 @@ func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*
 	return database, err
 }
 
+// daemonKeyWaitOver ends a locked-key wait in the daemon's log.
+const daemonKeyWaitOver = "Watchtower's database key is available; opening the database."
+
+// daemonKeyStopHint follows a permanent key failure in the daemon's log. It
+// names a command that starts the stopped service: after a clean exit the
+// LaunchAgent stays loaded but not running, and `service install` leaves a
+// loaded agent as it is, so on a Mac only a kickstart (or the app) brings it
+// back.
+func daemonKeyStopHint(goos string, uid int) string {
+	restart := "`systemctl --user restart " + service.SystemdUnitName + "`"
+	if goos == "darwin" {
+		restart = fmt.Sprintf("`launchctl kickstart gui/%d/%s`, or open the Watchtower app", uid, service.LaunchdLabel)
+	}
+	return "The background sync stays stopped. Once the database key is fixed, restart it with " + restart + "."
+}
+
+// daemonOpenFailed is the daemon's answer to a failed open. A key failure's
+// sentence goes to the log first (a LaunchAgent's stderr goes nowhere). A
+// permanent one (key missing, wrong key, no entitlement, no key source) is a
+// clean exit with a hint, so launchd's KeepAlive (SuccessfulExit false)
+// stops relaunching a daemon that can only fail again; a retryable one
+// (a Keychain error, a damaged key file, a busy key) still exits 1.
+func daemonOpenFailed(logger *log.Logger, err error) error {
+	ke, ok := classifyKeyError(err)
+	if !ok {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	logger.Println(ke.msg)
+	switch ke.code {
+	case "key_missing", "wrong_key", "no_entitlement", "no_key_source":
+		logger.Println(daemonKeyStopHint(runtime.GOOS, os.Getuid()))
+		return nil
+	}
+	return fmt.Errorf("opening database: %w", err)
+}
+
 // keyWait retries an operation while the database key is locked, logging
-// the wait once.
+// the wait once and its end once.
 type keyWait struct {
 	logger *log.Logger
 	logged bool
@@ -858,6 +924,10 @@ func (w *keyWait) retry(ctx context.Context, op func() error) error {
 	for {
 		err := op()
 		if err == nil || !errors.Is(err, dbkey.ErrLocked) {
+			if w.logged && err == nil {
+				w.logger.Println(daemonKeyWaitOver)
+				w.logged = false
+			}
 			return err
 		}
 		if !w.logged {

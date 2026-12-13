@@ -56,9 +56,11 @@ struct HomeView: View {
         }
         // The shown period's AI spend only; the switch restarts the loop.
         .task(id: appState.homeCenter.switches.numbers) { await appState.homeCenter.refreshAISpend() }
-        // The recovery phrase card's inputs: on arrival (the publisher sends
-        // its current value) and whenever a create or a forget finishes.
-        .onReceive(appState.databaseRecoveryCenter.$revision) { _ in appState.refreshRecoveryPhraseCard() }
+        // The recovery phrase card's inputs: on arrival (initial) and
+        // whenever a create or a forget finishes.
+        .onChange(of: appState.databaseRecoveryCenter.revision, initial: true) {
+            appState.refreshRecoveryPhraseCard()
+        }
     }
 }
 
@@ -388,10 +390,12 @@ struct HomeRecoveryPhraseCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Spacing.regular) {
+                // Secondary, not primary: Watchman's Turn On is Home's one
+                // prominent action (WatchmanHomeRow, C7).
                 Button(card.createButton, action: onCreate)
-                    .buttonStyle(.kitPrimary)
-                Button(card.notNowButton, action: onNotNow)
                     .buttonStyle(.kitSecondary)
+                Button(card.notNowButton, action: onNotNow)
+                    .buttonStyle(.kitQuiet)
             }
             .controlSize(.small)
         }

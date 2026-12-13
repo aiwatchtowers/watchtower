@@ -133,6 +133,10 @@ extension AppState {
             } else {
                 databaseKeyRecovery.file = read
             }
+        case .wrongKey:
+            // The key loads but does not open the file: the wrong-key
+            // variant (Start fresh, Report a Problem…), never the sheet again.
+            databaseKeyFailure = .wrongKey
         case .reopen:
             databaseKeyRecovery.reopen = Task { [weak self] in await self?.retryDatabaseKeyOpen() }
         }

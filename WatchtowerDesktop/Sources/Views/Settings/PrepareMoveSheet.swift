@@ -6,7 +6,7 @@ import WatchtowerCore
 /// System. The state lives in `DatabaseRecoveryCenter`; this view only binds
 /// it to `PrepareMoveSheetContent`.
 struct PrepareMoveSheet: View {
-    @ObservedObject var center: DatabaseRecoveryCenter
+    let center: DatabaseRecoveryCenter
     /// Copy reads "Copied" for two seconds.
     @State private var copies = 0
     @State private var showsCopied = false

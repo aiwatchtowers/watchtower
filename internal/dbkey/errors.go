@@ -49,6 +49,9 @@ var (
 	// ErrRecoveryOtherKey: the recovery file names another key than the
 	// sidecar, or its key does not open watchtower.db.
 	ErrRecoveryOtherKey = errors.New("dbkey: the recovery file belongs to another database")
+	// ErrLoadedKeyWrong: the key loads on this Mac but does not open
+	// watchtower.db, so a recovery phrase cannot help (an unlock's step 3).
+	ErrLoadedKeyWrong = errors.New("dbkey: the key on this Mac does not open the database")
 	// ErrRecoveryNotNeeded: a dev key or a plaintext database moves with the
 	// folder, so it needs no recovery phrase.
 	ErrRecoveryNotNeeded = errors.New("dbkey: this database needs no recovery phrase")
