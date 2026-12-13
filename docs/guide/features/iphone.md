@@ -97,10 +97,10 @@ kind: feature
 since: next
 -->
 
-- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to tune the Inbox. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
-- **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)** (remembered).
+- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to retune it. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; approvals only open. See [Inbox](inbox.md), [Tune](inbox-tune.md).
+- **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)**.
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
-- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage**. **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
+- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage** ([details](plans.md#using-it)). **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event. **Recordings** has **Record a voice note**.
 
 Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or note; a review with questions (not a spec or plan) has **Send answer**, not **Approve**) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
 
