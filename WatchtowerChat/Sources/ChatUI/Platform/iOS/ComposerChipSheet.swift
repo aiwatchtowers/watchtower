@@ -47,10 +47,11 @@ struct ComposerChipSheet: View {
                     .padding(Spacing.cozy)
             }
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Radius.row))
+            let actions = Self.actions(for: chip, canAttach: canAttach)
             HStack(spacing: Spacing.cozy) {
-                ForEach(Self.actions(for: chip, canAttach: false), id: \.self) { button($0) }
+                ForEach(actions.filter { $0 != .attach }, id: \.self) { button($0) }
             }
-            if canAttach { button(.attach) }
+            if actions.contains(.attach) { button(.attach) }
         }
         .padding(.horizontal, Spacing.large)
         .padding(.top, Spacing.page)
@@ -68,8 +69,11 @@ struct ComposerChipSheet: View {
 
     private var detail: String {
         switch chip {
-        case .text(let text): PasteTokens.lineCount(text) == 1 ? "1 line" : "\(PasteTokens.lineCount(text)) lines"
-        case .link(let url): URL(string: url)?.host() ?? ""
+        case .text(let text):
+            let lines = PasteTokens.lineCount(text)
+            return lines == 1 ? "1 line" : "\(lines) lines"
+        case .link(let url):
+            return URL(string: url)?.host() ?? ""
         }
     }
 

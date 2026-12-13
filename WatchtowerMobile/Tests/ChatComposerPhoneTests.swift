@@ -17,6 +17,8 @@ final class ChatComposerPhoneTests: XCTestCase {
         var text = ""
         var cursor: (String, Int)?
         var pasted: [String] = []
+        /// Another draft's key (a conversation switch); nil: the test's key.
+        var key: String?
 
         func report(_ text: String, _ caret: Int) {
             cursor = (text, caret)
@@ -31,7 +33,7 @@ final class ChatComposerPhoneTests: XCTestCase {
         var body: some View {
             ChatComposerField(
                 text: $box.text, isStreaming: false,
-                config: ChatComposerFieldConfig(placeholder: "Message", chipsKey: key),
+                config: ChatComposerFieldConfig(placeholder: "Message", chipsKey: box.key ?? key),
                 onSend: {},
                 onPasteData: takesFiles ? { _, name in box.pasted.append(name); return true } : nil,
                 onCursorChange: box.report
@@ -235,15 +237,17 @@ final class ChatComposerPhoneTests: XCTestCase {
         _ = state.edited(display: label)
         XCTAssertEqual(state.overLimitChip, 1)
         let takes: (Data, String) async -> Bool = { _, _ in true }
-        func wiring(_ canAttach: Bool) -> ComposerFieldWiring {
+        func wiring(_ canAttach: Bool, attaching: Bool = false) -> ComposerFieldWiring {
             ComposerFieldWiring(state: .constant(state), bound: .constant(big), outside: .none,
-                                inlinePastes: false, canAttach: canAttach)
+                                inlinePastes: false, canAttach: canAttach, attaching: .constant(attaching))
         }
 
         XCTAssertTrue(ChatComposerTextInput.canAttach(1, wiring: wiring(true), onPasteData: takes))
         XCTAssertFalse(ChatComposerTextInput.canAttach(1, wiring: wiring(true), onPasteData: nil))
         XCTAssertFalse(ChatComposerTextInput.canAttach(1, wiring: wiring(false), onPasteData: takes))
         XCTAssertFalse(ChatComposerTextInput.canAttach(2, wiring: wiring(true), onPasteData: takes))
+        XCTAssertFalse(ChatComposerTextInput.canAttach(1, wiring: wiring(true, attaching: true), onPasteData: takes),
+                       "an attach under way hides it")
 
         let chip = try XCTUnwrap(state.chips.payloads[1])
         XCTAssertEqual(ComposerChipSheet.actions(for: chip, canAttach: true), [.expand, .copy, .remove, .attach])
@@ -267,7 +271,14 @@ final class ChatComposerPhoneTests: XCTestCase {
         pasteChip(view, big)
         let label = view.text ?? ""
 
-        try await editor(view).attach(1) { _, _ in true }
+        let editor = try editor(view)
+        var guarded = false
+        await editor.attach(1) { _, _ in
+            guarded = editor.wiring?.attaching.wrappedValue ?? false
+            return true
+        }
+        XCTAssertTrue(guarded, "the field's in-flight guard is set while the sheet's attach runs")
+        XCTAssertEqual(editor.wiring?.attaching.wrappedValue, false)
         pump()
         XCTAssertEqual(view.text, "")
         XCTAssertEqual(box.text, "")
@@ -314,8 +325,9 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(view.text, "", "the label is a chip again: one Backspace takes it whole")
     }
 
-    /// A send clears the field from outside; undo brings the sent text back with its label as a chip (carry 3).
-    func testPhoneUndoAfterSendRestoresChip() throws {
+    /// A send (or a queued message) clears the field from outside: the undo stack goes, since the field cannot tell a
+    /// send from a queue (fix round 1); a refused send putting the text back brings the label back as a chip.
+    func testPhoneSendClearIsNotUndoableAndRefusalRestoresChip() throws {
         let box = Box()
         let view = try host(box)
         view.insertText("see ")
@@ -323,14 +335,120 @@ final class ChatComposerPhoneTests: XCTestCase {
 
         box.text = ""
         XCTAssertTrue(pump { view.text.isEmpty })
+        XCTAssertEqual(view.undoManager?.canUndo ?? false, false, "an outside clear leaves nothing to undo")
 
-        view.undoManager?.undo()
-        pump()
-        XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]")
-        XCTAssertEqual(box.text, "see " + log(20))
+        box.text = "see " + log(20)
+        XCTAssertTrue(pump { view.text == "see [Pasted text #1 +20 lines]" }, view.text)
         view.deleteBackward()
         pump()
-        XCTAssertEqual(view.text, "see ")
+        XCTAssertEqual(view.text, "see ", "the label is a chip again")
+    }
+
+    /// Switching to another conversation whose draft is empty arrives as an outside clear: undo brings nothing of
+    /// the previous conversation back, with the key unchanged (one key for all chats) or changed.
+    func testPhoneSwitchToEmptyDraftUndoRestoresNothing() throws {
+        for switchesKey in [false, true] {
+            let box = Box()
+            let view = try host(box)
+            view.insertText("draft for A ")
+            pasteChip(view, log(20))
+
+            if switchesKey { box.key = key + ".other" }
+            box.text = ""
+            XCTAssertTrue(pump { view.text.isEmpty })
+
+            XCTAssertEqual(view.undoManager?.canUndo ?? false, false, "switchesKey \(switchesKey)")
+            view.undoManager?.undo()
+            pump()
+            XCTAssertEqual(view.text, "", "switchesKey \(switchesKey)")
+            XCTAssertEqual(box.text, "", "switchesKey \(switchesKey)")
+            ComposerChipsCache.shared.remove(key + ".other")
+            ComposerChipsCache.shared.remove(key)
+            window?.isHidden = true
+            window?.rootViewController = nil
+            window = nil
+        }
+    }
+
+    /// Any other outside rewrite clears the whole undo stack, the editor's steps and UIKit's alike (spec §4.2).
+    func testPhoneOutsideRewriteClearsUndo() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("1. a")
+        view.insertText("\n")
+        pump()
+        XCTAssertEqual(view.undoManager?.canUndo, true)
+
+        box.text = "other draft"
+        XCTAssertTrue(pump { view.text == "other draft" })
+
+        XCTAssertEqual(view.undoManager?.canUndo ?? false, false)
+    }
+
+    /// A picked mention extends the query at the end: the caret lands after the inserted text.
+    func testPhonePickedMentionMovesCaretToEnd() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("ask @Ann")
+        pump()
+
+        box.text = "ask @Anna "
+        XCTAssertTrue(pump { view.text == "ask @Anna " })
+
+        XCTAssertEqual(view.selectedRange, NSRange(location: 10, length: 0))
+        XCTAssertTrue(pump { box.cursor?.1 == 10 }, "the picker gets the caret after the mention")
+    }
+
+    /// An outside append with the caret mid-text leaves the caret where it was.
+    func testPhoneAppendKeepsMidTextCaret() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("hello")
+        pump()
+        view.selectedRange = NSRange(location: 2, length: 0)
+
+        box.text = "hello world"
+        XCTAssertTrue(pump { view.text == "hello world" })
+
+        XCTAssertEqual(view.selectedRange, NSRange(location: 2, length: 0))
+    }
+
+    // MARK: - Drops and lifetime (fix round 1)
+
+    /// A long text dropped from another app becomes a chip, like a paste; a drop inside the field stays UIKit's.
+    func testPhoneOutsideTextDropBecomesChip() throws {
+        let box = Box()
+        let view = try host(box)
+        let editor = try editor(view)
+        view.insertText("see ")
+        pump()
+
+        XCTAssertTrue(editor.textView(view, shouldChangeTextIn: NSRange(location: 4, length: 0),
+                                      replacementText: log(20)), "no drop under way: UIKit inserts it")
+        editor.beginOutsideDrop()
+        XCTAssertFalse(editor.textView(view, shouldChangeTextIn: NSRange(location: 4, length: 0),
+                                       replacementText: log(20)))
+        pump()
+
+        XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]")
+        XCTAssertEqual(box.text, "see " + log(20))
+        XCTAssertFalse(editor.droppingFromOutside)
+    }
+
+    /// The editor goes with the field: nothing it holds keeps the SwiftUI view alive in a cycle.
+    func testPhoneEditorIsReleasedWithTheField() throws {
+        weak var editor: PhoneComposerEditor?
+        try autoreleasepool {
+            let box = Box()
+            let view = try host(box)
+            editor = try self.editor(view)
+            pasteChip(view, log(20))
+            window?.isHidden = true
+            window?.rootViewController = nil
+            window = nil
+        }
+        pump()
+        XCTAssertNil(editor)
     }
 
     // MARK: - Wiring (carry 4)

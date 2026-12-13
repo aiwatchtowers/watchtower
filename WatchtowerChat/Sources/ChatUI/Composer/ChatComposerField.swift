@@ -86,14 +86,16 @@ public struct ChatComposerFieldConfig {
 }
 
 /// What the platform text view needs of the field's chips (#2833 §4.2): the state, the surface's binding, the last
-/// outside write the field took in (an `.append` keeps the undo stack, D12), and whether pastes go to the model
-/// (`inlinePastes`) and the surface takes files (the over-limit attach, D13).
+/// outside write the field took in (an `.append` keeps the undo stack, D12), whether pastes go to the model
+/// (`inlinePastes`) and the surface takes files (the over-limit attach, D13), and the over-limit attach's in-flight
+/// guard, shared with the link above the field so one payload is never staged twice.
 struct ComposerFieldWiring {
     let state: Binding<ComposerFieldState>
     let bound: Binding<String>
     let outside: ComposerFieldState.ExternalResult
     let inlinePastes: Bool
     let canAttach: Bool
+    var attaching: Binding<Bool> = .constant(false)
 }
 
 /// The one input row every chat uses, on the Mac and the phone: the attachment notices and chips, the paperclip,
@@ -237,9 +239,9 @@ public struct ChatComposerField: View {
             row
         }
         .onChange(of: text) { _, bound in
-            // The input reads `display` back, and `outsideWrite` says how to apply it.
-            let result = fieldState.external(bound: bound)
-            if result != .none { outsideWrite = result }
+            // The input reads `display` back, and `outsideWrite` says how to apply it: only this change (an owner
+            // edit or the field's own write resets it to `.none`).
+            outsideWrite = fieldState.external(bound: bound)
         }
         .onChange(of: config.effectiveChipsKey) { _, key in
             fieldState.follow(key: key, bound: text, cache: .shared)
@@ -300,7 +302,8 @@ public struct ChatComposerField: View {
             focusRequest: config.focusRequest,
             pasteRequest: pasteRequest,
             wiring: ComposerFieldWiring(state: $fieldState, bound: $text, outside: outsideWrite,
-                                        inlinePastes: config.inlinePastes, canAttach: pastableData != nil),
+                                        inlinePastes: config.inlinePastes, canAttach: pastableData != nil,
+                                        attaching: $attachingOverLimit),
             onSubmit: submit
         )
     }

@@ -39,9 +39,11 @@ struct ChatComposerTextInput: View {
     @State private var sheetChip: SheetChip?
 
     var body: some View {
-        PhoneComposerTextView(text: $text, placeholder: placeholder, wiring: wiring, editor: editor,
-                              onPasteImages: pasteImages, onCursorChange: onCursorChange, autoFocus: autoFocus,
-                              focusRequest: focusRequest) { sheetChip = SheetChip(id: $0) }
+        // The tap handler holds only the sheet's binding, never this view (which owns the editor that keeps it).
+        let sheet = $sheetChip
+        return PhoneComposerTextView(text: $text, placeholder: placeholder, wiring: wiring, editor: editor,
+                                     onPasteImages: pasteImages, onCursorChange: onCursorChange, autoFocus: autoFocus,
+                                     focusRequest: focusRequest) { sheet.wrappedValue = SheetChip(id: $0) }
             .accessibilityIdentifier("chat.composer.field")
             .sheet(item: $sheetChip) { item in
                 if let chip = wiring?.state.wrappedValue.chips.payloads[item.id] {
@@ -60,7 +62,7 @@ struct ChatComposerTextInput: View {
     /// Attach as file on chip `number`'s sheet: it is the over-limit chip (G4) and the surface takes files (D13).
     static func canAttach(_ number: Int, wiring: ComposerFieldWiring?, onPasteData: ((Data, String) async -> Bool)?)
         -> Bool {
-        guard let wiring, onPasteData != nil, wiring.canAttach else { return false }
+        guard let wiring, onPasteData != nil, wiring.canAttach, !wiring.attaching.wrappedValue else { return false }
         return wiring.state.wrappedValue.overLimitChip == number
     }
 
@@ -121,7 +123,7 @@ final class PhoneComposerUITextView: PastingUITextView {
 /// and the outside writes the field took in. Every edit it makes is one step on the view's undo stack (shake to
 /// undo), except an outside rewrite, which clears it as setting the text always did (D12).
 @MainActor
-final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate {
     weak var view: PhoneComposerUITextView?
     var text: Binding<String>?
     var wiring: ComposerFieldWiring?
@@ -129,8 +131,9 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
     var onChipTap: ((Int) -> Void)?
     /// Set while the editor writes the view itself: the view's change is not the owner's edit.
     private var isApplying = false
-    /// The expanded text the view showed after its last change: what an outside clear took away.
-    private var shownExpanded = ""
+    /// A text drop from outside the field is being performed: its text goes the paste's way (a long one is a chip).
+    /// A move inside the field stays as UIKit does it.
+    private(set) var droppingFromOutside = false
 
     private var state: ComposerFieldState? {
         get { wiring?.state.wrappedValue }
@@ -140,6 +143,7 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
     func attach(_ view: PhoneComposerUITextView) {
         self.view = view
         view.delegate = self
+        view.textDropDelegate = self
         view.routePaste = { [weak self] in self?.routePaste($0) ?? $0 }
         view.chipDeletion = { [weak self] offset in
             guard let self, let view = self.view, let chips = state?.chips else { return nil }
@@ -156,6 +160,18 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
 
     // MARK: - The owner's edits
 
+    /// Clears every hook the view and the editor hold into the SwiftUI side (the view went away).
+    func detach() {
+        view?.routePaste = nil
+        view?.chipDeletion = nil
+        view?.onListEdit = nil
+        view = nil
+        text = nil
+        wiring = nil
+        onCursorChange = nil
+        onChipTap = nil
+    }
+
     func textViewDidChange(_ textView: UITextView) {
         guard !isApplying else { return }
         report(textView)
@@ -169,9 +185,35 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
     /// The view's text as the owner's edit: into the field (the binding gets the expanded text), the pills redrawn.
     private func report(_ textView: UITextView) {
         text?.wrappedValue = textView.text ?? ""
-        shownExpanded = state?.expandedText() ?? ""
         restyle()
         onCursorChange?(textView.text ?? "", textView.selectedRange.location)
+    }
+
+    // MARK: - Drops
+
+    func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
+        droppingFromOutside = !drop.isSameView
+    }
+
+    func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnd session: UIDropSession) {
+        droppingFromOutside = false
+    }
+
+    /// A dropped text from outside: when it routes to a chip, the label goes in its place as one undoable edit.
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard droppingFromOutside, !text.isEmpty else { return true }
+        droppingFromOutside = false
+        let inserted = routePaste(text)
+        guard inserted != text else { return true }
+        let display = ((textView.text ?? "") as NSString).replacingCharacters(in: range, with: inserted)
+        let caret = NSRange(location: range.location + (inserted as NSString).length, length: 0)
+        replace(with: display, selection: caret, report: true)
+        return false
+    }
+
+    /// Marks a drop from outside as under way (what `willPerformDrop` does), for tests.
+    func beginOutsideDrop() {
+        droppingFromOutside = true
     }
 
     private func routePaste(_ pasted: String) -> String {
@@ -210,7 +252,10 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
     /// Attach as file (G4): the payload goes to `onPasteData`; once it was taken, the label leaves as an undoable
     /// edit, but only while it is still live with the same text.
     func attach(_ number: Int, using onPasteData: (Data, String) async -> Bool) async {
-        guard let payload = state?.chipText(number) else { return }
+        guard let attaching = wiring?.attaching, !attaching.wrappedValue,
+              let payload = state?.chipText(number) else { return }
+        attaching.wrappedValue = true
+        defer { attaching.wrappedValue = false }
         guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName),
               state?.chipText(number) == payload else { return }
         remove(number)
@@ -225,18 +270,21 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
         guard let view, let wiring else { return }
         let display = wiring.state.wrappedValue.display
         let shown = view.text ?? ""
-        let sent = shownExpanded
-        shownExpanded = wiring.state.wrappedValue.expandedText()
         guard shown != display else { return }
         switch wiring.outside {
         case .append(let tail) where display == shown + tail:
-            apply(display, selection: view.selectedRange, report: false) { $0.undoAppend(to: shown, from: display) }
-        case .replace(let new) where new == display && new.isEmpty:
-            clear(shown, bound: sent)
+            // A caret at the end follows the appended text (a picked mention, dictation); one elsewhere stays.
+            let length = (shown as NSString).length
+            let caret = view.selectedRange.location >= length
+                ? NSRange(location: (display as NSString).length, length: 0) : view.selectedRange
+            apply(display, selection: caret, report: false) { $0.undoAppend(to: shown, from: display) }
         case .replace(let new) where new == display:
+            // Any other outside write (a send, a queued message, a refusal putting text back) sets the text and
+            // clears the undo stack, as before (D12): the field cannot tell a send from a queue, and an undo that
+            // brought a queued message back would let Send queue it twice.
             isApplying = true
             let caret = PastingTextField.setText(display, in: view)
-            view.undoManager?.removeAllActions(withTarget: self)
+            view.undoManager?.removeAllActions()
             isApplying = false
             restyle()
             reportCaretLater(display, caret)
@@ -249,24 +297,6 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
     private func undoAppend(to shown: String, from display: String) {
         let end = NSRange(location: (shown as NSString).length, length: 0)
         apply(shown, selection: end, report: true) { $0.replace(with: display, selection: end, report: true) }
-    }
-
-    /// An outside clear (a send applied): the text goes, and its undo puts the sent text back into the binding,
-    /// where `external` finds the payloads again, so the labels come back as chips.
-    private func clear(_ shown: String, bound: String) {
-        apply("", selection: NSRange(location: 0, length: 0), report: false) { editor in
-            editor.unclear(shown, bound: bound)
-        }
-    }
-
-    private func unclear(_ shown: String, bound: String) {
-        guard let wiring else { return }
-        wiring.bound.wrappedValue = bound
-        _ = wiring.state.wrappedValue.external(bound: bound)
-        let display = wiring.state.wrappedValue.display
-        apply(display, selection: NSRange(location: (display as NSString).length, length: 0), report: false) {
-            $0.replace(with: "", selection: NSRange(location: 0, length: 0), report: true)
-        }
     }
 
     // MARK: - Undoable edits
@@ -336,7 +366,10 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UIGestureRecogniz
             storage.addAttributes(Self.pill, range: range)
         }
         storage.endEditing()
+        let wasApplying = isApplying
+        isApplying = true
         view.selectedRange = selection
+        isApplying = wasApplying
         view.typingAttributes = base
     }
 
@@ -415,6 +448,10 @@ struct PhoneComposerTextView: UIViewRepresentable {
         view.placeholder = placeholder
         view.onPasteImages = onPasteImages
         if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
+    }
+
+    static func dismantleUIView(_ view: PhoneComposerUITextView, coordinator: Coordinator) {
+        (view.delegate as? PhoneComposerEditor)?.detach()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PhoneComposerUITextView, context: Context) -> CGSize? {
