@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -37,6 +38,8 @@ const (
 	// only, open targets only, PROJ-07), so a slow repository never stalls a
 	// session start.
 	briefDriftBudget = 4 * time.Second
+	// briefHintBudget bounds the channel hint's counting.
+	briefHintBudget = 2 * time.Second
 
 	// The recent-in-workbench-sources section: documents of the workbench's
 	// Slack channels, Jira projects and Confluence spaces active in the last
@@ -90,6 +93,11 @@ var workbenchBriefCmd = &cobra.Command{
 // empty/invalid) so every bad value becomes the one-line brief instead.
 var workbenchBriefFlagWorkbench string
 
+// workbenchBriefSource is the SessionStart source of the run in progress
+// ("" = not known): the channel hint (briefChannelHint) is printed for
+// startup, resume and compact only. The hook is one short-lived process.
+var workbenchBriefSource string
+
 // workbenchBriefFlagAgent is --agent: codex for the Codex SessionStart hook.
 var workbenchBriefFlagAgent string
 
@@ -109,8 +117,11 @@ func runWorkbenchBrief(cmd *cobra.Command, _ []string) error {
 		runCodexBrief(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		return nil
 	}
+	defer func() { workbenchBriefSource = "" }()
 	if id, err := parseWorkbenchBriefFlag(workbenchBriefFlagWorkbench); err == nil && id > 0 {
-		if err := recordTerminalSessionID(cmd.InOrStdin(), id); err != nil {
+		source, err := recordTerminalSessionID(cmd.InOrStdin(), id)
+		workbenchBriefSource = source
+		if err != nil {
 			// Best effort: the hook log shows it (never the model), and the
 			// brief is printed as always.
 			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: workbench %d brief: terminal session not recorded: %v\n", id, err)
@@ -226,7 +237,7 @@ func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Write
 	// The board columns (PROJ-19) share the folder rules' reserved slot.
 	method := joinBriefLines(briefMethodSection(e, briefPresetMismatch(e, p.FolderPath, p.ID)), briefColumnsFor(database, p.ID))
 	return renderSessionBrief(board, p, comments, drift, loadBriefRecent(database, p.ID, now), loadBriefAsks(database, p.ID), now,
-		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID), briefCleanupLine(database, p.ID)),
+		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID), briefCleanupLine(database, p.ID), briefChannelHint(database, p.ID, stderr)),
 		joinBriefLines(briefInstructionsSlot(database, p.ID), briefWatchmanLine(database, p.ID, agent, stderr)))
 }
 
@@ -299,6 +310,38 @@ func briefReviewLines(database *db.DB, workbenchID int64) string {
 		return "Review rounds: could not be read (" + briefClip(err.Error(), briefLineChars) + ")"
 	}
 	return strings.Join(lines, "\n")
+}
+
+// briefChannelHint is the unread-channels line (spec 2026-12-13 §4.2: counts
+// only, at most 200 runes) for the brief's own session; "" when nothing is
+// unread, for a source other than startup, resume or compact, or when the
+// session is not known or not of this workbench. A failed read is logged to
+// stderr (the hook's log) and the line is left out: the brief prints as before.
+func briefChannelHint(database *db.DB, workbenchID int64, stderr io.Writer) string {
+	switch workbenchBriefSource {
+	case "", "startup", "resume", "compact":
+	default:
+		return ""
+	}
+	sessionID, ok, err := terminalSessionRowID()
+	if err != nil || !ok {
+		return "" // an invalid env var is already reported by recordTerminalSessionID
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), briefHintBudget)
+	defer cancel()
+	row, err := database.GetTerminalSession(sessionID)
+	if err != nil || row.WorkbenchID.Int64 != workbenchID {
+		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			fmt.Fprintf(stderr, "watchtower: workbench %d brief: channel hint: %v\n", workbenchID, err)
+		}
+		return ""
+	}
+	line, err := agentbus.HintLine(ctx, database, workbenchID, sessionID)
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: channel hint: %v\n", workbenchID, err)
+		return ""
+	}
+	return line
 }
 
 // briefInstructionsSlot is the owner's session instructions block; "" when

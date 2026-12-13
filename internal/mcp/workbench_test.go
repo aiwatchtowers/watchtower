@@ -156,17 +156,19 @@ func workbenchToolsListed(t *testing.T, cs *mcpsdk.ClientSession) map[string]str
 }
 
 // Spec 2026-10-02 §5.2 (extends DEV-06): `mcp --workbench N` lists the
-// twenty-six workbench tools under their current names only, with no
+// twenty-eight workbench tools under their current names only, with no
 // description or input schema pointing at a pre-rename name.
-func TestWorkbenchMode_ListsTwentySixToolsUnderTheCurrentNames(t *testing.T) {
+func TestWorkbenchMode_ListsTwentyEightToolsUnderTheCurrentNames(t *testing.T) {
 	database := seedDB(t)
 	pid := seedMCPWorkbench(t, database)
 	listed := workbenchToolsListed(t, newWorkbenchSession(t, database, pid))
-	if len(listed) != 26 {
-		t.Errorf("want 26 workbench tools, got %d: %v", len(listed), listed)
+	if len(listed) != 28 {
+		t.Errorf("want 28 workbench tools, got %d: %v", len(listed), listed)
 	}
-	if _, ok := listed["record_decision"]; !ok {
-		t.Error("record_decision is not listed")
+	for _, name := range []string{"record_decision", "post_to_channel", "read_channel"} {
+		if _, ok := listed[name]; !ok {
+			t.Errorf("%s is not listed", name)
+		}
 	}
 	renamed := map[string]string{
 		"project_info": tools.WorkbenchInfoTool, "project_board": tools.WorkbenchBoardTool,

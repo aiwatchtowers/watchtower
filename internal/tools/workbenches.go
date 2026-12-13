@@ -76,6 +76,7 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 		NewFinishSession(sessionEnv, wake, sessions), NewRecordDecision(sessionEnv, deps.OwnerTurns), NewSetSessionTarget(sessionEnv),
 		NewSendToSession(sessionEnv, sessions), NewStartSession(sessionEnv, sessions), NewListSessions(sessions),
 		NewSuggestWorkbenchFolder(sessionEnv),
+		NewPostToChannel(sessionEnv), NewReadChannel(sessionEnv),
 	}
 	for _, t := range ts {
 		t.needsWorkbench = true

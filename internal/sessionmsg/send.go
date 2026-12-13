@@ -82,7 +82,7 @@ const OwnerChatHeader = sessionfeed.OwnerChatPrefix
 // forgedPrefixes are the line starts only the deliverer writes; a sender's
 // line that starts with one gets "> " in front. OwnerChatHeader is named on
 // its own, so the guard holds even if "[Message from" ever narrows.
-var forgedPrefixes = []string{OwnerChatHeader, "[Message from", "[Sub-session", "[Message to", "(Reply with"}
+var forgedPrefixes = []string{OwnerChatHeader, "[Message from", "[Sub-session", "[Message to", "(Reply with", "[Channel"}
 
 // LiveFunc reports whether session sessionID has a run in the session host
 // (the agent process exists, whatever its state).
