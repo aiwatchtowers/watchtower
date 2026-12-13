@@ -108,9 +108,10 @@ final class UsageScreenHostedTests: XCTestCase {
         addTeardownBlock { @MainActor in session.stop() }
         let env = AppEnvironment.single(session, defaults: defaults)
         let root = try AppRoot.demo(env, defaults: defaults)
-        try await poll({ env.usageReplica.snapshot != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo hydrated")
+        try await pollBounded({ env.usageReplica.snapshot != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo hydrated")
 
-        var now = Date()
+        let start = Date()
+        var now = start
         let clock = UsageScreenClock { now }
         let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: env, linking: root.linking)
         defer { host.close() }
@@ -136,13 +137,27 @@ final class UsageScreenHostedTests: XCTestCase {
         control.beginRefreshing()
         control.sendActions(for: .valueChanged)
         // `.refreshable` runs its action in a task on the main actor: give it turns of the concurrency runtime.
-        try await poll({ clock.pulls == 1 }, "the pull ran the screen's action")
+        try await pollBounded({ clock.pulls == 1 }, "the pull ran the screen's action")
         XCTAssertTrue(host.pump {
             labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains { $0.contains("as of") }
         }, "after the pull the numbers read stale: \(labels)")
+        // The refresh is over (anything it awaited has run), and the relay was never asked.
+        try await pollBounded({ host.pump { !control.isRefreshing } }, "the refresh ended", maxYields: 50)
         XCTAssertEqual(clock.pulls, 1, "one pull, one action")
         XCTAssertEqual(remote.depths.count, fetches, "a pull on Usage fetches nothing from the relay")
+
+        // No floor: the clock set back to the start reads fresh again on the next redraw, which here is the period
+        // segment's (not a pull): the pull left no time behind.
+        now = start
+        let segment = try XCTUnwrap(Self.views(UISegmentedControl.self, in: host.window).first, "the period segment")
+        segment.selectedSegmentIndex = 1
+        segment.sendActions(for: .valueChanged)
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains("$12.80") && !labels.contains { $0.contains("as of") }
+        }, "the clock set back reads fresh: \(labels)")
+        XCTAssertEqual(clock.pulls, 1, "no second pull")
     }
 
     /// Every refresh control on a scroll view under `view`.
