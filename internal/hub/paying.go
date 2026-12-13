@@ -52,10 +52,11 @@ func realTimer(d time.Duration) (<-chan time.Time, func()) {
 }
 
 // Observe re-reads the account state at once after an ENTITLEMENT_EXPIRED,
-// SLOT_REMOVED or PUSH_HEALTH_CHANGED control, or an ENTITLEMENT_INACTIVE error in ev or saveErr.
+// SLOT_REMOVED or PUSH_HEALTH_CHANGED control, or an ENTITLEMENT_INACTIVE
+// error in ev or saveErr.
 func (a *PayingWatch) Observe(ev transport.Event, saveErr error) {
-	expired := ev.Control != nil && (ev.Control.Kind == transport.EntitlementExpired || ev.Control.Kind == transport.SlotRemoved || ev.Control.Kind == transport.PushHealthChanged)
-	if expired || errors.Is(ev.Err, transport.ErrEntitlementInactive) || errors.Is(saveErr, transport.ErrEntitlementInactive) {
+	recheck := ev.Control != nil && (ev.Control.Kind == transport.EntitlementExpired || ev.Control.Kind == transport.SlotRemoved || ev.Control.Kind == transport.PushHealthChanged)
+	if recheck || errors.Is(ev.Err, transport.ErrEntitlementInactive) || errors.Is(saveErr, transport.ErrEntitlementInactive) {
 		a.Recheck()
 	}
 }

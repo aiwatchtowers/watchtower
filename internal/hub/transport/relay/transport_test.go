@@ -8,12 +8,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -25,6 +27,8 @@ import (
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/relay/client"
 	"watchtower/internal/hub/transport/relay/relayv1"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // testKeys is a throwaway KeySource: the relay never opens an envelope, so
@@ -1106,5 +1110,71 @@ func TestControlOfPushHealthChanged(t *testing.T) {
 func TestControlOfSkipsUnknownKind(t *testing.T) {
 	if c, ok := controlOf(&relayv1.Control{Kind: relayv1.ControlKind(99), Detail: "x"}); ok {
 		t.Fatalf("an unknown kind mapped to %+v", c)
+	}
+}
+
+// holdFirstAccountRead is a RoundTripper that lets the first get_account_state
+// reach the relay (so its answer is fixed) and holds the answer until release
+// is closed; every other request passes through.
+type holdFirstAccountRead struct {
+	inner   http.RoundTripper
+	reached chan struct{} // closed once the first read's answer is held
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *holdFirstAccountRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var req relayv1.Request
+	first := proto.Unmarshal(body, &req) == nil && req.GetGetAccountState() != nil
+	if first {
+		first = false
+		h.once.Do(func() { first = true })
+	}
+	resp, err := h.inner.RoundTrip(r)
+	if first && err == nil {
+		close(h.reached)
+		<-h.release
+	}
+	return resp, err
+}
+
+// TestAccountStateOlderReadFinishingLateIsNotKept: read A is answered with the
+// old state but finishes after read B (issued later, newer state); the
+// known state stays B's, and A's caller still gets A's answer.
+func TestAccountStateOlderReadFinishingLateIsNotKept(t *testing.T) {
+	srv := relaytest.Start(t)
+	hold := &holdFirstAccountRead{inner: http.DefaultTransport, reached: make(chan struct{}), release: make(chan struct{})}
+	h := newHarnessOn(t, srv, client.WithHTTPClient(&http.Client{Transport: hold}))
+	failure := func(f string) *relayv1.AccountState {
+		return &relayv1.AccountState{Phones: []*relayv1.SlotHolder{{PhoneDeviceId: "p1", Paying: true, PushFailure: f}}}
+	}
+	srv.SetAccountState(failure("old"))
+	type result struct {
+		st  *relayv1.AccountState
+		err error
+	}
+	a := make(chan result, 1)
+	go func() {
+		st, err := h.tr.AccountState(t.Context())
+		a <- result{st, err}
+	}()
+	<-hold.reached // A holds the "old" answer
+	srv.SetAccountState(failure("new"))
+	if _, err := h.tr.AccountState(t.Context()); err != nil { // B, issued after A
+		t.Fatal(err)
+	}
+	close(hold.release)
+	ra := <-a
+	if ra.err != nil || ra.st.GetPhones()[0].GetPushFailure() != "old" {
+		t.Fatalf("A's caller got %v, %v; want its own answer", ra.st, ra.err)
+	}
+	known, ok := h.tr.KnownAccountState()
+	if !ok || known.GetPhones()[0].GetPushFailure() != "new" {
+		t.Fatalf("known state = %v, %v; want the newer read's", known, ok)
 	}
 }

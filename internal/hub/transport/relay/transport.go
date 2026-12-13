@@ -115,6 +115,10 @@ type Transport struct {
 	// accountKnown: account is a read the relay answered (false before the
 	// first read and after HUB_NOT_VOUCHED forgot it).
 	accountKnown bool
+	// acctIssued numbers the account-state reads as they are issued;
+	// acctStored is the number of the read account holds (or the reset's),
+	// so a read that finishes after a newer one stored never overwrites it.
+	acctIssued, acctStored uint64
 	// observe sees every save's result per zone (ObserveSaves; nil = none).
 	observe func(zone string, err error)
 	// own is, per zone, the record seqs the hub's own saves got (ascending,
@@ -383,7 +387,14 @@ func (t *Transport) readAccountNow() {
 
 // AccountState reads the hub's account state (the phones holding it in a
 // slot) and keeps it for Vouched and Admitted.
+// Reads may overlap (connect, the background refresh, the paying re-read):
+// the one issued last wins, so a read that finishes late is returned to its
+// caller but not kept.
 func (t *Transport) AccountState(ctx context.Context) (*relayv1.AccountState, error) {
+	t.mu.Lock()
+	t.acctIssued++
+	seq := t.acctIssued
+	t.mu.Unlock()
 	resp, err := t.send(ctx, &relayv1.Request{Op: &relayv1.Request_GetAccountState{GetAccountState: &relayv1.GetAccountState{}}})
 	if err != nil {
 		return nil, MapError(err)
@@ -393,7 +404,9 @@ func (t *Transport) AccountState(ctx context.Context) (*relayv1.AccountState, er
 		return nil, errors.New("relay: get_account_state: no account state in the answer")
 	}
 	t.mu.Lock()
-	t.account, t.accountKnown = st, true
+	if seq > t.acctStored {
+		t.account, t.accountKnown, t.acctStored = st, true, seq
+	}
 	t.mu.Unlock()
 	return st, nil
 }
@@ -574,6 +587,7 @@ func (t *Transport) noteError(err error) error {
 	if errors.Is(err, transport.ErrNotVouched) {
 		t.mu.Lock()
 		t.account, t.accountKnown = &relayv1.AccountState{}, false
+		t.acctStored = t.acctIssued // a read issued before the forgetting does not bring the slots back
 		t.mu.Unlock()
 	}
 	return err

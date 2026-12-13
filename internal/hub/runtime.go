@@ -956,6 +956,9 @@ func (h *hubRuntime) onControl(ctx context.Context, c transport.Control) {
 		h.onSlotAdded()
 	case transport.SessionExpired:
 		// The relay client signs in again by itself.
+	case transport.PushHealthChanged:
+		// PayingWatch.Observe re-reads the account state; the status picks
+		// the new push_failure up at the supervisor's next refresh.
 	}
 }
 
