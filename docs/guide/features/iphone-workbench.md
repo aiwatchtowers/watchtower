@@ -38,7 +38,7 @@ since: 0.28.3
 
 The top of **Inbox** is the old Now. The top row is the status chip and its actions (**All ▾**, **Tune** on Inbox, New chat on Chats). It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
 
-- **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; if many or long, **Answer…** opens the ask. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** if trying again can help, else **Dismiss**. Past 20: **N more on your tower**.
+- **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; many or long ones open via **Answer…**. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** if trying again can help, else **Dismiss**. Past 20: **N more on your tower**.
 - **Working**: sessions whose agent works, with a timer (**as of 40 min ago** while the Mac is asleep).
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. One with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold) hides one.
 - **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if today. The Mac's Inbox follows **Ended**.
@@ -71,7 +71,7 @@ since: 0.28.3
 
 Tap a session in **Inbox** or a workbench. The top shows the workbench, the title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits for you. **Brief** opens the session's start prompt. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
-While the agent works, a line above the field shows its tool, or **Thinking…**, with a timer, even without a field. At the end, once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**; the phone can't restart one.
+While the agent works, a line above the field shows its tool and what it runs, or **Thinking…**, with a timer, above the field or its hint. At the end, once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**; the phone can't restart one.
 
 ### Answer what waits at the bottom
 
@@ -93,7 +93,7 @@ since: 0.27.0
 Type into **Message the session…** and send; **+** [adds images](iphone-images.md). Your line shows under it:
 
 - **Queued · the agent reads it at its next step**: a Claude Code session took it while working.
-- **Sent**: the agent was idle and got it at once. **Agent took it** replaces it when the phone sees the agent start on the line; if the turn ends first it stays **Sent**.
+- **Sent**: the agent was idle and got it at once. **Agent took it** shows while the phone sees the agent work on the line; else **Sent**.
 - **Queued · sends when the agent stops**: the Mac holds it until the session can take it, with **Cancel**.
 - **Typed into the session — press Return on the tower**: text was already typed there.
 
