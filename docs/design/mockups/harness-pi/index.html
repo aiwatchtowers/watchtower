@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pi harness — onboarding and Settings (mockup)</title>
+<style>
+  :root { --bg:#fff; --card:#f5f5f7; --rest:#ececef; --sel:#dbe9fb; --selStroke:#0a6cff; --text:#1d1d1f; --sec:#6e6e73;
+          --ter:#a1a1a6; --term:#f0f0f2; --ok:#2ea043; --warn:#f08a24; --neutral:#8e8e93; --accent:#0a6cff; --line:#d9d9de; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1e1e1e; --card:#2a2a2c; --rest:#323235; --sel:#1d3557; --text:#f2f2f7; --sec:#a1a1a6; --ter:#6e6e73;
+            --term:#232325; --line:#3a3a3c; }
+  }
+  body { font: 13px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: var(--bg); color: var(--text);
+         margin: 0; padding: 24px 32px 48px; max-width: 880px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 36px 0 6px; }
+  .note { color: var(--sec); font-size: 12px; margin: 0 0 12px; }
+  .card { background: var(--card); border-radius: 10px; padding: 14px; border: 1px solid var(--line); }
+  .head { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+  .head b { display: block; font-weight: 600; }
+  .cap { font-size: 11px; color: var(--sec); }
+  .cap2 { font-size: 10px; color: var(--ter); }
+  .tiles { display: flex; gap: 12px; margin-bottom: 12px; }
+  .tile { flex: 1; display: flex; gap: 8px; padding: 12px; border-radius: 8px; background: var(--rest); border: 1px solid var(--line); }
+  .tile.sel { background: var(--sel); border: 2px solid var(--selStroke); padding: 11px; }
+  .radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--sec); margin-top: 1px; flex: none; }
+  .sel .radio { border: 4px solid var(--accent); width: 8px; height: 8px; }
+  .tile b { display: block; font-weight: 600; margin-bottom: 4px; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+  .panel { background: var(--bg); border-radius: 8px; padding: 12px; }
+  .panel > * + * { margin-top: 10px; }
+  .term { background: var(--term); border-radius: 6px; padding: 10px; font: 11.5px ui-monospace, Menlo, monospace;
+          min-height: 120px; white-space: pre; }
+  .cmd { background: var(--term); border-radius: 6px; padding: 9px 10px; font: 11.5px ui-monospace, Menlo, monospace;
+         display: flex; justify-content: space-between; }
+  .btn { display: inline-block; background: var(--rest); border: 1px solid var(--line); border-radius: 5px; padding: 2px 9px; font-size: 11px; }
+  .btn.dis { color: var(--ter); }
+  .menu { display: inline-flex; gap: 6px; align-items: center; background: var(--rest); border: 1px solid var(--line);
+          border-radius: 5px; padding: 2px 8px; font-size: 12px; }
+  .menu::after { content: "⌃⌄"; font-size: 9px; color: var(--sec); }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .field { border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; color: var(--ter); flex: 1; background: var(--bg); }
+  .sect { margin-bottom: 14px; }
+  .sect > .t { font-weight: 600; margin-bottom: 8px; }
+  .sect > * + * { margin-top: 8px; }
+  .popup { display: inline-block; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0;
+           box-shadow: 0 6px 18px rgba(0,0,0,.18); margin-top: 6px; }
+  .popup div { padding: 3px 18px 3px 22px; }
+  .popup .on { background: var(--accent); color: #fff; }
+  .change { border-left: 3px solid var(--warn); padding-left: 8px; }
+  table { border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  td, th { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>Pi harness — where the owner picks it</h1>
+<p class="note">Mockup for target #2998 (spec <code>docs/superpowers/specs/2026-12-13-harness-pi-design.md</code>). Drawn from the real
+views: <code>OnboardingAgentSection</code> + <code>OnboardingAgentChoice</code> (onboarding), <code>ProviderSettings</code> (Settings → AI),
+<code>SystemSettings+Workbench</code> (Settings → Workbench). Pi shows up in each of them as one more registry row (open
+<code>AgentKind</code>/<code>AIProvider</code> from phase 0, W9). The only new control is the subscription menu in Pi's sign-in panel,
+marked with an orange bar. Sample data only.</p>
+
+<h2>1. Onboarding → AI agent, Pi picked, not signed in</h2>
+<p class="note">Today's "AI agent" card with a third tile (tiles come from the registry, in its display order). Pi's status uses
+the same statuses as the other tiles. The panel is the existing <code>signedOut</code> panel. Pi's sign-in needs a provider
+(<code>pi auth login &lt;provider&gt;</code>), so the panel adds one menu Picker listing Pi's sign-in subscriptions.</p>
+<div class="card">
+  <div class="head"><span>✦</span><div><b>AI agent</b><span class="cap">Chat, briefings and Workbench run on it. You can change it later in Settings → AI.</span></div></div>
+  <div class="tiles">
+    <div class="tile"><span class="radio"></span><div><b>Claude Code</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>Codex CLI</b><span class="cap"><span class="dot" style="background:var(--ok)"></span>Ready · signed in</span></div></div>
+    <div class="tile sel"><span class="radio"></span><div><b>Pi</b><span class="cap"><span class="dot" style="background:var(--warn)"></span>Installed · not signed in</span></div></div>
+  </div>
+  <div class="panel">
+    <b>Sign in to Pi</b>
+    <div class="row change"><span class="cap">Subscription</span><span class="menu">ChatGPT plan</span></div>
+    <div class="cap">Your browser opens to sign in. When it’s done, this closes and Watchtower checks again.</div>
+    <div class="term">$ pi auth login openai-codex
+Opening your browser to sign in…
+If it didn’t open, visit: <span style="color:var(--accent)">https://example.com/oauth/authorize?code=…</span>
+Waiting for the browser… ▍</div>
+    <span class="btn">Stop</span>
+    <div class="cap">Or run it in your own Terminal:</div>
+    <div class="cmd"><span>pi auth login openai-codex</span><span>⧉</span></div>
+    <span class="btn">Check again</span>
+    <div class="cap2">Watchtower checks again when you come back to this window.</div>
+  </div>
+</div>
+<p class="note">Subscription menu: Pi's sign-in subscriptions from its docs, in the module (Go) as data —
+ChatGPT plan (<code>openai-codex</code>), GitHub Copilot (<code>github-copilot</code>), Google AI Ultra plan
+(<code>google-ai-ultra</code>), Kimi Code (<code>kimi-coding</code>), Meta Muse (<code>meta</code>), SuperGrok or X Premium
+(<code>xai</code>). API-key plans are out of the panel (the owner sets them in Pi itself); Claude Pro/Max is not offered by Pi.</p>
+
+<h3 style="font-size:13px;margin-top:22px">Pi not installed</h3>
+<div class="card">
+  <div class="tiles">
+    <div class="tile"><span class="radio"></span><div><b>Claude Code</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile"><span class="radio"></span><div><b>Codex CLI</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+    <div class="tile sel"><span class="radio"></span><div><b>Pi</b><span class="cap"><span class="dot" style="background:var(--neutral)"></span>Not installed</span></div></div>
+  </div>
+  <div class="panel">
+    <b>Install Pi</b>
+    <div class="cap">1. Install it:</div>
+    <div class="cmd"><span>curl -fsSL https://pi.dev/install.sh | sh</span><span>⧉</span></div>
+    <div class="cap">2. Then sign in:</div>
+    <div class="cmd"><span>pi auth login &lt;subscription&gt;</span><span>⧉</span></div>
+    <div class="row"><span class="btn">Check again</span><span class="cap" style="color:var(--accent)">Install guide</span><span class="cap">Choose path manually…</span></div>
+    <div class="cap2">Watchtower checks again when you come back to this window.</div>
+  </div>
+</div>
+
+<h2>2. Settings → AI, Preferred provider = Pi</h2>
+<p class="note">The same <code>preferredSection</code>. Pi is one more catalog row in the menu. Its models are live
+(<code>pi --list-models</code>, like Ollama's live list): empty light/strong fields mean "Pi's default model". No
+Reserve section: Pi is not a fallback peer (spec P2). No plan-limits health block: Pi reports no quota.</p>
+<div class="card">
+  <div class="sect">
+    <div class="t">Preferred provider</div>
+    <span class="menu">Pi</span>
+    <div class="popup"><div>Claude</div><div>Codex</div><div class="on">✓ Pi</div><div>Ollama / Local</div></div>
+    <div class="cap">Ready · signed in</div>
+    <div class="cap">Light model</div>
+    <div class="row"><span class="field">Pi's default model</span><span class="cap">⌃⌄</span></div>
+    <div class="cap">Strong model</div>
+    <div class="row"><span class="field">Pi's default model</span><span class="cap">⌃⌄</span></div>
+    <div class="cap">Pi path</div>
+    <div class="row"><span class="field">Detect automatically</span></div>
+    <div class="row"><span class="btn">Check</span><span class="btn">Test</span></div>
+  </div>
+  <div class="cap">The model menu lists what <code>pi --list-models</code> printed, as <code>&lt;provider&gt;/&lt;model&gt;</code>.</div>
+</div>
+
+<h2>3. Settings → Workbench → Default Agent</h2>
+<p class="note">Today's stock menu Picker over the agent kinds. Pi is one more item.</p>
+<div class="card">
+  <div class="row"><span>Default Agent</span><span class="menu">Pi</span></div>
+  <div class="popup"><div>Claude Code</div><div>Codex</div><div class="on">✓ Pi</div></div>
+</div>
+
+<h2>What does not change</h2>
+<table>
+  <tr><th>Place</th><th>Behaviour with Pi</th></tr>
+  <tr><td>Onboarding Continue</td><td>Same rule: writes <code>workbench.default_agent</code> then <code>ai.provider</code> = <code>pi</code>.</td></tr>
+  <tr><td>Default pick</td><td>Same order: configured agent, first ready, first installed, first allowed. Pi is last in display order, so it is never preselected over a ready Claude or Codex.</td></tr>
+  <tr><td>Organization policy</td><td>Pi off in <code>AllowedAIProviders</code> → tile "Turned off by your organization", menu item disabled, as today.</td></tr>
+  <tr><td>Claude / Codex screens</td><td>Pixel-identical: the third tile only shares the row.</td></tr>
+</table>
+</body>
+</html>
