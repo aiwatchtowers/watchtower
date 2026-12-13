@@ -1,0 +1,145 @@
+import XCTest
+@testable import WatchtowerCore
+
+/// The key screen per failure (spec §8, §8.1): its buttons in order, the
+/// default one, and the secondary line. Only a lost key offers Start fresh.
+final class DatabaseKeyScreenModelTests: XCTestCase {
+    private typealias Action = DatabaseKeyScreenModel.Action
+
+    private static let allFailures: [DatabaseKeyFailure] = [
+        .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt
+    ]
+
+    func testButtonsPerVariant() {
+        let expected: [(DatabaseKeyFailure, [Action])] = [
+            (.keyMissing, [.startFresh, .checkAgain, .quit]),
+            (.wrongKey, [.startFresh, .checkAgain, .quit]),
+            (.notThisBuild, [.quit]),
+            (.locked, [.tryAgain, .quit]),
+            (.keychain(status: -25293), [.tryAgain, .reportProblem, .quit]),
+            (.sidecarCorrupt, [.tryAgain, .reportProblem, .quit])
+        ]
+        for (failure, actions) in expected {
+            XCTAssertEqual(DatabaseKeyScreenModel(failure: failure).actions, actions, "\(failure)")
+        }
+    }
+
+    func testStartFreshOnlyWhenTheKeyIsLost() {
+        for failure in Self.allFailures {
+            let offers = DatabaseKeyScreenModel(failure: failure).actions.contains(.startFresh)
+            XCTAssertEqual(offers, failure == .keyMissing || failure == .wrongKey, "\(failure)")
+        }
+    }
+
+    /// §8.1: no file and wrong key → Check Again; locked to the signed app →
+    /// Quit; not available yet and couldn't read → Try Again.
+    func testDefaultButtonPerVariant() {
+        let expected: [(DatabaseKeyFailure, Action)] = [
+            (.keyMissing, .checkAgain), (.wrongKey, .checkAgain), (.notThisBuild, .quit),
+            (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain)
+        ]
+        for (failure, action) in expected {
+            let model = DatabaseKeyScreenModel(failure: failure)
+            XCTAssertEqual(model.defaultAction, action, "\(failure)")
+            XCTAssertTrue(model.actions.contains(model.defaultAction), "\(failure): the default is one of its buttons")
+        }
+    }
+
+    /// One Enter never sets the database aside.
+    func testStartFreshConfirmDefaultsToCancel() {
+        let confirm = DatabaseKeyScreenModel.startFreshConfirm
+        XCTAssertEqual(confirm.title, "Start fresh?")
+        XCTAssertEqual(
+            confirm.message,
+            "Your current database is kept as an unreadable file and Watchtower starts empty. "
+                + "Accounts need to be connected again."
+        )
+        XCTAssertEqual(confirm.confirmTitle, "Start Fresh")
+        XCTAssertEqual(confirm.cancelTitle, "Cancel")
+        XCTAssertEqual(confirm.defaultButton, .cancel)
+    }
+
+    func testOSStatusLineForKeychainOnly() {
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .keychain(status: -25293)).secondary, "OSStatus -25293")
+        for failure in Self.allFailures where failure != .keychain(status: -25293) {
+            XCTAssertNil(DatabaseKeyScreenModel(failure: failure).secondary, "\(failure)")
+        }
+    }
+
+    func testTitlesAndBodies() {
+        let lost = DatabaseKeyScreenModel(failure: .keyMissing)
+        XCTAssertEqual(lost.title, "Watchtower can't unlock its database on this Mac.")
+        XCTAssertEqual(lost.body, DatabaseKeyCopy.noRecoveryFileBody)
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .wrongKey), lost, "wrong key shows the no-file screen")
+
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .notThisBuild).title, DatabaseKeyCopy.notThisBuildTitle)
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .locked).title, "Watchtower's database key is not available yet.")
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .sidecarCorrupt).title, "Watchtower couldn't read its database key.")
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .keychain(status: -1)).title, DatabaseKeyCopy.unreadableTitle)
+        for failure in Self.allFailures where !failure.offersStartFresh {
+            XCTAssertNil(DatabaseKeyScreenModel(failure: failure).body, "\(failure)")
+        }
+    }
+
+    func testActionTitles() {
+        let titles: [(Action, String)] = [
+            (.startFresh, "Start fresh"), (.checkAgain, "Check Again"), (.tryAgain, "Try Again"),
+            (.reportProblem, "Report a Problem…"), (.quit, "Quit")
+        ]
+        for (action, title) in titles {
+            XCTAssertEqual(action.title, title)
+        }
+    }
+
+    // MARK: - db start-fresh --json
+
+    func testDecodesTheSuccessLine() {
+        let stdout = Data((#"{"ok":true,"set_aside":["watchtower.db.unreadable-20261212T100000Z"]}"# + "\n").utf8)
+        XCTAssertEqual(
+            DatabaseStartFreshResult(stdout: stdout, exitCode: 0),
+            .setAside(["watchtower.db.unreadable-20261212T100000Z"])
+        )
+    }
+
+    /// The last line is the result; anything printed before it is not.
+    func testDecodesTheErrorLineAfterOtherOutput() {
+        let stdout = Data((
+            "note: something else\n"
+                + #"{"ok":false,"error":"daemon_running","message":"Watchtower's background sync is running."}"#
+                + "\n"
+        ).utf8)
+        XCTAssertEqual(
+            DatabaseStartFreshResult(stdout: stdout, exitCode: 1),
+            .failed(code: "daemon_running", message: "Watchtower's background sync is running.")
+        )
+    }
+
+    /// Every code the CLI prints keeps its message (cmd/db_start_fresh.go,
+    /// cmd/dbkey_errors.go).
+    func testEveryErrorCodeKeepsItsMessage() {
+        let codes = [
+            "refused_under_agent", "daemon_running", "not_needed", "locked", "no_entitlement",
+            "sidecar_corrupt", "keychain", "create_busy", "failed"
+        ]
+        for code in codes {
+            let line = #"{"ok":false,"error":"\#(code)","message":"m-\#(code)"}"#
+            XCTAssertEqual(
+                DatabaseStartFreshResult(stdout: Data(line.utf8), exitCode: 1),
+                .failed(code: code, message: "m-\(code)")
+            )
+        }
+    }
+
+    /// No line (the CLI crashed, a flag it does not know): the exit code and
+    /// stderr, never a silent success.
+    func testNoResultLineIsAFailure() {
+        XCTAssertEqual(
+            DatabaseStartFreshResult(stdout: Data(), exitCode: 2, stderr: "unknown flag: --json\n"),
+            .failed(code: "failed", message: "Watchtower couldn't start fresh: unknown flag: --json")
+        )
+        XCTAssertEqual(
+            DatabaseStartFreshResult(stdout: Data("garbage".utf8), exitCode: 0),
+            .failed(code: "failed", message: "Watchtower couldn't start fresh (exit code 0).")
+        )
+    }
+}

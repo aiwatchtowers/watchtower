@@ -1,0 +1,141 @@
+import Foundation
+
+/// What the key screen shows for one `DatabaseKeyFailure` (spec §8, §8.1:
+/// canonical text, default buttons and layout). Pure: the view renders it,
+/// AppState runs its actions. This is the variant without a usable recovery
+/// file; the recovery variants come with Enter recovery phrase….
+package struct DatabaseKeyScreenModel: Equatable, Sendable {
+    /// A key screen button.
+    package enum Action: Hashable, Sendable {
+        /// Sets the database aside (`watchtower db start-fresh`), after the
+        /// confirm; only when the key is lost.
+        case startFresh
+        /// Re-runs the open, so a copied-in recovery file or a returned key
+        /// is picked up.
+        case checkAgain
+        /// Re-runs the open after a failure a later attempt can get past.
+        case tryAgain
+        /// The app's Report a Problem….
+        case reportProblem
+        case quit
+
+        package var title: String {
+            switch self {
+            case .startFresh: DatabaseKeyCopy.startFreshButton
+            case .checkAgain: DatabaseKeyCopy.checkAgainButton
+            case .tryAgain: DatabaseKeyCopy.tryAgainButton
+            case .reportProblem: DatabaseKeyCopy.reportProblemButton
+            case .quit: DatabaseKeyCopy.quitButton
+            }
+        }
+    }
+
+    /// The Start fresh confirm alert's text and its default button.
+    package struct StartFreshConfirm: Equatable, Sendable {
+        package enum Button: Equatable, Sendable { case startFresh, cancel }
+
+        package let title = DatabaseKeyCopy.startFreshConfirmTitle
+        package let message = DatabaseKeyCopy.startFreshConfirmMessage
+        /// Destructive.
+        package let confirmTitle = DatabaseKeyCopy.startFreshConfirmButton
+        package let cancelTitle = DatabaseKeyCopy.cancelButton
+        /// Cancel, so one Enter never sets the database aside.
+        package let defaultButton = Button.cancel
+    }
+
+    package static let startFreshConfirm = StartFreshConfirm()
+
+    /// The headline (for `.notThisBuild`, the spec §5.4 sentence in its place).
+    package let title: String
+    /// The explanation under the title; only the lost-key variant has one.
+    package let body: String?
+    /// Secondary text: the OSStatus of a Keychain error.
+    package let secondary: String?
+    /// The buttons, in their order on screen.
+    package let actions: [Action]
+    /// The button Return presses.
+    package let defaultAction: Action
+
+    package init(failure: DatabaseKeyFailure) {
+        switch failure {
+        case .keyMissing, .wrongKey:
+            title = DatabaseKeyCopy.keyLostTitle
+            body = DatabaseKeyCopy.noRecoveryFileBody
+            secondary = nil
+            actions = [.startFresh, .checkAgain, .quit]
+            defaultAction = .checkAgain
+        case .notThisBuild:
+            title = DatabaseKeyCopy.notThisBuildTitle
+            body = nil
+            secondary = nil
+            actions = [.quit]
+            defaultAction = .quit
+        case .locked:
+            title = DatabaseKeyCopy.lockedTitle
+            body = nil
+            secondary = nil
+            actions = [.tryAgain, .quit]
+            defaultAction = .tryAgain
+        case .keychain(let status):
+            title = DatabaseKeyCopy.unreadableTitle
+            body = nil
+            secondary = DatabaseKeyCopy.osStatusLine(status)
+            actions = [.tryAgain, .reportProblem, .quit]
+            defaultAction = .tryAgain
+        case .sidecarCorrupt:
+            title = DatabaseKeyCopy.unreadableTitle
+            body = nil
+            secondary = nil
+            actions = [.tryAgain, .reportProblem, .quit]
+            defaultAction = .tryAgain
+        }
+    }
+}
+
+/// `watchtower db start-fresh --json`'s result: its last stdout line,
+/// `{"ok":true,"set_aside":[…]}` or `{"ok":false,"error":"<code>","message":"…"}`
+/// (cmd/db_start_fresh.go). The CLI exits 1 on a refusal, with the line.
+package enum DatabaseStartFreshResult: Equatable, Sendable {
+    /// The files were renamed aside; their new names.
+    case setAside([String])
+    /// A refusal or failure: the CLI's code and the sentence to show. With
+    /// no result line at all the code is `failed`.
+    case failed(code: String, message: String)
+
+    private struct Line: Decodable {
+        let ok: Bool
+        let setAside: [String]?
+        let error: String?
+        let message: String?
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case setAside = "set_aside"
+            case error, message
+        }
+    }
+
+    package init(stdout: Data, exitCode: Int32, stderr: String = "") {
+        let lastLine = (String(bytes: stdout, encoding: .utf8) ?? "")
+            .split(whereSeparator: \.isNewline)
+            .last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if let lastLine, let line = try? JSONDecoder().decode(Line.self, from: Data(lastLine.utf8)) {
+            if line.ok {
+                self = .setAside(line.setAside ?? [])
+            } else {
+                self = .failed(
+                    code: line.error ?? "failed",
+                    message: line.message ?? "Watchtower couldn't start fresh (exit code \(exitCode))."
+                )
+            }
+            return
+        }
+        let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        self = .failed(
+            code: "failed",
+            message: detail.isEmpty
+                ? "Watchtower couldn't start fresh (exit code \(exitCode))."
+                : "Watchtower couldn't start fresh: \(detail)"
+        )
+    }
+}
