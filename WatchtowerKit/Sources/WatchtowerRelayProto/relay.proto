@@ -196,6 +196,9 @@ enum ControlKind {
   CONTROL_KIND_SESSION_EXPIRED = 5;
   // To a hub: a phone put it into a slot (detail: the phone's device id). Best effort, not retried.
   CONTROL_KIND_SLOT_ADDED = 6;
+  // To a hub: the last final APNs outcome of a phone's alert pushes changed (detail: the phone's
+  // device id); re-read get_account_state. Best effort.
+  CONTROL_KIND_PUSH_HEALTH_CHANGED = 7;
 }
 
 message Control {
@@ -454,4 +457,11 @@ message SlotHolder {
   string phone_device_id = 1;
   // The phone's account is active or in grace: the Mac may write for it.
   bool paying = 2;
+  // The last final APNs outcome of an alert push to the phone: "" when APNs accepted it (or none is
+  // known), otherwise APNs' reason (at most 64 characters), or "status_<code>" when its answer had
+  // none.
+  string push_failure = 3;
+  // Since when: the time APNs first gave the current push_failure (repeats of it keep it), Unix ms;
+  // 0 when none is known.
+  int64 push_failure_at = 4;
 }
