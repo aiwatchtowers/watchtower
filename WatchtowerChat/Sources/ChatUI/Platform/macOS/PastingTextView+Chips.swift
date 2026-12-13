@@ -134,10 +134,11 @@ extension PastingTextView {
         return content
     }
 
-    /// Runs a popover's action, closing it first; an action of a draft the field no longer shows does nothing.
+    /// Runs a popover's action, closing it first. An action of a draft the field no longer shows does nothing, not
+    /// even close: the popover up now is the current draft's.
     private func chipAction(in draft: Int, _ action: (PastingTextView) -> Void) {
-        closeChipPopover()
         guard draft == draftGeneration else { return }
+        closeChipPopover()
         action(self)
     }
 

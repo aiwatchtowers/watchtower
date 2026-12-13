@@ -227,8 +227,11 @@ final class ComposerChipHostedTests: XCTestCase {
         pasteLong(into: textView)
         XCTAssertEqual(textView.string, "see " + Self.longLabel, "chat 5 has a chip #1 of its own")
 
+        textView.showPopover(for: try XCTUnwrap(textView.chipHits().first))
+        XCTAssertEqual(shown.count, 2, "chat 5's own popover is up")
         remove()
         spin()
+        XCTAssertEqual(dismissed, 1, "chat 4's Remove leaves chat 5's popover open")
         XCTAssertEqual(textView.string, "see " + Self.longLabel, "chat 4's Remove does nothing to chat 5")
         XCTAssertEqual(chatVM.composer.draft, "see " + Self.longText)
     }

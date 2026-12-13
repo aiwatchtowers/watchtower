@@ -193,7 +193,7 @@ final class ComposerChipMacTests: XCTestCase {
             let target = NSTextView(frame: view.frame)
             target.string = "> "
             target.setSelectedRange(NSRange(location: 2, length: 0))
-            _ = target.readSelection(from: board, type: .string)
+            XCTAssertTrue(target.readSelection(from: board, type: .string), "the paste is read")
             return target.string
         }
         XCTAssertEqual(pasted(from: ours), pasted(from: appKits), "the round trip is AppKit's")
