@@ -160,4 +160,26 @@ final class AppStateRecoveryCardTests: XCTestCase {
         appState.refreshRecoveryPhraseCard()
         XCTAssertNil(appState.databaseKeyRecovery.homeCard, "making a phrase hides it")
     }
+
+    /// The real sidecar read, on a temp workspace: a written `dbkey.json`, none,
+    /// and garbage.
+    func testReadSidecarFromAWorkspaceFolder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("recovery-card-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbPath = dir.appendingPathComponent("watchtower.db").path
+        let sidecarURL = dir.appendingPathComponent(DatabaseKeySidecar.fileName)
+
+        XCTAssertNil(AppState.readSidecar(databasePath: dbPath), "no dbkey.json")
+
+        let json = #"{"format":1,"key_id":"\#(Self.keyA)","kind":"mac","created_at":"2026-12-14T10:00:00Z"}"#
+        try Data(json.utf8).write(to: sidecarURL)
+        let read = try XCTUnwrap(AppState.readSidecar(databasePath: dbPath))
+        XCTAssertEqual(read.keyID, Self.keyA)
+        XCTAssertEqual(read.kind, .mac)
+        XCTAssertNil(read.restoredAt)
+
+        try Data("not json".utf8).write(to: sidecarURL)
+        XCTAssertNil(AppState.readSidecar(databasePath: dbPath), "garbage")
+    }
 }

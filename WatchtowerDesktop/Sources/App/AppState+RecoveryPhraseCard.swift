@@ -58,11 +58,22 @@ extension AppState {
     }
 
     /// The live workspace's `dbkey.json`: nil with no sidecar, or when the
-    /// path or the file cannot be read (logged; the card then stays away).
+    /// path cannot be resolved or the file read (logged; the card then
+    /// stays away).
     static func readLiveSidecar() -> DatabaseKeySidecar? {
         do {
-            let path = try DatabaseManager.resolveDBPath()
-            return try DatabaseKeySidecar.read(directory: URL(fileURLWithPath: path).deletingLastPathComponent())
+            return readSidecar(databasePath: try DatabaseManager.resolveDBPath())
+        } catch {
+            NSLog("[Watchtower] recovery phrase card: database path not resolved: %@", error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// The `dbkey.json` beside the database at `databasePath`: nil when there
+    /// is none, or when it cannot be read or trusted (logged).
+    static func readSidecar(databasePath: String) -> DatabaseKeySidecar? {
+        do {
+            return try DatabaseKeySidecar.read(directory: URL(fileURLWithPath: databasePath).deletingLastPathComponent())
         } catch {
             NSLog("[Watchtower] recovery phrase card: sidecar not read: %@", error.localizedDescription)
             return nil
