@@ -12,8 +12,9 @@ import Foundation
 /// pause, Return) another one for it waits, so two lines never share a
 /// prompt. Held lines live in memory only, and go on the next read of the
 /// session states that succeeds (`deliverHeld`, wired to
-/// `SessionAgentStateCenter.onChange`/`onRead`) or once the owner erased the
-/// session's draft (`draftChanged`) — never on a timer.
+/// `SessionAgentStateCenter.onChange`/`onRead`), once the owner erased the
+/// session's draft (`draftChanged`) or once the session's lost host
+/// connection is back (`hostLinkRestored`, #1242) — never on a timer.
 @MainActor
 final class SessionLineDelivery {
     /// Where a line went (PROJ-12, board #379).
@@ -70,6 +71,10 @@ final class SessionLineDelivery {
         case needsApproval
         /// The line's own gate held it.
         case gate
+        /// The session runs but its session host connection is lost
+        /// (`TerminalCenter.hostLinks`, #1242): nothing can be typed until
+        /// it is back. A Workchat line only (`LineKey.holdsForHostLink`).
+        case reconnecting
     }
 
     /// What became of a held line when the held lines were tried again.
@@ -147,6 +152,15 @@ final class SessionLineDelivery {
     init(terminalCenter: TerminalCenter?) {
         self.terminalCenter = terminalCenter
         terminalCenter?.onDraftChanged = { [weak self] in self?.draftChanged($0) }
+        terminalCenter?.onHostLinkRestored = { [weak self] in self?.hostLinkRestored($0) }
+    }
+
+    /// The session's lost host connection is back (#1242): its held lines
+    /// — those held for the link among them — are tried again now, each
+    /// through its own checks, as on a state read.
+    func hostLinkRestored(_ sessionID: Int64) {
+        guard queues[sessionID] != nil else { return }
+        deliverHeldLater()
     }
 
     /// The owner's draft in a session changed (`TerminalCenter.onDraftChanged`):
@@ -177,10 +191,12 @@ final class SessionLineDelivery {
         gate: Gate? = nil,
         freshCheck: FreshCheck? = nil,
         copyingWithoutPaste: Bool = true,
+        ownerSent: Bool = false,
         onHeldEvent: @escaping (HeldEvent) -> Void
     ) async -> Delivery {
         let delivery = await deliver(line, key: key, sessionID: sessionID, gate: gate, freshCheck: freshCheck,
                                      copying: copyingWithoutPaste)
+        if ownerSent { reconnectIfHeldForLink(key, sessionID: sessionID) }
         if delivery == .held || delivery == .queued {
             heldCount += 1
             queueHeldLine(HeldLine(order: heldCount, key: key, sessionID: sessionID, line: line,
@@ -282,17 +298,32 @@ final class SessionLineDelivery {
     func retryHeld(sessionID: Int64, key: LineKey, gate: @escaping Gate) async -> Delivery? {
         guard var held = queues[sessionID]?.first(where: { $0.key == key }) else { return nil }
         held.gate = gate
+        let previousCause = holdCauses[key]
         removeHeldLine(held)
         let sameRun = terminalCenter?.runs[sessionID] == held.run
         let delivery = sameRun
             ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate, freshCheck: held.freshCheck,
-                            copying: held.copying)
+                            copying: held.copying, previousCause: previousCause)
             : .noSession
+        reconnectIfHeldForLink(key, sessionID: sessionID)
         if delivery == .held || delivery == .queued {
             held.behindAnother = delivery == .queued
             queueHeldLine(held)
         }
         return delivery
+    }
+
+    /// A Workchat line the owner just sent (`deliverLine` with `ownerSent`,
+    /// the Workchat's Send) or retried (`retryHeld`, the Workchat's Send
+    /// together) that the lost host link held: a link whose quick retries
+    /// ended (`.lost`) is asked for now, as the pane's Reconnect does. The
+    /// automatic retries of held lines never ask, so a held line does not
+    /// keep the session out of its slow cadence; no other line is held for
+    /// the link at all (`LineKey.holdsForHostLink`).
+    private func reconnectIfHeldForLink(_ key: LineKey, sessionID: Int64) {
+        guard holdCauses[key] == .reconnecting, terminalCenter?.hostLinks[sessionID]?.isLost == true else { return }
+        NSLog("%@: session %lld: reconnecting to the session host for a held %@", key.logSource, sessionID, key.logNoun)
+        terminalCenter?.reconnect(sessionID: sessionID)
     }
 
     /// The keys of a session's held and queued lines.
@@ -321,11 +352,12 @@ final class SessionLineDelivery {
             return
         }
         // Taken before any wait, so an overlapping call never sends it twice.
+        let previousCause = holdCauses[held.key]
         removeHeldLine(held)
         let sameRun = terminalCenter?.runs[held.sessionID] == held.run
         let delivery = sameRun
             ? await deliver(held.line, key: held.key, sessionID: held.sessionID, gate: held.gate,
-                            freshCheck: held.freshCheck, copying: held.copying)
+                            freshCheck: held.freshCheck, copying: held.copying, previousCause: previousCause)
             : .noSession
         if delivery == .held || delivery == .queued {
             var again = held
@@ -348,14 +380,24 @@ final class SessionLineDelivery {
     /// queues the submitted line for its next turn. Without bracketed paste
     /// the line is copied, never typed. A line's `gate` that holds it holds
     /// it before the paste; `copying: false` leaves the clipboard alone.
+    /// `previousCause` is the line's cause before this try: a retry reads it
+    /// before `removeHeldLine` clears it, so a hold that did not change is
+    /// not logged again.
     private func deliver(
-        _ line: String, key: LineKey, sessionID: Int64, gate: Gate?, freshCheck: FreshCheck? = nil, copying: Bool = true
+        _ line: String,
+        key: LineKey,
+        sessionID: Int64,
+        gate: Gate?,
+        freshCheck: FreshCheck? = nil,
+        copying: Bool = true,
+        previousCause: HoldCause? = nil
     ) async -> Delivery {
         holdCauses[key] = nil
         cutOff.remove(key)
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
         guard !delivering.contains(sessionID) else { return .queued }
+        if heldForHostLink(key, sessionID: sessionID, previousCause: previousCause) { return .held }
         delivering.insert(sessionID)
         defer {
             delivering.remove(sessionID)
@@ -398,11 +440,13 @@ final class SessionLineDelivery {
                                           refresh: reread) { [weak self] in
             self?.mayReturn(key: key, sessionID: sessionID) ?? false
         }
-        return settled(result, key: key, sessionID: sessionID)
+        return settled(result, key: key, sessionID: sessionID, run: run, previousCause: previousCause)
     }
 
     /// What the host's delivery means for the line.
-    private func settled(_ result: TerminalCenter.HandoffDelivery, key: LineKey, sessionID: Int64) -> Delivery {
+    private func settled(
+        _ result: TerminalCenter.HandoffDelivery, key: LineKey, sessionID: Int64, run: Int, previousCause: HoldCause?
+    ) -> Delivery {
         switch result {
         case .submitted:
             lastSubmit[sessionID] = now()
@@ -416,7 +460,11 @@ final class SessionLineDelivery {
             return .typed
         case .copied: return .copied
         case .held: return .held
-        case .noSession: return .noSession
+        case .noSession:
+            // A Workchat line whose link dropped on the way (nothing was
+            // typed): held for it, not "no session" — the run goes on.
+            let sameRun = terminalCenter?.liveIDs.contains(sessionID) == true && terminalCenter?.runs[sessionID] == run
+            return sameRun && heldForHostLink(key, sessionID: sessionID, previousCause: previousCause) ? .held : .noSession
         }
     }
 
@@ -444,6 +492,22 @@ final class SessionLineDelivery {
             NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
             return .noSession
         }
+    }
+
+    /// Whether the running session's host connection is lost (#1242) and
+    /// the line is the Workchat's (`LineKey.holdsForHostLink`): it is then
+    /// held (`HoldCause.reconnecting`) until the link is back
+    /// (`hostLinkRestored`) — never "not sent". Every other line keeps
+    /// "no session" (its session's brief has it). Logged only when the
+    /// line's cause turns to `.reconnecting` (`previousCause`, its last
+    /// try's), not on each retry of a state read or a poll.
+    private func heldForHostLink(_ key: LineKey, sessionID: Int64, previousCause: HoldCause?) -> Bool {
+        guard key.holdsForHostLink, terminalCenter?.hostLinks[sessionID] != nil else { return false }
+        if previousCause != .reconnecting {
+            NSLog("%@: session %lld: %@ held — disconnected from the session host", key.logSource, sessionID, key.logNoun)
+        }
+        holdCauses[key] = .reconnecting
+        return true
     }
 
     /// A delivery's own fresh read of the states.
@@ -505,6 +569,14 @@ extension SessionLineDelivery.LineKey {
     /// it without its Return (PROJ-12).
     var holdsOverPromptText: Bool {
         if case .input = self { true } else { false }
+    }
+
+    /// Only the Workchat's lines are held while the session's host link is
+    /// lost (#1242, PROJ-20); an answer's, a review's, a spec review's, a
+    /// Watchman correction's and the phone's lines get "no session" then,
+    /// as before (their session's brief has them).
+    var holdsForHostLink: Bool {
+        if case .workchat = self { true } else { false }
     }
 
     /// Only the Workchat's lines keep their paragraphs (owner ask #421,

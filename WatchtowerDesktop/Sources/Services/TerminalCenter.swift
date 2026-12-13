@@ -200,6 +200,12 @@ final class TerminalCenter {
     var drafts: [Int64: DraftModel] = [:]
     /// The session's draft model changed through the owner's keys.
     @ObservationIgnored var onDraftChanged: ((Int64) -> Void)?
+    /// A session's outage of its host connection is over (#1242): the link
+    /// is back, or the run ended, was taken over or let go of (each ends the
+    /// outage through `endOutage`). The lines held for it are tried now
+    /// (`SessionLineDelivery.hostLinkRestored`): they go, or a run that is
+    /// over makes them not sent.
+    @ObservationIgnored var onHostLinkRestored: ((Int64) -> Void)?
     /// How many of the owner's key chunks each session's draft model read (`lineLeftTyped`).
     @ObservationIgnored var ownerKeys: [Int64: Int] = [:]
     /// The app's own v2 deliveries, by request id, until both their `left_typed`
@@ -943,7 +949,9 @@ final class TerminalCenter {
         hostLinks[id] = nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
+            let restored = link == .connected && hostLinks[id] != nil
             hostLinks[id] = link == .connected ? nil : link
+            if restored { onHostLinkRestored?(id) }
         }
         process.onDeliveryEvent = { [weak self, weak process] event in
             guard let self, let process, processes[id] === process else { return }

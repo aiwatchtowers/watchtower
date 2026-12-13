@@ -205,7 +205,7 @@ final class WorkchatModel {
             id: id, text: text, sentAt: now(), state: .sending, typedText: typed, attachmentPaths: paths
         ))
         let delivery = await lineDelivery.deliverLine(
-            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false)
+            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false), ownerSent: true
         ) { [weak self] event in
             switch event {
             case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
@@ -247,6 +247,7 @@ final class WorkchatModel {
             case .promptHasText?: .promptHasText
             case nil: nil
             }
+        case .reconnecting?: .reconnecting
         case .stateReadFailed?, nil: nil
         }
     }

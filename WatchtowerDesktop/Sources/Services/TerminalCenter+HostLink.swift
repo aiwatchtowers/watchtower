@@ -98,7 +98,8 @@ extension TerminalCenter {
         }
     }
 
-    /// The owner's Reconnect on a disconnected session (#1086).
+    /// The owner's Reconnect on a disconnected session (#1086), or a line
+    /// sent to one whose quick retries ended (`.lost`, #1242).
     func reconnect(sessionID: Int64) {
         (process(for: sessionID) as? HostedTerminalSession)?.reconnectNow()
     }

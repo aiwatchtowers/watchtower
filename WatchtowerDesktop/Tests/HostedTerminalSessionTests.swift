@@ -464,8 +464,9 @@ final class HostedTerminalSessionTests: XCTestCase {
     }
 
     /// A host that cannot answer is never an exit: the pane stays
-    /// disconnected, the automatic retries stop at `reconnectGiveUp`, and
-    /// the owner's Reconnect later reattaches the run.
+    /// disconnected, the quick retries end at `reconnectGiveUp` (`.lost`,
+    /// slow retries from then on), and the owner's Reconnect reattaches the
+    /// run at once.
     func testAListFailureIsDisconnectedNotAnExitAndReconnectReattaches() async throws {
         let (session, transport) = try await startedSession()
         var exits: [Int32?] = []
@@ -527,14 +528,17 @@ final class HostedTerminalSessionTests: XCTestCase {
     }
 
     /// The host refusing the reattach of a run it lists running the same
-    /// way, again and again, stops the retries with its message on the bar.
-    func testARepeatedRefusalStopsTheRetriesWithTheMessage() async throws {
+    /// way, again and again, puts its message on the bar (`.lost`) — and the
+    /// session keeps asking on the slow cadence (#1242): a later reattach the
+    /// host takes connects it again.
+    func testARepeatedRefusalShowsTheMessageAndKeepsRetryingSlowly() async throws {
         let (session, transport) = try await startedSession()
         var exits: [Int32?] = []
         session.onExit = { exits.append($0) }
         try launched(transport, session: session)
         let key = try XCTUnwrap(session.key)
-        transports[0].listed = [SessionHostSessionInfo(row: key.row, run: key.run, pid: 5150, startedAtMs: 1, exited: false, code: nil)]
+        let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5150, startedAtMs: 1, exited: false, code: nil)
+        transports[0].listed = [info]
         transport.hangUp()
         await session.settled()
         for _ in 0..<HostedTerminalSession.refusalsBeforeLost {
@@ -544,6 +548,157 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(session.hostLink, .lost("attach: busy"))
         XCTAssertTrue(exits.isEmpty)
         XCTAssertEqual(transports[0].sent(.list).count, HostedTerminalSession.refusalsBeforeLost)
+        let parked2 = await clock.untilSlowRetryWaits()
+        XCTAssertTrue(parked2)
+        XCTAssertEqual(clock.slowPauses, [HostedTerminalSession.slowRetryInterval], "a slow retry waits")
+
+        let fired1 = await clock.fireSlowRetry()
+        XCTAssertTrue(fired1, "a slow retry waited")
+        guard fired1 else { return session.detachFromHost() }
+        await session.slowRetry?.value
+        await session.settled()
+        XCTAssertEqual(transports[0].sent(.list).count, HostedTerminalSession.refusalsBeforeLost + 1)
+        let fresh = try XCTUnwrap(transports.last)
+        XCTAssertEqual(fresh.sent.map(\.type), [.hello, .attach])
+        XCTAssertEqual(session.hostLink, .lost("attach: busy"), "the bar keeps its reason while the slow retry runs")
+        fresh.push(.json(.attached, info))
+        XCTAssertEqual(session.hostLink, .connected)
+        XCTAssertTrue(exits.isEmpty)
+        session.detachFromHost()
+    }
+
+    /// #1242: past `reconnectGiveUp` the pane reads `.lost` but the session
+    /// keeps asking the host every `slowRetryInterval`, with no flicker back
+    /// to "reconnecting" on the bar; a slow retry that finds the run
+    /// running reattaches it.
+    func testPastTheGiveUpTheSlowRetriesReattachTheRun() async throws {
+        let (session, transport) = try await startedSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        var links: [HostedTerminalSession.HostLink] = []
+        session.onHostLinkChange = { links.append($0) }
+        try launched(transport, session: session)
+        let key = try XCTUnwrap(session.key)
+        let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5150, startedAtMs: 1, exited: false, code: nil)
+        let control = transports[0]
+        control.listed = [info]
+        control.failedLists = 1000
+        transport.hangUp()
+        await session.settled()
+        let reason = SessionHostError.host("list failed").localizedDescription
+        XCTAssertEqual(session.hostLink, .lost(reason))
+        let parked3 = await clock.untilSlowRetryWaits()
+        XCTAssertTrue(parked3)
+        XCTAssertEqual(clock.slowPauses, [HostedTerminalSession.slowRetryInterval])
+        let lists = control.sent(.list).count
+
+        // A slow retry the host still does not answer: still `.lost`, the next one waits.
+        let fired2 = await clock.fireSlowRetry()
+        XCTAssertTrue(fired2, "a slow retry waited")
+        guard fired2 else { return session.detachFromHost() }
+        await session.slowRetry?.value
+        await session.settled()
+        XCTAssertEqual(control.sent(.list).count, lists + 1)
+        XCTAssertEqual(session.hostLink, .lost(reason))
+        let parked4 = await clock.untilSlowRetryWaits()
+        XCTAssertTrue(parked4)
+        XCTAssertEqual(clock.slowPauses.count, 2)
+
+        control.failedLists = 0
+        let fired3 = await clock.fireSlowRetry()
+        XCTAssertTrue(fired3, "a slow retry waited")
+        guard fired3 else { return session.detachFromHost() }
+        await session.slowRetry?.value
+        await session.settled()
+        let fresh = try XCTUnwrap(transports.last)
+        XCTAssertEqual(fresh.sent.map(\.type), [.hello, .attach])
+        fresh.push(.json(.attached, info))
+        XCTAssertEqual(session.hostLink, .connected)
+        XCTAssertEqual(links, [.reconnecting, .lost(reason), .connected])
+        XCTAssertTrue(exits.isEmpty)
+        session.detachFromHost()
+    }
+
+    /// A slow retry that finds the run no longer listed ends it, as a quick
+    /// look-up does (#1242).
+    func testASlowRetryThatFindsTheRunGoneEndsIt() async throws {
+        let (session, transport) = try await startedSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        try launched(transport, session: session)
+        let control = transports[0]
+        control.failedLists = 1000
+        transport.hangUp()
+        await session.settled()
+        XCTAssertTrue(session.hostLink.isLost)
+
+        control.failedLists = 0
+        control.listed = []
+        let fired4 = await clock.fireSlowRetry()
+        XCTAssertTrue(fired4, "a slow retry waited")
+        guard fired4 else { return session.detachFromHost() }
+        await session.slowRetry?.value
+        await session.settled()
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(session.hostLink, .connected, "an ended run is not disconnected")
+        XCTAssertEqual(clock.slowPauses.count, 1, "no slow retry after the end")
+    }
+
+    /// Letting go of a `.lost` run (an update's quit, a close) cancels its
+    /// waiting slow retry: no look-up follows, nothing reattaches.
+    func testLettingGoOfALostRunStopsItsSlowRetry() async throws {
+        let (session, transport) = try await startedSession()
+        try launched(transport, session: session)
+        let control = transports[0]
+        control.failedLists = 1000
+        transport.hangUp()
+        await session.settled()
+        XCTAssertTrue(session.hostLink.isLost)
+        let parked = await clock.untilSlowRetryWaits()
+        XCTAssertTrue(parked, "a slow retry waited before the letting go")
+        let lists = control.sent(.list).count
+
+        session.detachFromHost()
+        control.failedLists = 0
+        let fired = await clock.fireSlowRetry(waiting: false)
+        XCTAssertFalse(fired, "the letting go cancelled the waiting slow retry")
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(control.sent(.list).count, lists, "no look-up after letting go")
+        XCTAssertEqual(transports.count, 2, "nothing reattached")
+    }
+
+    /// The owner's Reconnect while `.lost` cancels the slow retry waiting:
+    /// exactly one look-up follows (the Reconnect's), and no stale slow
+    /// retry is left to run a second look-up and attach beside it.
+    func testReconnectNowWhileLostCancelsTheWaitingSlowRetry() async throws {
+        let (session, transport) = try await startedSession()
+        try launched(transport, session: session)
+        let key = try XCTUnwrap(session.key)
+        let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5150, startedAtMs: 1, exited: false, code: nil)
+        let control = transports[0]
+        control.listed = [info]
+        control.failedLists = 1000
+        transport.hangUp()
+        await session.settled()
+        XCTAssertTrue(session.hostLink.isLost)
+        let parked = await clock.untilSlowRetryWaits()
+        XCTAssertTrue(parked, "a slow retry waits")
+        let lists = control.sent(.list).count
+
+        control.failedLists = 0
+        session.reconnectNow()
+        await session.settled()
+        let fresh = try XCTUnwrap(transports.last)
+        XCTAssertEqual(fresh.sent.map(\.type), [.hello, .attach])
+        fresh.push(.json(.attached, info))
+        XCTAssertEqual(session.hostLink, .connected)
+
+        let fired = await clock.fireSlowRetry(waiting: false)
+        XCTAssertFalse(fired, "the Reconnect cancelled the waiting slow retry")
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(control.sent(.list).count, lists + 1, "the Reconnect's look-up only")
+        XCTAssertEqual(clock.slowPauses.count, 1)
+        session.detachFromHost()
     }
 
     /// No host answers at all inside a look-up (`ensureRunning` is false:
@@ -569,6 +724,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(session.hostLink, .lost(SessionHostError.disconnected.localizedDescription))
         XCTAssertTrue(transports.allSatisfy { $0.sent(.attach).isEmpty }, "nothing to reattach to")
         XCTAssertTrue(spawned.isEmpty, "no CLI: no host started")
+        session.detachFromHost()
     }
 
     /// A disconnected run is stopped with the host's Stop on the control
@@ -647,9 +803,11 @@ final class HostedTerminalSessionTests: XCTestCase {
         await session.settled()
         let lists = control.sent(.list).count
         session.reconnectNow()
+        let fired = await clock.fireSlowRetry(waiting: false)
+        XCTAssertFalse(fired, "the close cancelled the waiting slow retry")
         await session.settled()
 
-        XCTAssertEqual(control.sent(.list).count, lists, "no reconnect after the close")
+        XCTAssertEqual(control.sent(.list).count, lists, "no reconnect after the close, no slow retry either")
         XCTAssertEqual(session.hostLink, .connected)
         await waitUntil { !control.sent(.forget).isEmpty }
         XCTAssertEqual(try control.sent(.forget).first?.decoded(SessionHostAttachRequest.self), key)
