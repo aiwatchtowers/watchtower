@@ -1603,9 +1603,8 @@ final class AppState {
         ensureChatClient(manager)
     }
 
-    /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount
-    /// the Calendar tab on a test pool (`HomeLinkTests`); tests pass their
-    /// own `defaults` for the answered reconnect popup.
+    /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount the Calendar
+    /// tab on a test pool (`HomeLinkTests`) with its own `defaults` (the reconnect popup).
     func initCalendar(dbPool: DatabasePool, defaults: UserDefaults = .standard) {
         calendarViewModel = CalendarViewModel(dbPool: dbPool, defaults: defaults)
     }
