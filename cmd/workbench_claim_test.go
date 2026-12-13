@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,7 +95,42 @@ func TestClaimCLI_ListIsScopedToTheCallersWorkbench(t *testing.T) {
 	assert.Contains(t, out, "secret")
 }
 
-func TestClaimCLI_HumanOutputIsPlainText(t *testing.T) {
-	assert.Equal(t, "a[31mbc", plainText("a\x1b[31m\u202eb\x9b\x00c"), "ESC, bidi, C1 and NUL go; the rest stays")
-	assert.Equal(t, "ok", plainText("o\xffk"))
+func TestClaimCLI_HumanOutputEscapesInsteadOfDeleting(t *testing.T) {
+	assert.Equal(t, `a\u001b[31m\u202eb\u009b\u0000c`, plainText("a\x1b[31m\u202eb\u009b\x00c"))
+	assert.Equal(t, `o\xffk`, plainText("o\xffk"))
+	assert.Equal(t, `a\\u200db`, plainText(`a\u200db`), "a literal backslash is escaped too")
+
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	s := insertCodexSession(t, database, wb)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(s, 10))
+	wbArg := strconv.FormatInt(wb, 10)
+	for _, k := range []string{"ab", "a\u200db"} {
+		_, err := runClaim(t, "take", "--workbench", wbArg, "--key", k)
+		require.NoError(t, err)
+	}
+	out, err := runClaim(t, "list", "--workbench", wbArg)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	require.Len(t, lines, 2)
+	assert.NotEqual(t, lines[0], lines[1], "keys that differ by a zero-width joiner print differently")
+	assert.Contains(t, out, `a\u200db`, "the escape is visible")
+}
+
+func TestClaimCLI_InvalidUTF8KeyIsRefusedOnTakeAndRelease(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	s := insertCodexSession(t, database, wb)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(s, 10))
+	wbArg := strconv.FormatInt(wb, 10)
+	for _, verb := range []string{"take", "release"} {
+		_, err := runClaim(t, verb, "--workbench", wbArg, "--key", "k\xff")
+		require.Error(t, err, verb)
+		assert.Contains(t, err.Error(), "invalid_key", verb)
+	}
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT count(*) FROM session_claims`).Scan(&n))
+	assert.Zero(t, n, "nothing stored")
 }

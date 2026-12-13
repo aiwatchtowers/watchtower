@@ -51,6 +51,9 @@ func foldKey(s string) string {
 
 // NormalizeKey trims and case-folds a claim key; 1-120 runes remain.
 func NormalizeKey(s string) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", refuse(CodeInvalidKey, "key: must be valid UTF-8.")
+	}
 	k := foldKey(strings.TrimSpace(s))
 	if k == "" {
 		return "", refuse(CodeInvalidKey, "key: required.")
@@ -91,6 +94,9 @@ func takeSeam(stage string, attempt int) {
 // gets held_by with the holder's id, title, time and note. A key the caller
 // already holds is a no-op success.
 func Take(ctx context.Context, d *db.DB, workbenchID, sessionID int64, key, note string, now time.Time) error {
+	if !utf8.ValidString(note) {
+		return refuse(CodeInvalidNote, "note: must be valid UTF-8.")
+	}
 	if utf8.RuneCountInString(note) > MaxNoteRunes {
 		return refuse(CodeInvalidNote, "note: at most %d characters.", MaxNoteRunes)
 	}

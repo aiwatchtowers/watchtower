@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -171,16 +172,31 @@ func claimRefused(cmd *cobra.Command, err error) error {
 	return &exitCodeError{code: 1, err: errors.New(plainText(r.Error()))}
 }
 
-// plainText is s without control and format runes (an escape sequence loses
-// its ESC), line separators and invalid UTF-8, for terminal output of text
-// another agent wrote.
+// plainText is s for a terminal: every control, format (Cf) and line-separator
+// rune becomes a visible \uXXXX escape, every invalid UTF-8 byte \xNN and a
+// backslash `\\`, so no stored text disappears or prints like another and a
+// printed key says exactly what to release. JSON output stays raw.
 func plainText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
-			return -1
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size <= 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r == '\\':
+			b.WriteString(`\\`)
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029':
+			if r > 0xFFFF {
+				fmt.Fprintf(&b, `\U%08x`, r)
+			} else {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			}
+		default:
+			b.WriteRune(r)
 		}
-		return r
-	}, strings.ToValidUTF8(s, ""))
+		i += size
+	}
+	return b.String()
 }
 
 // claimListScope confines a caller inside a terminal session to its own

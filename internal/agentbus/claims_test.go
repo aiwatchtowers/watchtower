@@ -295,3 +295,18 @@ func TestClaim_BadNoteHasItsOwnCode(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, CodeInvalidNote, code(t, err))
 }
+
+func TestClaim_InvalidUTF8IsRefusedAndNothingStored(t *testing.T) {
+	w := newWorld(t)
+	a := w.session(t, "a")
+	ctx := context.Background()
+	_, err := NormalizeKey("k\xff")
+	require.Error(t, err)
+	assert.Equal(t, CodeInvalidKey, code(t, err))
+
+	// The tool and the CLI normalise before Take and Release; a bad note is Take's own refusal.
+	err = Take(ctx, w.d, w.wb, a, "k", "bad\xc3(", t0)
+	require.Error(t, err)
+	assert.Equal(t, CodeInvalidNote, code(t, err))
+	assert.Empty(t, w.keys(t), "nothing stored")
+}
