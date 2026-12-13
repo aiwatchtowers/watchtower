@@ -322,3 +322,32 @@ func TestBrowserDomainExported(t *testing.T) {
 	_, err = BrowserDomain("exa mple.com")
 	assert.Error(t, err)
 }
+
+// UpsertBrowserLogins writes all rows or none: a row the table refuses
+// (here a source outside its CHECK) rolls the earlier ones back.
+func TestBrowserLogins_BatchAllOrNone(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	count := func() int {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM browser_logins`).Scan(&n))
+		return n
+	}
+	assert.Error(t, d.UpsertBrowserLogins(ctx, []BrowserLogin{
+		{Domain: "example.com", StorageState: "{}", Source: "session", UpdatedAt: t0},
+		{Domain: "example.org", StorageState: "{}", Source: "safari", UpdatedAt: t0},
+	}))
+	assert.Zero(t, count(), "the first row was rolled back")
+	assert.Error(t, d.UpsertBrowserLogins(ctx, []BrowserLogin{
+		{Domain: "example.com", StorageState: "{}", Source: "session", UpdatedAt: t0},
+		{Domain: "exa mple.org", StorageState: "{}", Source: "session", UpdatedAt: t0},
+	}))
+	assert.Zero(t, count())
+	require.NoError(t, d.UpsertBrowserLogins(ctx, []BrowserLogin{
+		{Domain: "example.com", StorageState: `{"a":1}`, Source: "session", UpdatedAt: t0},
+		{Domain: "example.org", StorageState: "{}", Source: "session", UpdatedAt: t0},
+	}))
+	assert.Equal(t, 2, count())
+	require.NoError(t, d.UpsertBrowserLogins(ctx, nil))
+}

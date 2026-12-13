@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,7 +219,7 @@ func TestOpenFilesOneAskBoundToTheSession(t *testing.T) {
 
 func TestOpenRefusesBadDomains(t *testing.T) {
 	ts := newTestServer(t, nil)
-	for _, domains := range [][]string{{}, {"com"}, {"co.uk"}, {"localhost"}} {
+	for _, domains := range [][]string{{}, {"com"}, {"co.uk"}, {"localhost"}, {"2.3.4"}, {"1.2.3.4"}, {"example.com", "10.0.0.1"}} {
 		res := ts.call(t, toolOpen, openArgs(domains...))
 		assert.True(t, res.IsError, "%v", domains)
 	}
@@ -534,7 +535,7 @@ func TestBROWSER03_OneAuditRowPerCallNoContent(t *testing.T) {
 		}
 		if call.tool == "browser_read" {
 			require.False(t, res.IsError, resultText(res))
-			require.Contains(t, resultText(res), "Stub page")
+			require.Contains(t, resultText(res), c("page.text"), "the page text reached the agent, so the log checks below test it")
 		}
 	}
 	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
@@ -551,7 +552,8 @@ func TestBROWSER03_OneAuditRowPerCallNoContent(t *testing.T) {
 	assert.Positive(t, rows[3].BytesOut)
 	assert.False(t, rows[4].OK)
 	var text int
-	require.NoError(t, ts.d.QueryRow(`SELECT COUNT(*) FROM browser_audit WHERE tool LIKE '%Stub page%' OR host LIKE '%Stub page%'`).Scan(&text))
+	require.NoError(t, ts.d.QueryRow(`SELECT COUNT(*) FROM browser_audit WHERE tool LIKE '%' || ? || '%' OR host LIKE '%' || ? || '%'`,
+		logcanary.Marker, logcanary.Marker).Scan(&text))
 	assert.Zero(t, text)
 	require.Contains(t, ts.sink.String(), "agentbrowser: ")
 	ts.sink.AssertClean(t)
@@ -743,6 +745,7 @@ func TestSigninDoneSavesAndReloads(t *testing.T) {
 	res = ts.call(t, toolLogin, map[string]any{"domain": "app.example.com"})
 	require.False(t, res.IsError, resultText(res))
 	assert.Contains(t, resultText(res), "login saved")
+	assert.Contains(t, resultText(res), "no new sign-in window was opened", "the agent knows its request did not start")
 	logins, err := ts.d.BrowserLoginsFor(context.Background(), []string{"app.example.com"})
 	require.NoError(t, err)
 	require.Len(t, logins, 1)
@@ -805,11 +808,11 @@ func TestSigninOutsideTheGrantIsRefused(t *testing.T) {
 // fakeBrowser is a fakeChild as a running browser (the launch seam).
 type fakeBrowser struct {
 	*fakeChild
-	stopped bool
+	stopped atomic.Bool // Close and a failing call may both stop it
 }
 
 func (f *fakeBrowser) ExportState(context.Context) ([]byte, error) { return []byte(exportedState), nil }
-func (f *fakeBrowser) Stop()                                       { f.stopped = true }
+func (f *fakeBrowser) Stop()                                       { f.stopped.Store(true) }
 
 // A session error (here the browser closed under the call) stops the
 // browser and ends the grant: the agent must ask again.
@@ -826,7 +829,7 @@ func TestSessionFailureEndsTheGrant(t *testing.T) {
 	res := ts.call(t, "browser_read", nil)
 	require.True(t, res.IsError)
 	assert.Contains(t, resultText(res), "browser_open")
-	assert.True(t, fb.stopped)
+	assert.True(t, fb.stopped.Load())
 	assert.True(t, ts.ended(t, id))
 	assert.Nil(t, ts.current())
 }
@@ -848,6 +851,20 @@ func TestMergeAndCutState(t *testing.T) {
 	}
 	slices.Sort(names)
 	assert.Equal(t, []string{"parent", "sub"}, names)
+
+	// A host-only cookie (no leading dot) goes to its host alone: the
+	// parent's is not copied into a subdomain's state.
+	st = StorageState{Cookies: []Cookie{
+		{Name: "hostonly", Domain: "example.com"}, {Name: "domain", Domain: ".example.com"},
+		{Name: "own", Domain: "app.example.com"},
+	}}
+	names = nil
+	for _, c := range stateFor(st, []string{"app.example.com"}).Cookies {
+		names = append(names, c.Name)
+	}
+	slices.Sort(names)
+	assert.Equal(t, []string{"domain", "own"}, names)
+	assert.Len(t, stateFor(st, []string{"example.com"}).Cookies, 3)
 }
 
 // A crash the session recovered from (ErrRestarted): the fresh browser
@@ -885,8 +902,249 @@ func TestRestartChecksTheGrantAgain(t *testing.T) {
 		} else {
 			assert.Contains(t, resultText(res), "restarted")
 		}
-		assert.False(t, fb.stopped)
+		assert.False(t, fb.stopped.Load())
 		assert.False(t, ts.ended(t, id))
 		assert.NotNil(t, ts.current())
 	}
+}
+
+// fakeLaunches makes every launch a fakeBrowser over a fresh fakeChild on
+// example.com; the list holds them in start order.
+func fakeLaunches(t *testing.T, ts *testServer) *[]*fakeBrowser {
+	t.Helper()
+	var out []*fakeBrowser
+	ts.launch = func(_ context.Context, opts Options) (browser, *Layer, error) {
+		fc := &fakeChild{t: t, dir: opts.OutputDir, url: "https://example.com/docs", html: "<html><body>x</body></html>"}
+		fb := &fakeBrowser{fakeChild: fc}
+		out = append(out, fb)
+		return fb, newLayer(fc, opts.OutputDir, nil), nil
+	}
+	return &out
+}
+
+func (ts *testServer) askStatus(t *testing.T, id int64) string {
+	t.Helper()
+	var status string
+	require.NoError(t, ts.d.QueryRow(`SELECT status FROM owner_asks WHERE id = ?`, id).Scan(&status))
+	return status
+}
+
+const signinDone = `{"answers":[{"id":"signin","labels":["Done"]}]}`
+
+// Item 3: the sign-in window ends with its grant. A session failure that
+// ends the grant stops the window and withdraws its ask.
+func TestSigninWindowEndsWithItsGrant(t *testing.T) {
+	ts := newTestServer(t, nil)
+	launches := fakeLaunches(t, ts)
+	id := ts.grant(t, optNone, "example.com")
+	res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.False(t, res.IsError, resultText(res))
+	signinAsk := ts.lastAsk(t)
+	require.Len(t, *launches, 2)
+	headless, window := (*launches)[0], (*launches)[1]
+
+	headless.callErr = ErrClosed
+	res = ts.call(t, "browser_read", nil)
+	require.True(t, res.IsError)
+	assert.True(t, ts.ended(t, id))
+	assert.True(t, window.stopped.Load(), "the window went with its grant")
+	assert.Equal(t, "withdrawn", ts.askStatus(t, signinAsk))
+	assert.Nil(t, ts.signin)
+
+	// A Done that lands later saves nothing: there is no window left.
+	ts.answer(t, signinAsk, signinDone)
+	ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	assert.Zero(t, ts.count(t, "browser_logins"))
+}
+
+// Item 3: an answer read after the window's grant was replaced saves
+// nothing (settleSignin's own grant check).
+func TestSigninSavesOnlyUnderItsGrant(t *testing.T) {
+	ts := newTestServer(t, nil)
+	fakeLaunches(t, ts)
+	ts.grant(t, optNone, "example.com")
+	ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	signinAsk := ts.lastAsk(t)
+	ts.answer(t, signinAsk, signinDone)
+	w := ts.signin
+	w.grant++ // as if the window outlived its grant
+	res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "nothing saved")
+	assert.Zero(t, ts.count(t, "browser_logins"))
+	assert.True(t, w.b.(*fakeBrowser).stopped.Load())
+}
+
+// Item 6: Done after the owner closed the window (the child still runs,
+// the tabs are gone) keeps the saved login: the export would be empty.
+func TestSigninDoneAfterTheWindowClosedKeepsTheSavedLogin(t *testing.T) {
+	ts := newTestServer(t, nil)
+	saveLoginRow(t, ts.d, "example.com", StorageState{Cookies: []Cookie{{Name: "sid", Value: "old", Domain: ".example.com"}}})
+	ts.grant(t, optNone, "example.com")
+	res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.False(t, res.IsError, resultText(res))
+	_, err := ts.signin.b.Call(testCtx(t), "close_window", nil)
+	require.NoError(t, err)
+	ts.answer(t, ts.lastAsk(t), signinDone)
+	res = ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "window closed, nothing saved")
+	logins, err := ts.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
+	require.NoError(t, err)
+	require.Len(t, logins, 1)
+	assert.Contains(t, logins[0].StorageState, `"old"`)
+	assert.Len(t, ts.st.starts(t), 2, "no reload")
+}
+
+// Item 7: a sign-in page that fails to open, or lands outside the grant,
+// closes the window and files no ask.
+func TestSigninFirstPageMustOpenInsideTheGrant(t *testing.T) {
+	for name, knobs := range map[string]map[string]string{
+		"navigation fails":   {stubModeEnv: "navfail", stubModeFromEnv: "2"},
+		"redirected outside": {stubRedirectEnv: "https://example.com/ https://evil.example.net/x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := newTestServer(t, knobs)
+			ts.grant(t, optNone, "example.com")
+			res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+			require.True(t, res.IsError)
+			assert.Contains(t, resultText(res), "no ask was filed")
+			assert.Equal(t, 1, ts.count(t, "owner_asks"), "only the grant's ask")
+			assert.Nil(t, ts.signin)
+			if name == "redirected outside" {
+				assert.Contains(t, resultText(res), "evil.example.net")
+				assert.NotContains(t, resultText(res), "/x")
+			}
+		})
+	}
+}
+
+// Item 8: the window may go anywhere in the grant (SSO), but only the
+// requested domain's state is saved.
+func TestSigninWindowGetsTheWholeGrant(t *testing.T) {
+	ts := newTestServer(t, nil)
+	ts.grant(t, optNone, "example.com", "example.org")
+	res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.False(t, res.IsError, resultText(res))
+	args := ts.st.starts(t)[1].Args
+	i := slices.Index(args, "--allowed-origins")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Contains(t, args[i+1], "https://example.org")
+	assert.Contains(t, args[i+1], "https://example.com")
+	ts.answer(t, ts.lastAsk(t), signinDone)
+	res = ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.False(t, res.IsError, resultText(res))
+	assert.Equal(t, 1, ts.count(t, "browser_logins"))
+	logins, err := ts.d.BrowserLoginsFor(context.Background(), []string{"example.org"})
+	require.NoError(t, err)
+	assert.Empty(t, logins)
+}
+
+// Item 9: a sign-in whose login could not be saved is an error result
+// and a failed audit row.
+func TestSigninFailedSaveIsAnError(t *testing.T) {
+	ts := newTestServer(t, nil)
+	ts.grant(t, optNone, "example.com")
+	ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	ts.answer(t, ts.lastAsk(t), signinDone)
+	_, err := ts.d.Exec(`CREATE TRIGGER no_logins BEFORE INSERT ON browser_logins BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+	res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "not saved")
+	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
+	require.NoError(t, err)
+	last := rows[len(rows)-1]
+	assert.Equal(t, toolLogin, last.Tool)
+	assert.False(t, last.OK)
+}
+
+// Item 12: overlapping saved rows merge by age, the newest last, whatever
+// order the database reads them in.
+func TestSavedLoginsMergeNewestWins(t *testing.T) {
+	ts := newTestServer(t, nil)
+	row := func(domain, value string, at time.Time) {
+		raw, err := json.Marshal(StorageState{Cookies: []Cookie{{Name: "sid", Value: value, Domain: ".example.com", Path: "/"}}})
+		require.NoError(t, err)
+		require.NoError(t, ts.d.UpsertBrowserLogin(context.Background(), db.BrowserLogin{Domain: domain,
+			StorageState: string(raw), Source: "session", UpdatedAt: at}))
+	}
+	row("app.example.com", "new", time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)) // read first (by name)
+	row("example.com", "old", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	ts.grant(t, optSaved, "example.com")
+	assert.Equal(t, "new", cookieValues(ts.startState(t, 0))["sid@.example.com"])
+}
+
+// Item 13: browser_close saves every granted domain or none.
+func TestCloseSavesAllLoginsOrNone(t *testing.T) {
+	ts := newTestServer(t, nil)
+	ts.grant(t, optNone, "example.com", "example.org")
+	_, err := ts.d.Exec(`CREATE TRIGGER no_org BEFORE INSERT ON browser_logins WHEN NEW.domain = 'example.org'
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+	res := ts.call(t, toolClose, nil)
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "none of them")
+	assert.Zero(t, ts.count(t, "browser_logins"))
+	assert.Nil(t, ts.current())
+}
+
+// Item 14: a pending grant that cannot be read at browser_close is a
+// retryable error, not "nothing was open".
+func TestCloseUnreadablePendingGrantIsAnError(t *testing.T) {
+	ts := newTestServer(t, nil)
+	rw, err := db.OpenExistingRW(ts.dbPath, time.Millisecond)
+	require.NoError(t, err)
+	ts.Server = ts.newServer(t, rw)
+	ts.call(t, toolOpen, openArgs("example.com"))
+	require.NoError(t, rw.Close())
+	res := ts.call(t, toolClose, nil)
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "call browser_close again")
+}
+
+// Item 15: Close cancels a call in flight and waits for it: its audit row
+// is written, and no result file outlives Close.
+func TestCloseWaitsForTheCallInFlight(t *testing.T) {
+	ts := newTestServer(t, nil)
+	launches := fakeLaunches(t, ts)
+	id := ts.grant(t, optNone, "example.com")
+	fc := (*launches)[0].fakeChild
+	fc.entered = make(chan struct{})
+	fc.blockOn = "browser_evaluate"
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() { done <- ts.Call(context.Background(), "browser_read", nil) }()
+	<-fc.entered
+	ts.Close()
+	select {
+	case res := <-done:
+		assert.True(t, res.IsError)
+	default:
+		t.Fatal("Close returned while the call was still running")
+	}
+	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
+	require.NoError(t, err)
+	last := rows[len(rows)-1]
+	assert.Equal(t, "browser_read", last.Tool)
+	assert.False(t, last.OK)
+	assertNoOutputFiles(t, ts.cfg.OutputDir)
+	assert.True(t, ts.ended(t, id))
+}
+
+// Item 16: a call after Close is audited (failed); an unknown tool is
+// stored and logged as "unknown", never the agent's string.
+func TestAuditAfterCloseAndUnknownTool(t *testing.T) {
+	ts := newTestServer(t, nil)
+	res := ts.call(t, logcanary.Text("tool.name"), nil)
+	require.True(t, res.IsError)
+	ts.Close()
+	res = ts.call(t, "browser_read", nil)
+	require.True(t, res.IsError)
+	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "unknown", rows[0].Tool)
+	assert.Equal(t, "browser_read", rows[1].Tool)
+	assert.False(t, rows[1].OK)
+	ts.sink.AssertClean(t)
 }

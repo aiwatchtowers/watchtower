@@ -75,6 +75,42 @@ type Layer struct {
 	outline  *outline
 	snapshot string
 	haveSnap bool
+	written  []string // the result files the running handler wrote
+}
+
+// dialogTool is the curated tool that answers a page's dialog.
+const dialogTool = "browser_dialog"
+
+// cache is what a handler leaves for later calls: the outline an action's
+// delta starts from and browser_changes' baseline.
+type cache struct {
+	outline  *outline
+	snapshot string
+	haveSnap bool
+}
+
+// discard undoes a refused call: its result files go and the cache is
+// what it was before the call, so nothing read off a page outside the
+// grant outlives the refusal.
+func (l *Layer) discard(before cache) {
+	for _, name := range l.written {
+		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			l.logf("removing a refused call's result file: %v", withoutPath(err))
+		}
+	}
+	l.written = nil
+	l.outline, l.snapshot, l.haveSnap = before.outline, before.snapshot, before.haveSnap
+}
+
+// unknownPlace forgets where the browser is (fail closed).
+func (l *Layer) unknownPlace() { l.url, l.tabURLs, l.current = "", nil, -1 }
+
+// checkedBefore reports whether a tool's tabs are checked against the
+// grant before it runs: every tool but browser_navigate (refused before
+// the child when its URL is off the grant, and it leaves the page it is
+// on) and browser_dialog (the open dialog blocks the page until handled).
+func checkedBefore(name string) bool {
+	return name != NavigateTool && name != dialogTool
 }
 
 // NewLayer is the tool layer over s; its files go to s's output dir.
@@ -145,33 +181,57 @@ func newTool(name, desc string, properties props, required []string, h handler) 
 			defer l.mu.Unlock()
 			defer func() {
 				if p := recover(); p != nil {
-					l.url, l.tabURLs, l.current = "", nil, -1 // the browser's place is unknown
+					l.unknownPlace() // the browser's place is unknown
 					panic(p)
 				}
 			}()
-			l.touched, l.probed = false, false
+			l.touched, l.probed, l.written = false, false, nil
+			if l.allowed != nil && checkedBefore(name) {
+				// A tab may have left the grant since the last call (a
+				// timer, a late redirect, a popup): it is blanked and the
+				// call refused before its action reaches that page.
+				if err := l.probeURL(ctx); err != nil {
+					l.unknownPlace()
+					return nil, err
+				}
+				off, err := l.enforceGrant(ctx)
+				if err != nil {
+					l.unknownPlace()
+					return nil, err
+				}
+				if off != nil {
+					return off, nil
+				}
+				l.touched, l.probed = false, false
+			}
+			before := cache{l.outline, l.snapshot, l.haveSnap}
 			res, err := h(l, ctx, args)
 			var cr *childRefusal
 			var pf *pageFault
 			refused := errors.As(err, &cr) || errors.As(err, &pf)
 			if err != nil && !refused {
-				l.url, l.tabURLs, l.current = "", nil, -1 // the session failed: the browser's place is unknown
+				l.discard(before)
+				l.unknownPlace() // the session failed: the browser's place is unknown
 				return nil, err
 			}
 			if l.touched {
 				if err := l.probeURL(ctx); err != nil {
+					l.discard(before)
 					return nil, err
 				}
 			}
 			if l.probed {
 				// Every tab against the grant, after every tool that
-				// reached the child: its result wins over the tool's.
+				// reached the child: its result wins over the tool's, and
+				// what the call read is dropped with it.
 				off, err := l.enforceGrant(ctx)
 				if err != nil {
-					l.url, l.tabURLs, l.current = "", nil, -1
+					l.discard(before)
+					l.unknownPlace()
 					return nil, err
 				}
 				if off != nil {
+					l.discard(before)
 					return off, nil
 				}
 			}
@@ -237,7 +297,7 @@ func Tools() []Tool {
 			props{"key": str}, []string{"key"}, passthrough("browser_press_key", nil)),
 		newTool("browser_wait_for", "Wait for text to appear or go, or for time seconds (at most 30)."+passthroughNote,
 			props{"text": str, "textGone": str, "time": props{"type": "number"}}, nil, passthrough("browser_wait_for", clampWait)),
-		newTool("browser_dialog", "Accept or dismiss the open dialog (alert, confirm, prompt); prompt_text answers a prompt."+passthroughNote,
+		newTool(dialogTool, "Accept or dismiss the open dialog (alert, confirm, prompt); prompt_text answers a prompt."+passthroughNote,
 			props{"accept": boolean, "prompt_text": str}, []string{"accept"}, passthrough("browser_handle_dialog", dialogArgs)),
 		newTool("browser_network", "Requests since the page loaded: xhr/fetch, static adds the rest (no finer type filter). Images, fonts, CSS and analytics left out. body adds each response body, cut at 64 KB.",
 			props{"url_contains": str, "static": boolean, "body": boolean, "max": integer}, nil, (*Layer).network),

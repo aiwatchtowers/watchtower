@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/proctest"
 )
 
@@ -47,8 +48,10 @@ const (
 	stubRedirectEnv = "WT_STUB_REDIRECT"
 )
 
-// stubPage is the HTML the stub's browser_evaluate writes.
-const stubPage = "<html><head><title>Example</title></head><body><h1>Stub page</h1></body></html>"
+// stubPage is the HTML the stub's browser_evaluate writes. Its text
+// carries a log canary: a log line holding page text fails AssertClean.
+var stubPage = "<html><head><title>Example</title></head><body><h1>Stub page</h1><p>" +
+	logcanary.Text("page.text") + "</p></body></html>"
 
 // exportedState is what the stub's storage-state tool writes.
 const exportedState = `{"cookies":[{"name":"sid","value":"exported","domain":".example.com"}],"origins":[]}`
@@ -183,6 +186,7 @@ func runStubChild() {
 
 	var mu sync.Mutex
 	page := "about:blank"
+	windowGone := false // close_window: the owner closed the window (the context lives on)
 	server := mcp.NewServer(&mcp.Implementation{Name: "stub-playwright", Version: "1"}, nil)
 	tool := func(name string, handle func(input map[string]any) (string, bool)) {
 		server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
@@ -227,7 +231,16 @@ func runStubChild() {
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if windowGone {
+			return "### Result\nNo open tabs.", false
+		}
 		return "### Result\n- 0: (current) [Example](" + page + ")", false
+	})
+	tool("close_window", func(map[string]any) (string, bool) {
+		mu.Lock()
+		windowGone = true
+		mu.Unlock()
+		return "### Result\nclosed", false
 	})
 	tool("browser_evaluate", func(in map[string]any) (string, bool) {
 		name, _ := in["filename"].(string)

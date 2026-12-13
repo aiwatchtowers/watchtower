@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,7 +55,8 @@ type browser interface {
 
 // Server is one browser MCP server: at most one grant and one headless
 // browser at a time, plus the owner's sign-in window while one is open.
-// Tool calls run one at a time; Close may run during one.
+// Tool calls run one at a time; Close may run during one: it cancels the
+// call and waits for it before its final sweep.
 type Server struct {
 	cfg      Config
 	instance string // a random id of this server process (browser_grants.server_instance)
@@ -71,6 +72,12 @@ type Server struct {
 	launch        func(ctx context.Context, opts Options) (browser, *Layer, error)
 
 	callMu sync.Mutex // one tool call at a time
+	// life ends with Close: it cancels every call in flight (a child
+	// call, a launch, a Keychain wait). calls counts them; Add only under
+	// mu while not closed, so Close's Wait sees every one.
+	life     context.Context
+	stopLife context.CancelFunc
+	calls    sync.WaitGroup
 
 	mu     sync.Mutex // the fields below; never held across a call or a write
 	closed bool
@@ -111,10 +118,11 @@ func NewServer(cfg Config) (*Server, error) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
+	life, stopLife := context.WithCancel(context.Background())
 	s := &Server{
 		cfg: cfg, instance: hex.EncodeToString(id[:]), logger: logger,
 		now: time.Now, requirements: CheckRequirements, keychain: SecurityKeychain(),
-		ended: map[int64]bool{},
+		life: life, stopLife: stopLife, ended: map[int64]bool{},
 	}
 	s.importChrome = func(ctx context.Context, kc Keychain, domains []string) (StorageState, error) {
 		return ImportChrome(ctx, ChromeDir(cfg.Home), kc, domains)
@@ -162,28 +170,58 @@ func ServerTools() []*mcp.Tool {
 	return defs
 }
 
-// Call runs one tool and records its audit row. Every failure the agent
-// can act on is a result with IsError; the server never returns a Go error
-// for a tool call.
+// toolNames is every tool a server lists.
+var toolNames = sync.OnceValue(func() map[string]bool {
+	names := map[string]bool{}
+	for _, t := range ServerTools() {
+		names[t.Name] = true
+	}
+	return names
+})
+
+// auditTool is name as the audit and the log carry it: a listed tool's
+// name, or "unknown" (never the agent's string).
+func auditTool(name string) string {
+	if toolNames()[name] {
+		return name
+	}
+	return "unknown"
+}
+
+// Call runs one tool and records its audit row (a call after Close too).
+// Every failure the agent can act on is a result with IsError; the server
+// never returns a Go error for a tool call.
 func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mcp.CallToolResult {
-	s.callMu.Lock()
-	defer s.callMu.Unlock()
 	if args == nil {
 		args = map[string]any{}
 	}
+	tool := auditTool(name)
 	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
-		return toolError("the browser server is shutting down")
+	if s.closed {
+		s.mu.Unlock()
+		return s.shuttingDown(tool, args)
 	}
-	note := s.settleSignin(ctx, false)
+	s.calls.Add(1)
+	s.mu.Unlock()
+	defer s.calls.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.life, cancel)()
+
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	if s.life.Err() != nil { // Close ran while this call waited for the one before
+		return s.shuttingDown(tool, args)
+	}
+	note, noteErr := s.settleSignin(ctx, false)
 	var res *mcp.CallToolResult
 	var askID int64
 	switch {
 	case name == toolLogin && note != "":
-		// The call after the owner's answer: its outcome, no new window.
-		res, note = textResult(note, false), ""
+		// The call after the owner's answer: its outcome. A new window
+		// is not opened on the same call.
+		res, note = textResult(note+"\nThis call only picked up that outcome: no new sign-in window was opened. "+
+			"Call browser_login again if you need one.", noteErr), ""
 		if g := s.current(); g != nil {
 			askID = g.askID
 		}
@@ -199,7 +237,14 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	if note != "" {
 		res.Content = append([]mcp.Content{&mcp.TextContent{Text: note}}, res.Content...)
 	}
-	s.audit(name, args, askID, res)
+	s.audit(tool, args, askID, res)
+	return res
+}
+
+// shuttingDown is a call's result once Close ran, audited as failed.
+func (s *Server) shuttingDown(tool string, args map[string]any) *mcp.CallToolResult {
+	res := toolError("the browser server is shutting down")
+	s.audit(tool, args, 0, res)
 	return res
 }
 
@@ -374,13 +419,24 @@ func sessionErrorKind(err error) string {
 	return "the browser failed"
 }
 
-// shutGrant stops g's browser, clears its result files and ends its grant.
+// shutGrant stops g's browser and the sign-in window of its grant (its
+// ask withdrawn), clears its result files and ends its grant.
 func (s *Server) shutGrant(g *activeGrant) {
 	s.mu.Lock()
 	if s.active == g {
 		s.active = nil
 	}
+	w := s.signin
+	if w != nil && w.grant == g.askID {
+		s.signin = nil
+	} else {
+		w = nil
+	}
 	s.mu.Unlock()
+	if w != nil {
+		w.b.Stop()
+		s.withdrawSignin(w)
+	}
 	g.b.Stop()
 	s.clearOutput()
 	s.endGrant(g.askID)
@@ -399,12 +455,18 @@ func (s *Server) clearOutput() {
 // false), stop the browser, end the grant. A save that fails is returned,
 // and the browser still stops and the grant still ends.
 func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallToolResult, int64) {
-	note := s.settleSignin(ctx, true)
+	note, _ := s.settleSignin(ctx, true)
 	g := s.current()
 	if g == nil {
 		// A grant still waiting for its answer ends too: it is never
-		// honoured, and its ask goes.
-		if p, ok, err := s.pendingGrant(ctx); err == nil && ok {
+		// honoured, and its ask goes. A failed read is no "nothing open":
+		// the agent retries.
+		p, ok, err := s.pendingGrant(ctx)
+		if err != nil {
+			s.logf("reading the pending grant at browser_close failed (%s)", errKind(err))
+			return toolError(joinNotes(note, "the pending grant could not be read, so it may still be open: call browser_close again")), 0
+		}
+		if ok {
 			s.endGrant(p.AskID)
 			if err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, p.AskID, db.WithdrawnByAgent); err != nil {
 				s.logf("withdrawing grant ask #%d: %v", p.AskID, err)
@@ -425,7 +487,7 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 	s.shutGrant(g)
 	if saveErr != nil {
 		s.logf("grant ask #%d: saving logins failed (%s)", g.askID, errKind(saveErr))
-		return toolError(joinNotes(note, "browser closed and grant ended, but the logins were not saved: "+saveErr.Error())), g.askID
+		return toolError(joinNotes(note, "browser closed and grant ended, but the logins were not saved, none of them: "+saveErr.Error())), g.askID
 	}
 	msg := "browser closed and grant ended"
 	if save {
@@ -458,9 +520,9 @@ func joinNotes(a, b string) string {
 	return a + "\n" + b
 }
 
-// saveLogins exports g's storage state and upserts one browser_logins row
-// per granted domain (source session), each its own short write. The
-// first failure is returned; the rest are still tried.
+// saveLogins exports g's storage state (before any write) and upserts one
+// browser_logins row per granted domain (source session) in one short
+// transaction: all saved or none.
 func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (int, error) {
 	raw, err := g.b.ExportState(ctx)
 	if err != nil {
@@ -470,36 +532,34 @@ func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (int, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return 0, errors.New("the browser's state does not parse")
 	}
-	saved := 0
-	var first error
+	rows := make([]db.BrowserLogin, 0, len(g.domains))
 	for _, d := range g.domains {
-		if err := s.saveLogin(ctx, d, st, "session"); err != nil {
-			if first == nil {
-				first = err
-			}
-			continue
+		row, err := s.loginRow(d, st, "session")
+		if err != nil {
+			return 0, err
 		}
-		saved++
+		rows = append(rows, row)
 	}
-	return saved, first
+	if err := s.cfg.DB.UpsertBrowserLogins(ctx, rows); err != nil {
+		return 0, fmt.Errorf("saving the logins: %w", err)
+	}
+	return len(rows), nil
 }
 
-// saveLogin upserts domain's part of st as its browser_logins row.
-func (s *Server) saveLogin(ctx context.Context, domain string, st StorageState, source string) error {
+// loginRow is domain's part of st as its browser_logins row.
+func (s *Server) loginRow(domain string, st StorageState, source string) (db.BrowserLogin, error) {
 	part, err := json.Marshal(stateFor(st, []string{domain}))
 	if err != nil {
-		return err
+		return db.BrowserLogin{}, err
 	}
-	if err := s.cfg.DB.UpsertBrowserLogin(ctx, db.BrowserLogin{Domain: domain, StorageState: string(part),
-		Source: source, UpdatedAt: s.now()}); err != nil {
-		return fmt.Errorf("saving the login of %s: %w", domain, err)
-	}
-	return nil
+	return db.BrowserLogin{Domain: domain, StorageState: string(part), Source: source, UpdatedAt: s.now()}, nil
 }
 
-// Close ends the server: the sign-in window and the browser stop (a call
-// in flight returns ErrClosed), the result files go, and every grant this
-// server filed ends, so nothing it leaves can start a browser later.
+// Close ends the server: the calls in flight are cancelled (the sign-in
+// window and the browser stop, so a child call returns ErrClosed) and
+// waited for; then the sign-in ask is withdrawn, the result files go and
+// every grant this server filed ends, so nothing it leaves can start a
+// browser later. No call files an ask or writes a result after it.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -510,11 +570,18 @@ func (s *Server) Close() {
 	g, w := s.active, s.signin
 	s.active, s.signin = nil, nil
 	s.mu.Unlock()
+	s.stopLife()
 	if w != nil {
 		w.b.Stop()
 	}
 	if g != nil {
 		g.b.Stop()
+	}
+	s.calls.Wait()
+	if w != nil {
+		s.withdrawSignin(w)
+	}
+	if g != nil {
 		s.endGrant(g.askID)
 	}
 	s.clearOutput()
@@ -523,7 +590,7 @@ func (s *Server) Close() {
 	for {
 		p, ok, err := s.pendingGrant(ctx)
 		if err != nil {
-			s.logf("reading the pending grant at close: %v", err)
+			s.logf("reading the pending grant at close failed (%s)", errKind(err))
 			return
 		}
 		if !ok {
@@ -549,6 +616,16 @@ func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []st
 		s.logf("reading saved logins: %v", err)
 		notes = append(notes, "The saved logins could not be read; the browser starts without them.")
 	}
+	// Rows overlap (example.com's row holds .example.com cookies, and so
+	// does app.example.com's): merged oldest first, the newest row wins;
+	// on a tie the later domain in name order, so the result never
+	// depends on the read order.
+	slices.SortStableFunc(logins, func(a, b db.BrowserLogin) int {
+		if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Domain, b.Domain)
+	})
 	for _, l := range logins {
 		var part StorageState
 		if err := json.Unmarshal([]byte(l.StorageState), &part); err != nil {
@@ -629,8 +706,8 @@ func mergeState(a, b StorageState) StorageState {
 }
 
 // stateFor is st cut to domains: a cookie a page of one of them gets (its
-// domain is one of them, under one, or a parent of one that is not a
-// public suffix) and an origin on one of them.
+// domain is one of them or under one; or, for a domain cookie, a parent
+// of one that is not a public suffix) and an origin on one of them.
 func stateFor(st StorageState, domains []string) StorageState {
 	out := emptyState()
 	for _, c := range st.Cookies {
@@ -639,20 +716,27 @@ func stateFor(st StorageState, domains []string) StorageState {
 		}
 	}
 	for _, o := range st.Origins {
-		if u, err := url.Parse(o.Origin); err == nil && (u.Scheme == "https" || u.Scheme == "http") && DomainAllowed(u.Hostname(), domains) {
+		if o.Origin != blankPage && urlAllowed(o.Origin, domains) {
 			out.Origins = append(out.Origins, o)
 		}
 	}
 	return out
 }
 
+// cookieFor keeps the host-only distinction of a storage state: a domain
+// without a leading dot is a host-only cookie, sent to that host alone,
+// never to its subdomains; a parent's goes only as a domain cookie.
 func cookieFor(cookieDomain string, domains []string) bool {
+	hostOnly := !strings.HasPrefix(cookieDomain, ".")
 	cd, err := db.BrowserDomain(strings.TrimPrefix(cookieDomain, "."))
 	if err != nil || cd == "" {
 		return false
 	}
 	if DomainAllowed(cd, domains) {
 		return true
+	}
+	if hostOnly {
+		return false
 	}
 	if ps, _ := publicsuffix.PublicSuffix(cd); ps == cd {
 		return false

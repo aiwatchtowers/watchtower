@@ -58,6 +58,9 @@ type fakeChild struct {
 	// live: browser_tabs select moves the current tab and
 	// browser_navigate moves the current tab's URL, as a browser does.
 	live bool
+	// blockOn: that tool signals entered and then waits for its context.
+	blockOn string
+	entered chan struct{}
 }
 
 // modalTrailer is what the child adds after a Modal state section; no
@@ -78,7 +81,12 @@ type fakeCall struct {
 	Args map[string]any
 }
 
-func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+func (f *fakeChild) Call(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	if f.blockOn != "" && tool == f.blockOn {
+		close(f.entered)
+		<-ctx.Done()
+		return nil, ErrClosed
+	}
 	f.mu.Lock()
 	if !isProbe(tool, args) {
 		f.calls = append(f.calls, fakeCall{tool, args})
@@ -1310,4 +1318,86 @@ func TestCheckGrantAfterRestart(t *testing.T) {
 	res, err = l.CheckGrant(context.Background())
 	require.NoError(t, err)
 	assert.Nil(t, res)
+}
+
+// A tab that left the grant between calls is blanked and the call refused
+// before its action runs: click and eval never reach the off-grant page.
+func TestGrantCheckBeforeTheAction(t *testing.T) {
+	for _, tc := range []struct{ tool, child string }{
+		{"browser_click", "browser_click"},
+		{"browser_eval", "browser_evaluate"},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			f := &fakeChild{live: true, evalOut: "1", tabs: []fakeTab{
+				{title: "Late", url: "https://evil.example.net/x", current: true},
+			}}
+			l, _ := newTestLayer(t, f)
+			l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+			res := callTool(t, l, tc.tool, map[string]any{"selector": "#x", "function": "() => 1"})
+			require.True(t, res.IsError)
+			assert.Contains(t, resultText(res), "evil.example.net")
+			for _, c := range f.callList() {
+				assert.NotEqual(t, tc.child, c.Tool, "the action reached the off-grant page")
+			}
+			assert.Equal(t, blankPage, f.tabs[0].url)
+		})
+	}
+}
+
+// A read refused by the grant check leaves no result file behind.
+func TestRefusedReadLeavesNoFile(t *testing.T) {
+	f := &fakeChild{live: true, html: "<html><body><p>" + strings.Repeat("word ", 1000) + "</p></body></html>",
+		tabs: []fakeTab{{title: "Docs", url: "https://example.com/docs", current: true}}}
+	f.onCall = func(tool string) {
+		if tool == "browser_evaluate" { // the page redirects while it is read
+			f.mu.Lock()
+			f.tabs[0].url = "https://evil.example.net/"
+			f.mu.Unlock()
+		}
+	}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	res := callTool(t, l, "browser_read", nil)
+	require.True(t, res.IsError, resultText(res))
+	assertNoOutputFiles(t, f.dir)
+}
+
+// A snapshot read by a refused browser_changes is no baseline.
+func TestRefusedChangesKeepsNoBaseline(t *testing.T) {
+	f := &fakeChild{live: true, snapshots: []string{readFixture(t, "snapshots", "page.yml")},
+		tabs: []fakeTab{{title: "Docs", url: "https://example.com/docs", current: true}}}
+	f.onCall = func(tool string) {
+		if tool == "browser_snapshot" {
+			f.mu.Lock()
+			f.tabs[0].url = "https://evil.example.net/"
+			f.mu.Unlock()
+		}
+	}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	res := callTool(t, l, "browser_changes", nil)
+	require.True(t, res.IsError, resultText(res))
+
+	f.onCall = nil
+	res = callTool(t, l, "browser_changes", nil)
+	require.False(t, res.IsError, resultText(res))
+	assert.Equal(t, "no earlier snapshot: this one is the baseline for the next browser_changes",
+		unwrapped(t, resText(t, res)))
+}
+
+// Grants cover the default ports only, as --allowed-origins does.
+func TestURLAllowedDefaultPortsOnly(t *testing.T) {
+	granted := []string{"example.com"}
+	for raw, want := range map[string]bool{
+		"https://example.com:8443/": false, "http://app.example.com:8080/x": false, "https://example.com:80/": false,
+		"https://example.com:443/": true, "http://example.com:80/": true, "https://example.com/": true,
+	} {
+		assert.Equal(t, want, urlAllowed(raw, granted), raw)
+	}
+	// A saved origin on another port is not the grant's either.
+	st := stateFor(StorageState{Origins: []Origin{
+		{Origin: "https://example.com:8443"}, {Origin: "https://example.com"},
+	}}, granted)
+	require.Len(t, st.Origins, 1)
+	assert.Equal(t, "https://example.com", st.Origins[0].Origin)
 }

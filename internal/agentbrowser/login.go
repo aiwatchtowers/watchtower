@@ -26,9 +26,12 @@ const (
 	optCancel        = "Cancel"
 )
 
-// signinWindow is the owner's open sign-in window and its ask.
+// signinWindow is the owner's open sign-in window and its ask, bound to
+// the grant it was opened under (grant: that grant's ask id): it ends with
+// that grant.
 type signinWindow struct {
 	askID  int64
+	grant  int64
 	domain string
 	b      browser
 }
@@ -36,7 +39,10 @@ type signinWindow struct {
 // signinDir is the sign-in window's output dir, under the server's.
 func signinDir(out string) string { return filepath.Join(out, "signin") }
 
-// login is browser_login.
+// login is browser_login. The window may go anywhere in the grant (a
+// sign-in hops between the grant's hosts: SSO); only the requested
+// domain's state is saved. Its first page must open inside the grant, or
+// the window closes and no ask is filed.
 func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolResult, int64) {
 	g := s.current()
 	if g == nil {
@@ -55,13 +61,18 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 	if w != nil {
 		return toolError(fmt.Sprintf("the sign-in window for %s still waits for the owner, ask #%d; end your turn", w.domain, w.askID)), g.askID
 	}
-	b, _, err := s.start(ctx, []string{domain}, emptyState(), true)
+	b, _, err := s.start(ctx, g.domains, emptyState(), true)
 	if err != nil {
 		s.logf("grant ask #%d: the sign-in window did not start", g.askID)
 		return toolError("the sign-in window did not open: " + err.Error()), g.askID
 	}
-	if _, err := b.Call(ctx, NavigateTool, map[string]any{"url": "https://" + domain + "/"}); err != nil {
-		s.logf("grant ask #%d: the sign-in window did not open its page (%s)", g.askID, sessionErrorKind(err))
+	if msg := s.openSigninPage(ctx, b, domain, g); msg != "" {
+		b.Stop()
+		return toolError(msg + "; the window was closed and no ask was filed"), g.askID
+	}
+	if ctx.Err() != nil { // Close ran: no ask after it
+		b.Stop()
+		return toolError("the browser server is shutting down"), g.askID
 	}
 	id, err := s.fileAsk(asks.Input{
 		Kind:  asks.KindQuestion,
@@ -76,93 +87,163 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 		s.logf("filing the sign-in ask failed (%s)", errKind(err))
 		return toolError("the sign-in ask could not be filed: " + err.Error()), g.askID
 	}
+	w = &signinWindow{askID: id, grant: g.askID, domain: domain, b: b}
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.active != g {
 		s.mu.Unlock()
 		b.Stop()
+		s.withdrawSignin(w)
 		return toolError("the browser server is shutting down"), g.askID
 	}
-	s.signin = &signinWindow{askID: id, domain: domain, b: b}
+	s.signin = w
 	s.mu.Unlock()
 	s.logf("sign-in window open for grant ask #%d, ask #%d", g.askID, id)
 	return textResult(fmt.Sprintf("a window is open for the owner to sign in to %s; waits for the owner, ask #%d. "+
 		"End your turn: the answer arrives as a message; the next browser tool call picks the login up.", domain, id), false), g.askID
 }
 
+// openSigninPage opens https://domain/ in the sign-in window and checks
+// where its tabs landed: "" when every tab is inside g's grant, else why
+// not (hosts only).
+func (s *Server) openSigninPage(ctx context.Context, b browser, domain string, g *activeGrant) string {
+	res, err := b.Call(ctx, NavigateTool, map[string]any{"url": "https://" + domain + "/"})
+	if err != nil {
+		s.logf("grant ask #%d: the sign-in window did not open its page (%s)", g.askID, sessionErrorKind(err))
+		return "the sign-in window did not open " + domain + " (" + sessionErrorKind(err) + ")"
+	}
+	if res.IsError {
+		s.logf("grant ask #%d: the sign-in window's page was refused (%d bytes)", g.askID, len(resultText(res)))
+		return "the sign-in window could not open " + domain
+	}
+	res, err = b.Call(ctx, "browser_tabs", map[string]any{"action": "list"})
+	if err != nil || res.IsError {
+		return "where the sign-in window landed could not be read"
+	}
+	_, urls := parseTabList(resultText(res))
+	if len(urls) == 0 {
+		return "where the sign-in window landed could not be read"
+	}
+	for _, u := range urls {
+		if !urlAllowed(u, g.domains) {
+			return "the sign-in page went to " + shownHost(u) + ", outside the domains the owner granted " +
+				"(a sign-in through another site needs that domain in the grant: browser_close, then browser_open with it)"
+		}
+	}
+	return ""
+}
+
+// withdrawSignin withdraws w's ask if it is still open.
+func (s *Server) withdrawSignin(w *signinWindow) {
+	err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, w.askID, db.WithdrawnByAgent)
+	if err != nil && !errors.Is(err, db.ErrAskNotOpen) {
+		s.logf("withdrawing sign-in ask #%d failed (%s)", w.askID, errKind(err))
+	}
+}
+
 // settleSignin reads the answer of the open sign-in window, if any, and
-// returns what to tell the agent ("" while it still waits). closing (at
-// browser_close) closes a window that is still waiting and withdraws its
-// ask. Every path but a wait closes the window.
-func (s *Server) settleSignin(ctx context.Context, closing bool) string {
+// returns what to tell the agent ("" while it still waits) and whether
+// that is a failure (anything but a saved and reloaded login or the
+// owner's Cancel). closing (at browser_close) closes a window that is
+// still waiting and withdraws its ask. Every path but a wait closes the
+// window. Nothing is saved unless the window's grant is still the live
+// one and the window is still open.
+func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) {
 	s.mu.Lock()
 	w := s.signin
 	s.mu.Unlock()
 	if w == nil {
-		return ""
+		return "", false
 	}
-	done := func(msg string) string {
+	done := func(msg string, failed bool) (string, bool) {
 		s.mu.Lock()
 		if s.signin == w {
 			s.signin = nil
 		}
 		s.mu.Unlock()
 		w.b.Stop()
-		return msg
+		return msg, failed
+	}
+	if g := s.current(); g == nil || g.askID != w.grant {
+		// shutGrant closes the window with its grant; this guards one
+		// that outlived it.
+		s.withdrawSignin(w)
+		return done(fmt.Sprintf("the grant of sign-in ask #%d ended: window closed, nothing saved", w.askID), true)
 	}
 	ask, err := s.cfg.DB.GetOwnerAskByID(w.askID)
 	switch {
 	case errors.Is(err, db.ErrAskNotFound):
-		return done(fmt.Sprintf("sign-in ask #%d is gone: window closed, nothing saved", w.askID))
+		return done(fmt.Sprintf("sign-in ask #%d is gone: window closed, nothing saved", w.askID), true)
 	case err != nil:
 		s.logf("reading sign-in ask #%d: %v", w.askID, err)
 		if closing {
-			return done("the sign-in answer could not be read: window closed, nothing saved")
+			return done("the sign-in answer could not be read: window closed, nothing saved", true)
 		}
-		return ""
+		return "", false
 	}
 	switch ask.Status {
 	case "open":
 		if !closing {
-			return ""
+			return "", false
 		}
-		if err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, w.askID, db.WithdrawnByAgent); err != nil {
-			s.logf("withdrawing sign-in ask #%d: %v", w.askID, err)
-		}
-		return done(fmt.Sprintf("sign-in ask #%d was not answered: window closed, nothing saved", w.askID))
+		s.withdrawSignin(w)
+		return done(fmt.Sprintf("sign-in ask #%d was not answered: window closed, nothing saved", w.askID), false)
 	case "answered", "delivered":
 	default:
-		return done(fmt.Sprintf("sign-in ask #%d was withdrawn: window closed, nothing saved", w.askID))
+		return done(fmt.Sprintf("sign-in ask #%d was withdrawn: window closed, nothing saved", w.askID), true)
 	}
 	byWatchman, err := s.cfg.DB.AskAnsweredByWatchman(ctx, w.askID)
 	if err != nil || byWatchman {
 		s.logf("sign-in ask #%d: not the owner's answer (check failed: %t)", w.askID, err != nil)
-		return done(fmt.Sprintf("sign-in ask #%d was not answered by the owner: window closed, nothing saved", w.askID))
+		return done(fmt.Sprintf("sign-in ask #%d was not answered by the owner: window closed, nothing saved", w.askID), true)
 	}
 	if !answeredDone(ask.Answer) {
-		return done("sign-in cancelled: window closed, nothing saved")
+		return done("sign-in cancelled: window closed, nothing saved", false)
+	}
+	if !s.windowOpen(ctx, w) {
+		return done("window closed, nothing saved", true)
 	}
 	raw, err := w.b.ExportState(ctx)
 	if errors.Is(err, ErrClosed) || errors.Is(err, ErrRestarted) {
-		return done("window closed, nothing saved")
+		return done("window closed, nothing saved", true)
 	}
 	if err != nil {
 		s.logf("sign-in ask #%d: exporting the window's state failed (%s)", w.askID, sessionErrorKind(err))
-		return done("the window's login could not be read: window closed, nothing saved")
+		return done("the window's login could not be read: window closed, nothing saved", true)
 	}
 	var st StorageState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return done("the window's login does not parse: window closed, nothing saved")
+		return done("the window's login does not parse: window closed, nothing saved", true)
 	}
 	st = stateFor(st, []string{w.domain})
-	done("") // the window goes before the headless browser restarts
+	done("", false) // the window goes before the headless browser restarts
 	var msg string
-	if saveErr := s.saveLogin(ctx, w.domain, st, "signin"); saveErr != nil {
-		s.logf("sign-in ask #%d: saving the login failed (%s)", w.askID, errKind(saveErr))
-		msg = fmt.Sprintf("signed in to %s, but the login was not saved (%v)", w.domain, saveErr)
+	failed := false
+	row, err := s.loginRow(w.domain, st, "signin")
+	if err == nil {
+		err = s.cfg.DB.UpsertBrowserLogin(ctx, row)
+	}
+	if err != nil {
+		s.logf("sign-in ask #%d: saving the login failed (%s)", w.askID, errKind(err))
+		msg, failed = fmt.Sprintf("signed in to %s, but the login was not saved (%v)", w.domain, err), true
 	} else {
 		msg = fmt.Sprintf("signed in to %s: login saved", w.domain)
 	}
-	return msg + "; " + s.reloadWith(ctx, st)
+	reload, ok := s.reloadWith(ctx, st)
+	return msg + "; " + reload, failed || !ok
+}
+
+// windowOpen reports whether the owner's sign-in window is still up: its
+// child answers the tab list with at least one tab. A child that exited,
+// a browser that closed (the owner closed the window or quit Chrome) or a
+// list that cannot be read is a closed window: an export now would be a
+// fresh context's empty state, which must not overwrite a saved login.
+func (s *Server) windowOpen(ctx context.Context, w *signinWindow) bool {
+	res, err := w.b.Call(ctx, "browser_tabs", map[string]any{"action": "list"})
+	if err != nil || res.IsError {
+		return false
+	}
+	_, urls := parseTabList(resultText(res))
+	return len(urls) > 0
 }
 
 // answeredDone reports whether a sign-in answer is Done.
@@ -180,12 +261,12 @@ func answeredDone(raw string) bool {
 }
 
 // reloadWith restarts the headless browser on its own state merged with
-// signin (whose cookies win). A browser that does not come back ends the
-// grant.
-func (s *Server) reloadWith(ctx context.Context, signin StorageState) string {
+// signin (whose cookies win), and reports whether it did. A browser that
+// does not come back ends the grant.
+func (s *Server) reloadWith(ctx context.Context, signin StorageState) (string, bool) {
 	g := s.current()
 	if g == nil {
-		return "no browser was open to reload"
+		return "no browser was open to reload", false
 	}
 	st := emptyState()
 	if raw, err := g.b.ExportState(ctx); err == nil {
@@ -200,17 +281,17 @@ func (s *Server) reloadWith(ctx context.Context, signin StorageState) string {
 	if err != nil {
 		s.logf("grant ask #%d: the browser did not restart after the sign-in", g.askID)
 		s.shutGrant(g)
-		return "the browser did not restart with it; the grant ended, call browser_open again"
+		return "the browser did not restart with it; the grant ended, call browser_open again", false
 	}
 	fresh := &activeGrant{askID: g.askID, domains: g.domains, b: b, l: l}
 	s.mu.Lock()
 	if s.closed || s.active != g {
 		s.mu.Unlock()
 		b.Stop()
-		return "the browser closed meanwhile"
+		return "the browser closed meanwhile", false
 	}
 	s.active = fresh
 	s.mu.Unlock()
 	g.b.Stop()
-	return "the browser restarted with it (page state is lost: navigate again)"
+	return "the browser restarted with it (page state is lost: navigate again)", true
 }
