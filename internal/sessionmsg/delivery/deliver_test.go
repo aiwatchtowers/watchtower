@@ -36,9 +36,20 @@ type fakePort struct {
 	prompt   func(ctx context.Context) (holds, known bool, err error)
 	onRuns   func()
 	onDel    func()
-	// resumeErr answers every Resume; nil starts a run at resumeAt.
+	// liveAt, when set for a session, is the StartedAt Live answers for it
+	// (a run that restarted after Runs listed the old one).
+	liveAt map[int64]time.Time
+	// resumeErr answers every admitted Wake; nil starts a run at resumeAt.
 	resumeErr error
 	resumeAt  time.Time
+	// The real Wake's steps before its admit, as the port runs them under
+	// the session's reopen lock: atLock runs when the lock is reached,
+	// lockBusy answers ErrReopenBusy (the lock held past the guard's wait),
+	// preErr fails the wake before admit (the host's list).
+	atLock   func()
+	lockBusy bool
+	preErr   error
+	lockWait time.Duration // the guard's LockWait, last Wake
 
 	delivered   []handlers.DeliverRequest
 	liveCalls   []int64
@@ -78,10 +89,44 @@ func (p *fakePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, er
 	if !ok {
 		return handlers.LiveRun{}, false, nil
 	}
+	if restarted, ok := p.liveAt[id]; ok {
+		at = restarted
+	}
 	return handlers.LiveRun{SessionID: id, Run: 1, Agent: "claude", StartedAt: at}, true, nil
 }
 
-func (p *fakePort) Resume(_ context.Context, id int64) error {
+// Wake is sessionstart.Port.Wake's contract: the lock (busy past the wait,
+// or reached), a live run listed (skipped), a pre-admit failure, admit
+// (false: skipped), then the launch.
+func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard) error {
+	p.mu.Lock()
+	p.lockWait = g.LockWait
+	busy, atLock, preErr := p.lockBusy, p.atLock, p.preErr
+	p.mu.Unlock()
+	if busy {
+		return fmt.Errorf("opening session %d: %w", id, sessionstart.ErrReopenBusy)
+	}
+	if atLock != nil {
+		atLock()
+	}
+	p.mu.Lock()
+	_, live := p.runs[id]
+	p.mu.Unlock()
+	if live {
+		return sessionstart.ErrWakeSkipped
+	}
+	if preErr != nil {
+		return preErr
+	}
+	if g.Admit != nil {
+		ok, err := g.Admit(ctx)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return sessionstart.ErrWakeSkipped
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.resumed = append(p.resumed, id)
@@ -463,6 +508,22 @@ func TestProj23_FailureReachesTheSender(t *testing.T) {
 		requireTold(t, w, from, sessionmsg.FailureLine(to, "expired"))
 		assert.Empty(t, w.port.deliveries())
 	})
+}
+
+// The receiver restarted between the tick's list and its Live read: the
+// 24 h hold counts from the confirmed new run, so a two-day-old row is held
+// for it, not failed off the stale list.
+func TestHeldLifetimeCountsFromTheConfirmedRun(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "approval", 0)
+	w.port.setRun(to, runStart, true)
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.now = sentAt.Add(2 * HeldLifetime)
+	w.port.liveAt = map[int64]time.Time{to: w.now.Add(-time.Minute)}
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, "queued", w.row(t, id).state, "held by the new run, not expired")
+	assert.Empty(t, w.toSession(t, from))
 }
 
 func requireTold(t *testing.T, w *world, sender int64, line string) {

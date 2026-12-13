@@ -215,6 +215,16 @@ final class HostedTerminalSession: TerminalSessionProcess {
         endOutage()
     }
 
+    /// A launch the host refused because the row already runs `key.run`:
+    /// the pane attaches that run instead (its pid comes with Attached).
+    private func attachLive(_ key: SessionHostAttachRequest) {
+        terminal.getTerminal().resetToInitialState()
+        terminal.syncMouseReporting()
+        terminal.dropsTerminalReplies = true
+        pid = 0
+        connect(key) { .json(.attach, key) }
+    }
+
     /// `attach` within the current run (`lookUp`).
     private func reattach(_ info: SessionHostSessionInfo) {
         terminal.getTerminal().resetToInitialState()
@@ -445,7 +455,16 @@ final class HostedTerminalSession: TerminalSessionProcess {
                   event.row == key?.row, event.run == key?.run else { return }
             onDeliveryEvent?(event)
         case .error:
-            let message = (try? frame.decoded(SessionHostErrorMessage.self).message) ?? "unreadable error"
+            let refusal = try? frame.decoded(SessionHostErrorMessage.self)
+            let message = refusal?.message ?? "unreadable error"
+            if !bound, !hostHeld, refusal?.code == SessionHostErrorMessage.rowRunning,
+               let live = refusal?.run, let key {
+                // Another client launched the row first (the host keeps one
+                // live run per row): the pane shows that run, no error.
+                Self.logger.info("session \(key.row): attaching the run another client launched")
+                attachLive(SessionHostAttachRequest(row: key.row, run: live))
+                return
+            }
             Self.logger.error("session host: \(message, privacy: .public)")
             if bound, message == SessionHostErrorMessage.takenOver {
                 lostToTakeover()

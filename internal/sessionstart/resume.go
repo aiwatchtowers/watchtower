@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
@@ -21,11 +22,52 @@ var ErrResumeEnded = errors.New("the resumed run ended at once")
 // Desktop's open does (reopen, under the control connection's lease): a run
 // that is live is answered as is, a stopped one resumes in its launch folder.
 // A row that is gone or being deleted is an error; so is a run that ended
-// within the launch watch (ErrResumeEnded). Two opens of one session — this
-// one and a Desktop or phone open, in this process or another — take the
-// row's reopen lock (lockReopen) in turn, so the second lists the host after
-// the first launched and answers the first's run.
+// within the launch watch (ErrResumeEnded). Two Go opens of one session —
+// this one and a phone open or `session resume`, in this process or another
+// — take the row's reopen lock (lockReopen) in turn, so the second answers
+// the first's run. A Desktop launch takes no lock; the host refuses a second
+// live run of the row (sessionhost.ErrRowRunning) and this answers that run.
 func (p *Port) Resume(ctx context.Context, sessionID int64) error {
+	return p.resume(ctx, sessionID, nil)
+}
+
+// ErrReopenBusy is Wake's answer when another open held the row's reopen
+// lock past the guard's LockWait: nothing was read or launched.
+var ErrReopenBusy = errors.New("another open of the session holds its reopen lock")
+
+// ErrWakeSkipped is Wake's answer when, under the row's reopen lock, the
+// wake no longer holds: the host lists a live run of the row, or Admit said
+// no. Nothing was launched.
+var ErrWakeSkipped = errors.New("the wake no longer holds")
+
+// WakeGuard narrows Resume to the deliverer's wake.
+type WakeGuard struct {
+	// LockWait bounds the wait for the row's reopen lock (the deliverer
+	// waits under the workbench folders lock); past it Wake returns
+	// ErrReopenBusy. Zero waits until ctx is done.
+	LockWait time.Duration
+	// Admit runs under the reopen lock once the host lists no live run of
+	// the row, just before the launch: it re-reads whether the wake still
+	// holds (and records it). false returns ErrWakeSkipped; an error is
+	// returned wrapped. Nothing is launched in either case.
+	Admit func(ctx context.Context) (bool, error)
+}
+
+func (g *WakeGuard) lockWait() time.Duration {
+	if g == nil {
+		return 0
+	}
+	return g.LockWait
+}
+
+// Wake is Resume for the deliverer's wake (spec §4.4): the reopen lock is
+// waited for at most g.LockWait, and under it a live run of the row or a
+// false Admit skips the wake instead of answering it running.
+func (p *Port) Wake(ctx context.Context, sessionID int64, g WakeGuard) error {
+	return p.resume(ctx, sessionID, &g)
+}
+
+func (p *Port) resume(ctx context.Context, sessionID int64, g *WakeGuard) error {
 	if p.closed.Load() {
 		return errPortClosed
 	}
@@ -35,6 +77,7 @@ func (p *Port) Resume(ctx context.Context, sessionID int64) error {
 	}
 	d := p.d
 	d.host = p.control.lease
+	d.wake = g
 	if _, err := reopen(ctx, d, r); err != nil {
 		return err
 	}
@@ -73,19 +116,24 @@ func loadExistingRow(ctx context.Context, q *db.DB, sessionID int64) (existingRo
 
 // reopenLocking and reopenLocked, when set (tests only), run just before the
 // row's reopen lock is taken and once it is held (before the host is
-// listed).
-var reopenLocking, reopenLocked func(row int64)
+// listed); beforeReopenLaunch runs after the host was listed with no live
+// run, just before the launch.
+var reopenLocking, reopenLocked, beforeReopenLaunch func(row int64)
 
 // lockReopen takes the cross-process lock of row's reopen: a flock on
 // <dbPath>.session-locks/<row>.lock, held from before the host is listed
 // until the host holds the launch (reopen lets it go before the launch
-// watch). The daemon's wake, the Desktop's and the
-// phone's opens and `workbench session resume` all reopen through it, so
-// one row never gets two launches; the loser answers the winner's run. It
-// waits until ctx is done. A Deps with no DBPath (no file to lock beside)
+// watch). It serialises the Go reopens — the daemon's wake, the hub's
+// (phone's) open, `workbench session resume` — so the second lists the host
+// after the first launched and answers its run without trying a launch.
+// It does not cover the Desktop's own launches (a click, Restart) or a new
+// session's first launch: those take no flock. The host covers every path:
+// it refuses a second live run of a row (sessionhost.ErrorRowRunning), and
+// reopen answers that refusal as running. It waits until ctx is done, or at
+// most wait when wait > 0 (then ErrReopenBusy). A Deps with no DBPath (no file to lock beside)
 // takes no lock. The lock files stay (one per reopened row, empty): removing
 // one while another process waits on it would split the lock.
-func lockReopen(ctx context.Context, dbPath string, row int64) (func(), error) {
+func lockReopen(ctx context.Context, dbPath string, row int64, wait time.Duration) (func(), error) {
 	if dbPath == "" {
 		return func() {}, nil
 	}
@@ -96,7 +144,16 @@ func lockReopen(ctx context.Context, dbPath string, row int64) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("opening session %d: %w", row, err)
 	}
-	unlock, err := fsutil.LockFile(ctx, dir+"/"+strconv.FormatInt(row, 10)+".lock")
+	lockCtx := ctx
+	if wait > 0 {
+		var cancel context.CancelFunc
+		lockCtx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	unlock, err := fsutil.LockFile(lockCtx, dir+"/"+strconv.FormatInt(row, 10)+".lock")
+	if err != nil && ctx.Err() == nil && errors.Is(lockCtx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("opening session %d: %w", row, ErrReopenBusy)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("opening session %d: waiting for its other open: %w", row, err)
 	}

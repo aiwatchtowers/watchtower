@@ -47,7 +47,7 @@ const holdPromptText = "prompt_has_text"
 // the deliverer allowed calls it.
 type Port interface {
 	Runs(ctx context.Context) (map[int64]time.Time, error)
-	Resume(ctx context.Context, sessionID int64) error
+	Wake(ctx context.Context, sessionID int64, g sessionstart.WakeGuard) error
 	Live(ctx context.Context, sessionID int64) (handlers.LiveRun, bool, error)
 	Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers.DeliverResult, error)
 	PromptState(ctx context.Context, sessionID int64, run uint64) (holds, known bool, err error)
@@ -70,6 +70,10 @@ type Deliverer struct {
 	// FolderLock, when set, is taken around every wake (wake.go): a wake
 	// never runs while a merge or a folder change does. Unset: no lock.
 	FolderLock FolderLock
+	// SessionLockWait bounds a wake's wait for the session's reopen lock,
+	// held under FolderLock (0 = DefaultSessionLockWait): a busy session
+	// defers the wake and lets the folders lock go.
+	SessionLockWait time.Duration
 
 	once      sync.Once
 	wake      chan struct{}
@@ -196,7 +200,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		d.noRun(ctx, m, runs, tried)
 		return
 	}
-	if !finishLine(m) && (d.olderThan(m, QueuedLifetime) || d.heldTooLong(m, runs[to])) {
+	if !finishLine(m) && d.olderThan(m, QueuedLifetime) {
 		d.fail(ctx, m, d.expiryReason(m.ID), false)
 		return
 	}
@@ -207,6 +211,13 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	}
 	if !ok || live.Exited {
 		d.noRun(ctx, m, runs, tried)
+		return
+	}
+	// The 24 h hold counts from the run Live just confirmed, never from the
+	// tick's opening list: a receiver that restarted since that list is a
+	// new run, and a row it never had a chance at is not old for it.
+	if !finishLine(m) && d.heldTooLong(m, live.StartedAt) {
+		d.fail(ctx, m, d.expiryReason(m.ID), false)
 		return
 	}
 	now := d.now()

@@ -512,6 +512,96 @@ func TestWake_MergeLockDefersAndRechecks(t *testing.T) {
 	})
 }
 
+// The wake reads the rule a third time under the session's reopen lock: a
+// switch turned off (or a session deleted) while the wake waited for that
+// lock skips it — no launch, no wake row, no line to the sender.
+func TestWake_RecheckedUnderTheSessionLock(t *testing.T) {
+	t.Run("switch turned off", func(t *testing.T) {
+		w := newWorld(t)
+		from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+		w.port.atLock = func() {
+			require.NoError(t, agentbus.SetWakes(context.Background(), w.d, w.wb, false, w.now))
+		}
+		id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Empty(t, w.wakeStates(t, to))
+		assert.Equal(t, "queued", w.row(t, id).state)
+		for _, m := range w.toSession(t, from) {
+			assert.NotContains(t, m.Text, "wake failed")
+		}
+	})
+	t.Run("session deleted", func(t *testing.T) {
+		w := newWorld(t)
+		from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+		w.port.atLock = func() {
+			_, err := w.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-14T00:00:00Z' WHERE id = ?`, to)
+			require.NoError(t, err)
+		}
+		w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Empty(t, w.wakeStates(t, to))
+	})
+	t.Run("a run came up", func(t *testing.T) {
+		w := newWorld(t)
+		from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+		// After the tick's list, before the lock: the Desktop's click.
+		w.port.atLock = func() { w.port.setRun(to, runStart, true) }
+		w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Empty(t, w.wakeStates(t, to))
+		assert.Empty(t, w.toSession(t, from), "no wake failure")
+	})
+}
+
+// A session whose reopen lock another open holds past the bound defers the
+// wake: the folders lock is let go, the tick returns, no row, no line; a
+// later tick with the lock free wakes it.
+func TestWake_BusySessionLockDefersAndFreesTheFolders(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	held, released := 0, 0
+	w.del.FolderLock = func() (func(), bool, error) {
+		held++
+		return func() { released++ }, true, nil
+	}
+	w.del.SessionLockWait = time.Millisecond
+	w.port.lockBusy = true
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, time.Millisecond, w.port.lockWait, "the bound reaches the port")
+	assert.Equal(t, 1, held)
+	assert.Equal(t, 1, released, "the folders lock is let go")
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.wakeStates(t, to))
+	assert.Equal(t, "queued", w.row(t, id).state)
+	assert.Empty(t, w.toSession(t, from))
+
+	w.port.lockBusy = false
+	w.del.Tick(t.Context())
+	assert.Equal(t, []int64{to}, w.port.resumes())
+	assert.Equal(t, 2, released)
+}
+
+// A wake that fails before its row was opened (the host's list) still
+// leaves a failed row, so the limits and the cool-down count it.
+func TestWake_FailureBeforeAdmitIsCounted(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.preErr = errors.New("listing the session host: refused")
+	w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, []string{agentbus.WakeFailed}, w.wakeStates(t, to))
+	assert.Empty(t, w.port.resumes())
+}
+
 // Item 9: a peer message whose sender row was deleted (from_session_id set
 // NULL) is no owner relay: it still wakes its receiver.
 func TestWake_MessageOfADeletedSenderStillWakes(t *testing.T) {

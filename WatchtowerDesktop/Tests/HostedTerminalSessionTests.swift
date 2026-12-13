@@ -705,6 +705,50 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(transport.closed)
     }
 
+    /// The host refused the launch because another client (the daemon's
+    /// wake) launched the row first: the pane attaches that run on a new
+    /// connection, with no error line and no exit.
+    func testALaunchRefusedAsRowRunningAttachesTheLiveRun() async throws {
+        let (session, transport) = try await startedSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transport.push(.json(.error, SessionHostErrorMessage(
+            message: "launch: session row 7 already running run \"wake-run\"",
+            code: SessionHostErrorMessage.rowRunning, run: "wake-run"
+        )))
+        await session.connecting?.value
+        XCTAssertTrue(exits.isEmpty)
+        XCTAssertTrue(transport.closed)
+        let fresh = try XCTUnwrap(transports.last)
+        XCTAssertFalse(fresh === transport)
+        XCTAssertEqual(fresh.sent.map(\.type), [.hello, .attach])
+        let live = SessionHostAttachRequest(row: 7, run: "wake-run")
+        XCTAssertEqual(try fresh.sent[1].decoded(SessionHostAttachRequest.self), live)
+        XCTAssertEqual(session.key, live)
+        fresh.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        XCTAssertEqual(session.pid, 4242)
+        XCTAssertEqual(session.hostLink, .connected)
+        let terminal = try terminalView(session).getTerminal()
+        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        XCTAssertFalse(text.contains("[Watchtower]"), text)
+        session.detachFromHost()
+    }
+
+    /// A row_running refusal with no run named (a malformed reply) ends the
+    /// run as any refused launch does.
+    func testARowRunningRefusalWithoutARunEndsTheRun() async throws {
+        let (session, transport) = try await startedSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transport.push(.json(.error, SessionHostErrorMessage(
+            message: "launch: session row 7 already running", code: SessionHostErrorMessage.rowRunning
+        )))
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no attach")
+    }
+
     func testAnUnreachableHostEndsTheRun() async throws {
         let session = HostedTerminalSession(client: await connectedClient())
         var exits: [Int32?] = []

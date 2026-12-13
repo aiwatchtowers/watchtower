@@ -298,10 +298,12 @@ func TestPromptState_NewRunEmpty(t *testing.T) {
 		t.Fatal("no draft in the first run")
 	}
 
+	// Another scope's row 1: the host holds one live run per row and scope,
+	// so the second run beside a live first one is another workspace's.
 	b := dial(t, path)
 	b.send(Launch, LaunchReq{
 		Row: 1, Run: "r2", Executable: "/bin/sh", Args: []string{"-c", `exec cat`},
-		Cwd: os.TempDir(), Cols: 80, Rows: 24, Agent: "claude",
+		Cwd: os.TempDir(), Cols: 80, Rows: 24, Agent: "claude", Scope: "other",
 	})
 	var info SessionInfo
 	if err := json.Unmarshal(b.expect(Launched), &info); err != nil {

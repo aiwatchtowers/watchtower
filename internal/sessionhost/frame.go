@@ -95,7 +95,19 @@ type HelloMsg struct {
 // ErrorMsg is the payload of an Error frame.
 type ErrorMsg struct {
 	Message string `json:"message"`
+	// Code names a refusal a client acts on (ErrorRowRunning); empty for
+	// every other error and from an older host.
+	Code string `json:"code,omitempty"`
+	// Run is the live run an ErrorRowRunning refusal names, for the client
+	// to attach to or answer.
+	Run string `json:"run,omitempty"`
 }
+
+// ErrorRowRunning is the Code of a Launch refused because the host already
+// holds a run of the same row and scope whose process has not exited: one
+// live run per session row, whatever client asked (the Desktop's click or
+// Restart, the daemon's wake, a new session's first launch).
+const ErrorRowRunning = "row_running"
 
 // LaunchReq starts a session for a terminal row.
 type LaunchReq struct {

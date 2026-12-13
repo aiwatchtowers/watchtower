@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
+	"watchtower/internal/sessionstart"
 )
 
 // QueuedLifetime is how long a message or a notice waits for a receiver
@@ -115,14 +116,23 @@ func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 	return live
 }
 
+// DefaultSessionLockWait is how long a wake waits for the session's reopen
+// lock (another open of it runs) while it holds the workbench folders lock.
+const DefaultSessionLockWait = 2 * time.Second
+
 // wakeSession wakes session id under the workbench folders lock: a merge
 // (or any folder change) that holds it defers the wake to a later tick, and
 // the rule is read again under the lock — a merge that landed since the
-// first read may have moved the session or flipped the switch. Then it
-// opens a wake row, resumes the session through the port and settles the
-// row resumed or failed. A wake row found already open (its settle was
-// never written) is settled stale and nothing launches. A crash between the
-// open and the settle leaves the row waking; the next Start resolves it.
+// first read may have moved the session or flipped the switch. The port's
+// Wake then takes the session's reopen lock, waiting at most
+// SessionLockWait (busy: deferred, the folders lock let go); under it, with
+// no live run listed, admit reads the rule a third time (a switch turned off
+// or a session deleted while the wake waited) and opens the wake row. A
+// wake that no longer holds is skipped: no row, no launch, no line. A wake
+// row found already open (its settle was never written) is settled stale
+// and nothing launches. A failure before the row was opened gets a failed
+// row of its own, so the limits count it. A crash between the open and the
+// settle leaves the row waking; the next Start resolves it.
 func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[int64]bool) error {
 	if d.FolderLock != nil {
 		unlock, ok, err := d.FolderLock()
@@ -143,19 +153,49 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 	if !dec.OK {
 		return errWakeDeferred // the next tick reads the new rule and tells the sender
 	}
-	wake, opened, err := agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, d.now())
-	if err != nil {
-		d.logf("%v", err)
-		return errWakeDeferred
-	}
-	if !opened {
-		d.logf("waking session %d: wake %d was left open; settled, not relaunched", id, wake)
-		if ferr := agentbus.FinishWake(ctx, d.DB, wake, agentbus.WakeFailed, agentbus.ReasonStaleOpenWake, d.now()); ferr != nil {
-			d.logf("%v", ferr)
+	var wake int64
+	admitted := false
+	admit := func(ctx context.Context) (bool, error) {
+		dec, err := agentbus.Wakeable(ctx, d.DB, id, sender, live, d.now())
+		if err != nil {
+			d.logf("waking session %d: %v", id, err)
+			return false, nil
 		}
-		return errWakeDeferred
+		if !dec.OK {
+			return false, nil
+		}
+		var opened bool
+		if wake, opened, err = agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, d.now()); err != nil {
+			d.logf("%v", err)
+			return false, nil
+		}
+		if !opened {
+			d.logf("waking session %d: wake %d was left open; settled, not relaunched", id, wake)
+			if ferr := agentbus.FinishWake(ctx, d.DB, wake, agentbus.WakeFailed, agentbus.ReasonStaleOpenWake, d.now()); ferr != nil {
+				d.logf("%v", ferr)
+			}
+			return false, nil
+		}
+		admitted = true
+		return true, nil
 	}
-	err = d.Port.Resume(ctx, id)
+	err = d.Port.Wake(ctx, id, sessionstart.WakeGuard{LockWait: d.sessionLockWait(), Admit: admit})
+	if !admitted {
+		if err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped) {
+			return errWakeDeferred // a later tick reads the rule again
+		}
+		// Failed before the row was opened (the host, the agent's policy):
+		// a failed row of its own, so the limits and the cool-down hold.
+		var opened bool
+		var oerr error
+		if wake, opened, oerr = agentbus.OpenWake(context.WithoutCancel(ctx), d.DB, id, dec.Workbench, d.now()); oerr != nil || !opened {
+			if oerr != nil {
+				d.logf("%v", oerr)
+			}
+			d.logf("waking session %d: %v", id, err)
+			return err
+		}
+	}
 	state, reason := agentbus.WakeResumed, ""
 	if err != nil {
 		state, reason = agentbus.WakeFailed, err.Error()
@@ -165,6 +205,13 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		d.logf("%v", ferr)
 	}
 	return err
+}
+
+func (d *Deliverer) sessionLockWait() time.Duration {
+	if d.SessionLockWait > 0 {
+		return d.SessionLockWait
+	}
+	return DefaultSessionLockWait
 }
 
 // wakeFailed keeps m queued and tells its sender the wake failed, in one

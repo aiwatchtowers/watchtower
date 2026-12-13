@@ -83,6 +83,10 @@ func TestWake_OverlappingOpensLaunchOnce(t *testing.T) {
 
 	var once sync.Once
 	firstHolds, secondAtLock := make(chan struct{}), make(chan struct{})
+	// A regression (the second open never reaches the lock) fails the test
+	// here instead of hanging it into the package timeout.
+	barrier, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
 	reopenLocking = func(int64) {
 		select {
 		case <-firstHolds: // the second open, at the lock the first holds
@@ -95,7 +99,11 @@ func TestWake_OverlappingOpensLaunchOnce(t *testing.T) {
 		case <-firstHolds:
 		default:
 			close(firstHolds)
-			<-secondAtLock // hold the lock until the second open is at it
+			select { // hold the lock until the second open is at it
+			case <-secondAtLock:
+			case <-barrier.Done():
+				t.Error("the second open never reached the reopen lock")
+			}
 		}
 	}
 	t.Cleanup(func() { reopenLocking, reopenLocked = nil, nil })
@@ -127,6 +135,85 @@ func TestWake_OverlappingOpensLaunchOnce(t *testing.T) {
 	assert.Equal(t, StateRunning, openRes.State, "the second open answers the first's run")
 	run := w.launched(row)
 	assert.Equal(t, uint64(1), run.Launch, "one launch: the host's per-row counter never reached 2")
+}
+
+// The deliverer's wake: a reopen lock another open holds past the guard's
+// bound answers ErrReopenBusy; under the lock, a false Admit or a live run
+// skips the wake. Nothing launches in any of them.
+func TestWake_GuardBusySkipped(t *testing.T) {
+	t.Run("lock busy", func(t *testing.T) {
+		w := newWorld(t)
+		row := w.existingSession(w.target("Ship it"))
+		unlock, err := lockReopen(t.Context(), w.dbPath, row, 0) // the other open
+		require.NoError(t, err)
+		defer unlock()
+		admitted := false
+		err = w.resumePort(time.Hour).Wake(t.Context(), row, WakeGuard{
+			LockWait: time.Nanosecond,
+			Admit:    func(context.Context) (bool, error) { admitted = true; return true, nil },
+		})
+		require.ErrorIs(t, err, ErrReopenBusy)
+		assert.False(t, admitted)
+		_, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+		assert.False(t, ok, "nothing launched")
+	})
+	t.Run("admit says no", func(t *testing.T) {
+		w := newWorld(t)
+		row := w.existingSession(w.target("Ship it"))
+		err := w.resumePort(time.Hour).Wake(t.Context(), row, WakeGuard{
+			Admit: func(context.Context) (bool, error) { return false, nil },
+		})
+		require.ErrorIs(t, err, ErrWakeSkipped)
+		_, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+		assert.False(t, ok, "nothing launched")
+	})
+	t.Run("a live run", func(t *testing.T) {
+		w := newWorld(t)
+		row := w.existingSession(w.target("Ship it"))
+		_, err := w.client().Launch(t.Context(), sessionhost.LaunchReq{
+			Row: row, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+		})
+		require.NoError(t, err)
+		admitted := false
+		err = w.resumePort(time.Hour).Wake(t.Context(), row, WakeGuard{
+			Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
+		})
+		require.ErrorIs(t, err, ErrWakeSkipped)
+		assert.False(t, admitted)
+		run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+		require.True(t, ok)
+		assert.Equal(t, "desktop-run", run.Run)
+	})
+}
+
+// A wake that races a launch outside the reopen lock — the Desktop's click
+// lands after the wake listed the host and before it launched — answers
+// that run: the host refuses a second live run of the row, and the wake is
+// no failure (no agent_error on the row, one run).
+func TestWake_RacingADesktopLaunchAnswersRunning(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	var desktop sessionhost.SessionInfo
+	beforeReopenLaunch = func(id int64) {
+		c := w.client()
+		info, err := c.Launch(context.Background(), sessionhost.LaunchReq{
+			Row: id, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+		})
+		assert.NoError(t, err)
+		desktop = info
+	}
+	t.Cleanup(func() { beforeReopenLaunch = nil })
+
+	require.NoError(t, w.resumePort(time.Hour).Resume(context.Background(), row))
+	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	require.True(t, ok)
+	assert.Equal(t, "desktop-run", run.Run)
+	assert.Equal(t, desktop.Launch, run.Launch, "one launch: the Desktop's")
+	var agentErr string
+	require.NoError(t, w.db.QueryRow(`SELECT COALESCE(agent_error, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&agentErr))
+	assert.Empty(t, agentErr, "the refusal is no launch failure")
 }
 
 // A run that ends within the launch watch (the agent refused to resume: its
