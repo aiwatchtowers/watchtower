@@ -82,10 +82,14 @@ final class TuneWireTests: XCTestCase {
         XCTAssertTrue(tune.stoppable)
         XCTAssertEqual(tune.turnID, "hub-8F1C2B3A-0000-4000-8000-000000000002")
         XCTAssertEqual(tune.startedBy, "AAAAAAAA-0000-4000-8000-0000000000A1")
-        XCTAssertEqual(
-            tune.proposals,
-            [TuneFeed.Proposal(actionID: 1, tool: "propose_inbox_route", status: "pending", messageID: 2)]
-        )
+        let proposal = try XCTUnwrap(tune.proposals.first)
+        XCTAssertEqual(tune.proposals.count, 1)
+        XCTAssertEqual([proposal.actionID, proposal.messageID], [1, 2])
+        XCTAssertEqual([proposal.tool, proposal.status], ["propose_inbox_route", "pending"])
+        let card = try XCTUnwrap(proposal.carriedCard, "a pending proposal's card decodes with the interface's keys")
+        XCTAssertEqual(card.id, "a1")
+        XCTAssertEqual(card.approval?.title, "Move to a folder")
+        XCTAssertEqual(card.approval?.argsSHA256, card.contentHash)
         XCTAssertEqual(tune.notice, "Your Mac could not save the end of this reply")
         XCTAssertFalse(tune.more)
     }

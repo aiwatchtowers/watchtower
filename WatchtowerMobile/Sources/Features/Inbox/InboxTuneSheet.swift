@@ -21,7 +21,7 @@ enum TuneText {
         case "propose_inbox_route": "Route rule"
         case "save_automation": "Automation"
         case BuiltinCallProposal.tool: "Built-in call"
-        default: tool
+        default: ActionToolCatalog.title(for: tool)
         }
     }
 
@@ -75,8 +75,9 @@ enum InboxTune {
 
 /// The proposals strip above the composer, oldest first: a proposal on the phone's Inbox is its Needs approval card
 /// (`InboxApprovalCard`, so Approve and Decline are `inbox.act` with the Inbox's own rules: `save_automation` says to
-/// open its draft on the Mac, no `permissions` grant says Approve on the Mac); one the Inbox does not hold (decided
-/// on the Mac, or cut by the card limit) shows its status line only.
+/// open its draft on the Mac, no `permissions` grant says Approve on the Mac); a pending one the Inbox does not hold
+/// yet (its `inbox_card` record lags the `tune_feed` one, #2985) is the card the proposal carries; any other (decided
+/// on the Mac, or past the carried cards) shows its status line only.
 enum InboxTuneProposals {
     enum Row: Equatable {
         case card(InboxCard)
@@ -86,8 +87,18 @@ enum InboxTuneProposals {
     @MainActor
     static func rows(_ proposals: [TuneFeed.Proposal], inbox: InboxCenter) -> [Row] {
         proposals.map { proposal in
-            inbox.approvalCard(actionID: proposal.actionID).map(Row.card) ?? .status(TuneText.proposalLine(proposal))
+            (inbox.approvalCard(actionID: proposal.actionID) ?? carried(proposal, inbox: inbox)).map(Row.card)
+                ?? .status(TuneText.proposalLine(proposal))
         }
+    }
+
+    /// The proposal's own card while it is pending and this phone has not just decided it.
+    @MainActor
+    private static func carried(_ proposal: TuneFeed.Proposal, inbox: InboxCenter) -> InboxCard? {
+        guard proposal.status == "pending", let card = proposal.carriedCard, !inbox.hidden.isHidden(card: card) else {
+            return nil
+        }
+        return card
     }
 }
 

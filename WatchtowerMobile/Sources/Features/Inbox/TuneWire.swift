@@ -80,11 +80,21 @@ struct TuneFeed: SliceMirror {
         let status: String
         /// The reply that proposed it.
         let messageID: Int64
+        /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON, `folder_id` 0), so
+        /// the strip can approve it before the phone's Inbox holds that card (#2985); nil once decided, past the
+        /// newest ten, or dropped for the record's budget.
+        var card: String? = nil
+
+        /// The carried card, decoded with the interface's own snake_case keys (not the relay decoder).
+        var carriedCard: InboxCard? {
+            card.flatMap { try? JSONDecoder().decode(InboxCard.self, from: Data($0.utf8)) }
+        }
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
             case tool, status
             case messageID = "messageId"
+            case card
         }
     }
 
