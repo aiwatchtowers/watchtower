@@ -29,7 +29,7 @@ body{margin:0;color:var(--ink);font-size:13px;overflow:hidden;
 .me{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:.5px solid var(--sep);margin-top:8px;color:var(--dim);font-size:12px}
 .me i{width:22px;height:22px;border-radius:50%;background:linear-gradient(135deg,#ffa800,#b57bff);display:block}
 /* content: within-window material, slightly see-through */
-.content{display:grid;grid-template-rows:minmax(0,1fr);background:rgba(20,10,28,.72);-webkit-backdrop-filter:blur(50px) saturate(150%);backdrop-filter:blur(50px) saturate(150%);min-height:0}
+.content{display:grid;grid-template-rows:minmax(0,1fr);background:rgba(20,10,28,.72);min-height:0}
 .main{position:relative;min-height:0}
 .mapwrap{position:absolute;inset:0;overflow:hidden;background:radial-gradient(260px 220px at 94% 22%,rgba(181,123,255,.34),transparent 70%),radial-gradient(240px 240px at 90% 82%,rgba(240,146,63,.3),transparent 70%),radial-gradient(200px 200px at 99% 52%,rgba(69,180,230,.24),transparent 70%),radial-gradient(60% 60% at 40% 50%,rgba(40,16,58,.55),rgba(8,3,12,.35) 80%)}
 svg#map{position:absolute;left:0;top:0;bottom:0;width:calc(100% - 380px);height:100%;display:block;overflow:visible}
@@ -126,7 +126,7 @@ svg text{fill:var(--ink);font-family:inherit}
 @keyframes pulse{0%{opacity:.7;transform:scale(1)}100%{opacity:0;transform:scale(2.4)}}
 .side{position:absolute;top:0;right:0;bottom:0;width:380px;padding:20px 22px 24px;overflow:auto;scrollbar-width:none;
  background:linear-gradient(160deg,rgba(255,255,255,.1) 0%,rgba(255,255,255,.035) 40%,rgba(255,255,255,.02) 65%,rgba(255,255,255,.06) 100%);
- -webkit-backdrop-filter:blur(22px) saturate(190%) brightness(1.08);backdrop-filter:blur(22px) saturate(190%) brightness(1.08)}
+ background-color:rgba(34,20,46,.9)}
 .side::-webkit-scrollbar{display:none}
 .side h2{margin:0 0 2px;font-size:19px}
 .tag{display:inline-block;font-size:11px;font-weight:600;border-radius:10px;padding:2px 9px;margin-bottom:8px}
@@ -489,22 +489,26 @@ let bAng=-150,bTar=-150,bDist=230,bOn=0,bWant=0;const bLit=new Set();
 svg.addEventListener('mousemove',e=>{const m=svg.getScreenCTM();if(!m)return;const q=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());const r=Math.hypot(q.x-CX,q.y-CY);
  bWant=r>R0-10&&r<R1+40?1:0;if(bWant){bTar=Math.atan2(q.y-CY,q.x-CX)*180/Math.PI;bDist=Math.max(R0+20,Math.min(R1-20,r));}});
 svg.addEventListener('mouseleave',()=>{bWant=0;});
-function beamTick(now){const on=!CALM&&!svg.classList.contains('focus')&&mode==='explore';gBeam.style.display=on?'':'none';if(!on){bOn=0;bLit.clear();gNodes.querySelectorAll('.bring').forEach(r=>{r._lv=0;r.setAttribute('opacity',0);});return;}
+/* every write goes through put(): an unchanged value is never written, so an idle map makes no DOM change and WebKit repaints nothing */
+function put(n,k,v){if(n['_'+k]===v)return;n['_'+k]=v;if(k==='display'||k==='opacityS')n.style[k==='display'?'display':'opacity']=v;else n.setAttribute(k,v);}
+let bInit=0;
+function beamTick(now){if(!bInit){bInit=1;gNodes.querySelectorAll('.bring').forEach(r=>put(r,'display','none'));}const on=!CALM&&!svg.classList.contains('focus')&&mode==='explore';put(gBeam,'display',on?'':'none');if(!on){if(bOn){bOn=0;bLit.clear();gNodes.querySelectorAll('.bring').forEach(r=>{r._lv=0;put(r,'display','none');});}return;}
+ if(!bWant&&bOn<.002){if(bOn){bOn=0;put(gBeam,'opacityS','0');gNodes.querySelectorAll('.bring').forEach(r=>{r._lv=0;put(r,'display','none');});}return;}
  bOn+=((bWant?1:0)-bOn)*.08;bAng+=(((bTar-bAng+540)%360)-180)*.12;
- gBeam.style.opacity=bOn.toFixed(3);gBeam.setAttribute('transform',`rotate(${bAng.toFixed(2)} ${CX} ${CY})`);
- pool.setAttribute('cx',(CX+bDist).toFixed(1));
+ put(gBeam,'opacityS',bOn.toFixed(2));put(gBeam,'transform',`rotate(${bAng.toFixed(1)} ${CX} ${CY})`);
+ put(pool,'cx',(CX+bDist).toFixed(0));
  Z.forEach(z=>z.mods.forEach(id=>{const[x,y]=POS[id];const ma=Math.atan2(y-CY,x-CX)*180/Math.PI;const inn=bOn>.5&&Math.abs(((ma-bAng+540)%360)-180)<BW*.8;
   /* the beam's highlight lives on its own ring, so the zones' own pulses on the disc never wipe it */
   const ring=nodeEl(id)?.querySelector('.bring');if(!ring)return;const disc=ring.previousElementSibling;
   ring._lv=(ring._lv||0)+((inn?1:0)-(ring._lv||0))*(inn?.25:.08);
-  ring.setAttribute('r',(+disc.getAttribute('r')+2.5).toFixed(1));ring.setAttribute('opacity',ring._lv<.01?0:ring._lv.toFixed(3));}));}
+  if(ring._lv<.01){put(ring,'display','none');return;}put(ring,'display','');put(ring,'r',(+disc.getAttribute('r')+2.5).toFixed(1));put(ring,'opacity',ring._lv.toFixed(2));}));}
 /* opening: the three towers of the mark unfold into the three zones */
 if(!SHOT&&!CALM){const secs=[...gSec.querySelectorAll('.sector')];secs.forEach(g=>{g.style.transformOrigin=`${CX}px ${CY}px`;g.style.transform='scale(.15) rotate(-25deg)';g.style.opacity=0;});
- const mods=[...gNodes.querySelectorAll('.node')].filter(n=>n.dataset.id!=='center');mods.forEach(n=>{n.style.opacity=0;});LBL.forEach(l=>l.t.style.opacity=0);
+ const mods=[...gNodes.querySelectorAll('.node')].filter(n=>n.dataset.id!=='center');mods.forEach(n=>{n.style.opacity=0;});LBL.forEach(l=>put(l.t,'opacityS','0'));
  setTimeout(()=>{secs.forEach((g,i)=>{g.style.transition=`transform 1s cubic-bezier(.2,.8,.2,1) ${i*.18}s, opacity .7s ease ${i*.18}s`;g.style.transform='';g.style.opacity='';});
    mods.forEach(n=>{const z=zoneOf(n.dataset.id);const zi=Z.indexOf(z);n.style.transition=`opacity .5s ease ${.7+zi*.18+Math.random()*.25}s`;n.style.opacity='';});
    setTimeout(()=>secs.forEach(g=>{g.style.transition='';g.style.transformOrigin='';}),1800);setTimeout(()=>mods.forEach(n=>n.style.transition=''),2200);},350);}
-function lifeTick(now){beamTick(now);LBL.forEach(l=>l.t.style.opacity=svg.classList.contains('focus')?0:l.sec.classList.contains('faded')?.12:1);
+function lifeTick(now){beamTick(now);LBL.forEach(l=>put(l.t,'opacityS',svg.classList.contains('focus')?'0':l.sec.classList.contains('faded')?'.12':''));
  const base=!CALM&&!svg.classList.contains('focus')&&mode==='explore';
  const cs=ST.core;const coreWant=base&&(hoverZ==='core'||FORCE==='core');
  if(coreWant){if(!cs.on||cs.ds>0){cs.t0=now;cs.ds=0;LIFE.core.reset();}cs.on=true;}else if(cs.on){cs.ds=Math.min(1,cs.ds+.03);if(cs.ds>=1){cs.on=false;}}
@@ -512,8 +516,8 @@ function lifeTick(now){beamTick(now);LBL.forEach(l=>l.t.style.opacity=svg.classL
  ['com','kno','wor'].forEach(id=>{const s=ST[id];const fromCore=coreWant;const want=base&&(fromCore||(!coreWant&&(hoverZ===id||(cur.k==='zone'&&cur.z===id)||FORCE===id)));
    if(want){if(s.ds>0){s.ds=0;s.gw=0;}s.gw=Math.min(1,s.gw+(SHOT?1:.014));s.on=true;}
    else if(s.on){s.ds=Math.min(1,s.ds+(INWARD?.02:.028));if(s.ds>=1){s.on=false;s.gw=0;}}
-   LIFE[id].g.style.display=s.on||want?'':'none';if(s.on||want)LIFE[id].draw(s.gw,s.on&&!want?s.ds:0,now);if(!s.on&&!want)s.ds=0;});
- LIFE.core.g.style.display=cs.on?'':'none';if(!cs.on)LIFE.core.setGap(0);if(cs.on)LIFE.core.draw(1,coreWant?0:cs.ds,now,ct);
+   put(LIFE[id].g,'display',s.on||want?'':'none');if(s.on||want)LIFE[id].draw(s.gw,s.on&&!want?s.ds:0,now);if(!s.on&&!want)s.ds=0;});
+ put(LIFE.core.g,'display',cs.on?'':'none');if(!cs.on)LIFE.core.setGap(0);if(cs.on)LIFE.core.draw(1,coreWant?0:cs.ds,now,ct);
  requestAnimationFrame(lifeTick);}
 let INWARD=0;
 let FORCE=null;requestAnimationFrame(lifeTick);
@@ -577,7 +581,7 @@ function petals(id){clearPetals();defs.querySelectorAll('clipPath[id^=rc]').forE
  svg.classList.add('console');
  svg.querySelectorAll('.sector').forEach(e=>e.classList.add('faded'));
  Object.keys(POS).forEach(k=>{const n=nodeEl(k);n.classList.add('faded');n.classList.remove('partner');});nodeEl('center').classList.add('faded');
- LBL.forEach(l=>l.t.style.opacity=0);
+ LBL.forEach(l=>put(l.t,'opacityS','0'));
  const KX=450,KY=272,KR=62;const show=(g,ms)=>{if(SHOT||CALM)g.classList.add('show');else setTimeout(()=>g.classList.add('show'),ms);};
  const txt=(p,x,y,t,o={})=>{const e=el('text',{x,y,'font-size':o.fs||11,'text-anchor':o.anchor||'start','font-weight':o.fw||400,'letter-spacing':o.ls||0,...(o.mono?{'font-family':MONO}:{})},p);e.textContent=t;if(o.fill)e.style.fill=o.fill;return e;};
  const brackets=(p,x,y,w,h,col)=>{const s=10;[[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]].forEach(([cx,cy,dx,dy])=>el('path',{d:`M${cx},${cy+dy*s}V${cy}H${cx+dx*s}`,fill:'none',stroke:col,'stroke-width':1.6},p));};
