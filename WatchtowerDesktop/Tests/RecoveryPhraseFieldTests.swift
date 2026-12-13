@@ -76,9 +76,10 @@ final class RecoveryPhraseFieldTests: XCTestCase {
         var submits = 0
         let (window, field) = focusedField()
         defer { window.close() }
-        let coordinator = RecoveryPhraseField.Coordinator(parent: RecoveryPhraseField(
-            text: .constant("AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"), isEnabled: true, onSubmit: { submits += 1 }
-        ))
+        let parent = RecoveryPhraseField(text: .constant("AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"), isEnabled: true) {
+            submits += 1
+        }
+        let coordinator = RecoveryPhraseField.Coordinator(parent: parent)
         field.delegate = coordinator
         field.stringValue = "AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
@@ -102,9 +103,9 @@ final class RecoveryPhraseFieldTests: XCTestCase {
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.string = "AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"
         field.stringValue = "AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"
-        let coordinator = RecoveryPhraseField.Coordinator(parent: RecoveryPhraseField(
-            text: .constant(""), isEnabled: true, onSubmit: {}
-        ))
+        let coordinator = RecoveryPhraseField.Coordinator(
+            parent: RecoveryPhraseField(text: .constant(""), isEnabled: true) {}
+        )
 
         RecoveryPhraseField.dismantleNSView(field, coordinator: coordinator)
 
@@ -118,10 +119,10 @@ final class RecoveryPhraseFieldTests: XCTestCase {
         let (window, field) = focusedField()
         defer { window.close() }
         let box = TextBox("AUHV-H5QP-4E3D")
-        let coordinator = RecoveryPhraseField.Coordinator(parent: RecoveryPhraseField(
-            text: Binding(get: { box.text }, set: { box.text = RecoveryPhrase.grouped($0) }),
-            isEnabled: true, onSubmit: {}
-        ))
+        let text = Binding(get: { box.text }, set: { box.text = RecoveryPhrase.grouped($0) })
+        let coordinator = RecoveryPhraseField.Coordinator(
+            parent: RecoveryPhraseField(text: text, isEnabled: true) {}
+        )
         field.delegate = coordinator
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.string = box.text
