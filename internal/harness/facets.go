@@ -16,8 +16,10 @@ import (
 // 2026-12-13-harness-modules-phase0 declares what can be declared without
 // an import cycle (this package sits below sessionagent, sessionfeed, chat,
 // ai and slacklive); the Codex, Claude and Ollama tasks add the methods
-// whose types move with them (today's sessionagent.Adapter, transportWiring
-// and slackLiveWiring), with Env replacing Finders and Homes. The one
+// whose types move with them (the Codex module serves sessionagent.Adapter
+// through SessionAdapter, and the hosts' own Codex seams — sessionfeed,
+// agentlog, coach and slacklive — through interfaces those hosts declare),
+// with Env replacing Finders and Homes. The one
 // method each of Feed, PlanUsage, Analytics, Coach, WorkbenchSetup and
 // SlackLive declares is provisional: a facet with no method would match
 // every module, so each names the reader it stands for, and the task that
