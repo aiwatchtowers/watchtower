@@ -34,6 +34,7 @@ struct WelcomeTourScreen: View {
         VStack(spacing: 0) {
             WelcomeTourToolbar(
                 mode: $model.mode,
+                modeEnabled: model.phase != .failed,
                 onDontShowAgain: { appState.closeWelcomeTour(dontShowAgain: true) },
                 onStart: { appState.closeWelcomeTour(dontShowAgain: false) }
             )
@@ -93,6 +94,8 @@ private let welcomeTourScreenLog = Logger(subsystem: Constants.bundleID, categor
 /// The tour's native toolbar.
 struct WelcomeTourToolbar: View {
     @Binding var mode: WelcomeTourMode
+    /// Off over the fallback: there is no map to switch.
+    var modeEnabled = true
     let onDontShowAgain: () -> Void
     let onStart: () -> Void
 
@@ -118,6 +121,7 @@ struct WelcomeTourToolbar: View {
                 ]
             )
             .fixedSize()
+            .disabled(!modeEnabled)
             Spacer(minLength: 0)
         } trailing: {
             Button("Don't show again", action: onDontShowAgain)
@@ -146,8 +150,9 @@ struct WelcomeTourFallback: View {
                 beat("Where it runs", "On your computer: the app you work in and the tower in the background.")
                 beat("How it works together", "What one module learns, the next one uses: a message becomes a task.")
             }
+            // The toolbar's Start is the screen's one primary action.
             Button("Start using Watchtower", action: onStart)
-                .buttonStyle(.kitPrimary)
+                .buttonStyle(.kitSecondary)
                 .controlSize(.small)
         }
         .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
