@@ -333,3 +333,59 @@ func TestGetPrompt_NotFound(t *testing.T) {
 	require.True(t, errors.As(err, &ve))
 	assert.Equal(t, "prompt nope not found", err.Error())
 }
+
+// TestGoalScope_GetAgentSession: on a Watchman goal chat get_agent_session
+// reads only a session of the goal's tree (spec
+// 2026-12-13-watchman-chat-session-control §3.3), by its id or its uuid; the
+// console's same call on the same session passes.
+func TestGoalScope_GetAgentSession(t *testing.T) {
+	f := newFixture(t)
+	deps := f.deps
+	deps.AgentSession = func(_ context.Context, _ *db.DB, _ int64, uuid string) (any, error) {
+		return map[string]any{"session": map[string]any{"uuid": uuid}}, nil
+	}
+	reg := tools.New(f.d)
+	for _, tl := range ReadTools(deps) {
+		require.NoError(t, reg.Register(tl))
+	}
+	target := func(text string) int64 {
+		res, err := f.d.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id)
+			VALUES (?, '2026-12-01', '2026-12-31', 'in_progress', ?)`, text, f.wb)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	session := func(target int64, uuid string) int64 {
+		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+			VALUES (?, 'claude', 'billing', '/tmp/acme', ?, ?)`, f.wb, uuid, target)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	goal, other := target("feature/billing"), target("feature/search")
+	in := session(goal, "s-1")
+	out := session(other, "s-2")
+	goalChat := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1, ContextType: db.WatchmanGoalContextType,
+		ContextID: fmt.Sprint(goal), WorkbenchID: f.wb}
+	console := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 2, ContextType: db.OrchestratorContextType,
+		ContextID: fmt.Sprint(f.wb), WorkbenchID: f.wb}
+	call := func(b tools.Binding, session string) error {
+		_, err := reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(fmt.Sprintf(`{"session":%q}`, session)), b)
+		return err
+	}
+	require.NoError(t, call(goalChat, fmt.Sprint(in)))
+	require.NoError(t, call(goalChat, "s-1"))
+	var ve *tools.ValidationError
+	err := call(goalChat, fmt.Sprint(out))
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, fmt.Sprintf("session #%d is not in this goal's sessions", out), ve.Msg)
+	err = call(goalChat, "s-2")
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, "session s-2 is not in this goal's sessions", ve.Msg)
+
+	// The console reads the same session: it is the project's.
+	require.NoError(t, call(console, fmt.Sprint(out)))
+	require.NoError(t, call(console, "s-2"))
+}

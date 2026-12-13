@@ -76,6 +76,9 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if a.Session == "" {
 					return nil, &tools.ValidationError{Msg: "session is required"}
 				}
+				if err := goalSessionScope(ctx, d, b, a.Session); err != nil {
+					return nil, err
+				}
 				uuid, err := agentSessionUUID(ctx, d, wb, a.Session)
 				if err != nil {
 					return nil, err
@@ -179,6 +182,68 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 	}
 	a.Days = min(a.Days, maxReportDays)
 	return workbenchOf(d, b, a.WorkbenchID)
+}
+
+// goalSessionScope is get_agent_session's scope on a Watchman goal chat
+// (GoalTargetID != 0, spec 2026-12-13-watchman-chat-session-control §3.3):
+// the session, by its id or its uuid, must be in the goal's session tree.
+// Every other binding passes.
+func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, session string) error {
+	if b.GoalTargetID == 0 {
+		return nil
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("reading the goal's sessions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	refusal := &tools.ValidationError{Msg: "session " + session + " is not in this goal's sessions"}
+	if id, perr := strconv.ParseInt(session, 10, 64); perr == nil {
+		refusal.Msg = fmt.Sprintf("session #%d is not in this goal's sessions", id)
+		in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, id)
+		if err != nil {
+			return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
+		}
+		if !in {
+			return refusal
+		}
+		return nil
+	}
+	ids, err := sessionIDsOf(ctx, tx, session)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, id)
+		if err != nil {
+			return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
+		}
+		if in {
+			return nil
+		}
+	}
+	return refusal
+}
+
+// sessionIDsOf is the ids of the sessions whose agent session is uuid.
+func sessionIDsOf(ctx context.Context, tx *sql.Tx, uuid string) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE claude_session_id = ?`, uuid)
+	if err != nil {
+		return nil, fmt.Errorf("reading session %s: %w", uuid, err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading session %s: %w", uuid, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading session %s: %w", uuid, err)
+	}
+	return ids, nil
 }
 
 // agentSessionUUID is get_agent_session's session: a uuid as given, or the

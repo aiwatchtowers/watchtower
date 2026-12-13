@@ -186,3 +186,45 @@ func TestOrchestratorTools_OtherWorkbenchNotFound(t *testing.T) {
 		}
 	}
 }
+
+// TestResultsFenced_Watchman: the Watchman goal chat's read results reach the
+// model inside the untrusted-data envelope too (spec
+// 2026-12-13-watchman-chat-session-control §3.4): a session's report is data.
+func TestResultsFenced_Watchman(t *testing.T) {
+	database := seedDB(t)
+	folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := database.CreateWorkbench("acme-web", folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, err := database.CreateTarget(db.Target{
+		Text: "Ship billing", Status: "in_progress", Priority: "high", Ownership: "mine",
+		SourceType: "manual", WorkbenchID: sql.NullInt64{Int64: wb, Valid: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 'billing', ?, 's-1', ?)`, wb, folder, goal); err != nil {
+		t.Fatal(err)
+	}
+	binding := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1, ContextType: db.WatchmanGoalContextType,
+		ContextID: fmt.Sprint(goal), WorkbenchID: wb}
+	cs := newChatSession(t, database, consoleRegistry(t, database), binding)
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "get_agent_session", Arguments: map[string]any{"session": "s-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := textContent(t, res)
+	if res.IsError {
+		t.Fatal(text)
+	}
+	lines := strings.Split(text, "\n")
+	if !strings.HasPrefix(lines[0], "<<<UNTRUSTED DATA get_agent_session result id=") ||
+		!strings.HasPrefix(lines[len(lines)-1], "<<<END UNTRUSTED DATA id=") {
+		t.Fatalf("get_agent_session result is not in one envelope:\n%s", text)
+	}
+}
