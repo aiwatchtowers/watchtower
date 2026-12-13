@@ -268,6 +268,25 @@ func (db *DB) EndBrowserGrant(ctx context.Context, askID int64, at time.Time) er
 	return nil
 }
 
+// EndBrowserGrantWithdrawingAsk ends askID's grant and, in the same
+// transaction, withdraws the ask (WithdrawnByAgent) while it is still open
+// in workbench workbenchID: an ended grant never leaves an ask waiting for
+// nothing, and a failure leaves both as they were. An answered (or
+// otherwise closed) ask keeps its status and answer.
+func (db *DB) EndBrowserGrantWithdrawingAsk(workbenchID, askID int64, at time.Time) error {
+	return db.WithTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE browser_grants SET ended_at = ? WHERE ask_id = ? AND ended_at IS NULL`,
+			browserStamp(at), askID); err != nil {
+			return fmt.Errorf("ending browser grant of ask #%d: %w", askID, err)
+		}
+		if _, err := tx.Exec(`UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = ?, withdrawn_at = `+askNowSQL+`
+			WHERE id = ? AND project_id = ? AND status = 'open'`, WithdrawnByAgent, askID, workbenchID); err != nil {
+			return fmt.Errorf("withdrawing ask #%d: %w", askID, err)
+		}
+		return nil
+	})
+}
+
 // InsertBrowserSigninTx records askID, a browser_login sign-in ask, inside
 // tx, the transaction that inserts it: the ask is never visible without its
 // row, so it is owner-only from the start (IsBrowserGrantAsk).

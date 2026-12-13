@@ -19,7 +19,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** `browser_open` honours only the `browser_grants` row whose `server_instance` is this server process's random id. `browser_close`, the MCP server exiting (`Server.Close`) or the session ending marks the row ended and stops the browser. `Server.Close` withdraws a grant ask the owner has not answered yet and leaves an answered one (status and answer) as it is. A restarted server or a new run files a new ask; an old answer never starts a browser.
+**Observable:** `browser_open` honours only the `browser_grants` row whose `server_instance` is this server process's random id. `browser_close`, the MCP server exiting (`Server.Close`) or the session ending marks the row ended and stops the browser. `Server.Close` withdraws a grant ask the owner has not answered yet, in the transaction that ends its grant (a failure leaves both as they were), and leaves an answered one (status and answer) as it is. A restarted server or a new run files a new ask; an old answer never starts a browser.
 
 **Why locked:** The owner grants access for one run (D5). A grant that outlives its server would let a later, unrelated run use it.
 
@@ -33,7 +33,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** A grant covers a registrable domain and its subdomains; an IP address is refused, only default ports pass. `browser_navigate` to a host outside the grant (an IP literal included) is refused before the child sees it. After every tool the URL of every tab is checked through the tab list (no page JavaScript); a tab off the grant, with an empty URL, or with a title or URL that cannot be read safely goes to `about:blank`, and the tool returns an error naming the host with an audit row `ok=0`. A tab list that cannot be shown complete (a line that is no tab, tabs out of order, a tab line outside the list, an Open tabs section that disagrees) is unknown: the current tab goes to `about:blank`, and a list still unreadable after that stops the browser. Every child of a grant (the headless browser, the sign-in window, the reload after Done) starts with Chrome's `--host-resolver-rules` resolving only the granted domains and their subdomains; a grant never widens while a child runs. A crash recovery returns only to a page the grant check passed.
+**Observable:** A grant covers a registrable domain and its subdomains; an IP address is refused, only default ports pass. `browser_navigate` to a host outside the grant (an IP literal included) is refused before the child sees it. After every tool the URL of every tab is checked through the tab list (no page JavaScript); a tab off the grant, with an empty URL, or with a title or URL that cannot be read safely goes to `about:blank`, and the tool returns an error naming the host with an audit row `ok=0`. A tab list that cannot be shown complete (a line that is no tab, tabs out of order, a tab line outside the list, an Open tabs section that disagrees) is unknown: the current tab goes to `about:blank`, and a list still unreadable after that stops the browser. Every child of a grant (the headless browser, the sign-in window, the reload after Done) starts with Chrome's `--host-resolver-rules` resolving only the granted domains and their subdomains, and `--no-proxy-server`; a grant never widens while a child runs. An IP literal skips the rules and is refused in a tab and a navigation only. A Mac that needs a proxy to reach the web cannot use the agent browser in v1. A `](` in a dialog message or the page title leaves a complete list readable unless the line is shaped like a split tab line's tail. A crash recovery returns only to a page the grant check passed.
 
 **Why locked:** `--allowed-origins` of `@playwright/mcp` is not a security boundary and ignores redirects; this check is the boundary (D4).
 
@@ -49,6 +49,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/agentbrowser/session_test.go::TestBROWSER02_IPLiteralsRefused`
 - `internal/agentbrowser/child_test.go::TestBROWSER02_RecoveryNeverReturnsToAnUncheckedPage`
 - `internal/agentbrowser/tools_test.go::TestBROWSER02_LayerVerifiesThePageRecoveryReturnsTo`
+- `internal/agentbrowser/tools_test.go::TestBROWSER02_DialogTextKeepsTheTabListReadable`
 
 **Locked since:** 2026-12-13
 
@@ -100,7 +101,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_MultiLineTitleFailsClosed` — a tab list that cannot be shown complete is unknown and fails closed (F4).
 - 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_ChildResolvesOnlyGrantedDomains` — the child's Chrome resolves only the granted domains (F3).
 - 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_GrantChildrenResolveOnlyItsDomains` — every child of a grant gets its domains, and the grant cannot widen mid-child (F3).
-- 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_IPLiteralsRefused` — IP literals, which skip the resolver rules, are refused (F3).
+- 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_IPLiteralsRefused` — an IP literal, which skips the resolver rules, is refused as a grant, in a navigation and in a tab (not as a subresource or WebSocket: v1 limit) (F3).
 - 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_RecoveryNeverReturnsToAnUncheckedPage` — nothing the child answers moves the crash recovery's page (F9).
 - 2026-12-13 (final review): BROWSER-02 guard added `TestBROWSER02_LayerVerifiesThePageRecoveryReturnsTo` — only a page the grant check passed becomes the recovery's page (F9).
 - 2026-12-13 (final review): BROWSER-04 Observable widened to the sign-in window's ask (migration 00231 `browser_sign_ins`) (F6).
@@ -108,3 +109,6 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - 2026-12-13 (final review): BROWSER-04 guard added `TestBROWSER04_TwinParksSignin` — the twin parks a sign-in ask before any model call (F6).
 - 2026-12-13 (final review): BROWSER-04 guard added `TestBROWSER04_SigninCheckErrorFailsClosed` — a failed sign-in check never reaches the decider (F6).
 - 2026-12-13 (final review): BROWSER-04 guard added `TestIsBrowserGrantAsk` — the owner-only check matches grant and sign-in asks and nothing else (F6).
+- 2026-12-13 (final review adjudication): BROWSER-02 Observable adds `--no-proxy-server` (a proxy resolves names past the rules); `TestBROWSER02_ChildResolvesOnlyGrantedDomains` now asserts it (strengthened).
+- 2026-12-13 (final review adjudication): BROWSER-02 guard added `TestBROWSER02_DialogTextKeepsTheTabListReadable` — a `](` in a dialog message or the page title keeps a complete list readable; a tab-tail-shaped line there still fails closed.
+- 2026-12-13 (final review adjudication): BROWSER-01 `TestBROWSER01_GrantEndsWithTheBrowser` gains the subtest "server exit when withdrawing the ask fails" — the grant's end and the ask's withdraw are one transaction (strengthened); db `TestEndBrowserGrantWithdrawingAsk` covers the write.

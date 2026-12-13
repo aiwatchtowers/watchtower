@@ -461,6 +461,18 @@ func TestBROWSER01_GrantEndsWithTheBrowser(t *testing.T) {
 		assert.Equal(t, "withdrawn", ts.askStatus(t, id), "the owner is not left an ask that waits for nothing")
 		assert.Empty(t, ts.st.starts(t))
 	})
+	t.Run("server exit when withdrawing the ask fails", func(t *testing.T) {
+		ts := newTestServer(t, nil)
+		ts.call(t, toolOpen, openArgs("example.com"))
+		id := ts.lastAsk(t)
+		_, err := ts.d.Exec(`CREATE TRIGGER fail_withdraw BEFORE UPDATE OF status ON owner_asks
+			BEGIN SELECT RAISE(ABORT, 'withdraw refused'); END`)
+		require.NoError(t, err)
+		ts.Close()
+		assert.False(t, ts.ended(t, id), "one transaction: the grant row is not ended without the withdraw")
+		assert.Equal(t, "open", ts.askStatus(t, id))
+		assert.Empty(t, ts.st.starts(t))
+	})
 }
 
 // assertNoOutputFiles fails when dir still holds a result file.

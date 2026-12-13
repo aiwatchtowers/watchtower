@@ -310,7 +310,7 @@ func Tools() []Tool {
 			props{"text": str, "textGone": str, "time": props{"type": "number"}}, nil, passthrough("browser_wait_for", clampWait)),
 		newTool(dialogTool, "Accept or dismiss the open dialog (alert, confirm, prompt); prompt_text answers a prompt."+passthroughNote,
 			props{"accept": boolean, "prompt_text": str}, []string{"accept"}, passthrough("browser_handle_dialog", dialogArgs)),
-		newTool("browser_network", "Requests since the page loaded: xhr/fetch plus failed requests, static adds the rest (no finer type filter). Images, fonts, CSS, scripts and analytics left out; requests the grant blocked are only counted. body adds each response body, cut at 64 KB.",
+		newTool("browser_network", "Requests since the page loaded: xhr/fetch plus failed requests, static adds the rest (no finer type filter). Images, fonts, CSS, scripts and analytics left out; requests the grant blocked are only counted unless static. body adds each response body, cut at 64 KB.",
 			props{"url_contains": str, "static": boolean, "body": boolean, "max": integer}, nil, (*Layer).network),
 		newTool("browser_eval", "Run JavaScript in the page (an expression or () => ...); returns its JSON result.",
 			props{"js": str}, []string{"js"}, (*Layer).eval),
@@ -390,8 +390,9 @@ func parseTabs(text string) (current string, urls []string) {
 //   - every line of the Result section is a tab line, numbered 0, 1, ...
 //     in order (blank lines only at its end);
 //   - after it, a tab line or a "](" (the tail of a split tab line) only
-//     in one "Open tabs" section listing the same URLs; no second Result
-//     or Error section.
+//     in one "Open tabs" section listing the same URLs (in the Modal state
+//     and Page sections, which carry page text, only a "](" line ending
+//     in ")"); no second Result or Error section.
 func parseTabList(text string) (current int, urls []string) {
 	body, ok := strings.CutPrefix(text, "### Result\n")
 	if !ok {
@@ -451,13 +452,28 @@ func tailConsistent(rest string, urls []string) bool {
 			}
 			continue
 		}
+		// A dialog message (Modal state) or the page title (Page) is page
+		// text that may hold "](" on its own: there only a line shaped like
+		// a split tab line's tail, ending "](<url>)", is a sign of a
+		// missed tab. A Modal state line ends "can be handled by <tool>",
+		// never ")". Elsewhere any "](" counts.
+		textual := title == "Modal state" || title == "Page"
 		for _, line := range strings.Split(content, "\n") {
-			if tabLine.MatchString(line) || strings.Contains(line, "](") {
+			if tabLine.MatchString(line) {
+				return false
+			}
+			if strings.Contains(line, "](") && (!textual || tabTailShaped(line)) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// tabTailShaped reports whether line could end a tab line split by a line
+// break in its title: "](" and a ")" at the end (a crashed mark aside).
+func tabTailShaped(line string) bool {
+	return strings.Contains(line, "](") && strings.HasSuffix(strings.TrimSuffix(line, " [crashed]"), ")")
 }
 
 // tabURL is the URL of one tab line, "" when the line is ambiguous or the

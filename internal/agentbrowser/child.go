@@ -304,12 +304,13 @@ func childEnv(env []string) []string {
 
 // hostResolverRules is Chrome's --host-resolver-rules for domains: every
 // host name fails to resolve but a granted domain and its subdomains. A
-// page can then reach no other host by name, whatever request it makes
-// (a WebSocket, a beacon, a prefetch, a service worker), which
-// --allowed-origins' request routing does not see. An IP literal skips
-// name resolution; the layer refuses one in the tab (a grant is never an
-// IP), but a subresource or WebSocket to an IP literal still leaves (v1
-// limit, see the feature note).
+// page then reaches no other host by name (a WebSocket, a beacon, a
+// prefetch, a service worker), which --allowed-origins' request routing
+// does not see. The rules hold only with no proxy (launchConfig passes
+// --no-proxy-server: a proxy resolves names itself). An IP literal skips
+// name resolution: the layer refuses one in a tab and in a navigation (a
+// grant is never an IP), but a subresource or WebSocket to an IP literal
+// still leaves (v1 limit, see the feature note).
 func hostResolverRules(domains []string) string {
 	rules := []string{"MAP * ~NOTFOUND"}
 	for _, d := range domains {
@@ -321,9 +322,13 @@ func hostResolverRules(domains []string) string {
 // launchConfig is the @playwright/mcp config a child of opts starts with
 // (--config): Chrome's launch flags, which the CLI has no option for and
 // the child's PLAYWRIGHT_MCP_* environment cannot carry (childEnv strips it).
+// --no-proxy-server keeps Chrome off the system proxy, which would resolve
+// names past the rules (an IP-literal proxy) or break every page (a named
+// one): a Mac that needs a proxy to reach the web cannot use the agent
+// browser in v1.
 func launchConfig(opts Options) []byte {
 	cfg := map[string]any{"browser": map[string]any{"launchOptions": map[string]any{
-		"args": []string{"--host-resolver-rules=" + hostResolverRules(opts.Domains)},
+		"args": []string{"--host-resolver-rules=" + hostResolverRules(opts.Domains), "--no-proxy-server"},
 	}}}
 	raw, _ := json.Marshal(cfg) // strings only: never fails
 	return raw

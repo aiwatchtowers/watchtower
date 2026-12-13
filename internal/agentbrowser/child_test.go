@@ -47,7 +47,8 @@ func TestLaunchArgs(t *testing.T) {
 }
 
 // BROWSER-02 / final review F3: the child resolves only the grant's
-// domains. Chrome gets --host-resolver-rules through the @playwright/mcp
+// domains. Chrome gets --host-resolver-rules and --no-proxy-server (the
+// system proxy would resolve names itself) through the @playwright/mcp
 // config, a 0600 temp file held while the child runs and removed on stop;
 // with no domain nothing resolves.
 func TestBROWSER02_ChildResolvesOnlyGrantedDomains(t *testing.T) {
@@ -74,8 +75,8 @@ func TestBROWSER02_ChildResolvesOnlyGrantedDomains(t *testing.T) {
 		} `json:"browser"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &cfg))
-	assert.Equal(t, []string{"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE example.com, EXCLUDE *.example.com"},
-		cfg.Browser.LaunchOptions.Args)
+	assert.Equal(t, []string{"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE example.com, EXCLUDE *.example.com", "--no-proxy-server"},
+		cfg.Browser.LaunchOptions.Args, "no proxy: a proxy resolves names itself, past the rules")
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())

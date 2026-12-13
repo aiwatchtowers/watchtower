@@ -57,6 +57,7 @@ Worktrees of one repository share one browser registration. Turning it on for on
 - **The agent says it waits for an ask.** Answer the ask on the Mac or the phone.
 - **A site shows a login page after a cookie import.** Some sites reject copied cookies. Let the agent open the sign-in window and sign in there.
 - **"is a shared-hosting suffix".** The agent asked for a whole shared host such as `github.io`. Grant the site's own subdomain in **Other**.
+- **Every page fails to load on a network that needs a proxy.** The agent browser never uses a proxy, so it cannot reach the web through one yet.
 - **"Keychain access refused".** You refused the macOS prompt. The run goes on without Chrome cookies.
 
 ## Related

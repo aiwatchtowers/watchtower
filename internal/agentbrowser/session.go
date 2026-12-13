@@ -730,13 +730,16 @@ func (s *Server) Close() {
 }
 
 // endPendingGrant ends a grant no browser runs on and withdraws its ask
-// while the owner has not answered it: an unanswered ask of an ended grant
-// would wait for nothing. An answered ask keeps its answer.
+// while the owner has not answered it, in one transaction: an unanswered
+// ask of an ended grant would wait for nothing, and a failure leaves the
+// row and the ask as they were (this instance still holds the grant ended:
+// no other instance honours it). An answered ask keeps its answer.
 func (s *Server) endPendingGrant(askID int64) {
-	s.endGrant(askID)
-	err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, askID, db.WithdrawnByAgent)
-	if err != nil && !errors.Is(err, db.ErrAskNotOpen) {
-		s.logf("withdrawing grant ask #%d: %s", askID, errKind(err))
+	s.mu.Lock()
+	s.ended[askID] = true
+	s.mu.Unlock()
+	if err := s.cfg.DB.EndBrowserGrantWithdrawingAsk(s.cfg.WorkbenchID, askID, s.now()); err != nil {
+		s.logf("ending the pending grant of ask #%d: %s", askID, errKind(err))
 	}
 }
 

@@ -209,7 +209,9 @@ func (s *Server) pendingGrant(ctx context.Context) (db.BrowserGrant, bool, error
 	ended := s.ended[g.AskID]
 	s.mu.Unlock()
 	if ended {
-		s.endGrant(g.AskID) // once more; it is never honoured either way
+		// Once more, with its ask if still open: an earlier end failed.
+		// It is never honoured either way.
+		s.endPendingGrant(g.AskID)
 		return g, false, nil
 	}
 	return g, true, nil
