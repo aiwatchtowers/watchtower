@@ -84,7 +84,7 @@ A session's **home channels** are `bench`, `target:<id>` for its target and each
 ### 4.3 Claims
 
 `claim(key, release?, note?, reason)` — write tool, workbench surface only.
-- `key`: 1–120 runes, case-folded, e.g. `migration:00230`, `file:cmd/actions_registry.go`. No path validation (it is a label).
+- `key`: 1–120 runes, case-folded, e.g. `migration:00232`, `file:cmd/actions_registry.go`. No path validation (it is a label).
 - Take: inserts `(workbench_id, key)`; a held key is refused `held_by: #<id> “<title>” since <time> — <note>`. Taking a key the caller already holds is a no-op success.
 - Release: `release: true` deletes the caller's own claim; releasing another session's claim is refused `not_yours`.
 - **Released automatically** when the holder calls `finish_session`, when the holder session is deleted, and by the daemon when the holder has no live run and its `agent_state_at` (the hook-written activity time; a resume does not move it) is older than 24 h (`stale`). The claim's own age never matters: a long-lived claim of an active session stays.
@@ -140,7 +140,7 @@ A session's **home channels** are `bench`, `target:<id>` for its target and each
 
 ## 5. Data
 
-Migration `00230_agent_bus.sql` (number taken at implementation time), mirrored in `schema.sql`, `TestAllTablesExist`, the schema golden and the Swift test schema:
+Migration `00232_agent_bus.sql` (number taken at implementation time), mirrored in `schema.sql`, `TestAllTablesExist`, the schema golden and the Swift test schema:
 
 - `channel_posts(id INTEGER PK, workbench_id FK projects ON DELETE CASCADE, channel TEXT NOT NULL, from_session_id FK terminal_sessions ON DELETE SET NULL, text TEXT NOT NULL, created_at)`; index `(workbench_id, channel, id)`.
 - `channel_cursors(session_id FK terminal_sessions ON DELETE CASCADE, channel TEXT, last_id INTEGER NOT NULL, PRIMARY KEY(session_id, channel))`.
