@@ -26,6 +26,8 @@ struct ChatComposerTextInput: View {
     var focusRequest: UUID?
     /// Each new value pastes the clipboard into the field (the paperclip's "Paste …" item, #2201 §4).
     var pasteRequest: UUID?
+    /// The field's chips (#2833); the Mac's view takes them up in T3.
+    var wiring: ComposerFieldWiring?
     let onSubmit: () -> Void
 
     /// The placeholder sits over the text view's first glyph (its line padding plus a point).

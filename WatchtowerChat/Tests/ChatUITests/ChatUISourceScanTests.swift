@@ -114,7 +114,8 @@ final class ChatUISourceScanTests: XCTestCase {
             "Platform/macOS/ChatComposerTextInput.swift",
             "Platform/macOS/ComposerFileInput.swift",
             "Platform/macOS/AppActivation.swift",
-            "Platform/iOS/ComposerTextField.swift",
+            "Platform/iOS/PhoneComposerTextView.swift",
+            "Platform/iOS/ComposerChipSheet.swift",
             "Platform/iOS/PastingUITextView.swift",
             "Platform/iOS/PhoneComposerFileInput.swift",
             "Platform/iOS/PhoneAppActivation.swift"

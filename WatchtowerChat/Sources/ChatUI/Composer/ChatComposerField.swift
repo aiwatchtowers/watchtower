@@ -85,6 +85,17 @@ public struct ChatComposerFieldConfig {
     }
 }
 
+/// What the platform text view needs of the field's chips (#2833 §4.2): the state, the surface's binding, the last
+/// outside write the field took in (an `.append` keeps the undo stack, D12), and whether pastes go to the model
+/// (`inlinePastes`) and the surface takes files (the over-limit attach, D13).
+struct ComposerFieldWiring {
+    let state: Binding<ComposerFieldState>
+    let bound: Binding<String>
+    let outside: ComposerFieldState.ExternalResult
+    let inlinePastes: Bool
+    let canAttach: Bool
+}
+
 /// The one input row every chat uses, on the Mac and the phone: the attachment notices and chips, the paperclip,
 /// the field (the platform's text view), dictation (`ChatComposerServices`) and the round Send/Stop. It holds no
 /// model: it edits its binding and calls its closures.
@@ -123,6 +134,8 @@ public struct ChatComposerField: View {
     /// The field's chips over `text` (#2833 §4.2): the text view shows its `display`, the binding gets the
     /// expanded text.
     @State private var fieldState: ComposerFieldState
+    /// The last outside write the field took in (`external`): the text view appends an `.append` undoably (D12).
+    @State private var outsideWrite: ComposerFieldState.ExternalResult = .none
     /// The over-limit attach is on its way: its link hides, so a second click sends no second file.
     @State private var attachingOverLimit = false
     /// The U1 reason after a refused drop or paste; cleared on the next accepted one.
@@ -224,8 +237,9 @@ public struct ChatComposerField: View {
             row
         }
         .onChange(of: text) { _, bound in
-            // The input reads `display` back; T3/T4 apply an `.append` undoably instead.
-            _ = fieldState.external(bound: bound)
+            // The input reads `display` back, and `outsideWrite` says how to apply it.
+            let result = fieldState.external(bound: bound)
+            if result != .none { outsideWrite = result }
         }
         .onChange(of: config.effectiveChipsKey) { _, key in
             fieldState.follow(key: key, bound: text, cache: .shared)
@@ -285,6 +299,8 @@ public struct ChatComposerField: View {
             autoFocus: config.autoFocus,
             focusRequest: config.focusRequest,
             pasteRequest: pasteRequest,
+            wiring: ComposerFieldWiring(state: $fieldState, bound: $text, outside: outsideWrite,
+                                        inlinePastes: config.inlinePastes, canAttach: pastableData != nil),
             onSubmit: submit
         )
     }

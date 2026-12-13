@@ -688,6 +688,7 @@ final class InboxTuneSheetTests: XCTestCase {
 
     func testForeignTurnShowsNoDeadStop() {
         XCTAssertTrue(InboxTuneSession.fieldConfig.stopOnlyWhenActive)
+        XCTAssertEqual(InboxTuneSession.fieldConfig.chipsKey, "phone.tune", "the Tune field keeps its chips (#2833 D8)")
         XCTAssertEqual(InboxTuneSession.fieldConfig.placeholder, "Tell me what to change…")
         XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: true, sendWhileStreaming: false, canSend: false, canStop: false,
                                                   stopOnlyWhenActive: InboxTuneSession.fieldConfig.stopOnlyWhenActive),

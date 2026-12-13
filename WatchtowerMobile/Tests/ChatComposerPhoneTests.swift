@@ -1,0 +1,364 @@
+@testable import ChatUI
+import Observation
+import QuartzCore
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import XCTest
+
+/// The phone's composer field (#2833 §4.7), through the real `ChatComposerField` in a window: a long paste or long
+/// link becomes a chip (the binding keeps the expanded text), an image paste is as before, the real caret reaches
+/// the picker, Return continues a list, one Backspace removes a chip, and every edit the field makes itself is one
+/// undo step (shake to undo). A named pasteboard keeps the tests off the general one.
+@MainActor
+final class ChatComposerPhoneTests: XCTestCase {
+    @Observable
+    final class Box {
+        var text = ""
+        var cursor: (String, Int)?
+        var pasted: [String] = []
+
+        func report(_ text: String, _ caret: Int) {
+            cursor = (text, caret)
+        }
+    }
+
+    private struct Host: View {
+        @Bindable var box: Box
+        let key: String
+        let takesFiles: Bool
+
+        var body: some View {
+            ChatComposerField(
+                text: $box.text, isStreaming: false,
+                config: ChatComposerFieldConfig(placeholder: "Message", chipsKey: key),
+                onSend: {},
+                onPasteData: takesFiles ? { _, name in box.pasted.append(name); return true } : nil,
+                onCursorChange: box.report
+            )
+        }
+    }
+
+    private var pasteboard: UIPasteboard!
+    private var window: UIWindow?
+    private var key = ""
+
+    override func setUp() {
+        super.setUp()
+        pasteboard = UIPasteboard.withUniqueName()
+        key = "test.phone.\(UUID().uuidString)"
+    }
+
+    override func tearDown() {
+        if let pasteboard { UIPasteboard.remove(withName: pasteboard.name) }
+        pasteboard = nil
+        window?.isHidden = true
+        window?.rootViewController = nil
+        window = nil
+        ComposerChipsCache.shared.remove(key)
+        super.tearDown()
+    }
+
+    /// `n` lines of log.
+    private func log(_ lines: Int) -> String {
+        (1...lines).map { "2026-12-12 10:00:\($0) acme worker: step \($0) done" }.joined(separator: "\n")
+    }
+
+    private func host(_ box: Box, takesFiles: Bool = true) throws -> PhoneComposerUITextView {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        window.rootViewController = UIHostingController(rootView: Host(box: box, key: key, takesFiles: takesFiles))
+        window.makeKeyAndVisible()
+        self.window = window
+        var found: PhoneComposerUITextView?
+        XCTAssertTrue(pump { found = Self.find(in: window); return found != nil }, "the field's text view shows")
+        let view = try XCTUnwrap(found)
+        view.pasteboard = pasteboard
+        return view
+    }
+
+    private static func find(in view: UIView) -> PhoneComposerUITextView? {
+        if let view = view as? PhoneComposerUITextView { return view }
+        for child in view.subviews {
+            if let found = find(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// Turns the main run loop without waiting until `until` holds, at most 20 turns.
+    @discardableResult
+    private func pump(until: () -> Bool = { false }) -> Bool {
+        for _ in 0..<20 {
+            if until() { return true }
+            CATransaction.flush()
+            RunLoop.main.run(mode: .default, before: .distantPast)
+        }
+        return until()
+    }
+
+    private func editor(_ view: PhoneComposerUITextView) throws -> PhoneComposerEditor {
+        try XCTUnwrap(view.delegate as? PhoneComposerEditor)
+    }
+
+    private func pasteChip(_ view: PhoneComposerUITextView, _ text: String) {
+        pasteboard.string = text
+        view.paste(nil)
+        pump()
+    }
+
+    // MARK: - Paste
+
+    func testPhoneLongPasteBecomesChip() throws {
+        let box = Box()
+        let view = try host(box)
+        pasteChip(view, log(20))
+
+        XCTAssertEqual(view.text, "[Pasted text #1 +20 lines]")
+        XCTAssertEqual(box.text, log(20), "the binding holds the expanded text")
+        let pill = view.textStorage.attribute(.backgroundColor, at: 1, effectiveRange: nil)
+        XCTAssertNotNil(pill, "the label is drawn as a pill")
+    }
+
+    func testPhoneLinkPasteBecomesChip() throws {
+        let box = Box()
+        let view = try host(box)
+        let url = "https://docs.example.com/acme/runbooks/deploy-and-rollback?tab=steps"
+        pasteChip(view, url)
+
+        XCTAssertTrue(view.text.hasPrefix("[Link #1: "), view.text)
+        XCTAssertEqual(box.text, url)
+    }
+
+    func testPhoneShortPasteStaysText() throws {
+        let box = Box()
+        let view = try host(box)
+        pasteChip(view, "short note")
+
+        XCTAssertEqual(view.text, "short note")
+        XCTAssertEqual(box.text, "short note")
+    }
+
+    /// An image goes where it always went: `onPasteImages` → `onPasteData` as "Pasted image.png", no chip, no text.
+    func testPhoneImagePasteUnchanged() throws {
+        let box = Box()
+        let view = try host(box)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        pasteboard.setData(try XCTUnwrap(image.pngData()), forPasteboardType: UTType.png.identifier)
+
+        view.paste(nil)
+        XCTAssertTrue(pump { box.pasted.count == 1 })
+
+        XCTAssertEqual(box.pasted, ["Pasted image.png"])
+        XCTAssertEqual(view.text, "")
+        XCTAssertEqual(box.text, "")
+        XCTAssertNil(ComposerChipsCache.shared.chips(for: key), "an image makes no chip")
+    }
+
+    // MARK: - Caret, Return, Backspace
+
+    func testPhoneReportsRealCaret() throws {
+        let box = Box()
+        let view = try host(box)
+        box.text = "ab cd"
+        XCTAssertTrue(pump { view.text == "ab cd" })
+
+        view.selectedRange = NSRange(location: 2, length: 0)
+
+        XCTAssertEqual(box.cursor?.0, "ab cd")
+        XCTAssertEqual(box.cursor?.1, 2)
+    }
+
+    func testPhoneReturnContinuesList() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("1. a")
+        pump()
+
+        view.insertText("\n")
+        pump()
+
+        XCTAssertEqual(view.text, "1. a\n2. ")
+        XCTAssertEqual(box.text, "1. a\n2. ")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 8, length: 0))
+    }
+
+    /// The picker opens on the `@` before the caret; Return still continues the list (Send stays on the button).
+    func testPhoneReturnContinuesListWithPickerOpen() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("- see @al")
+        pump()
+        XCTAssertEqual(box.cursor?.0, "- see @al", "the picker reads the query before the caret")
+
+        view.insertText("\n")
+        pump()
+
+        XCTAssertEqual(box.text, "- see @al\n- ")
+    }
+
+    func testPhoneReturnOffListIsPlainNewline() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("hello")
+        view.insertText("\n")
+        pump()
+
+        XCTAssertEqual(box.text, "hello\n")
+    }
+
+    func testPhoneBackspaceRemovesChipWhole() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("see ")
+        pasteChip(view, log(20))
+        XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]")
+
+        view.deleteBackward()
+        pump()
+
+        XCTAssertEqual(view.text, "see ")
+        XCTAssertEqual(box.text, "see ")
+    }
+
+    // MARK: - Over the limit
+
+    func testPhoneOverLimitShowsAttachOnlyWithPasteData() throws {
+        let big = (1...40).map { _ in String(repeating: "x", count: 1_000) }.joined(separator: "\n")
+        var state = ComposerFieldState(bound: "")
+        guard case .chip(let label) = state.paste(text: big, inlinePastes: false) else {
+            return XCTFail("a long paste is a chip")
+        }
+        _ = state.edited(display: label)
+        XCTAssertEqual(state.overLimitChip, 1)
+        let takes: (Data, String) async -> Bool = { _, _ in true }
+        func wiring(_ canAttach: Bool) -> ComposerFieldWiring {
+            ComposerFieldWiring(state: .constant(state), bound: .constant(big), outside: .none,
+                                inlinePastes: false, canAttach: canAttach)
+        }
+
+        XCTAssertTrue(ChatComposerTextInput.canAttach(1, wiring: wiring(true), onPasteData: takes))
+        XCTAssertFalse(ChatComposerTextInput.canAttach(1, wiring: wiring(true), onPasteData: nil))
+        XCTAssertFalse(ChatComposerTextInput.canAttach(1, wiring: wiring(false), onPasteData: takes))
+        XCTAssertFalse(ChatComposerTextInput.canAttach(2, wiring: wiring(true), onPasteData: takes))
+
+        let chip = try XCTUnwrap(state.chips.payloads[1])
+        XCTAssertEqual(ComposerChipSheet.actions(for: chip, canAttach: true), [.expand, .copy, .remove, .attach])
+        XCTAssertEqual(ComposerChipSheet.actions(for: chip, canAttach: false), [.expand, .copy, .remove])
+    }
+
+    func testPhoneLinkSheetOffersOpen() throws {
+        var state = ComposerFieldState(bound: "")
+        _ = state.paste(text: "https://docs.example.com/acme/runbooks/deploy-and-rollback?tab=steps", inlinePastes: false)
+        let chip = try XCTUnwrap(state.chips.payloads[1])
+        XCTAssertEqual(ComposerChipSheet.actions(for: chip, canAttach: false), [.open, .expand, .copy, .remove])
+    }
+
+    // MARK: - Undo (carry items 1–3)
+
+    /// Attach as file takes the label out as one undo step (carry 1).
+    func testPhoneAttachRemovalIsUndoable() async throws {
+        let box = Box()
+        let view = try host(box)
+        let big = (1...40).map { _ in String(repeating: "x", count: 1_000) }.joined(separator: "\n")
+        pasteChip(view, big)
+        let label = view.text ?? ""
+
+        try await editor(view).attach(1) { _, _ in true }
+        pump()
+        XCTAssertEqual(view.text, "")
+        XCTAssertEqual(box.text, "")
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, label)
+        XCTAssertEqual(box.text, big)
+    }
+
+    /// An outside append (dictation) is one undo step that leaves the owner's typing undoable before it (carry 1).
+    func testPhoneOutsideAppendIsUndoable() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("hello")
+        pump()
+
+        box.text = "hello world"
+        XCTAssertTrue(pump { view.text == "hello world" })
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, "hello")
+        XCTAssertEqual(box.text, "hello")
+    }
+
+    /// Expand to text, then undo: one step brings the label back as a live chip (carry 2).
+    func testPhoneExpandUndoRestoresChip() throws {
+        let box = Box()
+        let view = try host(box)
+        pasteChip(view, log(20))
+
+        try editor(view).expand(1)
+        pump()
+        XCTAssertEqual(view.text, log(20))
+        XCTAssertEqual(box.text, log(20))
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, "[Pasted text #1 +20 lines]")
+        XCTAssertEqual(box.text, log(20))
+        view.deleteBackward()
+        pump()
+        XCTAssertEqual(view.text, "", "the label is a chip again: one Backspace takes it whole")
+    }
+
+    /// A send clears the field from outside; undo brings the sent text back with its label as a chip (carry 3).
+    func testPhoneUndoAfterSendRestoresChip() throws {
+        let box = Box()
+        let view = try host(box)
+        view.insertText("see ")
+        pasteChip(view, log(20))
+
+        box.text = ""
+        XCTAssertTrue(pump { view.text.isEmpty })
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]")
+        XCTAssertEqual(box.text, "see " + log(20))
+        view.deleteBackward()
+        pump()
+        XCTAssertEqual(view.text, "see ")
+    }
+
+    // MARK: - Wiring (carry 4)
+
+    /// The chips land in the cache under the field's key, and stay after the label goes (D11).
+    func testPhoneChipsStoredUnderKey() throws {
+        let box = Box()
+        let view = try host(box)
+        XCTAssertNil(ComposerChipsCache.shared.chips(for: key))
+
+        pasteChip(view, log(20))
+        XCTAssertEqual(ComposerChipsCache.shared.chips(for: key)?.payloads.count, 1)
+
+        view.deleteBackward()
+        pump()
+        XCTAssertEqual(ComposerChipsCache.shared.chips(for: key)?.payloads.count, 1, "payloads are never pruned")
+    }
+
+    /// The caret the picker gets is in the binding's text: past a chip it counts the expanded payload.
+    func testPhoneCaretPastChipIsInBoundText() throws {
+        let box = Box()
+        let view = try host(box)
+        pasteChip(view, log(20))
+
+        view.insertText(" @al")
+        pump()
+
+        XCTAssertEqual(box.cursor?.0, log(20) + " @al")
+        XCTAssertEqual(box.cursor?.1, (log(20) + " @al").utf16.count)
+    }
+}
