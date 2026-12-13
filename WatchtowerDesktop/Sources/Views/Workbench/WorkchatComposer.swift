@@ -1,5 +1,6 @@
 import ChatUI
 import SwiftUI
+import WatchtowerChatText
 import WatchtowerCore
 
 /// The Workchat's field and round button (#711, spec §4): Return sends,
@@ -47,7 +48,9 @@ struct WorkchatComposer: View {
                     sendWhileStreaming: true,
                     inlinePastes: true,
                     livePastes: model.pastes.mapValues(\.kind),
-                    pasteMenu: true
+                    pasteMenu: true,
+                    chipsKey: "workchat.\(model.sessionID)",
+                    livePasteTexts: Self.pasteTexts(model.pastes)
                 ),
                 onSend: send,
                 onStop: stop,
@@ -71,6 +74,14 @@ struct WorkchatComposer: View {
 
     /// U2's line (S5): while the agent works and the session holds lines
     /// until it stops; nil otherwise.
+    /// The texts behind the Workchat's own text tokens, for their popover (#2833 §4.6).
+    static func pasteTexts(_ pastes: [Int: PastePayload]) -> [Int: String] {
+        pastes.compactMapValues { payload in
+            if case .text(let text) = payload { return text }
+            return nil
+        }
+    }
+
     static func holdCaption(agent: AgentKind?, holdsUntilIdle: Bool, working: Bool) -> String? {
         guard working, holdsUntilIdle else { return nil }
         return "\(agent?.displayName ?? "The agent") takes your message when this turn ends."

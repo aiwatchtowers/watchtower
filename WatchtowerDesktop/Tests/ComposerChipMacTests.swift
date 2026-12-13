@@ -1,0 +1,410 @@
+import AppKit
+import ChatWire
+import SwiftUI
+import XCTest
+@testable import ChatUI
+@testable import WatchtowerDesktop
+import WatchtowerChatText
+
+/// The Mac composer's chips (#2833 §4.5): the text view alone (paste, drop, Backspace, copy, the popover's actions,
+/// list keys) on private pasteboards with no window, then `ChatComposerField` hosted in a window that is never put
+/// on screen (outside edits and their undo, the cache, the picker mapping).
+@MainActor
+final class ComposerChipMacTests: XCTestCase {
+    private final class UndoDelegate: NSObject, NSTextViewDelegate {
+        let undo: UndoManager = {
+            let manager = UndoManager()
+            manager.groupsByEvent = false
+            return manager
+        }()
+
+        func undoManager(for view: NSView) -> UndoManager? { undo }
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
+    }
+
+    private final class StateBox {
+        var state = ComposerFieldState(bound: "")
+    }
+
+    private var pasteboard: NSPasteboard!
+    private var delegate: UndoDelegate!
+    private var box: StateBox!
+    private var popovers: [ComposerChipPopoverContent] = []
+    private var window: NSWindow?
+
+    static let longText = (1...20).map { "line \($0)" }.joined(separator: "\n")
+    static let longLabel = "[Pasted text #1 +20 lines]"
+    static let link = "https://example.com/acme/watchtower/pull/1169/files"
+    static let linkLabel = "[Link #1: example.com › pull/1169]"
+
+    override func setUp() {
+        super.setUp()
+        pasteboard = NSPasteboard(name: NSPasteboard.Name("wt-test-\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        delegate = UndoDelegate()
+        box = StateBox()
+        popovers = []
+    }
+
+    override func tearDown() {
+        window?.close()
+        window = nil
+        pasteboard.releaseGlobally()
+        super.tearDown()
+    }
+
+    private func makeView() -> PastingTextView {
+        let view = PastingTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        view.isRichText = false
+        view.allowsUndo = true
+        view.delegate = delegate
+        view.pasteboard = pasteboard
+        view.fieldState = Binding(get: { self.box.state }, set: { self.box.state = $0 })
+        view.presentChipPopover = { content, _ in self.popovers.append(content) }
+        // In a window that is never put on screen, so points convert the way a real click's do.
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        self.window = window
+        return view
+    }
+
+    private func grouped(_ edit: () -> Void) {
+        delegate.undo.beginUndoGrouping()
+        edit()
+        delegate.undo.endUndoGrouping()
+    }
+
+    private func paste(_ text: String, into view: PastingTextView) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        grouped { view.paste(nil) }
+    }
+
+    /// A mouse event at `point` in `view`'s coordinates.
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, in view: NSView) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                                         timestamp: 0, windowNumber: view.window?.windowNumber ?? 0,
+                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    private func center(of range: NSRange, in view: PastingTextView) throws -> NSPoint {
+        let rect = try XCTUnwrap(view.pillRects(for: range).first)
+        return NSPoint(x: rect.midX, y: rect.midY)
+    }
+
+    // MARK: - Paste and drop
+
+    func testLongPasteBecomesChipPill() {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        XCTAssertEqual(view.string, Self.longLabel)
+        XCTAssertEqual(box.state.chips.payloads[1], .text(Self.longText))
+        XCTAssertEqual(view.tokenRanges, [NSRange(location: 0, length: (Self.longLabel as NSString).length)])
+        XCTAssertFalse(view.tokenPillRects().isEmpty)
+    }
+
+    func testShortPasteStaysText() {
+        let view = makeView()
+        paste("two\nlines", into: view)
+        XCTAssertEqual(view.string, "two\nlines")
+        XCTAssertTrue(box.state.chips.payloads.isEmpty)
+    }
+
+    func testLinkPasteBecomesChip() {
+        let view = makeView()
+        paste(Self.link, into: view)
+        XCTAssertEqual(view.string, Self.linkLabel)
+        XCTAssertEqual(box.state.chips.payloads[1], .link(Self.link))
+    }
+
+    func testBackspaceRemovesChipWhole() {
+        let view = makeView()
+        view.string = "see "
+        view.setSelectedRange(NSRange(location: 4, length: 0))
+        paste(Self.longText, into: view)
+        grouped { view.deleteBackward(nil) }
+        XCTAssertEqual(view.string, "see ")
+        XCTAssertNotNil(box.state.chips.payloads[1], "the payload stays for ⌘Z")
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, "see " + Self.longLabel)
+    }
+
+    func testCopyExpandsChips() {
+        let view = makeView()
+        view.string = "a "
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        paste(Self.longText, into: view)
+        view.selectAll(nil)
+        let board = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, types: [.string]))
+        XCTAssertEqual(board.string(forType: .string), "a " + Self.longText)
+    }
+
+    func testCopyOfPartOfALabelStaysText() {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        view.setSelectedRange(NSRange(location: 1, length: 6))
+        XCTAssertNil(view.expandedSelection())
+    }
+
+    func testTextDropRoutesThroughChip() {
+        let view = makeView()
+        view.string = "ab"
+        let drop = NSPasteboard(name: NSPasteboard.Name("wt-test-drop-\(UUID().uuidString)"))
+        defer { drop.releaseGlobally() }
+        drop.clearContents()
+        drop.setString(Self.longText, forType: .string)
+        let info = FakeDrop(pasteboard: drop, location: view.convert(NSPoint(x: 1, y: 1), to: nil))
+        var accepted = false
+        grouped { accepted = view.performDragOperation(info) }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(view.string, Self.longLabel + "ab", "dropped at the drop point, as a chip")
+        XCTAssertEqual(box.state.chips.payloads[1], .text(Self.longText))
+    }
+
+    func testPasteDuringMarkedTextKeepsLabelWhole() {
+        let view = makeView()
+        grouped {
+            view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        XCTAssertTrue(view.hasMarkedText())
+        paste(Self.longText, into: view)
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(view.string, "か" + Self.longLabel)
+        XCTAssertEqual(box.state.chips.liveNumbers(in: view.string), [1])
+    }
+
+    func testWorkchatLongPasteStaysModelToken() async {
+        let view = makeView()
+        view.delegate = nil // the token goes in on a later turn, outside any undo group this test could open
+        var inline: [InlinePaste] = []
+        view.onPasteData = { _, _ in true }
+        view.onInlinePaste = { item in
+            inline.append(item)
+            return Self.longLabel
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(Self.longText, forType: .string)
+        view.paste(nil)
+        let done = await eventually { view.string == Self.longLabel }
+        XCTAssertTrue(done)
+        XCTAssertEqual(inline.count, 1)
+        XCTAssertTrue(box.state.chips.payloads.isEmpty, "the Workchat's token, not a field chip")
+    }
+
+    // MARK: - Popover
+
+    func testClickOpensTextChipPopover() throws {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: try center(of: view.tokenRanges[0], in: view), in: view))
+        let content = try XCTUnwrap(popovers.first)
+        XCTAssertEqual(content.kind, .text)
+        XCTAssertEqual(content.title, "Pasted text #1")
+        XCTAssertEqual(content.payload, Self.longText)
+        XCTAssertEqual(content.sizeLine, "20 lines · 150 characters")
+        XCTAssertNotNil(content.copy)
+        XCTAssertNil(content.attach, "within the limit")
+        XCTAssertNil(content.open)
+    }
+
+    func testPopoverSizeGroupsThousands() {
+        XCTAssertEqual(ComposerChipPopoverContent.grouped(18_430), "18\u{202F}430")
+        XCTAssertEqual(ComposerChipPopoverContent.grouped(999), "999")
+        XCTAssertEqual(ComposerChipPopoverContent.grouped(1_000_000), "1\u{202F}000\u{202F}000")
+    }
+
+    func testPopoverCopyPutsTheTextOnThePasteboard() throws {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        pasteboard.clearContents()
+        try XCTUnwrap(popovers.first?.copy)()
+        XCTAssertEqual(pasteboard.string(forType: .string), Self.longText)
+    }
+
+    func testPopoverRemoveIsUndoable() throws {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        grouped { popovers[0].remove() }
+        XCTAssertEqual(view.string, "")
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, Self.longLabel)
+        XCTAssertEqual(box.state.chips.liveNumbers(in: view.string), [1])
+    }
+
+    func testPopoverExpandReplacesLabelUndoably() throws {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        grouped { popovers[0].expand() }
+        XCTAssertEqual(view.string, Self.longText)
+        XCTAssertEqual(box.state.display, Self.longText)
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, Self.longLabel)
+        XCTAssertEqual(box.state.display, Self.longLabel)
+        XCTAssertEqual(box.state.chips.liveNumbers(in: view.string), [1])
+        delegate.undo.redo()
+        XCTAssertEqual(view.string, Self.longText, "redo expands again")
+    }
+
+    /// Carry 2: an expand that takes another chip with it forgets that chip; its ⌘Z restores it in the same step.
+    func testExpandUndoRestoresForgottenChips() throws {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        let second = (1...19).map { "item \($0)" }.joined(separator: "\n") + "\n" + Self.longLabel
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        paste(second, into: view)
+        let secondLabel = "[Pasted text #2 +20 lines]"
+        XCTAssertEqual(view.string, Self.longLabel + secondLabel)
+        let hit = try XCTUnwrap(view.chipHits().first { $0.number == 2 })
+        view.showPopover(for: hit)
+        grouped { popovers[0].expand() }
+        XCTAssertNil(box.state.chips.payloads[1], "chip 1 was taken along and forgotten")
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, Self.longLabel + secondLabel)
+        XCTAssertEqual(box.state.chips.liveNumbers(in: view.string), [1, 2])
+        XCTAssertEqual(box.state.expandedText(), Self.longText + second)
+    }
+
+    func testWorkchatTextTokenGetsPopoverText() throws {
+        let view = makeView()
+        view.onInlinePaste = { _ in nil }
+        view.livePastes = [1: .text]
+        view.livePasteTexts = [1: Self.longText]
+        view.string = Self.longLabel
+        view.mouseDown(with: try mouse(.leftMouseDown, at: try center(of: view.tokenRanges[0], in: view), in: view))
+        let content = try XCTUnwrap(popovers.first)
+        XCTAssertEqual(content.payload, Self.longText)
+        grouped { content.expand() }
+        XCTAssertEqual(view.string, Self.longText)
+    }
+
+    func testLinkChipHoverShowsAddress() throws {
+        let view = makeView()
+        paste(Self.link, into: view)
+        let point = try center(of: view.tokenRanges[0], in: view)
+        view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
+        view.mouseMoved(with: try mouse(.mouseMoved, at: NSPoint(x: point.x + 1, y: point.y), in: view))
+        XCTAssertEqual(popovers.count, 1, "moving within the chip keeps its popover")
+        XCTAssertEqual(popovers.first?.kind, .link)
+        XCTAssertEqual(popovers.first?.payload, Self.link)
+        XCTAssertEqual(popovers.first?.title, "Link #1")
+        XCTAssertNil(popovers.first?.copy)
+    }
+
+    func testLinkChipOpenUsesInjectedOpener() throws {
+        let view = makeView()
+        var opened: [URL] = []
+        view.openURL = OpenURLAction { url in
+            opened.append(url)
+            return .handled
+        }
+        paste(Self.link, into: view)
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        try XCTUnwrap(popovers.first?.open)()
+        XCTAssertEqual(opened, [try XCTUnwrap(URL(string: Self.link))])
+    }
+
+    func testOverLimitTextChipOffersAttach() throws {
+        let view = makeView()
+        var attached: [Int] = []
+        view.onAttachChip = { attached.append($0) }
+        paste(String(repeating: "x", count: ChatLimits.maxTextScalars + 10), into: view)
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        try XCTUnwrap(popovers.first?.attach)()
+        XCTAssertEqual(attached, [1])
+    }
+
+    // MARK: - List keys
+
+    private func coordinator(picker: ((ComposerPickerKey, String, Int) -> ComposerKeyResult)? = nil,
+                             onSubmit: @escaping () -> Void = {}) -> ExpandingTextInput.Coordinator {
+        let input = ExpandingTextInput(text: .constant(""), height: .constant(20), onPickerKey: picker, onSubmit: onSubmit)
+        return input.makeCoordinator()
+    }
+
+    func testShiftEnterContinuesList() {
+        let view = makeView()
+        var sent = 0
+        let coordinator = coordinator { sent += 1 }
+        view.string = "- a"
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        coordinator.shiftDown = { true }
+        grouped { XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertNewline(_:)))) }
+        XCTAssertEqual(view.string, "- a\n- ")
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 6, length: 0))
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, "- a")
+        coordinator.shiftDown = { false }
+        XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(sent, 1, "Enter still sends")
+        XCTAssertEqual(view.string, "- a")
+    }
+
+    func testTabIndentsListLineButNotWithPicker() {
+        let view = makeView()
+        view.string = "- a"
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        var pickerOpen = true
+        let picker: (ComposerPickerKey, String, Int) -> ComposerKeyResult = { key, _, _ in
+            ComposerKeyResult(consumed: pickerOpen && key == .accept, edit: nil)
+        }
+        let coordinator = coordinator(picker: picker)
+        XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        XCTAssertEqual(view.string, "- a", "the open picker took Tab")
+        pickerOpen = false
+        grouped { XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertTab(_:)))) }
+        XCTAssertEqual(view.string, "  - a")
+        grouped { XCTAssertTrue(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertBacktab(_:)))) }
+        XCTAssertEqual(view.string, "- a")
+        view.string = "plain"
+        XCTAssertFalse(coordinator.textView(view, doCommandBy: #selector(NSResponder.insertTab(_:))),
+                       "off a list line Tab is the stock key")
+    }
+}
+
+/// A text drag from outside the field, at `location` (window coordinates).
+private final class FakeDrop: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingLocation: NSPoint
+
+    init(pasteboard: NSPasteboard, location: NSPoint) {
+        draggingPasteboard = pasteboard
+        draggingLocation = location
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation {
+        get { .default }
+        set { _ = newValue }
+    }
+    var animatesToDestination: Bool {
+        get { false }
+        set { _ = newValue }
+    }
+    var numberOfValidItemsForDrop: Int {
+        get { 1 }
+        set { _ = newValue }
+    }
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions = [],
+        for view: NSView?,
+        classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+    func resetSpringLoading() {}
+}

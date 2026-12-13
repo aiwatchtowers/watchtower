@@ -124,6 +124,14 @@ public struct ComposerChips: Equatable, Sendable {
         }
     }
 
+    /// The live chips of `display` as entries: what `restore` brings back after `sleep` (the Mac's ⌘Z after a send).
+    public func entries(liveIn display: String) -> [ComposerChipEntry] {
+        live(in: display).compactMap { item in
+            guard let chip = payloads[item.number], let label = labels[item.number] else { return nil }
+            return ComposerChipEntry(number: item.number, chip: chip, label: label)
+        }
+    }
+
     /// Puts entries `expandChip` forgot back under their own numbers and labels (its undo step).
     public mutating func restore(_ entries: [ComposerChipEntry]) {
         for entry in entries {
