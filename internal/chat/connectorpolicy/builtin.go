@@ -1112,12 +1112,15 @@ func numericHost(host string) bool {
 	return true
 }
 
+// webSchemes are the URL schemes WebFetch, curl and wget are ruled for.
+var webSchemes = map[string]bool{"http": true, "https": true}
+
 // ruledHost is the host a per-host rule names for u (WebFetch, curl,
 // wget): its host name through idna, lowercased, "" when idna refuses it.
 // ruled is false for a scheme other than http(s), no host, a port other
 // than the scheme's default, an IP literal or a local name.
 func ruledHost(u *url.URL) (host string, ruled bool) {
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	if !webSchemes[u.Scheme] || u.Hostname() == "" {
 		return "", false
 	}
 	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(u.Hostname(), "."))
@@ -1144,7 +1147,7 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 		return deny("WebFetch has no url")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	if err != nil || !webSchemes[u.Scheme] || u.Hostname() == "" {
 		return deny("WebFetch url %q is not an http(s) address", raw)
 	}
 	host, ruled := ruledHost(u)
