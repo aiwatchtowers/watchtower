@@ -240,8 +240,9 @@ func (s *registrySink) ProposeBuiltinCall(ctx context.Context, c chat.BuiltinCal
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // the card shows the input as the model sent it
 	if err := enc.Encode(tools.StoredBuiltinCall{Tool: c.Tool, Input: c.Input, Cwd: c.Cwd, TurnID: c.TurnID,
-		AlwaysKey: c.AlwaysKey, AlwaysLabel: c.AlwaysLabel, TouchesCredentials: c.TouchesCredentials,
-		Reason: c.Reason}); err != nil {
+		AlwaysKey: c.AlwaysKey, AlwaysKeys: c.AlwaysKeys, AlwaysLabel: c.AlwaysLabel,
+		TouchesCredentials: c.TouchesCredentials,
+		Reason:             c.Reason}); err != nil {
 		return 0, fmt.Errorf("encoding the built-in call: %w", err)
 	}
 	return s.proposePending(ctx, tools.BuiltinToolCallTool, buf.Bytes(), c.TurnID, "built-in call")

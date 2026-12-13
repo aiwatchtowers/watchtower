@@ -258,7 +258,11 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // childEnviron is the child's environment: os.Environ() plus the rich PATH,
 // or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
 // rich PATH; a gated chat run (chatGated) also keeps its shell in the start
-// folder (claude.KeepStartFolderEnv).
+// folder (claude.KeepStartFolderEnv), gets only the absolute PATH entries
+// (a relative one would run a file of a cd folder) and none of
+// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
+// so a leading `cd` and the programs after it run as the Bash gate read them,
+// and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
 func (c *Client) childEnviron() []string {
 	base := os.Environ()
 	if c.childEnvSet {
@@ -269,11 +273,11 @@ func (c *Client) childEnviron() []string {
 			}
 		}
 	}
-	env := append(base, "PATH="+claude.RichPATH())
 	if c.chatGated() {
-		env = append(env, claude.KeepStartFolderEnv)
+		return append(claude.WithoutEnv(base, slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})),
+			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
 	}
-	return env
+	return append(base, "PATH="+claude.RichPATH())
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an
