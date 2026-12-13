@@ -1,4 +1,5 @@
 import AppKit
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 
@@ -11,11 +12,15 @@ import WatchtowerCore
 struct RecoveryPhraseField: NSViewRepresentable {
     @Binding var text: String
     let isEnabled: Bool
+    var onFocusChange: (Bool) -> Void = { _ in }
     let onSubmit: () -> Void
 
     func makeNSView(context: Context) -> RecoveryPhraseTextField {
         let field = RecoveryPhraseTextField()
         field.delegate = context.coordinator
+        field.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onFocusChange(true)
+        }
         field.setAccessibilityLabel(DatabaseKeyCopy.recoverySheetTitle)
         return field
     }
@@ -42,6 +47,10 @@ struct RecoveryPhraseField: NSViewRepresentable {
 
         func controlTextDidBeginEditing(_ notification: Notification) {
             (notification.object as? RecoveryPhraseTextField)?.quietFieldEditor()
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.onFocusChange(false)
         }
 
         /// The model regroups the text; the field shows it at once, with the
@@ -74,6 +83,9 @@ struct RecoveryPhraseField: NSViewRepresentable {
 /// time editing starts (the window's shared editor keeps no per-field
 /// settings).
 final class RecoveryPhraseTextField: NSTextField {
+    /// Tells the kit well to draw its focus edge.
+    var onBecomeFirstResponder: (() -> Void)?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         configure()
@@ -84,8 +96,11 @@ final class RecoveryPhraseTextField: NSTextField {
 
     private func configure() {
         font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        isBezeled = true
-        bezelStyle = .roundedBezel
+        // No AppKit chrome: `RecoveryPhraseWell` draws the kit well around it.
+        isBezeled = false
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
         usesSingleLineMode = true
         cell?.wraps = false
         cell?.isScrollable = true
@@ -95,7 +110,10 @@ final class RecoveryPhraseTextField: NSTextField {
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
-        if became { quietFieldEditor() }
+        if became {
+            quietFieldEditor()
+            onBecomeFirstResponder?()
+        }
         return became
     }
 
@@ -125,5 +143,32 @@ final class RecoveryPhraseTextField: NSTextField {
         editor.inlinePredictionType = .no
         editor.allowsUndo = false
         if #available(macOS 15.0, *) { editor.writingToolsBehavior = .none }
+    }
+}
+
+/// The phrase field in the kit's field well (`KitFieldStyle`'s recipe): a
+/// text-coloured fill with a hairline edge that turns accent while the field
+/// has focus.
+struct RecoveryPhraseWell: View {
+    @Binding var text: String
+    let isEnabled: Bool
+    let onSubmit: () -> Void
+
+    @State private var isFocused = false
+
+    var body: some View {
+        let well = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        RecoveryPhraseField(text: $text, isEnabled: isEnabled, onFocusChange: { isFocused = $0 }, onSubmit: onSubmit)
+            .padding(.horizontal, Spacing.compact)
+            .padding(.vertical, Spacing.small)
+            .background(well.fill(Color(nsColor: .textBackgroundColor)))
+            .overlay {
+                if isFocused {
+                    well.strokeBorder(Color.accentColor, lineWidth: Stroke.selection)
+                } else {
+                    well.strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline)
+                }
+            }
+            .animation(Motion.toggle, value: isFocused)
     }
 }

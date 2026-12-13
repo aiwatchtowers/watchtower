@@ -13,6 +13,11 @@ final class RecoveryPhraseFieldTests: XCTestCase {
     func testTheFieldTurnsItsServicesOff() {
         let field = RecoveryPhraseTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         XCTAssertFalse(field.isAutomaticTextCompletionEnabled)
+        // The kit well draws the chrome, not AppKit (style guide: no stock rounded field).
+        XCTAssertFalse(field.isBezeled)
+        XCTAssertFalse(field.isBordered)
+        XCTAssertFalse(field.drawsBackground)
+        XCTAssertEqual(field.focusRingType, .none)
         if #available(macOS 15.2, *) { XCTAssertFalse(field.allowsWritingTools) }
         XCTAssertTrue(field.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) ?? false, "monospace")
     }

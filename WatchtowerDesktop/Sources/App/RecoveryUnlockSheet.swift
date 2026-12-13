@@ -56,7 +56,7 @@ struct RecoveryUnlockSheetContent: View {
     private var entry: some View {
         Text(DatabaseKeyCopy.recoverySheetTitle)
             .font(.headline)
-        RecoveryPhraseField(text: text, isEnabled: !isWorking) { if canUnlock { onUnlock() } }
+        RecoveryPhraseWell(text: text, isEnabled: !isWorking) { if canUnlock { onUnlock() } }
         if let errorLine {
             Text(errorLine)
                 .font(.callout)
