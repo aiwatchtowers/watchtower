@@ -46,6 +46,11 @@ struct NavigationRoot: View {
                 }
                 .onAppear { appState.evaluateWelcomeTourAutoShow() }
                 .onChange(of: appState.welcomeTourAutoShowInputs) { _, _ in appState.evaluateWelcomeTourAutoShow() }
+                // A sheet on the main window holds auto-show; its end is no
+                // observed input. The next turn: it may still be attached.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
+                    DispatchQueue.main.async { appState.evaluateWelcomeTourAutoShow() }
+                }
         }
     }
 }

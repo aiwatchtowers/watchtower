@@ -159,6 +159,25 @@ final class WelcomeTourAppStateTests: XCTestCase {
         XCTAssertFalse(state.isWelcomeTourShown)
     }
 
+    /// A sheet or alert from inside the main screen (attached to the main
+    /// window) holds both Help and auto-show; once it is gone the tour
+    /// can open.
+    func testTourWaitsForASheetOnTheMainWindow() async throws {
+        let state = try appState()
+        await settleWhatsNew(state)
+        var sheet = true
+        state.mainWindowHasSheet = { sheet }
+        XCTAssertFalse(state.canOpenWelcomeTour)
+        state.openWelcomeTour()
+        XCTAssertFalse(state.isWelcomeTourShown, "Help does not cover the sheet")
+        state.evaluateWelcomeTourAutoShow()
+        XCTAssertFalse(state.isWelcomeTourShown, "nor does auto-show")
+
+        sheet = false
+        state.evaluateWelcomeTourAutoShow() // the sheet's end re-runs it
+        XCTAssertTrue(state.isWelcomeTourShown)
+    }
+
     /// A revoked, unanswered Google auth makes the calendar reconnect popup
     /// due; the view model reads it from the database on its own load.
     private func calendarReconnectDue(_ state: AppState) async throws {
