@@ -57,7 +57,11 @@ func (Module) Setup() harness.Setup { return setup{} }
 // the status and body, providers.OllamaRequestFailure for a request that
 // got no answer); an error that reaches here untyped is typed as a request
 // failure, the way the client's own request path does. nil is the zero
-// Failure.
+// Failure. Two consequences of that shared path (providers.ProcessFailure):
+// a typed failure wrapped by a caller comes back as the inner Failure, so
+// the wrapper's text is not in Cause; and an untyped process-shaped error
+// (*fs.PathError, *exec.Error, *exec.ExitError — none of which the HTTP
+// client raises, but a runtime-B tool might) is typed Transport.
 func (Module) ClassifyFailure(err error) providers.Failure {
 	var f *providers.Failure
 	if errors.As(providers.OllamaRequestFailure(err), &f) {

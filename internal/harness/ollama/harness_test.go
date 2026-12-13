@@ -27,7 +27,13 @@ func TestModule_RegisteredWithTodaysRows(t *testing.T) {
 	if _, ok := harness.As[harness.SessionAgent](h); ok {
 		t.Fatal("the ollama module implements SessionAgent; it has no workbench session")
 	}
-	want, _ := caps.For("ollama")
+	// Today's row, written out: Caps() reads caps.For, so comparing the two
+	// alone would pin nothing.
+	want := caps.Capabilities{Tools: caps.ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "totals",
+		ReadFolder: caps.ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: caps.ConnectNone}
+	if row, _ := caps.For("ollama"); row != want {
+		t.Fatalf("caps.For(ollama) = %+v, want today's row %+v", row, want)
+	}
 	if got := h.Caps(); !reflect.DeepEqual(got, harness.Caps{LLM: want}) {
 		t.Fatalf("Caps() = %+v, want only the transport row %+v", got, want)
 	}
