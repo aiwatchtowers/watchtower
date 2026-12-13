@@ -1,0 +1,186 @@
+package devpack
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// serverClaude is a claude CLI fake that keeps any number of local-scope
+// servers per folder, resolving a linked worktree to its main checkout like
+// the real CLI.
+type serverClaude struct {
+	mu      sync.Mutex
+	servers map[string]map[string][]string // folder -> server -> add args
+	calls   [][]string
+	missing bool
+}
+
+func newServerClaude() *serverClaude {
+	return &serverClaude{servers: map[string]map[string][]string{}}
+}
+
+func (f *serverClaude) run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, append([]string{dir, name}, args...))
+	if f.missing {
+		return nil, fmt.Errorf("exec: %q: %w", name, exec.ErrNotFound)
+	}
+	if main, linked := MainCheckout(dir); linked {
+		dir = main
+	}
+	if len(args) >= 2 && args[0] == "--setting-sources" && args[1] == "project,local" {
+		args = args[2:]
+	} else if len(args) > 1 && args[1] == "get" {
+		return nil, fmt.Errorf("mcp get without --setting-sources project,local: %v", args)
+	}
+	if name != "claude" || len(args) < 3 || args[0] != "mcp" {
+		return nil, fmt.Errorf("unexpected command %s %v", name, args)
+	}
+	in := f.servers[dir]
+	switch args[1] {
+	case "get":
+		if _, ok := in[args[2]]; ok {
+			return []byte(args[2] + ":\n  Scope: Local config"), nil
+		}
+		return []byte("No MCP server found with name: " + args[2]), ErrCommandExit
+	case "add": // add --scope local NAME -- ...
+		server := args[4]
+		if _, ok := in[server]; ok {
+			return []byte("MCP server " + server + " already exists in local config"), ErrCommandExit
+		}
+		if in == nil {
+			in = map[string][]string{}
+			f.servers[dir] = in
+		}
+		in[server] = args
+		return nil, nil
+	case "remove": // remove --scope local NAME
+		server := args[len(args)-1]
+		if _, ok := in[server]; !ok {
+			return []byte("No local-scoped MCP server found"), ErrCommandExit
+		}
+		delete(in, server)
+		return nil, nil
+	}
+	return nil, fmt.Errorf("unexpected command %v", args)
+}
+
+func (f *serverClaude) adds() int {
+	n := 0
+	for _, c := range f.calls {
+		if slices.Contains(c, "add") {
+			n++
+		}
+	}
+	return n
+}
+
+func browserOpts(folder string, f *serverClaude) WorkbenchInstallOptions {
+	return WorkbenchInstallOptions{WorkbenchID: 7, Folder: folder, Bin: "/tmp/acme bin/watchtower", Run: f.run}
+}
+
+func TestBrowserMCP_RegistersInThePlainFolder(t *testing.T) {
+	folder := t.TempDir()
+	f := newServerClaude()
+
+	got, err := RegisterBrowserMCP(context.Background(), browserOpts(folder, f))
+	require.NoError(t, err)
+	assert.Equal(t, folder, got)
+	assert.Equal(t, []string{"mcp", "add", "--scope", "local", BrowserMCPServerName, "--",
+		"/tmp/acme bin/watchtower", "mcp", "--browser", "--workbench", "7"}, f.servers[folder][BrowserMCPServerName])
+}
+
+func TestBrowserMCP_LinkedWorktreeRegistersInTheMainCheckout(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	f := newServerClaude()
+
+	got, err := RegisterBrowserMCP(context.Background(), browserOpts(wt, f))
+	require.NoError(t, err)
+	assert.Equal(t, main, got, "a linked worktree shares the main checkout's local scope")
+	for _, c := range f.calls {
+		assert.Equal(t, main, c[0], "every claude call runs in the main checkout: %v", c)
+	}
+	assert.Contains(t, f.servers[main], BrowserMCPServerName)
+}
+
+func TestBrowserMCP_EnableTwiceKeepsOneRegistration(t *testing.T) {
+	folder := t.TempDir()
+	f := newServerClaude()
+	o := browserOpts(folder, f)
+
+	_, err := RegisterBrowserMCP(context.Background(), o)
+	require.NoError(t, err)
+	o.Bin = "/tmp/acme moved/watchtower" // a moved binary is picked up
+	_, err = RegisterBrowserMCP(context.Background(), o)
+	require.NoError(t, err)
+
+	assert.Len(t, f.servers[folder], 1)
+	assert.Equal(t, "/tmp/acme moved/watchtower", f.servers[folder][BrowserMCPServerName][6])
+	assert.Equal(t, 2, f.adds())
+	on, err := BrowserMCPRegistered(context.Background(), o)
+	require.NoError(t, err)
+	assert.True(t, on)
+}
+
+func TestBrowserMCP_DisableRemovesOnlyTheBrowserServer(t *testing.T) {
+	folder := t.TempDir()
+	f := newServerClaude()
+	f.servers[folder] = map[string][]string{WorkbenchMCPServerName: {"mcp"}, "other": {"mcp"}}
+	o := browserOpts(folder, f)
+	_, err := RegisterBrowserMCP(context.Background(), o)
+	require.NoError(t, err)
+
+	removed, err := UnregisterBrowserMCP(context.Background(), o)
+	require.NoError(t, err)
+	assert.True(t, removed)
+	assert.NotContains(t, f.servers[folder], BrowserMCPServerName)
+	assert.Contains(t, f.servers[folder], WorkbenchMCPServerName)
+	assert.Contains(t, f.servers[folder], "other")
+}
+
+func TestBrowserMCP_DisableWhenAbsentIsNoOp(t *testing.T) {
+	folder := t.TempDir()
+	f := newServerClaude()
+
+	removed, err := UnregisterBrowserMCP(context.Background(), browserOpts(folder, f))
+	require.NoError(t, err)
+	assert.False(t, removed)
+	for _, c := range f.calls {
+		assert.NotContains(t, c, "remove", "nothing to remove: %v", c)
+	}
+}
+
+func TestBrowserMCP_ClaudeMissingNamesTheManualCommand(t *testing.T) {
+	folder := t.TempDir()
+	f := newServerClaude()
+	f.missing = true
+	o := browserOpts(folder, f)
+
+	_, err := RegisterBrowserMCP(context.Background(), o)
+	require.ErrorIs(t, err, ErrClaudeNotFound)
+	assert.Contains(t, err.Error(), "mcp add --scope local "+BrowserMCPServerName)
+
+	_, err = UnregisterBrowserMCP(context.Background(), o)
+	require.ErrorIs(t, err, ErrClaudeNotFound)
+	assert.Contains(t, err.Error(), "claude mcp remove --scope local "+BrowserMCPServerName)
+
+	_, err = BrowserMCPRegistered(context.Background(), o)
+	assert.True(t, errors.Is(err, ErrClaudeNotFound))
+}
+
+func TestBrowserMCP_RefusesBadOptions(t *testing.T) {
+	f := newServerClaude()
+	o := browserOpts("relative/folder", f)
+	_, err := RegisterBrowserMCP(context.Background(), o)
+	require.Error(t, err)
+	assert.Empty(t, f.calls)
+}

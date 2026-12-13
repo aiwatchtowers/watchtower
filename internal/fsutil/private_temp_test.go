@@ -415,3 +415,45 @@ func TestSweepStaleTemp_RemovesBrowserCookieCopies(t *testing.T) {
 		t.Errorf("fresh cookie copy must stay: %v", err)
 	}
 }
+
+// A killed agent-browser server leaves its output dir (page text in result
+// files) behind: the sweep removes it once stale; a running server holds its
+// dir, which then stays however old it is.
+func TestSweepStaleTemp_RemovesBrowserOutDirsUnlessHeld(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	now := time.Now()
+	mk := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "wt-out-1.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	killed := mk(BrowserOutDirPrefix + "1")
+	live := mk(BrowserOutDirPrefix + "2")
+	release, err := HoldTempHome(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	at := now.Add(-time.Hour)
+	for _, p := range []string{killed, live} {
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n, err := SweepStaleTemp(10*time.Minute, now); err != nil || n != 1 {
+		t.Fatalf("SweepStaleTemp = %d, %v; want the killed server's dir", n, err)
+	}
+	if _, err := os.Lstat(killed); !os.IsNotExist(err) {
+		t.Errorf("killed server's output dir still there: %v", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("a held output dir must stay: %v", err)
+	}
+}

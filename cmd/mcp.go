@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -48,6 +49,10 @@ workbench tools (board, documents, comments) apply directly to that workbench
 only, and nothing else becomes writable. 'watchtower integrate claude-code
 --workbench N' registers this mode in the workbench folder; never register it
 by hand for an unrelated client.
+
+With --browser --workbench N the server is the agent browser: only the
+browser tools, for the terminal session it runs in; 'watchtower browser
+enable --workbench N' registers it.
 
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
@@ -162,6 +167,7 @@ func init() {
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
+	mcpCmd.Flags().BoolVar(&mcpFlagBrowser, "browser", false, "agent browser mode: only the browser tools, for the terminal session of workbench N (needs --workbench; registered by 'watchtower browser enable')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
 
@@ -656,6 +662,13 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		}
 		return runMCPConnect(cmd.Context(), mcpFlagConnect, os.Getenv)
 	}
+	if mcpFlagBrowser {
+		var changed []string
+		cmd.LocalNonPersistentFlags().Visit(func(f *pflag.Flag) { changed = append(changed, f.Name) })
+		if err := checkMCPBrowserFlags(changed, mcpFlagWorkbench); err != nil {
+			return err
+		}
+	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -678,6 +691,15 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
+
+	if mcpFlagBrowser {
+		// The browser server writes audit rows and grant rows; it is closed
+		// inside serveMCPBrowser, before the deferred database.Close.
+		if err := database.SetBusyTimeout(ownerWriteBusyTimeout); err != nil {
+			return err
+		}
+		return serveMCPBrowser(cmd.Context(), database, mcpFlagWorkbench, os.Getenv, &mcpsdk.StdioTransport{}, mcpStderr)
+	}
 
 	opts := []internalmcp.ServerOption{
 		internalmcp.WithSkillsDir(skills.Dir(cfg.WorkspaceDir())),
