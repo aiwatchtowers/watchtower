@@ -34,7 +34,7 @@ type fakeWatchStore struct {
 	row     db.CodexWatchRow
 	gone    bool
 	issues  []string
-	turns   []sessionfeed.CodexTurn
+	turns   []sessionfeed.Turn
 	reads   int
 	closed  bool
 	rowErrs int
@@ -86,7 +86,7 @@ func (s *fakeWatchStore) Row(int64) (db.CodexWatchRow, error) {
 	return s.row, nil
 }
 
-func (s *fakeWatchStore) RecordTurn(_ db.CodexWatchRow, turn sessionfeed.CodexTurn) error {
+func (s *fakeWatchStore) RecordTurn(_ db.CodexWatchRow, turn sessionfeed.Turn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.recordErrs > 0 {
@@ -132,10 +132,10 @@ func (s *fakeWatchStore) set(f func(r *db.CodexWatchRow)) {
 	f(&s.row)
 }
 
-func (s *fakeWatchStore) snapshot() (issues []string, turns []sessionfeed.CodexTurn) {
+func (s *fakeWatchStore) snapshot() (issues []string, turns []sessionfeed.Turn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.issues...), append([]sessionfeed.CodexTurn(nil), s.turns...)
+	return append([]string(nil), s.issues...), append([]sessionfeed.Turn(nil), s.turns...)
 }
 
 // watchFixture is one watch over a working codex row whose rollout is path
@@ -162,7 +162,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 	})
 	f.w.locate = func(home, sid, stored string) (string, bool) {
 		f.locates++
-		return sessionfeed.LocateCodex(home, sid, stored)
+		return testPuller(t).Locate(home, sid, stored)
 	}
 	return f
 }
@@ -386,9 +386,9 @@ func TestCodexWatch_StopsAtFinishedDeletedOrNotWorking(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newWatchFixture(t)
 			reads := 0
-			f.w.read = func(p string) (sessionfeed.CodexTurn, error) {
+			f.w.read = func(p string) (sessionfeed.Turn, error) {
 				reads++
-				return sessionfeed.CodexLastTurn(p)
+				return testPuller(t).LastTurn(p)
 			}
 			c.change(f.store)
 			var done bool

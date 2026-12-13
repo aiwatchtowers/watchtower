@@ -115,7 +115,7 @@ type goneWatchStore struct{}
 func (goneWatchStore) Row(int64) (db.CodexWatchRow, error) {
 	return db.CodexWatchRow{}, db.ErrTerminalSessionNotFound
 }
-func (goneWatchStore) RecordTurn(db.CodexWatchRow, sessionfeed.CodexTurn) error { return nil }
+func (goneWatchStore) RecordTurn(db.CodexWatchRow, sessionfeed.Turn) error { return nil }
 func (goneWatchStore) SetIssue(db.CodexWatchRow, string, time.Time) (bool, error) {
 	return false, nil
 }

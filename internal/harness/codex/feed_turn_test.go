@@ -1,4 +1,4 @@
-package sessionfeed
+package codex
 
 import (
 	"os"
@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/sessionfeed"
 )
 
 const (
@@ -20,7 +23,7 @@ const (
 	agentItemLine   = `{"timestamp":"2026-11-05T12:19:00.800Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}`
 )
 
-func writeRollout(t *testing.T, lines ...string) string {
+func writeTurnRollout(t *testing.T, lines ...string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "rollout-x.jsonl")
 	require.NoError(t, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
@@ -28,9 +31,9 @@ func writeRollout(t *testing.T, lines ...string) string {
 }
 
 func TestCodexLastTurn_FailedTurn(t *testing.T) {
-	p := writeRollout(t, turnStartedLine, agentItemLine, turnFailedLine)
+	p := writeTurnRollout(t, turnStartedLine, agentItemLine, turnFailedLine)
 
-	got, err := CodexLastTurn(p)
+	got, err := LastTurn(p)
 
 	require.NoError(t, err)
 	assert.True(t, got.Failed)
@@ -48,7 +51,7 @@ func TestCodexLastTurn_Table(t *testing.T) {
 		"partial last line":    {turnStartedLine, turnFailedLine[:40]},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := CodexLastTurn(writeRollout(t, lines...))
+			got, err := LastTurn(writeTurnRollout(t, lines...))
 			require.NoError(t, err)
 			assert.False(t, got.Failed)
 		})
@@ -64,7 +67,7 @@ func TestCodexLastTurn_ErrorInfoShapes(t *testing.T) {
 		`42`:   "",
 	} {
 		line := strings.Replace(turnFailedLine, `"usage_limit_exceeded"`, info, 1)
-		got, err := CodexLastTurn(writeRollout(t, turnStartedLine, line))
+		got, err := LastTurn(writeTurnRollout(t, turnStartedLine, line))
 		require.NoError(t, err)
 		assert.True(t, got.Failed, info)
 		assert.Equal(t, want, got.Error, info)
@@ -81,7 +84,7 @@ func TestCodexLastTurn_ReadsTheTailOnly(t *testing.T) {
 	}
 	lines = append(lines, turnStartedLine, turnFailedLine)
 
-	got, err := CodexLastTurn(writeRollout(t, lines...))
+	got, err := LastTurn(writeTurnRollout(t, lines...))
 
 	require.NoError(t, err)
 	assert.True(t, got.Failed)
@@ -94,16 +97,16 @@ func TestCodexLastTurn_ZstdAndMissing(t *testing.T) {
 	long := strings.Repeat(turnStartedLine+"\n", codexTurnTailBytes/len(turnStartedLine)+1) + turnFailedLine + "\n"
 	require.NoError(t, os.WriteFile(p, []byte(long), 0o600))
 	compressInPlace(t, p)
-	got, err := CodexLastTurn(p)
+	got, err := LastTurn(p)
 	require.NoError(t, err)
 	assert.True(t, got.Failed, "a compressed rollout's failed turn is read")
 
 	// A corrupt frame is a read failure, never a silent not-failed.
 	require.NoError(t, os.WriteFile(p, append([]byte{0x28, 0xb5, 0x2f, 0xfd}, []byte(turnFailedLine)...), 0o600))
-	_, err = CodexLastTurn(p)
+	_, err = LastTurn(p)
 	require.Error(t, err)
 
-	_, err = CodexLastTurn(filepath.Join(t.TempDir(), "gone.jsonl"))
+	_, err = LastTurn(filepath.Join(t.TempDir(), "gone.jsonl"))
 	require.Error(t, err)
 }
 
@@ -113,38 +116,38 @@ func TestCodexLastTurn_ZstdAndMissing(t *testing.T) {
 func TestCodexLastTurn_ReadFailuresAreTypedWatchIssues(t *testing.T) {
 	issueOf := func(err error) string {
 		t.Helper()
-		var wi *WatchIssueError
+		var wi *sessionfeed.WatchIssueError
 		require.ErrorAs(t, err, &wi)
 		return wi.Issue
 	}
-	_, err := CodexLastTurn(filepath.Join(t.TempDir(), "gone.jsonl"))
+	_, err := LastTurn(filepath.Join(t.TempDir(), "gone.jsonl"))
 	assert.Equal(t, "missing", issueOf(err))
 
-	p := writeRollout(t, turnStartedLine)
+	p := writeTurnRollout(t, turnStartedLine)
 	require.NoError(t, os.Chmod(p, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
 	if _, rerr := os.ReadFile(p); rerr == nil {
 		t.Skip("running as a user that reads mode 000 files")
 	}
-	_, err = CodexLastTurn(p)
+	_, err = LastTurn(p)
 	assert.Equal(t, "permission", issueOf(err))
 
 	z := filepath.Join(t.TempDir(), "rollout-z.jsonl")
 	require.NoError(t, os.WriteFile(z, append([]byte{0x28, 0xb5, 0x2f, 0xfd}, []byte(turnFailedLine)...), 0o600))
-	_, err = CodexLastTurn(z)
+	_, err = LastTurn(z)
 	assert.Equal(t, "compressed", issueOf(err))
 }
 
 // An interrupted turn (turn_aborted) is the pull's Interrupt: reported with
 // its time so the watch ends the turn as waiting.
 func TestCodexLastTurn_AbortedTurnCarriesItsTime(t *testing.T) {
-	got, err := CodexLastTurn(writeRollout(t, turnStartedLine, turnAbortedLine))
+	got, err := LastTurn(writeTurnRollout(t, turnStartedLine, turnAbortedLine))
 	require.NoError(t, err)
 	assert.False(t, got.Failed)
 	assert.True(t, got.Aborted)
 	assert.Equal(t, time.Date(2026, 11, 5, 12, 18, 0, 348e6, time.UTC), got.At)
 
-	got, err = CodexLastTurn(writeRollout(t, turnAbortedLine, turnStartedLine))
+	got, err = LastTurn(writeTurnRollout(t, turnAbortedLine, turnStartedLine))
 	require.NoError(t, err)
 	assert.False(t, got.Aborted, "a new turn after the abort runs")
 }
@@ -152,13 +155,13 @@ func TestCodexLastTurn_AbortedTurnCarriesItsTime(t *testing.T) {
 // A committed last line that is not JSON is an undecodable tail; an
 // unterminated last line is not: it is left for the next read.
 func TestCodexLastTurn_UndecodableTail(t *testing.T) {
-	got, err := CodexLastTurn(writeRollout(t, turnStartedLine, `{not json`))
+	got, err := LastTurn(writeTurnRollout(t, turnStartedLine, `{not json`))
 	require.NoError(t, err)
 	assert.True(t, got.TailUndecodable)
 
 	p := filepath.Join(t.TempDir(), "rollout-p.jsonl")
 	require.NoError(t, os.WriteFile(p, []byte(turnStartedLine+"\n"+turnFailedLine[:40]), 0o600))
-	got, err = CodexLastTurn(p)
+	got, err = LastTurn(p)
 	require.NoError(t, err)
 	assert.False(t, got.TailUndecodable, "an unterminated last line waits for the next tick")
 }
@@ -176,7 +179,7 @@ func TestCodexApprovalFailureNeedsOwnCompleteRollout(t *testing.T) {
 	assertValid := func(path, contents string, want bool) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
-		_, ok := CodexApprovalFailure(home, path, sessionID, turnID)
+		_, ok := ApprovalFailure(home, path, sessionID, turnID)
 		require.Equal(t, want, ok)
 	}
 	assertValid(path, head+completion, true)
@@ -187,6 +190,18 @@ func TestCodexApprovalFailureNeedsOwnCompleteRollout(t *testing.T) {
 	assertValid(outside, head+completion, false)
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.Symlink(outside, path))
-	_, ok := CodexApprovalFailure(home, path, sessionID, turnID)
+	_, ok := ApprovalFailure(home, path, sessionID, turnID)
 	require.False(t, ok)
+}
+
+// compressInPlace replaces path's content with its zstd frame, the way Codex
+// compresses a finished rollout.
+func compressInPlace(t *testing.T, path string) {
+	t.Helper()
+	plain, err := os.ReadFile(path)
+	require.NoError(t, err)
+	enc, err := zstd.NewWriter(nil)
+	require.NoError(t, err)
+	defer func() { _ = enc.Close() }()
+	require.NoError(t, os.WriteFile(path, enc.EncodeAll(plain, nil), 0o600))
 }

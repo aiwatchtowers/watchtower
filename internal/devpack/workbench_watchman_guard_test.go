@@ -98,15 +98,20 @@ func TestWATCHMAN05_GuardInstalledOnlyByIntegrate(t *testing.T) {
 	if uses == 0 {
 		t.Fatal("the scan found no use of watchmanGuardSpec")
 	}
-	// Outside the hook tables, the installer and the hook itself, no Go code
-	// names the hook's subcommand.
+	// Outside the hook tables (sessionagent's and each harness module's
+	// session file, internal/harness/<id>/session.go), the installer and the
+	// hook itself, no Go code names the hook's subcommand.
 	assertSubcommandOnlyIn(t, "workbench watchman-guard", map[string]bool{
 		"internal/sessionagent/claude.go":        true,
-		"internal/sessionagent/codex.go":         true,
+		moduleSessionFile:                        true,
 		"internal/devpack/workbench_settings.go": true,
 		"cmd/process_role.go":                    true,
 	})
 }
+
+// moduleSessionFile, as a key of assertSubcommandOnlyIn's allowed set,
+// allows every harness module's session file (internal/harness/<id>/session.go).
+const moduleSessionFile = "internal/harness/<id>/session.go"
 
 // assertSubcommandOnlyIn walks the repository's non-test Go files under
 // internal/ and cmd/ and fails on a file outside allowed naming sub.
@@ -123,7 +128,11 @@ func assertSubcommandOnlyIn(t *testing.T, sub string, allowed map[string]bool) {
 				return err
 			}
 			rel, _ := filepath.Rel(root, path)
-			if strings.Contains(string(b), sub) && !allowed[filepath.ToSlash(rel)] {
+			slash := filepath.ToSlash(rel)
+			if ok, _ := filepath.Match("internal/harness/*/session.go", slash); ok && allowed[moduleSessionFile] {
+				slash = moduleSessionFile
+			}
+			if strings.Contains(string(b), sub) && !allowed[slash] {
 				t.Errorf("%s names %q", rel, sub)
 			}
 			return nil

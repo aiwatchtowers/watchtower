@@ -12,7 +12,6 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/db"
-	"watchtower/internal/sessionfeed"
 )
 
 // SessionModel reads only the selected session's main conversation. Discovery
@@ -23,18 +22,6 @@ func (claudeAdapter) SessionModel(ctx context.Context, database *db.DB, session 
 		return "", err
 	}
 	return TranscriptModel(ctx, path, false)
-}
-
-func (a codexAdapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, homes Homes) (string, error) {
-	if session.TranscriptPath.Valid && session.TranscriptPath.String != "" {
-		return TranscriptModel(ctx, session.TranscriptPath.String, true)
-	}
-	conversations, err := a.Conversations(ctx, database, session.ID, session.FolderPath, session.TranscriptPath.String,
-		sessionfeed.Dirs{CodexHome: homes.Codex()})
-	if err != nil || len(conversations) == 0 {
-		return "", err
-	}
-	return TranscriptModel(ctx, conversations[len(conversations)-1].Path, true)
 }
 
 // TranscriptModel scans a bounded-record snapshot, retaining the most recent

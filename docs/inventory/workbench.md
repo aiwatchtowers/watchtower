@@ -83,7 +83,7 @@ read-only old→new tool name map for stored `agent_actions` rows (DEV-06); see
 `WatchtowerDesktop/Sources/WatchtowerCore/{Services/OwnerPresencePolicy,Services/ChatQuestionEscalationPolicy,Models/ChatQuestionEscalationResult,Database/Queries/OwnerPresenceQueries}.swift` +
 `WatchtowerDesktop/Sources/Services/{OwnerPresenceCenter,ChatQuestionEscalator}.swift` +
 `internal/agentkind/` + `internal/db/migrations/00109_terminal_sessions_codex.sql` + `internal/harness/codex/appserver.go` +
-`internal/devpack/{codex_hooks,codex_install}.go` + `internal/terminal/codex_rollout.go` +
+`internal/devpack/{codex_hooks,codex_install}.go` + `internal/harness/codex/rollout_owner.go` +
 `cmd/{workbench_hook_input,workbench_hook_row,workbench_launch_args}.go` +
 `WatchtowerDesktop/Sources/WatchtowerCore/{Models/AgentKind,Services/AgentInputProfile,Services/CodexRollout,Services/AgentChoicePresentation}.swift` +
 `internal/workbenchgit/folder.go` + `internal/db/migrations/00110_terminal_session_cwd.sql` +

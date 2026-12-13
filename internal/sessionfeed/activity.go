@@ -43,7 +43,7 @@ type openCall struct {
 // of the main conversation, or of a subagent file when sidechain is set. Nil
 // when nothing is open. It is independent of any feed cursor.
 func ActivityOf(path string, codex, sidechain bool) (*Activity, error) {
-	tail, err := readTail(path, activityWindow)
+	tail, err := ReadTail(path, activityWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +71,8 @@ func ActivityOf(path string, codex, sidechain bool) (*Activity, error) {
 	return a, nil
 }
 
-// readTail returns the last limit bytes of path, dropping a first partial line.
-func readTail(path string, limit int64) ([]byte, error) {
+// ReadTail returns the last limit bytes of path, dropping a first partial line.
+func ReadTail(path string, limit int64) ([]byte, error) {
 	tail, _, err := readTailCut(path, limit)
 	return tail, err
 }
@@ -102,7 +102,7 @@ func readTailCut(path string, limit int64) ([]byte, bool, error) {
 	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
 		return nil, false, err
 	}
-	return dropPartialHead(buf, start > 0), start > 0, nil
+	return DropPartialHead(buf, start > 0), start > 0, nil
 }
 
 // streamTail keeps the last limit bytes of r while reading it through, and
@@ -129,11 +129,11 @@ func streamTail(r io.Reader, limit int64) ([]byte, bool, error) {
 		buf = buf[int64(len(buf))-limit:]
 	}
 	cut := total > limit
-	return dropPartialHead(buf, cut), cut, nil
+	return DropPartialHead(buf, cut), cut, nil
 }
 
-// dropPartialHead drops the first, partial line of a tail cut mid-file.
-func dropPartialHead(buf []byte, cut bool) []byte {
+// DropPartialHead drops the first, partial line of a tail cut mid-file.
+func DropPartialHead(buf []byte, cut bool) []byte {
 	if !cut {
 		return buf
 	}
@@ -191,7 +191,7 @@ func dropCall(open []openCall, id string) []openCall {
 func codexOpenCalls(tail []byte) []openCall {
 	var open []openCall
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		var l codexLine
+		var l RolloutLine
 		if len(line) == 0 || json.Unmarshal(line, &l) != nil || l.Type != "response_item" {
 			continue
 		}

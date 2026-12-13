@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	_ "watchtower/internal/harness/all"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"

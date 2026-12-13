@@ -1,4 +1,4 @@
-package sessionagent
+package codex
 
 import (
 	"bytes"
@@ -14,31 +14,32 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"watchtower/internal/config"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/claudesession"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/rollout"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
-	"watchtower/internal/terminal"
 )
 
-// codexAdapter is Codex CLI: hooks passed as launch flags (the same lines
+// adapter is Codex CLI: hooks passed as launch flags (the same lines
 // in every folder), rollouts under $CODEX_HOME/sessions, no StopFailure or
 // Notification event, so a failed or interrupted turn is pulled from the
 // rollout (spec 2026-11-05 §3.5, board #959).
-type codexAdapter struct{}
+type adapter struct{}
 
-func (codexAdapter) Kind() Kind { return agentkind.Codex }
+func (adapter) Kind() sessionagent.Kind { return agentkind.Codex }
 
 // codexHookSpecs is spec 2026-10-12 §4.3's hook table, in its fixed order:
 // the command suffix after the quoted watchtower binary. No suffix names a
 // workbench: one trusted hash per event and group then covers every folder,
-// and the hook finds its row through WATCHTOWER_TERMINAL_SESSION_ID. Event,
+// and the hook finds its row through WATCHTOWER_TERMINAL_SESSION_ID. sessionagent.Event,
 // Group and a handler's place in its group make codex's trust key, so they
 // stay stable.
-var codexHookSpecs = []HookSpec{
+var codexHookSpecs = []sessionagent.HookSpec{
 	{Event: "SessionStart", Subcommand: "workbench brief --agent codex", TimeoutSec: 10},
 	{Event: "UserPromptSubmit", Subcommand: "workbench session-state --agent codex", TimeoutSec: 5},
 	{Event: "PermissionRequest", Subcommand: "workbench session-state --agent codex", TimeoutSec: 5},
@@ -57,17 +58,19 @@ var codexHookSpecs = []HookSpec{
 	{Event: "Stop", Subcommand: "workbench ask-guard --agent codex --stop", TimeoutSec: 30, Group: 1},
 }
 
-func (codexAdapter) HookSpecs() []HookSpec { return append([]HookSpec(nil), codexHookSpecs...) }
+func (adapter) HookSpecs() []sessionagent.HookSpec {
+	return append([]sessionagent.HookSpec(nil), codexHookSpecs...)
+}
 
 // Normalize drops what a Codex payload cannot mean the Claude Code way: the
 // Claude-only fields, and a SubagentStart's transcript_path, which names the
 // child's rollout, not the session's (capture note, answer 1).
-func (codexAdapter) Normalize(raw []byte) (Event, error) {
-	ev, err := decodeEvent(raw)
+func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
+	ev, err := harness.DecodeEvent(raw)
 	if err != nil {
-		return Event{}, err
+		return sessionagent.Event{}, err
 	}
-	ev.BackgroundTasks = BackgroundTasks{}
+	ev.BackgroundTasks = sessionagent.BackgroundTasks{}
 	ev.NotificationType = ""
 	ev.Error = nil
 	if ev.Event == "SubagentStart" {
@@ -76,15 +79,17 @@ func (codexAdapter) Normalize(raw []byte) (Event, error) {
 	return ev, nil
 }
 
-func (codexAdapter) Home(h Homes) string { return h.Codex() }
+func (adapter) Home(h sessionagent.Homes) string { return home(h.Env) }
 
-func (codexAdapter) Transcript(row Row) Transcript { return codexTranscript{row: row} }
+func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript {
+	return codexTranscript{row: row}
+}
 
-func (codexAdapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
+func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
 	return sessionfeed.SessionConversations(ctx, d, rowID, true, folder, storedPath, dirs)
 }
 
-func (codexAdapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
+func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
 	return sessionfeed.SessionConversationsAll(ctx, d, rowID, true, folder, storedPath, dirs)
 }
 
@@ -93,35 +98,35 @@ func (codexAdapter) AllConversations(ctx context.Context, d *db.DB, rowID int64,
 // when every one the rollout knows has finished, and unknown — which ends
 // the count, as before this read existed (spec 2026-10-12 §6.3) — when there
 // is no rollout, it cannot be read, or a subagent's status is unknown.
-func (codexAdapter) Probe(row Row, _ claudesession.ProcInfo, now time.Time) (outcome, raw string, err error) {
-	path, ok := sessionfeed.LocateCodex(row.Home, row.SessionID, row.TranscriptPath)
+func (adapter) Probe(row sessionagent.Row, _ claudesession.ProcInfo, now time.Time) (outcome, raw string, err error) {
+	path, ok := LocateRollout(row.Home, row.SessionID, row.TranscriptPath)
 	if !ok {
-		return ProbeUnknown, "", nil
+		return sessionagent.ProbeUnknown, "", nil
 	}
 	live, err := sessionfeed.LiveOf(sessionfeed.Conversation{Path: path, AgentSessionID: row.SessionID, Codex: true}, false, now)
 	if err != nil || live.AgentsState != "known" {
-		return ProbeUnknown, "", nil //nolint:nilerr // an unreadable rollout is an unknown verdict, which ends the count
+		return sessionagent.ProbeUnknown, "", nil //nolint:nilerr // an unreadable rollout is an unknown verdict, which ends the count
 	}
-	outcome = ProbeIdle
+	outcome = sessionagent.ProbeIdle
 	for _, a := range live.Agents {
 		switch a.Ref.Status {
 		case sessionfeed.StatusRunning:
-			return ProbeBusy, "", nil
+			return sessionagent.ProbeBusy, "", nil
 		case sessionfeed.StatusFinished:
 		default:
-			outcome = ProbeUnknown
+			outcome = sessionagent.ProbeUnknown
 		}
 	}
 	return outcome, "", nil
 }
 
-func (codexAdapter) Watch() (Puller, bool) { return codexPuller{}, true }
+func (adapter) Watch() (sessionagent.Puller, bool) { return codexPuller{}, true }
 
-func (codexAdapter) Caps() Caps {
-	return Caps{
+func (adapter) Caps() sessionagent.Caps {
+	return sessionagent.Caps{
 		StateEvents: []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse",
 			"SubagentStart", "SubagentStop", "Interrupt", "Stop"},
-		FailureSignal: SignalPull, InterruptSignal: SignalPull,
+		FailureSignal: sessionagent.SignalPull, InterruptSignal: sessionagent.SignalPull,
 		// G7's spikes on codex 0.159.2 (2026-11-05): a line pasted with its
 		// Return mid-turn goes into the running turn, but an MCP elicitation
 		// fires no hook, so no line is sent while it works; its
@@ -133,95 +138,99 @@ func (codexAdapter) Caps() Caps {
 	}
 }
 
-func (codexAdapter) WireAgent() string { return "codex_cli" }
+func (adapter) WireAgent() string { return "codex_cli" }
 
 // codexLoginCommand is the login shell's command for Codex: /bin/sh reads
-// the script from LaunchScriptEnv, so only /bin/sh ever parses values.
-const codexLoginCommand = `exec /bin/sh -c 'eval "$` + LaunchScriptEnv + `"'`
+// the script from sessionagent.LaunchScriptEnv, so only /bin/sh ever parses values.
+const codexLoginCommand = `exec /bin/sh -c 'eval "$` + sessionagent.LaunchScriptEnv + `"'`
 
-// LaunchCommand runs codex as `workbench launch-args` resolved it
+// sessionagent.LaunchCommand runs codex as `workbench launch-args` resolved it
 // (s.Binary); with none there is no binary and the start exits 127 ("Codex
 // was not found"). The script is `<binary> <launch-args…> [resume '<id>']
 // [-- "$PROMPT"]`, every value single-quoted, with path_prepend ahead of
 // PATH; nothing but `--` and the prompt follows `resume <id>` (a `-c` after
 // the subcommand would replace every root `-c`). The prompt is read after
 // `--`, so one starting with "-" is no flag.
-func (codexAdapter) LaunchCommand(s Start) LaunchCommand {
+func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 	var prompt *string
 	if !s.Resume {
 		prompt = s.Prompt
 	}
 	if s.Binary == nil {
-		return LaunchCommand{Command: "exit 127", Prompt: prompt}
+		return sessionagent.LaunchCommand{Command: "exit 127", Prompt: prompt}
 	}
-	words := []string{"exec", "env", "-u", FirstPromptEnv, "-u", LaunchScriptEnv, shellQuote(s.Binary.Binary)}
+	words := []string{"exec", "env", "-u", sessionagent.FirstPromptEnv, "-u", sessionagent.LaunchScriptEnv, sessionagent.ShellQuote(s.Binary.Binary)}
 	for _, a := range s.Binary.Args {
-		words = append(words, shellQuote(a))
+		words = append(words, sessionagent.ShellQuote(a))
 	}
 	if s.Resume {
-		words = append(words, "resume", shellQuote(s.SessionID))
+		words = append(words, "resume", sessionagent.ShellQuote(s.SessionID))
 	}
 	if prompt != nil {
-		words = append(words, "--", `"$`+FirstPromptEnv+`"`)
+		words = append(words, "--", `"$`+sessionagent.FirstPromptEnv+`"`)
 	}
 	path := ""
 	if s.Binary.PathPrepend != "" {
-		path = "PATH=" + shellQuote(s.Binary.PathPrepend) + `:"$PATH" `
+		path = "PATH=" + sessionagent.ShellQuote(s.Binary.PathPrepend) + `:"$PATH" `
 	}
-	return LaunchCommand{
+	return sessionagent.LaunchCommand{
 		Command: codexLoginCommand,
-		Env:     []string{LaunchScriptEnv + "=" + path + strings.Join(words, " ")},
+		Env:     []string{sessionagent.LaunchScriptEnv + "=" + path + strings.Join(words, " ")},
 		Prompt:  prompt,
 		Runs:    true,
 	}
 }
 
-func (codexAdapter) NotFoundReason() string { return "codex_not_found" }
+func (adapter) NotFoundReason() string { return "codex_not_found" }
 
 // NotFoundMessage: launch-args found no codex binary.
-func (codexAdapter) NotFoundMessage() string {
+func (adapter) NotFoundMessage() string {
 	return "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again."
 }
 
 // StoresTranscriptPath: the rollout path Codex's SessionStart reported, so
 // its readers need not walk the sessions tree.
-func (codexAdapter) StoresTranscriptPath() bool { return true }
+func (adapter) StoresTranscriptPath() bool { return true }
 
 // ComposerNewline: Ctrl+J (LF) inserts a line break; CR submits a bracketed
 // paste, multi-line too, as one prompt.
-func (codexAdapter) ComposerNewline() []byte { return []byte{0x0A} }
+func (adapter) ComposerNewline() []byte { return []byte{0x0A} }
 
 // ComposerExactBackspace: not known for Codex's composer — its draft stays
 // inexact after any key until a submit.
-func (codexAdapter) ComposerExactBackspace() bool { return false }
+func (adapter) ComposerExactBackspace() bool { return false }
 
 // codexPuller reads a codex rollout's last turn (G5's watch and the app's
 // bridge probe).
 type codexPuller struct{}
 
 func (codexPuller) Locate(home, sessionID, storedPath string) (string, bool) {
-	return sessionfeed.LocateCodex(home, sessionID, storedPath)
+	return LocateRollout(home, sessionID, storedPath)
 }
 
-func (codexPuller) LastTurn(path string) (sessionfeed.CodexTurn, error) {
-	return sessionfeed.CodexLastTurn(path)
+func (codexPuller) LastTurn(path string) (sessionfeed.Turn, error) {
+	return LastTurn(path)
 }
 
-// Event is a failed turn's StopFailure-equivalent event (its
+// sessionagent.Event is a failed turn's StopFailure-equivalent event (its
 // codex_error_info as the error) or an aborted turn's Interrupt.
-func (codexPuller) Event(sessionID string, turn sessionfeed.CodexTurn) (Event, bool) {
+func (codexPuller) Event(sessionID string, turn sessionfeed.Turn) (sessionagent.Event, bool) {
 	switch {
 	case turn.Failed:
 		e, _ := json.Marshal(turn.Error) // a string always marshals
-		return Event{Event: "StopFailure", SessionID: sessionID, Error: e}, true
+		return sessionagent.Event{Event: "StopFailure", SessionID: sessionID, Error: e}, true
 	case turn.Aborted:
-		return Event{Event: "Interrupt", SessionID: sessionID}, true
+		return sessionagent.Event{Event: "Interrupt", SessionID: sessionID}, true
 	}
-	return Event{}, false
+	return sessionagent.Event{}, false
 }
 
 // HomeOf is the launch's Codex home: CODEX_HOME from its environment when
 // absolute (Codex's own rule), else ~/.codex.
+func (codexPuller) ApprovalFailure(home, path, sessionID, turnID string) (sessionfeed.Turn, bool) {
+	return ApprovalFailure(home, path, sessionID, turnID)
+}
+
 func (codexPuller) HomeOf(env []string) string {
 	for i := len(env) - 1; i >= 0; i-- {
 		if v, ok := strings.CutPrefix(env[i], "CODEX_HOME="); ok {
@@ -239,10 +248,10 @@ func (codexPuller) HomeOf(env []string) string {
 }
 
 // codexTranscript is a codex session's rollout.
-type codexTranscript struct{ row Row }
+type codexTranscript struct{ row sessionagent.Row }
 
 func (t codexTranscript) OwnerText(capChars int) (string, error) {
-	tr, err := terminal.OpenCodexRollout(t.row.Home, t.row.SessionID, t.row.TranscriptPath)
+	tr, err := OpenRollout(t.row.Home, t.row.SessionID, t.row.TranscriptPath)
 	if err != nil {
 		return "", err
 	}
@@ -339,7 +348,7 @@ func (codexTranscript) Open(path string) (io.ReadCloser, bool, error) { return r
 // codexIDRe is a codex session id (a UUID), the only shape put into a glob.
 var codexIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-func locateCodexRollout(roots []string, row Row) (string, bool) {
+func locateCodexRollout(roots []string, row sessionagent.Row) (string, bool) {
 	if !codexIDRe.MatchString(row.SessionID) {
 		return "", false
 	}
@@ -394,6 +403,19 @@ func noSymlinkBelow(root, p string) bool {
 	return true
 }
 
-func (codexAdapter) Binary(cfg *config.Config, f Finders) (string, string) {
-	return resolveBinary(cfg.CodexPath, f.Codex), "codex"
+func (adapter) Binary(cfg *config.Config, f sessionagent.Finders) (string, string) {
+	return setup{}.Binary(harness.Env{Config: cfg, Overrides: f.Env.Overrides})
+}
+
+// SessionModel reads the newest model of the session's main rollout.
+func (a adapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, homes sessionagent.Homes) (string, error) {
+	if session.TranscriptPath.Valid && session.TranscriptPath.String != "" {
+		return sessionagent.TranscriptModel(ctx, session.TranscriptPath.String, true)
+	}
+	conversations, err := a.Conversations(ctx, database, session.ID, session.FolderPath, session.TranscriptPath.String,
+		sessionfeed.Dirs{CodexHome: home(homes.Env)})
+	if err != nil || len(conversations) == 0 {
+		return "", err
+	}
+	return sessionagent.TranscriptModel(ctx, conversations[len(conversations)-1].Path, true)
 }

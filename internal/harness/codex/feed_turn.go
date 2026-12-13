@@ -1,4 +1,4 @@
-package sessionfeed
+package codex
 
 import (
 	"bytes"
@@ -9,75 +9,41 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/rollout"
+	"watchtower/internal/sessionfeed"
 )
 
-// codexTurnTailBytes is how much of a rollout's end CodexLastTurn reads: a
+// codexTurnTailBytes is how much of a rollout's end LastTurn reads: a
 // failed turn ends the file with its task_complete, so the tail holds it; a
 // turn whose last lifecycle event is further back is still running, which
 // reads as not failed.
 const codexTurnTailBytes = 256 << 10
 
-// CodexTurn is how the last turn of a Codex rollout ended.
-type CodexTurn struct {
-	// Failed: the last turn lifecycle event is a task_complete carrying an
-	// error (Codex has no StopFailure hook, and its Stop does not fire on a
-	// failed turn: board #959).
-	Failed bool
-	// TurnID identifies the completion when this rollout records a turn ID.
-	TurnID string
-	// Aborted: the last turn lifecycle event is a turn_aborted (the owner's
-	// Esc): the pull twin of the Interrupt hook.
-	Aborted bool
-	// Error is the failure's codex_error_info: the string, or the key of an
-	// object form; "" when unreadable.
-	Error string
-	// At is the failed task_complete's or the turn_aborted's timestamp;
-	// zero when unreadable.
-	At time.Time
-	// TailUndecodable: the last committed line is not JSON. An unterminated
-	// last line is never counted: codex is still writing it.
-	TailUndecodable bool
-}
-
-// WatchIssueError is a rollout CodexLastTurn could not read, by class
-// (db.WatchIssue*): missing (no file), permission (EACCES/EPERM), compressed
-// (a zstd rollout that does not decode or is over the cap) or unreadable
-// (any other read failure). Error() names the class only, never the path
-// (FILES-01); Unwrap gives the cause.
-type WatchIssueError struct {
-	Issue string
-	Err   error
-}
-
-func (e *WatchIssueError) Error() string { return "codex rollout " + e.Issue }
-func (e *WatchIssueError) Unwrap() error { return e.Err }
-
-// CodexLastTurn reads the end of the Codex rollout at path and reports how
+// LastTurn reads the end of the Codex rollout at path and reports how
 // its last turn (the last task_started, task_complete or turn_aborted event)
 // ended, plain or zstd-compressed. A running or finished rollout is neither
 // failed nor aborted. A read failure (a corrupt frame included) is a
-// *WatchIssueError naming its class.
-func CodexLastTurn(path string) (CodexTurn, error) {
+// *sessionfeed.WatchIssueError naming its class.
+func LastTurn(path string) (sessionfeed.Turn, error) {
 	// readTail decompresses a zstd rollout in memory (internal/rollout), so a
 	// compressed rollout's failed turn is seen like a plain one's.
-	tail, err := readTail(path, codexTurnTailBytes)
+	tail, err := sessionfeed.ReadTail(path, codexTurnTailBytes)
 	if err != nil {
-		return CodexTurn{}, &WatchIssueError{Issue: watchIssueOf(path, err), Err: err}
+		return sessionfeed.Turn{}, &sessionfeed.WatchIssueError{Issue: watchIssueOf(path, err), Err: err}
 	}
 	return codexTurnFromTail(tail), nil
 }
 
-func codexTurnFromTail(tail []byte) CodexTurn {
+func codexTurnFromTail(tail []byte) sessionfeed.Turn {
 	// Only newline-terminated records are committed to a rollout.
 	if last := bytes.LastIndexByte(tail, '\n'); last >= 0 {
 		tail = tail[:last]
 	} else {
 		tail = nil
 	}
-	var turn CodexTurn
+	var turn sessionfeed.Turn
 	lines := bytes.Split(tail, []byte{'\n'})
 	for _, line := range lines {
-		var l codexLine
+		var l sessionfeed.RolloutLine
 		if json.Unmarshal(line, &l) != nil || l.Type != "event_msg" {
 			continue
 		}
@@ -91,9 +57,9 @@ func codexTurnFromTail(tail []byte) CodexTurn {
 		}
 		switch ev.Type {
 		case "task_started":
-			turn = CodexTurn{}
+			turn = sessionfeed.Turn{}
 		case "turn_aborted":
-			turn = CodexTurn{Aborted: true, At: stampOf(l.Timestamp)}
+			turn = sessionfeed.Turn{Aborted: true, At: stampOf(l.Timestamp)}
 		case "task_complete":
 			turn = failedCodexTurn(l.Timestamp, ev.Error)
 			if turn.Failed {
@@ -131,11 +97,11 @@ func stampOf(timestamp string) time.Time {
 
 // failedCodexTurn is a task_complete's outcome: failed when it carries a
 // non-null error.
-func failedCodexTurn(timestamp string, raw json.RawMessage) CodexTurn {
+func failedCodexTurn(timestamp string, raw json.RawMessage) sessionfeed.Turn {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return CodexTurn{}
+		return sessionfeed.Turn{}
 	}
-	turn := CodexTurn{Failed: true}
+	turn := sessionfeed.Turn{Failed: true}
 	var e struct {
 		Info json.RawMessage `json:"codex_error_info"`
 	}

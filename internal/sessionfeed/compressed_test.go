@@ -215,3 +215,10 @@ func TestParseCodex_QueuedOwnerLine(t *testing.T) {
 	assert.Equal(t, []Kind{KindOwner, KindOwner, KindAgent}, []Kind{feed.Entries[0].Kind, feed.Entries[1].Kind, feed.Entries[2].Kind})
 	assert.Equal(t, "typed while busy", feed.Entries[1].Text)
 }
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "codex", name))
+	require.NoError(t, err)
+	return b
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 )
@@ -59,9 +60,9 @@ func TestProj11_HostAndBridgeReportSameFailureOnce(t *testing.T) {
 			host := func() {
 				r, err := store.Row(row)
 				require.NoError(t, err)
-				path, ok := sessionfeed.LocateCodex(home, r.SessionID, r.TranscriptPath)
+				path, ok := codex.LocateRollout(home, r.SessionID, r.TranscriptPath)
 				require.True(t, ok)
-				turn, err := sessionfeed.CodexLastTurn(path)
+				turn, err := codex.LastTurn(path)
 				require.NoError(t, err)
 				require.NoError(t, store.RecordTurn(r, turn))
 			}
@@ -100,7 +101,7 @@ func TestProj11_HostPullEndsAnAbortedTurnAsWaiting(t *testing.T) {
 	storeCodexState(t, database, pid, row, codexTUISession, agentStateWorking)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	pull := db.CodexWatchRow{ID: row, WorkbenchID: pid, Kind: "codex", SessionID: codexTUISession}
-	require.NoError(t, recordCodexPull(database, pull, sessionfeed.CodexTurn{Aborted: true, At: at}))
+	require.NoError(t, recordCodexPull(database, pull, sessionfeed.Turn{Aborted: true, At: at}))
 	s := codexRow(t, database, row)
 	assert.Equal(t, agentStateWaiting, s.AgentState.String)
 	assert.Nil(t, s.AgentFailure)
@@ -109,7 +110,7 @@ func TestProj11_HostPullEndsAnAbortedTurnAsWaiting(t *testing.T) {
 	_, err := database.Exec(`UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = ? WHERE id = ?`,
 		db.AgentStateStamp(at.Add(time.Minute)), row)
 	require.NoError(t, err)
-	require.NoError(t, recordCodexPull(database, pull, sessionfeed.CodexTurn{Aborted: true, At: at.Add(time.Second)}))
+	require.NoError(t, recordCodexPull(database, pull, sessionfeed.Turn{Aborted: true, At: at.Add(time.Second)}))
 	assert.Equal(t, agentStateWorking, codexRow(t, database, row).AgentState.String)
 }
 
@@ -318,7 +319,7 @@ func TestCodexWatch_PreWatchDatabaseIsRefusedAndNotMigrated(t *testing.T) {
 func TestProj11_PullRecordResolvesTheRowKind(t *testing.T) {
 	database, pid, row := codexRowFixture(t, codexTUISession)
 	storeCodexState(t, database, pid, row, codexTUISession, agentStateWorking)
-	turn := sessionfeed.CodexTurn{Aborted: true, At: time.Now().UTC()}
+	turn := sessionfeed.Turn{Aborted: true, At: time.Now().UTC()}
 	for _, kind := range []string{"claude", ""} {
 		pull := db.CodexWatchRow{ID: row, WorkbenchID: pid, Kind: kind, SessionID: codexTUISession}
 		require.Error(t, recordCodexPull(database, pull, turn), "kind %q", kind)
@@ -374,7 +375,7 @@ func TestCodexDeniedToolThenFailedTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, row.ApprovalTurnID)
 	require.Equal(t, "approval", row.State)
-	ended := sessionfeed.CodexTurn{Failed: true, TurnID: row.ApprovalTurnID, Error: "other", At: row.StateAt.Add(time.Second)}
+	ended := sessionfeed.Turn{Failed: true, TurnID: row.ApprovalTurnID, Error: "other", At: row.StateAt.Add(time.Second)}
 	foreign := ended
 	foreign.TurnID = codexExecSession
 	require.NoError(t, recordCodexPull(database, row, foreign))

@@ -223,7 +223,7 @@ func (c *testReader) closed(run *openRun) TestRun {
 	run.Failed = run.Failed || run.going > 0
 	out := strings.ToValidUTF8(strings.TrimSpace(c.redact(strings.Join(run.output, "\n"))), "")
 	if len(out) > testResultMax {
-		out = string(dropPartialHead([]byte(out[len(out)-testResultMax:]), true))
+		out = string(DropPartialHead([]byte(out[len(out)-testResultMax:]), true))
 	}
 	run.Output = out
 	return run.TestRun
@@ -344,7 +344,7 @@ func (c *testReader) claude(buf []byte) {
 func (c *testReader) codex(buf []byte) {
 	cwd := ""
 	for line := range bytes.Lines(buf) {
-		var l codexLine
+		var l RolloutLine
 		var p struct {
 			Type      string          `json:"type"`
 			Name      string          `json:"name"`

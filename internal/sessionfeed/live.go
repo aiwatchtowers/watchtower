@@ -303,7 +303,7 @@ func (r *liveReader) staleMeta(sessionDir, agentID string) (bool, error) {
 }
 
 func (r *liveReader) codexLine(line []byte) {
-	var l codexLine
+	var l RolloutLine
 	if json.Unmarshal(line, &l) != nil {
 		return
 	}
@@ -625,7 +625,7 @@ func sourceParent(raw json.RawMessage) string {
 // One bounded read for a child's current call and own lifecycle. No nested
 // snapshot/agent traversal happens during a routine poll.
 func codexChildHint(path string) (*LiveAction, string, time.Time, error) {
-	tail, err := readTail(path, activityWindow)
+	tail, err := ReadTail(path, activityWindow)
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
@@ -643,7 +643,7 @@ func codexChildHint(path string) (*LiveAction, string, time.Time, error) {
 	status := ""
 	var at time.Time
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		var l codexLine
+		var l RolloutLine
 		var p struct {
 			Type string `json:"type"`
 		}

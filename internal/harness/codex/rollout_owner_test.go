@@ -1,4 +1,4 @@
-package terminal
+package codex
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"watchtower/internal/terminal"
 )
 
 const codexTestID = "01a10000-0000-7000-8000-000000000101"
@@ -15,15 +17,15 @@ const codexTestID = "01a10000-0000-7000-8000-000000000101"
 // path and reads its owner text.
 func codexOwnerText(t *testing.T, content []byte) (string, error) {
 	t.Helper()
-	path := writeRollout(t, t.TempDir(), "2026/10/12", content)
-	tr, err := OpenCodexRollout("", codexTestID, path)
+	path := writeOwnerRollout(t, t.TempDir(), "2026/10/12", content)
+	tr, err := OpenRollout("", codexTestID, path)
 	if err != nil {
-		t.Fatalf("OpenCodexRollout: %v", err)
+		t.Fatalf("OpenRollout: %v", err)
 	}
 	return tr.OwnerText(2000)
 }
 
-func writeRollout(t *testing.T, home, dateDir string, content []byte) string {
+func writeOwnerRollout(t *testing.T, home, dateDir string, content []byte) string {
 	t.Helper()
 	dir := filepath.Join(home, "sessions", filepath.FromSlash(dateDir))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -36,9 +38,9 @@ func writeRollout(t *testing.T, home, dateDir string, content []byte) string {
 	return path
 }
 
-func fixture(t *testing.T, name string) []byte {
+func rolloutOwnerFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "codex", name))
+	b, err := os.ReadFile(filepath.Join("testdata", "rollout_owner", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +61,8 @@ func assertOwnerText(t *testing.T, content []byte, want string) {
 func assertUnsupported(t *testing.T, content []byte) {
 	t.Helper()
 	got, err := codexOwnerText(t, content)
-	if !errors.Is(err, ErrUnsupportedTranscript) {
-		t.Fatalf("err = %v, want ErrUnsupportedTranscript", err)
+	if !errors.Is(err, terminal.ErrUnsupportedTranscript) {
+		t.Fatalf("err = %v, want terminal.ErrUnsupportedTranscript", err)
 	}
 	if got != "" {
 		t.Errorf("OwnerText = %q on an unsupported rollout", got)
@@ -70,19 +72,19 @@ func assertUnsupported(t *testing.T, content []byte) {
 // Injected-context response_item lines and the compacted line (its history
 // repeats "example 1") are not owner lines.
 func TestCodexRollout_PaginatedOwnerLines(t *testing.T) {
-	assertOwnerText(t, fixture(t, "paginated.jsonl"), "example 1\nexample 2\nexample 2b\nexample 3")
+	assertOwnerText(t, rolloutOwnerFixture(t, "paginated.jsonl"), "example 1\nexample 2\nexample 2b\nexample 3")
 }
 
 // The last user_message has no text, only an image.
 func TestCodexRollout_LegacyOwnerLines(t *testing.T) {
-	assertOwnerText(t, fixture(t, "legacy.jsonl"), "example 1\nexample 2\nexample 2b")
+	assertOwnerText(t, rolloutOwnerFixture(t, "legacy.jsonl"), "example 1\nexample 2\nexample 2b")
 }
 
 // A legacy session resumed by a newer Codex appends paginated lines to the
 // same file; each owner message reads once, in file order.
 func TestCodexRollout_MixedDialectsInOneFile(t *testing.T) {
-	legacy := fixture(t, "legacy.jsonl")
-	paginated := bytes.ReplaceAll(fixture(t, "paginated.jsonl"), []byte("example "), []byte("later "))
+	legacy := rolloutOwnerFixture(t, "legacy.jsonl")
+	paginated := bytes.ReplaceAll(rolloutOwnerFixture(t, "paginated.jsonl"), []byte("example "), []byte("later "))
 	mixed := append(append(append([]byte{}, legacy...), '\n'), paginated...)
 	assertOwnerText(t, mixed, "example 1\nexample 2\nexample 2b\nlater 1\nlater 2\nlater 2b\nlater 3")
 }
@@ -93,17 +95,17 @@ func TestCodexRollout_EmptyFileNoLines(t *testing.T) {
 }
 
 func TestCodexRollout_MetaOnlyNoLines(t *testing.T) {
-	assertOwnerText(t, fixture(t, "meta_only.jsonl"), "")
+	assertOwnerText(t, rolloutOwnerFixture(t, "meta_only.jsonl"), "")
 }
 
 func TestCodexRollout_TruncatedLastLineIgnored(t *testing.T) {
-	assertOwnerText(t, fixture(t, "truncated_tail.jsonl"), "example 1\nexample 2")
+	assertOwnerText(t, rolloutOwnerFixture(t, "truncated_tail.jsonl"), "example 1\nexample 2")
 }
 
 // zstd_header.jsonl is paginated.jsonl as a zstd frame: Codex compresses
 // older rollouts under the same name, and the title reads them the same.
 func TestCodexTitle_CompressedRollout(t *testing.T) {
-	assertOwnerText(t, fixture(t, "zstd_header.jsonl"), "example 1\nexample 2\nexample 2b\nexample 3")
+	assertOwnerText(t, rolloutOwnerFixture(t, "zstd_header.jsonl"), "example 1\nexample 2\nexample 2b\nexample 3")
 }
 
 func TestCodexRollout_CorruptZstdIsUnsupported(t *testing.T) {
@@ -121,12 +123,12 @@ func TestCodexRollout_UnknownFormatIsUnsupported(t *testing.T) {
 }
 
 func TestCodexRollout_ImagesOnlyMessageSkipped(t *testing.T) {
-	assertOwnerText(t, fixture(t, "images_only.jsonl"), "example 2")
+	assertOwnerText(t, rolloutOwnerFixture(t, "images_only.jsonl"), "example 2")
 }
 
 func TestCodexRollout_CapsRunes(t *testing.T) {
-	path := writeRollout(t, t.TempDir(), "2026/10/12", fixture(t, "paginated.jsonl"))
-	tr, err := OpenCodexRollout("", codexTestID, path)
+	path := writeOwnerRollout(t, t.TempDir(), "2026/10/12", rolloutOwnerFixture(t, "paginated.jsonl"))
+	tr, err := OpenRollout("", codexTestID, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,14 +140,14 @@ func TestCodexRollout_CapsRunes(t *testing.T) {
 
 func TestCodexRollout_LocateByStoredPathThenGlob(t *testing.T) {
 	home := t.TempDir()
-	globbed := writeRollout(t, home, "2026/10/11", fixture(t, "legacy.jsonl"))
-	stored := writeRollout(t, t.TempDir(), "2026/10/12", fixture(t, "images_only.jsonl"))
+	globbed := writeOwnerRollout(t, home, "2026/10/11", rolloutOwnerFixture(t, "legacy.jsonl"))
+	stored := writeOwnerRollout(t, t.TempDir(), "2026/10/12", rolloutOwnerFixture(t, "images_only.jsonl"))
 
 	read := func(storedPath string) string {
 		t.Helper()
-		tr, err := OpenCodexRollout(home, codexTestID, storedPath)
+		tr, err := OpenRollout(home, codexTestID, storedPath)
 		if err != nil {
-			t.Fatalf("OpenCodexRollout(%q): %v", storedPath, err)
+			t.Fatalf("OpenRollout(%q): %v", storedPath, err)
 		}
 		got, err := tr.OwnerText(2000)
 		if err != nil {
@@ -158,7 +160,7 @@ func TestCodexRollout_LocateByStoredPathThenGlob(t *testing.T) {
 	}
 	// A stale, relative or foreign stored path falls back to the glob.
 	foreign := filepath.Join(t.TempDir(), "notes.jsonl")
-	if err := os.WriteFile(foreign, fixture(t, "images_only.jsonl"), 0o600); err != nil {
+	if err := os.WriteFile(foreign, rolloutOwnerFixture(t, "images_only.jsonl"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"", filepath.Join(home, "gone", filepath.Base(stored)), "rollout-x-" + codexTestID + ".jsonl", foreign} {
@@ -170,62 +172,42 @@ func TestCodexRollout_LocateByStoredPathThenGlob(t *testing.T) {
 
 func TestCodexRollout_MissingIsErrNoTranscript(t *testing.T) {
 	home := t.TempDir()
-	if _, err := OpenCodexRollout(home, codexTestID, ""); !errors.Is(err, ErrNoTranscript) {
+	if _, err := OpenRollout(home, codexTestID, ""); !errors.Is(err, terminal.ErrNoTranscript) {
 		t.Errorf("no sessions dir: err = %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(home, "sessions", "2026", "10", "12"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenCodexRollout(home, codexTestID, ""); !errors.Is(err, ErrNoTranscript) {
+	if _, err := OpenRollout(home, codexTestID, ""); !errors.Is(err, terminal.ErrNoTranscript) {
 		t.Errorf("no rollout: err = %v", err)
 	}
 	// Removed between locate and read.
-	path := writeRollout(t, home, "2026/10/12", fixture(t, "paginated.jsonl"))
-	tr, err := OpenCodexRollout(home, codexTestID, path)
+	path := writeOwnerRollout(t, home, "2026/10/12", rolloutOwnerFixture(t, "paginated.jsonl"))
+	tr, err := OpenRollout(home, codexTestID, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tr.OwnerText(2000); !errors.Is(err, ErrNoTranscript) {
+	if _, err := tr.OwnerText(2000); !errors.Is(err, terminal.ErrNoTranscript) {
 		t.Errorf("removed rollout: err = %v", err)
 	}
 }
 
 func TestCodexRollout_EmptyHomeIsAnErrorNotCwd(t *testing.T) {
-	if _, err := OpenCodexRollout("", codexTestID, ""); err == nil || errors.Is(err, ErrNoTranscript) {
+	if _, err := OpenRollout("", codexTestID, ""); err == nil || errors.Is(err, terminal.ErrNoTranscript) {
 		t.Errorf("empty home: err = %v, want a hard error", err)
 	}
 }
 
 func TestCodexRollout_NonUUIDRejected(t *testing.T) {
 	home := t.TempDir()
-	writeRollout(t, home, "2026/10/12", fixture(t, "paginated.jsonl"))
+	writeOwnerRollout(t, home, "2026/10/12", rolloutOwnerFixture(t, "paginated.jsonl"))
 	for _, id := range []string{"", "*", "../../etc/passwd", strings.ToUpper(codexTestID), codexTestID + "x"} {
-		_, err := OpenCodexRollout(home, id, "")
-		if err == nil || errors.Is(err, ErrNoTranscript) {
+		_, err := OpenRollout(home, id, "")
+		if err == nil || errors.Is(err, terminal.ErrNoTranscript) {
 			t.Errorf("id %q: err = %v, want a rejection", id, err)
 		}
-	}
-}
-
-func TestOpenClaudeTranscript(t *testing.T) {
-	dir := t.TempDir()
-	id := "3f2a1b4c-0000-4000-8000-0000000000aa"
-	sub := filepath.Join(dir, "projects", "-tmp-acme")
-	if err := os.MkdirAll(sub, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	line := `{"type":"user","message":{"role":"user","content":"fix the login redirect"}}`
-	if err := os.WriteFile(filepath.Join(sub, id+".jsonl"), []byte(line), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tr, err := OpenClaudeTranscript(dir, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := tr.OwnerText(2000); err != nil || got != "fix the login redirect" {
-		t.Errorf("claude OwnerText = %q, %v", got, err)
 	}
 }

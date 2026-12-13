@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 )
 
@@ -16,16 +17,16 @@ const launchTestID = "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
 // and its first SessionStart reports it.
 func TestSessionAgent_AppSessionID(t *testing.T) {
 	assert.True(t, claudeAdapter{}.Caps().AppSessionID)
-	assert.False(t, codexAdapter{}.Caps().AppSessionID)
+	assert.False(t, MustFor(agentkind.Codex).Caps().AppSessionID)
 }
 
 // A Claude Code transcript records the context parts and the skill listing
 // the Analytics Context and Skills blocks read; a Codex rollout does not.
 func TestSessionAgent_AnalyticsContext(t *testing.T) {
 	assert.True(t, claudeAdapter{}.Caps().AnalyticsContext)
-	assert.False(t, codexAdapter{}.Caps().AnalyticsContext)
+	assert.False(t, MustFor(agentkind.Codex).Caps().AnalyticsContext)
 	assert.True(t, claudeAdapter{}.Caps().ClaudeSessionFiles)
-	assert.False(t, codexAdapter{}.Caps().ClaudeSessionFiles)
+	assert.False(t, MustFor(agentkind.Codex).Caps().ClaudeSessionFiles)
 }
 
 // Each adapter's start command is the one sessionstart.Launch built by kind
@@ -46,14 +47,14 @@ func TestSessionAgent_LaunchCommand(t *testing.T) {
 				launchTestID + ` "$WATCHTOWER_FIRST_PROMPT"'`, Prompt: new(" -fix it"), Runs: true}},
 		{"claude resume", claudeAdapter{}, Start{SessionID: launchTestID, Resume: true},
 			LaunchCommand{Command: "exec claude --resume " + launchTestID, Runs: true}},
-		{"codex without its binary", codexAdapter{}, Start{Prompt: &prompt},
+		{"codex without its binary", MustFor(agentkind.Codex), Start{Prompt: &prompt},
 			LaunchCommand{Command: "exit 127", Prompt: &prompt}},
-		{"codex new with a prompt", codexAdapter{}, Start{Prompt: &prompt, Binary: binary},
+		{"codex new with a prompt", MustFor(agentkind.Codex), Start{Prompt: &prompt, Binary: binary},
 			LaunchCommand{Command: `exec /bin/sh -c 'eval "$WATCHTOWER_CODEX_COMMAND"'`,
 				Env: []string{`WATCHTOWER_CODEX_COMMAND=PATH='/opt/node':"$PATH" exec env -u WATCHTOWER_FIRST_PROMPT ` +
 					`-u WATCHTOWER_CODEX_COMMAND '/opt/codex' '-c' 'a='\''b'\''' -- "$WATCHTOWER_FIRST_PROMPT"`},
 				Prompt: &prompt, Runs: true}},
-		{"codex resume", codexAdapter{}, Start{SessionID: launchTestID, Resume: true, Binary: &LaunchArgs{Binary: "codex"}},
+		{"codex resume", MustFor(agentkind.Codex), Start{SessionID: launchTestID, Resume: true, Binary: &LaunchArgs{Binary: "codex"}},
 			LaunchCommand{Command: `exec /bin/sh -c 'eval "$WATCHTOWER_CODEX_COMMAND"'`,
 				Env: []string{"WATCHTOWER_CODEX_COMMAND=exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND " +
 					"'codex' resume '" + launchTestID + "'"},
@@ -96,9 +97,9 @@ func TestSessionAgent_LoadSessionReadsTheStoredPathByAdapter(t *testing.T) {
 // Desktop's TerminalLaunch.exitMessage(code: 127) copy.
 func TestSessionAgent_NotFound(t *testing.T) {
 	assert.Equal(t, "claude_not_found", claudeAdapter{}.NotFoundReason())
-	assert.Equal(t, "codex_not_found", codexAdapter{}.NotFoundReason())
+	assert.Equal(t, "codex_not_found", MustFor(agentkind.Codex).NotFoundReason())
 	assert.Equal(t, "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart.",
 		claudeAdapter{}.NotFoundMessage())
 	assert.Equal(t, "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
-		codexAdapter{}.NotFoundMessage())
+		MustFor(agentkind.Codex).NotFoundMessage())
 }

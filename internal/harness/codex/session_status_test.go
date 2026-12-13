@@ -1,4 +1,4 @@
-package sessionagent
+package codex
 
 import (
 	"strings"

@@ -271,7 +271,7 @@ func seedCodexTerminalSession(t *testing.T, rollout []byte, storePath bool) int6
 
 func codexFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "internal", "terminal", "testdata", "codex", name))
+	b, err := os.ReadFile(filepath.Join("..", "internal", "harness", "codex", "testdata", "rollout_owner", name))
 	require.NoError(t, err)
 	return b
 }

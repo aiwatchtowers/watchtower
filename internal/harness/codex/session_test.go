@@ -1,4 +1,4 @@
-package sessionagent
+package codex
 
 import (
 	"os"
@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/sessionagent"
 )
 
 // Hand-made rollout heads; ids are zero UUIDs.
@@ -35,7 +37,7 @@ func writeChild(t *testing.T, dir, id, content string) string {
 // under sessions/<y>/<m>/<d> or archived_sessions.
 func TestCodexTranscript_ChildImportFileChecksParentAndSymlinks(t *testing.T) {
 	home := t.TempDir()
-	tr := codexTranscript{row: Row{SessionID: tRoot, Home: home}}
+	tr := codexTranscript{row: sessionagent.Row{SessionID: tRoot, Home: home}}
 	dated := filepath.Join(home, "sessions", "2026", "11", "01")
 
 	_, ok, err := tr.ChildImportFile("../"+tChild, []string{tRoot})

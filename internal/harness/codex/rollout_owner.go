@@ -1,4 +1,4 @@
-package terminal
+package codex
 
 import (
 	"bufio"
@@ -12,7 +12,20 @@ import (
 	"strings"
 
 	"watchtower/internal/rollout"
+	"watchtower/internal/terminal"
 )
+
+// OpenRollout locates Codex session sessionID's rollout under codexHome
+// (`$CODEX_HOME` or `~/.codex`); storedPath is the path the session's
+// SessionStart hook reported ("" when none). A rollout the agent has not
+// written yet is terminal.ErrNoTranscript.
+func OpenRollout(codexHome, sessionID, storedPath string) (terminal.Transcript, error) {
+	path, err := findCodexRollout(codexHome, sessionID, storedPath)
+	if err != nil {
+		return nil, err
+	}
+	return codexRollout{path: path}, nil
+}
 
 // codexRollout is a Codex rollout file
 // ($CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<id>.jsonl). It holds two
@@ -26,14 +39,14 @@ import (
 // context), `compacted` lines (their history repeats it) and unknown types
 // are skipped. A zstd-compressed rollout is decompressed in memory
 // (rollout.Open) and read the same; one that does not decode is
-// ErrUnsupportedTranscript.
+// terminal.ErrUnsupportedTranscript.
 type codexRollout struct{ path string }
 
 // findCodexRollout prefers the path the SessionStart hook stored when it is
 // an absolute regular file named for this session; else it globs the
 // date folders under agentHome/sessions.
 func findCodexRollout(agentHome, sessionID, storedPath string) (string, error) {
-	if !IsSessionID(sessionID) {
+	if !terminal.IsSessionID(sessionID) {
 		return "", fmt.Errorf("not a session id: %q", sessionID)
 	}
 	if isRolloutOf(storedPath, sessionID) {
@@ -46,7 +59,7 @@ func findCodexRollout(agentHome, sessionID, storedPath string) (string, error) {
 	}
 	root, err := filepath.EvalSymlinks(filepath.Join(agentHome, "sessions"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("%w %s", ErrNoTranscript, sessionID)
+		return "", fmt.Errorf("%w %s", terminal.ErrNoTranscript, sessionID)
 	}
 	if err != nil {
 		return "", fmt.Errorf("codex sessions dir: %w", err)
@@ -58,7 +71,7 @@ func findCodexRollout(agentHome, sessionID, storedPath string) (string, error) {
 			return resolved, nil
 		}
 	}
-	return "", fmt.Errorf("%w %s", ErrNoTranscript, sessionID)
+	return "", fmt.Errorf("%w %s", terminal.ErrNoTranscript, sessionID)
 }
 
 // isRolloutOf reports whether path is an absolute rollout path of the
@@ -72,7 +85,7 @@ func isRolloutOf(path, sessionID string) bool {
 func (c codexRollout) OwnerText(capChars int) (string, error) {
 	f, compressed, err := rollout.Open(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("%w %s", ErrNoTranscript, c.path)
+		return "", fmt.Errorf("%w %s", terminal.ErrNoTranscript, c.path)
 	}
 	if err != nil {
 		return "", fmt.Errorf("opening rollout: %w", err)
@@ -81,7 +94,7 @@ func (c codexRollout) OwnerText(capChars int) (string, error) {
 
 	br := bufio.NewReaderSize(f, 64*1024)
 	sawLine, sawJSON := false, false
-	text, err := scanOwnerText(br, capChars, func(line []byte) string {
+	text, err := terminal.ScanOwnerText(br, capChars, func(line []byte) string {
 		if len(bytes.TrimSpace(line)) > 0 {
 			sawLine = true
 		}
@@ -91,12 +104,12 @@ func (c codexRollout) OwnerText(capChars int) (string, error) {
 	})
 	if err != nil {
 		if compressed {
-			return "", fmt.Errorf("%w: compressed rollout %s: %w", ErrUnsupportedTranscript, c.path, err)
+			return "", fmt.Errorf("%w: compressed rollout %s: %w", terminal.ErrUnsupportedTranscript, c.path, err)
 		}
 		return "", err
 	}
 	if sawLine && !sawJSON {
-		return "", fmt.Errorf("%w: no JSON line in %s", ErrUnsupportedTranscript, c.path)
+		return "", fmt.Errorf("%w: no JSON line in %s", terminal.ErrUnsupportedTranscript, c.path)
 	}
 	return text, nil
 }

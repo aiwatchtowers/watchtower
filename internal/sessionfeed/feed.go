@@ -256,7 +256,7 @@ func scanHandbacks(path string) ([]handback, error) {
 	var out []handback
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		raw, _, complete, err := agentfiles.NextLine(br, maxLineBytes)
+		raw, _, complete, err := agentfiles.NextLine(br, MaxLineBytes)
 		if !complete {
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err

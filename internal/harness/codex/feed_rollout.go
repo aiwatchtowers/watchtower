@@ -1,4 +1,4 @@
-package sessionfeed
+package codex
 
 import (
 	"bufio"
@@ -8,24 +8,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"watchtower/internal/agentfiles"
+	"watchtower/internal/sessionfeed"
 )
-
-var codexIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
-// IsCodexThreadID reports whether id has a codex thread id's shape (a UUID).
-func IsCodexThreadID(id string) bool { return codexIDRe.MatchString(id) }
-
-type codexLine struct {
-	Timestamp string          `json:"timestamp"`
-	Type      string          `json:"type"`
-	Payload   json.RawMessage `json:"payload"`
-}
 
 type codexEvent struct {
 	Type    string          `json:"type"`
@@ -40,7 +29,7 @@ type codexEvent struct {
 	} `json:"item"` // paginated item_completed
 }
 
-// ParseCodex reads complete lines of a Codex rollout from r (positioned at
+// ParseRollout reads complete lines of a Codex rollout from r (positioned at
 // startOffset) and returns the chat entries they produce, like Parse does for
 // a Claude Code transcript. Two dialects are read per line: paginated
 // `event_msg` `item_completed` (UserMessage / AgentMessage items) and legacy
@@ -50,13 +39,13 @@ type codexEvent struct {
 // entries, the only part of them the chat shows. r carries rollout text:
 // a compressed file is decompressed by the caller (rollout.Open, as Build
 // does).
-func ParseCodex(r io.Reader, startOffset int64, conv string) (*Result, error) {
-	res := &Result{Offset: startOffset, Unknown: map[string]int{}}
+func ParseRollout(r io.Reader, startOffset int64, conv string) (*sessionfeed.Result, error) {
+	res := &sessionfeed.Result{Offset: startOffset, Unknown: map[string]int{}}
 	br := bufio.NewReaderSize(r, 64<<10)
-	peers := newPeerTracker(res, conv)
+	peers := sessionfeed.NewPeerTracker(res, conv)
 	for {
 		lineStart := res.Offset
-		raw, n, complete, err := agentfiles.NextLine(br, maxLineBytes)
+		raw, n, complete, err := agentfiles.NextLine(br, sessionfeed.MaxLineBytes)
 		if !complete {
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("reading rollout: %w", err)
@@ -68,14 +57,14 @@ func ParseCodex(r io.Reader, startOffset int64, conv string) (*Result, error) {
 			res.Skipped++
 			continue
 		}
-		var l codexLine
+		var l sessionfeed.RolloutLine
 		if json.Unmarshal(raw, &l) != nil {
 			res.Unknown["<invalid>"]++
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, l.Timestamp)
 		if l.Type == "response_item" {
-			peers.codexLine(l.Payload, at)
+			peers.CodexLine(l.Payload, at)
 			continue
 		}
 		if l.Type != "event_msg" {
@@ -91,25 +80,25 @@ func ParseCodex(r io.Reader, startOffset int64, conv string) (*Result, error) {
 
 // codexEntry maps one event_msg payload to a chat entry. Ids of the legacy
 // dialect, which carries none, are "L<line offset>": stable across re-reads.
-func codexEntry(payload json.RawMessage, lineStart int64) (Entry, bool) {
+func codexEntry(payload json.RawMessage, lineStart int64) (sessionfeed.Entry, bool) {
 	var ev codexEvent
 	if json.Unmarshal(payload, &ev) != nil {
-		return Entry{}, false
+		return sessionfeed.Entry{}, false
 	}
 	legacyID := "L" + strconv.FormatInt(lineStart, 10)
 	switch ev.Type {
 	case "user_message":
 		var msg string
 		if json.Unmarshal(ev.Message, &msg) != nil {
-			return Entry{}, false
+			return sessionfeed.Entry{}, false
 		}
 		return codexOwnerEntry(legacyID, msg)
 	case "agent_message":
 		var msg string
 		if json.Unmarshal(ev.Message, &msg) != nil || strings.TrimSpace(msg) == "" {
-			return Entry{}, false
+			return sessionfeed.Entry{}, false
 		}
-		return Entry{ID: legacyID, Kind: KindAgent, Text: strings.TrimSpace(msg)}, true
+		return sessionfeed.Entry{ID: legacyID, Kind: sessionfeed.KindAgent, Text: strings.TrimSpace(msg)}, true
 	case "item_completed":
 		text := codexItemText(ev)
 		id := ev.Item.ID
@@ -121,18 +110,18 @@ func codexEntry(payload json.RawMessage, lineStart int64) (Entry, bool) {
 			return codexOwnerEntry(id, text)
 		case "AgentMessage":
 			if text == "" {
-				return Entry{}, false
+				return sessionfeed.Entry{}, false
 			}
-			return Entry{ID: id, Kind: KindAgent, Text: text}, true
+			return sessionfeed.Entry{ID: id, Kind: sessionfeed.KindAgent, Text: text}, true
 		}
 	}
-	return Entry{}, false
+	return sessionfeed.Entry{}, false
 }
 
-func codexOwnerEntry(id, text string) (Entry, bool) {
-	e, ok := classifyUserText(id, text)
-	if ok && e.Kind == KindOwner && strings.HasPrefix(e.Text, briefPrefix) {
-		e.Kind = KindBrief
+func codexOwnerEntry(id, text string) (sessionfeed.Entry, bool) {
+	e, ok := sessionfeed.ClassifyUserText(id, text)
+	if ok && e.Kind == sessionfeed.KindOwner && strings.HasPrefix(e.Text, sessionfeed.BriefPrefix) {
+		e.Kind = sessionfeed.KindBrief
 	}
 	return e, ok
 }
@@ -148,11 +137,11 @@ func codexItemText(ev codexEvent) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-// LocateCodex finds the rollout of a Codex session: the stored path when it
+// LocateRollout finds the rollout of a Codex session: the stored path when it
 // is an absolute regular file named for the session, else a glob over the
 // date folders under codexHome/sessions. ok is false when none exists.
-func LocateCodex(codexHome, sessionID, storedPath string) (string, bool) {
-	if !codexIDRe.MatchString(sessionID) {
+func LocateRollout(codexHome, sessionID, storedPath string) (string, bool) {
+	if !sessionfeed.IsCodexThreadID(sessionID) {
 		return "", false
 	}
 	base := filepath.Base(storedPath)

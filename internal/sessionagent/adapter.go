@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/claudesession"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -108,10 +109,11 @@ type Adapter interface {
 }
 
 // Finders resolves each agent's binary, through the caller's test seams;
-// only the adapter's own is called.
+// only the adapter's own is called. A harness module's adapter reads its
+// override in Env (harness.Override.Binary), else its own lookup.
 type Finders struct {
 	Claude func() string
-	Codex  func() (string, error)
+	Env    harness.Env
 }
 
 // resolveBinary mirrors claude.FindBinary / codex.FindBinary: a configured
@@ -143,7 +145,10 @@ type Row struct {
 // seams; only the adapter's own is called, so no agent reads another's.
 type Homes struct {
 	Claude func() string // ~/.claude, never $CLAUDE_CONFIG_DIR
-	Codex  func() string // $CODEX_HOME when absolute, else ~/.codex
+	// Env carries a harness module's home override (harness.Override.Home);
+	// with none the module reads its own default (Codex: $CODEX_HOME when
+	// absolute, else ~/.codex).
+	Env harness.Env
 }
 
 // Transcript is one session's transcript.
@@ -177,12 +182,16 @@ type Puller interface {
 	// when it is still the session's, else a lookup by session id.
 	Locate(home, sessionID, storedPath string) (string, bool)
 	// LastTurn reads how the transcript's last turn ended.
-	LastTurn(path string) (sessionfeed.CodexTurn, error)
+	LastTurn(path string) (sessionfeed.Turn, error)
 	// Event is the pull event a turn reads as, ok false for a turn that
 	// neither failed nor was interrupted.
-	Event(sessionID string, turn sessionfeed.CodexTurn) (Event, bool)
+	Event(sessionID string, turn sessionfeed.Turn) (Event, bool)
 	// HomeOf is the agent's home in a launch environment.
 	HomeOf(env []string) string
+	// ApprovalFailure is the failed turn turnID (the one an approval hook
+	// named) in the session's own transcript under home, ok false when that
+	// turn did not fail (sessionhost's approval check).
+	ApprovalFailure(home, path, sessionID, turnID string) (sessionfeed.Turn, bool)
 }
 
 // HookSpec is one hook handler an agent's workbench install owns. For a
@@ -222,27 +231,35 @@ const (
 	ProbeGone    = "gone"    // no registry entry, or its process is dead or its pid reused
 )
 
-// adapterList is every session adapter: one per agentkind registry entry
-// (checkAdapters at start, TestSessionAgent_AdaptersMatchAgentKindRegistry).
-var adapterList = []Adapter{claudeAdapter{}, codexAdapter{}}
+// sessionModule is a harness module that serves workbench sessions: its
+// adapter is found through the registry, since the module imports this
+// package (plan 2026-12-13-harness-modules-phase0, Task 2).
+type sessionModule interface{ SessionAdapter() Adapter }
 
-// adapters is adapterList by kind; ordered is it in agentkind's order. A
-// mismatch with agentkind's registry panics at start, naming what is
-// missing, so it never surfaces later in a surprising place.
-var adapters, ordered = func() (map[Kind]Adapter, []Adapter) {
-	if err := checkAdapters(agentkind.All(), adapterList); err != nil {
-		panic("sessionagent: " + err.Error())
+// adapterList is every session adapter: Claude's (here until it moves into
+// its module) and each registered module's. It is read on every call, never
+// cached, so a caller that runs before a module's init (a package variable
+// of a package that sorts before internal/harness/all) is not frozen without
+// it; Check is the start-time verdict (TestSessionAgent_AdaptersMatchAgentKindRegistry).
+func adapterList() []Adapter {
+	list := []Adapter{claudeAdapter{}}
+	for _, h := range harness.With[sessionModule]() {
+		m, _ := harness.As[sessionModule](h)
+		list = append(list, m.SessionAdapter())
 	}
-	byKind := make(map[Kind]Adapter, len(adapterList))
-	for _, a := range adapterList {
-		byKind[a.Kind()] = a
+	return list
+}
+
+// Check reports a mismatch between the session adapters and agentkind's
+// registry, naming what is missing: main calls it at start (once every
+// module's init ran), so a missing module never surfaces later in a
+// surprising place.
+func Check() error {
+	if err := checkAdapters(agentkind.All(), adapterList()); err != nil {
+		return fmt.Errorf("sessionagent: %w", err)
 	}
-	out := make([]Adapter, 0, len(adapterList))
-	for _, k := range agentkind.All() {
-		out = append(out, byKind[k])
-	}
-	return byKind, out
-}()
+	return nil
+}
 
 // checkAdapters reports every registered kind without an adapter, every
 // adapter of no registered kind and every kind served twice.
@@ -265,7 +282,7 @@ func checkAdapters(kinds []Kind, list []Adapter) error {
 	}
 	for _, k := range kinds {
 		if !served[k] {
-			problems = append(problems, fmt.Sprintf("agent kind %q has no session adapter (add one to sessionagent's adapterList)", k))
+			problems = append(problems, fmt.Sprintf("agent kind %q has no session adapter (register its harness module: internal/harness/all)", k))
 		}
 	}
 	if len(problems) > 0 {
@@ -277,13 +294,17 @@ func checkAdapters(kinds []Kind, list []Adapter) error {
 // For is the adapter of kind k; false for a value that is no agent kind
 // (`shell` included).
 func For(k Kind) (Adapter, bool) {
-	a, ok := adapters[k]
-	return a, ok
+	for _, a := range adapterList() {
+		if a.Kind() == k {
+			return a, true
+		}
+	}
+	return nil, false
 }
 
 // MustFor is the adapter of agent kind k, only for a caller that names a
 // kind constant: a kind with no adapter is a programming error, which
-// checkAdapters already refuses at start, and panics with its name. A kind
+// Check already refuses at start, and panics with its name. A kind
 // read at runtime goes through For or Of and refuses with
 // agentkind.Unsupported.
 func MustFor(k Kind) Adapter {
@@ -322,4 +343,12 @@ func RolloutWatchKinds() []string {
 }
 
 // All is every adapter, in agentkind's registry order.
-func All() []Adapter { return append([]Adapter(nil), ordered...) }
+func All() []Adapter {
+	var out []Adapter
+	for _, k := range agentkind.All() {
+		if a, ok := For(k); ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}

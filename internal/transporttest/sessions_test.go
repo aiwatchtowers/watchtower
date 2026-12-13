@@ -1091,7 +1091,7 @@ func codexProbe(t *testing.T, e *sessionEnv) error {
 // the row not watched. The store never sees a turn (there is no rollout).
 func codexWatchGiveUp(e *sessionEnv) error {
 	var turnErr error
-	store := &sessionhost.DBWatchStore{DB: e.db, Record: func(*db.DB, db.CodexWatchRow, sessionfeed.CodexTurn) error {
+	store := &sessionhost.DBWatchStore{DB: e.db, Record: func(*db.DB, db.CodexWatchRow, sessionfeed.Turn) error {
 		turnErr = errors.New("codex: the watch recorded a turn from a missing rollout")
 		return turnErr
 	}}

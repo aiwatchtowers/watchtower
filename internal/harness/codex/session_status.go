@@ -1,8 +1,12 @@
-package sessionagent
+package codex
 
-import "bytes"
+import (
+	"bytes"
 
-func (codexAdapter) NewProgramStatus() ProgramStatus { return &codexProgramStatus{} }
+	"watchtower/internal/sessionagent"
+)
+
+func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return &codexProgramStatus{} }
 
 func (s *codexProgramStatus) PermissionPrompt() *bool { return s.permissionPrompt }
 
