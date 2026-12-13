@@ -26,7 +26,11 @@ func resetAIQueryFlags(t *testing.T) {
 	oldConfig, oldWorkspace := flagConfig, flagWorkspace
 	t.Cleanup(func() {
 		aiQueryCmd.Flags().VisitAll(func(f *pflag.Flag) {
-			_ = f.Value.Set(f.DefValue)
+			if sv, ok := f.Value.(pflag.SliceValue); ok {
+				_ = sv.Replace(nil) // Set(DefValue) cannot parse a slice's "[]"
+			} else {
+				_ = f.Value.Set(f.DefValue)
+			}
 			f.Changed = false
 		})
 		flagConfig, flagWorkspace = oldConfig, oldWorkspace

@@ -116,3 +116,30 @@ func TestHandTurnFiles_NoFilesLeavesTheProviderAlone(t *testing.T) {
 	assert.Equal(t, "plain", msg)
 	assert.Nil(t, leaf.blocks)
 }
+
+// TestAIQuery_AttachmentFlagNeedsAPersistedTurn: --attachment rides only a
+// persisted turn, never the project console's, and its argv carries ids only
+// (CHAT-04).
+func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
+	cases := []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--attachment", "7"}, "--attachment needs --persist"},
+		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "orchestrator", "--attachment", "7"}, "takes no files"},
+		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "watchman_goal", "--attachment", "7", "--attachment", "8"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.want, func(t *testing.T) {
+			resetAIQueryFlags(t)
+			require.NoError(t, aiQueryCmd.ParseFlags(c.argv))
+			err := checkQueryPersist()
+			if c.want == "" {
+				require.NoError(t, err)
+				assert.Equal(t, []int64{7, 8}, aiFlagAttachments)
+				return
+			}
+			require.ErrorContains(t, err, c.want)
+		})
+	}
+}

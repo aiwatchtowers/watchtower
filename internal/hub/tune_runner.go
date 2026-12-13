@@ -233,6 +233,9 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 		// parses both forms).
 		args = append(args, "--turn-sent-at", t.SentAt.UTC().Format(time.RFC3339Nano))
 	}
+	for _, id := range t.AttachmentIDs {
+		args = append(args, "--attachment", strconv.FormatInt(id, 10))
+	}
 	return args
 }
 
