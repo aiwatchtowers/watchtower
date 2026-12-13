@@ -10,7 +10,7 @@ watchtower/internal/auth      79
 watchtower/internal/briefing  68
 watchtower/internal/calendar  51
 watchtower/internal/claude    82
-watchtower/internal/codex     78
+watchtower/internal/harness/codex     78
 watchtower/internal/config    89
 watchtower/internal/daemon    70
 watchtower/internal/dayplan   66

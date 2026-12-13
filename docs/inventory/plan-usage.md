@@ -68,7 +68,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 - `internal/llmusage/leaves_test.go::TestLLMUsageLeavesCatchesNewLeaf` (the checker itself)
 - `internal/agentloop/agentloop_llmusage_test.go::TestLLMUSAGE01_AgentloopRecordsOllamaLabel`, `internal/providers/ledger_label_test.go::TestLLMUSAGE01_LedgerLabelHTTPReadsAsOllama`, `cmd/usage_llm_test.go::TestLLMUSAGE01_UsageLLMSpoolHTTPReadsAsOllama` (provider labels, N3)
 - `internal/llmusage/tokens_test.go::TestLLMUSAGE01_CallTokenKeysStayFlat` (the embedded token block keeps the spool line's keys)
-- per-leaf tests in `internal/digest`, `internal/codex`, `internal/harness/ollama`, `internal/ai`, `internal/agentloop` and `internal/chat` (one fake response with known usage gives one row with the right split)
+- per-leaf tests in `internal/digest`, `internal/harness/codex`, `internal/harness/ollama`, `internal/ai`, `internal/agentloop` and `internal/chat` (one fake response with known usage gives one row with the right split)
 
 **Locked since:** 2026-10-28
 

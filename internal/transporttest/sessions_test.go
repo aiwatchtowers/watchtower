@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -225,7 +226,7 @@ var codexSession = &sessionAgent{
 	kind: "codex",
 	hooks: func(t *testing.T, _ string, _ int64) map[string][]string {
 		out := map[string][]string{}
-		for _, h := range devpack.CodexHookSet(bins.watchtower) {
+		for _, h := range codex.CodexHookSet(bins.watchtower) {
 			if h.Event != "Stop" && strings.Contains(h.Command, "ask-guard") {
 				continue // Only the Stop guard also writes session state.
 			}
@@ -235,7 +236,7 @@ var codexSession = &sessionAgent{
 	},
 	installed: func(*testing.T, string, int64) map[string][]string {
 		out := map[string][]string{}
-		for _, h := range devpack.CodexHookSet(bins.watchtower) {
+		for _, h := range codex.CodexHookSet(bins.watchtower) {
 			out[h.Event] = append(out[h.Event], h.Command)
 		}
 		return out
@@ -1091,7 +1092,7 @@ func codexProbe(t *testing.T, e *sessionEnv) error {
 // the row not watched. The store never sees a turn (there is no rollout).
 func codexWatchGiveUp(e *sessionEnv) error {
 	var turnErr error
-	store := &sessionhost.DBWatchStore{DB: e.db, Record: func(*db.DB, db.CodexWatchRow, sessionfeed.CodexTurn) error {
+	store := &sessionhost.DBWatchStore{DB: e.db, Record: func(*db.DB, db.CodexWatchRow, sessionfeed.Turn) error {
 		turnErr = errors.New("codex: the watch recorded a turn from a missing rollout")
 		return turnErr
 	}}

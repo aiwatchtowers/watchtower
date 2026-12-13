@@ -22,7 +22,7 @@
 
 **Test guards:**
 - `internal/sessionfeed/feed_test.go::TestFeed01_ReaderLeavesTranscriptUntouched`
-- `internal/sessionfeed/codex_test.go::TestFeed01_CodexReaderLeavesTranscriptUntouched`
+- `internal/harness/codex/feed_rollout_test.go::TestFeed01_CodexReaderLeavesTranscriptUntouched`
 - `internal/sessionfeed/compressed_test.go::TestFeed01_CompressedRolloutReadLeavesFileUntouched`
 - `internal/db/terminal_session_agent_sessions_test.go::TestTerminalAgentSessions_RecordsEachID`
 - `internal/db/terminal_session_agent_sessions_test.go::TestMigration00127_Backfill`
@@ -42,7 +42,7 @@
 - `internal/sessionfeed/parse_test.go::TestParse_StreamedMessageOnce`
 - `internal/sessionfeed/parse_test.go::TestParse_StripsSystemReminder`
 - `internal/sessionfeed/parse_test.go::TestParse_NoticesAreEvents`
-- `internal/sessionfeed/codex_test.go::TestParseCodex_OwnerAgentBriefAskAnswer` (Codex: dialog only)
+- `internal/harness/codex/feed_rollout_test.go::TestParseCodex_OwnerAgentBriefAskAnswer` (Codex: dialog only)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_CompressedRolloutGivesEntries` (Codex: the same dialog from a compressed rollout)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_QueuedOwnerLine` (Codex: no queued shape)
 

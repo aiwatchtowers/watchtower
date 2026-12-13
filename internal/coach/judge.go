@@ -267,11 +267,11 @@ func IsRepoDestination(dest string) bool { return repoDestinations[dest] }
 // ok is false when none of the added part is left.
 func withoutEdit(p db.CoachProposal, cur string) (string, bool) {
 	if lineDestinations[p.Destination] {
-		drop := countLines(linesAdded(p.BeforeText, p.AfterText))
+		drop := CountLines(linesAdded(p.BeforeText, p.AfterText))
 		back := linesAdded(p.AfterText, p.BeforeText) // lines a replacing edit removed
 		var keep []string
 		removed := false
-		for _, l := range nonEmptyLines(cur) {
+		for _, l := range NonEmptyLines(cur) {
 			if drop[l] > 0 {
 				drop[l]--
 				if !removed {

@@ -44,7 +44,7 @@ package enum ConnectionTest {
     /// error event when there is no turn.failed) and leaves stderr empty.
     /// nil when the output names no failure. Dual path with Go's
     /// `codex.failedTurn`: same wording, pinned by the shared fixture
-    /// `internal/codex/testdata/turn_failures.json`.
+    /// `internal/harness/codex/testdata/turn_failures.json`.
     package static func codexTurnError(stdout: String, model: String) -> String? {
         var lastTopLevel: String?
         for line in stdout.split(whereSeparator: \.isNewline) {

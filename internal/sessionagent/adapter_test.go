@@ -151,14 +151,14 @@ func TestSessionAgent_CapsFixtureMatchesAdapters(t *testing.T) {
 // The adapters are exactly agentkind's registry, in its order: a kind with
 // no adapter, or an adapter of no registered kind, is named.
 func TestSessionAgent_AdaptersMatchAgentKindRegistry(t *testing.T) {
-	require.NoError(t, checkAdapters(agentkind.All(), adapterList))
+	require.NoError(t, checkAdapters(agentkind.All(), adapterList()))
 	got := make([]Kind, 0, len(All()))
 	for _, a := range All() {
 		got = append(got, a.Kind())
 	}
 	assert.Equal(t, agentkind.All(), got)
 
-	err := checkAdapters([]Kind{agentkind.Claude, "gemini"}, []Adapter{claudeAdapter{}, codexAdapter{}})
+	err := checkAdapters([]Kind{agentkind.Claude, "gemini"}, []Adapter{claudeAdapter{}, MustFor(agentkind.Codex)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `agent kind "gemini" has no session adapter`)
 	assert.Contains(t, err.Error(), `session adapter "codex" serves no registered agent kind`)
@@ -177,14 +177,14 @@ func TestSessionAgent_ForKnowsTheAgentKindsOnly(t *testing.T) {
 	_, ok := Of("shell")
 	assert.False(t, ok)
 	assert.Equal(t, Caps{}, CapsOf("shell"))
-	assert.Equal(t, CapsOf("codex"), codexAdapter{}.Caps())
+	assert.Equal(t, CapsOf("codex"), MustFor(agentkind.Codex).Caps())
 }
 
 // The derived gates keep G7's rows: Claude reports every mid-turn dialog;
 // Codex's MCP forms raise no state, so nothing goes to it while it works and
 // the phone sends it no Esc.
 func TestSessionAgent_DerivedGates(t *testing.T) {
-	claude, codex := claudeAdapter{}.Caps(), codexAdapter{}.Caps()
+	claude, codex := claudeAdapter{}.Caps(), MustFor(agentkind.Codex).Caps()
 	// G7's rows on codex 0.159.2 (moved from agentkind.SessionCaps).
 	assert.True(t, claude.MidturnInput && claude.PhoneInput && claude.PermissionWait && claude.IdleSignal && claude.Elicitation)
 	assert.True(t, codex.MidturnInput && codex.PhoneInput)
@@ -197,30 +197,30 @@ func TestSessionAgent_DerivedGates(t *testing.T) {
 	assert.True(t, codex.RolloutWatch())
 	_, pulls := claudeAdapter{}.Watch()
 	assert.False(t, pulls)
-	_, pulls = codexAdapter{}.Watch()
+	_, pulls = MustFor(agentkind.Codex).Watch()
 	assert.True(t, pulls)
 }
 
 // A pulled turn reads as the hook event the agent lacks: a failure as a
 // StopFailure carrying codex_error_info, an abort as an Interrupt.
 func TestSessionAgent_CodexPullEvents(t *testing.T) {
-	p, _ := codexAdapter{}.Watch()
+	p, _ := MustFor(agentkind.Codex).Watch()
 	at := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
-	ev, ok := p.Event("s", sessionfeed.CodexTurn{Failed: true, Error: "usage_limit_exceeded", At: at})
+	ev, ok := p.Event("s", sessionfeed.Turn{Failed: true, Error: "usage_limit_exceeded", At: at})
 	require.True(t, ok)
 	text, failure := ev.FailureText()
 	assert.True(t, failure)
 	assert.Equal(t, "usage_limit_exceeded", text)
 	assert.Equal(t, "s", ev.SessionID)
-	ev, ok = p.Event("s", sessionfeed.CodexTurn{Aborted: true, At: at})
+	ev, ok = p.Event("s", sessionfeed.Turn{Aborted: true, At: at})
 	require.True(t, ok)
 	assert.Equal(t, "Interrupt", ev.Event)
-	_, ok = p.Event("s", sessionfeed.CodexTurn{At: at})
+	_, ok = p.Event("s", sessionfeed.Turn{At: at})
 	assert.False(t, ok)
 }
 
 func TestSessionAgent_CodexHomeOf(t *testing.T) {
-	p, _ := codexAdapter{}.Watch()
+	p, _ := MustFor(agentkind.Codex).Watch()
 	assert.Equal(t, "/x/codex", p.HomeOf([]string{"CODEX_HOME=/y", "CODEX_HOME=/x/codex"}))
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)

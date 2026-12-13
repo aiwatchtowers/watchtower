@@ -55,7 +55,7 @@ const codexStoreGiveUpTicks = int(CodexMissingGiveUp / CodexWatchEvery)
 // session ends.
 type CodexWatchStore interface {
 	Row(id int64) (db.CodexWatchRow, error)
-	RecordTurn(row db.CodexWatchRow, turn sessionfeed.CodexTurn) error
+	RecordTurn(row db.CodexWatchRow, turn sessionfeed.Turn) error
 	SetIssue(seen db.CodexWatchRow, issue string, at time.Time) (bool, error)
 	Close() error
 }
@@ -69,7 +69,9 @@ type CodexWatch struct {
 	codexHome string
 	logf      func(format string, args ...any)
 	locate    func(codexHome, sessionID, storedPath string) (string, bool)
-	read      func(path string) (sessionfeed.CodexTurn, error)
+	read      func(path string) (sessionfeed.Turn, error)
+	// approvalFailure is the puller's ApprovalFailure.
+	approvalFailure func(home, path, sessionID, turnID string) (sessionfeed.Turn, bool)
 	// reportedError belongs to this PTY launch; a legacy watch has no such signal.
 	reportedError func() bool
 	launchAt      time.Time
@@ -117,7 +119,7 @@ type fileStamp struct {
 // reading rollouts under codexHome and logging through logf.
 func NewCodexWatch(row int64, kind string, p sessionagent.Puller, store CodexWatchStore, codexHome string, logf func(string, ...any)) *CodexWatch {
 	return &CodexWatch{row: row, kind: kind, store: store, codexHome: codexHome, logf: logf,
-		locate: p.Locate, read: p.LastTurn, logged: map[string]bool{}, notWatched: map[string]bool{}}
+		locate: p.Locate, read: p.LastTurn, approvalFailure: p.ApprovalFailure, logged: map[string]bool{}, notWatched: map[string]bool{}}
 }
 
 // run ticks every interval until ctx ends or the row is gone, then closes
@@ -237,11 +239,11 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 // must have a later failed completion in this session's own rollout. The
 // update compares the original row snapshot again under the write lock.
 func (w *CodexWatch) checkFailedApproval(r db.CodexWatchRow, now time.Time) {
-	if w.reportedError == nil || w.launchAt.IsZero() || r.StateAt.IsZero() || r.ApprovalTurnID == "" || r.Finished || r.Failed ||
+	if w.reportedError == nil || w.approvalFailure == nil || w.launchAt.IsZero() || r.StateAt.IsZero() || r.ApprovalTurnID == "" || r.Finished || r.Failed ||
 		r.StateAt.Before(w.launchAt) || !w.reportedError() {
 		return
 	}
-	turn, ok := sessionfeed.CodexApprovalFailure(w.codexHome, r.TranscriptPath, r.SessionID, r.ApprovalTurnID)
+	turn, ok := w.approvalFailure(w.codexHome, r.TranscriptPath, r.SessionID, r.ApprovalTurnID)
 	if !ok || !turn.At.After(r.StateAt) || turn.At.After(now) || !w.reportedError() {
 		return
 	}
@@ -377,14 +379,14 @@ func stampOf(st os.FileInfo) fileStamp {
 // caller's (the hooks' write path lives in cmd), and Close closes DB.
 type DBWatchStore struct {
 	DB     *db.DB
-	Record func(d *db.DB, row db.CodexWatchRow, turn sessionfeed.CodexTurn) error
+	Record func(d *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) error
 }
 
 // Row reads the row for the watch.
 func (s *DBWatchStore) Row(id int64) (db.CodexWatchRow, error) { return s.DB.GetCodexWatchRow(id) }
 
 // RecordTurn writes a failed or aborted turn through Record.
-func (s *DBWatchStore) RecordTurn(row db.CodexWatchRow, turn sessionfeed.CodexTurn) error {
+func (s *DBWatchStore) RecordTurn(row db.CodexWatchRow, turn sessionfeed.Turn) error {
 	return s.Record(s.DB, row, turn)
 }
 

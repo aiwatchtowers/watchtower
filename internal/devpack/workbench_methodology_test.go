@@ -48,7 +48,7 @@ func TestProj04_PresetNoneRemovesOnlyOurFlow(t *testing.T) {
 		rep, err := InstallWorkbench(ctx, none(folder, f))
 		require.NoError(t, err)
 		assert.Equal(t, StateRemoved, rep.Flow.State)
-		assert.False(t, exists(filepath.Dir(flowSkillFile(folder))))
+		assert.False(t, Exists(filepath.Dir(flowSkillFile(folder))))
 		assert.Equal(t, workbenchSkill().Content, readTestFile(t, workbenchSkillFile(folder)), "the core stays")
 	})
 	t.Run("an edited copy is kept", func(t *testing.T) {
@@ -87,17 +87,17 @@ func TestProj04_DriftedV8KeepsSingleFileNoFlow(t *testing.T) {
 		assert.Equal(t, StateDrifted, rep.Skill.State)
 		assert.True(t, rep.SingleFileLayout)
 		assert.Equal(t, edited, readTestFile(t, workbenchSkillFile(folder)))
-		assert.False(t, exists(filepath.Dir(flowSkillFile(folder))), "no preset beside a single-file skill")
+		assert.False(t, Exists(filepath.Dir(flowSkillFile(folder))), "no preset beside a single-file skill")
 	})
 	t.Run("codex", func(t *testing.T) {
 		folder := fakeRepo(t)
 		writeTestFile(t, codexSkillFile(folder), edited)
-		st, err := InstallCodex(ctx, codexOpts(folder), codexNotFound)
+		st, err := InstallCodexForTest(ctx, codexOpts(folder))
 		require.NoError(t, err)
 		assert.Equal(t, StateDrifted, st.SkillState)
 		assert.True(t, st.SingleFileLayout)
 		assert.Equal(t, edited, readTestFile(t, codexSkillFile(folder)))
-		assert.False(t, exists(filepath.Dir(codexFlowSkillFile(folder))))
+		assert.False(t, Exists(filepath.Dir(codexFlowSkillFile(folder))))
 	})
 }
 
@@ -164,16 +164,16 @@ func TestProj02_RemoveTakesOurPresetAndKeepsAnEditedOne(t *testing.T) {
 		o := workbenchOpts(folder, newFakeClaude())
 		_, err := InstallWorkbench(ctx, o)
 		require.NoError(t, err)
-		_, err = InstallCodex(ctx, codexOpts(folder), codexNotFound)
+		_, err = InstallCodexForTest(ctx, codexOpts(folder))
 		require.NoError(t, err)
 		return folder, o
 	}
 	folder, o := install(t)
 	require.NoError(t, RemoveWorkbench(ctx, o))
-	_, err := RemoveCodex(ctx, codexOpts(folder))
+	_, err := RemoveCodexForTest(ctx, codexOpts(folder))
 	require.NoError(t, err)
-	assert.False(t, exists(filepath.Dir(flowSkillFile(folder))))
-	assert.False(t, exists(filepath.Dir(codexFlowSkillFile(folder))))
+	assert.False(t, Exists(filepath.Dir(flowSkillFile(folder))))
+	assert.False(t, Exists(filepath.Dir(codexFlowSkillFile(folder))))
 	assert.NotContains(t, excludeOf(t, folder), FlowSkillName)
 
 	folder, o = install(t)
@@ -190,7 +190,7 @@ func TestSyncMethodology_FollowsThePresetInBothSkillDirs(t *testing.T) {
 	o := workbenchOpts(folder, newFakeClaude())
 	_, err := InstallWorkbench(ctx, o)
 	require.NoError(t, err)
-	_, err = InstallCodex(ctx, codexOpts(folder), codexNotFound)
+	_, err = InstallCodexForTest(ctx, codexOpts(folder))
 	require.NoError(t, err)
 
 	o.PresetNone = true
@@ -225,7 +225,7 @@ func TestSyncMethodology_LeavesAFolderWithoutTheCoreAlone(t *testing.T) {
 	rep, err := SyncMethodology(t.Context(), workbenchOpts(folder, newFakeClaude()))
 	require.NoError(t, err)
 	assert.Equal(t, MethodologyReport{}, rep)
-	assert.False(t, exists(filepath.Join(folder, ".claude")))
+	assert.False(t, Exists(filepath.Join(folder, ".claude")))
 	assert.Equal(t, MethodologyLayout{}, FolderMethodologyLayout(folder))
 }
 
@@ -277,7 +277,7 @@ func TestSyncMethodology_UpgradesAPreV9CoreOfOurs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, edited, readTestFile(t, workbenchSkillFile(folder)))
 		assert.True(t, rep.SingleFileLayout)
-		assert.False(t, exists(filepath.Dir(flowSkillFile(folder))))
+		assert.False(t, Exists(filepath.Dir(flowSkillFile(folder))))
 	})
 }
 

@@ -50,7 +50,7 @@ func openCodexWatchStore(dbPath string) (sessionhost.CodexWatchStore, error) {
 // Both replace working and take the rollout line's time. Only the host's
 // corroborated failure of the pending approval turn may replace approval.
 // A concurrent new turn wins; the bridge still writes only over working.
-func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.CodexTurn) error {
+func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) error {
 	if turn.At.IsZero() {
 		return nil
 	}

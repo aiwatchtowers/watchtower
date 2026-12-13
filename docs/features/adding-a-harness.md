@@ -26,9 +26,19 @@ change beyond its capability row.
    `terminal_sessions.kind` value), label (`agent_label` of its comments)
    and display name. `Parse`, `SQLKinds`, `Choices` and every refusal text
    follow.
-2. **Write the adapter** (`sessionagent.Adapter`) and add it to
-   `adapterList`. A kind with no adapter, or an adapter of no kind, panics
-   at start with its name.
+2. **Write the harness module**: a package `internal/harness/<id>` that
+   registers itself (`harness.Register` in its `init`) and holds all the
+   agent's code — the adapter (`sessionagent.Adapter`, returned from the
+   module's `SessionAdapter()`), its transcript reader, its install and
+   hooks — as `internal/harness/codex` does. Import it in
+   `internal/harness/all`; Go registers modules in dependency order, so
+   `all` sets the display order with `harness.Order` (a module it does not
+   name follows the named ones). Host packages never import a module: they reach
+   it through the registry (`harness.Lookup`, `harness.As`) with an
+   interface of their own, and a host test that needs it adds a
+   `register_test.go` with the module's blank import. A kind with no
+   adapter, or an adapter of no kind, fails `sessionagent.Check` at start
+   with its name.
 3. **Capabilities**: a row in `internal/sessionagent/agent_capabilities.json`
    (its `kinds` list and its `agents` row) copied byte for byte to
    `WatchtowerKit/Sources/WatchtowerKit/Resources/agent_capabilities.json`,

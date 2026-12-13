@@ -59,7 +59,7 @@ A failure with `--json` prints `{"ok":false,"error":…}` and exits non-zero.
 4. **Upsert** by `Fingerprint` (normalised text): new -> `open`; open -> text, field, scope, counts and `last_seen_at` refreshed; `added` and `dismissed` untouched, so that suggestion (that fingerprint) never comes back. A reworded repeat has a new fingerprint and is held back only by the prompt, which sees the dismissed suggestions.
 5. **Caps:** at most 5 open per field and scope are shown; the rest stay in the table.
 
-## Codex reader — `internal/sessionfeed/codex.go`
+## Codex reader — `internal/harness/codex/feed_rollout.go`
 
 `ParseCodex` and `LocateCodex` read Codex rollouts into the same agent-neutral entries as Claude's, so the miner sees both agents and the session chat feed gains Codex support (see [session-chat-feed.md](session-chat-feed.md)). `sessionfeed.SessionConversations` moved there from `cmd`.
 

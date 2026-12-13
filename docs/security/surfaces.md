@@ -218,7 +218,7 @@ internal/sessionhost/
 internal/sessionstart/
 internal/terminal/
 internal/claude/
-internal/codex/
+internal/harness/codex/
 internal/claudesession/
 internal/gitbin/
 internal/workbenchgit/

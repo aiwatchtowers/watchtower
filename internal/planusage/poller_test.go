@@ -60,7 +60,7 @@ func TestPollOnce_OK(t *testing.T) {
 	p, d := newPoller(t, okRead(), at(10, 0))
 	next, err := p.PollOnce(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, pollInterval, next)
+	assert.Equal(t, PollInterval, next)
 	st, err := d.GetPlanUsageStatus()
 	require.NoError(t, err)
 	assert.Equal(t, "ok", st.State)
@@ -108,7 +108,7 @@ func TestPollOnce_CLIMissingIsUnavailable(t *testing.T) {
 	next, err := p.PollOnce(context.Background())
 	require.Error(t, err)
 	assert.Equal(t, "cli_missing", ErrorCode(err))
-	assert.Equal(t, pollInterval, next)
+	assert.Equal(t, PollInterval, next)
 	assert.Zero(t, p.failures)
 	st, _ := d.GetPlanUsageStatus()
 	assert.Equal(t, "unavailable", st.State)
@@ -197,13 +197,13 @@ func TestPollOnce_Reasons(t *testing.T) {
 		code        string
 		delay       time.Duration
 	}{
-		{"cli_missing", usageErr("cli_missing"), "unavailable", "cli_missing", "cli_missing", pollInterval},
-		{"unsupported_cli", usageErr("unsupported_cli"), "unavailable", "unsupported_cli", "unsupported_cli", pollInterval},
-		{"no_credentials", usageErr("no_credentials"), "unavailable", "no_credentials", "no_credentials", pollInterval},
-		{"unsupported_auth", usageErr("unsupported_auth"), "unavailable", "unsupported_auth", "unsupported_auth", pollInterval},
-		{"cloud_bedrock", usageErr("cloud_bedrock"), "unavailable", "cloud_bedrock", "cloud_bedrock", pollInterval},
-		{"cloud_vertex", usageErr("cloud_vertex"), "unavailable", "cloud_vertex", "cloud_vertex", pollInterval},
-		{"cloud_foundry", usageErr("cloud_foundry"), "unavailable", "cloud_foundry", "cloud_foundry", pollInterval},
+		{"cli_missing", usageErr("cli_missing"), "unavailable", "cli_missing", "cli_missing", PollInterval},
+		{"unsupported_cli", usageErr("unsupported_cli"), "unavailable", "unsupported_cli", "unsupported_cli", PollInterval},
+		{"no_credentials", usageErr("no_credentials"), "unavailable", "no_credentials", "no_credentials", PollInterval},
+		{"unsupported_auth", usageErr("unsupported_auth"), "unavailable", "unsupported_auth", "unsupported_auth", PollInterval},
+		{"cloud_bedrock", usageErr("cloud_bedrock"), "unavailable", "cloud_bedrock", "cloud_bedrock", PollInterval},
+		{"cloud_vertex", usageErr("cloud_vertex"), "unavailable", "cloud_vertex", "cloud_vertex", PollInterval},
+		{"cloud_foundry", usageErr("cloud_foundry"), "unavailable", "cloud_foundry", "cloud_foundry", PollInterval},
 		{"network", usageErr("network"), "error", "network", "network", 10 * time.Minute},
 		{"parse", usageErr("parse"), "error", "parse", "parse", 10 * time.Minute},
 		{"timeout", usageErr("timeout"), "error", "timeout", "timeout", 10 * time.Minute},

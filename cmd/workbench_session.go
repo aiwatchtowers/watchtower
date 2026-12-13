@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchfolders"
@@ -429,7 +430,7 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		if err != nil {
 			return devpack.LaunchArgs{}, fmt.Errorf("determining the watchtower binary path: %w", err)
 		}
-		return devpack.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
+		return codex.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
 	}
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles

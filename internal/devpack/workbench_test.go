@@ -323,7 +323,7 @@ func assertUpgradeLayout(t *testing.T, fixture, folder string, want State, rep W
 		if rep.Flow.State != StateInstalled || rep.SingleFileLayout {
 			t.Fatalf("%s %s: flow %+v single=%v, want the preset installed", want, fixture, rep.Flow, rep.SingleFileLayout)
 		}
-	} else if exists(filepath.Dir(flowSkillFile(folder))) || !rep.SingleFileLayout {
+	} else if Exists(filepath.Dir(flowSkillFile(folder))) || !rep.SingleFileLayout {
 		t.Fatalf("edited %s: a preset was written beside the single file (single=%v)", fixture, rep.SingleFileLayout)
 	}
 }
@@ -573,7 +573,7 @@ func TestProj02_RemoveProjectLeavesNothingInstalled(t *testing.T) {
 	}
 	for _, p := range []string{
 		workbenchSkillFile(folder),
-		filepath.Join(folder, ".claude", "skills", WorkbenchSkillName, shippedDigestFile),
+		filepath.Join(folder, ".claude", "skills", WorkbenchSkillName, ShippedDigestFile),
 		settingsFile(folder),
 		filepath.Join(folder, ".claude"),
 	} {

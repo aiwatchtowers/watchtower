@@ -357,7 +357,7 @@ func TestInstallWorkbenchInstallsThePermissionWaitHook(t *testing.T) {
 		}
 	}
 	groups := eventGroups(t, decodeSettings(t, folder), "PermissionRequest")
-	cmd := shellQuote(o.Bin) + " workbench permission-wait --workbench 7"
+	cmd := ShellQuote(o.Bin) + " workbench permission-wait --workbench 7"
 	if len(groups) != 1 || countCommand(groups, cmd) != 1 {
 		t.Fatalf("expected one PermissionRequest group running %q, got %#v", cmd, groups)
 	}

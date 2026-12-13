@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"watchtower/internal/chat"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/slackconnector"
 	"watchtower/internal/slacklive"
 	"watchtower/internal/slackmode"

@@ -302,7 +302,7 @@ func (a *Applier) stillHolds(p db.CoachProposal, cur CurrentText) (bool, error) 
 	case DestPromptAdd, DestPackOverlay:
 		return a.linesStillHold(p)
 	case DestSettingsAllow, DestCodexRulesAllow:
-		have := countLines(nonEmptyLines(cur.Text))
+		have := CountLines(NonEmptyLines(cur.Text))
 		for _, r := range linesAdded(p.BeforeText, p.AfterText) {
 			if have[r] == 0 {
 				return false, nil
@@ -315,9 +315,9 @@ func (a *Applier) stillHolds(p db.CoachProposal, cur CurrentText) (bool, error) 
 
 // linesAdded is the lines of after that before lacks (counting repeats).
 func linesAdded(before, after string) []string {
-	had := countLines(nonEmptyLines(before))
+	had := CountLines(NonEmptyLines(before))
 	var out []string
-	for _, l := range nonEmptyLines(after) {
+	for _, l := range NonEmptyLines(after) {
 		if had[l] > 0 {
 			had[l]--
 			continue
@@ -508,8 +508,8 @@ func (a *Applier) writeAllow(p db.CoachProposal, cur CurrentText, after string) 
 	if err != nil {
 		return written{}, err
 	}
-	result := nonEmptyLines(cur.Text)
-	have := countLines(result)
+	result := NonEmptyLines(cur.Text)
+	have := CountLines(result)
 	for _, r := range rules {
 		if have[r] == 0 {
 			have[r]++
@@ -636,7 +636,11 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 		if err != nil {
 			return err
 		}
-		to := removeCodexRules(cur.Text, linesAdded(p.BeforeText, p.AfterText))
+		d, err := codexRules()
+		if err != nil {
+			return err
+		}
+		to := d.CoachRemoveRules(cur.Text, linesAdded(p.BeforeText, p.AfterText))
 		if err := u.replaceText(cur.Text, to); err != nil {
 			if errors.Is(err, u.kind.changed) {
 				return ErrChangedSince
@@ -650,7 +654,8 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 	return errNotSupported
 }
 
-func countLines(lines []string) map[string]int {
+// CountLines counts each line of lines.
+func CountLines(lines []string) map[string]int {
 	m := map[string]int{}
 	for _, l := range lines {
 		m[l]++

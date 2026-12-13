@@ -46,7 +46,7 @@ const (
 // The exclude lines of the preset in each agent's skills directory.
 const (
 	flowExcludeLine      = ".claude/skills/" + FlowSkillName + "/"
-	codexFlowExcludeLine = ".agents/skills/" + FlowSkillName + "/"
+	CodexFlowExcludeLine = ".agents/skills/" + FlowSkillName + "/"
 )
 
 // adoptShippedSingleFile records the digest beside a core skill in skillsDir
@@ -79,13 +79,13 @@ func adoptShippedSingleFile(skillsDir string) error {
 	return nil
 }
 
-// installSkillPair installs the core skill into skillsDir (adopting a
+// InstallSkillPair installs the core skill into skillsDir (adopting a
 // sidecar-less shipped single file first), then syncs the preset beside it
 // per o.PresetNone, both rendered with o.Overlays. A core that could not be
 // installed leaves the preset alone; core is then zero. With
 // o.OverlaysUnread an existing copy is not written (keepSkillPair), so it
 // never loses the owner's lines over a database error.
-func installSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow SkillStatus, singleFile bool, errs []error) {
+func InstallSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow SkillStatus, singleFile bool, errs []error) {
 	if o.OverlaysUnread {
 		return keepSkillPair(skillsDir, o)
 	}
@@ -98,7 +98,7 @@ func installSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow S
 		}
 	}
 	var err error
-	if core, err = installSkill(skillsDir, o.coreSkill()); err != nil {
+	if core, err = installSkill(skillsDir, o.CoreSkill()); err != nil {
 		return SkillStatus{}, SkillStatus{}, false, append(errs, err)
 	}
 	if flow, singleFile, err = syncFlowSkill(skillsDir, core, o); err != nil {
@@ -107,13 +107,13 @@ func installSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow S
 	return core, flow, singleFile, errs
 }
 
-// keepSkillPair is installSkillPair when the overlays could not be read: a
-// copy that exists is only reported (statusSkill), so it never loses the
+// keepSkillPair is InstallSkillPair when the overlays could not be read: a
+// copy that exists is only reported (StatusSkill), so it never loses the
 // owner's lines; a missing one is installed plain — it has no lines to lose,
 // and the next install with the overlays read renders them.
 func keepSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow SkillStatus, singleFile bool, errs []error) {
 	var err error
-	if core, err = statusSkill(skillsDir, workbenchSkill()); err == nil && core.State == StateMissing {
+	if core, err = StatusSkill(skillsDir, workbenchSkill()); err == nil && core.State == StateMissing {
 		core, err = installSkill(skillsDir, workbenchSkill())
 	}
 	if err != nil {
@@ -126,13 +126,13 @@ func keepSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow Skil
 			errs = append(errs, err)
 		}
 	}
-	if flow, err = statusSkill(skillsDir, flowSkill()); err == nil && flow.State == StateMissing && !o.PresetNone && !singleFile {
+	if flow, err = StatusSkill(skillsDir, flowSkill()); err == nil && flow.State == StateMissing && !o.PresetNone && !singleFile {
 		flow, err = installSkill(skillsDir, flowSkill())
 	}
 	if err != nil {
 		errs = append(errs, err)
 	}
-	return keptState(core), keptState(flow), singleFile, errs
+	return KeptState(core), KeptState(flow), singleFile, errs
 }
 
 // syncFlowSkill applies spec §4.3 to the preset beside core: preset none
@@ -142,7 +142,7 @@ func keepSkillPair(skillsDir string, o WorkbenchInstallOptions) (core, flow Skil
 // its own methodology: then nothing is written and its status is reported.
 func syncFlowSkill(skillsDir string, core SkillStatus, o WorkbenchInstallOptions) (flow SkillStatus, singleFile bool, err error) {
 	if o.PresetNone {
-		flow, err = removeSkill(skillsDir, o.flowSkill())
+		flow, err = RemoveSkill(skillsDir, o.FlowSkill())
 		return flow, false, err
 	}
 	if core.State == StateDrifted {
@@ -150,11 +150,11 @@ func syncFlowSkill(skillsDir string, core SkillStatus, o WorkbenchInstallOptions
 			return SkillStatus{}, false, err
 		}
 		if singleFile {
-			flow, err = statusSkill(skillsDir, o.flowSkill())
+			flow, err = StatusSkill(skillsDir, o.FlowSkill())
 			return flow, true, err
 		}
 	}
-	flow, err = installSkill(skillsDir, o.flowSkill())
+	flow, err = installSkill(skillsDir, o.FlowSkill())
 	return flow, false, err
 }
 
@@ -204,7 +204,7 @@ func SyncMethodology(ctx context.Context, o WorkbenchInstallOptions) (Methodolog
 	if err := o.validate(); err != nil {
 		return MethodologyReport{}, err
 	}
-	if !isDir(o.Folder) {
+	if !IsDir(o.Folder) {
 		return MethodologyReport{}, folderGone(o)
 	}
 	var rep MethodologyReport
@@ -214,13 +214,13 @@ func SyncMethodology(ctx context.Context, o WorkbenchInstallOptions) (Methodolog
 		out          *SkillStatus
 	}{
 		{o.skillsDir(), flowExcludeLine, &rep.Claude},
-		{o.codexSkillsDir(), codexFlowExcludeLine, &rep.Codex},
+		{o.CodexSkillsDir(), CodexFlowExcludeLine, &rep.Codex},
 	} {
-		if err := skillDirsInside(o.Folder, d.dir, o.coreSkill(), o.flowSkill()); err != nil {
+		if err := SkillDirsInside(o.Folder, d.dir, o.CoreSkill(), o.FlowSkill()); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		core, err := statusSkill(d.dir, o.coreSkill())
+		core, err := StatusSkill(d.dir, o.CoreSkill())
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -233,7 +233,7 @@ func SyncMethodology(ctx context.Context, o WorkbenchInstallOptions) (Methodolog
 				errs = append(errs, err)
 			}
 		}
-		_, flow, single, pairErrs := installSkillPair(d.dir, o)
+		_, flow, single, pairErrs := InstallSkillPair(d.dir, o)
 		errs = append(errs, pairErrs...)
 		*d.out = flow
 		rep.SingleFileLayout = rep.SingleFileLayout || single
@@ -256,7 +256,7 @@ type MethodologyLayout struct {
 func FolderMethodologyLayout(folder string) MethodologyLayout {
 	var l MethodologyLayout
 	for _, dir := range []string{filepath.Join(folder, ".claude", "skills"), filepath.Join(folder, ".agents", "skills")} {
-		core, err := statusSkill(dir, workbenchSkill())
+		core, err := StatusSkill(dir, workbenchSkill())
 		if err != nil || core.State == StateMissing || core.State == StateForeign {
 			continue
 		}
@@ -266,7 +266,7 @@ func FolderMethodologyLayout(folder string) MethodologyLayout {
 				l.SingleFile = true
 			}
 		}
-		if flow, err := statusSkill(dir, flowSkill()); err == nil && flow.State != StateMissing {
+		if flow, err := StatusSkill(dir, flowSkill()); err == nil && flow.State != StateMissing {
 			l.FlowPresent = true
 			l.Flow = l.Flow || flow.State == StateUnchanged || flow.State == StateUpdated
 		}

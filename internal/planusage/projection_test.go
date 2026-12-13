@@ -79,8 +79,8 @@ func TestProject_LookbackDropsOlderSamples(t *testing.T) {
 }
 
 func TestLookback(t *testing.T) {
-	assert.Equal(t, time.Hour, lookback("session"))
-	assert.Equal(t, 24*time.Hour, lookback("weekly"))
+	assert.Equal(t, time.Hour, Lookback("session"))
+	assert.Equal(t, 24*time.Hour, Lookback("weekly"))
 }
 
 func TestProject_EarlyResetKeepsPostResetPace(t *testing.T) {

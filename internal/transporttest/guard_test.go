@@ -28,8 +28,8 @@ const modulePath = "watchtower"
 var adapterDirs = []string{
 	"internal/agentloop",
 	"internal/ai",
-	"internal/codex",
 	"internal/digest",
+	"internal/harness/codex",
 	"internal/harness/ollama",
 	"internal/providers",
 	"internal/sessionagent",
@@ -104,7 +104,7 @@ import (
 	"slices"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
+	"watchtower/internal/harness/codex"
 	kind "watchtower/internal/digest"
 )
 
@@ -152,8 +152,8 @@ func (s *Server) other(p string) bool { return p == "codex" && p != "other" }
 		t.Fatal(err)
 	}
 	concrete := map[string]bool{
-		modulePath + "/internal/codex.Client":  true,
-		modulePath + "/x/consumer.chatBackend": true,
+		modulePath + "/internal/harness/codex.Client": true,
+		modulePath + "/x/consumer.chatBackend":        true,
 	}
 	got := map[string]int{}
 	for _, h := range fileHits(f, "x/consumer/consumer.go", modulePath+"/x/consumer", concrete) {

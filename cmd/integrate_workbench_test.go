@@ -14,9 +14,9 @@ import (
 	"sync"
 	"testing"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 )
 
 // fakeWorkbenchClaude keeps the local-scope registrations per cwd and server
@@ -329,7 +329,7 @@ func useFakeCmdCodex(t *testing.T) *fakeCmdCodex {
 
 func (f *fakeCmdCodex) ListHooks(context.Context, string) ([]codex.HookEntry, error) {
 	var out []codex.HookEntry
-	for i, h := range devpack.CodexHookSet("/usr/local/bin/watchtower") {
+	for i, h := range codex.CodexHookSet("/usr/local/bin/watchtower") {
 		key := fmt.Sprintf("/<session-flags>/config.toml:%d", i)
 		trust := "untrusted"
 		if f.trusted[key] {
@@ -509,7 +509,7 @@ func TestIntegrateCodex_RemoveKeepsTrust(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(p.FolderPath, ".agents")); !os.IsNotExist(err) {
 		t.Fatalf(".agents survived: %v", err)
 	}
-	if len(f.trusted) != len(devpack.CodexHookSet("x")) || f.writes != 1 {
+	if len(f.trusted) != len(codex.CodexHookSet("x")) || f.writes != 1 {
 		t.Fatalf("removal touched the trust: %v", f.trusted)
 	}
 	if !strings.Contains(out.String(), "left in place") {

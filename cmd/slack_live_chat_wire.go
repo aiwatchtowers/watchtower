@@ -7,8 +7,8 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/slacklive"
 )
 

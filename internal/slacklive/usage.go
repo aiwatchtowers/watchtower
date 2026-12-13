@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/llmusage"
 )
 
@@ -115,20 +114,21 @@ func claudeUsageLine(line string, c *probeCall) {
 	c.model = llmusage.ModelFromUsage(ev.ModelUsage, c.model)
 }
 
-// codexUsageLine reads codex exec --json: the usage of turn.completed (the
-// cached input split out as cache reads) and the agent's text.
-func codexUsageLine(line string, c *probeCall) {
-	var ev codex.CodexEvent
-	if json.Unmarshal([]byte(line), &ev) != nil {
+// codexUsageLine reads codex exec --json, as d decodes it: the usage of
+// turn.completed (the cached input split out as cache reads) and the
+// agent's text.
+func codexUsageLine(d CodexProbeDialect, line string, c *probeCall) {
+	ev, ok := d.SlackLiveEvent(line)
+	if !ok {
 		return
 	}
 	switch {
-	case ev.Type == "item.completed" && ev.Item != nil && ev.Item.Type == "agent_message":
-		c.output += ev.Item.Text + ev.Item.Content
+	case ev.Type == "item.completed" && ev.Item.Type == "agent_message":
+		c.output += ev.Item.Text
 	case ev.Type == "turn.completed":
 		c.ok = true
-		if ev.Usage != nil {
-			t := ev.Usage.Tokens()
+		if ev.Tokens != nil {
+			t := *ev.Tokens
 			if c.tokens != nil {
 				t.Add(*c.tokens)
 			}

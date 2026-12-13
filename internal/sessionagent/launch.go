@@ -52,8 +52,8 @@ type LaunchCommand struct {
 	Runs bool
 }
 
-// shellQuote wraps v in POSIX single quotes; each single quote inside is
+// ShellQuote wraps v in POSIX single quotes; each single quote inside is
 // written as quote, backslash, quote, quote (the shell idiom for a quote).
-func shellQuote(v string) string {
+func ShellQuote(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }

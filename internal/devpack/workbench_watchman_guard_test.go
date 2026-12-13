@@ -102,7 +102,7 @@ func TestWATCHMAN05_GuardInstalledOnlyByIntegrate(t *testing.T) {
 	// names the hook's subcommand.
 	assertSubcommandOnlyIn(t, "workbench watchman-guard", map[string]bool{
 		"internal/sessionagent/claude.go":        true,
-		"internal/sessionagent/codex.go":         true,
+		"internal/harness/codex/session.go":      true,
 		"internal/devpack/workbench_settings.go": true,
 		"cmd/process_role.go":                    true,
 	})

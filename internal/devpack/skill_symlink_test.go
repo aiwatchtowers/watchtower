@@ -65,9 +65,9 @@ func TestProj04_SkillDirectoryLinkOutsideTheFolderIsRefused(t *testing.T) {
 			before := treeSnapshot(t, outside)
 
 			if tc.codex {
-				_, err := InstallCodex(context.Background(), codexOpts(folder), codexNotFound)
+				_, err := InstallCodexForTest(context.Background(), codexOpts(folder))
 				require.ErrorIs(t, err, ErrSymlinkOutsideFolder)
-				_, err = RemoveCodex(context.Background(), codexOpts(folder))
+				_, err = RemoveCodexForTest(context.Background(), codexOpts(folder))
 				require.ErrorIs(t, err, ErrSymlinkOutsideFolder)
 			} else {
 				f := newFakeClaude()
@@ -105,7 +105,7 @@ func TestProj04_SkillDirectoryLinkInsideTheFolderIsFollowed(t *testing.T) {
 	require.NoError(t, os.MkdirAll(agents, 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(folder, ".agents"), 0o755))
 	require.NoError(t, os.Symlink(agents, filepath.Join(folder, ".agents", "skills")))
-	st, err := InstallCodex(context.Background(), codexOpts(folder), codexNotFound)
+	st, err := InstallCodexForTest(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
 	assert.True(t, st.Skill)
 	assert.FileExists(t, filepath.Join(agents, WorkbenchSkillName, "SKILL.md"))

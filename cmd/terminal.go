@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/terminal"
@@ -70,7 +71,19 @@ func defaultTerminalCodexHome() string {
 
 // terminalAgentHomes resolves each agent's home dir, through the test seams.
 func terminalAgentHomes() sessionagent.Homes {
-	return sessionagent.Homes{Claude: terminalClaudeDir, Codex: terminalCodexHome}
+	return sessionagent.Homes{Claude: terminalClaudeDir, Env: agentSeamsEnv(nil)}
+}
+
+// agentSeamsEnv is the harness Env over cfg with the Codex module's home
+// and binary read through this package's test seams (terminalCodexHome,
+// codexFindBinary), at call time so a test's swap holds.
+func agentSeamsEnv(cfg *config.Config) harness.Env {
+	return harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Codex): {
+			Home:   func() string { return terminalCodexHome() },
+			Binary: func() (string, error) { return codexFindBinary() },
+		},
+	}}
 }
 
 const terminalTitleOwnerChars = 2000

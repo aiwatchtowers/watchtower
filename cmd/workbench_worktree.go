@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchgit"
 )
@@ -216,10 +217,10 @@ func installIntegrationParts(ctx context.Context, id int64, folder string, agent
 	// Claude-only worktree skips it, any other (or no) agent gets it.
 	a, known := sessionagent.For(agent)
 	needsLaunchHookTrust := !known || a.Caps().LaunchHooks
-	if needsLaunchHookTrust && devpack.CodexFound(cfg, codexFindBinary) {
+	if needsLaunchHookTrust && codex.CodexFound(cfg, codexFindBinary) {
 		ctx, cancel := codexShutdownContext(ctx)
 		defer cancel()
-		_, codexErr = devpack.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))
+		_, codexErr = codex.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))
 	}
 	return claudeErr, codexErr //nolint:wrapcheck // devpack's own errors
 }

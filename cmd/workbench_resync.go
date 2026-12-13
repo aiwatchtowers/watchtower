@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/kb"
 	"watchtower/internal/tools"
 )
@@ -98,7 +99,7 @@ type workbenchResyncJSON struct {
 
 	install    devpack.WorkbenchInstallReport // for the text report
 	installErr error
-	codex      devpack.CodexStatus
+	codex      codex.CodexStatus
 	codexErr   error
 }
 
@@ -283,7 +284,7 @@ func resyncCodex(ctx context.Context, p *db.Workbench, res *workbenchResyncJSON)
 		cfg = &config.Config{}
 		cfgErr = fmt.Errorf("loading config (codex_path ignored, codex looked up on PATH): %w", cfgErr)
 	}
-	if !devpack.CodexFound(cfg, codexFindBinary) && !devpack.CodexSkillInstalled(p.FolderPath) {
+	if !codex.CodexFound(cfg, codexFindBinary) && !codex.CodexSkillInstalled(p.FolderPath) {
 		if cfgErr != nil { // codex may be reachable only through the ignored codex_path
 			res.codexErr = cfgErr
 			res.Codex = &resyncCodexJSON{Error: cfgErr.Error()}
@@ -293,7 +294,7 @@ func resyncCodex(ctx context.Context, p *db.Workbench, res *workbenchResyncJSON)
 	}
 	ctx, cancel := codexShutdownContext(ctx)
 	defer cancel()
-	st, err := devpack.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))
+	st, err := codex.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))
 	err = errors.Join(cfgErr, err)
 	res.codex, res.codexErr = st, err
 	res.Codex = &resyncCodexJSON{OK: err == nil, Found: st.Found, Skill: string(st.SkillState), Flow: string(st.FlowState),

@@ -159,7 +159,7 @@ func TestUserFile_RefusesOversized(t *testing.T) {
 	d := openDBs(t)
 	for _, f := range fileDests() {
 		a := fileApplier(t, d)
-		writeFile(t, f.path(a), strings.Repeat("a", claudeMDMaxBytes+1))
+		writeFile(t, f.path(a), strings.Repeat("a", ClaudeMDMaxBytes+1))
 		_, err := a.readCurrent(f.proposal("", "x"))
 		require.ErrorIs(t, err, errUnsafeFile, f.dest)
 	}

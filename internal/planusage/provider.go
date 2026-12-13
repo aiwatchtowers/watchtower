@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"watchtower/internal/claude"
-	"watchtower/internal/codex"
 	"watchtower/internal/fsutil"
 )
 
@@ -23,10 +22,17 @@ type OperationError struct {
 func (e *OperationError) Error() string { return "plan usage: " + e.Code }
 func (e *OperationError) Unwrap() error { return e.Cause }
 
+// SourceError is a plan-usage source's failure that carries its closed reason
+// code (the Codex harness module's UsageError); ErrorCode reports the code.
+type SourceError interface {
+	error
+	UsageCode() string
+}
+
 // ErrorCode maps an operation to the closed public error vocabulary.
 func ErrorCode(err error) string {
 	var op *OperationError
-	var ce *codex.UsageError
+	var ce SourceError
 	var cle *claude.UsageError
 	switch {
 	case err == nil:
@@ -38,7 +44,7 @@ func ErrorCode(err error) string {
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.As(err, &ce):
-		return ce.Code
+		return ce.UsageCode()
 	case errors.As(err, &cle):
 		return cle.Code
 	default:
@@ -87,7 +93,7 @@ func (p *Provider) poll(parent context.Context, manual bool) (time.Duration, err
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return pollInterval, &OperationError{Code: ErrorCode(err), Cause: err}
+		return PollInterval, &OperationError{Code: ErrorCode(err), Cause: err}
 	}
 	var unlock func()
 	var err error
@@ -106,42 +112,42 @@ func (p *Provider) poll(parent context.Context, manual bool) (time.Duration, err
 			} else if errors.Is(err, context.DeadlineExceeded) {
 				code = "busy"
 			}
-			return pollInterval, &OperationError{Code: code, Cause: err}
+			return PollInterval, &OperationError{Code: code, Cause: err}
 		}
 	} else {
 		var ok bool
 		unlock, ok, err = fsutil.TryLockFile(p.lockPath())
 		if err != nil {
-			return pollInterval, &OperationError{Code: "storage", Cause: err}
+			return PollInterval, &OperationError{Code: "storage", Cause: err}
 		}
 		if !ok {
-			return pollInterval, &OperationError{Code: "busy"}
+			return PollInterval, &OperationError{Code: "busy"}
 		}
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
-		return pollInterval, &OperationError{Code: ErrorCode(err), Cause: err}
+		return PollInterval, &OperationError{Code: ErrorCode(err), Cause: err}
 	}
 	enabled, err := p.enabled() // Re-read after acquiring the writer lock.
 	if err != nil {
-		return pollInterval, &OperationError{Code: "storage", Cause: err}
+		return PollInterval, &OperationError{Code: "storage", Cause: err}
 	}
 	if err := ctx.Err(); err != nil {
-		return pollInterval, &OperationError{Code: ErrorCode(err), Cause: err}
+		return PollInterval, &OperationError{Code: ErrorCode(err), Cause: err}
 	}
 	if !enabled {
 		if !manual && p.MarkDisabled != nil {
 			if err := p.MarkDisabled(ctx); err != nil {
-				return pollInterval, &OperationError{Code: "storage", Cause: err}
+				return PollInterval, &OperationError{Code: "storage", Cause: err}
 			}
 		}
-		return pollInterval, &OperationError{Code: "feature_disabled"}
+		return PollInterval, &OperationError{Code: "feature_disabled"}
 	}
 	p.pollMu.Lock()
 	delay, err := p.Poll(ctx)
 	p.pollMu.Unlock()
 	if ctx.Err() != nil {
-		return pollInterval, &OperationError{Code: ErrorCode(ctx.Err()), Cause: ctx.Err()}
+		return PollInterval, &OperationError{Code: ErrorCode(ctx.Err()), Cause: ctx.Err()}
 	}
 	return delay, err
 }
@@ -220,52 +226,4 @@ func (ps Providers) Run(ctx context.Context) error {
 	}
 	wg.Wait()
 	return nil
-}
-
-// CodexPoller stores only safe source codes; parent cancellation never publishes
-// a source failure. Its backoff state is independent of Claude's poller.
-type CodexPoller struct {
-	Store    CodexStore
-	Read     func(context.Context) (codex.UsageSnapshot, error)
-	Now      func() time.Time
-	failures int
-}
-
-func (p *CodexPoller) PollOnce(ctx context.Context) (time.Duration, error) {
-	previousFailures := p.failures
-	defer func() {
-		if ctx.Err() != nil {
-			p.failures = previousFailures
-		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return pollInterval, err
-	}
-	if _, err := p.Store.GetCodexPlanUsageStatusContext(ctx); err != nil {
-		return pollInterval, &OperationError{Code: "storage", Cause: err}
-	}
-	snapshot, err := p.Read(ctx)
-	if ctx.Err() != nil {
-		return pollInterval, ctx.Err()
-	}
-	if err == nil {
-		if err := StoreCodexUsageContext(ctx, p.Store, p.Now(), snapshot); err != nil {
-			return pollInterval, &OperationError{Code: "storage", Cause: err}
-		}
-		p.failures = 0
-		return pollInterval, nil
-	}
-	code := ErrorCode(err)
-	delay := pollInterval
-	switch {
-	case cliCodes[code] || accountCodes[code]:
-		p.failures = 0
-	default:
-		p.failures++
-		delay = backoff(p.failures)
-	}
-	if err := StoreCodexFailureContext(ctx, p.Store, p.Now(), snapshot, code); err != nil {
-		return delay, &OperationError{Code: "storage", Cause: err}
-	}
-	return delay, &OperationError{Code: code}
 }

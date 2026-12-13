@@ -34,7 +34,7 @@ func (p *claudeParser) toolUses(rec claudeRecord, off int64) {
 			continue
 		}
 		p.toolIdx[b.ID] = p.add(rec, off, agentlogdb.AgentLogEvent{Key: "tool:" + b.ID, Kind: "tool", Name: b.Name,
-			Target: toolTarget(b.Name, b.Input, p.o.Folder), Outcome: "pending", Skill: rec.AttributionSkill,
+			Target: ToolTarget(b.Name, b.Input, p.o.Folder), Outcome: "pending", Skill: rec.AttributionSkill,
 			Background: isAgentTool(b.Name) && runInBackground(b.Input)})
 		switch {
 		case b.Name == "Skill":
@@ -91,8 +91,8 @@ func (p *claudeParser) toolResults(rec claudeRecord) {
 		if b.Type != "tool_result" || b.ToolUseID == "" {
 			continue
 		}
-		text := resultText(b.Content)
-		size := resultSize(b.Content)
+		text := ResultText(b.Content)
+		size := ResultSize(b.Content)
 		if tur.PersistedOutputSize != nil { // the output spilled to disk; the content is a preview
 			size = tur.PersistedOutputSize
 		}
@@ -120,9 +120,9 @@ func (p *claudeParser) toolResults(rec claudeRecord) {
 	}
 }
 
-// resultText reads a tool_result content (a string or a list of text
+// ResultText reads a tool_result content (a string or a list of text
 // blocks) for classification only; it is never stored.
-func resultText(raw json.RawMessage) string {
+func ResultText(raw json.RawMessage) string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		return s
@@ -155,10 +155,10 @@ const (
 	ClassOther          = "other"
 )
 
-// resultSize is the byte length of a tool_result content: a string, or the
+// ResultSize is the byte length of a tool_result content: a string, or the
 // sum of its text blocks; nil (not measured) when it has no text at all
 // (an image or a tool reference).
-func resultSize(raw json.RawMessage) *int64 {
+func ResultSize(raw json.RawMessage) *int64 {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		n := int64(len(s))
@@ -303,9 +303,9 @@ func workbenchTarget(tool string, input json.RawMessage) string {
 	return "#" + strconv.FormatInt(*id, 10)
 }
 
-// toolTarget is the content-free description of what a tool touched
+// ToolTarget is the content-free description of what a tool touched
 // (AGENTLOG-01): a folder-relative path, or a shell program (+ subcommand).
-func toolTarget(name string, input json.RawMessage, folder string) string {
+func ToolTarget(name string, input json.RawMessage, folder string) string {
 	if t, ok := workbenchTool(name); ok {
 		return workbenchTarget(t, input)
 	}
@@ -332,14 +332,16 @@ func toolTarget(name string, input json.RawMessage, folder string) string {
 		if path == "" {
 			path = in.NotebookPath
 		}
-		return relativeTarget(path, folder)
+		return RelativeTarget(path, folder)
 	case name == "Bash":
-		return shellTarget(in.Command)
+		return ShellTarget(in.Command)
 	}
 	return ""
 }
 
-func relativeTarget(path, folder string) string {
+// RelativeTarget is path relative to folder, "<outside>" when it lies outside
+// it, "" for an empty path.
+func RelativeTarget(path, folder string) string {
 	if path == "" {
 		return ""
 	}
@@ -349,6 +351,10 @@ func relativeTarget(path, folder string) string {
 	}
 	return rel
 }
+
+// IsProgramName reports whether name has a program name's shape (letters,
+// digits and ._+-), so a tool named that way may be kept as its own name.
+func IsProgramName(name string) bool { return progRe.MatchString(name) }
 
 var (
 	envAssignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
@@ -420,10 +426,10 @@ func stripWrappers(s string) string {
 	}
 }
 
-// shellTarget returns the program and at most one subcommand of the first
+// ShellTarget returns the program and at most one subcommand of the first
 // real command in a shell line, skipping cd/export-style segments, env
 // assignments and wrappers. Nothing else from the line is ever kept.
-func shellTarget(cmd string) string {
+func ShellTarget(cmd string) string {
 	for _, seg := range segmentSplitRe.Split(cmd, -1) {
 		if i := strings.IndexByte(seg, '|'); i >= 0 {
 			seg = seg[:i]

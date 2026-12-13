@@ -44,18 +44,6 @@ func OpenClaudeTranscript(claudeDir, sessionID string) (Transcript, error) {
 	return claudeTranscript{path: path}, nil
 }
 
-// OpenCodexRollout locates Codex session sessionID's rollout under
-// codexHome (`$CODEX_HOME` or `~/.codex`); storedPath is the path the
-// session's SessionStart hook reported ("" when none). A rollout the agent
-// has not written yet is ErrNoTranscript.
-func OpenCodexRollout(codexHome, sessionID, storedPath string) (Transcript, error) {
-	path, err := findCodexRollout(codexHome, sessionID, storedPath)
-	if err != nil {
-		return nil, err
-	}
-	return codexRollout{path: path}, nil
-}
-
 // claudeTranscript is a Claude Code transcript (projects/*/<id>.jsonl).
 type claudeTranscript struct{ path string }
 
@@ -122,13 +110,13 @@ var maxTranscriptLine = 8 * 1024 * 1024
 // newlines and capped at capChars runes: meta lines, slash-command echoes,
 // tool results and assistant text are left out.
 func OwnerMessages(r io.Reader, capChars int) (string, error) {
-	return scanOwnerText(bufio.NewReaderSize(r, 64*1024), capChars, ownerLineText)
+	return ScanOwnerText(bufio.NewReaderSize(r, 64*1024), capChars, ownerLineText)
 }
 
-// scanOwnerText reads br line by line and joins the non-empty lineText of
+// ScanOwnerText reads br line by line and joins the non-empty lineText of
 // each line, capped at capChars runes. A line longer than maxTranscriptLine
 // is skipped.
-func scanOwnerText(br *bufio.Reader, capChars int, lineText func([]byte) string) (string, error) {
+func ScanOwnerText(br *bufio.Reader, capChars int, lineText func([]byte) string) (string, error) {
 	var parts []string
 	total := 0
 	for total < capChars {

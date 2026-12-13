@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/ollama"
 )
 

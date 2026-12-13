@@ -209,6 +209,19 @@ var (
 	ownedHookSpecs      = append([]hookSpec{sessionStartSpec, stopSpec, askGuardSpec, askToolBlockSpec, watchmanGuardSpec}, installedStateSpecs...)
 )
 
+// OwnedHookSuffixes are the command tails of every Claude hook the workbench
+// install owns for workbenchID, in current and pre-rename spellings.
+func OwnedHookSuffixes(workbenchID int64) []string {
+	var out []string
+	for _, spec := range ownedHookSpecs {
+		out = append(out, spec.suffix(workbenchID))
+		if l := spec.legacySuffix(workbenchID); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // claudeHookSpec is the claude session adapter's install row of event with
 // subcommand; a row the adapter does not have is a programming error.
 func claudeHookSpec(event, subcommand string) hookSpec {
@@ -251,7 +264,7 @@ func stateHookSpec(event string) hookSpec {
 // runs it through a shell, so a binary path with spaces (the CLI store sits
 // under "Application Support") is single-quoted.
 func (h hookSpec) command(bin string, workbenchID int64) string {
-	return shellQuote(bin) + h.suffix(workbenchID)
+	return ShellQuote(bin) + h.suffix(workbenchID)
 }
 
 func (h hookSpec) suffix(workbenchID int64) string {
@@ -332,7 +345,7 @@ func InstallAskGuardHooks(dir, bin string, workbenchID int64) (bool, error) {
 // fresh one takes the prompt's over its defaults (PROJ-04).
 func installHook(dir string, spec hookSpec, command string, workbenchID int64) (bool, error) {
 	file := settingsLocalPath(dir)
-	target, err := resolveSymlinkInside(file, dir)
+	target, err := ResolveSymlinkInside(file, dir)
 	if err != nil {
 		return false, err
 	}
@@ -349,9 +362,9 @@ func installHook(dir string, spec hookSpec, command string, workbenchID int64) (
 	if spec.replacesMarkerPrompt {
 		isMarker := func(h any) bool { return isOurMarkerPrompt(h, workbenchID) }
 		carried = carriedKeys(groups, isMarker)
-		groups, dropped = withoutHooks(groups, isMarker)
+		groups, dropped = WithoutHooks(groups, isMarker)
 	}
-	held := anyHook(groups, func(h any) bool { return isOurHook(h, spec, workbenchID) })
+	held := AnyHook(groups, func(h any) bool { return isOurHook(h, spec, workbenchID) })
 	updated, changed := upsertOurHook(groups, spec, workbenchID, command)
 	updated = withKeysOnOurHook(updated, spec, workbenchID, carried, !held)
 	changed = changed || dropped
@@ -360,7 +373,7 @@ func installHook(dir string, spec hookSpec, command string, workbenchID int64) (
 	}
 	hooks[spec.event] = updated
 	settings["hooks"] = hooks
-	return true, writeSettings(target, settings, mode)
+	return true, WriteSettings(target, settings, mode)
 }
 
 // RemoveSessionStartHook removes every hook object recognised as ours for
@@ -414,7 +427,7 @@ func removeHook(dir string, spec hookSpec, workbenchID int64) (bool, error) {
 	if err != nil || !existed {
 		return false, err
 	}
-	target, err := resolveSymlinkInside(file, dir)
+	target, err := ResolveSymlinkInside(file, dir)
 	if err != nil {
 		return false, err
 	}
@@ -422,7 +435,7 @@ func removeHook(dir string, spec hookSpec, workbenchID int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	kept, changed := withoutHooks(groups, func(h any) bool {
+	kept, changed := WithoutHooks(groups, func(h any) bool {
 		return isOurHook(h, spec, workbenchID) || spec.replacesMarkerPrompt && isOurMarkerPrompt(h, workbenchID)
 	})
 	if !changed {
@@ -433,7 +446,7 @@ func removeHook(dir string, spec hookSpec, workbenchID int64) (bool, error) {
 }
 
 // writeOrDropSettings writes settings back to target (file resolved past a
-// symlink, resolveSymlinkInside) after a removal of ours, or — when nothing
+// symlink, ResolveSymlinkInside) after a removal of ours, or — when nothing
 // at all is left — removes the file. A symlinked file (dotfiles-managed) is
 // never removed: that would drop the link and leave our entry in its
 // target. Its target gets {} instead.
@@ -444,7 +457,7 @@ func writeOrDropSettings(file, target string, settings map[string]any, mode os.F
 		}
 		return nil
 	}
-	return writeSettings(target, settings, mode)
+	return WriteSettings(target, settings, mode)
 }
 
 // HasSessionStartHook reports whether a hook recognised as ours for
@@ -503,12 +516,12 @@ func InstalledWorkbenchIDs(dir string) ([]int64, error) {
 	var ids []int64
 	marker := " " + spec.subcommand + " "
 	for _, g := range groups {
-		m, hs, ok := groupHooks(g)
+		m, hs, ok := GroupHooks(g)
 		if !ok || !inOurGroup(m, spec) {
 			continue
 		}
 		for _, h := range hs {
-			cmd, ok := hookCommand(h)
+			cmd, ok := HookCommand(h)
 			if !ok {
 				continue
 			}
@@ -658,9 +671,9 @@ func rawEventGroups(settings map[string]any, file, event string) (map[string]any
 	return hooks, groups, nil
 }
 
-// groupHooks unpacks one hook group; ok is false for any group whose
+// GroupHooks unpacks one hook group; ok is false for any group whose
 // shape is not {"hooks": [...]} — such a group is never ours and is kept.
-func groupHooks(g any) (map[string]any, []any, bool) {
+func GroupHooks(g any) (map[string]any, []any, bool) {
 	m, ok := g.(map[string]any)
 	if !ok {
 		return nil, nil, false
@@ -681,15 +694,17 @@ func groupHooks(g any) (map[string]any, []any, bool) {
 // " project brief --project <workbenchID>" (looksLikeLegacyHook) — and the
 // binary's basename must be "watchtower".
 func looksLikeOurHook(cmd string, spec hookSpec, workbenchID int64) bool {
-	return endsInOurCommand(cmd, spec.suffix(workbenchID)) || looksLikeLegacyHook(cmd, spec, workbenchID)
+	return EndsInOurCommand(cmd, spec.suffix(workbenchID)) || looksLikeLegacyHook(cmd, spec, workbenchID)
 }
 
 // looksLikeLegacyHook is looksLikeOurHook for the pre-rename command only.
 func looksLikeLegacyHook(cmd string, spec hookSpec, workbenchID int64) bool {
-	return endsInOurCommand(cmd, spec.legacySuffix(workbenchID))
+	return EndsInOurCommand(cmd, spec.legacySuffix(workbenchID))
 }
 
-func endsInOurCommand(cmd, suffix string) bool {
+// EndsInOurCommand reports whether hook command cmd ends in suffix, one of
+// our command tails, run by any watchtower binary.
+func EndsInOurCommand(cmd, suffix string) bool {
 	if suffix == "" {
 		return false
 	}
@@ -700,8 +715,8 @@ func endsInOurCommand(cmd, suffix string) bool {
 	return filepath.Base(unquoteShellSingle(bin)) == "watchtower"
 }
 
-// unquoteShellSingle reverses shellQuote's single-quoting ('a b' -> a b,
-// '\” unescaped back to '). A token shellQuote left bare, because it held
+// unquoteShellSingle reverses ShellQuote's single-quoting ('a b' -> a b,
+// '\” unescaped back to '). A token ShellQuote left bare, because it held
 // no unsafe character, is returned unchanged.
 func unquoteShellSingle(s string) string {
 	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
@@ -711,7 +726,7 @@ func unquoteShellSingle(s string) string {
 }
 
 func isOurHook(h any, spec hookSpec, workbenchID int64) bool {
-	cmd, ok := hookCommand(h)
+	cmd, ok := HookCommand(h)
 	return ok && looksLikeOurHook(cmd, spec, workbenchID)
 }
 
@@ -731,12 +746,12 @@ func opensWithLine(text, line string) bool {
 }
 
 func isLegacyHook(h any, spec hookSpec, workbenchID int64) bool {
-	cmd, ok := hookCommand(h)
+	cmd, ok := HookCommand(h)
 	return ok && looksLikeLegacyHook(cmd, spec, workbenchID)
 }
 
-// hookCommand is a hook object's command string.
-func hookCommand(h any) (string, bool) {
+// HookCommand is a hook object's command string.
+func HookCommand(h any) (string, bool) {
 	return hookString(h, "command")
 }
 
@@ -755,7 +770,7 @@ func hookString(h any, key string) (string, bool) {
 // fire for every tool), and an install repairs it.
 func hasOurHook(groups []any, spec hookSpec, workbenchID int64) bool {
 	for _, g := range groups {
-		m, hs, ok := groupHooks(g)
+		m, hs, ok := GroupHooks(g)
 		if ok && inOurGroup(m, spec) && slices.ContainsFunc(hs, func(h any) bool { return isOurHook(h, spec, workbenchID) }) {
 			return true
 		}
@@ -770,9 +785,10 @@ func inOurGroup(m map[string]any, spec hookSpec) bool {
 	return spec.matcher == "" || m["matcher"] == spec.matcher
 }
 
-func anyHook(groups []any, match func(h any) bool) bool {
+// AnyHook reports whether any hook object of groups is one match picks.
+func AnyHook(groups []any, match func(h any) bool) bool {
 	for _, g := range groups {
-		_, hs, ok := groupHooks(g)
+		_, hs, ok := GroupHooks(g)
 		if ok && slices.ContainsFunc(hs, match) {
 			return true
 		}
@@ -795,7 +811,7 @@ func HasLegacyHooks(dir string, workbenchID int64) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if anyHook(groups, func(h any) bool { return isLegacyHook(h, spec, workbenchID) }) {
+		if AnyHook(groups, func(h any) bool { return isLegacyHook(h, spec, workbenchID) }) {
 			return true, nil
 		}
 	}
@@ -842,7 +858,7 @@ func upsertOurHook(groups []any, spec hookSpec, workbenchID int64, command strin
 	changed := false
 	out := make([]any, 0, len(groups))
 	for _, g := range groups {
-		m, hs, ok := groupHooks(g)
+		m, hs, ok := GroupHooks(g)
 		if !ok {
 			out = append(out, g)
 			continue
@@ -899,7 +915,7 @@ func withOurCommand(hm map[string]any, command string) map[string]any {
 func carriedKeys(groups []any, match func(h any) bool) map[string]any {
 	var keys map[string]any
 	for _, g := range groups {
-		_, hs, ok := groupHooks(g)
+		_, hs, ok := GroupHooks(g)
 		if !ok {
 			continue
 		}
@@ -930,7 +946,7 @@ func withKeysOnOurHook(groups []any, spec hookSpec, workbenchID int64, keys map[
 	}
 	out := slices.Clone(groups)
 	for i, g := range out {
-		m, hs, ok := groupHooks(g)
+		m, hs, ok := GroupHooks(g)
 		j := slices.IndexFunc(hs, func(h any) bool { return isOurHook(h, spec, workbenchID) })
 		if !ok || j < 0 {
 			continue
@@ -972,14 +988,14 @@ func groupWithHooks(m map[string]any, rest []any) map[string]any {
 	return cp
 }
 
-// withoutHooks filters the hook objects match picks (ours) out of every
+// WithoutHooks filters the hook objects match picks (ours) out of every
 // group. A group that still holds an owner hook survives (copied, so the
 // input is untouched); a group that held only ours is dropped.
-func withoutHooks(groups []any, match func(h any) bool) ([]any, bool) {
+func WithoutHooks(groups []any, match func(h any) bool) ([]any, bool) {
 	kept := make([]any, 0, len(groups))
 	changed := false
 	for _, g := range groups {
-		m, hs, ok := groupHooks(g)
+		m, hs, ok := GroupHooks(g)
 		if !ok {
 			kept = append(kept, g)
 			continue
@@ -1013,11 +1029,11 @@ func pruneEmpty(settings, hooks map[string]any, event string, kept []any) {
 	}
 }
 
-// writeSettings replaces file atomically, keeping its mode. Keys come out
+// WriteSettings replaces file atomically, keeping its mode. Keys come out
 // sorted (encoding/json), HTML characters unescaped, two-space indented. file
-// is already resolved past a symlink (resolveSymlinkInside), so a link
+// is already resolved past a symlink (ResolveSymlinkInside), so a link
 // (e.g. dotfiles-managed) keeps pointing at the target the write lands on.
-func writeSettings(file string, settings map[string]any, mode os.FileMode) error {
+func WriteSettings(file string, settings map[string]any, mode os.FileMode) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -1025,7 +1041,7 @@ func writeSettings(file string, settings map[string]any, mode os.FileMode) error
 	if err := enc.Encode(settings); err != nil {
 		return fmt.Errorf("encoding %s: %w", file, err)
 	}
-	return atomicWriteFile(file, buf.Bytes(), mode)
+	return AtomicWriteFile(file, buf.Bytes(), mode)
 }
 
 // resolveSymlink returns the path an atomic write to file should target:
@@ -1051,18 +1067,18 @@ func resolveSymlink(file string) (string, error) {
 	return target, nil
 }
 
-// resolveSymlinkInside is resolveSymlink for a file of the workbench folder
+// ResolveSymlinkInside is resolveSymlink for a file of the workbench folder
 // root: a symlink whose resolved target lies outside root is refused with
 // ErrSymlinkOutsideFolder, naming the link, its target and the fix first (the
 // Desktop shows the start of the CLI's stderr), so the caller writes nothing
 // anywhere. The same holds for a directory between root and file (.claude,
 // .codex) that is a symlink leaving root. A link that stays inside root is
 // followed as before.
-func resolveSymlinkInside(file, root string) (string, error) {
+func ResolveSymlinkInside(file, root string) (string, error) {
 	return resolveSymlinkInsideFor(file, root, leftoverHooks)
 }
 
-// resolveSymlinkInsideFor is resolveSymlinkInside whose refusal names
+// resolveSymlinkInsideFor is ResolveSymlinkInside whose refusal names
 // leftover as what a refused removal left outside the folder (Hint).
 func resolveSymlinkInsideFor(file, root, leftover string) (string, error) {
 	realRoot, err := dirInside(filepath.Dir(file), file, root, leftover)
@@ -1121,12 +1137,12 @@ func outsideRoot(realRoot, target string) bool {
 	return err != nil || !filepath.IsLocal(rel)
 }
 
-// atomicWriteFile replaces path with data via a temp file in the same
+// AtomicWriteFile replaces path with data via a temp file in the same
 // directory, fsynced then renamed into place, with mode applied before the
 // rename. path is assumed already resolved past any symlink (resolveSymlink),
 // so a symlinked settings or exclude file keeps pointing at its target
 // instead of being replaced by a plain file.
-func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
@@ -1157,9 +1173,9 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// filePerm returns path's current permission bits (following a symlink, so
+// FilePerm returns path's current permission bits (following a symlink, so
 // a symlinked file's own mode is read), or def when path does not exist yet.
-func filePerm(path string, def os.FileMode) os.FileMode {
+func FilePerm(path string, def os.FileMode) os.FileMode {
 	info, err := os.Stat(path)
 	if err != nil {
 		return def
@@ -1376,7 +1392,7 @@ func readExclude(file string) (excludeDoc, error) {
 // our block — or no block at all once it is empty. Like writeSettings, a
 // symlinked exclude file is written through to its target, atomically, and
 // its existing permission bits (or 0o644 for a brand-new file) are kept. It
-// is not held to the folder (resolveSymlinkInside): info/exclude lives in the
+// is not held to the folder (ResolveSymlinkInside): info/exclude lives in the
 // git dir, often outside the folder anyway, and only our marked block of
 // ignore lines is ever written there.
 func writeExclude(file string, d excludeDoc) error {
@@ -1394,7 +1410,7 @@ func writeExclude(file string, d excludeDoc) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile(target, []byte(content), filePerm(file, 0o644))
+	return AtomicWriteFile(target, []byte(content), FilePerm(file, 0o644))
 }
 
 func splitLines(s string) []string {

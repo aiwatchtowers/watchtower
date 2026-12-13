@@ -4,9 +4,9 @@
 #
 # Every Watchtower-launched codex run (batch, chat, code questions, spec
 # review, automation agent()) passes `-c features.<name>=false` for each name
-# in internal/codex disabledFeatures (generator.go), less toolRunFeatures on
+# in internal/harness/codex disabledFeatures (generator.go), less toolRunFeatures on
 # runs with tools. The offline guard TestDisabledFeatures_MatchSnapshot pins
-# that list to internal/codex/testdata/codex_features.txt; after a codex
+# that list to internal/harness/codex/testdata/codex_features.txt; after a codex
 # upgrade this script:
 #   1. compares `codex features list` (local, no model call) with the
 #      snapshot — a flag the CLI lists that the snapshot lacks fails;
@@ -36,7 +36,7 @@ cd "$(dirname "$0")/.."
 # No bare `codex` call here: the tests resolve the binary the way Watchtower
 # does (codex.FindBinary: RichPATH with nvm/volta/fnm, then the login shell),
 # so a codex that is only under nvm and not on this shell's PATH still runs.
-WATCHTOWER_CHECK_CODEX_FEATURES=$mode go test ./internal/codex -run '^TestDisabledFeatures_' -count=1 -v
+WATCHTOWER_CHECK_CODEX_FEATURES=$mode go test ./internal/harness/codex -run '^TestDisabledFeatures_' -count=1 -v
 if [ "$live" = 1 ]; then
-	WATCHTOWER_LIVE_CODEX=1 go test ./internal/codex -run '^TestCodexLive_' -count=1 -v
+	WATCHTOWER_LIVE_CODEX=1 go test ./internal/harness/codex -run '^TestCodexLive_' -count=1 -v
 fi

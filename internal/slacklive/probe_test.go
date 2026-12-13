@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
 )
 
@@ -285,13 +283,6 @@ func TestLiveProbe_CodexInvalidConfigFailsClosed(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "codex never ran")
 }
 
-func TestLiveProbe_CodexAuthWithoutModeIsNotAnAPIKey(t *testing.T) {
-	home := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"tokens":{}}`), 0o600))
-	assert.False(t, codexAPIKeyLogin(home))
-	assert.True(t, codexAPIKeyLogin(codexHomeWith(t, "apikey", false)))
-}
-
 func TestWorkspaceTeamIDsFallbackNeedsADigit(t *testing.T) {
 	assert.Equal(t, []string{"TACME12345"}, workspaceTeamIDs(json.RawMessage(`{"content":[{"text":"TEAMNAMES TACME12345"}]}`)))
 }
@@ -372,32 +363,6 @@ func TestWorkspaceTeamIDs(t *testing.T) {
 	assert.Equal(t, []string{"TACME12345", "TOTHER1234"}, workspaceTeamIDs(structured), "structured ids win over text")
 	assert.Equal(t, []string{"TACME12345"}, workspaceTeamIDs(json.RawMessage(`{"content":[{"text":"TACME12345 Acme"}]}`)), "regex fallback")
 	assert.Empty(t, workspaceTeamIDs(json.RawMessage(`{"structured_content":{"teams":[]}}`)))
-}
-
-// Runs the real codex with only slack_list_workspaces enabled; needs a
-// ChatGPT login with the Slack app. Opt in with WATCHTOWER_LIVE_CODEX=1.
-func TestLiveProbe_CodexAllowListReal(t *testing.T) {
-	if os.Getenv("WATCHTOWER_LIVE_CODEX") != "1" {
-		t.Skip("set WATCHTOWER_LIVE_CODEX=1 to run against the real codex")
-	}
-	bin, err := exec.LookPath("codex")
-	require.NoError(t, err)
-	home := codexHome(nil)
-	id := slackConnectorID(home)
-	require.NotEmpty(t, id, "run the probe once so Codex caches its apps")
-	apps, err := codex.ReadOnlyAppOverrides(home, id, []string{codexListTool})
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	args := append([]string{"exec", "--json", "--ephemeral", "--skip-git-repo-check",
-		"-c", "approval_policy=never", "-c", "sandbox_mode=read-only"}, apps...)
-	cmd := exec.CommandContext(ctx, bin, append(args,
-		"Call slack_list_workspaces once, then call slack_search_channels once with query a. Reply done.")...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	out, _ := cmd.Output()
-	assert.Contains(t, string(out), "slack_list_workspaces")
-	assert.NotContains(t, string(out), "slack_search_channels\"", "the disabled tool is never called")
 }
 
 // probeClaudeTest is the Claude probe with a pass-through wrap (the stub

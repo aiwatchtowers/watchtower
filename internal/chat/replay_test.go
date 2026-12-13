@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 )
 
 func msg(id int64, role, text, turn string) db.ChatMessage {

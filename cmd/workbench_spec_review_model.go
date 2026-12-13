@@ -39,7 +39,7 @@ func specReviewSessionConfig(ctx context.Context, database *db.DB, askID int64, 
 	sessionCfg.AI.Provider = string(adapter.Kind())
 	_, model = providers.ResolveModelsFor(&sessionCfg, sessionCfg.AI.Provider)
 	exact, err := adapter.SessionModel(ctx, database, session, sessionagent.Homes{
-		Claude: agentsClaudeDir, Codex: terminalCodexHome,
+		Claude: agentsClaudeDir, Env: agentSeamsEnv(nil),
 	})
 	if exact != "" {
 		model = exact // Deliberately bypass retired-model/family normalization.

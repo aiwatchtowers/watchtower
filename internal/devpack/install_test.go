@@ -142,7 +142,7 @@ func TestInstallSelfHealsASidecarLostToACrash(t *testing.T) {
 	if err := os.WriteFile(skillFile, []byte(v1.Content), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(skillDir, shippedDigestFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(skillDir, ShippedDigestFile)); !os.IsNotExist(err) {
 		t.Fatalf("test setup: sidecar should not exist yet, got err=%v", err)
 	}
 
@@ -155,7 +155,7 @@ func TestInstallSelfHealsASidecarLostToACrash(t *testing.T) {
 	if status.State != StateUnchanged {
 		t.Fatalf("expected unchanged, got %s", status.State)
 	}
-	if _, err := os.Stat(filepath.Join(skillDir, shippedDigestFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(skillDir, ShippedDigestFile)); err != nil {
 		t.Fatalf("sidecar was not repaired: %v", err)
 	}
 
@@ -214,7 +214,7 @@ func TestStatusReportsMissingWithoutWriting(t *testing.T) {
 // never written through: the install errors and the link and the place it
 // points to stay as they were (DEV-04).
 func TestInstallRefusesToWriteThroughASymlinkedSkillFile(t *testing.T) {
-	for _, name := range []string{"SKILL.md", shippedDigestFile} {
+	for _, name := range []string{"SKILL.md", ShippedDigestFile} {
 		t.Run(name, func(t *testing.T) {
 			skillsDir := t.TempDir()
 			s := Skills()[0]

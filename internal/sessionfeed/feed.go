@@ -256,7 +256,7 @@ func scanHandbacks(path string) ([]handback, error) {
 	var out []handback
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		raw, _, complete, err := agentfiles.NextLine(br, maxLineBytes)
+		raw, _, complete, err := agentfiles.NextLine(br, MaxLineBytes)
 		if !complete {
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err
@@ -396,6 +396,9 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 		var res *Result
 		if res, err = ParseCodex(rc, start, c.AgentSessionID); err == nil {
 			return res, nil
+		}
+		if errors.Is(err, ErrNoCodexModule) {
+			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 		}
 	}
 	key := "<zstd>"

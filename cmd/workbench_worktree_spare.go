@@ -16,11 +16,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"
@@ -771,7 +771,7 @@ func installWorktreeFiles(ctx context.Context, id int64, folder string, agent ag
 	_, err = devpack.InstallWorkbench(ctx, o)
 	if a, known := sessionagent.For(agent); !known || a.Caps().LaunchHooks {
 		noServer := func() (codex.AppServer, error) { return nil, devpack.ErrCodexNotFound }
-		_, codexErr := devpack.InstallCodex(ctx, o, noServer)
+		_, codexErr := codex.InstallCodex(ctx, o, noServer)
 		err = errors.Join(err, codexErr)
 	}
 	return err //nolint:wrapcheck // devpack's own errors

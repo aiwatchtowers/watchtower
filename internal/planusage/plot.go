@@ -58,8 +58,11 @@ type ProjectionContext struct {
 	InvalidPublication bool
 }
 
-func finite(n float64) bool       { return !math.IsNaN(n) && !math.IsInf(n, 0) }
-func percentValid(n float64) bool { return finite(n) && n >= 0 && n <= 100 }
+func finite(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) }
+
+// PercentValid reports a finite percent within 0–100.
+func PercentValid(n float64) bool { return finite(n) && n >= 0 && n <= 100 }
+
 func validProjectionState(s string) bool {
 	switch s {
 	case "idle", "collecting", "safe", "will_hit", "hit":
@@ -100,7 +103,7 @@ func windowStart(l WindowLimit) (time.Time, bool) {
 
 func validateLine(line *Line, fetched time.Time, l WindowLimit) error {
 	start, ok := windowStart(l)
-	if !ok || !percentValid(line.StartPercent) || !percentValid(line.EndPercent) ||
+	if !ok || !PercentValid(line.StartPercent) || !PercentValid(line.EndPercent) ||
 		!line.StartAt.Equal(fetched) || line.StartPercent != l.Percent || !line.EndAt.After(line.StartAt) ||
 		line.StartAt.Before(start) || line.EndAt.After(*l.ResetsAt) || line.StartAt.After(*l.ResetsAt) {
 		return errors.New("plan usage: invalid stored line")
@@ -195,7 +198,7 @@ func expectedLine(fetched time.Time, l WindowLimit) *Line {
 func EvaluateProjection(c ProjectionContext, l WindowLimit, candidate *Line) (PublicProjection, error) {
 	p := l.Projection
 	out := PublicProjection{State: p.State, HitAt: p.HitAt, RatePerHour: p.RatePerHour}
-	if !validProjectionState(p.State) || !percentValid(l.Percent) {
+	if !validProjectionState(p.State) || !PercentValid(l.Percent) {
 		return out, errors.New("plan usage: invalid stored limit")
 	}
 	if !finite(out.RatePerHour) || out.RatePerHour < 0 {
@@ -276,7 +279,7 @@ func CurrentWindowSamples(samples []db.PlanUsageSample, l WindowLimit, published
 		return out
 	}
 	for _, s := range samples {
-		if s.LimitKey != l.Key || s.TakenAt.After(published) || s.ResetsAt.IsZero() || !percentValid(s.Percent) {
+		if s.LimitKey != l.Key || s.TakenAt.After(published) || s.ResetsAt.IsZero() || !PercentValid(s.Percent) {
 			continue
 		}
 		if delta := s.ResetsAt.Sub(*l.ResetsAt); delta < -time.Minute || delta > time.Minute {

@@ -7,11 +7,21 @@
 // Each module adds its blank import here when it moves in (plan
 // 2026-12-13-harness-modules-phase0, Tasks 2–4). The order of these lines
 // is not the registration order: Go runs the modules' init functions in
-// dependency order, then by import path. A module whose path sorts before
-// claude (or that the display order must place elsewhere) needs the order
-// pinned by a test when it lands.
+// dependency order, then by import path (codex, with more dependencies,
+// registers after ollama). This package's init runs after every module it
+// imports, so it fixes the display order with harness.Order; all_test.go
+// pins the result.
 package all
 
 import (
+	"watchtower/internal/harness"
+
+	_ "watchtower/internal/harness/codex"
 	_ "watchtower/internal/harness/ollama"
 )
+
+// shownFirst is the display order (spec D7: today's order). A module not
+// named here follows them in registration order.
+var shownFirst = []harness.ID{"claude", "codex", "ollama"}
+
+func init() { harness.Order(shownFirst...) }

@@ -77,9 +77,9 @@ func ourCommands(t *testing.T, folder string) map[string][]string {
 	for _, spec := range ownedHookSpecs {
 		groups, _ := hooks[spec.event].([]any)
 		for _, g := range groups {
-			_, hs, _ := groupHooks(g)
+			_, hs, _ := GroupHooks(g)
 			for _, h := range hs {
-				if cmd, ok := hookCommand(h); ok && looksLikeOurHook(cmd, spec, 7) {
+				if cmd, ok := HookCommand(h); ok && looksLikeOurHook(cmd, spec, 7) {
 					out[spec.event] = append(out[spec.event], cmd)
 				}
 			}
@@ -226,7 +226,7 @@ func TestProj04_ResyncKeepsAnEditedLegacySkill(t *testing.T) {
 	f := newFakeClaude()
 	edited := strings.Replace(legacySkillContent, "Use project_board.", "My own board rules.", 1)
 	seedLegacyFolder(t, folder, f, edited, true, legacyOwnerSettings)
-	sidecar := readTestFile(t, filepath.Join(legacySkillDir(folder), shippedDigestFile))
+	sidecar := readTestFile(t, filepath.Join(legacySkillDir(folder), ShippedDigestFile))
 
 	rep, err := InstallWorkbench(context.Background(), legacyOpts(folder, f))
 	if err != nil {
@@ -238,7 +238,7 @@ func TestProj04_ResyncKeepsAnEditedLegacySkill(t *testing.T) {
 	if got := readTestFile(t, filepath.Join(legacySkillDir(folder), "SKILL.md")); got != edited {
 		t.Fatalf("PROJ-04: the edited legacy skill was changed:\n%s", got)
 	}
-	if got := readTestFile(t, filepath.Join(legacySkillDir(folder), shippedDigestFile)); got != sidecar {
+	if got := readTestFile(t, filepath.Join(legacySkillDir(folder), ShippedDigestFile)); got != sidecar {
 		t.Fatalf("PROJ-04: the kept skill's sidecar was changed")
 	}
 	if !strings.Contains(excludeOf(t, folder), "/.claude/skills/watchtower-project/") {
