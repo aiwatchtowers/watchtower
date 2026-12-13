@@ -182,6 +182,7 @@ struct GeneralConcealedPasteboard: ConcealedPasteboard {
     var board = NSPasteboard.general
 
     func write(_ string: String) -> Int {
+        // Spec §10 (the phrase on the pasteboard): this Mac only, no Universal Clipboard.
         board.prepareForNewContents(with: .currentHostOnly)
         board.declareTypes([.string, Self.concealedType], owner: nil)
         board.setString(string, forType: .string)
