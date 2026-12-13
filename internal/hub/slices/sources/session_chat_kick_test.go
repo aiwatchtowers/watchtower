@@ -3,7 +3,9 @@ package sources
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/hub/actions/handlers"
@@ -392,4 +394,120 @@ func TestSessionChatEveryCountsFromThePass(t *testing.T) {
 	if _, ok := s.kickWait(); ok {
 		t.Fatal("a floor wait is left after the held read")
 	}
+}
+
+// loopPasses runs s.Run in the caller's synctest bubble until the loop
+// blocks, then stops it and returns how many passes it made. Run calls
+// Active once per pass; past maxLoopPasses the loop is cancelled, so a loop
+// that keeps passing fails the test instead of hanging it. The rig's own
+// clock does not move: only a read that advances it does.
+func loopPasses(t *testing.T, s *SessionChatSource) int {
+	t.Helper()
+	const maxLoopPasses = 20
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var passes atomic.Int64
+	active := s.o.Active
+	s.o.Active = func() bool {
+		if passes.Add(1) > maxLoopPasses {
+			cancel()
+		}
+		return active()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = s.Run(ctx)
+	}()
+	synctest.Wait()
+	cancel()
+	<-done
+	return int(passes.Load())
+}
+
+// takeWake is the loop's select taking the pending wake before a pass.
+func takeWake(t *testing.T, s *SessionChatSource) {
+	t.Helper()
+	select {
+	case <-s.wake:
+	default:
+		t.Fatal("no wake was pending")
+	}
+}
+
+// A kick inside its run's floor, whose floor ends while the same pass reads
+// another feed, is read by the next pass at once: the wake that started the
+// pass is gone and no gap timer is left to arm, so it must not wait for the
+// tick.
+func TestSessionChatKickFloorEndingInAPassReadsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newChatRig(t)
+		r.live[7], r.live[8] = time.Now(), time.Now()
+		var slow atomic.Bool
+		s := r.source(func(_ context.Context, id int64, _ string) ([]sessionfeed.Entry, error) {
+			if id == 8 && slow.Load() {
+				r.clock.advance(700 * time.Millisecond)
+			}
+			return []sessionfeed.Entry{feedEntry(1, "read")}, nil
+		}, kickTiming)
+		r.watch(7, "", "")
+		s.RunDue(context.Background()) // feed 7 read at t0
+		r.clock.advance(100 * time.Millisecond)
+		r.watch(8, "", "") // its open read takes 700 ms
+		slow.Store(true)
+		s.Kick(7) // inside feed 7's floor
+		takeWake(t, s)
+
+		if n := loopPasses(t, s); n != 2 {
+			t.Fatalf("the loop made %d passes, want 2 (feed 8, then the kicked feed 7)", n)
+		}
+		if got := r.callCount(); got != 3 || r.calls[1] != "8/" || r.calls[2] != "7/" {
+			t.Fatalf("calls %v, want feed 7 read again right after feed 8's slow read", r.calls)
+		}
+	})
+}
+
+// A run the not-live hold keeps back (a finished session, its payload
+// stored) is past Every and its floor, yet the loop does not pass again
+// for it: one pass, no read, then the loop waits for the tick.
+func TestSessionChatNotLiveHoldDoesNotSpin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newChatRig(t)
+		s := r.source(nil, kickTiming)
+		r.watch(7, "", "")
+		s.RunDue(context.Background()) // stored, not live
+		r.clock.advance(kickTiming.Every + time.Second)
+
+		if n := loopPasses(t, s); n != 1 {
+			t.Fatalf("the loop made %d passes over a held run, want 1", n)
+		}
+		if r.callCount() != 1 {
+			t.Fatalf("calls %v, want only the open read", r.calls)
+		}
+	})
+}
+
+// A kick that waited for a held full payload is read in the pass right
+// after the one that stored it, the floor having ended long before.
+func TestSessionChatKickReadsRightAfterTheFullRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newChatRig(t)
+		r.live[7] = time.Now()
+		s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+			return longFeed(100), nil
+		}, kickTiming)
+		r.watch(7, "", "")
+		s.RunDue(context.Background()) // the tail, the full payload held
+		r.clock.advance(time.Second)
+		s.Kick(7)
+		takeWake(t, s)
+		r.clock.advance(time.Second) // a Wake after the tail: the release is due
+
+		if n := loopPasses(t, s); n != 2 {
+			t.Fatalf("the loop made %d passes, want 2 (the release, then the kicked read)", n)
+		}
+		if r.callCount() != 2 {
+			t.Fatalf("calls %v, want the open and the kicked read", r.calls)
+		}
+	})
 }
