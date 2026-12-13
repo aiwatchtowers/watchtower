@@ -241,10 +241,8 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(pasteboard.string, "see " + log(20))
         XCTAssertEqual(view.text, "see [Pasted text #1 +20 lines]", "Copy leaves the field as it is")
 
-        view.selectedRange = NSRange(location: 1, length: 2)
-        pasteboard.string = "kept"
-        view.copy(nil)
-        XCTAssertEqual(pasteboard.string, "kept", "no chip: UIKit's own copy (to the general pasteboard)")
+        // No chip: the hook declines, so UIKit's own copy runs (not called here: it writes the general pasteboard).
+        XCTAssertNil(view.expandedSelection?(NSRange(location: 1, length: 2)), "no chip: UIKit's own copy")
 
         view.selectedRange = NSRange(location: 4, length: all.length - 4)
         view.cut(nil)
