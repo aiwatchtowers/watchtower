@@ -3775,6 +3775,7 @@ Entry format:
 - miss: only codex saw that the curl/wget config check treats an empty home as "no rc file", though curl and wget fall back to the passwd home. The gate and the child share the environment, so the spec's "variable only the shell sets" limit does not cover it. [9]
 - weak-dimension: 6 on spec/code agreement. The Failure table promises that a failed savepoint still approves the call. The code rolls the whole transaction back, which is the safer behaviour, but the spec was never updated to match.
 - rule-gap (candidate, dim 7): *a TestMain that neutralises a gate's environment in a second package derives the list from the gate's own variable lists (export a test helper), never a hand copy. The copy here had already dropped five variables and the PATH pin.*
+- outcome: TBD
 
 ## 2026-12-13 — feature/phone-live-feedback (umbrella final vs a6d2b2fe1: hub `activity` object in `session_chat`, session-chat kick with a 750 ms `MinGap` floor, phone Workchat live line + "Agent took it", ChatUI "Thinking…" on the running reply, provisional owner bubble with "Tower picked it up"; 60 files +4353/−113; panel: prosecutor (8) + codex (6) + style-guardian + general-purpose tests/silent-failure lane; pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
 
