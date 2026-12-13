@@ -231,6 +231,43 @@ final class ComposerChipMacTests: XCTestCase {
                        family + "\u{200D}\u{1F467}x")
     }
 
+    /// Fix round 2 item 1: the snap jumps a composed character at a time: a run of combining marks costs a fixed
+    /// number of lookups however long it is, and the cut still lands on a boundary.
+    func testChangeSnapsPastLongCombiningRunsInFewLookups() {
+        func lookups(marks: Int) -> (count: Int, change: (range: NSRange, replacement: String)) {
+            let tail = String(repeating: "\u{0301}", count: marks)
+            PastingTextView.composedLookups = 0
+            let change = PastingTextView.change(from: "x" + "e" + tail + "!", to: "x" + "a" + tail + "!")
+            return (PastingTextView.composedLookups, change)
+        }
+        let short = lookups(marks: 10)
+        let long = lookups(marks: 10_000)
+        XCTAssertEqual(short.count, long.count, "lookups do not grow with the run")
+        XCTAssertLessThanOrEqual(long.count, 8)
+        XCTAssertEqual(long.change.range, NSRange(location: 1, length: 10_001), "the whole accented letter goes")
+        XCTAssertEqual(long.change.replacement, "a" + String(repeating: "\u{0301}", count: 10_000))
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+        let swap = PastingTextView.change(from: "a" + family + "\u{0301}b", to: "a" + family + "\u{0302}b")
+        XCTAssertEqual(swap.range.location, 1, "back to the start of the family cluster the marks attach to")
+        XCTAssertEqual(("a\(family)\u{0301}b" as NSString).replacingCharacters(in: swap.range, with: swap.replacement),
+                       "a" + family + "\u{0302}b")
+    }
+
+    /// Fix round 2 item 3: a selection of several ranges is not moved by hand (AppKit's own move takes it).
+    func testMultiRangeSelectionIsNotMovedByHand() {
+        let view = makeView()
+        view.string = "ab cd ef"
+        view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 2)),
+                               NSValue(range: NSRange(location: 6, length: 2))]
+        XCTAssertFalse(view.moveSelection(to: 3))
+        XCTAssertEqual(view.string, "ab cd ef")
+        view.setSelectedRange(NSRange(location: 0, length: 2))
+        var moved = false
+        grouped { moved = view.moveSelection(to: 8) }
+        XCTAssertTrue(moved, "one range still moves by hand")
+        XCTAssertEqual(view.string, " cd efab")
+    }
+
     func testPasteDuringMarkedTextKeepsLabelWhole() {
         let view = makeView()
         grouped {
@@ -384,6 +421,28 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertEqual(popovers.count, 2, "back on the chip: open again")
         view.showPopover(for: try XCTUnwrap(view.chipHits().first))
         XCTAssertNil(popovers[2].pointerLeft, "a clicked one stays until closed")
+    }
+
+    /// Fix round 2 item 2: a clicked link chip's popover stays while the pointer moves, on the chip or off it.
+    func testClickedLinkPopoverIgnoresHover() throws {
+        let view = makeView()
+        var dismissed = 0
+        view.dismissChipPopover = { dismissed += 1 }
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.link, into: view)
+        let point = try center(of: view.tokenRanges[0], in: view)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: point, in: view))
+        XCTAssertEqual(popovers.count, 1)
+        XCTAssertNil(popovers[0].pointerLeft)
+        view.mouseMoved(with: try mouse(.mouseMoved, at: NSPoint(x: point.x + 1, y: point.y), in: view))
+        let off = try XCTUnwrap(view.pillRects(for: NSRange(location: 0, length: 1)).first)
+        view.mouseMoved(with: try mouse(.mouseMoved, at: NSPoint(x: off.minX, y: off.midY), in: view))
+        XCTAssertEqual(popovers.count, 1, "no hover popover replaces it")
+        XCTAssertEqual(dismissed, 0, "and leaving the chip does not close it")
+        view.closeChipPopover()
+        view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
+        XCTAssertEqual(popovers.count, 2, "once it is closed, hover works again")
     }
 
     /// Fix round 1 item 9: any close of the real popover clears the hovered chip, so it opens again.

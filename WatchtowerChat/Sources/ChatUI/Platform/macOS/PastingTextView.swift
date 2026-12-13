@@ -59,6 +59,8 @@ public final class PastingTextView: NSTextView {
     let chipPopover = ComposerChipPopoverHost()
     /// The link chip the mouse is over, whose popover is up: moving within it does not reopen it.
     var hoveredLink: Int?
+    /// The popover up was opened by a click (or an action), not the pointer: hover neither replaces nor closes it.
+    var popoverFromClick = false
     private var chipTracking: NSTrackingArea?
 
     override public func keyDown(with event: NSEvent) {
@@ -183,8 +185,9 @@ public final class PastingTextView: NSTextView {
     }
 
     /// Moves the selection, as shown, to `index` as one undoable edit; false when there is nothing to move (no
-    /// selection, or a drop inside it).
-    private func moveSelection(to index: Int) -> Bool {
+    /// selection, or a drop inside it) or the selection has several ranges (AppKit's own move takes those).
+    func moveSelection(to index: Int) -> Bool {
+        guard selectedRanges.count == 1 else { return false }
         let source = selectedRange()
         guard source.length > 0, index < source.location || index > NSMaxRange(source) else { return false }
         let moved = (string as NSString).substring(with: source)
@@ -338,6 +341,7 @@ public final class PastingTextView: NSTextView {
     /// of slack toward the popover) or the popover closes it, so coming back opens it again.
     override public func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        guard !popoverFromClick else { return }
         let point = convert(event.locationInWindow, from: nil)
         guard let hit = chipHit(at: point), hit.isLink else {
             if let hovered = hoveredLink, !isNearChip(hovered, point) { closeChipPopover() }

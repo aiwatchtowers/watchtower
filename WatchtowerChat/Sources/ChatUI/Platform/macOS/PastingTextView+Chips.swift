@@ -72,10 +72,14 @@ extension PastingTextView {
         }
         let rect = pillRects(for: hit.range).first ?? .zero
         hoveredLink = nil
+        popoverFromClick = !hovered
         if let presentChipPopover {
             presentChipPopover(content, rect)
         } else {
-            chipPopover.onClose = { [weak self] in self?.hoveredLink = nil }
+            chipPopover.onClose = { [weak self] in
+                self?.hoveredLink = nil
+                self?.popoverFromClick = false
+            }
             chipPopover.show(content, at: rect, of: self, style: chipStyle)
         }
     }
@@ -88,6 +92,7 @@ extension PastingTextView {
             chipPopover.close()
         }
         hoveredLink = nil
+        popoverFromClick = false
     }
 
     func popoverContent(for hit: ComposerChipHit) -> ComposerChipPopoverContent {
@@ -262,22 +267,43 @@ extension PastingTextView {
         let shortest = min(lhs.length, rhs.length)
         var prefix = 0
         while prefix < shortest, lhs.character(at: prefix) == rhs.character(at: prefix) { prefix += 1 }
-        while prefix > 0, !isBoundary(prefix, in: lhs) || !isBoundary(prefix, in: rhs) { prefix -= 1 }
+        // Back to the start of the composed character holding the cut, in both texts (a jump per character, not a
+        // step per UTF-16 unit: a long run of combining marks stays linear).
+        while true {
+            let start = min(cluster(at: prefix, in: lhs).location, cluster(at: prefix, in: rhs).location)
+            if start == prefix { break }
+            prefix = start
+        }
         var suffix = 0
         while suffix < shortest - prefix,
               lhs.character(at: lhs.length - 1 - suffix) == rhs.character(at: rhs.length - 1 - suffix) {
             suffix += 1
         }
-        while suffix > 0, !isBoundary(lhs.length - suffix, in: lhs) || !isBoundary(rhs.length - suffix, in: rhs) {
-            suffix -= 1
+        // On to the end of the composed character holding the cut, in both texts.
+        while suffix > 0 {
+            let left = overshoot(lhs.length - suffix, in: lhs)
+            let right = overshoot(rhs.length - suffix, in: rhs)
+            if left == 0, right == 0 { break }
+            suffix -= max(left, right)
         }
         let replacement = rhs.substring(with: NSRange(location: prefix, length: rhs.length - prefix - suffix))
         return (NSRange(location: prefix, length: lhs.length - prefix - suffix), replacement)
     }
 
-    /// Whether UTF-16 offset `offset` starts a composed character of `text` (or is its end).
-    private static func isBoundary(_ offset: Int, in text: NSString) -> Bool {
-        offset >= text.length || text.rangeOfComposedCharacterSequence(at: offset).location == offset
+    /// The composed character of `text` holding UTF-16 offset `offset`; an empty range at `offset` past the end.
+    private static func cluster(at offset: Int, in text: NSString) -> NSRange {
+        composedLookups += 1
+        guard offset < text.length else { return NSRange(location: offset, length: 0) }
+        return text.rangeOfComposedCharacterSequence(at: offset)
     }
+
+    /// How far `offset` is inside a composed character of `text`, measured to that character's end; 0 at a boundary.
+    private static func overshoot(_ offset: Int, in text: NSString) -> Int {
+        let range = cluster(at: offset, in: text)
+        return range.location == offset ? 0 : NSMaxRange(range) - offset
+    }
+
+    /// How many composed-character lookups `change(from:to:)` made (tests check it stays flat on long mark runs).
+    static var composedLookups = 0
 }
 #endif
