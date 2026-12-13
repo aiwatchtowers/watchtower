@@ -62,6 +62,10 @@ type Layer struct {
 	// holdScratch tells the session which scratch file a read is in
 	// flight on ("" once removed), so its stop sweep spares it.
 	holdScratch func(name string)
+	// verified tells the session the current tab's URL once the grant
+	// check passed on it: the page a crash recovery returns to (never one
+	// a result's text named).
+	verified func(url string)
 	// allowed is the grant's URL check (urlAllowed over its domains); nil
 	// checks nothing (the layer on its own, in tests). See enforceGrant.
 	allowed func(raw string) bool
@@ -119,6 +123,7 @@ func checkedBefore(name string) bool {
 func NewLayer(s *Session) *Layer {
 	l := newLayer(s, s.opts.OutputDir, s.opts.Logger)
 	l.holdScratch = s.holdScratch
+	l.verified = s.setLastURL
 	return l
 }
 
@@ -126,7 +131,7 @@ func newLayer(c caller, dir string, logger *log.Logger) *Layer {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}, current: -1}
+	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}, verified: func(string) {}, current: -1}
 }
 
 // PageURL is the current tab's URL, as the browser itself reports it
@@ -305,7 +310,7 @@ func Tools() []Tool {
 			props{"text": str, "textGone": str, "time": props{"type": "number"}}, nil, passthrough("browser_wait_for", clampWait)),
 		newTool(dialogTool, "Accept or dismiss the open dialog (alert, confirm, prompt); prompt_text answers a prompt."+passthroughNote,
 			props{"accept": boolean, "prompt_text": str}, []string{"accept"}, passthrough("browser_handle_dialog", dialogArgs)),
-		newTool("browser_network", "Requests since the page loaded: xhr/fetch, static adds the rest (no finer type filter). Images, fonts, CSS and analytics left out. body adds each response body, cut at 64 KB.",
+		newTool("browser_network", "Requests since the page loaded: xhr/fetch plus failed requests, static adds the rest (no finer type filter). Images, fonts, CSS, scripts and analytics left out; requests the grant blocked are only counted unless static. body adds each response body, cut at 64 KB.",
 			props{"url_contains": str, "static": boolean, "body": boolean, "max": integer}, nil, (*Layer).network),
 		newTool("browser_eval", "Run JavaScript in the page (an expression or () => ...); returns its JSON result.",
 			props{"js": str}, []string{"js"}, (*Layer).eval),
@@ -358,7 +363,7 @@ func (l *Layer) probeURL(ctx context.Context) error {
 
 // tabLine is the head of one line of the child's tab list (its
 // renderTabsMarkdown): "- N:", " (current)" when it is, then " [".
-var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
+var tabLine = regexp.MustCompile(`^- (\d+):( \(current\))? \[`)
 
 // parseTabs reads the child's tab list: the reply must open with its
 // Result section, whose "- N: [title](url)" lines are the tabs. The title
@@ -367,6 +372,8 @@ var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
 // "](" exactly once (a title or URL with its own makes it ambiguous);
 // the URL must be absolute. urls has one entry per tab, "" when unknown;
 // current is the one current tab's URL, "" unless exactly one is marked.
+// A list that cannot be shown complete is no list (nil): see
+// parseTabList.
 func parseTabs(text string) (current string, urls []string) {
 	i, urls := parseTabList(text)
 	if i >= 0 {
@@ -376,32 +383,97 @@ func parseTabs(text string) (current string, urls []string) {
 }
 
 // parseTabList is parseTabs with the current tab's index (its position in
-// urls, -1 unless exactly one is marked).
+// urls, -1 unless exactly one is marked). The list fails closed (-1, nil:
+// the grant check then treats the browser as off the grant) unless it can
+// be shown complete, since a title could carry a line break that pushes
+// a tab out of the Result section:
+//   - every line of the Result section is a tab line, numbered 0, 1, ...
+//     in order (blank lines only at its end);
+//   - after it, a tab line or a "](" (the tail of a split tab line) only
+//     in one "Open tabs" section listing the same URLs (in the Modal state
+//     and Page sections, which carry page text, only a "](" line ending
+//     in ")"); no second Result or Error section.
 func parseTabList(text string) (current int, urls []string) {
 	body, ok := strings.CutPrefix(text, "### Result\n")
 	if !ok {
 		return -1, nil
 	}
+	rest := ""
 	if i := strings.Index(body, "\n### "); i >= 0 {
-		body = body[:i]
+		body, rest = body[:i], body[i+1:]
 	}
+	current, urls, ok = strictTabs(body)
+	if !ok || !tailConsistent(rest, urls) {
+		return -1, nil
+	}
+	return current, urls
+}
+
+// strictTabs reads a tab section: ok only when every line is a tab line
+// numbered in order (trailing blank lines aside) and there is one at least.
+func strictTabs(body string) (current int, urls []string, ok bool) {
 	current = -1
 	currents := 0
-	for _, line := range strings.Split(body, "\n") {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	for i, line := range lines {
 		m := tabLine.FindStringSubmatch(line)
-		if m == nil {
-			continue
+		if m == nil || m[1] != strconv.Itoa(i) {
+			return -1, nil, false
 		}
 		urls = append(urls, tabURL(strings.TrimSuffix(line, " [crashed]")))
-		if m[1] != "" {
+		if m[2] != "" {
 			currents++
-			current = len(urls) - 1
+			current = i
 		}
 	}
 	if currents != 1 {
 		current = -1
 	}
-	return current, urls
+	return current, urls, true
+}
+
+// tailConsistent reports whether the sections after the Result section
+// show no sign of a tab the Result section missed: see parseTabList.
+func tailConsistent(rest string, urls []string) bool {
+	if rest == "" {
+		return true
+	}
+	openTabs := 0
+	for _, sec := range strings.Split("\n"+rest, "\n### ")[1:] {
+		title, content, _ := strings.Cut(sec, "\n")
+		switch title {
+		case "Result", "Error":
+			return false
+		case "Open tabs":
+			openTabs++
+			_, listed, ok := strictTabs(content)
+			if openTabs > 1 || !ok || !slices.Equal(listed, urls) {
+				return false
+			}
+			continue
+		}
+		// A dialog message (Modal state) or the page title (Page) is page
+		// text that may hold "](" on its own: there only a line shaped like
+		// a split tab line's tail, ending "](<url>)", is a sign of a
+		// missed tab. A Modal state line ends "can be handled by <tool>",
+		// never ")". Elsewhere any "](" counts.
+		textual := title == "Modal state" || title == "Page"
+		for _, line := range strings.Split(content, "\n") {
+			if tabLine.MatchString(line) {
+				return false
+			}
+			if strings.Contains(line, "](") && (!textual || tabTailShaped(line)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// tabTailShaped reports whether line could end a tab line split by a line
+// break in its title: "](" and a ")" at the end (a crashed mark aside).
+func tabTailShaped(line string) bool {
+	return strings.Contains(line, "](") && strings.HasSuffix(strings.TrimSuffix(line, " [crashed]"), ")")
 }
 
 // tabURL is the URL of one tab line, "" when the line is ambiguous or the
@@ -810,13 +882,19 @@ func (l *Layer) changes(ctx context.Context, _ map[string]any) (*mcp.CallToolRes
 // requestLine is one line of the child's network list: "N. [METHOD] url ...".
 var requestLine = regexp.MustCompile(`^(\d+)\. \[[A-Z]+\] (\S+)`)
 
+// blockedByGrant marks a request --allowed-origins aborted: a sub-request
+// outside the grant. Without static, the child hides only successful
+// non-fetch requests, so these would fill the list; they are counted.
+const blockedByGrant = "=> [FAILED] net::ERR_BLOCKED_BY_CLIENT"
+
 func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 	if refused := nonNegative(args, "max"); refused != nil {
 		return refused, nil
 	}
 	contains := argString(args, "url_contains")
 	limit := min(max(argInt(args, "max", defaultNetworkMax), 1), maxNetworkMax)
-	list, err := l.childData(ctx, "browser_network_requests", map[string]any{"static": argBool(args, "static")}, ".log")
+	static := argBool(args, "static")
+	list, err := l.childData(ctx, "browser_network_requests", map[string]any{"static": static}, ".log")
 	if err != nil {
 		return nil, err
 	}
@@ -825,9 +903,17 @@ func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallTool
 		index int
 	}
 	var kept []request
+	blocked := 0
 	for _, line := range strings.Split(string(list), "\n") {
 		m := requestLine.FindStringSubmatch(line)
-		if m == nil || droppedRequest(m[2]) || !strings.Contains(m[2], contains) {
+		if m == nil || !strings.Contains(m[2], contains) {
+			continue
+		}
+		if !static && strings.Contains(line, blockedByGrant) {
+			blocked++
+			continue
+		}
+		if droppedRequest(m[2]) {
 			continue
 		}
 		idx, err := strconv.Atoi(m[1])
@@ -836,7 +922,14 @@ func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallTool
 		}
 		kept = append(kept, request{line, idx})
 	}
+	blockedLine := ""
+	if blocked > 0 {
+		blockedLine = fmt.Sprintf("%d requests outside the grant blocked", blocked)
+	}
 	if len(kept) == 0 {
+		if blockedLine != "" {
+			return l.pageResult("no matching requests\n"+blockedLine, "log")
+		}
 		return l.pageResult("no matching requests", "log")
 	}
 	shown := kept[:min(limit, len(kept))]
@@ -849,6 +942,9 @@ func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallTool
 	}
 	if more := len(kept) - len(shown); more > 0 {
 		fmt.Fprintf(&b, "\n(%d more not shown; raise max)", more)
+	}
+	if blockedLine != "" {
+		b.WriteString("\n" + blockedLine)
 	}
 	if argBool(args, "body") {
 		for _, r := range shown {
@@ -908,7 +1004,7 @@ func cutRune(s string) string {
 var droppedExts = map[string]bool{
 	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".avif": true, ".svg": true,
 	".ico": true, ".bmp": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
-	".css": true,
+	".css": true, ".js": true, ".mjs": true, ".map": true,
 }
 
 // analyticsDomains are trackers browser_network leaves out (the domain and
@@ -919,8 +1015,8 @@ var analyticsDomains = []string{
 	"facebook.net", "plausible.io", "posthog.com",
 }
 
-// droppedRequest reports whether a request is an image, font, stylesheet
-// or analytics call.
+// droppedRequest reports whether a request is an image, font, stylesheet,
+// script (or its source map) or analytics call.
 func droppedRequest(raw string) bool {
 	lower := strings.ToLower(raw)
 	if strings.HasPrefix(lower, "data:image/") || strings.HasPrefix(lower, "data:font/") {

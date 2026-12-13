@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +33,11 @@ type Config struct {
 	// session browser_open refuses: a grant ask is always bound to one.
 	WorkbenchID int64
 	SessionID   int64
-	// OutputDir is the browser's output dir (required): the tool layer's
-	// result files and scratch, the storage-state exports. The server
-	// clears its result files when the browser closes.
+	// OutputDir is the browser's output dir (required). Each grant gets
+	// its own dir under it (grantDir): the child's downloads and files,
+	// the tool layer's result files and scratch, the storage-state
+	// exports, the sign-in window's. The grant's dir goes when the grant
+	// ends.
 	OutputDir string
 	// Home is the owner's home directory, where Chrome's and Firefox's
 	// profiles are read for a cookie import; "" is os.UserHomeDir.
@@ -105,8 +110,13 @@ type Server struct {
 type activeGrant struct {
 	askID   int64
 	domains []string
-	b       browser
-	l       *Layer
+	// loaded are the granted domains whose saved login the browser
+	// started from (or the sign-in window saved): only these may be saved
+	// over at browser_close. A grant with no cookies, or whose saved
+	// logins could not be read, never overwrites a saved login.
+	loaded map[string]bool
+	b      browser
+	l      *Layer
 }
 
 // NewServer is a browser server for cfg's terminal session, with a fresh
@@ -360,13 +370,13 @@ func (s *Server) requestGrant(args map[string]any) (*mcp.CallToolResult, int64) 
 // startGrant builds the starting state of an answered grant and starts
 // the headless browser on it.
 func (s *Server) startGrant(ctx context.Context, askID int64, d decision) *mcp.CallToolResult {
-	state, notes := s.grantState(ctx, d)
-	b, l, err := s.start(ctx, d.domains, state, false)
+	state, loaded, notes := s.grantState(ctx, d)
+	b, l, err := s.start(ctx, askID, d.domains, state, false)
 	if err != nil {
 		s.logf("grant ask #%d: the browser did not start", askID)
 		return toolError("the browser did not start: " + err.Error())
 	}
-	g := &activeGrant{askID: askID, domains: d.domains, b: b, l: l}
+	g := &activeGrant{askID: askID, domains: d.domains, loaded: loaded, b: b, l: l}
 	s.mu.Lock()
 	if s.closed { // Close ran meanwhile: it ends the grant; this browser goes too
 		s.mu.Unlock()
@@ -383,25 +393,27 @@ func (s *Server) startGrant(ctx context.Context, askID int64, d decision) *mcp.C
 	return textResult(text+" Start with browser_navigate.", false)
 }
 
-// start launches a browser limited to domains on state: the headless one,
-// or the owner's visible sign-in window (headed: no restart, its own
-// output dir so neither session's sweep takes the other's files).
-func (s *Server) start(ctx context.Context, domains []string, state StorageState, headed bool) (browser, *Layer, error) {
+// start launches a browser of grant askID limited to domains on state: the
+// headless one, or the owner's visible sign-in window (headed: no restart,
+// its own output dir so neither session's sweep takes the other's files).
+// Both write under the grant's dir only.
+func (s *Server) start(ctx context.Context, askID int64, domains []string, state StorageState, headed bool) (browser, *Layer, error) {
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, nil, err
 	}
 	opts := s.base
 	opts.AllowedOrigins = allowedOrigins(domains)
-	opts.OutputDir = s.cfg.OutputDir
+	opts.Domains = domains
+	opts.OutputDir = s.grantDir(askID)
 	opts.StorageState = raw
 	opts.Logger = s.logger
 	if headed {
 		opts.headed, opts.noRestart = true, true
-		opts.OutputDir = signinDir(s.cfg.OutputDir)
-		if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
-			return nil, nil, withoutPath(err)
-		}
+		opts.OutputDir = signinDir(opts.OutputDir)
+	}
+	if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
+		return nil, nil, withoutPath(err)
 	}
 	b, l, err := s.launch(ctx, opts)
 	if err != nil {
@@ -490,16 +502,50 @@ func (s *Server) shutGrant(g *activeGrant) {
 		s.withdrawSignin(w)
 	}
 	g.b.Stop()
-	s.clearOutput()
+	s.clearGrantDir(g.askID)
 	s.endGrant(g.askID)
 }
 
-// clearOutput removes the tool layer's result files: they hold page
-// content of a grant that ended. Scratch and export files are the
-// session's own sweep's (it spares a read in flight).
+// grantDirPrefix starts the name of a grant's output dir.
+const grantDirPrefix = "grant-"
+
+// grantDir is grant askID's output dir, under the server's.
+func (s *Server) grantDir(askID int64) string {
+	return filepath.Join(s.cfg.OutputDir, grantDirPrefix+strconv.FormatInt(askID, 10))
+}
+
+// clearGrantDir removes grant askID's dir with everything in it, once its
+// browsers stopped: result files, downloads and anything else the child
+// wrote hold page content of a grant that ended.
+func (s *Server) clearGrantDir(askID int64) {
+	if err := os.RemoveAll(s.grantDir(askID)); err != nil {
+		s.logf("clearing the output of grant ask #%d: %v", askID, withoutPath(err)) // errno only
+	}
+}
+
+// clearOutput removes every grant's dir (Close, after the browsers
+// stopped), and a result file left directly in the output dir.
 func (s *Server) clearOutput() {
+	entries, err := os.ReadDir(s.cfg.OutputDir)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.logf("listing the output dir: %v", withoutPath(err))
+		}
+		return
+	}
+	failed := 0
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), grantDirPrefix) {
+			if os.RemoveAll(filepath.Join(s.cfg.OutputDir, e.Name())) != nil {
+				failed++
+			}
+		}
+	}
 	if err := removeLeftovers(s.cfg.OutputDir, outputFilePrefix, ""); err != nil {
 		s.logf("clearing result files: %v", err) // counts and errno only
+	}
+	if failed > 0 {
+		s.logf("clearing the output: %d grant dir(s) not removed", failed)
 	}
 }
 
@@ -519,10 +565,7 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 			return toolError(joinNotes(note, "the pending grant could not be read, so it may still be open: call browser_close again")), 0
 		}
 		if ok {
-			s.endGrant(p.AskID)
-			if err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, p.AskID, db.WithdrawnByAgent); err != nil {
-				s.logf("withdrawing grant ask #%d: %v", p.AskID, err)
-			}
+			s.endPendingGrant(p.AskID)
 			return textResult(joinNotes(note, fmt.Sprintf("no browser was open; grant ask #%d withdrawn", p.AskID)), false), p.AskID
 		}
 		return textResult(joinNotes(note, "no browser was open"), false), 0
@@ -532,7 +575,7 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 		save = v
 	}
 	var saveErr error
-	saved := 0
+	var saved savedLogins
 	if save {
 		saved, saveErr = s.saveLogins(ctx, g)
 	}
@@ -543,7 +586,13 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 	}
 	msg := "browser closed and grant ended"
 	if save {
-		msg += fmt.Sprintf("; logins of %d domain(s) saved", saved)
+		msg += fmt.Sprintf("; logins of %d domain(s) saved", saved.saved)
+		if saved.notLoaded > 0 {
+			msg += fmt.Sprintf("; %d domain(s) left as saved before: this grant started without their saved logins", saved.notLoaded)
+		}
+		if saved.empty > 0 {
+			msg += fmt.Sprintf("; %d domain(s) left as saved before: the browser holds no login for them", saved.empty)
+		}
 	}
 	return textResult(joinNotes(note, msg), false), g.askID
 }
@@ -572,30 +621,55 @@ func joinNotes(a, b string) string {
 	return a + "\n" + b
 }
 
+// savedLogins counts browser_close's save: domains saved, and domains
+// left as they were because the grant never loaded their saved login or
+// the browser holds nothing for them.
+type savedLogins struct{ saved, notLoaded, empty int }
+
 // saveLogins exports g's storage state (before any write) and upserts one
-// browser_logins row per granted domain (source session) in one short
-// transaction: all saved or none.
-func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (int, error) {
+// browser_logins row (source session) per granted domain whose saved
+// login the grant loaded and whose part of the state is not empty, in one
+// short transaction: all saved or none. A domain the grant did not load
+// (no cookies asked, the read failed) or that the browser holds nothing
+// for keeps its saved row: saving would replace a login with nothing.
+func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (savedLogins, error) {
+	var n savedLogins
+	if len(g.loaded) == 0 {
+		n.notLoaded = len(g.domains)
+		return n, nil
+	}
 	raw, err := g.b.ExportState(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("exporting the browser's state: %s", sessionErrorKind(err))
+		return savedLogins{}, fmt.Errorf("exporting the browser's state: %s", sessionErrorKind(err))
 	}
 	var st StorageState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return 0, errors.New("the browser's state does not parse")
+		return savedLogins{}, errors.New("the browser's state does not parse")
 	}
 	rows := make([]db.BrowserLogin, 0, len(g.domains))
 	for _, d := range g.domains {
+		if !g.loaded[d] {
+			n.notLoaded++
+			continue
+		}
+		part := stateFor(st, []string{d})
+		if len(part.Cookies) == 0 && len(part.Origins) == 0 {
+			n.empty++
+			continue
+		}
 		row, err := s.loginRow(d, st, "session")
 		if err != nil {
-			return 0, err
+			return savedLogins{}, err
 		}
 		rows = append(rows, row)
 	}
-	if err := s.cfg.DB.UpsertBrowserLogins(ctx, rows); err != nil {
-		return 0, fmt.Errorf("saving the logins: %w", err)
+	if len(rows) > 0 {
+		if err := s.cfg.DB.UpsertBrowserLogins(ctx, rows); err != nil {
+			return savedLogins{}, fmt.Errorf("saving the logins: %w", err)
+		}
 	}
-	return len(rows), nil
+	n.saved = len(rows)
+	return n, nil
 }
 
 // loginRow is domain's part of st as its browser_logins row.
@@ -611,9 +685,10 @@ func (s *Server) loginRow(domain string, st StorageState, source string) (db.Bro
 // window and the browser stop, so a child call returns ErrClosed) and
 // waited for; then the sign-in ask is withdrawn, the result files go and
 // every grant this server filed ends, so nothing it leaves can start a
-// browser later. No call files an ask or writes a result after it. A call
-// refused after Close still writes its audit row, so the host closes the
-// database only after the server has exited.
+// browser later; a grant ask still unanswered is withdrawn. No call files
+// an ask or writes a result after it. A call refused after Close still
+// writes its audit row, so the host closes the database only after the
+// server has exited.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -650,7 +725,21 @@ func (s *Server) Close() {
 		if !ok {
 			return
 		}
-		s.endGrant(p.AskID)
+		s.endPendingGrant(p.AskID)
+	}
+}
+
+// endPendingGrant ends a grant no browser runs on and withdraws its ask
+// while the owner has not answered it, in one transaction: an unanswered
+// ask of an ended grant would wait for nothing, and a failure leaves the
+// row and the ask as they were (this instance still holds the grant ended:
+// no other instance honours it). An answered ask keeps its answer.
+func (s *Server) endPendingGrant(askID int64) {
+	s.mu.Lock()
+	s.ended[askID] = true
+	s.mu.Unlock()
+	if err := s.cfg.DB.EndBrowserGrantWithdrawingAsk(s.cfg.WorkbenchID, askID, s.now()); err != nil {
+		s.logf("ending the pending grant of ask #%d: %s", askID, errKind(err))
 	}
 }
 
@@ -658,17 +747,25 @@ func (s *Server) Close() {
 // of its domains (unless it asked for none), merged with the chosen
 // browser's cookies (an imported cookie wins over a saved one with the
 // same name, domain and path), filtered to the granted domains. A failed
-// read leaves its part out and says so; the browser still starts.
-func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []string) {
+// read leaves its part out and says so; the browser still starts. loaded
+// are the granted domains whose saved login it read (activeGrant.loaded):
+// none for a grant with no cookies or a failed read; a domain whose row
+// does not parse is left out.
+func (s *Server) grantState(ctx context.Context, d decision) (StorageState, map[string]bool, []string) {
 	st := emptyState()
 	if d.cookies == cookiesNone {
-		return st, nil
+		return st, nil, nil
 	}
 	var notes []string
+	loaded := map[string]bool{}
 	logins, err := s.cfg.DB.BrowserLoginsFor(ctx, d.domains)
 	if err != nil {
 		s.logf("reading saved logins: %v", err)
 		notes = append(notes, "The saved logins could not be read; the browser starts without them.")
+	} else {
+		for _, dom := range d.domains {
+			loaded[dom] = true
+		}
 	}
 	// Rows overlap (example.com's row holds .example.com cookies, and so
 	// does app.example.com's): merged oldest first, the newest row wins;
@@ -684,6 +781,7 @@ func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []st
 		var part StorageState
 		if err := json.Unmarshal([]byte(l.StorageState), &part); err != nil {
 			s.logf("saved login row does not parse (%d bytes): skipped", len(l.StorageState))
+			delete(loaded, l.Domain)
 			continue
 		}
 		st = mergeState(st, part)
@@ -695,7 +793,7 @@ func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []st
 		}
 		st = mergeState(st, imported)
 	}
-	return stateFor(st, d.domains), notes
+	return stateFor(st, d.domains), loaded, notes
 }
 
 // importCookies reads the chosen browser's cookies of d's domains under

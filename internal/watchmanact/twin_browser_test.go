@@ -38,6 +38,55 @@ func TestBROWSER04_TwinParksGrant(t *testing.T) {
 	}
 }
 
+// signinQuestion files a question of the armed session and records it as a
+// browser_login sign-in ask.
+func (e *twinEnv) signinQuestion() (askID, itemID int64) {
+	e.t.Helper()
+	askID, itemID = e.question("Sign in to example.com in the window, then press Done")
+	e.must(e.db.WithTx(func(tx *sql.Tx) error { return e.db.InsertBrowserSigninTx(tx, askID, time.Now()) }))
+	return askID, itemID
+}
+
+// BROWSER-04 / final review F6: a sign-in window's ask is the owner's alone
+// like a grant ask: its Done saves a login. The twin parks it before any
+// model call and leaves it open.
+func TestBROWSER04_TwinParksSignin(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.signinQuestion()
+	e.run()
+	e.wantParkedUntouched(askID, itemID, "a browser grant is the owner's alone")
+	if len(e.labelled) != 0 {
+		t.Fatalf("label calls = %d, want none", len(e.labelled))
+	}
+	if n := e.run(); n != 0 {
+		t.Fatal("a parked sign-in ask was leased again")
+	}
+}
+
+// BROWSER-04 / final review F6: a sign-in check that fails (its table
+// unreadable) fails the attempt and never reaches the decider.
+func TestBROWSER04_SigninCheckErrorFailsClosed(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.signinQuestion()
+	_, err := e.db.Exec(`ALTER TABLE browser_sign_ins RENAME TO browser_sign_ins_gone`)
+	e.must(err)
+
+	e.run()
+	it := e.item(itemID)
+	if it.State != "queued" || it.Attempts != 1 || !strings.Contains(it.Error, "browser grant") {
+		t.Fatalf("after one failed check: %s, %d attempts, error %q; want queued for a retry", it.State, it.Attempts, it.Error)
+	}
+	for attempt := 2; attempt <= MaxAttempts; attempt++ {
+		if n := e.run(); n != 1 {
+			t.Fatalf("attempt %d: RunOnce = %d", attempt, n)
+		}
+	}
+	e.wantParkedUntouched(askID, itemID, failedReason(it.Error))
+	if len(e.labelled) != 0 {
+		t.Fatalf("label calls = %d, want none", len(e.labelled))
+	}
+}
+
 // BROWSER-04: a failed grant check fails the attempt (retried, then
 // parked) and never reaches the decider; the ask stays open throughout.
 func TestBROWSER04_CheckErrorFailsClosed(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,7 +37,7 @@ type signinWindow struct {
 	b      browser
 }
 
-// signinDir is the sign-in window's output dir, under the server's.
+// signinDir is the sign-in window's output dir, under its grant's.
 func signinDir(out string) string { return filepath.Join(out, "signin") }
 
 // login is browser_login. The window may go anywhere in the grant (a
@@ -61,7 +62,7 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 	if w != nil {
 		return toolError(fmt.Sprintf("the sign-in window for %s still waits for the owner, ask #%d; end your turn", w.domain, w.askID)), g.askID
 	}
-	b, _, err := s.start(ctx, g.domains, emptyState(), true)
+	b, _, err := s.start(ctx, g.askID, g.domains, emptyState(), true)
 	if err != nil {
 		s.logf("grant ask #%d: the sign-in window did not start", g.askID)
 		return toolError("the sign-in window did not open: " + err.Error()), g.askID
@@ -244,7 +245,7 @@ func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) 
 	} else {
 		msg = fmt.Sprintf("signed in to %s: login saved", w.domain)
 	}
-	reload, ok := s.reloadWith(ctx, st)
+	reload, ok := s.reloadWith(ctx, w.domain, st)
 	return msg + "; " + reload, failed || !ok
 }
 
@@ -286,9 +287,9 @@ func answeredDone(raw string) bool {
 }
 
 // reloadWith restarts the headless browser on its own state merged with
-// signin (whose cookies win), and reports whether it did. A browser that
-// does not come back ends the grant.
-func (s *Server) reloadWith(ctx context.Context, signin StorageState) (string, bool) {
+// signin, domain's login from the sign-in window (whose cookies win), and
+// reports whether it did. A browser that does not come back ends the grant.
+func (s *Server) reloadWith(ctx context.Context, domain string, signin StorageState) (string, bool) {
 	g := s.current()
 	if g == nil {
 		return "no browser was open to reload", false
@@ -302,13 +303,20 @@ func (s *Server) reloadWith(ctx context.Context, signin StorageState) (string, b
 		s.logf("grant ask #%d: exporting before the reload failed (%s)", g.askID, sessionErrorKind(err))
 	}
 	st = stateFor(mergeState(st, signin), g.domains)
-	b, l, err := s.start(ctx, g.domains, st, false)
+	b, l, err := s.start(ctx, g.askID, g.domains, st, false)
 	if err != nil {
 		s.logf("grant ask #%d: the browser did not restart after the sign-in", g.askID)
 		s.shutGrant(g)
 		return "the browser did not restart with it; the grant ended, call browser_open again", false
 	}
-	fresh := &activeGrant{askID: g.askID, domains: g.domains, b: b, l: l}
+	// The signed-in domain's login is now the browser's: browser_close
+	// may save it.
+	loaded := maps.Clone(g.loaded)
+	if loaded == nil {
+		loaded = map[string]bool{}
+	}
+	loaded[domain] = true
+	fresh := &activeGrant{askID: g.askID, domains: g.domains, loaded: loaded, b: b, l: l}
 	s.mu.Lock()
 	if s.closed || s.active != g {
 		s.mu.Unlock()

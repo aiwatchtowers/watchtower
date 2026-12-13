@@ -15,13 +15,13 @@ Every run starts with an ask: the agent names the domains and the reason. You pi
 
 - **Allow, saved logins**: the logins the browser saved before.
 - **Allow, cookies from Chrome** or **Allow, cookies from Firefox**: your sign-ins from that browser, for the granted domains only. Chrome makes macOS ask for Keychain access; that prompt is your consent.
-- **Allow, no cookies**: a clean browser.
+- **Allow, no cookies**: a clean browser. Your saved logins stay as they are.
 
-Dismiss the ask to refuse. To change the domains, write them in **Other**, one per line. A domain covers its subdomains: `example.com` also grants `app.example.com`.
+Dismiss the ask to refuse. To change the domains, write them in **Other**, one per line. A domain covers its subdomains: `example.com` also grants `app.example.com`. On a shared host such as `github.io`, grant the site itself: `acme.github.io`.
 
 The agent can open only the granted domains. A page that redirects elsewhere is left blank, and the agent gets an error naming the site. The access ends with the session or when the agent closes the browser; the next run asks again. Watchman never answers this ask for you.
 
-When a site needs a sign-in, the agent can open a visible window and file an ask **Sign in to example.com in the window, then press Done**. Sign in there and answer **Done**; the browser saves that login for later runs.
+When a site needs a sign-in, the agent can open a visible window and file an ask **Sign in to example.com in the window, then press Done**. Sign in there and answer **Done**; the browser saves that login for later runs. Watchman never answers this ask either.
 
 ## Using it
 <!-- learn
@@ -56,6 +56,8 @@ Worktrees of one repository share one browser registration. Turning it on for on
 - **`enable` says the `claude` command is missing.** It prints the command to run yourself in that folder.
 - **The agent says it waits for an ask.** Answer the ask on the Mac or the phone.
 - **A site shows a login page after a cookie import.** Some sites reject copied cookies. Let the agent open the sign-in window and sign in there.
+- **"is a shared-hosting suffix".** The agent asked for a whole shared host such as `github.io`. Grant the site's own subdomain in **Other**.
+- **Every page fails to load on a network that needs a proxy.** The agent browser never uses a proxy, so it cannot reach the web through one yet.
 - **"Keychain access refused".** You refused the macOS prompt. The run goes on without Chrome cookies.
 
 ## Related

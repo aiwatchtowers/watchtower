@@ -141,10 +141,11 @@ func grantAsk(domains []string, reason string) asks.Input {
 	}
 }
 
-// fileAsk inserts an agent ask bound to the server's terminal session;
-// with grant it records the browser_grants row in the same transaction,
-// so the ask is never visible without it (the Watchman refusals key off
-// that row). The transaction holds the two inserts only.
+// fileAsk inserts an agent ask bound to the server's terminal session and
+// its owner-only row in the same transaction: a browser_grants row for a
+// grant (grantDomains), a browser_sign_ins row for a sign-in window's ask
+// (grantDomains nil). The ask is never visible without it (the Watchman
+// refusals key off that row). The transaction holds the two inserts only.
 func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
 	payload, err := asks.Validate(in, asks.OriginAgent)
 	if err != nil {
@@ -168,7 +169,7 @@ func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
 			return err
 		}
 		if grantDomains == nil {
-			return nil
+			return s.cfg.DB.InsertBrowserSigninTx(tx, id, s.now())
 		}
 		return s.cfg.DB.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: id, SessionID: s.cfg.SessionID,
 			ServerInstance: s.instance, Domains: grantDomains, CreatedAt: s.now()})
@@ -208,7 +209,9 @@ func (s *Server) pendingGrant(ctx context.Context) (db.BrowserGrant, bool, error
 	ended := s.ended[g.AskID]
 	s.mu.Unlock()
 	if ended {
-		s.endGrant(g.AskID) // once more; it is never honoured either way
+		// Once more, with its ask if still open: an earlier end failed.
+		// It is never honoured either way.
+		s.endPendingGrant(g.AskID)
 		return g, false, nil
 	}
 	return g, true, nil

@@ -4419,6 +4419,13 @@ CREATE TABLE IF NOT EXISTS browser_grants (
     ended_at        TEXT
 );
 
+-- Agent browser (00231): a browser_login sign-in ask, owner-only like a
+-- grant ask (IsBrowserGrantAsk matches either row).
+CREATE TABLE IF NOT EXISTS browser_sign_ins (
+    ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+);
+
 -- Saved browser logins, one row per registrable domain: that domain's
 -- storage state (cookies, localStorage). The newest updated_at wins.
 CREATE TABLE IF NOT EXISTS browser_logins (

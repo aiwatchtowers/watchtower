@@ -191,6 +191,48 @@ func TestBrowserGrants_PendingIsThisInstancesOpenRow(t *testing.T) {
 	assert.Equal(t, theirs, g.AskID)
 }
 
+// Ending a pending grant withdraws its ask in the same transaction while the
+// ask is open; an answered ask keeps its answer; a failed withdraw leaves
+// the grant row as it was.
+func TestEndBrowserGrantWithdrawingAsk(t *testing.T) {
+	d := openTestDB(t)
+	wb, session, open := newBrowserAsk(t, d)
+	answered := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Answered"})
+	failing := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Failing"})
+	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	for _, id := range []int64{open, answered, failing} {
+		insertTestGrant(t, d, BrowserGrant{AskID: id, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com"}, CreatedAt: at})
+	}
+	_, err := d.Exec(`UPDATE owner_asks SET status = 'answered', answer = 'Allow, no cookies' WHERE id = ?`, answered)
+	require.NoError(t, err)
+	status := func(id int64) (st string, ended bool) {
+		var e sql.NullString
+		require.NoError(t, d.QueryRow(`SELECT a.status, g.ended_at FROM owner_asks a JOIN browser_grants g ON g.ask_id = a.id WHERE a.id = ?`, id).Scan(&st, &e))
+		return st, e.Valid
+	}
+
+	require.NoError(t, d.EndBrowserGrantWithdrawingAsk(wb, open, at.Add(time.Hour)))
+	st, ended := status(open)
+	assert.Equal(t, "withdrawn", st)
+	assert.True(t, ended)
+
+	require.NoError(t, d.EndBrowserGrantWithdrawingAsk(wb, answered, at.Add(time.Hour)))
+	st, ended = status(answered)
+	assert.Equal(t, "answered", st, "the owner's answer stays")
+	assert.True(t, ended)
+	var answer string
+	require.NoError(t, d.QueryRow(`SELECT answer FROM owner_asks WHERE id = ?`, answered).Scan(&answer))
+	assert.Equal(t, "Allow, no cookies", answer)
+
+	_, err = d.Exec(`CREATE TRIGGER fail_withdraw BEFORE UPDATE OF status ON owner_asks
+		BEGIN SELECT RAISE(ABORT, 'withdraw refused'); END`)
+	require.NoError(t, err)
+	require.Error(t, d.EndBrowserGrantWithdrawingAsk(wb, failing, at.Add(time.Hour)))
+	st, ended = status(failing)
+	assert.Equal(t, "open", st)
+	assert.False(t, ended, "a failed withdraw rolls the grant's end back")
+}
+
 // Audit rows come back per session, oldest first, with ids and sizes only.
 func TestBrowserAudit_PerSession(t *testing.T) {
 	d := openTestDB(t)
@@ -224,17 +266,22 @@ func TestIsBrowserGrantAsk(t *testing.T) {
 	plain := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Plain"})
 	insertTestGrant(t, d, BrowserGrant{AskID: grant, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com"}, CreatedAt: time.Now()})
 
-	for id, want := range map[int64]bool{grant: true, plain: false, plain + 100: false} {
+	signin := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Sign in"})
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserSigninTx(tx, signin, time.Now()) }))
+
+	for id, want := range map[int64]bool{grant: true, signin: true, plain: false, plain + 100: false} {
 		got, err := d.IsBrowserGrantAsk(ctx, id)
 		require.NoError(t, err)
 		assert.Equal(t, want, got, "ask %d", id)
 	}
 
-	_, err := d.Exec(`DELETE FROM owner_asks WHERE id = ?`, grant)
+	_, err := d.Exec(`DELETE FROM owner_asks WHERE id IN (?, ?)`, grant, signin)
 	require.NoError(t, err)
 	var n int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM browser_grants`).Scan(&n))
 	assert.Zero(t, n, "the grant row cascades with its ask")
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM browser_sign_ins`).Scan(&n))
+	assert.Zero(t, n, "the sign-in row cascades with its ask")
 }
 
 // Another connection holds the write lock past busy_timeout (1 ms): every
