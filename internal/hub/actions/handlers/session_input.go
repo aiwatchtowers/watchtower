@@ -350,6 +350,9 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 	if err != nil {
 		return failed(reasonOutcomeUnknown, lostWhileTypingMessage), ""
 	}
+	if (res.Outcome == DeliverSubmitted || res.Outcome == DeliverTyped) && h.d.OnSessionInputApplied != nil {
+		h.d.OnSessionInputApplied(l.sessionID)
+	}
 	switch res.Outcome {
 	case DeliverSubmitted:
 		h.lines.noteSubmit(l.sessionID, h.d.Clock())

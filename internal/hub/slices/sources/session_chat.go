@@ -52,10 +52,13 @@ type ChatTiming struct {
 	Timeout time.Duration
 	// Wake is how often the loop looks for due watches.
 	Wake time.Duration
+	// MinGap is the least time between the start of a run's last read and
+	// a read a Kick asks for (zero: no floor).
+	MinGap time.Duration
 }
 
 // StandardChatTiming is SessionChatRunner.Timing.standard.
-var StandardChatTiming = ChatTiming{Every: 3 * time.Second, Timeout: 30 * time.Second, Wake: 2 * time.Second}
+var StandardChatTiming = ChatTiming{Every: 3 * time.Second, Timeout: 30 * time.Second, Wake: 2 * time.Second, MinGap: 750 * time.Millisecond}
 
 // ChatFetch reads a session's whole feed (toolUseID "") or one subagent's.
 type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]sessionfeed.Entry, error)
@@ -154,6 +157,9 @@ type chatRun struct {
 	// activityFailed: a Live read of this watch failed and was logged (once
 	// per watch).
 	activityFailed bool
+	// kicked: the session changed since the last read began (Kick); the
+	// run is due MinGap after that read's start, whatever Every says.
+	kicked bool
 }
 
 // chatOpen is the numbers of one watch's open, logged once (chatOpenLine).
@@ -313,13 +319,65 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 		} else {
 			s.dropAll()
 		}
+		// A kick inside MinGap of its run's read is read when the gap
+		// ends, not on the next tick.
+		var gap <-chan time.Time
+		var gt *time.Timer
+		if d, ok := s.kickWait(); ok {
+			gt = time.NewTimer(d)
+			gap = gt.C
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
 		case <-s.wake:
+		case <-gap:
+		}
+		if gt != nil {
+			gt.Stop()
 		}
 	}
+}
+
+// Kick asks for a read of every watched feed of the session as soon as
+// MinGap has passed since its last read began (its state changed, or a line
+// the phone sent was applied). A session with no run is ignored: a watch
+// not yet synced reads on its open anyway. Safe from any goroutine; it
+// takes only s.mu, which no holder keeps across a read.
+func (s *SessionChatSource) Kick(sessionID int64) {
+	s.mu.Lock()
+	kicked := false
+	for k, r := range s.runs {
+		if k.session == sessionID {
+			r.kicked, kicked = true, true
+		}
+	}
+	s.mu.Unlock()
+	if kicked {
+		notify(s.wake)
+	}
+}
+
+// kickWait is how long until the earliest kicked run's MinGap ends; false
+// when none waits on one. A run holding a full payload waits for its
+// release (takeDue), which a save or the tick brings.
+func (s *SessionChatSource) kickWait() (time.Duration, bool) {
+	now := s.o.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var wait time.Duration
+	found := false
+	for _, r := range s.runs {
+		if !r.kicked || r.full != nil {
+			continue
+		}
+		d := max(s.o.Timing.MinGap-now.Sub(r.last), 0)
+		if !found || d < wait {
+			wait, found = d, true
+		}
+	}
+	return wait, found
 }
 
 // RequestWatches is the watches the session_chat_request handler opens:
@@ -466,7 +524,9 @@ type dueRun struct {
 // a tick, another chat's wake — leaves it, so the phone gets the small tail
 // first. The run keeps it until a store commits it, so a pass cut before
 // the store leaves it for the next; its read cadence (last) stays the tail
-// read's.
+// read's, and a kick waits until it is stored. A kicked run is due once
+// MinGap has passed since its last read began, finished session or not;
+// any read taken clears the kick, since it begins after it.
 func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
@@ -486,10 +546,11 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 			continue
 		}
 		_, isLive := live[k.session]
-		if !r.last.IsZero() && (now.Sub(r.last) < s.o.Timing.Every || !isLive && r.payload != nil && !r.storedLive) {
+		kicked := r.kicked && now.Sub(r.last) >= s.o.Timing.MinGap
+		if !r.last.IsZero() && !kicked && (now.Sub(r.last) < s.o.Timing.Every || !isLive && r.payload != nil && !r.storedLive) {
 			continue
 		}
-		r.last = now
+		r.last, r.kicked = now, false
 		due = append(due, dueRun{key: k, watchAt: r.watchAt})
 	}
 	slices.SortFunc(due, func(a, b dueRun) int {

@@ -1,0 +1,217 @@
+package sources
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/sessionfeed"
+)
+
+// kickTiming is the standard cadence with its gap set explicitly.
+var kickTiming = ChatTiming{Every: 3 * time.Second, Timeout: 30 * time.Second, Wake: 2 * time.Second, MinGap: 750 * time.Millisecond}
+
+// kickRig is a live session 7 the phone watches, read once at t.
+func kickRig(t *testing.T, fetch ChatFetch) (*chatRig, *SessionChatSource) {
+	t.Helper()
+	r := newChatRig(t)
+	r.live[7] = time.Now()
+	s := r.source(fetch, kickTiming)
+	r.watch(7, "", "")
+	s.RunDue(context.Background())
+	if r.callCount() != 1 {
+		t.Fatalf("the open read %d times, want 1", r.callCount())
+	}
+	return r, s
+}
+
+func TestSessionChatKickUnwatchedIsNoop(t *testing.T) {
+	r := newChatRig(t)
+	s := r.source(nil, kickTiming)
+	s.Kick(99)
+	if _, due := s.takeDue(); len(due) != 0 {
+		t.Fatalf("an unwatched kick made %d runs due", len(due))
+	}
+	if r.callCount() != 0 {
+		t.Fatal("an unwatched kick read a feed")
+	}
+
+	// A kick of another session leaves a watched one alone.
+	r, s = kickRig(t, nil)
+	r.clock.advance(time.Second)
+	s.Kick(99)
+	if _, due := s.takeDue(); len(due) != 0 || r.callCount() != 1 {
+		t.Fatalf("a kick of session 99 made %d runs of session 7 due", len(due))
+	}
+}
+
+func TestSessionChatKickAfterExpiryIsNoop(t *testing.T) {
+	r, s := kickRig(t, nil)
+	r.clock.advance(handlers.ChatWatchLength + time.Second)
+	s.Kick(7)
+	s.RunDue(context.Background())
+	if r.callCount() != 1 || len(s.runs) != 0 {
+		t.Fatalf("a kick past the watch read %d times, %d runs left", r.callCount(), len(s.runs))
+	}
+}
+
+func TestSessionChatKickMakesDueNow(t *testing.T) {
+	ctx := context.Background()
+	r, s := kickRig(t, nil)
+
+	r.clock.advance(time.Second) // t+1s: not due by Every
+	s.RunDue(ctx)
+	if r.callCount() != 1 {
+		t.Fatal("a run was due at 1 s without a kick")
+	}
+	s.Kick(7)
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatalf("a kick 1 s after the read gave %d reads, want 2", r.callCount())
+	}
+
+	// The read just began (t+1s): a kick half a second later waits for the
+	// gap, then the run is due with no further kick.
+	r.clock.advance(500 * time.Millisecond)
+	s.Kick(7)
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatal("a kick inside the gap read at once")
+	}
+	if d, ok := s.kickWait(); !ok || d != 250*time.Millisecond {
+		t.Fatalf("kickWait = %v, %v; want 250ms", d, ok)
+	}
+	r.clock.advance(250 * time.Millisecond)
+	s.RunDue(ctx)
+	if r.callCount() != 3 {
+		t.Fatalf("the kick at the gap's end gave %d reads, want 3", r.callCount())
+	}
+	if _, ok := s.kickWait(); ok {
+		t.Fatal("the read did not clear the kick")
+	}
+}
+
+func TestSessionChatKickRespectsMinGap(t *testing.T) {
+	ctx := context.Background()
+	r, s := kickRig(t, nil)
+	for range 5 {
+		r.clock.advance(100 * time.Millisecond)
+		s.Kick(7)
+		s.RunDue(ctx)
+	}
+	if r.callCount() != 1 {
+		t.Fatalf("kicks inside the gap read %d times", r.callCount()-1)
+	}
+	r.clock.advance(250 * time.Millisecond) // t+0.75s
+	s.RunDue(ctx)
+	s.RunDue(ctx)
+	r.clock.advance(100 * time.Millisecond)
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatalf("five kicks in one gap gave %d reads, want one", r.callCount()-1)
+	}
+}
+
+func TestSessionChatKickDuringReadRunsOnceMore(t *testing.T) {
+	ctx := context.Background()
+	entered, release := make(chan struct{}), make(chan struct{})
+	n := 0
+	r, s := kickRig(t, func(_ context.Context, _ int64, _ string) ([]sessionfeed.Entry, error) {
+		n++ // reads run one at a time, on RunDue's goroutine
+		if n == 2 {
+			entered <- struct{}{}
+			<-release
+		}
+		return []sessionfeed.Entry{feedEntry(n, "read "+itoa(n))}, nil
+	})
+
+	r.clock.advance(3 * time.Second) // the regular read, which blocks
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RunDue(ctx)
+	}()
+	<-entered
+	s.Kick(7)
+	r.clock.advance(time.Second)
+	close(release)
+	<-done
+	if got := chatEntries(t, chatItems(t, s)["7"]); len(got) != 1 || got[0]["text"] != "read 2" {
+		t.Fatalf("the read in flight stored %v, want its own entry", got)
+	}
+
+	s.RunDue(ctx) // the kick landed after that read began: once more
+	s.RunDue(ctx)
+	r.clock.advance(time.Second)
+	s.RunDue(ctx)
+	if r.callCount() != 3 {
+		t.Fatalf("%d reads, want the open, the blocked one and one more", r.callCount())
+	}
+	if got := chatEntries(t, chatItems(t, s)["7"]); got[0]["text"] != "read 3" {
+		t.Fatalf("stored %v, want the kicked read's", got)
+	}
+}
+
+func TestSessionChatKickStormBounded(t *testing.T) {
+	ctx := context.Background()
+	r, s := kickRig(t, nil)
+	for range 1000 {
+		r.clock.advance(10 * time.Millisecond)
+		s.Kick(7)
+		s.RunDue(ctx)
+	}
+	if reads := r.callCount() - 1; reads > 14 || reads < 13 {
+		t.Fatalf("1000 kicks over 10 s gave %d reads, want 13 or 14", reads)
+	}
+	// The kicks stop: the last gap's kick reads once, then the regular
+	// cadence goes on.
+	before := r.callCount()
+	r.clock.advance(kickTiming.MinGap)
+	s.RunDue(ctx)
+	if r.callCount() != before+1 {
+		t.Fatal("the storm's last kick was not read")
+	}
+	before = r.callCount()
+	r.clock.advance(time.Second)
+	s.RunDue(ctx)
+	if r.callCount() != before {
+		t.Fatal("a run read without a kick before Every")
+	}
+	r.clock.advance(2 * time.Second)
+	s.RunDue(ctx)
+	if r.callCount() != before+1 {
+		t.Fatal("the regular cadence did not fire after the storm")
+	}
+}
+
+// A run holding a cold open's full payload is not read on a kick: the pass
+// releases the full payload without a read, and the kick reads after.
+func TestSessionChatKickWaitsForTheHeldFullPayload(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7] = time.Now()
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(100), nil
+	}, kickTiming)
+	r.watch(7, "", "")
+	s.RunDue(ctx) // the tail, the full payload held
+	r.clock.advance(time.Second)
+	s.Kick(7)
+	if _, ok := s.kickWait(); ok {
+		t.Fatal("a run holding its full payload waits on a kick timer")
+	}
+	s.RunDue(ctx) // neither saved nor a Wake later: nothing
+	if r.callCount() != 1 {
+		t.Fatal("a kick read over a held full payload")
+	}
+	r.clock.advance(time.Second) // a Wake after the tail
+	s.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != 100 || r.callCount() != 1 {
+		t.Fatalf("the release stored %d entries after %d reads, want the full one and no read", n, r.callCount())
+	}
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatalf("the kick after the release gave %d reads, want 2", r.callCount())
+	}
+}
