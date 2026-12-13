@@ -278,7 +278,7 @@ Two unlockers at once: the flock serializes them and the second reports already 
 
 ### Moving to a new Mac
 
-Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `dbkey.recovery`, the 0600 token files, Memory. It does not carry the key, and the phone pairs again (the hub's keys are `ThisDeviceOnly`). A Time Machine restore brings no Watchtower data (#605). If Migration Assistant drops the backup exclusion attribute, `db migrate` re-applies it before it opens the database, so also while the key is missing ([time-machine-exclusion.md](time-machine-exclusion.md)). #601's lease is unchanged: no lock by withholding the key ([revoke-purge.md](revoke-purge.md)).
+Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `dbkey.recovery`, the 0600 token files, Memory. It does not carry the key. It also carries the hub's identity file (`~/.local/share/watchtower/.hub/identity.key`, [go-hub.md](go-hub.md)) and the hub sidecar with its phone list, so whether the phone must pair again after the move is G9's check; the Unlocked text and the guide tell the owner to pair again (spec §8.1), which is safe either way. A Time Machine restore brings no Watchtower data (#605). If Migration Assistant drops the backup exclusion attribute, `db migrate` re-applies it before it opens the database, so also while the key is missing ([time-machine-exclusion.md](time-machine-exclusion.md)). #601's lease is unchanged: no lock by withholding the key ([revoke-purge.md](revoke-purge.md)).
 
 ### Seams Stage 3 needs (left in place)
 
@@ -295,5 +295,7 @@ Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `
 ## Stage 2 manual checks
 
 Task 18 runs G7 (notarization and `spctl` with the symlinked `Contents/MacOS/watchtower`), G8 (the standalone `Watchtower CLI.app` from the CLI zip on a Mac without the app), G9 (the recovery phrase after Migration Assistant, Mac to Mac) and the by-eye checks of the new screens on a signed scratch build, in scratch workspaces only (`--workspace stage2-check-<n>`), never the live database. Their keys stay in the access group (no prune in v1); the key ids are on the board.
+
+G9 also answers whether the phone keeps working after Migration Assistant (the hub identity moves with the data) and what happens when both Macs run the hub.
 
 <!-- TASK18-RESULTS -->
