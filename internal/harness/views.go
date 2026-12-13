@@ -33,7 +33,9 @@ func (r *registry) sessionKinds() []agentkind.Descriptor {
 // llmCaps is the transport row of the registered module id, false when no
 // module with the LLM facet has that id.
 func (r *registry) llmCaps(id string) (caps.Capabilities, bool) {
-	for _, e := range r.entries() {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, e := range r.list {
 		if e.h.ID() == ID(id) {
 			if _, ok := As[LLM](e.h); ok {
 				return e.caps.LLM, true

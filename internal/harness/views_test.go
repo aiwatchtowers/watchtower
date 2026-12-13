@@ -66,3 +66,40 @@ func TestViews_InitInstallsViewsOverTheGlobalRegistry(t *testing.T) {
 		t.Fatalf("providers.CapsFor(%s) = %+v, want the module's row", first, c)
 	}
 }
+
+// shifty answers its first Info and Caps calls with one row and every later
+// call with another: the views must serve the rows of Register.
+type shifty struct {
+	fakeSession
+	calls *int
+}
+
+func (s shifty) Info() Info {
+	*s.calls++
+	if *s.calls > 2 {
+		return Info{Label: "changed"}
+	}
+	return s.fakeSession.Info()
+}
+
+func (s shifty) Caps() Caps {
+	*s.calls++
+	if *s.calls > 2 {
+		return Caps{}
+	}
+	return s.fakeSession.Caps()
+}
+
+func TestViews_ServeTheRowsOfRegister(t *testing.T) {
+	r := newRegistry()
+	calls := 0
+	r.register(shifty{fakeSession{fake{id: "alpha", caps: Caps{Session: SessionCaps{IdleSignal: true}}}}, &calls})
+	after := calls
+	kinds := r.sessionKinds()
+	if len(kinds) != 1 || kinds[0].Label != "alpha-cli" {
+		t.Fatalf("sessionKinds = %+v, want the row declared at Register", kinds)
+	}
+	if calls != after {
+		t.Fatalf("the view called the module %d times after Register, want 0", calls-after)
+	}
+}
