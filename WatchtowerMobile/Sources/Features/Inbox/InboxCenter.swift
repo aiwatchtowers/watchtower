@@ -89,6 +89,10 @@ final class InboxCenter {
     /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
+    /// The approval decisions this phone sent that answered `ok`, by row (`a<id>`): a chat's carried card for one never
+    /// shows again, while `hidden` forgets a row as soon as an Inbox feed leaves it out (the carried card is drawn
+    /// exactly when the Inbox does not hold it, #2985) and the chat's record may still say pending.
+    private(set) var decidedHere: Set<String> = []
     /// A press that did part of what it was asked (the act's `note`): an Allow always whose rule was not saved
     /// (#2595). Its card leaves the list on the approve, so the line shows on the screen until it is closed.
     private(set) var notice: String?
@@ -460,6 +464,9 @@ final class InboxCenter {
         // `InboxHiddenRows.isHidden(card:)` resolves the card through its target, feed read or not.
         if InboxPress.hides(request) {
             hidden.hideOnOK(row)
+            if request.verb == .approval {
+                decidedHere.insert(row)
+            }
         } else if request.verb == .read, !already, let card = feed?.cards.first(where: { $0.id == request.target }), card.unread,
                   card.contentHash == request.params.contentHash {
             // Only on the version it marked: a card redrawn before the answer is a new row, not this press's.
