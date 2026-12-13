@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chat"
+	"watchtower/internal/chat/connectorpolicy"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/tools"
@@ -793,16 +797,19 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 
 // `actions approve --always` on a compound card (the Mac's Allow always)
 // saves every rule the card offers, all in the approve's transaction
-// (#2874 T4).
+// (#2874 T4). The row is the one the gate's real sink writes from a
+// decision offering two keys, so a sink that drops always_keys fails here.
 func TestActionsApproveAlways_SavesEveryKey(t *testing.T) {
 	database := writeActionsConfig(t)
-	b, err := json.Marshal(tools.StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"git log | head"}`),
-		Cwd: "/work/acme", TurnID: "t1", AlwaysKey: "Bash\x00git log", AlwaysKeys: []string{"Bash\x00git log", "Bash\x00head"},
-		AlwaysLabel: "Allow always “git log”, “head”", Reason: "runs a command"})
-	require.NoError(t, err)
-	id, err := database.InsertAgentAction(db.AgentAction{Tool: tools.BuiltinToolCallTool, ArgsJSON: string(b),
-		Reason: "runs a command", Surface: "main", ConversationID: 7, TurnID: "t1", SessionToken: "dead-process",
-		External: true, TrustAtCreate: "ask"})
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test"}, database)
+	sink := newRegistrySinkFor(reg, database, tools.Binding{Surface: "main", ConversationID: 7}, nil)
+	d := connectorpolicy.Decision{Verdict: connectorpolicy.Ask, Reason: "runs a command",
+		AlwaysKey:   connectorpolicy.AlwaysKey("Bash", "git log"),
+		AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "git log"), connectorpolicy.AlwaysKey("Bash", "head")},
+		AlwaysLabel: "Allow always “git log”, “head”"}
+	id, err := sink.ProposeBuiltinCall(context.Background(), chat.BuiltinCall{TurnID: "t1", Tool: "Bash",
+		Input: json.RawMessage(`{"command":"git log | head"}`), Cwd: "/work/acme",
+		AlwaysKey: d.AlwaysKey, AlwaysKeys: d.AlwaysKeys, AlwaysLabel: d.AlwaysLabel, Reason: d.Reason})
 	require.NoError(t, err)
 	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
 	require.NoError(t, err, out)

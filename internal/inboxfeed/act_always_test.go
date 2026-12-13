@@ -97,7 +97,7 @@ func TestInboxAct_AlwaysSavesEveryKey(t *testing.T) {
 }
 
 // always is refused, writing nothing, on a reject and on a card that offers
-// no rule (a compound command).
+// no rule (a line the gate cannot read, a secret, a home root).
 func TestInboxAct_AlwaysRefusedWithoutARule(t *testing.T) {
 	args := builtinArgs(t, "")
 	d, reg := builtinRig(t, args)

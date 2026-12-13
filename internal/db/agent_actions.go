@@ -321,8 +321,10 @@ var ErrMalformedRule = errors.New("the card's rule is malformed")
 // error) — stored in the row's result_json. A refused approve (the row moved
 // on, an edit landed) writes no rule. The rules are all or none: one that
 // cannot be saved undoes the others; the call is still approved once, the
-// error is returned as ruleErr and kept on the row. ok false means nothing
-// was written.
+// error is returned as ruleErr and kept on the row. When the undo itself
+// fails (the savepoint cannot be opened, rolled back to or released) the
+// whole transaction is rolled back and returned as err. ok false means
+// nothing was written.
 func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs string, rules []ChatToolRule,
 	outcome func(error) string) (ok bool, ruleErr error, err error) {
 	tx, err := db.Begin()
@@ -339,7 +341,10 @@ func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs string, rule
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, nil, err
 	}
-	ruleErr = addChatToolRulesTx(tx, rules)
+	ruleErr, err = addChatToolRulesTx(tx, rules)
+	if err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
 	if _, err := tx.Exec(`UPDATE agent_actions SET result_json = ? WHERE id = ?`, outcome(ruleErr), id); err != nil {
 		return false, nil, fmt.Errorf("recording agent action %d's rule outcome: %w", id, err)
 	}
@@ -350,38 +355,47 @@ func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs string, rule
 	return true, ruleErr, nil
 }
 
+// txExecer is the part of *sql.Tx addChatToolRulesTx uses.
+type txExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // addChatToolRulesTx is AddChatToolRule for every rule inside tx, behind one
-// savepoint: no rules, or any rule naming no tool or no pattern, is
-// ErrMalformedRule with nothing inserted; a refused insert (an unknown tool)
-// undoes the rules inserted before it and is returned; the transaction goes
-// on either way. A rule already saved (the same key twice, another card's
-// press) is a no-op.
-func addChatToolRulesTx(tx *sql.Tx, rules []ChatToolRule) error {
+// savepoint. ruleErr is a rule that was not saved, with none of them kept:
+// no rules, or any rule naming no tool or no pattern, is ErrMalformedRule
+// with nothing inserted; a refused insert (an unknown tool) undoes the rules
+// inserted before it. The transaction goes on after a ruleErr. err is a
+// savepoint that could not be opened, rolled back to or released: the rules
+// may be half written, so the caller must roll the whole transaction back.
+// A rule already saved (the same key twice, another card's press) is a
+// no-op.
+func addChatToolRulesTx(tx txExecer, rules []ChatToolRule) (ruleErr, err error) {
 	if len(rules) == 0 {
-		return ErrMalformedRule
+		return ErrMalformedRule, nil
 	}
 	for _, r := range rules {
 		if strings.TrimSpace(r.Tool) == "" || strings.TrimSpace(r.Pattern) == "" {
-			return ErrMalformedRule
+			return ErrMalformedRule, nil
 		}
 	}
 	if _, err := tx.Exec(`SAVEPOINT chat_tool_rule`); err != nil {
-		return fmt.Errorf("adding chat tool rule: %w", err)
+		return nil, fmt.Errorf("opening the chat tool rule savepoint: %w", err)
 	}
 	created := time.Now().UTC().Format(time.RFC3339)
-	var err error
 	for _, r := range rules {
-		if _, err = tx.Exec(`INSERT INTO chat_tool_rules (tool, pattern, created_at) VALUES (?, ?, ?)
+		if _, err := tx.Exec(`INSERT INTO chat_tool_rules (tool, pattern, created_at) VALUES (?, ?, ?)
 			ON CONFLICT(tool, pattern) DO NOTHING`, r.Tool, r.Pattern, created); err != nil {
-			_, _ = tx.Exec(`ROLLBACK TO chat_tool_rule`)
-			err = fmt.Errorf("adding chat tool rule %s %q: %w", r.Tool, r.Pattern, err)
+			ruleErr = fmt.Errorf("adding chat tool rule %s %q: %w", r.Tool, r.Pattern, err)
+			if _, rbErr := tx.Exec(`ROLLBACK TO chat_tool_rule`); rbErr != nil {
+				return nil, fmt.Errorf("undoing the chat tool rules after %w: %w", ruleErr, rbErr)
+			}
 			break
 		}
 	}
-	if _, relErr := tx.Exec(`RELEASE chat_tool_rule`); relErr != nil && err == nil {
-		err = fmt.Errorf("adding chat tool rule: %w", relErr)
+	if _, err := tx.Exec(`RELEASE chat_tool_rule`); err != nil {
+		return nil, fmt.Errorf("releasing the chat tool rule savepoint: %w", err)
 	}
-	return err
+	return ruleErr, nil
 }
 
 // SettleSaveAutomationFromDraft marks a pending save_automation row applied
