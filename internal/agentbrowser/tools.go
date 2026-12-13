@@ -1,0 +1,873 @@
+package agentbrowser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"net/url"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// The curated tool layer: a small tool set whose results are shaped for a
+// model (outlines, Markdown, filtered snapshots, files for anything big)
+// over the child's own tools. Grant, allowlist and audit are the caller's:
+// it checks them around each Tool.Handle. See "Tools (the curated set)" in
+// docs/superpowers/specs/2026-12-12-agent-browser-design.md.
+
+// toolSchemaBudget is the token budget (chars/4) of the whole serialized
+// tool list the browser server offers: these tools plus browser_open,
+// browser_login and browser_close.
+const toolSchemaBudget = 3000
+
+const (
+	// defaultMaxChars is browser_read's max_chars when not given.
+	defaultMaxChars = 40000
+	// defaultNetworkMax is browser_network's max when not given; maxNetworkMax caps it.
+	defaultNetworkMax = 20
+	maxNetworkMax     = 100
+	// maxBodyBytes cuts each response body browser_network returns.
+	maxBodyBytes = 64 << 10
+)
+
+// caller is what the layer drives: a Session.
+type caller interface {
+	Call(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error)
+}
+
+var _ caller = (*Session)(nil)
+
+// Layer is one session's tool state: the last outline (for an action's
+// delta), the last snapshot (for browser_changes) and the page URL.
+// Handlers run one at a time.
+type Layer struct {
+	c       caller
+	dir     string // the session's output dir
+	logger  *log.Logger
+	nonce   func() string
+	maxFile int64 // the most of a child's file read whole
+	// holdScratch tells the session which scratch file a read is in
+	// flight on ("" once removed), so its stop sweep spares it.
+	holdScratch func(name string)
+
+	mu       sync.Mutex // held for a whole handler
+	url      string
+	tabURLs  []string
+	touched  bool // the running handler reached the child since the last probe
+	outline  *outline
+	snapshot string
+	haveSnap bool
+}
+
+// NewLayer is the tool layer over s; its files go to s's output dir.
+// Make exactly one per Session: its scratch sweep takes every scratch
+// file in that dir, a second layer's in-flight file included.
+func NewLayer(s *Session) *Layer {
+	l := newLayer(s, s.opts.OutputDir, s.opts.Logger)
+	l.holdScratch = s.holdScratch
+	return l
+}
+
+func newLayer(c caller, dir string, logger *log.Logger) *Layer {
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}}
+}
+
+// PageURL is the current tab's URL, as the browser itself reports it
+// (the child's tab list, page.url()) after the latest tool that reached
+// the child. "" means unknown: before the first such tool, or when the
+// list was refused, did not name exactly one current tab, or its line was
+// ambiguous or not an absolute URL, or the session failed or a handler
+// panicked. The caller checks it against the grant after every tool and
+// treats "" as off the grant (fail closed).
+func (l *Layer) PageURL() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.url
+}
+
+// TabURLs are every open tab's URL from the same list, in tab order, ""
+// for a tab whose URL is unknown; nil when the list is unknown. Popups and
+// new tabs show here: the caller checks each against the grant too, ""
+// as off the grant.
+func (l *Layer) TabURLs() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.tabURLs)
+}
+
+func (l *Layer) logf(format string, args ...any) {
+	l.logger.Printf("agentbrowser: "+format, args...)
+}
+
+// Tool is one curated tool: its definition and its handler. A Go error is
+// the session failing (ErrRestarted, ErrClosed, a dead child); a refusal
+// the model can act on is a result with IsError.
+type Tool struct {
+	Def    *mcp.Tool
+	Handle func(ctx context.Context, l *Layer, args map[string]any) (*mcp.CallToolResult, error)
+}
+
+// handler is a tool body; method expressions like (*Layer).read fit it.
+type handler func(l *Layer, ctx context.Context, args map[string]any) (*mcp.CallToolResult, error)
+
+type props = map[string]any
+
+func newTool(name, desc string, properties props, required []string, h handler) Tool {
+	schema := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return Tool{
+		Def: &mcp.Tool{Name: name, Description: desc, InputSchema: schema},
+		Handle: func(ctx context.Context, l *Layer, args map[string]any) (*mcp.CallToolResult, error) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			defer func() {
+				if p := recover(); p != nil {
+					l.url, l.tabURLs = "", nil // the browser's place is unknown
+					panic(p)
+				}
+			}()
+			l.touched = false
+			res, err := h(l, ctx, args)
+			var cr *childRefusal
+			var pf *pageFault
+			refused := errors.As(err, &cr) || errors.As(err, &pf)
+			if err != nil && !refused {
+				l.url, l.tabURLs = "", nil // the session failed: the browser's place is unknown
+				return nil, err
+			}
+			if l.touched {
+				if err := l.probeURL(ctx); err != nil {
+					return nil, err
+				}
+			}
+			switch {
+			case cr != nil && cr.dialog:
+				return l.dialogError(cr.text)
+			case cr != nil:
+				return l.pageError(cr.text)
+			case pf != nil:
+				return toolError(pf.msg), nil
+			}
+			return res, nil
+		},
+	}
+}
+
+var (
+	str     = props{"type": "string"}
+	integer = props{"type": "integer"}
+	boolean = props{"type": "boolean"}
+	target  = props{"type": "string", "description": "a ref from find/snapshot (e12) or a unique CSS selector"}
+	strList = props{"type": "array", "items": str}
+)
+
+// passthroughNote ends every action's description.
+const passthroughNote = " Returns the URL and what changed in the page outline."
+
+// Tools is the curated set, in the order a client lists them.
+func Tools() []Tool {
+	return []Tool{
+		newTool("browser_navigate",
+			"Open a URL. Returns the final URL and an outline (title, headings, counts of links, forms, tables). "+
+				"Then use browser_read or browser_find; snapshot a part only for refs, screenshot only when layout matters.",
+			props{"url": str}, []string{"url"}, (*Layer).navigate),
+		newTool("browser_read", "The page, or the element at a CSS selector, as Markdown (or plain text), without scripts, styles and hidden parts.",
+			props{"selector": str, "format": props{"type": "string", "enum": []string{"markdown", "text"}}, "max_chars": integer},
+			nil, (*Layer).read),
+		newTool("browser_table", "A table as JSON (columns, rows). index counts the tables in the selector (or page) from 0.",
+			props{"selector": str, "index": integer}, nil, (*Layer).table),
+		newTool("browser_find", "Interactive elements (links, buttons, fields) whose role, name or text contains query, with refs for actions.",
+			props{"query": str}, []string{"query"}, (*Layer).find),
+		newTool("browser_snapshot", "Accessibility snapshot. Default: interactive elements only; with scope_ref, the subtree under it. depth limits levels below scope_ref (or the page top).",
+			props{"scope_ref": str, "depth": integer}, nil, (*Layer).snapshotTool),
+		newTool("browser_changes", "Snapshot lines removed (-) and added (+) since the previous find, snapshot or changes call.",
+			props{}, nil, (*Layer).changes),
+		newTool("browser_click", "Click an element."+passthroughNote,
+			props{"target": target, "doubleClick": boolean, "button": props{"type": "string", "enum": []string{"left", "right", "middle"}}},
+			[]string{"target"}, passthrough("browser_click", nil)),
+		newTool("browser_type", "Type text into a field; submit presses Enter."+passthroughNote,
+			props{"target": target, "text": str, "submit": boolean}, []string{"target", "text"}, passthrough("browser_type", nil)),
+		newTool("browser_fill_form", "Fill several fields at once."+passthroughNote,
+			props{"fields": props{"type": "array", "items": props{
+				"type": "object",
+				"properties": props{
+					"name": str, "target": target, "value": str,
+					"type": props{"type": "string", "enum": []string{"textbox", "checkbox", "radio", "combobox", "slider"}},
+				},
+				"required": []string{"name", "type", "target", "value"},
+			}}}, []string{"fields"}, passthrough("browser_fill_form", nil)),
+		newTool("browser_select", "Select options in a dropdown."+passthroughNote,
+			props{"target": target, "values": strList}, []string{"target", "values"}, passthrough("browser_select_option", nil)),
+		newTool("browser_press", "Press a key (Enter, ArrowDown, a)."+passthroughNote,
+			props{"key": str}, []string{"key"}, passthrough("browser_press_key", nil)),
+		newTool("browser_wait_for", "Wait for text to appear or go, or for time seconds (at most 30)."+passthroughNote,
+			props{"text": str, "textGone": str, "time": props{"type": "number"}}, nil, passthrough("browser_wait_for", clampWait)),
+		newTool("browser_network", "Requests since the page loaded: xhr/fetch, static adds the rest (no finer type filter). Images, fonts, CSS and analytics left out. body adds each response body, cut at 64 KB.",
+			props{"url_contains": str, "static": boolean, "body": boolean, "max": integer}, nil, (*Layer).network),
+		newTool("browser_eval", "Run JavaScript in the page (an expression or () => ...); returns its JSON result.",
+			props{"js": str}, []string{"js"}, (*Layer).eval),
+		newTool("browser_screenshot", "A PNG of the viewport, or of the element at selector. Only when layout matters.",
+			props{"selector": str}, nil, (*Layer).screenshot),
+	}
+}
+
+// call runs the child's tool. A Go error is the session's (wrapped with
+// the tool's name); a refusal comes back as a *childRefusal. Either way
+// the page may have moved, so the handler's wrapper probes the URL after.
+func (l *Layer) call(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	l.touched = true
+	res, err := l.c.Call(ctx, tool, args)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", tool, err)
+	}
+	if res.IsError {
+		return nil, &childRefusal{tool: tool, text: resultText(res)}
+	}
+	return res, nil
+}
+
+// probeURL sets l.url and l.tabURLs from the child's tab list
+// (browser_tabs list): the browser's own page.url() per tab, which page
+// code cannot answer for, and which a dialog does not block. Unknown ("",
+// nil) when the list is refused or cannot be read. Only a session error
+// is returned (and leaves them unknown too).
+func (l *Layer) probeURL(ctx context.Context) error {
+	l.url, l.tabURLs = "", nil
+	res, err := l.call(ctx, "browser_tabs", map[string]any{"action": "list"})
+	l.touched = false
+	var cr *childRefusal
+	if errors.As(err, &cr) {
+		l.logf("tab list refused (%d bytes): URL unknown", len(cr.text))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	l.url, l.tabURLs = parseTabs(resultText(res))
+	if l.url == "" {
+		l.logf("tab list named no single current tab with a URL (%d tabs): URL unknown", len(l.tabURLs))
+	}
+	return nil
+}
+
+// tabLine is the head of one line of the child's tab list (its
+// renderTabsMarkdown): "- N:", " (current)" when it is, then " [".
+var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
+
+// parseTabs reads the child's tab list: the reply must open with its
+// Result section, whose "- N: [title](url)" lines are the tabs. The title
+// is the page's, so a line is read strictly and fails closed: a trailing
+// " [crashed]" is dropped, the line must end with ")", and it must hold
+// "](" exactly once (a title or URL with its own makes it ambiguous);
+// the URL must be absolute. urls has one entry per tab, "" when unknown;
+// current is the one current tab's URL, "" unless exactly one is marked.
+func parseTabs(text string) (current string, urls []string) {
+	body, ok := strings.CutPrefix(text, "### Result\n")
+	if !ok {
+		return "", nil
+	}
+	if i := strings.Index(body, "\n### "); i >= 0 {
+		body = body[:i]
+	}
+	currents := 0
+	for _, line := range strings.Split(body, "\n") {
+		m := tabLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		u := tabURL(strings.TrimSuffix(line, " [crashed]"))
+		urls = append(urls, u)
+		if m[1] != "" {
+			currents++
+			current = u
+		}
+	}
+	if currents != 1 {
+		current = ""
+	}
+	return current, urls
+}
+
+// tabURL is the URL of one tab line, "" when the line is ambiguous or the
+// URL not absolute.
+func tabURL(line string) string {
+	if !strings.HasSuffix(line, ")") || strings.Count(line, "](") != 1 {
+		return ""
+	}
+	u := line[strings.Index(line, "](")+2 : len(line)-1]
+	if !absoluteURL(u) {
+		return ""
+	}
+	return u
+}
+
+// absoluteURL reports whether s parses as an absolute URL.
+func absoluteURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.IsAbs()
+}
+
+// shownURL is l.url for a result's URL line.
+func (l *Layer) shownURL() string {
+	if l.url == "" {
+		return "unknown"
+	}
+	return l.url
+}
+
+// childFile runs the child's tool with a fresh scratch file as its
+// "filename" and returns up to limit bytes of what the child wrote there
+// (nil when nothing) and the file's size. The file is removed before it
+// returns; one a cancelled call left for the child to write late goes
+// with the next call's sweep, or Stop's.
+func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any, ext string, limit int64) ([]byte, int64, error) {
+	if err := removeLeftovers(l.dir, scratchFilePrefix, ""); err != nil {
+		l.logf("sweeping scratch leftovers: %v", err) // counts and errno only
+	}
+	name, err := newChildFile(l.dir, scratchFilePrefix, ext)
+	if err != nil {
+		return nil, 0, err
+	}
+	l.holdScratch(name)
+	defer func() {
+		// Release first: a file the child writes after the remove is then
+		// no longer held, so the next sweep (or Stop's) collects it.
+		l.holdScratch("")
+		_ = os.Remove(name)
+	}()
+	a := maps.Clone(args)
+	if a == nil {
+		a = map[string]any{}
+	}
+	a["filename"] = name
+	res, err := l.call(ctx, tool, a)
+	if err != nil {
+		return nil, 0, err
+	}
+	data, size, err := readChildFile(name, limit)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if missing || (err == nil && size == 0) {
+		// A dialog or file chooser that opened during the tool cut it
+		// short: the reply carries a Modal state section, the file is
+		// missing (or, for a snapshot, written empty).
+		if modal := modalRest(resultText(res)); modal != "" {
+			l.logf("%s cut short by a modal state (%d bytes)", tool, len(modal))
+			return nil, 0, &childRefusal{tool: tool, text: modal, dialog: true}
+		}
+	}
+	if missing {
+		// The child writes no file for a value that is not a string and
+		// falsy (an undefined result, an absent body): no data.
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	l.logf("%s wrote %d bytes", tool, size)
+	return data, size, nil
+}
+
+// childData is all of what the child wrote, refused past l.maxFile.
+func (l *Layer) childData(ctx context.Context, tool string, args map[string]any, ext string) ([]byte, error) {
+	data, size, err := l.childFile(ctx, tool, args, ext, l.maxFile)
+	if err != nil {
+		return nil, err
+	}
+	if size > l.maxFile {
+		return nil, &pageFault{fmt.Sprintf("the browser wrote %d bytes, over the %d-byte limit", size, l.maxFile)}
+	}
+	return data, nil
+}
+
+// hiddenSentinel is what outerHTMLFunc returns for a hidden element (an
+// outerHTML always starts with "<").
+const hiddenSentinel = "hidden"
+
+// outerHTMLFunc is the evaluate function that returns the outerHTML of
+// the whole document (selector "") or of the first element matching
+// selector: "" when none matches, hiddenSentinel when hidden: it or an
+// ancestor carries the hidden attribute, aria-hidden or
+// display:none, or it is itself visibility:hidden or collapse (visibility inherits,
+// and a descendant may set it back to visible, so an ancestor's does not
+// count).
+// The selector goes in as a JSON string.
+func outerHTMLFunc(selector string) string {
+	if selector == "" {
+		return "() => document.documentElement.outerHTML"
+	}
+	quoted, _ := json.Marshal(selector) // a string always marshals
+	return fmt.Sprintf(`() => { const el = document.querySelector(%s); if (!el) return ""; `+
+		`const v = getComputedStyle(el).visibility; if (v === "hidden" || v === "collapse") return "%s"; `+
+		`for (let n = el; n; n = n.parentElement) { `+
+		`if (n.hidden || n.getAttribute("aria-hidden") === "true" || getComputedStyle(n).display === "none") return "%s"; } `+
+		`return el.outerHTML; }`, quoted, hiddenSentinel, hiddenSentinel)
+}
+
+// pageHTML is the outerHTML of selector (the document when ""), refused
+// when no shown element matches.
+func (l *Layer) pageHTML(ctx context.Context, selector string) (string, error) {
+	data, err := l.childData(ctx, "browser_evaluate",
+		map[string]any{"function": outerHTMLFunc(selector), "format": "string"}, ".html")
+	if err != nil {
+		return "", err
+	}
+	if selector == "" {
+		return string(data), nil
+	}
+	switch string(data) {
+	case "":
+		return "", &pageFault{fmt.Sprintf("no element matches the selector %q", selector)}
+	case hiddenSentinel:
+		return "", &pageFault{fmt.Sprintf("no visible element matches the selector %q", selector)}
+	}
+	return string(data), nil
+}
+
+// outlineAfter is the page's outline as a result body after navigate or
+// an action: the whole outline (whole) or the delta from the last one.
+// The call already happened, so a page that does not answer, or answers
+// with what cannot be read, only leaves the outline out; the next delta
+// starts over. Session errors stay errors.
+func (l *Layer) outlineAfter(ctx context.Context, whole bool) (string, error) {
+	prev := l.outline
+	l.outline = nil
+	h, err := l.pageHTML(ctx, "")
+	var o *outline
+	if err == nil {
+		o, err = pageOutline(h)
+	}
+	var pf *pageFault
+	var cr *childRefusal
+	if errors.As(err, &pf) || errors.As(err, &cr) {
+		return "outline unavailable (the page did not answer)", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	l.outline = o
+	if whole {
+		return o.String(), nil
+	}
+	return outlineDelta(prev, o), nil
+}
+
+func (l *Layer) navigate(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	u := argString(args, "url")
+	if u == "" {
+		return toolError("url is required"), nil
+	}
+	if _, err := l.call(ctx, NavigateTool, map[string]any{"url": u}); err != nil {
+		return nil, err
+	}
+	o, err := l.outlineAfter(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	// The URL line is where the browser is after the outline read.
+	if err := l.probeURL(ctx); err != nil {
+		return nil, err
+	}
+	return l.pageResult("URL: "+l.shownURL()+"\n"+o, "md")
+}
+
+// maxWaitSeconds caps browser_wait_for's time.
+const maxWaitSeconds = 30
+
+// clampWait caps a wait's time at maxWaitSeconds; other args go as given.
+func clampWait(args map[string]any) map[string]any {
+	if t, ok := args["time"].(float64); ok && t > maxWaitSeconds {
+		args = maps.Clone(args)
+		args["time"] = float64(maxWaitSeconds)
+	}
+	return args
+}
+
+// passthrough forwards an action's arguments to the child's tool (through
+// adjust when given, else unchanged), then reports the URL, a modal state
+// if one opened and the outline delta.
+func passthrough(childTool string, adjust func(map[string]any) map[string]any) handler {
+	return func(l *Layer, ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+		if adjust != nil {
+			args = adjust(args)
+		}
+		res, err := l.call(ctx, childTool, args)
+		if err != nil {
+			return nil, err
+		}
+		modal := resultSection(resultText(res), "Modal state")
+		o, err := l.outlineAfter(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		if err := l.probeURL(ctx); err != nil {
+			return nil, err
+		}
+		body := "URL: " + l.shownURL() + "\n"
+		if modal != "" {
+			body += "Modal state:\n" + modal + "\n"
+		}
+		return l.pageResult(body+o, "md")
+	}
+}
+
+// modalRest is all of a child result after its first "### Modal state"
+// heading outside a ``` fence, to the end ("" when none): a dialog's
+// message can hold its own "### " lines, so the section is not cut there.
+func modalRest(text string) string {
+	lines := strings.Split(text, "\n")
+	fenced := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+		}
+		if !fenced && line == "### Modal state" {
+			return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+		}
+	}
+	return ""
+}
+
+// resultSection is the body of a child result's first "### <title>"
+// section outside a ``` fence ("" when none).
+func resultSection(text, title string) string {
+	var out []string
+	in, fenced := false, false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+		}
+		if !fenced && strings.HasPrefix(line, "### ") {
+			if in {
+				break
+			}
+			in = line == "### "+title
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// nonNegative refuses when any of keys is a negative number.
+func nonNegative(args map[string]any, keys ...string) *mcp.CallToolResult {
+	for _, k := range keys {
+		if argInt(args, k, 0) < 0 {
+			return toolError(k + " must not be negative")
+		}
+	}
+	return nil
+}
+
+func (l *Layer) read(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	format := argString(args, "format")
+	if format != "" && format != "markdown" && format != "text" {
+		return toolError(`format must be "markdown" or "text"`), nil
+	}
+	if refused := nonNegative(args, "max_chars"); refused != nil {
+		return refused, nil
+	}
+	h, err := l.pageHTML(ctx, argString(args, "selector"))
+	if err != nil {
+		return nil, err
+	}
+	text, err := markdown(h, format == "text", argInt(args, "max_chars", defaultMaxChars))
+	if err != nil {
+		return nil, err
+	}
+	if text == "" {
+		text = "(no text)"
+	}
+	ext := "md"
+	if format == "text" {
+		ext = "txt"
+	}
+	return l.pageResult(text, ext)
+}
+
+func (l *Layer) table(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	if refused := nonNegative(args, "index"); refused != nil {
+		return refused, nil
+	}
+	h, err := l.pageHTML(ctx, argString(args, "selector"))
+	if err != nil {
+		return nil, err
+	}
+	t, err := parseTable(h, argInt(args, "index", 0))
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(t)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the table: %w", err)
+	}
+	return l.pageResult(string(b), "json")
+}
+
+// takeSnapshot has the child write the full snapshot to a scratch file and
+// keeps it as browser_changes' base.
+func (l *Layer) takeSnapshot(ctx context.Context) (string, error) {
+	data, err := l.childData(ctx, "browser_snapshot", nil, ".yml")
+	if err != nil {
+		return "", err
+	}
+	l.snapshot, l.haveSnap = string(data), true
+	return l.snapshot, nil
+}
+
+func (l *Layer) find(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	q := strings.TrimSpace(argString(args, "query"))
+	if q == "" {
+		return toolError("query is required"), nil
+	}
+	snap, err := l.takeSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found := findInSnapshot(snap, q)
+	if found == "" {
+		found = fmt.Sprintf("nothing interactive matches %q", q)
+	}
+	return l.pageResult(found, "yml")
+}
+
+func (l *Layer) snapshotTool(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	if refused := nonNegative(args, "depth"); refused != nil {
+		return refused, nil
+	}
+	snap, err := l.takeSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ref := argString(args, "scope_ref")
+	out, err := filterSnapshot(snap, ref, argInt(args, "depth", 0), ref == "")
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+	if out == "" {
+		out = "(nothing interactive on the page)"
+	}
+	return l.pageResult(out, "yml")
+}
+
+func (l *Layer) changes(ctx context.Context, _ map[string]any) (*mcp.CallToolResult, error) {
+	prev, had := l.snapshot, l.haveSnap
+	snap, err := l.takeSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !had {
+		return l.pageResult("no earlier snapshot: this one is the baseline for the next browser_changes", "txt")
+	}
+	return l.pageResult(snapshotChanges(prev, snap), "diff")
+}
+
+// requestLine is one line of the child's network list: "N. [METHOD] url ...".
+var requestLine = regexp.MustCompile(`^(\d+)\. \[[A-Z]+\] (\S+)`)
+
+func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	if refused := nonNegative(args, "max"); refused != nil {
+		return refused, nil
+	}
+	contains := argString(args, "url_contains")
+	limit := min(max(argInt(args, "max", defaultNetworkMax), 1), maxNetworkMax)
+	list, err := l.childData(ctx, "browser_network_requests", map[string]any{"static": argBool(args, "static")}, ".log")
+	if err != nil {
+		return nil, err
+	}
+	type request struct {
+		line  string
+		index int
+	}
+	var kept []request
+	for _, line := range strings.Split(string(list), "\n") {
+		m := requestLine.FindStringSubmatch(line)
+		if m == nil || droppedRequest(m[2]) || !strings.Contains(m[2], contains) {
+			continue
+		}
+		idx, err := strconv.Atoi(m[1])
+		if err != nil {
+			continue // more digits than an int holds: not a line the child wrote
+		}
+		kept = append(kept, request{line, idx})
+	}
+	if len(kept) == 0 {
+		return l.pageResult("no matching requests", "log")
+	}
+	shown := kept[:min(limit, len(kept))]
+	var b strings.Builder
+	for i, r := range shown {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(r.line)
+	}
+	if more := len(kept) - len(shown); more > 0 {
+		fmt.Fprintf(&b, "\n(%d more not shown; raise max)", more)
+	}
+	if argBool(args, "body") {
+		for _, r := range shown {
+			body, err := l.responseBody(ctx, r.index)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(&b, "\n\n#%d response body%s", r.index, body)
+		}
+	}
+	return l.pageResult(b.String(), "log")
+}
+
+// responseBody is one request's response body as browser_network shows
+// it, after "#N response body": cut at maxBodyBytes (only that much is
+// read), "binary" when not UTF-8 text, "unavailable" when the child or
+// its file refuses. Only a session error is an error.
+func (l *Layer) responseBody(ctx context.Context, index int) (string, error) {
+	body, size, err := l.childFile(ctx, "browser_network_request",
+		map[string]any{"index": index, "part": "response-body"}, ".txt", maxBodyBytes)
+	var pf *pageFault
+	var cr *childRefusal
+	switch {
+	case errors.As(err, &pf) || errors.As(err, &cr):
+		return ": unavailable", nil
+	case err != nil:
+		return "", err
+	case size == 0:
+		return ": none", nil
+	}
+	text := string(body)
+	if size > int64(len(body)) {
+		text = cutRune(text)
+	}
+	if !utf8.ValidString(text) {
+		return fmt.Sprintf(": binary, %d bytes", size), nil
+	}
+	if size > int64(len(body)) {
+		return fmt.Sprintf(" (cut at %d of %d bytes):\n%s", maxBodyBytes, size, text), nil
+	}
+	return ":\n" + text, nil
+}
+
+// cutRune drops a rune cut in half at the end of s.
+func cutRune(s string) string {
+	for i := 0; i < utf8.UTFMax && len(s) > 0; i++ {
+		r, n := utf8.DecodeLastRuneInString(s)
+		if r != utf8.RuneError || n != 1 {
+			break
+		}
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// droppedExts are the static resources browser_network leaves out.
+var droppedExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".avif": true, ".svg": true,
+	".ico": true, ".bmp": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
+	".css": true,
+}
+
+// analyticsDomains are trackers browser_network leaves out (the domain and
+// its subdomains).
+var analyticsDomains = []string{
+	"google-analytics.com", "googletagmanager.com", "doubleclick.net", "segment.io", "segment.com",
+	"mixpanel.com", "amplitude.com", "hotjar.com", "fullstory.com", "heap.io", "clarity.ms",
+	"facebook.net", "plausible.io", "posthog.com",
+}
+
+// droppedRequest reports whether a request is an image, font, stylesheet
+// or analytics call.
+func droppedRequest(raw string) bool {
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "data:image/") || strings.HasPrefix(lower, "data:font/") {
+		return true
+	}
+	u, err := url.Parse(lower)
+	if err != nil {
+		return false
+	}
+	if droppedExts[path.Ext(u.Path)] {
+		return true
+	}
+	host := u.Hostname()
+	for _, d := range analyticsDomains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *Layer) eval(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	js := argString(args, "js")
+	if strings.TrimSpace(js) == "" {
+		return toolError("js is required"), nil
+	}
+	out, err := l.childData(ctx, "browser_evaluate", map[string]any{"function": js, "format": "json"}, ".json")
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return l.pageResult("(no value)", "txt")
+	}
+	return l.pageResult(string(out), "json")
+}
+
+func (l *Layer) screenshot(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	a := map[string]any{"type": "png"}
+	if sel := argString(args, "selector"); sel != "" {
+		a["target"] = sel
+	}
+	png, err := l.childData(ctx, "browser_take_screenshot", a, ".png")
+	if err != nil {
+		return nil, err
+	}
+	if len(png) == 0 {
+		return toolError("the browser wrote no screenshot"), nil
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: png, MIMEType: "image/png"}}}, nil
+}
+
+func argString(args map[string]any, key string) string {
+	s, _ := args[key].(string)
+	return s
+}
+
+func argBool(args map[string]any, key string) bool {
+	b, _ := args[key].(bool)
+	return b
+}
+
+// argInt reads a JSON number (float64 once decoded) or an int; def when
+// absent or not a number.
+func argInt(args map[string]any, key string, def int) int {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	}
+	return def
+}

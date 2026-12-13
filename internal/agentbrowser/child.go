@@ -147,6 +147,10 @@ type Session struct {
 	// once the reply arrived, cleared before the call removes it. A
 	// child's stop sweep spares it.
 	exporting string
+	// scratch is the tool layer's file a read is in flight on, set by the
+	// layer (holdScratch) before its call and cleared after it removed
+	// the file. A child's stop sweep spares it.
+	scratch string
 }
 
 // child is one started @playwright/mcp process and its MCP session.
@@ -255,7 +259,7 @@ func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
 		sf.release()
 		return nil, &LaunchError{Err: err}
 	}
-	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepExports}
+	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepAfterExit}
 	client := mcp.NewClient(&mcp.Implementation{Name: "watchtower-browser", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
@@ -291,6 +295,10 @@ func launchArgs(opts Options, statePath string) []string {
 		"--allowed-origins", strings.Join(opts.AllowedOrigins, ";"),
 		"--output-dir", opts.OutputDir,
 		"--image-responses", "omit",
+		// No implicit snapshot after each action: it would land in a
+		// page-*.yml file in the output dir. The layer asks for a snapshot
+		// (into its own scratch file) when it needs one.
+		"--snapshot-mode", "none",
 	)
 }
 
@@ -493,7 +501,7 @@ func (s *Session) ExportState(ctx context.Context) ([]byte, error) {
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
 	s.sweepExports() // from a call that gave up earlier
-	name, err := newExportFile(s.opts.OutputDir)
+	name, err := newChildFile(s.opts.OutputDir, exportFilePrefix, ".json")
 	if err != nil {
 		return nil, err
 	}
@@ -583,13 +591,35 @@ func (s *Session) close() {
 	close(s.done)
 }
 
+// sweepAfterExit runs once a child is reaped: nothing writes into
+// OutputDir any more, so export leftovers and the tool layer's scratch
+// files a cancelled call left there go.
+func (s *Session) sweepAfterExit() {
+	s.sweepExports()
+	s.mu.Lock()
+	keep := s.scratch
+	s.mu.Unlock()
+	if err := removeLeftovers(s.opts.OutputDir, scratchFilePrefix, keep); err != nil {
+		s.logf("sweeping scratch leftovers: %v", err) // no path: counts and errno only
+	}
+}
+
+// holdScratch marks name as the scratch file a tool layer read is in
+// flight on ("" when none): the stop sweep spares it, and the layer
+// removes it itself.
+func (s *Session) holdScratch(name string) {
+	s.mu.Lock()
+	s.scratch = name
+	s.mu.Unlock()
+}
+
 // sweepExports removes export leftovers in OutputDir, sparing the export
 // a call is reading.
 func (s *Session) sweepExports() {
 	s.mu.Lock()
 	keep := s.exporting
 	s.mu.Unlock()
-	if err := removeExportLeftovers(s.opts.OutputDir, keep); err != nil {
+	if err := removeLeftovers(s.opts.OutputDir, exportFilePrefix, keep); err != nil {
 		s.logf("sweeping export leftovers: %v", err) // no path: counts and errno only
 	}
 }

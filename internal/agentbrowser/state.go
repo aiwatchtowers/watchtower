@@ -45,23 +45,25 @@ func (s *Session) newStateFile(state []byte) (stateFile, error) {
 	return stateFile{path: path, release: release}, nil
 }
 
-// newExportFile names a fresh file in dir for one export.
-func newExportFile(dir string) (string, error) {
+// newChildFile names a fresh file in dir, prefix plus a random part plus
+// ext, for the child to write: one export, one HTML or snapshot read.
+func newChildFile(dir, prefix, ext string) (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("naming the export file: %w", err)
+		return "", fmt.Errorf("naming the child's file: %w", err)
 	}
-	return filepath.Join(dir, exportFilePrefix+hex.EncodeToString(b[:])+".json"), nil
+	return filepath.Join(dir, prefix+hex.EncodeToString(b[:])+ext), nil
 }
 
-// removeExportLeftovers removes every export file in dir but keep: the
-// plaintext state of a call that gave up before the child wrote it. dir is
+// removeLeftovers removes every file in dir named with prefix but keep:
+// for exports, the plaintext state of a call that gave up before the
+// child wrote it; for the tool layer's scratch files, a read the same. dir is
 // the caller's output dir (not under the temp sweep), so this is the only
 // collector; keep is the export a call is still reading, which removes it
 // itself. dir is listed, never globbed, so its name may hold any
 // character. A dir of "" or one that does not exist holds none. The error
 // names no path: it may reach a log.
-func removeExportLeftovers(dir, keep string) error {
+func removeLeftovers(dir, prefix, keep string) error {
 	if dir == "" {
 		return nil
 	}
@@ -74,7 +76,7 @@ func removeExportLeftovers(dir, keep string) error {
 	}
 	failed := 0
 	for _, e := range entries {
-		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), exportFilePrefix) {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), prefix) {
 			continue
 		}
 		name := filepath.Join(dir, e.Name())
@@ -86,7 +88,7 @@ func removeExportLeftovers(dir, keep string) error {
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d export leftover(s) not removed", failed)
+		return fmt.Errorf("%d leftover(s) not removed", failed)
 	}
 	return nil
 }
