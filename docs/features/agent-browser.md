@@ -71,13 +71,13 @@ Claude Code only (Codex MCP config is a follow-up); no MDM key to forbid it; no 
 
 ## Smoke: tokens against the spike
 
-<!-- TODO(controller): fill from the manual smoke (plan Task 6 step 4). -->
+Measured 2026-12-13 on the T6 build: a scratch database and workbench, the server driven as a stdio MCP client, a "no cookies" grant, headless Chrome. Tokens are the text the tool calls returned, summed per task, at chars/4 (the spike's rule); "file" is what the layer wrote to the output dir instead, read only if the agent opens it. Public pages: a Wikipedia article, a Wikipedia list with a large table, a public test web form, a public fake-REST site (a JSON request issued from the page), a public test login page.
 
 | Task | Spike (Playwright MCP) | Agent browser |
 |---|---|---|
-| Tool schemas per session | ~5.5k | TODO |
-| Read an article | 52.5k (snapshot) | TODO |
-| Table page | 149k (snapshot) / 51k (screenshot) | TODO |
-| Form | — | TODO |
-| Network JSON | — | TODO |
-| Login | — | TODO |
+| Tool schemas per session | ~5.5k | ~1.4k (19 tools, 5.7 KB) |
+| Read an article | 52.5k (snapshot) | 0.7k: navigate outline 0.1k + `browser_read` 0.6k (2 000-char head; the article as Markdown, 40 KB ≈ 10k, in a file) |
+| Table page | 149k (snapshot) / 51k (screenshot) | 0.7k: navigate 0.1k + `browser_table` 0.6k (head; the table as JSON, 20 KB ≈ 5k, in a file); `browser_snapshot` 0.6k (head; 82 KB ≈ 20k in a file) |
+| Form | — | 0.3k: navigate, `browser_fill_form` (5 fields), submit click (diff), `browser_read` |
+| Network JSON | — | 0.2k: navigate, `browser_eval` (page fetch), `browser_network` body filtered by URL (0.07k); the unfiltered request list 0.2k |
+| Login | — | 0.3k on a public test login page (navigate, fill, submit click with the page diff); `browser_login` (owner sign-in window) not measured (needs owner sign-in) |
