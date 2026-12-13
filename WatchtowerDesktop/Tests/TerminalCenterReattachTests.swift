@@ -661,6 +661,279 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.detachFromHost()
     }
 
+    // MARK: #1242 — a line sent to a disconnected session
+
+    /// Yields until `condition` holds; fails (never hangs) past 10 s.
+    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("condition not met within 10 s", file: file, line: line)
+                return
+            }
+            await Task.yield()
+        }
+    }
+
+    /// A Workchat over `vm.lineDelivery` whose session's agent is idle with
+    /// hooks, every state read fresh: a line goes unless the host link holds it.
+    private func workchat(_ row: TerminalSession) -> WorkchatModel {
+        let lines = vm.lineDelivery
+        lines.refreshStates = { true }
+        lines.hasHookState = { _ in true }
+        let status = SessionAgentStatus(
+            sessionID: row.id, workbenchID: row.projectID ?? 0, workbenchName: "acme", title: "s",
+            state: .init(kind: .stopped, live: true), at: SessionAgentStatus.formatStamp(Date())
+        )
+        let control = SessionControl(dbPool: pool, terminalCenter: center, lineDelivery: lines) { $0 == row.id ? status : nil }
+        return WorkchatModel(sessionID: row.id, control: control, lineDelivery: lines) { .claude }
+    }
+
+    /// The delivery connections opened so far (each Deliver has its own).
+    private var deliveries: [FakeSessionHostTransport] {
+        transports.filter { !$0.sent(.deliver).isEmpty }
+    }
+
+    /// The host's Deliver for `text`, once the line went on delivery
+    /// connection number `after + 1`: answered `outcome`.
+    private func answerDelivery(_ text: String, outcome: String, after: Int = 0) async throws {
+        await waitUntil { deliveries.count > after }
+        let connection = try XCTUnwrap(deliveries.last)
+        let request = try XCTUnwrap(connection.sent(.deliver).first).decoded(DeliverRequest.self)
+        XCTAssertEqual(request.text, text)
+        connection.push(.json(.delivered, DeliveredMessage(id: request.id, outcome: outcome)))
+    }
+
+    /// #1242: a Workchat line sent while the session's quick retries ended
+    /// (`.lost`) is held with the reconnecting caption — never "not sent" —,
+    /// asks the host for the run at once (the pane's Reconnect), and goes
+    /// once the link is back.
+    func testAWorkchatLineToALostSessionReconnectsAndGoesOnceItIsBack() async throws {
+        let row = try await sessionRow()
+        let (hosted, info) = try await attachedRun(row)
+        control.failedLists = 1000
+        try XCTUnwrap(transports.last).hangUp()
+        await hosted.settled()
+        XCTAssertEqual(center.hostLinks[row.id]?.isLost, true)
+        control.failedLists = 0
+        let model = workchat(row)
+
+        model.draft = "ship it"
+        await model.send()
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.state, .queued)
+        XCTAssertEqual(line.holdReason, .reconnecting)
+        XCTAssertEqual(WorkchatOutgoing.caption(state: line.state, working: false, holdsUntilIdle: false,
+                                                holdReason: line.holdReason),
+                       "Reconnecting to the session — sends once it's back")
+        XCTAssertEqual(center.hostLinks[row.id], .reconnecting, "the line asked for the run now")
+        XCTAssertTrue(transports.allSatisfy { $0.sent(.deliver).isEmpty }, "nothing typed while disconnected")
+
+        await hosted.settled()
+        let fresh = try XCTUnwrap(transports.last)
+        XCTAssertEqual(fresh.sent.map(\.type), [.hello, .attach])
+        fresh.push(.json(.attached, info))
+        XCTAssertNil(center.hostLinks[row.id])
+        try await answerDelivery("ship it", outcome: "submitted")
+        await vm.lineDelivery.settled()
+
+        XCTAssertEqual(model.outgoing.first?.state, .sent)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertTrue(exits.isEmpty)
+        hosted.detachFromHost()
+    }
+
+    /// A held Workchat line no owner just sent — tried again by a state
+    /// read (`statesRead` → `deliverHeld`) while the link is `.lost` — never
+    /// asks for a Reconnect: it stays held for the link, nothing is typed,
+    /// and the session stays in its slow cadence instead of restarting the
+    /// quick retries on every read.
+    func testAHeldWorkchatLineRetriedWhileLostDoesNotReconnect() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        control.failedLists = 1000
+        try XCTUnwrap(transports.last).hangUp()
+        await hosted.settled()
+        XCTAssertEqual(center.hostLinks[row.id]?.isLost, true)
+        let lists = control.sent(.list).count
+        let lines = vm.lineDelivery
+        lines.refreshStates = { true }
+        lines.hasHookState = { _ in true }
+        let key = SessionLineDelivery.LineKey.workchat(UUID())
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await lines.deliverLine("ship it", key: key, sessionID: row.id) { events.append($0) }
+        XCTAssertEqual(delivery, .held)
+        XCTAssertEqual(lines.holdCause(key), .reconnecting)
+
+        lines.statesRead()
+        await lines.settled()
+
+        XCTAssertEqual(events, [.tried(.held)], "tried again and held again")
+        XCTAssertEqual(lines.holdCause(key), .reconnecting)
+        XCTAssertEqual(lines.heldKeys(sessionID: row.id), [key])
+        XCTAssertEqual(center.hostLinks[row.id]?.isLost, true, "no Reconnect for a line the owner did not send")
+        XCTAssertEqual(control.sent(.list).count, lists)
+        XCTAssertTrue(transports.allSatisfy { $0.sent(.deliver).isEmpty }, "nothing typed while disconnected")
+        hosted.detachFromHost()
+    }
+
+    /// Only the Workchat's lines wait for the link: an ask's answer to a
+    /// session whose host connection is lost is "no session" as before
+    /// (its session's brief has it) — not held, nothing typed, no Reconnect.
+    func testAnAskAnswerToADisconnectedSessionIsNoSession() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        control.failedLists = 1000
+        try XCTUnwrap(transports.last).hangUp()
+        await hosted.settled()
+        XCTAssertEqual(center.hostLinks[row.id]?.isLost, true)
+        let lists = control.sent(.list).count
+        let lines = vm.lineDelivery
+        lines.refreshStates = { true }
+        lines.hasHookState = { _ in true }
+
+        let delivery = await lines.deliverLine("Ask #7 answered", key: .ask(7), sessionID: row.id) { _ in }
+
+        XCTAssertEqual(delivery, .noSession)
+        XCTAssertNil(lines.holdCause(.ask(7)))
+        XCTAssertTrue(lines.heldKeys(sessionID: row.id).isEmpty)
+        XCTAssertEqual(control.sent(.list).count, lists, "no Reconnect")
+        XCTAssertTrue(transports.allSatisfy { $0.sent(.deliver).isEmpty })
+        hosted.detachFromHost()
+    }
+
+    /// While the session still reconnects on its own (`.reconnecting`) a
+    /// Workchat line is held without a Reconnect of its own, and goes once
+    /// the link is back.
+    func testAWorkchatLineToAReconnectingSessionIsHeldUntilTheLinkIsBack() async throws {
+        let row = try await sessionRow()
+        let (hosted, info) = try await attachedRun(row)
+        hosted.reconnectSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
+        control.failedLists = 1000
+        let lists = control.sent(.list).count
+        try XCTUnwrap(transports.last).hangUp()
+        await control.untilSent(.list, count: lists + 1)
+        XCTAssertEqual(center.hostLinks[row.id], .reconnecting)
+        let lines = vm.lineDelivery
+        lines.refreshStates = { true }
+        lines.hasHookState = { _ in true }
+        let key = SessionLineDelivery.LineKey.workchat(UUID())
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await lines.deliverLine("ship it", key: key, sessionID: row.id) { events.append($0) }
+
+        XCTAssertEqual(delivery, .held, "the run goes on: never no session")
+        XCTAssertEqual(lines.holdCause(key), .reconnecting)
+        XCTAssertEqual(control.sent(.list).count, lists + 1, "no Reconnect while the session retries on its own")
+
+        control.failedLists = 0
+        center.reconnect(sessionID: row.id)
+        await hosted.settled()
+        try XCTUnwrap(transports.last).push(.json(.attached, info))
+        try await answerDelivery("ship it", outcome: "submitted")
+        await lines.settled()
+
+        XCTAssertEqual(events, [.tried(.submitted)])
+        XCTAssertNil(lines.holdCause(key))
+        hosted.detachFromHost()
+    }
+
+    /// The link drops while a Workchat line's Deliver is on its way and the
+    /// host refuses it (an Error, not a closed delivery connection: nothing
+    /// typed, `.noSession`): the line is held for the link, not "not sent",
+    /// and goes once — on a second delivery — after the reattach.
+    func testAWorkchatLineWhoseLinkDropsMidDeliveryIsHeldAndGoesOnceItIsBack() async throws {
+        let row = try await sessionRow()
+        let (hosted, info) = try await attachedRun(row)
+        hosted.reconnectSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
+        let attach = try XCTUnwrap(transports.last)
+        let model = workchat(row)
+        model.draft = "ship it"
+        let sending = Task { await model.send() }
+        await waitUntil { deliveries.count == 1 }
+        let first = try XCTUnwrap(deliveries.first)
+
+        control.failedLists = 1000
+        let lists = control.sent(.list).count
+        attach.hangUp()
+        await control.untilSent(.list, count: lists + 1)
+        XCTAssertEqual(center.hostLinks[row.id], .reconnecting)
+        first.push(.json(.error, SessionHostErrorMessage(message: "no such run")))
+        await sending.value
+
+        let line = try XCTUnwrap(model.outgoing.first)
+        XCTAssertEqual(line.state, .queued)
+        XCTAssertEqual(line.holdReason, .reconnecting)
+        XCTAssertEqual(vm.lineDelivery.holdCause(.workchat(line.id)), .reconnecting)
+        XCTAssertEqual(control.sent(.list).count, lists + 1, "no Reconnect while the session retries on its own")
+
+        control.failedLists = 0
+        center.reconnect(sessionID: row.id)
+        await hosted.settled()
+        try XCTUnwrap(transports.last).push(.json(.attached, info))
+        try await answerDelivery("ship it", outcome: "submitted", after: 1)
+        await vm.lineDelivery.settled()
+
+        XCTAssertEqual(model.outgoing.first?.state, .sent)
+        XCTAssertEqual(deliveries.count, 2, "sent once more, once")
+        XCTAssertTrue(exits.isEmpty)
+        hosted.detachFromHost()
+    }
+
+    /// The owner's Workchat Send while the session still reconnects on its
+    /// own (`.reconnecting`, not `.lost`) asks for no Reconnect: the line
+    /// is held for the link and no look-up of its own follows.
+    func testAWorkchatSendToAReconnectingSessionDoesNotReconnect() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        hosted.reconnectSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
+        control.failedLists = 1000
+        let lists = control.sent(.list).count
+        try XCTUnwrap(transports.last).hangUp()
+        await control.untilSent(.list, count: lists + 1)
+        XCTAssertEqual(center.hostLinks[row.id], .reconnecting)
+        let model = workchat(row)
+
+        model.draft = "ship it"
+        await model.send()
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertEqual(model.outgoing.first?.holdReason, .reconnecting)
+        XCTAssertEqual(center.hostLinks[row.id], .reconnecting)
+        XCTAssertEqual(control.sent(.list).count, lists + 1, "no Reconnect of the owner's Send")
+        XCTAssertTrue(deliveries.isEmpty, "nothing typed while disconnected")
+        hosted.detachFromHost()
+    }
+
+    /// A line held for the link whose run turns out to have ended is not
+    /// sent: the Workchat puts its text back in the field.
+    func testALineHeldForTheLinkOfARunThatEndedIsNotSent() async throws {
+        let row = try await sessionRow()
+        let (hosted, _) = try await attachedRun(row)
+        hosted.reconnectSleep = { _ in try? await Task.sleep(for: .seconds(3600)) }
+        control.failedLists = 1000
+        let lists = control.sent(.list).count
+        try XCTUnwrap(transports.last).hangUp()
+        await control.untilSent(.list, count: lists + 1)
+        let model = workchat(row)
+        model.draft = "ship it"
+        await model.send()
+        XCTAssertEqual(model.outgoing.first?.holdReason, .reconnecting)
+
+        control.failedLists = 0
+        control.listed = []
+        center.reconnect(sessionID: row.id)
+        await hosted.settled()
+        await vm.lineDelivery.settled()
+
+        XCTAssertEqual(center.states[row.id], .exited(nil))
+        XCTAssertEqual(model.outgoing.first?.state, .notSent)
+        XCTAssertEqual(model.draft, "ship it", "its text is back in the field")
+        XCTAssertTrue(transports.allSatisfy { $0.sent(.deliver).isEmpty })
+    }
+
     // MARK: #1086 round 1 — closing a disconnected run, other runs, gates
 
     /// A run adopted and attached (launch 1), driven by a test clock.

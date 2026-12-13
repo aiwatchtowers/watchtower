@@ -64,11 +64,16 @@ final class HostedTerminalSession: TerminalSessionProcess {
         /// The connection was lost while the run may still be going: the
         /// session retries on its own with a growing pause.
         case reconnecting
-        /// The automatic retries stopped without the host saying the run
-        /// ended — `reconnectGiveUp` passed, or the host refused the
-        /// reattach the same way `refusalsBeforeLost` times — with the
-        /// last reason: only the owner's `reconnectNow`.
+        /// The quick retries ended without the host saying the run ended —
+        /// `reconnectGiveUp` passed, or the host refused the reattach the
+        /// same way `refusalsBeforeLost` times — with the last reason. The
+        /// session still asks the host every `slowRetryInterval` (#1242);
+        /// the owner's `reconnectNow` asks at once.
         case lost(String)
+
+        var isLost: Bool {
+            if case .lost = self { true } else { false }
+        }
     }
 
     private(set) var hostLink: HostLink = .connected {
@@ -97,15 +102,18 @@ final class HostedTerminalSession: TerminalSessionProcess {
     private var heldLaunch: UInt64 = 0
     /// The longest pause between two reconnects.
     static let maxReconnectDelay: Duration = .seconds(10)
-    /// How long the automatic reconnects go on (wall time from the
-    /// outage's start); after it the pane waits for the owner's Reconnect
-    /// and never reports an exit.
+    /// How long the quick reconnects go on (wall time from the outage's
+    /// start); after it the pane reads `.lost`, asks the host every
+    /// `slowRetryInterval`, and never reports an exit on its own.
     static let reconnectGiveUp: Duration = .seconds(300)
+    /// The pause between two look-ups while `.lost` (#1242): the session
+    /// never stops asking for a run the host may still hold.
+    static let slowRetryInterval: Duration = .seconds(30)
     /// How long a reattached connection stays up before a new drop starts
     /// a new outage with no pause.
     static let stableAfter: Duration = .seconds(30)
-    /// The same refusal of a reattach this many times in a row stops the
-    /// automatic retries (`.lost` with the host's message).
+    /// The same refusal of a reattach this many times in a row ends the
+    /// quick retries (`.lost` with the host's message; the slow ones go on).
     static let refusalsBeforeLost = 3
     /// How long a disconnected run the app let go of is looked up for its
     /// end (`settleDisconnected`).
@@ -116,6 +124,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// Seams for tests: the clock, and the pauses between reconnects.
     var now: () -> ContinuousClock.Instant = { .now }
     var reconnectSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The pause before each look-up while `.lost` (a seam for tests); a
+    /// cancelled one returns early.
+    var slowRetrySleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// While `.lost`: the wait for the next look-up (tests await it).
+    private(set) var slowRetry: Task<Void, Never>?
     /// The connect of the current run (tests await it).
     private(set) var connecting: Task<Void, Never>?
     /// The look-up after a dropped connection (tests await it).
@@ -512,7 +525,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// the host (`lookUp`) until it answers: a running run is reattached —
     /// after any number of drops —, an exited one reports its code, and one
     /// the host no longer lists is gone, with `reason` shown in the pane.
-    /// No answer is never an exit.
+    /// No answer is never an exit. A `.lost` pane stays `.lost` while its
+    /// slow retries go on.
     private func runLost(_ transport: any SessionHostTransport, reason: String) {
         guard self.transport === transport, !exited else { return }
         Self.logger.error("hosted session lost: \(reason, privacy: .public)")
@@ -531,17 +545,17 @@ final class HostedTerminalSession: TerminalSessionProcess {
             outageStart = now()
             failedReconnects = 0
         }
-        hostLink = .reconnecting
+        if !hostLink.isLost { hostLink = .reconnecting }
         lookUp(key)
     }
 
     /// The host refused a reattach (an Error before Attached): its list says
     /// what became of the run. The same refusal `refusalsBeforeLost` times in
-    /// a row stops the retries with that message on the pane.
+    /// a row puts that message on the pane (`.lost`); the slow retries go on.
     private func reattachRefused(_ message: String, on transport: any SessionHostTransport) {
         refusals = message == lastRefusal ? refusals + 1 : 1
         lastRefusal = message
-        guard refusals >= Self.refusalsBeforeLost else {
+        guard refusals >= Self.refusalsBeforeLost, let key else {
             runLost(transport, reason: message)
             return
         }
@@ -549,14 +563,16 @@ final class HostedTerminalSession: TerminalSessionProcess {
         closeTransport()
         lostReason = message
         hostLink = .lost(message)
+        lookUp(key)
     }
 
-    /// The owner's Reconnect: a disconnected run is looked up now, and the
-    /// automatic retries start over. Nothing while connected, or while a
-    /// reattach is under way.
+    /// The owner's Reconnect (or a line sent to a `.lost` session): a
+    /// disconnected run is looked up now, and the quick retries start over.
+    /// Nothing while connected, or while a reattach is under way.
     func reconnectNow() {
         guard hostLink != .connected, !exited, transport == nil, settling == nil, let key else { return }
         recovering?.cancel()
+        slowRetry?.cancel()
         failedReconnects = 0
         outageStart = now()
         lastRefusal = ""
@@ -575,15 +591,31 @@ final class HostedTerminalSession: TerminalSessionProcess {
 
     /// After the pause for this outage's failures, asks the host — started
     /// again when none answers — for the run. A host that cannot be reached
-    /// or does not answer is retried later; `reconnectGiveUp` after the
-    /// outage began the pane stays `.lost` until the owner's Reconnect.
+    /// or does not answer is retried later; from `reconnectGiveUp` after the
+    /// outage began (or once `.lost` for a refusal) the pane reads `.lost`
+    /// with the latest reason and asks every `slowRetryInterval` (#1242).
     private func lookUp(_ key: SessionHostAttachRequest) {
-        if let start = outageStart, now() - start >= Self.reconnectGiveUp {
-            Self.logger.error("row \(key.row): the session host did not answer; waiting for Reconnect")
+        let gaveUp = outageStart.map { now() - $0 >= Self.reconnectGiveUp } ?? false
+        guard !gaveUp, !hostLink.isLost else {
+            if !hostLink.isLost {
+                let every = Self.slowRetryInterval.components.seconds
+                Self.logger.error("row \(key.row): the session host did not answer; asking again every \(every) s")
+            }
             hostLink = .lost(lostReason)
+            slowRetry = Task { [weak self, slowRetrySleep] in
+                await slowRetrySleep(Self.slowRetryInterval)
+                guard let self, isRecovering(key) else { return }
+                askHost(key, after: .zero)
+            }
             return
         }
-        let delay = Self.reconnectDelay(after: failedReconnects)
+        askHost(key, after: Self.reconnectDelay(after: failedReconnects))
+    }
+
+    /// After `delay`, asks the host for the run: reattached when running,
+    /// its exit reported when it ended, gone when not listed; a failed ask
+    /// goes back to `lookUp`.
+    private func askHost(_ key: SessionHostAttachRequest, after delay: Duration) {
         recovering = Task { [weak self, client, reconnectSleep] in
             if delay > .zero { await reconnectSleep(delay) }
             guard let self, isRecovering(key) else { return }
@@ -616,11 +648,13 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The current task still looks up `key`: not cancelled (a Reconnect
     /// replaced it), the run not over, no connection opened meanwhile.
     private func isRecovering(_ key: SessionHostAttachRequest) -> Bool {
-        !Task.isCancelled && !exited && transport == nil && self.key == key && hostLink == .reconnecting
+        !Task.isCancelled && !exited && transport == nil && self.key == key && hostLink != .connected
     }
 
-    /// The outage, if any, is over: connected, counters reset.
+    /// The outage, if any, is over: connected, counters reset, no slow
+    /// retry left waiting.
     private func endOutage() {
+        slowRetry?.cancel()
         failedReconnects = 0
         outageStart = nil
         attachedAt = nil

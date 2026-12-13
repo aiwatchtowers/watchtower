@@ -196,6 +196,8 @@ final class WorkchatOutgoingTests: XCTestCase {
         XCTAssertEqual(caption(.agentBusy, working: true, holds: true), "Queued · sends when the agent stops")
         XCTAssertEqual(caption(.promptHasText), "Waiting: the terminal prompt holds text")
         XCTAssertEqual(caption(.promptHasText, working: true), "Waiting: the terminal prompt holds text")
+        XCTAssertEqual(caption(.reconnecting), "Reconnecting to the session — sends once it's back", "#1242")
+        XCTAssertEqual(caption(.reconnecting, working: true, holds: true), "Reconnecting to the session — sends once it's back")
         XCTAssertEqual(WorkchatOutgoing.caption(state: .typed, working: false, holdsUntilIdle: false,
                                                 holdReason: .promptHasText),
                        "Typed into the terminal, not sent: press Return there ·", "only a queued line")

@@ -201,8 +201,8 @@ struct TerminalSessionPane<NotStarted: View>: View {
 
 /// Under a running session whose session host connection is lost (#1086):
 /// the run may still be going, so there is no Restart — only Reconnect,
-/// which looks the run up now. The session retries on its own until its
-/// retries run out (`.lost`).
+/// which looks the run up now. The session retries on its own: quickly,
+/// then (`.lost`) every `slowRetryInterval` (#1242).
 private struct HostDisconnectedBar: View {
     let link: HostedTerminalSession.HostLink
     let reconnect: () -> Void

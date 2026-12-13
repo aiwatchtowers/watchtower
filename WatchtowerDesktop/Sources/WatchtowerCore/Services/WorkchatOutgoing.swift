@@ -28,6 +28,9 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case agentBusy
         /// The terminal prompt holds text not submitted.
         case promptHasText
+        /// The session's connection to the session host is lost (#1242):
+        /// it reconnects, and the line goes once it is back.
+        case reconnecting
     }
 
     package let id: UUID
@@ -98,6 +101,9 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// A line held while the session's host connection is lost (#1242).
+    package static let reconnectingCaption = "Reconnecting to the session — sends once it's back"
+
     /// A held line's actions (spec §6.3): Send together for one held for the
     /// prompt's text, Cancel for any queued line.
     package static let sendTogether = "Send together"
@@ -108,6 +114,7 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case .needsApproval?: "Waiting: answer the permission prompt in the terminal"
         case .agentBusy?: working && holdsUntilIdle ? "Queued · sends when the agent stops" : "Queued · sends in a moment"
         case .promptHasText?: "Waiting: the terminal prompt holds text"
+        case .reconnecting?: reconnectingCaption
         case nil: nil
         }
     }

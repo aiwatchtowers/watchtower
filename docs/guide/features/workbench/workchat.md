@@ -162,6 +162,7 @@ While the agent works, the line reads **This turn · N steps** with the step tha
 - **Could not read the permission prompt.** Watchtower could not read its database, so no card shows. Answer in the terminal; the next session update tries again.
 - **No permission card, but the session says Needs approval.** Only prompts the agent's hooks report get a card. Answer in the terminal.
 - **Your line says Waiting: the terminal prompt holds text.** Unsent text in the terminal shows under the caption. Send or erase it and the line goes; **Send together** puts it beside that text; your next Return there sends both.
+- **Your line says Reconnecting to the session — sends once it's back.** The connection dropped; the session keeps running. The line goes once it's back, and sending asks Watchtower to reconnect now. If the session ended, its text comes back. See [Updates and quitting](updates-and-quitting.md).
 - **⌘V of files copied in Finder adds nothing.** Drag the files onto the field, or use the paperclip.
 
 ## Related
