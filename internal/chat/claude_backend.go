@@ -399,13 +399,18 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 }
 
 // claudeEnv is the child's environment: this process's, a PATH that finds
-// the CLI's own helpers, the shell kept in the start folder
+// the CLI's own helpers (only its absolute entries: a relative one would
+// run a file of a cd folder, #2874), the shell kept in the start folder
 // (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
-// ClaudeOptions.Env (a later entry of a key wins).
+// ClaudeOptions.Env (a later entry of a key wins), all without any of
+// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
+// so a leading cd and the programs after it run as the Bash gate read them,
+// and with GIT_OPTIONAL_LOCKS=0 last (git never refreshes .git/index).
 func claudeEnv(o ClaudeOptions) []string {
-	env := append(os.Environ(), "PATH="+claude.RichPATH(), claude.KeepStartFolderEnv)
+	env := append(os.Environ(), "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	return append(env, o.Env...)
+	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}))
+	return append(env, claude.GitNoOptionalLocksEnv)
 }
 
 // Start spawns the warm process.
