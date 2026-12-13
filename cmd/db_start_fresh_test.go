@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +21,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/dbkey"
+	"watchtower/internal/sqlcipher"
 )
 
 // startFreshStamp is the set-aside stamp startFreshNow gives in these tests.
@@ -71,6 +74,54 @@ func dirContents(t *testing.T, dir string) map[string]string {
 	return out
 }
 
+// TestStartFresh_SetAsideKeepsItsWAL: a row only in watchtower.db's WAL is
+// still there when the set-aside main file is opened with the old key, since
+// its WAL is set aside as <main>.unreadable-<stamp>-wal (SQLite's pairing).
+func TestStartFresh_SetAsideKeepsItsWAL(t *testing.T) {
+	w := newKeyWorkspace(t)
+	kc := newFakeKeychain()
+	store := dbkey.NewStore(kc)
+	w.writeEncrypted(t, store, "watchtower.db")
+	key, err := store.Existing(w.dir)
+	require.NoError(t, err)
+
+	// A commit that stays in the WAL: no checkpoint on commit or close.
+	keyFn := func() ([]byte, error) { return bytes.Clone(key), nil }
+	writer := sql.OpenDB(&sqlcipher.Connector{Path: "file:" + w.dbPath, Params: "mode=rw", Key: keyFn, NoCheckpointOnClose: true})
+	_, err = writer.Exec(`CREATE TABLE wal_only (v TEXT); INSERT INTO wal_only VALUES ('kept')`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	require.FileExists(t, w.dbPath+"-wal")
+
+	kc.Wipe()
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	startFreshSeams(t, false)
+	code, stdout, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
+
+	setAside := filepath.Join(w.dir, "watchtower.db.unreadable-"+startFreshStamp)
+	require.FileExists(t, setAside+"-wal")
+	reader := sql.OpenDB(&sqlcipher.Connector{Path: "file:" + setAside, Params: "mode=rw", Key: keyFn})
+	defer func() { _ = reader.Close() }()
+	var v string
+	require.NoError(t, reader.QueryRow(`SELECT v FROM wal_only`).Scan(&v))
+	assert.Equal(t, "kept", v)
+}
+
+func TestSetAsideName(t *testing.T) {
+	for name, want := range map[string]string{
+		"watchtower.db":     "watchtower.db.unreadable-S",
+		"watchtower.db-wal": "watchtower.db.unreadable-S-wal",
+		"watchtower.db-shm": "watchtower.db.unreadable-S-shm",
+		"agentlog.db-wal":   "agentlog.db.unreadable-S-wal",
+		dbkey.SidecarFile:   dbkey.SidecarFile + ".unreadable-S",
+		dbkey.RecoveryFile:  dbkey.RecoveryFile + ".unreadable-S",
+		dbkey.PendingFile:   dbkey.PendingFile + ".unreadable-S",
+	} {
+		assert.Equal(t, want, setAsideName(name, "S"), name)
+	}
+}
+
 // keyMissingWorkspace is a mac workspace whose key is gone from the
 // Keychain (a new Mac), with a store on that Keychain installed.
 func keyMissingWorkspace(t *testing.T) keyWorkspace {
@@ -107,9 +158,9 @@ func TestStartFresh_SetsAsideOnKeyMissing(t *testing.T) {
 			names = append(names, n.(string))
 		}
 		assert.Equal(t, []string{
-			"agentlog.db.unreadable-" + startFreshStamp, "agentlog.db-wal.unreadable-" + startFreshStamp,
-			"dbkey.json.unreadable-" + startFreshStamp, "watchtower.db-wal.unreadable-" + startFreshStamp,
-			"watchtower.db-shm.unreadable-" + startFreshStamp, "watchtower.db.unreadable-" + startFreshStamp,
+			"agentlog.db.unreadable-" + startFreshStamp, "agentlog.db.unreadable-" + startFreshStamp + "-wal",
+			"dbkey.json.unreadable-" + startFreshStamp, "watchtower.db.unreadable-" + startFreshStamp + "-wal",
+			"watchtower.db.unreadable-" + startFreshStamp + "-shm", "watchtower.db.unreadable-" + startFreshStamp,
 		}, names, "watchtower.db last")
 		assert.NotContains(t, stdout, w.dir, "names only, no paths")
 		for _, gone := range []string{"watchtower.db", "agentlog.db", dbkey.SidecarFile} {
@@ -304,7 +355,7 @@ func TestStartFresh_NeverDeletes(t *testing.T) {
 	after := dirContents(t, w.dir)
 	require.Len(t, after, len(before), "no file removed or added")
 	for name, sum := range before {
-		if moved, ok := after[name+".unreadable-"+startFreshStamp]; ok {
+		if moved, ok := after[setAsideName(name, startFreshStamp)]; ok {
 			assert.Equal(t, sum, moved, "%s moved intact", name)
 			assert.NotContains(t, after, name)
 			continue
@@ -482,7 +533,7 @@ func TestStartFresh_ResumesAfterAPartWayFailure(t *testing.T) {
 	assert.Equal(t, true, lastStartFreshLine(t, stdout)["ok"])
 	for _, name := range startFreshFiles {
 		assert.NoFileExists(t, filepath.Join(w.dir, name))
-		assert.FileExists(t, filepath.Join(w.dir, name+".unreadable-"+startFreshStamp))
+		assert.FileExists(t, filepath.Join(w.dir, setAsideName(name, startFreshStamp)))
 	}
 }
 

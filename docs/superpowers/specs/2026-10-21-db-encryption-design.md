@@ -531,8 +531,9 @@ A login password change does not lose it.
   - **recovery file damaged, or from another database:** the same buttons as with no file, with a body
     naming which of the two it is.
 - **Start fresh** (after a confirm alert) renames `watchtower.db`, its `-wal`/`-shm`, `agentlog.db*`,
-  `dbkey.json` and `dbkey.recovery` to `<name>.unreadable-<date>` (never deleted, so the set-aside
-  database can still be opened later with its key or phrase) and runs onboarding.
+  `dbkey.json` and `dbkey.recovery` to `<name>.unreadable-<date>`, a `-wal`/`-shm` file to
+  `<main>.unreadable-<date>-wal`/`-shm` so it stays paired with its main file (never deleted, so the
+  set-aside database can still be opened later with its key or phrase) and runs onboarding.
 - The daemon and the CLI fail with the same message and exit non-zero. Hooks fail open.
 - **Recovery is the owner-held phrase only, and only when the owner made one.** There is no escrow, no
   iCloud Keychain and no file Watchtower writes on its own. Why a user-held phrase is acceptable and
