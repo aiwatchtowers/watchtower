@@ -126,10 +126,14 @@ func urlAllowed(raw string, domains []string) bool {
 		return true
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || u.Host == "" {
 		return false
 	}
-	if p := u.Port(); p != "" && p != defaultPort[u.Scheme] {
+	port, web := defaultPort[u.Scheme] // http(s) only
+	if !web {
+		return false
+	}
+	if p := u.Port(); p != "" && p != port {
 		return false
 	}
 	return DomainAllowed(u.Hostname(), domains)

@@ -1466,6 +1466,7 @@ func TestURLAllowedDefaultPortsOnly(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://example.com:8443/": false, "http://app.example.com:8080/x": false, "https://example.com:80/": false,
 		"https://example.com:443/": true, "http://example.com:80/": true, "https://example.com/": true,
+		"ftp://example.com/": false, "ws://example.com/": false, "file:///etc/hosts": false, "": false,
 	} {
 		assert.Equal(t, want, urlAllowed(raw, granted), raw)
 	}
