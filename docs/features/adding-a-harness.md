@@ -31,7 +31,9 @@ change beyond its capability row.
    agent's code — the adapter (`sessionagent.Adapter`, returned from the
    module's `SessionAdapter()`), its transcript reader, its install and
    hooks — as `internal/harness/codex` does. Import it in
-   `internal/harness/all`. Host packages never import a module: they reach
+   `internal/harness/all`; Go registers modules in dependency order, so
+   `all` sets the display order with `harness.Order` (a module it does not
+   name follows the named ones). Host packages never import a module: they reach
    it through the registry (`harness.Lookup`, `harness.As`) with an
    interface of their own, and a host test that needs it adds a
    `register_test.go` with the module's blank import. A kind with no
