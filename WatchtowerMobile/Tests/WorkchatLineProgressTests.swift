@@ -13,8 +13,8 @@ final class WorkchatLineProgressTests: XCTestCase {
         return try mirror(TerminalSessionState.self, DemoSeed.JSON.session(31, workbench: 7, overrides))
     }
 
-    private func caption(_ delivery: SessionInputDelivery, _ session: TerminalSessionState) -> String? {
-        WorkchatLineProgress.caption(delivery: delivery, deliveredAt: delivered, session: session)
+    private func caption(_ delivery: SessionInputDelivery, _ session: TerminalSessionState, stale: Bool = false) -> String? {
+        WorkchatLineProgress.caption(delivery: delivery, deliveredAt: delivered, session: session, stale: stale)
     }
 
     func testSubmittedThenWorkingSaysTaken() throws {
@@ -29,6 +29,24 @@ final class WorkchatLineProgressTests: XCTestCase {
 
     func testQueuedLineNeverClaimsTaken() throws {
         XCTAssertNil(caption(.queued, try session("working", stateAt: delivered.addingTimeInterval(1))))
+    }
+
+    /// A queued line on a record that does not advertise while-working input reads "Sent" (`resolved`), but the
+    /// Mac queued it: never "Agent took it".
+    func testQueuedLineResolvedAsSubmittedNeverClaimsTaken() throws {
+        var noWhileWorking = DemoSeed.JSON.session(31, workbench: 7, ["state_kind": "working"])
+        noWhileWorking["state_at"] = delivered.addingTimeInterval(1).timeIntervalSince1970
+        noWhileWorking["phone"] = ["input": true, "input_while_working": false, "permission_answer": true, "interrupt": true]
+        let held = try mirror(TerminalSessionState.self, noWhileWorking)
+        XCTAssertEqual(SessionInputDelivery.queued.resolved(for: held), .submitted)
+        XCTAssertNil(caption(.queued, held))
+    }
+
+    /// The Mac is away (or the chat is the kept copy): a cached Working state that qualifies claims nothing.
+    func testMacAwayCachedWorkingNeverClaimsTaken() throws {
+        let session = try session("working", stateAt: delivered.addingTimeInterval(1))
+        XCTAssertEqual(caption(.submitted, session), "Agent took it")
+        XCTAssertNil(caption(.submitted, session, stale: true))
     }
 
     func testTypedLineNeverClaimsTaken() throws {
@@ -48,7 +66,9 @@ final class WorkchatLineProgressTests: XCTestCase {
 
     func testUnknownTimesNeverClaimTaken() throws {
         XCTAssertNil(caption(.submitted, try session("working", stateAt: nil)))
-        XCTAssertNil(WorkchatLineProgress.caption(delivery: .submitted, deliveredAt: nil, session: try session("working", stateAt: delivered)))
+        XCTAssertNil(
+            WorkchatLineProgress.caption(delivery: .submitted, deliveredAt: nil, session: try session("working", stateAt: delivered), stale: false)
+        )
     }
 
     /// The sender stamps the first sighting of a line's `applied` echo from its injected clock; a repeated echo
@@ -63,5 +83,14 @@ final class WorkchatLineProgressTests: XCTestCase {
         sender.receiveApplied(echo)
         XCTAssertEqual(sender.lineDeliveries["line-1"], .submitted)
         XCTAssertEqual(sender.lineDeliveredAt["line-1"], delivered)
+    }
+
+    /// The echo's arrival, taken before the main-actor hop, is the delivery time, not the later hop's clock.
+    @MainActor
+    func testDeliveredAtIsTheArrivalBeforeTheHop() {
+        let sender = SessionInputSender(enqueue: { _, _, _ in "" }, remove: { _ in }, now: { self.delivered.addingTimeInterval(3) })
+        let echo = ActionRequestPayload(id: "line-2", kind: .sessionInput, entityID: "31", params: [:], createdAt: delivered)
+        sender.receiveApplied(echo, arrived: delivered)
+        XCTAssertEqual(sender.lineDeliveredAt["line-2"], delivered)
     }
 }

@@ -31,6 +31,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
         let line = try XCTUnwrap(make(stateAt: t0, activity: working))
         XCTAssertEqual(line.kind, .tool("Bash", "go test"))
         XCTAssertEqual(line.since, t0.addingTimeInterval(30))
+        XCTAssertFalse(line.stale)
         XCTAssertNil(line.asOf)
         XCTAssertEqual(line.text, "Bash · go test")
         XCTAssertEqual(line.time(now: t0.addingTimeInterval(95)), "1:05")
@@ -47,7 +48,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     /// An older Mac, a failed read, a subagent-less tail: the hook's Working, timed from its `state_at`.
     func testNoActivityFallsBackToHookState() throws {
         let line = try XCTUnwrap(make(stateAt: t0, activity: nil))
-        XCTAssertEqual(line, WorkchatLiveLineModel(kind: .thinking, since: t0, asOf: nil))
+        XCTAssertEqual(line, WorkchatLiveLineModel(kind: .thinking, since: t0, stale: false, asOf: nil))
         // The transcript has not shown the turn yet: the hook still says the agent works.
         XCTAssertEqual(make(stateAt: t0, activity: .init(turnActive: false))?.kind, .thinking)
     }
@@ -58,12 +59,6 @@ final class WorkchatLiveLineModelTests: XCTestCase {
         XCTAssertEqual(line.kind, .last("Read", "main.go"))
         XCTAssertEqual(line.since, t0)
         XCTAssertEqual(line.text, "Last · Read · main.go")
-    }
-
-    /// A previous turn's last tool is no news: the new turn thinks.
-    func testLastFromAnEarlierTurnShowsThinking() {
-        let activity = SessionChat.Activity(turnActive: true, turnAt: t0.addingTimeInterval(60), latest: working.latest)
-        XCTAssertEqual(make(stateAt: t0, activity: activity)?.kind, .thinking)
     }
 
     func testWaitingOrApprovalHidesRow() {
@@ -80,6 +75,7 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     func testMacAwayShowsAsOf() throws {
         let dataAt = t0.addingTimeInterval(40)
         let line = try XCTUnwrap(make(stateAt: t0, activity: working, macOnline: false, dataAt: dataAt))
+        XCTAssertTrue(line.stale)
         XCTAssertEqual(line.asOf, dataAt)
         XCTAssertEqual(line.time(now: dataAt.addingTimeInterval(120)), "as of \(LastSeen.phrase(dataAt, now: dataAt.addingTimeInterval(120)))")
         // No data time known (an unlinked Mac): the newest time the line carries.
@@ -89,7 +85,50 @@ final class WorkchatLiveLineModelTests: XCTestCase {
     func testKeptCopyLiveShowsAsOf() throws {
         let keptAt = t0.addingTimeInterval(50)
         let line = try XCTUnwrap(make(stateAt: t0, activity: working, fromKeptCopy: true, dataAt: keptAt))
+        XCTAssertTrue(line.stale)
         XCTAssertEqual(line.asOf, keptAt)
         XCTAssertEqual(line.kind, .tool("Bash", "go test"))
+    }
+
+    /// An away Mac with nothing dated (an unlinked Mac, no `state_at`, no live line): stale all the same, with no
+    /// timer and no "as of".
+    func testMacAwayWithNoTimesIsStaleWithoutAsOf() throws {
+        let line = try XCTUnwrap(make(stateAt: nil, activity: nil, macOnline: false))
+        XCTAssertTrue(line.stale)
+        XCTAssertNil(line.asOf)
+        XCTAssertNil(line.time(now: t0))
+    }
+
+    /// A stale line never counts, even with a `since`.
+    func testStaleLineHasNoTimer() throws {
+        let line = WorkchatLiveLineModel(kind: .thinking, since: t0, stale: true, asOf: nil)
+        XCTAssertNil(line.time(now: t0.addingTimeInterval(60)))
+    }
+
+    // MARK: - The view's gate
+
+    private func session(_ overrides: [String: Any]) throws -> TerminalSessionState {
+        try mirror(TerminalSessionState.self, DemoSeed.JSON.session(31, workbench: 7, overrides))
+    }
+
+    private func shows(_ session: TerminalSessionState) -> Bool {
+        WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind)
+    }
+
+    /// Spec §v1 limits: a Codex session gets the line but no composer (an older Mac's record, no `phone` key).
+    func testCodexWithoutComposerWorkingShowsRow() throws {
+        let codex = try session(["agent": "codex_cli", "state_kind": "working"])
+        XCTAssertFalse(codex.takesFromPhone.input, "no composer for this session")
+        XCTAssertTrue(shows(codex))
+    }
+
+    func testNotLiveHidesRow() throws {
+        XCTAssertFalse(shows(try session(["live": false, "state_kind": "working"])))
+    }
+
+    func testWaitingHidesRowInTheView() throws {
+        XCTAssertFalse(shows(try session(["state_kind": "waiting_on_ask"])))
+        XCTAssertFalse(shows(try session(["state_kind": "needs_approval"])))
+        XCTAssertTrue(shows(try session(["state_kind": "working"])))
     }
 }

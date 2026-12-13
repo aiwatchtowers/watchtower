@@ -160,9 +160,9 @@ final class SessionInputSender {
         try remove(row.id)
     }
 
-    /// An `applied` echo of a line: keeps where it went; of an answer: its
-    /// request. Other kinds are not ours.
-    func receiveApplied(_ action: ActionRequestPayload) {
+    /// An `applied` echo of a line: keeps where it went (and when it `arrived` at the phone, before the main
+    /// actor hop; the sender's clock when not given); of an answer: its request. Other kinds are not ours.
+    func receiveApplied(_ action: ActionRequestPayload, arrived: Date? = nil) {
         if action.kind == .permissionAnswer,
            let sessionID = action.entityID.flatMap(Int64.init),
            case let .integer(requestID)? = action.params["request_id"] {
@@ -182,7 +182,7 @@ final class SessionInputSender {
         if action.kind == .sessionInput {
             lineDeliveries[action.id] = delivery
             // A repeated echo of the same line keeps the first sighting: the agent may already have taken it.
-            if lineDeliveredAt[action.id] == nil { lineDeliveredAt[action.id] = now() }
+            if lineDeliveredAt[action.id] == nil { lineDeliveredAt[action.id] = arrived ?? now() }
         } else {
             finishDeliveries[sessionID] = delivery
         }

@@ -45,7 +45,7 @@ extension HubSession {
             Task { @MainActor in
                 askAnswerer?.receiveApplied(action)
                 sessionStarts?.receiveApplied(action)
-                sessionInputs?.receiveApplied(action)
+                sessionInputs?.receiveApplied(action, arrived: arrived)
                 boardWriter?.receiveApplied(action)
                 chats?.receiveApplied(action)
                 inbox?.receiveApplied(action)

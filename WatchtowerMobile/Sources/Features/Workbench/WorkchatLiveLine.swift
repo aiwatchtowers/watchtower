@@ -1,9 +1,10 @@
 import SwiftUI
 import WatchtowerKit
 
-/// The workchat's live line above the composer (#2936, spec 2026-12-13 §3.1): what the agent does now, from the
-/// `session_chat` payload's `activity` (FEED-05 amended) and the hook state. Shown only while the session works;
-/// an ask or a permission prompt says it in its own card, and an idle session has nothing to say.
+/// The workchat's live line at the foot of the screen, over the composer when it shows (#2936, spec 2026-12-13
+/// §3.1): what the agent does now, from the `session_chat` payload's `activity` (FEED-05 amended) and the hook
+/// state. Shown only while a live session works, with or without a composer (a Codex session, typing off); an ask
+/// or a permission prompt says it in its own card, and an idle session has nothing to say.
 struct WorkchatLiveLineModel: Equatable {
     enum Kind: Equatable {
         /// The tool running now and its short summary.
@@ -17,9 +18,16 @@ struct WorkchatLiveLineModel: Equatable {
     let kind: Kind
     /// Where the timer counts from; nil when unknown (no timer).
     let since: Date?
-    /// Set when the line is stale (the Mac is away, or the chat is the phone's kept copy): the row reads
-    /// "as of <time>" and stops counting.
+    /// The line may be old (the Mac is away, or the chat is the phone's kept copy): no timer, no pulse.
+    let stale: Bool
+    /// The stale data's time, when one is known: the row reads "as of <time>". Always nil while not stale.
     let asOf: Date?
+
+    /// Whether the row shows at all; the view's gate, so its second's tick runs only then. The composer plays no
+    /// part: a session the phone cannot type to still shows what its agent does.
+    static func shows(live: Bool, stateKind: TerminalSessionState.Kind) -> Bool {
+        live && stateKind == .working
+    }
 
     /// nil hides the row. `dataAt` is the stale data's own time (the heartbeat's data time while the Mac is
     /// away, the kept copy's time); without it the newest time the line carries stands in.
@@ -39,7 +47,8 @@ struct WorkchatLiveLineModel: Equatable {
             if let current = activity.current {
                 kind = .tool(current.tool, current.summary)
                 since = current.startedAt ?? turnStart
-            } else if let latest = activity.latest, isOfThisTurn(latest, turnAt: activity.turnAt) {
+            } else if let latest = activity.latest {
+                // The hub drops `latest` when a new turn starts (`sessionfeed.LiveOf`), so it is this turn's.
                 kind = .last(latest.tool, latest.summary)
                 since = turnStart
             } else {
@@ -53,13 +62,7 @@ struct WorkchatLiveLineModel: Equatable {
         }
         let stale = !macOnline || fromKeptCopy
         let asOf = stale ? dataAt ?? newest(stateAt, activity) : nil
-        return Self(kind: kind, since: since, asOf: asOf)
-    }
-
-    /// A previous turn's last tool is no news in this one.
-    private static func isOfThisTurn(_ action: SessionChat.Activity.Action, turnAt: Date?) -> Bool {
-        guard let turnAt, let at = action.completedAt ?? action.startedAt else { return true }
-        return at >= turnAt
+        return Self(kind: kind, since: since, stale: stale, asOf: asOf)
     }
 
     private static func newest(_ stateAt: Date?, _ activity: SessionChat.Activity?) -> Date? {
@@ -80,9 +83,9 @@ struct WorkchatLiveLineModel: Equatable {
         }
     }
 
-    /// "1:05" from `since`, or "as of 2 min ago" once stale; nil without a time.
+    /// "1:05" from `since`; once stale "as of 2 min ago", or nothing without a known time.
     func time(now: Date) -> String? {
-        if let asOf { return "as of \(LastSeen.phrase(asOf, now: now))" }
+        if stale { return asOf.map { "as of \(LastSeen.phrase($0, now: now))" } }
         return since.map { StateLineModel.timer(Int(now.timeIntervalSince($0))) }
     }
 
@@ -92,8 +95,8 @@ struct WorkchatLiveLineModel: Equatable {
 }
 
 /// One line of a fixed (Dynamic Type scaled) height, cut at the tail. The workchat redraws it each second in a
-/// `TimelineView` while the session works; once stale it reads "as of" instead of counting. The dot pulses while
-/// live, still under Reduce Motion (`SessionDot`).
+/// `TimelineView` while the session works; once stale it neither counts nor pulses and reads "as of" when the time
+/// is known. The dot pulses while live, still under Reduce Motion (`SessionDot`).
 struct WorkchatLiveLineRow: View {
     let model: WorkchatLiveLineModel
     let now: Date
@@ -101,7 +104,7 @@ struct WorkchatLiveLineRow: View {
     @ScaledMetric(relativeTo: .caption) private var height = Self.baseHeight
 
     var body: some View {
-        let live = model.asOf == nil
+        let live = !model.stale
         HStack(spacing: Spacing.small) {
             SessionDot(tone: live ? .green : .secondary, isRing: false, pulses: live)
             Text(model.text)
@@ -116,6 +119,8 @@ struct WorkchatLiveLineRow: View {
         .foregroundStyle(.secondary)
         .frame(height: height)
         .padding(.horizontal, Spacing.large)
+        // Alone at the foot (no composer), it covers the feed scrolling under it, as the composer bar does.
+        .background(Color(.systemBackground), ignoresSafeAreaEdges: .bottom)
         .accessibilityElement(children: .combine)
     }
 

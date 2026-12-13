@@ -10,9 +10,11 @@ enum WorkchatLineProgress {
     /// the echo reaches the phone (the Mac's `echoLead`).
     static let lead: TimeInterval = 2
 
-    /// "Agent took it", or nil for the delivery's own caption (`SessionInputDelivery.caption(for:)`).
-    static func caption(delivery: SessionInputDelivery, deliveredAt: Date?, session: TerminalSessionState) -> String? {
-        guard delivery.resolved(for: session) == .submitted, session.stateKind == .working,
+    /// "Agent took it", or nil for the delivery's own caption (`SessionInputDelivery.caption(for:)`). `stale`: the
+    /// Mac is away or the screen shows a kept copy, so a Working state may be old news and claims nothing. The Mac's
+    /// own delivery decides: a queued line stays queued even where the caption reads it as sent.
+    static func caption(delivery: SessionInputDelivery, deliveredAt: Date?, session: TerminalSessionState, stale: Bool) -> String? {
+        guard !stale, delivery == .submitted, session.stateKind == .working,
               let deliveredAt, let stateAt = session.stateAt,
               stateAt >= deliveredAt.addingTimeInterval(-lead) else { return nil }
         return taken

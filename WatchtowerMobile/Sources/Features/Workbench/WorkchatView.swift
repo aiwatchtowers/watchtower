@@ -86,7 +86,7 @@ struct WorkchatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let model {
                 VStack(spacing: 0) {
-                    if let session { liveLine(session, composer: model.composer) }
+                    if let session { liveLine(session) }
                     composer(model.composer)
                 }
             }
@@ -396,18 +396,22 @@ struct WorkchatView: View {
         }
     }
 
-    /// "Agent took it" once the agent works on a submitted line, else where the Mac put it (#2936).
+    /// "Agent took it" once the agent works on a submitted line, else where the Mac put it (#2936). Never while
+    /// the Mac is away or the chat is the kept copy: the Working state may be old.
     private func lineCaption(_ id: String, _ session: TerminalSessionState) -> String? {
         guard let delivery = env.sessionInputs.lineDeliveries[id] else { return nil }
-        return WorkchatLineProgress.caption(delivery: delivery, deliveredAt: env.sessionInputs.lineDeliveredAt[id], session: session)
-            ?? delivery.caption(for: session)
+        let stale = !env.macReachability(now: .now).isOnline || chat.keptAt != nil
+        return WorkchatLineProgress.caption(
+            delivery: delivery, deliveredAt: env.sessionInputs.lineDeliveredAt[id], session: session, stale: stale
+        ) ?? delivery.caption(for: session)
     }
 
-    /// The agent's live line over the composer (#2936): only while the composer shows on a live session that works,
-    /// so the second's tick runs only then. A kept copy (FEED-06) or an away Mac reads "as of".
+    /// The agent's live line at the foot of the screen, over the composer or its hint (#2936): while a live session
+    /// works, with or without a composer (a Codex session gets the line too), so the second's tick runs only then.
+    /// A kept copy (FEED-06) or an away Mac makes it stale.
     @ViewBuilder
-    private func liveLine(_ session: TerminalSessionState, composer state: ComposerState) -> some View {
-        if session.live, session.stateKind == .working, state.bar != nil {
+    private func liveLine(_ session: TerminalSessionState) -> some View {
+        if WorkchatLiveLineModel.shows(live: session.live, stateKind: session.stateKind) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let mac = env.macReachability(now: context.date)
                 if let line = WorkchatLiveLineModel.make(
