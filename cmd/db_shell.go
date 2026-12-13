@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/dbfile"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/dbshell"
+	"watchtower/internal/sqlcipher"
 )
 
 var (
@@ -290,12 +291,16 @@ func (s *shellSession) exec(ctx context.Context, stmt string) error {
 	start := time.Now()
 	res, err := s.query(ctx, stmt)
 	// Checked on a failed statement too: one that turned query_only off
-	// and then failed must not leave the interactive handle writable.
-	if qerr := s.checkQueryOnly(ctx); qerr != nil {
+	// and then failed must not leave the interactive handle writable. The
+	// statement's own error comes first.
+	qerr := s.checkQueryOnly(ctx)
+	switch {
+	case err != nil && qerr != nil:
+		return fmt.Errorf("%w; then %w", s.explain(err), qerr)
+	case err != nil:
+		return s.explain(err)
+	case qerr != nil:
 		return qerr
-	}
-	if err != nil {
-		return err
 	}
 	if err := dbshell.Write(s.out, s.mode, res); err != nil {
 		return err
@@ -306,6 +311,16 @@ func (s *shellSession) exec(ctx context.Context, stmt string) error {
 		}
 	}
 	return nil
+}
+
+// explain puts the read-only sentence before SQLite's own error when a
+// read-only shell's statement tried to write (SQLITE_READONLY).
+func (s *shellSession) explain(err error) error {
+	var se sqlcipher.Error
+	if s.readOnly && errors.As(err, &se) && se.Code == sqlcipher.ErrReadonly {
+		return fmt.Errorf("%w (%w)", dbshell.ErrReadOnly, err)
+	}
+	return err
 }
 
 // checkQueryOnly is the read-only shell's last line behind the mode=ro open

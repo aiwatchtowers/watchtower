@@ -156,14 +156,16 @@ var (
 	// ErrPlaintextExport: an unencrypted copy (spec: no plaintext export).
 	ErrPlaintextExport = errors.New("db shell never exports the database unencrypted (sqlcipher_export, ATTACH … KEY)")
 	// ErrReadOnly: a statement only --write may run.
-	ErrReadOnly = errors.New("db shell is read-only: this statement needs --write")
+	ErrReadOnly = errors.New("db shell is read-only: rerun with --write to change the database")
 )
 
 // Check refuses, in every mode, a key pragma (key, hexkey, textkey, rekey,
 // hexrekey, textrekey, kdf_iter, fast_kdf_iter, any cipher…), in either
 // form (PRAGMA [schema.]name, or the pragma_name table-valued function),
 // sqlcipher_export and ATTACH … KEY. With readOnly it also refuses a
-// pragma naming query_only (which would lift the handle's query_only),
+// pragma naming query_only (which would lift the handle's query_only), a
+// journal_mode or locking_mode assignment (on the read-only handle SQLite
+// answers it with an I/O error that reads like corruption),
 // VACUUM (VACUUM INTO creates its output file even on a read-only handle)
 // and ATTACH (the engine opens every connection READWRITE|CREATE and a URI's
 // mode=ro binds the main database only, so an ATTACHed file is created).
@@ -192,6 +194,8 @@ func Check(stmt string, readOnly bool) error {
 			return ErrKeyPragma
 		case name == "query_only" && readOnly:
 			return ErrReadOnly
+		case (name == "journal_mode" || name == "locking_mode") && readOnly && pragmaAssigns(w[i+1:]):
+			return ErrReadOnly
 		case lower == "sqlcipher_export":
 			return ErrPlaintextExport
 		case bare == "attach":
@@ -218,6 +222,15 @@ func pragmaName(w []string) string {
 		return ""
 	}
 	return strings.ToLower(unquote(w[0]))
+}
+
+// pragmaAssigns reports whether the pragma whose words (after PRAGMA) are w
+// sets a value: its name is followed by "=" or "(".
+func pragmaAssigns(w []string) bool {
+	if len(w) >= 3 && w[1] == "." {
+		w = w[2:]
+	}
+	return len(w) >= 2 && (w[1] == "=" || w[1] == "(")
 }
 
 func keyPragma(name string) bool {

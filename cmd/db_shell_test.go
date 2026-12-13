@@ -59,7 +59,9 @@ func TestDBShell_ReadOnlyRefusesWrite(t *testing.T) {
 
 	code, _, stderr := execDBShell(t, "", "-c", "CREATE TABLE zz_shell (a);")
 	assert.Equal(t, 1, code)
-	assert.Contains(t, stderr, "attempt to write a readonly database")
+	assert.Contains(t, stderr, "db shell is read-only: rerun with --write to change the database",
+		"the owner's sentence first")
+	assert.Contains(t, stderr, "attempt to write a readonly database", "then SQLite's own error")
 	assert.False(t, tableExists(t, w.dbPath, "zz_shell"))
 
 	// query_only cannot be lifted from inside the read-only shell, however
@@ -228,6 +230,25 @@ func TestDBShell_InteractiveKeepsGoing(t *testing.T) {
 	assert.Equal(t, prompts+"g\n8\n"+shellPrompt+shellPrompt+"\n", stdout)
 }
 
+// A statement whose own run and the read-only post-check both fail shows
+// the statement's error, with the post-check's after it.
+func TestDBShell_StatementErrorComesFirst(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writePlaintext(t)
+	withTestKeyStore(t, devKeyStore())
+	d, err := db.OpenReadOnly(w.dbPath, dbShellBusy)
+	require.NoError(t, err)
+	defer d.Close()
+	conn, err := d.Conn(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+
+	s := &shellSession{conn: conn, out: io.Discard, errOut: io.Discard, readOnly: true}
+	err = s.exec(t.Context(), "SELECT 1;")
+	require.Error(t, err)
+	assert.Regexp(t, `^sql: connection is already closed; then checking the read-only handle: `, err.Error())
+}
+
 func copyFile(t *testing.T, from, to string) {
 	t.Helper()
 	data, err := os.ReadFile(from)
@@ -295,7 +316,8 @@ func TestDBShell_ReadOnlyLeavesTheFileAlone(t *testing.T) {
 		"PRAGMA user_version=99;",
 		"PRAGMA wal_checkpoint(TRUNCATE);",
 	} {
-		_, _, _ = execDBShell(t, "", "-c", sql)
+		_, _, stderr := execDBShell(t, "", "-c", sql)
+		assert.NotContains(t, stderr, "disk I/O error", sql)
 		assert.Equal(t, []byte{2, 2}, header(), sql)
 		assert.Equal(t, before, shellFileStateOf(t, w.dbPath), sql)
 	}
