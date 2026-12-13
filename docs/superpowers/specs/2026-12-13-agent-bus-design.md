@@ -24,7 +24,7 @@ The owner wants an address book of the workbench, a broadcast channel for non-ur
 
 **Non-goals (v1)**
 - Anything across workbenches: every read and write stays inside the caller's workbench (ask #2493).
-- A Desktop or iPhone *channel reader*. In v1 the owner reads channels and claims with the CLI (`workbench channel read`, `workbench claim list`); a full channel view is a follow-up. What the owner does see in the Desktop in v1 is limited to wakes (§4.5): who woke a session, and one switch that turns wakes off for the workbench.
+- A Desktop or iPhone *channel reader*. In v1 the owner reads channels and claims with the CLI (`workbench channel read`, `workbench claim list`); a full channel view is a follow-up. v1 adds no new Desktop control or view: a wake is visible in the woken session's existing feed as part of the message text, and the switch that turns wakes off is a CLI verb (§4.5). A Desktop toggle comes with the channel view, after its mockup is approved.
 - Owner posts in channels. Owner decisions keep going through asks.
 
 **Anti-goals (failure even if it works)**
@@ -128,8 +128,8 @@ A session's **home channels** are `bench`, `target:<id>` for its target and each
 
 ### 4.5 Wakes the owner sees and switches off
 
-- **Switch.** A workbench-level setting `agent_wakes` (`on` | `off`, no row = `on`) in a new `workbench_bus_settings` row. Off: no session of the workbench is woken; messages to stopped sessions wait for their next run (§4.4 step 2), finished-line rules unchanged. Writers: the CLI `workbench wakes on|off --workbench N` (owner verb, refused under an AI agent like other owner verbs) and a toggle **Wake stopped sessions for agent messages** in the workbench's settings in the Desktop, which runs that CLI.
-- **Seen.** A woken session's feed shows the waking message as today's peer bubble, preceded by one system line `Woken by #<id> “<title>” at <HH:MM>` (Go `internal/sessionfeed` parses the wake from `session_wakes`; the Desktop's Workchat renders it with the existing system-line style). `workbench wakes list --workbench N --json` lists the last 7 days of wakes with their cause and outcome.
+- **Switch.** A workbench-level setting `agent_wakes` (`on` | `off`, no row = `on`) in a new `workbench_bus_settings` row. Off: no session of the workbench is woken; messages to stopped sessions wait for their next run (§4.4 step 2), finished-line rules unchanged. Writers: the CLI `workbench wakes on|off --workbench N` (owner verb, refused under an AI agent like other owner verbs) only; no Desktop toggle in v1 (§2). The guide page names the verb.
+- **Seen.** The deliverer prefixes the waking message's delivered text with `[Woke this session at <HH:MM>]` inside the existing peer header (`[Message from #<id> “<title>” …]`), so the woken session's feed shows it in today's peer bubble with no new UI element; the Desktop and the phone render it unchanged. `workbench wakes list --workbench N --json` lists the last 7 days of wakes with their cause and outcome.
 
 ### 4.6 CLI
 
@@ -156,10 +156,10 @@ Migration `00230_agent_bus.sql` (number taken at implementation time), mirrored 
 |---|---|---|
 | `channel_posts` | `post_to_channel`, CLI `channel post`; daemon retention delete | Inserts never conflict; retention deletes only rows older than 30 days. |
 | `channel_cursors` | `read_channel` of that session only | Two concurrent reads of one session: upsert with `last_id = max(last_id, new)` — the further cursor wins, nothing is re-hidden. |
-| `session_claims` | `claim` take/release, `finish_session`, session delete (FK cascade), daemon stale sweep, workbench merge | Two takes of one key: the primary key lets the first commit win; the second is `held_by`. A stale sweep and a take: the sweep deletes one statement `WHERE key = ? AND session_id = ? AND created_at = ?` with the holder's staleness re-checked in the same statement (joined `last_active_at`), so a re-take by another session or a holder that just became active is not deleted. |
+| `session_claims` | `claim` take/release, `finish_session`, session delete (FK cascade), daemon stale sweep, workbench merge | Two takes of one key: the primary key lets the first commit win; the second is `held_by`. A stale sweep and a take: the sweep deletes one statement `WHERE key = ? AND session_id = ? AND created_at = ?` with the holder's staleness re-checked in the same statement (joined `agent_state_at`, the same hook-written time §4.3 uses; a resume does not move it), so a re-take by another session or a holder that just became active is not deleted. |
 | `session_wakes` | the deliverer (insert, finish), daemon start (orphans) | One daemon by its lock; the partial unique index makes a second open wake for one session impossible. |
 | Session resume | deliverer's wake, Desktop open, phone `OpenExisting`, Watchman restart | All go through the host lease in `reopen`/launch: the first launch wins, the others find its live run and answer it as is. A Watchman restart that *replaces* the session (new row) leaves the old row not wakeable (its target subtree then has a live session). |
-| `workbench_bus_settings` | CLI `workbench wakes on|off` (Desktop toggle runs it), workbench merge | Last write wins; the deliverer reads it per wake decision, so a switch to `off` stops the next wake but not a resume already launched. |
+| `workbench_bus_settings` | CLI `workbench wakes on|off`, workbench merge | Last write wins; the deliverer reads it per wake decision, so a switch to `off` stops the next wake but not a resume already launched. |
 | `session_messages.state` | the deliverer only (unchanged) | Unchanged (claim `queued → delivering` before `Deliver`). |
 
 ## 7. Failure on each new path
@@ -212,7 +212,7 @@ Found by grep for the files and functions this touches.
 | Folder gone → `folder_gone`, never launched | T5 | `TestWake_FolderGoneFailsAtOnce`, `TestWake_FolderVanishesBeforeLaunchFailsWake` |
 | Owner chat never wakes | T5 | `TestOwnerChat_NeverWakesAStoppedSession` |
 | Wake switch, merge keeps `off` | T5 | `TestWake_SwitchOffWaitsForNextRun`, `TestMerge_WakeSwitchKeepsOff` |
-| Wake visible: feed line, `wakes list` | T6 | `TestSessionFeed_WakeLine`, `TestWakesList_JSON`, Desktop `WakeSwitchPresentationTests` |
+| Wake visible: prefix in the delivered text, `wakes list` | T5, T6 | `TestWake_DeliveredTextCarriesWokePrefix`, `TestWakesList_JSON` |
 | Recency by `agent_state_at`; a failed wake moves nothing | T2, T4 | `TestListSessions_FailedWakeDoesNotLiftTheSession`, `TestClaim_StaleIgnoresResumeBump` |
 | Groups: made by posting, joined by post/read, listed | T3 | `TestChannel_GroupCreatedByFirstPost`, `TestChannel_GroupJoinedCountsInHint`, `TestChannel_ReadListsGroups` |
 | CLI verbs | T3, T4, T5 | `TestChannelCLI_PostReadJSON`, `TestClaimCLI_TakeReleaseList`, `TestSessionResumeCLI_JSON`, `TestWakesCLI_RefusedUnderAgent` |
@@ -222,7 +222,7 @@ Found by grep for the files and functions this touches.
 | Retention | T3 | `TestChannel_RetentionDropsOldPosts` |
 | Skill, feature note, guide, inventory amendments | T6 | `TestWorkbenchSkill_TeachesChannelsAndClaims`, `go test ./docs/guide` |
 
-Tasks: **T1** migration + schema + merge; **T2** `list_sessions`; **T3** channels + hint + retention + CLI; **T4** claims + CLI; **T5** wake + send change + `sessionstart.Resume` + wake switch + CLI; **T6** wake visibility (feed line, `wakes list`, Desktop toggle), skill, `docs/features/agent-bus.md`, guide page, inventory (PROJ-23 amended, PROJ-26, DEV-06). T2–T4 depend on T1; T5 depends on T1; T6 depends on T5.
+Tasks: **T1** migration + schema + merge; **T2** `list_sessions`; **T3** channels + hint + retention + CLI; **T4** claims + CLI; **T5** wake + send change + `sessionstart.Resume` + wake switch + CLI; **T6** `wakes list`, skill, `docs/features/agent-bus.md`, guide page, inventory (PROJ-23 amended, PROJ-26, DEV-06). T2–T4 depend on T1; T5 depends on T1; T6 depends on T5.
 
 **`list_sessions` schema.** Its input grows from no arguments to three optional ones. No golden pins the input schema; `internal/mcp/orchestrator_fence_test.go` calls it with `{}` (still valid) and `internal/chat/actions_contract_pin_test.go` pins it as a read (unchanged). The orchestrator surface (AGENT-04) sees the same optional arguments.
 
@@ -240,4 +240,4 @@ Exact wording of tool descriptions and refusal sentences (`"<code>: <sentence>"`
 - Broadcast read on demand with a count-only hint at stages (approach A) — ask #2498.
 - A direct message wakes a stopped session (PROJ-23 amended) — ask #2498.
 - A finished session wakes only for its parent; a session whose folder is gone is never woken (`folder_gone`); a workbench switch turns wakes off, and wakes show in the woken session's feed; the owner chat relay never wakes; ad-hoc `group:<name>` channels made by posting (the owner asked to be able to create a group, ask #2493 context); failed wakes count toward limits plus a 1-hour cooldown; finish lines keep waiting without expiry — author's calls after the builder check.
-- Extend `list_sessions` rather than add a directory tool; implicit channels (`bench`, `target:<id>`) instead of hand-made groups; no Desktop view in v1; wake limits 3/receiver/hour and 30/workbench/day; 7-day queue lifetime; 30-day post retention; 24 h stale claims — author's calls, open to the owner's review.
+- Extend `list_sessions` rather than add a directory tool; implicit channels (`bench`, `target:<id>`) plus `group:<name>` made by a first post, with no create call or member list; no new Desktop control or view in v1 (the wake switch is CLI-only, a wake shows as a prefix in the existing feed); wake limits 3/receiver/hour and 30/workbench/day; 7-day queue lifetime; 30-day post retention; 24 h stale claims — author's calls, open to the owner's review.
