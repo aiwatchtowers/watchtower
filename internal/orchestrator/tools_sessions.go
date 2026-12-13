@@ -47,7 +47,7 @@ type startArgs struct {
 }
 
 func startProjectSessionTool(deps ToolDeps) *tools.Tool {
-	return writeTool("start_project_session",
+	return goalWriteTool("start_project_session",
 		"Start a session in this project: on one of its targets, or with a prompt. It starts at once; the feed links the new session.",
 		deps,
 		func(a *startArgs) error {
@@ -80,6 +80,7 @@ func startProjectSessionTool(deps ToolDeps) *tools.Tool {
 			_, err := folderID(ctx, d, wb, a.Folder)
 			return err
 		},
+		goalStart,
 		runStart)
 }
 
@@ -238,8 +239,36 @@ func stopLaunch(ctx context.Context, deps ToolDeps, id int64, run askanswer.Live
 	return nil
 }
 
+// goalSession is stop_session's and restart_session's goal scope: the
+// session is in the goal's tree.
+func goalSession(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) error {
+	return goalSessionIn(ctx, d, b, a.SessionID)
+}
+
+// goalStart is start_project_session's goal scope: a target-bound start is
+// on a target under the goal; a hand-over is the project chat's (its
+// Watchman settings, TestMCP_NoWatchmanSettingsWrite). A prompt-only start
+// has no target to check; the session it starts joins the goal's tree when
+// its parent is set to the goal chat's session.
+func goalStart(_ context.Context, d *db.DB, a startArgs, b tools.Binding) error {
+	if a.Watchman != nil {
+		return &tools.ValidationError{Msg: "hand a session over from the project chat"}
+	}
+	if a.TargetID <= 0 {
+		return nil
+	}
+	under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, a.TargetID)
+	if err != nil {
+		return err //nolint:wrapcheck // InTicketSubtree names both targets
+	}
+	if !under {
+		return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", a.TargetID)}
+	}
+	return nil
+}
+
 func stopSessionTool(deps ToolDeps) *tools.Tool {
-	return writeTool("stop_session", "Stop a running session of this project.", deps, checkSessionArgs, scopeSession,
+	return goalWriteTool("stop_session", "Stop a running session of this project.", deps, checkSessionArgs, scopeSession, goalSession,
 		func(ctx context.Context, _ *db.DB, deps ToolDeps, a sessionArgs, _ tools.Call) (any, error) {
 			run, running, err := runOf(ctx, deps, a.SessionID)
 			if err != nil {
@@ -256,7 +285,7 @@ func stopSessionTool(deps ToolDeps) *tools.Tool {
 }
 
 func restartSessionTool(deps ToolDeps) *tools.Tool {
-	return writeTool("restart_session",
+	return goalWriteTool("restart_session",
 		"Restart a session of this project: stop it, then start a new one on the same target in the same worktree.",
 		deps, checkSessionArgs,
 		func(ctx context.Context, d *db.DB, a sessionArgs, wb int64) error {
@@ -272,6 +301,7 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 			}
 			return nil
 		},
+		goalSession,
 		runRestart)
 }
 
@@ -338,7 +368,7 @@ type messageArgs struct {
 }
 
 func messageSessionTool(deps ToolDeps) *tools.Tool {
-	return writeTool("message_session",
+	return goalWriteTool("message_session",
 		"Type a line into a running session of this project. It waits while the owner is typing there and goes in after their line.",
 		deps,
 		func(a *messageArgs) error {
@@ -357,6 +387,9 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 		func(ctx context.Context, d *db.DB, a messageArgs, wb int64) error {
 			_, err := sessionIn(ctx, d, wb, a.SessionID)
 			return err
+		},
+		func(ctx context.Context, d *db.DB, a messageArgs, b tools.Binding) error {
+			return goalSessionIn(ctx, d, b, a.SessionID)
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
 			id, err := queueLine(ctx, d, deps, call.Binding.WorkbenchID, a.SessionID, a.Text)
@@ -436,8 +469,48 @@ func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAs
 	return ask, answer, nil
 }
 
+// goalAsk is answer_ask's goal scope: the ask is one of a session in the
+// goal's tree; an ask with no session is not the goal's.
+func goalAsk(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
+	if _, err := d.GetOwnerAsk(b.WorkbenchID, a.AskID); errors.Is(err, db.ErrAskNotFound) {
+		return notFound("ask", a.AskID)
+	} else if err != nil {
+		return fmt.Errorf("reading ask #%d: %w", a.AskID, err)
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("reading the goal's sessions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return goalAskTx(tx, b, a.AskID)
+}
+
+// goalAskTx is goalAsk's tree check in tx, on the session the ask row names
+// now: run at the proposal, and again inside the answer's own transaction
+// (runAnswer), so an ask whose session left the tree meanwhile is not
+// answered. A binding with no goal passes.
+func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
+	if b.GoalTargetID == 0 {
+		return nil
+	}
+	refusal := &tools.ValidationError{Msg: fmt.Sprintf("ask #%d is not from this goal's sessions", askID)}
+	var session sql.NullInt64
+	if err := tx.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, askID).Scan(&session); err != nil {
+		return fmt.Errorf("reading ask #%d: %w", askID, err)
+	}
+	if !session.Valid {
+		return refusal
+	}
+	err := goalScope(tx, b, session.Int64)
+	var verr *tools.ValidationError
+	if errors.As(err, &verr) {
+		return refusal
+	}
+	return err
+}
+
 func answerAskTool(deps ToolDeps) *tools.Tool {
-	return writeTool("answer_ask",
+	return goalWriteTool("answer_ask",
 		"Answer an open ask of this project, as the owner would on the phone. The first stored answer wins.",
 		deps,
 		func(a *answerArgs) error {
@@ -456,6 +529,7 @@ func answerAskTool(deps ToolDeps) *tools.Tool {
 			_, _, err := openAsk(ctx, d, wb, a)
 			return err
 		},
+		goalAsk,
 		runAnswer)
 }
 
@@ -470,10 +544,20 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	}
 	// The chat's provenance (D7) is written by the compare-and-set that
 	// stores the answer, so it exists exactly when the chat's answer won.
+	// On a goal chat the ask's session is checked against the tree in the
+	// same transaction: one that left it after the lock-time check (a stall
+	// restart moved the ask, the owner moved the target) rolls the answer
+	// back.
 	provenance := func(tx *sql.Tx) error {
+		if err := goalAskTx(tx, call.Binding, ask.ID); err != nil {
+			return err
+		}
 		return db.RecordOrchestratorAnswerTx(tx, ask.ID, call.ActionID, deps.now().UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer, Also: provenance})
+	if verr := (*tools.ValidationError)(nil); errors.As(err, &verr) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("saving the answer to ask #%d: %w", a.AskID, err)
 	}

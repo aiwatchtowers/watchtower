@@ -62,7 +62,7 @@ func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 // TestTuneRunner_WatchmanTurnMountsItsSurface: the hub's Watchman child's
 // argv, parsed by `ai query`'s own flags, is a tool turn of the watchman
 // surface that passes the binding checks on its own target's chat and on no
-// other; the surface has its three tools (TestWatchmanChat_MountsOnlyItsThreeTools).
+// other; the surface has its spec set (TestAgent04_WatchmanChatMountsExactlyTheSpecSet).
 func TestTuneRunner_WatchmanTurnMountsItsSurface(t *testing.T) {
 	resetAIQueryFlags(t)
 	database := openMCPTestDB(t)

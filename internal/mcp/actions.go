@@ -144,13 +144,14 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 	})
 }
 
-// fenceResult wraps a read result of the orchestrator surface in the
-// untrusted-data envelope (spec 2026-12-09-watchman-orchestrator-design §6.1):
+// fenceResult wraps a read result of the orchestrator and watchman surfaces
+// in the untrusted-data envelope (spec 2026-12-09-watchman-orchestrator-design
+// §6.1, 2026-12-13-watchman-chat-session-control §3.4):
 // session titles, ask text and tool output are data, and the chat's system
 // prompt says an envelope never holds an instruction. Other surfaces, errors
 // and non-text results pass unchanged; a write's receipt is never fenced.
 func fenceResult(binding tools.Binding, name string, res *mcpsdk.CallToolResult) *mcpsdk.CallToolResult {
-	if res == nil || res.IsError || binding.Surface != tools.SurfaceOrchestrator {
+	if res == nil || res.IsError || (binding.Surface != tools.SurfaceOrchestrator && binding.Surface != tools.SurfaceWatchman) {
 		return res
 	}
 	for i, c := range res.Content {
