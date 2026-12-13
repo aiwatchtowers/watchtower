@@ -3,12 +3,14 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
+	"watchtower/internal/workbenchfolders"
 )
 
 type postToChannelArgs struct {
@@ -19,8 +21,8 @@ type postToChannelArgs struct {
 
 type readChannelArgs struct {
 	Channel string `json:"channel,omitempty" jsonschema:"bench, target:<id> or group:<name>; omit for the unread posts of your home channels (bench, your target and its ancestors, groups you joined) plus the list of the workbench's groups"`
-	SinceID int64  `json:"since_id,omitempty" jsonschema:"re-read every post after this id; moves no cursor"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"posts to return, default 30, at most 100"`
+	SinceID *int64 `json:"since_id,omitempty" jsonschema:"re-read every post after this id (0 = from the start of the retention); moves no cursor"`
+	Limit   *int   `json:"limit,omitempty" jsonschema:"posts to return, 1 to 100, default 30"`
 }
 
 // errNoChannelSession refuses post_to_channel outside a Watchtower terminal
@@ -92,20 +94,58 @@ func cleanChannelText(text string) (string, error) {
 	return s, refusalAsValidation(err)
 }
 
-// channelSender is the calling terminal session of the bound workbench.
+// channelCaller is the calling terminal session (0 = none: no env var, or a
+// row that is gone). A terminal of another workbench is refused, never read
+// as "no terminal": it would see this workbench's posts as the owner does.
+func channelCaller(d *db.DB, workbenchID int64, sessionEnv func() string) (int64, error) {
+	id, ok := parseRowID(sessionEnv())
+	if !ok {
+		return 0, nil
+	}
+	s, err := d.GetTerminalSession(id)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("loading terminal session %d: %w", id, err)
+	}
+	if s.WorkbenchID.Int64 != workbenchID {
+		return 0, refusalAsValidation(&workbenchfolders.Refusal{Code: "foreign_session",
+			Detail: fmt.Sprintf("terminal session %d belongs to another workbench; channels are this workbench's only.", id)})
+	}
+	return id, nil
+}
+
+// channelSender is the calling terminal session of the bound workbench, which
+// a post needs.
 func channelSender(ctx context.Context, d *db.DB, b Binding, sessionEnv func() string) (int64, error) {
 	p, err := workbenchOf(ctx, d, b)
 	if err != nil {
 		return 0, err
 	}
-	session, err := terminalSessionOf(d, p.ID, sessionEnv)
+	session, err := channelCaller(d, p.ID, sessionEnv)
 	if err != nil {
 		return 0, err
 	}
-	if !session.Valid {
+	if session == 0 {
 		return 0, errNoChannelSession
 	}
-	return session.Int64, nil
+	return session, nil
+}
+
+// readBounds refuses a since_id or limit outside its range; it runs in
+// Execute, as the MCP path skips Validate.
+func readBounds(a readChannelArgs) error {
+	bad := func(detail string) error {
+		return refusalAsValidation(&workbenchfolders.Refusal{Code: "invalid_argument", Detail: detail})
+	}
+	if a.SinceID != nil && *a.SinceID < 0 {
+		return bad("since_id must be 0 or more.")
+	}
+	if a.Limit != nil && (*a.Limit < 1 || *a.Limit > agentbus.MaxLimit) {
+		return bad(fmt.Sprintf("limit must be 1 to %d.", agentbus.MaxLimit))
+	}
+	return nil
 }
 
 // NewReadChannel reads the posts of this workbench's channels (spec
@@ -126,25 +166,23 @@ func NewReadChannel(sessionEnv func() string) *Tool {
 			if err := decodeStrict(raw, &a); err != nil {
 				return err
 			}
-			if a.SinceID < 0 {
-				return &ValidationError{Msg: "since_id: must not be negative"}
-			}
-			if a.Limit < 0 {
-				return &ValidationError{Msg: "limit: must not be negative"}
-			}
-			return nil
+			return readBounds(a)
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a readChannelArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding read_channel args: %w", err)
 			}
+			if err := readBounds(a); err != nil {
+				return nil, err
+			}
 			p, err := workbenchOf(ctx, d, call.Binding)
 			if err != nil {
 				return nil, err
 			}
-			// No session (a caller outside a terminal) reads without a cursor.
-			session, err := terminalSessionOf(d, p.ID, sessionEnv)
+			// No session (a caller outside a terminal) reads without a cursor;
+			// a terminal of another workbench is refused.
+			session, err := channelCaller(d, p.ID, sessionEnv)
 			if err != nil {
 				return nil, err
 			}
@@ -156,7 +194,11 @@ func NewReadChannel(sessionEnv func() string) *Tool {
 				}
 				ch = &c
 			}
-			res, err := agentbus.Read(ctx, d, p.ID, session.Int64, ch, a.SinceID, a.Limit)
+			limit := 0
+			if a.Limit != nil {
+				limit = *a.Limit
+			}
+			res, err := agentbus.Read(ctx, d, p.ID, session, ch, a.SinceID, limit)
 			if err != nil {
 				return nil, err
 			}

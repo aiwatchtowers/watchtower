@@ -83,3 +83,33 @@ func TestChannelTools_ReadWithoutASessionMovesNoCursor(t *testing.T) {
 	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM channel_cursors`).Scan(&n))
 	assert.Zero(t, n)
 }
+
+func TestChannelTools_ForeignWorkbenchTerminalIsRefused(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	foreign := seedTerminalSession(t, fx.d, fx.b)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(foreign, 10))
+	_, err := proposeIn(t, reg, fx.a, "post_to_channel", `{"channel":"bench","text":"x","reason":"r"}`)
+	assert.Contains(t, refusal(t, err), "foreign_session")
+	_, err = reg.CallRead(t.Context(), "read_channel", json.RawMessage(`{}`), directBinding(fx.a))
+	require.Error(t, err)
+	assert.Contains(t, refusal(t, err), "foreign_session")
+}
+
+func TestChannelTools_BoundsAreRefusedOnTheReadPath(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	writer := seedTerminalSession(t, fx.d, fx.a)
+	reader := seedTerminalSession(t, fx.d, fx.a)
+	mustApply(t, askRegistry(t, fx.d, strconv.FormatInt(writer, 10)), fx.a, "post_to_channel",
+		`{"channel":"bench","text":"x","reason":"r"}`)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(reader, 10))
+	for _, args := range []string{`{"limit":-1}`, `{"limit":0}`, `{"limit":101}`, `{"since_id":-3}`} {
+		_, err := reg.CallRead(t.Context(), "read_channel", json.RawMessage(args), directBinding(fx.a))
+		require.Error(t, err, args)
+		assert.Contains(t, refusal(t, err), "invalid_argument: ", args)
+	}
+	var n int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM channel_cursors`).Scan(&n))
+	assert.Zero(t, n, "a refused read moves no cursor")
+	// An explicit since_id 0 is accepted and replays.
+	assert.Contains(t, callReadIn(t, reg, fx.a, "read_channel", `{"channel":"bench","since_id":0}`), `"posts":[{`)
+}

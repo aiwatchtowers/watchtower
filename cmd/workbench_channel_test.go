@@ -90,3 +90,21 @@ func noSessionEnv(t *testing.T) {
 	t.Setenv(terminalSessionEnv, "x")
 	require.NoError(t, os.Unsetenv(terminalSessionEnv))
 }
+
+func TestChannelCLI_SinceZeroAndWrappedJSON(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	a := insertCodexSession(t, database, wb)
+	w := strconv.FormatInt(wb, 10)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(a, 10))
+	_, err = runChannel(t, "note", "post", "--workbench", w, "--channel", "bench", "--text-stdin")
+	require.NoError(t, err)
+	noSessionEnv(t)
+	out, err := runChannel(t, "", "read", "--workbench", w, "--channel", "bench", "--since-id", "0", "--json")
+	require.NoError(t, err)
+	var res agentbus.ReadResult
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	require.Len(t, res.Posts, 1, "an explicit --since-id 0 replays")
+	assert.Contains(t, res.Posts[0].Text, "another agent of this workbench, not the owner]\nnote")
+}

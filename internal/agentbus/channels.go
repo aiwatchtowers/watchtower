@@ -119,8 +119,8 @@ func ParseChannel(ctx context.Context, q db.Querier, workbenchID int64, name str
 // and returns the post's id. The text is cleaned as a message is (control
 // characters stripped, at most 4000 runes, forged prefixes quoted); empty and
 // too_long are refusals. Posting to a group joins it: the poster gets a
-// cursor there at its own post, so only later posts of others count as
-// unread. The post and the cursor are one transaction.
+// cursor there at 0, so the group's whole history (retention) is unread to
+// it, its own posts aside. The post and the cursor are one transaction.
 func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Channel, text string, now time.Time) (int64, error) {
 	body, err := sessionmsg.Clean(text)
 	if err != nil {
@@ -145,9 +145,9 @@ func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Chan
 		return 0, fmt.Errorf("reading the channel post id: %w", err)
 	}
 	if ch.IsGroup() && fromSession > 0 {
-		// Joined by posting; a cursor already there is kept (DO NOTHING).
-		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)
-			ON CONFLICT(session_id, channel) DO NOTHING`, fromSession, ch.Name, id); err != nil {
+		// Joined by posting, at 0; a cursor already there is kept (DO NOTHING).
+		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, 0)
+			ON CONFLICT(session_id, channel) DO NOTHING`, fromSession, ch.Name); err != nil {
 			return 0, fmt.Errorf("joining the group: %w", err)
 		}
 	}
@@ -162,16 +162,24 @@ func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Chan
 const unreadSQL = `FROM channel_posts p LEFT JOIN terminal_sessions s ON s.id = p.from_session_id AND s.` + db.NotDeletingSQL + `
 	WHERE p.workbench_id = ?1 AND p.channel = ?2 AND p.id > ?3 AND (?4 = 0 OR COALESCE(p.from_session_id, 0) != ?4)`
 
+// afterReadSnapshot is a test seam: it runs between Read's snapshot and the
+// cursor write (where a merge's rewind can commit).
+var afterReadSnapshot func()
+
 // Read returns posts of the workbench oldest first. With ch it is that
 // channel; without, the unread posts of the session's home channels plus the
-// list of the workbench's groups. Without sinceID the reader's cursor of each
-// channel it got posts from moves to the last post returned — never back
-// (the further cursor wins a race) — and its own posts are skipped; with
-// sinceID it is a re-read of every post after that id and no cursor moves.
-// sessionID 0 (the CLI outside a session) moves no cursor either. Reading a
-// group joins it. limit is 1..MaxLimit (DefaultLimit when 0); More says
-// posts remain.
-func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Channel, sinceID int64, limit int) (ReadResult, error) {
+// list of the workbench's groups. Without since the reader's cursor of each
+// channel it got posts from moves to the last post returned and its own posts
+// are skipped; with since (even 0) it is a re-read of every post after that
+// id and no cursor moves. A cursor never moves back, and it is written only
+// if it was not lowered since the read started (a merge's rewind wins over a
+// read that began before it); of two concurrent reads the further cursor
+// wins. A session with no cursor on the bench channel is unread only posts
+// newer than the session itself; a group it has no cursor on is unread from
+// its start. sessionID 0 (the CLI outside a session) moves no cursor either.
+// Reading a group joins it. limit is 1..MaxLimit (DefaultLimit when 0); More
+// says posts remain.
+func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Channel, since *int64, limit int) (ReadResult, error) {
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
@@ -186,10 +194,18 @@ func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Chann
 		}
 	}
 	out := ReadResult{Posts: []ChannelPost{}}
+	starts := map[string]int64{}
 	for _, c := range chans {
-		after, own, err := readStart(ctx, d, sessionID, c.Name, sinceID)
-		if err != nil {
-			return ReadResult{}, err
+		var after, own int64
+		switch {
+		case since != nil:
+			after = *since
+		case sessionID > 0:
+			pt, err := readPoint(ctx, d, workbenchID, sessionID, c.Name)
+			if err != nil {
+				return ReadResult{}, err
+			}
+			after, own, starts[c.Name] = pt.after, sessionID, pt.stored
 		}
 		posts, err := channelPosts(ctx, d, workbenchID, c.Name, after, own, limit+1)
 		if err != nil {
@@ -208,38 +224,45 @@ func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Chann
 		}
 		out.Groups = groups
 	}
-	if sessionID > 0 && sinceID == 0 {
-		if err := moveCursors(ctx, d, sessionID, chans, out.Posts); err != nil {
+	if sessionID > 0 && since == nil {
+		if afterReadSnapshot != nil {
+			afterReadSnapshot()
+		}
+		if err := moveCursors(ctx, d, sessionID, chans, out.Posts, starts); err != nil {
 			return ReadResult{}, err
 		}
 	}
 	return out, nil
 }
 
-// readStart is the id a channel is read after and the session whose own
-// posts are skipped (0 = none skipped).
-func readStart(ctx context.Context, q db.Querier, sessionID int64, channel string, sinceID int64) (after, skipSession int64, err error) {
-	if sinceID > 0 {
-		return sinceID, 0, nil
-	}
-	if sessionID <= 0 {
-		return 0, 0, nil
-	}
-	after, err = cursorOf(ctx, q, sessionID, channel)
-	return after, sessionID, err
-}
+// point is where a session reads a channel from: after is the id its unread
+// posts follow, stored the cursor row's last_id (0 = no row).
+type point struct{ after, stored int64 }
 
-func cursorOf(ctx context.Context, q db.Querier, sessionID int64, channel string) (int64, error) {
+// readPoint is the session's read point on a channel. With a cursor it is the
+// cursor. Without one a group reads from its start, and the bench channel
+// from the session's own creation: only posts made before it (an earlier second) are left read.
+func readPoint(ctx context.Context, q db.Querier, workbenchID, sessionID int64, channel string) (point, error) {
 	var last int64
 	err := q.QueryRowContext(ctx, `SELECT last_id FROM channel_cursors WHERE session_id = ? AND channel = ?`,
 		sessionID, channel).Scan(&last)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+	if err == nil {
+		return point{after: last, stored: last}, nil
 	}
-	if err != nil {
-		return 0, fmt.Errorf("reading the cursor of %s: %w", channel, err)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return point{}, fmt.Errorf("reading the cursor of %s: %w", channel, err)
 	}
-	return last, nil
+	if channel != BenchChannel {
+		return point{}, nil
+	}
+	var floor int64
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(p.id), 0) FROM channel_posts p
+		WHERE p.workbench_id = ? AND p.channel = ? AND p.created_at <
+			(SELECT created_at FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL+`)`,
+		workbenchID, BenchChannel, sessionID).Scan(&floor); err != nil {
+		return point{}, fmt.Errorf("reading the start of the bench channel: %w", err)
+	}
+	return point{after: floor}, nil
 }
 
 func channelPosts(ctx context.Context, q db.Querier, workbenchID int64, channel string, after, skipSession int64, n int) ([]ChannelPost, error) {
@@ -264,9 +287,12 @@ func channelPosts(ctx context.Context, q db.Querier, workbenchID int64, channel 
 }
 
 // moveCursors moves the session's cursor of each channel in chans to the last
-// returned post of it (max with what is stored, so a concurrent read that got
-// further keeps its cursor); a group with no post returned is still joined.
-func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel, returned []ChannelPost) error {
+// returned post of it. starts is each cursor's value when the read began
+// (absent = 0): a cursor is written only while it is still at least that, so a
+// rewind that lowered it in between is kept; max with what is stored, so a
+// concurrent read that got further keeps its cursor. A group with no post
+// returned is still joined.
+func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel, returned []ChannelPost, starts map[string]int64) error {
 	last := map[string]int64{}
 	for _, p := range returned {
 		last[p.Channel] = max(last[p.Channel], p.ID)
@@ -282,8 +308,8 @@ func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)
-			ON CONFLICT(session_id, channel) DO UPDATE SET last_id = max(last_id, excluded.last_id)`,
-			sessionID, c.Name, id); err != nil {
+			ON CONFLICT(session_id, channel) DO UPDATE SET last_id = max(last_id, excluded.last_id) WHERE last_id >= ?`,
+			sessionID, c.Name, id, starts[c.Name]); err != nil {
 			return fmt.Errorf("moving the cursor of %s: %w", c.Name, err)
 		}
 	}
@@ -357,12 +383,12 @@ func HintLine(ctx context.Context, q db.Querier, workbenchID, sessionID int64) (
 	}
 	var items []string
 	for _, c := range chans {
-		after, err := cursorOf(ctx, q, sessionID, c.Name)
+		pt, err := readPoint(ctx, q, workbenchID, sessionID, c.Name)
 		if err != nil {
 			return "", err
 		}
 		var n int
-		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) `+unreadSQL, workbenchID, c.Name, after, sessionID).Scan(&n); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) `+unreadSQL, workbenchID, c.Name, pt.after, sessionID).Scan(&n); err != nil {
 			return "", fmt.Errorf("counting the unread posts of %s: %w", c.Name, err)
 		}
 		if n > 0 {

@@ -259,25 +259,26 @@ func planCodexSessionStart(stored sql.NullString, ev hookEvent) sessionStartPlan
 // record: no input, a missing or non-UUID session id, a stale start (one
 // stderr line names a start dropped for another stored id). Never
 // panics: the brief is printed after it whatever it returns.
-func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB, row db.TerminalSession) (err error) {
+func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB, row db.TerminalSession) (source string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
+			source, err = "", fmt.Errorf("panic: %v", r)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartInputWait)
 	ev, err := readHookEvent(ctx, stdin, hookStdinLimit, agentkind.Codex)
 	cancel()
 	if errors.Is(err, io.EOF) {
-		return nil // a manual run with stdin closed
+		return "", nil // a manual run with stdin closed
 	}
 	if err != nil {
-		return fmt.Errorf("reading the hook input: %w", err)
+		return "", fmt.Errorf("reading the hook input: %w", err)
 	}
+	source = codexSessionSource(ev)
 	if planCodexSessionStart(row.ClaudeSessionID, ev) == sessionStartNone {
 		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+codexSessionSource(ev)+")")
 	}
-	return applyCodexSessionStart(database, row, ev)
+	return source, applyCodexSessionStart(database, row, ev)
 }
 
 // applyCodexSessionStart makes planCodexSessionStart's writes on row: the id

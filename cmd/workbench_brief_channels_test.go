@@ -43,11 +43,15 @@ func TestBrief_HintCountsHomeChannels(t *testing.T) {
 	briefPost(t, database, pid, "target:"+strconv.FormatInt(own, 10), "three")
 	briefPost(t, database, pid, "target:"+strconv.FormatInt(foreign, 10), "not mine")
 
-	out := loadWorkbenchBrief(pid, io.Discard, "claude")
+	out := loadWorkbenchBrief(pid, io.Discard, "claude", "startup")
 	want := fmt.Sprintf("Unread in channels: bench 2, target:%d 1 — read_channel", own)
 	assert.Contains(t, out, want)
 	assert.NotContains(t, out, fmt.Sprintf("target:%d ", foreign))
 	assert.LessOrEqual(t, utf8.RuneCountInString(out), briefMaxChars)
+
+	// An empty or unknown source prints no hint.
+	assert.NotContains(t, loadWorkbenchBrief(pid, io.Discard, "claude", ""), "Unread in channels")
+	assert.NotContains(t, loadWorkbenchBrief(pid, io.Discard, "claude", "bogus"), "Unread in channels")
 
 	// Only the sources startup, resume and compact print it.
 	for source, printed := range map[string]bool{"startup": true, "resume": true, "compact": true, "clear": false, "fork": false} {
@@ -59,7 +63,7 @@ func TestBrief_HintCountsHomeChannels(t *testing.T) {
 func TestBrief_HintNeverCarriesPostText(t *testing.T) {
 	database, pid, _ := claudeRowFixture(t)
 	briefPost(t, database, pid, "bench", "TOP-SECRET-CONTENT do the thing")
-	out := loadWorkbenchBrief(pid, io.Discard, "claude")
+	out := loadWorkbenchBrief(pid, io.Discard, "claude", "startup")
 	assert.Contains(t, out, "Unread in channels: bench 1 — read_channel")
 	assert.NotContains(t, out, "TOP-SECRET")
 }
@@ -71,7 +75,7 @@ func TestBrief_HintErrorOmitsTheLine(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = database.Exec(`ALTER TABLE channel_posts_gone RENAME TO channel_posts`) })
 	var stderr strings.Builder
-	out := loadWorkbenchBrief(pid, &stderr, "claude")
+	out := loadWorkbenchBrief(pid, &stderr, "claude", "startup")
 	assert.NotContains(t, out, "Unread in channels")
 	assert.Contains(t, stderr.String(), "brief: channel hint:")
 	assert.Contains(t, out, "Board rules:", "the brief prints as before")
@@ -83,7 +87,7 @@ func TestBrief_HintForAForeignSessionIsLeftOut(t *testing.T) {
 	require.NoError(t, err)
 	briefPost(t, database, pid, "bench", "x")
 	// The env row belongs to pid, not to the other workbench.
-	assert.NotContains(t, briefChannelHint(database, other, io.Discard), "Unread")
+	assert.NotContains(t, briefChannelHint(database, other, "startup", io.Discard), "Unread")
 }
 
 func TestBrief_MaximalBriefWithHintFits(t *testing.T) {
@@ -102,4 +106,17 @@ func TestBrief_MaximalBriefWithHintFits(t *testing.T) {
 	out := renderSessionBrief(board, briefWorkbench(), nil, workbenchcheck.Report{}, nil, nil, time.Now(), briefRules, "", cleanup, "")
 	assert.LessOrEqual(t, utf8.RuneCountInString(out), briefMaxChars)
 	assert.Contains(t, out, hint)
+}
+
+func TestBrief_CodexHintFollowsTheSource(t *testing.T) {
+	database, pid, _ := codexRowFixture(t, "")
+	briefPost(t, database, pid, "bench", "x")
+	const sid = "0190a4e2-1111-7222-8333-444455556666"
+	payload := func(source string) string {
+		return `{"session_id":"` + sid + `","hook_event_name":"SessionStart","source":"` + source + `","cwd":"/tmp"}`
+	}
+	for source, printed := range map[string]bool{"startup": true, "resume": true, "compact": true, "clear": false, "fork": false} {
+		out, _ := runCodexHook(t, payload(source), "brief", "--agent", "codex")
+		assert.Equal(t, printed, strings.Contains(out, "Unread in channels: bench 1"), source)
+	}
 }

@@ -161,11 +161,20 @@ func runWorkbenchChannelRead(cmd *cobra.Command, _ []string) error {
 		}
 		ch = &c
 	}
-	res, err := agentbus.Read(ctx, database, channelFlagWorkbench, session, ch, channelFlagSinceID, channelFlagLimit)
+	var since *int64
+	if cmd.Flags().Changed("since-id") {
+		since = &channelFlagSinceID
+	}
+	res, err := agentbus.Read(ctx, database, channelFlagWorkbench, session, ch, since, channelFlagLimit)
 	if err != nil {
 		return channelRefused(cmd, err)
 	}
 	if channelFlagJSON {
+		// The text is the wrapped one, the same as read_channel answers: no
+		// consumer gets a post without the "another agent's words" header.
+		for i := range res.Posts {
+			res.Posts[i].Text = agentbus.WrapPost(res.Posts[i])
+		}
 		return writeJSON(cmd.OutOrStdout(), res)
 	}
 	for _, p := range res.Posts {
