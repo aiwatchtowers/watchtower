@@ -143,7 +143,7 @@ extension AppState {
     }
 
     private var backgroundAIReleaseNotesPending: Bool {
-        !updateService.isWhatsNewSettled || updateService.installedRelease != nil
+        !updateService.isWhatsNewSettled || updateService.installedRelease != nil || updateService.heldWhatsNewVersion != nil
     }
 
     /// The upgrade sheet's eligibility read fresh: release notes, config

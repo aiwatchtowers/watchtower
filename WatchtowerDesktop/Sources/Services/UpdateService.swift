@@ -499,6 +499,7 @@ final class UpdateService {
     /// the next launch.
     func showWhatsNewIfUpdated(currentVersion: String = Constants.appVersion) async {
         guard updatesSupported else { return }
+        heldWhatsNewVersion = nil
         // A held pass is not settled: its window is still to come.
         var held = false
         defer { if !held { whatsNewPassReturned = true } }

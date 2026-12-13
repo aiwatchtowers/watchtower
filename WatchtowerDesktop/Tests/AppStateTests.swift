@@ -1494,6 +1494,22 @@ final class AppStateTests: XCTestCase {
         return appState
     }
 
+    /// The offer waits while the welcome tour covers the main window and
+    /// comes up once it closes.
+    func testFeatureSuggestionWaitsWhileTourShown() async throws {
+        let appState = AppState.isolated(featuresRunner: LiveFeaturesRunner(disabled: ["stream-digests", "next-step"]))
+        appState.databaseManager = dbManager
+        await appState.refreshConnectedSources()
+        appState.openWelcomeTour()
+        try await dbManager.dbPool.write { db in _ = try TestDatabase.insertJiraAccount(db) }
+        await appState.refreshConnectedSources()
+        await appState.featureSuggestionCheck?.value
+        XCTAssertFalse(appState.featureSuggestion.isEmpty, "the offer is waiting")
+        XCTAssertFalse(appState.showsFeatureSuggestion, "never over the tour")
+        appState.closeWelcomeTour(dontShowAgain: false)
+        XCTAssertTrue(appState.showsFeatureSuggestion)
+    }
+
     /// The restart fails after the enables: the offer stays with the error;
     /// a retry finds everything on, only restarts, and closes the offer.
     func testRetryAfterAFailedRestartOnlyRestarts() async throws {

@@ -12,9 +12,16 @@ package struct WelcomeTourPresenter {
     /// open. `consentPending`: the background AI consent sheet is open or
     /// still due. `closedThisLaunch`: the tour was closed earlier this
     /// launch (kept in memory only, so the next launch shows it again).
+    /// `otherPromptShown`: another prompt over the main window is up or due
+    /// (the calendar reconnect popup).
     package static func shouldAutoShow(
-        dismissed: Bool, needsOnboarding: Bool, whatsNewSettled: Bool, consentPending: Bool, closedThisLaunch: Bool
+        dismissed: Bool,
+        needsOnboarding: Bool,
+        whatsNewSettled: Bool,
+        consentPending: Bool,
+        closedThisLaunch: Bool,
+        otherPromptShown: Bool = false
     ) -> Bool {
-        !dismissed && !needsOnboarding && whatsNewSettled && !consentPending && !closedThisLaunch
+        !dismissed && !needsOnboarding && whatsNewSettled && !consentPending && !closedThisLaunch && !otherPromptShown
     }
 }

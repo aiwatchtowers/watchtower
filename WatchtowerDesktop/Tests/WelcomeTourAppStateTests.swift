@@ -159,6 +159,44 @@ final class WelcomeTourAppStateTests: XCTestCase {
         XCTAssertFalse(state.isWelcomeTourShown)
     }
 
+    /// A revoked, unanswered Google auth makes the calendar reconnect popup
+    /// due; the view model reads it from the database on its own load.
+    private func calendarReconnectDue(_ state: AppState) async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        try await manager.dbPool.write { db in
+            _ = try TestDatabase.insertGoogleAccount(
+                db, email: "owner@example.com", calendarEnabled: true, status: "revoked",
+                createdAt: ISO8601DateFormatter().string(from: Date()))
+        }
+        state.initCalendar(dbPool: manager.dbPool)
+        let calendar = try XCTUnwrap(state.calendarViewModel)
+        addTeardownBlock { await calendar.stopObserving() }
+        let deadline = Date().addingTimeInterval(60)
+        while !calendar.reconnectDue, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(calendar.reconnectDue)
+    }
+
+    func testCalendarReconnectWaitsWhileTourShown() async throws {
+        let state = try appState()
+        state.openWelcomeTour()
+        try await calendarReconnectDue(state)
+        XCTAssertFalse(state.showsCalendarReconnect, "never over the tour")
+        state.closeWelcomeTour(dontShowAgain: false)
+        XCTAssertTrue(state.showsCalendarReconnect)
+    }
+
+    func testTourDoesNotAutoShowOverCalendarReconnect() async throws {
+        let state = try appState()
+        await settleWhatsNew(state)
+        try await calendarReconnectDue(state)
+        XCTAssertTrue(state.showsCalendarReconnect)
+        state.evaluateWelcomeTourAutoShow()
+        XCTAssertFalse(state.isWelcomeTourShown)
+        state.openWelcomeTour()
+        XCTAssertFalse(state.isWelcomeTourShown, "Help does not cover it either")
+    }
+
     func testHelpMidWorkKeepsSelection() throws {
         let state = try appState()
         state.selectedDestination = .workbench

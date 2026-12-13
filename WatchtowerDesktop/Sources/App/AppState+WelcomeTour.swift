@@ -24,6 +24,8 @@ extension AppState {
         let needsOnboarding: Bool
         let whatsNewSettled: Bool
         let consentPending: Bool
+        /// The calendar reconnect popup is up or due.
+        let calendarReconnectDue: Bool
     }
 
     var welcomeTourAutoShowInputs: WelcomeTourAutoShowInputs {
@@ -31,19 +33,26 @@ extension AppState {
             needsOnboarding: needsOnboarding,
             whatsNewSettled: updateService.isWhatsNewSettled && updateService.installedRelease == nil,
             consentPending: isBackgroundAIConsentPresented || upgradeSheetDue()
-                || backgroundAIConsentSheet.showsConfigError || backgroundAIConsentSheet.showsCatalogRetry
+                || backgroundAIConsentSheet.showsConfigError || backgroundAIConsentSheet.showsCatalogRetry,
+            calendarReconnectDue: calendarViewModel?.reconnectDue == true
         )
     }
+
+    /// The calendar reconnect popup: due, and never over the welcome tour
+    /// (it comes up once the tour closes).
+    var showsCalendarReconnect: Bool { calendarViewModel?.reconnectDue == true && !isWelcomeTourShown }
 
     /// Menu commands that act on the main window are off while the tour
     /// covers it (Welcome to Watchtower, Quit, Settings and Quick Capture stay on).
     var mainCommandsEnabled: Bool { !isWelcomeTourShown }
 
-    /// Help → Welcome to Watchtower is off only while the consent sheet or
-    /// one of its alerts is up: the tour never covers a prompt on screen.
+    /// Help → Welcome to Watchtower is off while another prompt is up (the
+    /// consent sheet or its alerts, What's New, the calendar reconnect
+    /// popup): the tour never covers a prompt on screen.
     var canOpenWelcomeTour: Bool {
         !isBackgroundAIConsentPresented && !backgroundAIConsentSheet.showsConfigError
-            && !backgroundAIConsentSheet.showsCatalogRetry
+            && !backgroundAIConsentSheet.showsCatalogRetry && updateService.installedRelease == nil
+            && calendarViewModel?.reconnectDue != true
     }
 
     /// Opens the tour when the rule says so; called on reaching the main
@@ -56,7 +65,8 @@ extension AppState {
             needsOnboarding: inputs.needsOnboarding,
             whatsNewSettled: inputs.whatsNewSettled,
             consentPending: inputs.consentPending,
-            closedThisLaunch: welcomeTour.closedThisLaunch
+            closedThisLaunch: welcomeTour.closedThisLaunch,
+            otherPromptShown: inputs.calendarReconnectDue
         ) else { return }
         setWelcomeTourShown(true)
     }

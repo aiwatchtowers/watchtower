@@ -27,6 +27,13 @@ final class WelcomeTourPresenterTests: XCTestCase {
         XCTAssertFalse(autoShow(consentPending: true))
     }
 
+    func testWaitsForAnotherPromptOnScreen() {
+        XCTAssertFalse(WelcomeTourPresenter.shouldAutoShow(
+            dismissed: false, needsOnboarding: false, whatsNewSettled: true, consentPending: false,
+            closedThisLaunch: false, otherPromptShown: true
+        ))
+    }
+
     func testClosedThisLaunchHidesUntilNextLaunch() {
         XCTAssertFalse(autoShow(closedThisLaunch: true))
     }
