@@ -480,6 +480,69 @@ func TestBrowserMCPServeClientGoneWithABlockedCall(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "the server closed and its output dir went")
 }
 
+// Bad input on stdin with a call blocked: the SDK's read loop stops on it,
+// and the blocked call ends too, so the server closes (fix round 5, item
+// 1). Without that the SDK waits for the call for ever.
+func TestBrowserMCPServeBadInputWithABlockedCall(t *testing.T) {
+	for name, garbage := range map[string]string{
+		"not JSON":      "this is not json\n",
+		"not a message": "{\"x\":1}\n",
+		"a batch":       "[{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":99}]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			database, _, _, getenv, cwd := browserServerFixture(t)
+			entered := make(chan struct{})
+			prevReq := browserRequirements
+			browserRequirements = func(ctx context.Context) error {
+				close(entered)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			t.Cleanup(func() { browserRequirements = prevReq })
+			p := newBrowserStdio(t)
+			done := make(chan error, 1)
+			go func() {
+				done <- serveMCPBrowser(context.Background(), database, getenv, cwd, p.in, p.out, &bytes.Buffer{})
+			}()
+			cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), p.client(), nil)
+			require.NoError(t, err)
+			callCtx, cancelCall := context.WithCancel(context.Background())
+			t.Cleanup(cancelCall)
+			go func() {
+				_, _ = cs.CallTool(callCtx, &mcpsdk.CallToolParams{Name: "browser_open",
+					Arguments: map[string]any{"domains": []string{"example.com"}, "reason": "docs"}})
+			}()
+			<-entered
+			_, err = p.clientOut.Write([]byte(garbage))
+			require.NoError(t, err)
+			<-done
+		})
+	}
+}
+
+// The reader hands the SDK each valid message on its own line, so two
+// messages run together still read as two; bad input ends the calls once
+// and every later read repeats the error.
+func TestReadEndReaderFrames(t *testing.T) {
+	ended := 0
+	in := io.NopCloser(strings.NewReader(
+		`{"jsonrpc":"2.0","method":"ping","id":1}{"jsonrpc":"2.0","method":"ping","id":2}` + " oops"))
+	r := newReadEndReader(in, func() { ended++ })
+	var got bytes.Buffer
+	_, err := io.Copy(&got, r)
+	require.Error(t, err)
+	assert.Equal(t, `{"jsonrpc":"2.0","method":"ping","id":1}`+"\n"+`{"jsonrpc":"2.0","method":"ping","id":2}`+"\n", got.String())
+	assert.Equal(t, 1, ended)
+	_, err2 := r.Read(make([]byte, 8))
+	assert.Equal(t, err, err2)
+	assert.Equal(t, 1, ended)
+
+	r = newReadEndReader(io.NopCloser(strings.NewReader("")), func() { ended++ })
+	_, err = r.Read(make([]byte, 8))
+	assert.ErrorIs(t, err, io.EOF)
+	assert.Equal(t, 2, ended)
+}
+
 // blockingChild is a fake browser child: every call blocks until its ctx
 // ends; Stop is recorded.
 type blockingChild struct {

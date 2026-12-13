@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -192,8 +193,8 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 	// Close waits for in-flight handlers, so a call blocked in the browser
 	// would keep Run, and srv.Close below, from ever running after a
 	// shutdown or the client leaving: each handler's ctx also ends with
-	// callsCtx, which ends with the serve ctx and on stdin's first read
-	// error (EOF: the client gone).
+	// callsCtx, which ends with the serve ctx and when stdin stops for good
+	// (EOF: the client gone; or bad input that ends the SDK's read loop).
 	callsCtx, endCalls := context.WithCancel(ctx)
 	defer endCalls()
 	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower-browser", Title: "Watchtower agent browser", Version: Version}, nil)
@@ -213,24 +214,61 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 			return srv.Call(hctx, name, args), nil
 		})
 	}
-	return s.Run(ctx, &mcpsdk.IOTransport{Reader: readEndReader{ReadCloser: in, end: endCalls}, Writer: out})
+	return s.Run(ctx, &mcpsdk.IOTransport{Reader: newReadEndReader(in, endCalls), Writer: out})
 }
 
-// readEndReader calls end on its first read error: the client closed the
-// stream (EOF) or it broke. It wraps the stream under the SDK's own
-// connection, which stays as the SDK made it.
+// readEndReader frames stdin for the SDK and calls end when reading
+// stops for good. The SDK's read loop (go-sdk v1.6.1
+// internal/jsonrpc2/conn.go readIncoming) exits on any error from its
+// connection's Read: EOF, a JSON syntax error or trailing bytes from the
+// decoder (mcp/transport.go newIOConn), or a value that is no JSON-RPC
+// message (readBatch). It closes the connection only once no call is in
+// flight (conn.go updateInFlight), so a blocked call would keep it open
+// for ever, and no hook shows that exit before then. So this reader
+// decodes each value itself and hands the SDK only valid messages, one a
+// line. Its own error (EOF, a read error, bad JSON, a value
+// jsonrpc.DecodeMessage refuses, or a batch: a JSON array) calls end and
+// goes to the SDK, which then stops reading as well. Batches are refused
+// here for every protocol version (the SDK refuses them from 2025-06-18;
+// MCP clients do not send them).
 type readEndReader struct {
-	io.ReadCloser
-	end context.CancelFunc
+	in      io.ReadCloser
+	dec     *json.Decoder
+	end     context.CancelFunc
+	pending []byte
+	err     error
 }
 
-func (r readEndReader) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
-	if err != nil {
-		r.end()
-	}
-	return n, err
+func newReadEndReader(in io.ReadCloser, end context.CancelFunc) *readEndReader {
+	return &readEndReader{in: in, dec: json.NewDecoder(in), end: end}
 }
+
+func (r *readEndReader) Read(p []byte) (int, error) {
+	if len(r.pending) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+		var raw json.RawMessage
+		err := r.dec.Decode(&raw)
+		if err == nil && len(raw) > 0 && raw[0] == '[' {
+			err = errors.New("JSON-RPC batches are not accepted")
+		}
+		if err == nil {
+			_, err = jsonrpc.DecodeMessage(raw)
+		}
+		if err != nil {
+			r.err = err
+			r.end()
+			return 0, err
+		}
+		r.pending = append(raw, '\n')
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+func (r *readEndReader) Close() error { return r.in.Close() }
 
 // stdoutCloser is stdout for the transport: closing the connection leaves
 // the process's stdout open, as the SDK's StdioTransport does.

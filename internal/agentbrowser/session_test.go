@@ -1387,3 +1387,22 @@ func TestCloseAfterSigninFailureStillCloses(t *testing.T) {
 	res = ts.call(t, toolClose, nil)
 	assert.NotContains(t, resultText(res), "not saved", "reported once")
 }
+
+// A *Session from the launch seam gets NewLayer, so its scratch hold
+// reaches the session (the stop sweep spares the file a read is in); a
+// fake child gets a plain layer (fix round 5, item 2).
+func TestLayerForKeepsTheScratchHold(t *testing.T) {
+	opts := Options{OutputDir: t.TempDir()}
+	s := &Session{opts: opts}
+	l := layerFor(s, opts)
+	l.holdScratch("held.html")
+	s.mu.Lock()
+	got := s.scratch
+	s.mu.Unlock()
+	assert.Equal(t, "held.html", got)
+
+	f := &fakeBrowser{fakeChild: &fakeChild{}}
+	fl := layerFor(f, opts)
+	require.NotNil(t, fl.holdScratch)
+	fl.holdScratch("x") // no session to tell: a no-op
+}

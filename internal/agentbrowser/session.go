@@ -44,7 +44,8 @@ type Config struct {
 	// probe). Hosts' tests pass a fake.
 	Requirements func(ctx context.Context) error
 	// Launch starts a grant's browser; nil is Start. Hosts' tests pass a
-	// fake child (no Node, no Chrome).
+	// fake child (no Node, no Chrome). A *Session it returns gets the same
+	// layer as Start's (NewLayer: scratch files held).
 	Launch func(ctx context.Context, opts Options) (Child, error)
 }
 
@@ -147,23 +148,28 @@ func NewServer(cfg Config) (*Server, error) {
 	s.importFirefox = func(ctx context.Context, domains []string) (StorageState, error) {
 		return ImportFirefox(ctx, FirefoxDir(cfg.Home), domains)
 	}
+	start := cfg.Launch
+	if start == nil {
+		start = func(ctx context.Context, opts Options) (Child, error) { return Start(ctx, opts) }
+	}
 	s.launch = func(ctx context.Context, opts Options) (browser, *Layer, error) {
-		b, err := Start(ctx, opts)
+		c, err := start(ctx, opts)
 		if err != nil {
 			return nil, nil, err
 		}
-		return b, NewLayer(b), nil
-	}
-	if cfg.Launch != nil {
-		s.launch = func(ctx context.Context, opts Options) (browser, *Layer, error) {
-			c, err := cfg.Launch(ctx, opts)
-			if err != nil {
-				return nil, nil, err
-			}
-			return c, newLayer(c, opts.OutputDir, opts.Logger), nil
-		}
+		return c, layerFor(c, opts), nil
 	}
 	return s, nil
+}
+
+// layerFor is c's tool layer. A *Session (Start's, or one a Launch
+// returns) gets NewLayer, which keeps its scratch files held; any other
+// child (a test fake) has no scratch to hold.
+func layerFor(c Child, opts Options) *Layer {
+	if b, ok := c.(*Session); ok {
+		return NewLayer(b)
+	}
+	return newLayer(c, opts.OutputDir, opts.Logger)
 }
 
 func (s *Server) logf(format string, args ...any) {
