@@ -302,25 +302,28 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         let key = wiring.state.wrappedValue.key
         let sameDraft = syncedKey == .some(key)
         syncedKey = .some(key)
-        guard shown != display else { return }
-        // An outside write is applied once: a later display change under the same count is the field's own write
-        // (the over-limit link), whatever the marker still says.
+        // An outside write is taken once, even when it changes nothing the view shows: a later display change under
+        // the same count is the field's own write (the over-limit link), whatever the marker still says.
         let outside = appliedSerial == wiring.outsideSerial ? .none : wiring.outside
         appliedSerial = wiring.outsideSerial
+        guard shown != display else { return }
+        let before = view.selectedRange
         switch outside {
         case .append(let tail) where display == shown + tail && sameDraft:
             // A caret at the end follows the appended text (a picked mention, dictation); one elsewhere stays.
             let length = (shown as NSString).length
-            let before = view.selectedRange
             let after = before.location >= length ? NSRange(location: (display as NSString).length, length: 0) : before
             apply(display, selection: after, report: false) {
-                $0.undoAppend(to: shown, selection: before, from: display, selection: after)
+                $0.undoOutside(to: shown, selection: before, from: display, selection: after)
             }
         case .none where sameDraft:
             // The field's own write (the over-limit link taking a label out): undo puts back the text the view
-            // showed just before — the latest synced text, so never one from before an outside write.
+            // showed just before — the latest synced text, so never one from before an outside write — and the
+            // caret it had, so it never lands inside a label (typing there would break the chip).
             let end = NSRange(location: (display as NSString).length, length: 0)
-            apply(display, selection: end, report: false) { $0.replace(with: shown, selection: end, report: true) }
+            apply(display, selection: end, report: false) {
+                $0.undoOutside(to: shown, selection: before, from: display, selection: end)
+            }
         default:
             // Any other write (a send, a queued message, a refusal putting text back, a draft switch, an outside
             // rewrite) sets the text and clears the undo stack, as before (D12): the field cannot tell a send from
@@ -334,8 +337,8 @@ final class PhoneComposerEditor: NSObject, UITextViewDelegate, UITextDropDelegat
         }
     }
 
-    /// Undo of an outside append: the text and the caret from before it; redo brings both from after it back.
-    private func undoAppend(to shown: String, selection before: NSRange, from display: String, selection after: NSRange) {
+    /// Undo of a write `sync` applied: the text and the caret from before it; redo brings both from after it back.
+    private func undoOutside(to shown: String, selection before: NSRange, from display: String, selection after: NSRange) {
         apply(shown, selection: before, report: true) { $0.replace(with: display, selection: after, report: true) }
     }
 

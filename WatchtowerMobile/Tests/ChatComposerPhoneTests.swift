@@ -313,6 +313,74 @@ final class ChatComposerPhoneTests: XCTestCase {
         XCTAssertEqual(box.text, big + " @Anna ")
     }
 
+    /// Undo of the over-limit link's removal puts the caret back where it was before the removal, outside the label,
+    /// so typing there keeps the chip live; redo puts back the caret the removal left (fix round 4).
+    func testPhoneOverLimitAttachUndoRestoresCaret() async throws {
+        let box = Box()
+        let view = try host(box)
+        let big = (1...40).map { _ in String(repeating: "x", count: 1_000) }.joined(separator: "\n")
+        pasteChip(view, big)
+        let label = view.text ?? ""
+        let length = (label as NSString).length
+
+        box.text = big + " @Anna "
+        XCTAssertTrue(pump { view.text == label + " @Anna " })
+        let before = view.selectedRange
+        XCTAssertEqual(before, NSRange(location: length + 7, length: 0))
+
+        let wiring = try XCTUnwrap(try editor(view).wiring)
+        await ChatComposerField.attachOverLimit(state: wiring.state, bound: wiring.bound) { _, _ in true }
+        XCTAssertTrue(pump { view.text == " @Anna " }, view.text)
+        let removed = view.selectedRange
+
+        view.undoManager?.undo()
+        pump()
+        XCTAssertEqual(view.text, label + " @Anna ")
+        XCTAssertEqual(view.selectedRange, before, "the caret is back where it was, not inside the label")
+
+        view.undoManager?.redo()
+        pump()
+        XCTAssertEqual(view.text, " @Anna ")
+        XCTAssertEqual(view.selectedRange, removed)
+
+        view.undoManager?.undo()
+        pump()
+        view.insertText("!")
+        pump()
+        XCTAssertEqual(view.text, label + " @Anna !")
+        XCTAssertEqual(box.text, big + " @Anna !", "the label is still a live chip")
+    }
+
+    /// An outside write the view had nothing to apply for still uses up its count: a later change of the display
+    /// under that count is the field's own write, an undoable step, not that outside write again (fix round 4).
+    func testPhoneOutsideWriteWithNoVisibleChangeIsConsumed() throws {
+        final class StateBox { var state = ComposerFieldState(bound: "") }
+        let box = Box()
+        let view = try host(box)
+        pasteChip(view, log(20))
+        let label = "[Pasted text #1 +20 lines]"
+        XCTAssertEqual(view.text, label)
+
+        let editor = try editor(view)
+        let real = try XCTUnwrap(editor.wiring)
+        let states = StateBox()
+        states.state = real.state.wrappedValue
+        let state = Binding(get: { states.state }, set: { states.state = $0 })
+        let serial = real.outsideSerial &+ 1_000
+        // An outside write whose display is what the view shows already (the marker says rewrite).
+        editor.wiring = ComposerFieldWiring(state: state, bound: real.bound, outside: .replace(label),
+                                            inlinePastes: false, canAttach: true, outsideSerial: serial)
+        editor.sync()
+        XCTAssertEqual(view.text, label)
+
+        // The field's own write under the same count: the label leaves.
+        states.state.display = ""
+        editor.sync()
+        XCTAssertEqual(view.text, "")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.text, label, "the field's own write is undoable, not taken as the stale rewrite")
+    }
+
     /// An outside append (dictation) is one undo step that leaves the owner's typing undoable before it (carry 1).
     func testPhoneOutsideAppendIsUndoable() throws {
         let box = Box()
