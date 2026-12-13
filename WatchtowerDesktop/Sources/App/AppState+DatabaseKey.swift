@@ -52,7 +52,8 @@ struct DatabaseKeyRecovery {
     /// Home's recovery phrase card (AppState+RecoveryPhraseCard.swift): the
     /// card as last read, its per-install memory, and the sidecar read.
     var homeCard: RecoveryPhraseHomeCard?
-    var cardStore = RecoveryPhraseCardStore()
+    /// Tests' store; nil reads Home's defaults (`AppState.recoveryCardStore`).
+    var cardStore: RecoveryPhraseCardStore?
     /// Never the live workspace's under XCTest: a test that finishes
     /// onboarding on a plain AppState reads nothing of this Mac's.
     var readSidecar: @MainActor () -> DatabaseKeySidecar? = {

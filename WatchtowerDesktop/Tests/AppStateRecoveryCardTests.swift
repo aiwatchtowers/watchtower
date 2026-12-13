@@ -51,19 +51,19 @@ final class AppStateRecoveryCardTests: XCTestCase {
         let appState = makeAppState()
         sidecar = Self.sidecar(Self.keyA, .dev)
         await finishOnboarding(appState)
-        XCTAssertNil(appState.databaseKeyRecovery.cardStore.memory.eligibleKeyID, "dev never qualifies")
+        XCTAssertNil(appState.recoveryCardStore.memory.eligibleKeyID, "dev never qualifies")
         XCTAssertNil(appState.databaseKeyRecovery.homeCard)
 
         sidecar = Self.sidecar(Self.keyA)
         await finishOnboarding(appState)
-        XCTAssertEqual(appState.databaseKeyRecovery.cardStore.memory,
+        XCTAssertEqual(appState.recoveryCardStore.memory,
                        RecoveryPhraseCardMemory(eligibleKeyID: Self.keyA, dismissed: false))
         XCTAssertNotNil(appState.databaseKeyRecovery.homeCard, "shown on a new install")
 
         // A re-run of onboarding on the same key keeps a dismissed card dismissed.
         appState.dismissRecoveryPhraseCard()
         await finishOnboarding(appState)
-        XCTAssertEqual(appState.databaseKeyRecovery.cardStore.memory,
+        XCTAssertEqual(appState.recoveryCardStore.memory,
                        RecoveryPhraseCardMemory(eligibleKeyID: Self.keyA, dismissed: true))
         XCTAssertNil(appState.databaseKeyRecovery.homeCard)
     }
@@ -88,7 +88,7 @@ final class AppStateRecoveryCardTests: XCTestCase {
         file = .absent
         await finishOnboarding(appState)
         XCTAssertNotNil(appState.databaseKeyRecovery.homeCard, "a new key shows the card once more")
-        XCTAssertEqual(appState.databaseKeyRecovery.cardStore.memory,
+        XCTAssertEqual(appState.recoveryCardStore.memory,
                        RecoveryPhraseCardMemory(eligibleKeyID: Self.keyB, dismissed: false))
     }
 
@@ -105,8 +105,24 @@ final class AppStateRecoveryCardTests: XCTestCase {
         XCTAssertEqual(appState.settingsTab, .system)
         XCTAssertTrue(appState.databaseSettingsPrepareRequested)
         XCTAssertEqual(opens, 1)
-        XCTAssertTrue(appState.databaseKeyRecovery.cardStore.memory.dismissed)
+        XCTAssertTrue(appState.recoveryCardStore.memory.dismissed)
         XCTAssertNil(appState.databaseKeyRecovery.homeCard, "the card shows once")
+    }
+
+    /// Home's defaults hold the memory when no store is passed, and a
+    /// finish that records nothing writes nothing.
+    func testMemoryLivesInHomeDefaultsAndIsWrittenOnlyOnChange() async throws {
+        let appState = AppState.isolated()
+        let home = try XCTUnwrap(appState.homeDefaultsOverride)
+        appState.databaseKeyRecovery.readSidecar = { [weak self] in self?.sidecar }
+        sidecar = nil
+        await finishOnboarding(appState)
+        XCTAssertNil(home.object(forKey: RecoveryPhraseCardStore.dismissedKey), "plaintext: nothing written")
+        XCTAssertNil(home.object(forKey: RecoveryPhraseCardStore.eligibleKeyIDKey))
+
+        sidecar = Self.sidecar(Self.keyA)
+        await finishOnboarding(appState)
+        XCTAssertEqual(home.string(forKey: RecoveryPhraseCardStore.eligibleKeyIDKey), Self.keyA)
     }
 
     func testNotNowDismissesForThisKey() async {

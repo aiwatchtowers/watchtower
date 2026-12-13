@@ -8,6 +8,12 @@ extension AppState {
     /// Database section has not answered yet.
     var databaseSettingsPrepareRequested: Bool { databaseRecoveryCenter.prepareRequested }
 
+    /// The card's memory, in Home's defaults (`homeDefaultsOverride` in
+    /// tests, as Getting ready's), unless a test passes its own store.
+    var recoveryCardStore: RecoveryPhraseCardStore {
+        databaseKeyRecovery.cardStore ?? RecoveryPhraseCardStore(defaults: homeDefaultsOverride ?? .standard)
+    }
+
     /// Settings on its System tab; with `prepare`, the Database section
     /// opens the Prepare sheet once it has read its lines.
     func openDatabaseSettings(prepare: Bool) {
@@ -20,9 +26,11 @@ extension AppState {
     /// new key also clears an earlier Not Now; the same key changes
     /// nothing), then the card is read again.
     func recordRecoveryPhraseCardKey() {
-        var memory = databaseKeyRecovery.cardStore.memory
+        let store = recoveryCardStore
+        var memory = store.memory
         memory.record(databaseKeyRecovery.readSidecar())
-        databaseKeyRecovery.cardStore.memory = memory
+        // Written only when it changed: most finishes record nothing.
+        if memory != store.memory { store.memory = memory }
         refreshRecoveryPhraseCard()
     }
 
@@ -33,7 +41,7 @@ extension AppState {
         let recovery: RecoveryFileState = sidecar == nil ? .absent : databaseKeyRecovery.readFile()
         databaseKeyRecovery.homeCard = RecoveryPhraseHomeCard.make(
             sidecar: sidecar, recovery: recovery, onboardingDone: !needsOnboarding,
-            memory: databaseKeyRecovery.cardStore.memory)
+            memory: recoveryCardStore.memory)
     }
 
     /// Create Recovery Phrase…: the card shows once, then Settings opens on
@@ -45,7 +53,7 @@ extension AppState {
 
     /// Not Now: never again for this key.
     func dismissRecoveryPhraseCard() {
-        databaseKeyRecovery.cardStore.memory.dismissed = true
+        recoveryCardStore.memory.dismissed = true
         databaseKeyRecovery.homeCard = nil
     }
 
