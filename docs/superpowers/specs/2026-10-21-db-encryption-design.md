@@ -661,8 +661,9 @@ the owner made.
     data opens; a wrong phrase, not a phrase, a damaged file, a file from another `key_id`, a key that
     opens nothing, a crash mid-unlock, two unlockers at once, and replace (the old phrase stops working);
     the Go↔Swift recovery fixture (header rules and phrase normalization);
-  - the phrase on the pasteboard: written with the concealed type (`org.nspasteboard.ConcealedType`),
-    cleared after two minutes only if the pasteboard still holds it (its `changeCount` is unchanged), and
+  - the phrase on the pasteboard: written with the concealed type (`org.nspasteboard.ConcealedType`)
+    and kept to this Mac (`prepareForNewContents(with: .currentHostOnly)`, so Universal Clipboard never
+    carries it), cleared after two minutes only if the pasteboard still holds it (its `changeCount` is unchanged), and
     left alone if the owner copied something else meanwhile — tested with an injected pasteboard and
     clock, no real wait;
   - the `cache_size` measurement (§5.5): raw numbers on the board, the verdict in the feature note (O6);

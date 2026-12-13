@@ -170,14 +170,17 @@ final class DatabaseRecoveryCenter: ObservableObject {
 }
 
 /// `NSPasteboard.general` with the `org.nspasteboard.ConcealedType` marker
-/// (nspasteboard.org), which clipboard managers skip. No timer: the center
-/// clears it. Tests pass a private named pasteboard, never the owner's.
+/// (nspasteboard.org), which clipboard managers skip, and kept to this Mac
+/// (`.currentHostOnly`: Universal Clipboard never carries the phrase to
+/// another device). No timer: the center clears it. Tests pass a private
+/// named pasteboard, never the owner's.
 struct GeneralConcealedPasteboard: ConcealedPasteboard {
     static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     var board = NSPasteboard.general
 
     func write(_ string: String) -> Int {
+        board.prepareForNewContents(with: .currentHostOnly)
         board.declareTypes([.string, Self.concealedType], owner: nil)
         board.setString(string, forType: .string)
         board.setData(Data(), forType: Self.concealedType)
