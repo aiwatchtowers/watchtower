@@ -347,7 +347,7 @@ enum DesignShotCatalog {
             DesignShot(name: "launch-ambiguous-workspace", size: NSSize(width: 900, height: 560)) {
                 AnyView(AmbiguousWorkspaceView(candidates: ["acme", "acme-labs"]) {}.detailBackground())
             }
-        ] + DatabaseKeyShotFixtures.shots + [
+        ] + DatabaseKeyShotFixtures.shots + DatabaseSettingsShotFixtures.shots + [
             DesignShot(name: "connections-blocked", size: NSSize(width: 900, height: 520)) {
                 AnyView(HomeShotFixtures.connectionsBlocked().shotFrame().detailBackground())
             },

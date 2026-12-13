@@ -1,0 +1,139 @@
+import AppKit
+import Foundation
+import WatchtowerCore
+
+/// Settings → System → Database's actions (spec §5.8, §8.1): Prepare to move
+/// to a new Mac and Forget Recovery Phrase. Owned by `AppState`, so a phrase
+/// on screen survives closing Settings or its window: reopening shows the
+/// sheet again, and only Done drops it. Quitting drops it too; the file then
+/// holds a phrase nobody saw, and the sheet offers Replace.
+///
+/// Every write goes through the CLI (`RecoveryCLI`); Swift never writes the
+/// file or the Keychain. The phrase lives in `state` and, after Copy, on the
+/// pasteboard marked concealed until the two-minute clear.
+@MainActor
+final class DatabaseRecoveryCenter: ObservableObject {
+    /// How long a copied phrase may stay on the pasteboard.
+    static let pasteboardLifetime = Duration.seconds(120)
+
+    @Published private(set) var state = PrepareMoveModel.State.closed
+
+    /// The running create, kept so tests can await it.
+    private(set) var creating: Task<Void, Never>?
+    /// The pending two-minute clear, kept so tests can await it.
+    private(set) var pendingClear: Task<Void, Never>?
+
+    private let cli: any RecoveryCLI
+    private let pasteboard: any ConcealedPasteboard
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    init(
+        cli: any RecoveryCLI,
+        pasteboard: any ConcealedPasteboard,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.cli = cli
+        self.pasteboard = pasteboard
+        self.sleep = sleep
+    }
+
+    /// Prepare to move to a new Mac…: the intro, or the phrase still waiting
+    /// for Done.
+    func open(replacing: Bool) {
+        state.open(replacing: replacing)
+    }
+
+    /// Cancel on the intro, Close on an error, or the sheet dismissed: the
+    /// phrase and the running create stay.
+    func close() {
+        state.close()
+    }
+
+    /// Create (or Replace) Recovery Phrase: runs `db key recovery create`.
+    func create() {
+        guard state.start() else { return }
+        creating = Task { [cli] in
+            let result: Result<RecoveryCreateAnswer, RecoveryCLIError>
+            do {
+                result = .success(try await cli.create())
+            } catch let error as RecoveryCLIError {
+                result = .failure(error)
+            } catch {
+                result = .failure(.launch(error.localizedDescription))
+            }
+            self.state.finish(result)
+        }
+    }
+
+    /// Done: the phrase goes. A copy already on the pasteboard is still
+    /// cleared by its own timer.
+    func acknowledge() {
+        state.acknowledge()
+    }
+
+    /// Forget Recovery Phrase, after its confirm: `db key recovery forget`.
+    /// Throws `RecoveryCLIError`, whose message the alert shows.
+    func forget() async throws {
+        _ = try await cli.forget()
+    }
+
+    /// Copy: the phrase onto the pasteboard, marked concealed, cleared after
+    /// two minutes unless something else was copied meanwhile.
+    func copyPhrase() {
+        guard case .phrase(let phrase) = state else { return }
+        let written = pasteboard.write(phrase)
+        pendingClear = Task { [pasteboard, sleep] in
+            do {
+                try await sleep(Self.pasteboardLifetime)
+            } catch {
+                return
+            }
+            if pasteboard.changeCount == written { pasteboard.clear() }
+        }
+    }
+}
+
+/// `NSPasteboard.general` with the `org.nspasteboard.ConcealedType` marker
+/// (nspasteboard.org), which clipboard managers skip. No timer: the center
+/// clears it. Tests pass a private named pasteboard, never the owner's.
+struct GeneralConcealedPasteboard: ConcealedPasteboard {
+    static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+
+    var board = NSPasteboard.general
+
+    func write(_ string: String) -> Int {
+        board.declareTypes([.string, Self.concealedType], owner: nil)
+        board.setString(string, forType: .string)
+        board.setData(Data(), forType: Self.concealedType)
+        return board.changeCount
+    }
+
+    var changeCount: Int { board.changeCount }
+
+    func clear() {
+        board.clearContents()
+    }
+}
+
+/// The installed `watchtower`, found at each call: a CLI installed after
+/// launch is used, and none found is a sentence, never a silent no-op.
+struct InstalledRecoveryCLI: RecoveryCLI {
+    func create() async throws -> RecoveryCreateAnswer {
+        try await runner().create()
+    }
+
+    func forget() async throws -> RecoveryForgetAnswer {
+        try await runner().forget()
+    }
+
+    func unlock(phrase: String) async throws -> RecoveryUnlockAnswer {
+        try await runner().unlock(phrase: phrase)
+    }
+
+    private func runner() throws -> RecoveryCLIRunner {
+        guard let runner = RecoveryCLIRunner.makeDefault() else {
+            throw RecoveryCLIError.launch("Watchtower couldn't run its watchtower command: it was not found.")
+        }
+        return runner
+    }
+}
