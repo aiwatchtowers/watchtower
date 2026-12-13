@@ -57,6 +57,10 @@ final class MobileSettingsModel {
         /// side has not applied, its relay mailbox full, its last alert.
         var updatesLine: HubLine?
         var undeliveredLine: HubLine?
+        /// Push failure visible (#2837): the phone's notifications are off,
+        /// and Apple refuses its alerts. Shown above the lines before them.
+        var notificationsOffLine: HubLine?
+        var apnsFailureLine: HubLine?
         var mailboxLine: HubLine?
         var alertsLine: HubLine?
     }
