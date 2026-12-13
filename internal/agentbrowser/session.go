@@ -43,6 +43,9 @@ type Config struct {
 	// CheckRequirements (a login shell, `node --version`, the Chrome
 	// probe). Hosts' tests pass a fake.
 	Requirements func(ctx context.Context) error
+	// Launch starts a grant's browser; nil is Start. Hosts' tests pass a
+	// fake child (no Node, no Chrome).
+	Launch func(ctx context.Context, opts Options) (Child, error)
 }
 
 // keychainDeadline bounds a cookie import: the Keychain prompt waits for
@@ -50,12 +53,15 @@ type Config struct {
 // like a refusal.
 const keychainDeadline = 60 * time.Second
 
-// browser is a running child as the server drives it: *Session.
-type browser interface {
+// Child is a running browser as the server drives it: *Session, or a
+// host test's fake (Config.Launch).
+type Child interface {
 	caller
 	ExportState(ctx context.Context) ([]byte, error)
 	Stop()
 }
+
+type browser = Child
 
 // Server is one browser MCP server: at most one grant and one headless
 // browser at a time, plus the owner's sign-in window while one is open.
@@ -147,6 +153,15 @@ func NewServer(cfg Config) (*Server, error) {
 			return nil, nil, err
 		}
 		return b, NewLayer(b), nil
+	}
+	if cfg.Launch != nil {
+		s.launch = func(ctx context.Context, opts Options) (browser, *Layer, error) {
+			c, err := cfg.Launch(ctx, opts)
+			if err != nil {
+				return nil, nil, err
+			}
+			return c, newLayer(c, opts.OutputDir, opts.Logger), nil
+		}
 	}
 	return s, nil
 }

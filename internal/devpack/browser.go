@@ -61,7 +61,7 @@ func BrowserRegistered(ctx context.Context, o BrowserOptions) (place string, on 
 		return "", false, err
 	}
 	o = o.atPlace()
-	on, err = mcpRegistered(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName)
+	on, err = mcpGet(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true)
 	if err != nil {
 		return o.Folder, false, browserManual(err, "cd "+shellQuote(o.Folder)+" && claude mcp get "+BrowserMCPServerName)
 	}
@@ -77,7 +77,7 @@ func RegisterBrowserMCP(ctx context.Context, o BrowserOptions) (string, error) {
 		return "", err
 	}
 	o = o.atPlace()
-	if _, err := removeMCPRegistration(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName); err != nil {
+	if _, err := removeMCPRegistration(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true); err != nil {
 		return o.Folder, browserManual(err, browserAddCommand(o))
 	}
 	if out, err := o.Run(ctx, o.Folder, "claude", o.browserAddArgs()...); err != nil {
@@ -99,7 +99,7 @@ func UnregisterBrowserMCP(ctx context.Context, o BrowserOptions) (place string, 
 		return "", false, err
 	}
 	o = o.atPlace()
-	removed, err = removeMCPRegistration(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName)
+	removed, err = removeMCPRegistration(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true)
 	if err != nil {
 		return o.Folder, false, browserManual(err, mcpRemoveCommand(o.WorkbenchInstallOptions, BrowserMCPServerName))
 	}

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -701,7 +700,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		// The session is trusted only for the folder the server runs in;
 		// an unreadable cwd is none.
 		cwd, _ := os.Getwd()
-		return serveMCPBrowser(cmd.Context(), database, os.Getenv, cwd, &mcpsdk.StdioTransport{}, mcpStderr)
+		return serveMCPBrowser(cmd.Context(), database, os.Getenv, cwd, os.Stdin, stdoutCloser{os.Stdout}, mcpStderr)
 	}
 
 	opts := []internalmcp.ServerOption{

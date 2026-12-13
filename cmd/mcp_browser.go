@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -89,7 +88,9 @@ func browserSession(ctx context.Context, d *db.DB, getenv func(string) string, c
 	} else if err != nil {
 		return 0, 0, err
 	}
-	rows, err := d.WorkbenchFolders(ctx, w.ID, false)
+	// The home folder stands in only for a workbench with no folder rows
+	// at all; rows that are all removed leave no folder to run in.
+	rows, err := d.WorkbenchFolders(ctx, w.ID, true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -97,7 +98,9 @@ func browserSession(ctx context.Context, d *db.DB, getenv func(string) string, c
 	if len(rows) > 0 {
 		folders = folders[:0]
 		for _, r := range rows {
-			folders = append(folders, r.FolderPath)
+			if !r.RemovedAt.Valid {
+				folders = append(folders, r.FolderPath)
+			}
 		}
 	}
 	if cwd == "" {
@@ -112,13 +115,14 @@ func browserSession(ctx context.Context, d *db.DB, getenv func(string) string, c
 	return 0, 0, nil
 }
 
-// folderKey is a path for a containment check: symlinks resolved, case
-// folded (folder paths compare case-insensitively, as the folder rows do).
+// folderKey is a path for a containment check: symlinks resolved, compared
+// exactly. A path spelled in another case than the folder row is no match
+// (fail closed), even on a case-insensitive volume.
 func folderKey(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		p = r
 	}
-	return strings.ToLower(filepath.Clean(p))
+	return filepath.Clean(p)
 }
 
 // mcpBrowserShutdown is the serve context's signal hook: SIGINT/SIGTERM
@@ -128,16 +132,28 @@ var mcpBrowserShutdown = func(ctx context.Context) (context.Context, context.Can
 	return notifyShutdownContext(ctx, silentShutdownLogf)
 }
 
+// mcpBrowserIgnoreSIGPIPE is ignoreSIGPIPE, called as the browser server
+// starts: a write to a closed stdout then returns EPIPE instead of killing
+// the process before Server.Close ends the grant and stops the browser. A
+// test seam: an in-process test never changes the signal disposition.
+var mcpBrowserIgnoreSIGPIPE = ignoreSIGPIPE
+
+// browserLaunch is the agent browser's child start; nil is
+// agentbrowser.Start. A test seam (a fake child, no Node or Chrome).
+var browserLaunch func(ctx context.Context, opts agentbrowser.Options) (agentbrowser.Child, error)
+
 // serveMCPBrowser is `watchtower mcp --browser`: the agent browser's tools
 // for the terminal session the environment names (and that session's
-// workbench), served over t until the client leaves or ctx ends. Without a
-// session, or with its workbench gone, it still serves and every tool
-// refuses. Its output dir is a held
-// private temp dir (fsutil.BrowserOutDirPrefix), removed on the way out; a
-// killed server's is swept at the next process start. The browser server
-// is closed (grant ended, browser stopped, sign-in ask withdrawn) before
-// this returns, so the caller closes the database only after it.
-func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) string, cwd string, t mcpsdk.Transport, stderr io.Writer) error {
+// workbench), served over in and out (stdio) until the client leaves or
+// ctx ends. Without a session, or with its workbench gone, it still serves
+// and every tool refuses. Its output dir is a held private temp dir
+// (fsutil.BrowserOutDirPrefix), removed on the way out; a killed server's
+// is swept at the next process start. The browser server is closed (grant
+// ended, browser stopped, sign-in ask withdrawn) before this returns, so
+// the caller closes the database only after it.
+func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) string, cwd string,
+	in io.ReadCloser, out io.WriteCloser, stderr io.Writer) error {
+	mcpBrowserIgnoreSIGPIPE()
 	ctx, stop := mcpBrowserShutdown(ctx)
 	defer stop()
 	// No session: the server still starts; every tool refuses without one.
@@ -165,7 +181,7 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 	srv, err := agentbrowser.NewServer(agentbrowser.Config{
 		DB: database, WorkbenchID: workbenchID, SessionID: sessionID, OutputDir: dir,
 		Logger:       log.New(stderr, "", log.LstdFlags),
-		Requirements: browserRequirements,
+		Requirements: browserRequirements, Launch: browserLaunch,
 	})
 	if err != nil {
 		return err
@@ -176,8 +192,8 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 	// Close waits for in-flight handlers, so a call blocked in the browser
 	// would keep Run, and srv.Close below, from ever running after a
 	// shutdown or the client leaving: each handler's ctx also ends with
-	// callsCtx, which ends with the serve ctx and on the transport's first
-	// read error (the client gone).
+	// callsCtx, which ends with the serve ctx and on stdin's first read
+	// error (EOF: the client gone).
 	callsCtx, endCalls := context.WithCancel(ctx)
 	defer endCalls()
 	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower-browser", Title: "Watchtower agent browser", Version: Version}, nil)
@@ -197,36 +213,30 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 			return srv.Call(hctx, name, args), nil
 		})
 	}
-	return s.Run(ctx, readEndTransport{Transport: t, end: endCalls})
+	return s.Run(ctx, &mcpsdk.IOTransport{Reader: readEndReader{ReadCloser: in, end: endCalls}, Writer: out})
 }
 
-// readEndTransport calls end on its connection's first read error: the
-// client closed the stream (EOF) or it broke.
-type readEndTransport struct {
-	mcpsdk.Transport
+// readEndReader calls end on its first read error: the client closed the
+// stream (EOF) or it broke. It wraps the stream under the SDK's own
+// connection, which stays as the SDK made it.
+type readEndReader struct {
+	io.ReadCloser
 	end context.CancelFunc
 }
 
-func (t readEndTransport) Connect(ctx context.Context) (mcpsdk.Connection, error) {
-	c, err := t.Transport.Connect(ctx)
+func (r readEndReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
 	if err != nil {
-		return nil, err
+		r.end()
 	}
-	return readEndConn{Connection: c, end: t.end}, nil
+	return n, err
 }
 
-type readEndConn struct {
-	mcpsdk.Connection
-	end context.CancelFunc
-}
+// stdoutCloser is stdout for the transport: closing the connection leaves
+// the process's stdout open, as the SDK's StdioTransport does.
+type stdoutCloser struct{ io.Writer }
 
-func (c readEndConn) Read(ctx context.Context) (jsonrpc.Message, error) {
-	m, err := c.Connection.Read(ctx)
-	if err != nil {
-		c.end()
-	}
-	return m, err
-}
+func (stdoutCloser) Close() error { return nil }
 
 // browserToolArgs reads a tool call's arguments as a JSON object; absent
 // or null arguments are an empty one. ok is false for anything else.

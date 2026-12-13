@@ -184,7 +184,8 @@ func TestBrowserMCP_DisableWhenAbsentIsNoOp(t *testing.T) {
 
 // Only the CLI's not-found text is "absent": any other failed `mcp get`
 // (a broken config, a crash) is an error that status and uninstall report,
-// never a silent "not registered" (fix round 3, item 3).
+// never a silent "not registered" (fix round 3, item 3). The line must name
+// the queried server (fix round 4, item 1).
 func TestBrowserMCP_OnlyNotFoundIsAbsent(t *testing.T) {
 	folder := t.TempDir()
 	for _, tc := range []struct {
@@ -193,6 +194,10 @@ func TestBrowserMCP_OnlyNotFoundIsAbsent(t *testing.T) {
 	}{
 		{`No MCP server named "watchtower-browser". Configured servers: none`, true},
 		{"No MCP server found with name: watchtower-browser", true},
+		{"No MCP server found with name: watchtower-browser\n", true},
+		{`No MCP server named "watchtower-workbench".`, false},
+		{`No MCP server named "watchtower-browser-old".`, false},
+		{"No MCP server found with name: watchtower-browser-old", false},
 		{"Error: config file is not valid JSON", false},
 		{"", false},
 	} {
