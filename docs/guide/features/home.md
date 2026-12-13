@@ -10,7 +10,7 @@ After a meeting you want one answer: what is waiting for me? Home puts what wait
 
 Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links.
 
-Day takes the left column's height and scrolls inside; other blocks fit their content. Below 900 points they stack.
+Day matches the left column's height and scrolls; other blocks fit their content. Below 900 points they stack.
 
 ### Switches you choose
 <!-- learn: none -->
@@ -145,7 +145,7 @@ The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Dig
 
 ### Data scheduled for deletion
 
-When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts.
+When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts. Once after onboarding, a [recovery phrase card](../concepts/privacy.md#the-recovery-phrase-card-on-home) may show at the top too.
 
 ### The Getting ready zone
 
@@ -161,21 +161,20 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 
 - Click **×** in the Getting ready header to hide it for good.
 - If the tab you were on is turned off or loses its source, you land on Home.
-- The menu beside Home has its own page: [The menu on the left](menu.md).
 
 ## When it's empty or wrong
 
-- **No Getting ready zone.** It shows only while something is preparing or waiting for a source, and is gone after three days or once you hid it.
+- **No Getting ready zone.** Nothing is preparing or waiting for a source, three days passed, or you hid it.
 - **A block is missing.** It has nothing to show: no sessions or asks for Workbench, every card seen for Learn Watchtower.
 - **A link or number is missing.** Its tab is hidden, or its feature or source is off.
 - **No meetings in Day.** Calendar isn't connected, or the events are all-day, cancelled or declined.
 - **Older rows aren't in the Inbox list.** They fold under **Older than 7 days** at the end of **Waiting for you**, on **All**.
-- **"Couldn't read … — see the log."** A block or the links couldn't read the local database; if it persists, check the app log.
+- **"Couldn't read … — see the log."** The local database couldn't be read; if it persists, check the app log.
 
 A tab stays empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
 ## Related
 
-[Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Inbox](inbox.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
+[Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
 
 For developers: [docs/features/first-run.md](../../features/first-run.md)

@@ -161,7 +161,10 @@ local data on a move to a new Mac.
   encrypted under a key derived from a recovery phrase the owner holds (§5.8).
 - **Read path** (each new connection; the result is cached for the process's life): stat the
   sidecar → `SecItemCopyMatching` (wrapped key) → `SecItemCopyMatching` (SE key ref) →
-  `SecKeyCreateDecryptedData` → `sqlite3_key_v2`. About 6 ms in total; the daemon pays it once.
+  `SecKeyCreateDecryptedData` → `sqlite3_key_v2`. About 6 ms in total; the daemon pays it once. On the
+  Desktop the `PRAGMA key = "x'<hex>'"` text is built once per pool and held by GRDB's `prepareDatabase`
+  closure for the pool's life, because GRDB opens readers lazily: a second in-memory copy of the key the
+  process already caches, not a new exposure (Stage 2 Task 12).
 
 ### 5.2 Who creates the key
 
@@ -297,7 +300,12 @@ on Linux as on an unsigned darwin build.
 clone.
 
 - `watchtower db shell [--write] [--file PATH] [-c SQL | < file.sql] [--json|--tsv]`. It opens the
-  workspace database with its key, read-only (`query_only`) unless `--write` is given.
+  workspace database with its key, read-only unless `--write` is given: a `file:` URI with `mode=ro`
+  (`db.OpenReadOnly`; SQLite enforces it on the main database) plus `query_only`. In every mode the
+  key-family pragmas (`key`, `hexkey`, `textkey`, `rekey`, `cipher_*`), `sqlcipher_export` and
+  `ATTACH … KEY` are refused; `ATTACH` and `VACUUM` need `--write`, since an attached file and a
+  `VACUUM INTO` output are created even on a read-only handle (Stage 2 Task 6 review: a statement
+  denylist over `query_only` alone proved bypassable).
 - **Interactive mode:** statements end with `;` and print as an aligned table. Dot-commands: `.tables`,
   `.schema [table]`, `.mode table|tsv|json`, `.timer on|off`, `.quit`.
 - **`--file`** opens another Watchtower database. The kind is read from the sidecar next to it; an
@@ -443,8 +451,9 @@ at 15 s.
 
 ### 6.2 Steps (per file: `watchtower.db`, then `agentlog.db`)
 
-1. Hold `locking_mode=EXCLUSIVE` and `BEGIN EXCLUSIVE` on the source. A hook arriving in the next ~2 s
-   waits its 500 ms / 1 s and fails open; that is accepted, as in compaction.
+1. Hold `PRAGMA locking_mode=EXCLUSIVE` on the source connection (one `*sql.Conn`, not `BEGIN EXCLUSIVE`:
+   SQLite refuses the `ATTACH` of step 2 inside a transaction, Stage 2 Task 3). A hook arriving in the
+   next ~2 s waits its 500 ms / 1 s and fails open; that is accepted, as in compaction.
 2. `ATTACH 'watchtower.db.encrypting' KEY x'…'` → `sqlcipher_export('enc')` → `user_version` copied →
    `DETACH`.
 3. Open the new file with the key and verify: `PRAGMA cipher_integrity_check`, `PRAGMA quick_check`,
