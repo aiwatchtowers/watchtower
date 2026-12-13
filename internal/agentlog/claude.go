@@ -34,7 +34,9 @@ func parserVersionFor(agent string) int {
 	return ParserVersion
 }
 
-const maxLineBytes = 8 << 20
+// MaxLineBytes is the longest transcript line a parser reads; a longer one
+// is skipped and counted.
+const MaxLineBytes = 8 << 20
 
 // claudeRecord is the subset of a Claude Code transcript line the core
 // reads. Every field is optional; unknown fields are ignored.
@@ -204,7 +206,7 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
 	for {
-		raw, n, complete, err := NextLine(br, maxLineBytes)
+		raw, n, complete, err := NextLine(br, MaxLineBytes)
 		if !complete {
 			break // EOF mid-line, or plain EOF: the rest waits for the next scan
 		}
@@ -422,7 +424,7 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 		if strings.HasPrefix(text, "<local-command") {
 			return
 		}
-		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: turnTrigger(text)})
+		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: TurnTrigger(text)})
 		p.slashSkill(rec, off, text) // Task 4
 		return
 	}
@@ -446,13 +448,13 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 		p.toolResults(rec) // Task 4
 		return
 	}
-	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: turnTrigger(firstText)})
+	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: TurnTrigger(firstText)})
 }
 
-// turnTrigger tells the owner's own turn from a system-injected one: a task or
+// TurnTrigger tells the owner's own turn from a system-injected one: a task or
 // sub-agent notification, or a hook / reminder block. Leading whitespace is
 // ignored.
-func turnTrigger(text string) string {
+func TurnTrigger(text string) string {
 	text = strings.TrimLeft(text, " \t\r\n")
 	switch {
 	case strings.HasPrefix(text, "[Request interrupted by user"):

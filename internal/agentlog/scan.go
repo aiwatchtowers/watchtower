@@ -629,7 +629,7 @@ func listedSkills(r io.Reader, limit int64) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for {
-		raw, _, complete, err := NextLine(br, maxLineBytes)
+		raw, _, complete, err := NextLine(br, MaxLineBytes)
 		if !complete {
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err
@@ -668,7 +668,7 @@ func firstCWD(path string) string {
 	defer fh.Close()
 	br := bufio.NewReaderSize(fh, 64<<10)
 	for range 200 {
-		raw, _, complete, _ := NextLine(br, maxLineBytes)
+		raw, _, complete, _ := NextLine(br, MaxLineBytes)
 		if !complete {
 			return ""
 		}
@@ -858,25 +858,15 @@ func codexPriorModel(tr sessionagent.Transcript, path string, limit int64, id st
 		return "", fail(err)
 	}
 	defer rc.Close()
-	br := bufio.NewReaderSize(io.LimitReader(rc, limit), 64<<10)
-	model := ""
-	for {
-		raw, _, complete, err := NextLine(br, maxLineBytes)
-		if !complete {
-			if err != nil && !errors.Is(err, io.EOF) {
-				return "", fail(err)
-			}
-			return model, nil
-		}
-		if raw == nil || !bytes.Contains(raw, []byte(`"turn_context"`)) {
-			continue
-		}
-		var l codexRolloutLine
-		var pl codexPayload
-		if json.Unmarshal(raw, &l) == nil && l.Type == "turn_context" && json.Unmarshal(l.Payload, &pl) == nil && pl.Model != "" {
-			model = pl.Model
-		}
+	d, err := codexRollouts()
+	if err != nil {
+		return "", fail(err)
 	}
+	model, err := d.RolloutPriorModel(io.LimitReader(rc, limit))
+	if err != nil {
+		return "", fail(err)
+	}
+	return model, nil
 }
 
 // codexHead reads the first 200 lines of the codex rollout at path through
@@ -897,31 +887,12 @@ func codexHead(tr sessionagent.Transcript, path, id string) (cwd, lineage string
 		return "", "", unreadable(err)
 	}
 	defer rc.Close()
-	var lin codexLineage
-	br := bufio.NewReaderSize(rc, 64<<10)
-	for range 200 {
-		raw, _, complete, err := NextLine(br, maxLineBytes)
-		if !complete {
-			if err != nil && !errors.Is(err, io.EOF) {
-				return "", "", unreadable(err)
-			}
-			break
-		}
-		if raw == nil {
-			continue
-		}
-		var l codexRolloutLine
-		var pl codexPayload
-		if json.Unmarshal(raw, &l) != nil || !codexKnownTypes[l.Type] || json.Unmarshal(l.Payload, &pl) != nil {
-			continue
-		}
-		lin.see(l.Type, pl.ID)
-		if l.Type == "session_meta" && pl.ID == id && pl.CWD != "" && cwd == "" {
-			cwd = pl.CWD
-		}
-		if lin.done && cwd != "" {
-			break
-		}
+	d, err := codexRollouts()
+	if err != nil {
+		return "", "", unreadable(err)
 	}
-	return cwd, lin.id, nil
+	if cwd, lineage, err = d.RolloutHead(rc, id); err != nil {
+		return "", "", unreadable(err)
+	}
+	return cwd, lineage, nil
 }

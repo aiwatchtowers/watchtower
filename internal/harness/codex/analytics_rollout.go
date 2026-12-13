@@ -1,7 +1,8 @@
-package agentlog
+package codex
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -11,15 +12,9 @@ import (
 	"regexp"
 	"strings"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/sessionfeed"
-)
-
-// The agent column of a transcript's file and session rows: Claude Code, or a
-// Codex rollout (ask #507, decision D).
-const (
-	AgentClaude = "claude"
-	AgentCodex  = "codex"
 )
 
 // codexRolloutLine is one line of a Codex rollout: {timestamp, type, payload}.
@@ -83,7 +78,7 @@ var codexKnownTypes = map[string]bool{
 // codexShellTools run a shell command whose line is in `cmd` or `command`.
 var codexShellTools = map[string]bool{"exec_command": true, "shell": true, "shell_command": true, "local_shell": true}
 
-// ParseCodex reads complete lines of a Codex rollout from r (positioned at
+// parseAnalytics reads complete lines of a Codex rollout from r (positioned at
 // startOffset in the rollout's text; a compressed file is decompressed by the
 // caller, rollout.Open) and returns the rows they produce for session
 // o.SessionUUID, the terminal session row's id. It mirrors ParseClaude: a
@@ -105,17 +100,17 @@ var codexShellTools = map[string]bool{"exec_command": true, "shell": true, "shel
 // lacks a usage block, a legacy user_message whose message is not a string
 // and a tool call or output with no call id are counted in Unknown, never
 // dropped silently.
-func ParseCodex(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, error) {
+func parseAnalytics(r io.Reader, startOffset int64, o agentlog.ParseOptions) (*agentlog.ParseResult, error) {
 	if o.SessionUUID == "" {
 		return nil, errors.New("parsing a codex rollout: no session id")
 	}
-	p := &codexParser{o: o, res: &ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}},
+	p := &codexParser{o: o, res: &agentlog.ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}},
 		seen: map[string]bool{}, model: o.CodexModel, cwd: o.CodexCWD, fromStart: startOffset == 0,
 		lineage: codexLineage{id: o.CodexLineage, done: startOffset > 0}}
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
 	for {
-		raw, n, complete, err := NextLine(br, maxLineBytes)
+		raw, n, complete, err := agentlog.NextLine(br, agentlog.MaxLineBytes)
 		if !complete {
 			// Unlike ParseClaude, a read error here fails the file: a codex
 			// rollout may be a zstd stream, whose decode errors surface here.
@@ -152,8 +147,8 @@ func ParseCodex(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, e
 }
 
 type codexParser struct {
-	o         ParseOptions
-	res       *ParseResult
+	o         agentlog.ParseOptions
+	res       *agentlog.ParseResult
 	lineage   codexLineage
 	model     string
 	cwd       string          // the session's own working directory (its session_meta)
@@ -223,7 +218,7 @@ func (p *codexParser) session(ts string) *agentlogdb.AgentLogSession {
 	}
 	s := p.res.Sessions[p.o.SessionUUID]
 	if s == nil {
-		s = &agentlogdb.AgentLogSession{SessionUUID: p.o.SessionUUID, Agent: AgentCodex, SourcePath: p.o.Path, Model: p.model}
+		s = &agentlogdb.AgentLogSession{SessionUUID: p.o.SessionUUID, Agent: agentlog.AgentCodex, SourcePath: p.o.Path, Model: p.model}
 		if p.fromStart {
 			s.StartedAt = ts
 		}
@@ -346,12 +341,12 @@ func (c *codexLineage) see(typ, id string) {
 // (cmd/workbench_brief.go; keep in step with sessionfeed's briefPrefix).
 const codexBriefPrefix = "Watchtower workbench #"
 
-// codexTrigger is turnTrigger plus the Watchtower brief, which is a hook turn.
+// codexTrigger is TurnTrigger plus the Watchtower brief, which is a hook turn.
 func codexTrigger(text string) string {
 	if strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), codexBriefPrefix) {
 		return "hook"
 	}
-	return turnTrigger(text)
+	return agentlog.TurnTrigger(text)
 }
 
 // tokens stores one model response, keyed by its usage figures and the
@@ -384,13 +379,13 @@ func (p *codexParser) tokens(l codexRolloutLine, pl codexPayload, off int64) {
 		in = 0
 		p.res.CodexUsageMismatch++
 	}
-	usd, known := CostFor(AgentCodex, p.model, "", in, u.Output, u.Cached, u.CacheWrite, 0)
+	usd, known := agentlog.CostFor(agentlog.AgentCodex, p.model, "", in, u.Output, u.Cached, u.CacheWrite, 0)
 	// The key keeps its pre-cache-write figures, so no stored row changes key.
 	key := fmt.Sprintf("api_call:codex:%s/%d.%d.%d.%d.%d/%d.%d.%d.%d.%d", p.lineage.id, u.Input, u.Cached, u.Output, u.Reasoning, u.Total,
 		t.Input, t.Cached, t.Output, t.Reasoning, t.Total)
 	p.add(l, off, agentlogdb.AgentLogEvent{Key: key,
 		Kind: "api_call", Name: p.model, InputTokens: in, OutputTokens: u.Output, CacheReadTokens: u.Cached,
-		CacheWrite5mTokens: u.CacheWrite, ThinkingTokens: u.Reasoning, CostUSD: usd, CostEstimated: !known, PriceVersion: PriceVersion})
+		CacheWrite5mTokens: u.CacheWrite, ThinkingTokens: u.Reasoning, CostUSD: usd, CostEstimated: !known, PriceVersion: agentlog.PriceVersion})
 }
 
 func (p *codexParser) responseItem(l codexRolloutLine, pl codexPayload, off int64) {
@@ -407,27 +402,27 @@ func (p *codexParser) responseItem(l codexRolloutLine, pl codexPayload, off int6
 			p.res.Unknown["<codex-no-call-id>"]++
 			return
 		}
-		text := resultText(pl.Output)
-		r := agentlogdb.AgentToolResult{ToolUseID: "codex:" + pl.CallID, TS: l.Timestamp, Outcome: "ok", ResultBytes: resultSize(pl.Output)}
+		text := agentlog.ResultText(pl.Output)
+		r := agentlogdb.AgentToolResult{ToolUseID: "codex:" + pl.CallID, TS: l.Timestamp, Outcome: "ok", ResultBytes: agentlog.ResultSize(pl.Output)}
 		if codexExitFailed(text) {
-			r.Outcome, r.ErrorClass = "error", ClassExitCode
+			r.Outcome, r.ErrorClass = "error", agentlog.ClassExitCode
 		}
 		p.res.ToolResults = append(p.res.ToolResults, r)
 	}
 }
 
 // codexTool maps a codex tool call to the stored name and content-free
-// target: a shell call is "Bash" with shellTarget's program (+ subcommand),
+// target: a shell call is "Bash" with ShellTarget's program (+ subcommand),
 // apply_patch is "Edit" with the first file's folder-relative path, an MCP
 // call keeps its name (a workbench call its "#<id>"), anything else its name
 // with no target.
 func codexTool(pl codexPayload, folder, cwd string) (name, target string) {
 	switch {
 	case codexShellTools[pl.Name]:
-		return "Bash", shellTarget(codexCommand(pl.Arguments))
+		return "Bash", agentlog.ShellTarget(codexCommand(pl.Arguments))
 	case pl.Type == "custom_tool_call" && (pl.Name == "exec" || pl.Name == "functions.exec"):
 		if cmd, ok := customExecCommand(pl.Input); ok {
-			return "Bash", shellTarget(cmd)
+			return "Bash", agentlog.ShellTarget(cmd)
 		}
 		return pl.Name, ""
 	case pl.Name == "apply_patch":
@@ -443,11 +438,11 @@ func codexTool(pl codexPayload, folder, cwd string) (name, target string) {
 		if path != "" && !filepath.IsAbs(path) {
 			path = filepath.Join(cmp.Or(cwd, folder), path) // apply_patch paths are relative to the session's cwd
 		}
-		return "Edit", relativeTarget(path, folder)
+		return "Edit", agentlog.RelativeTarget(path, folder)
 	case strings.HasPrefix(pl.Name, "mcp__"):
-		return pl.Name, toolTarget(pl.Name, json.RawMessage(pl.Arguments), folder)
+		return pl.Name, agentlog.ToolTarget(pl.Name, json.RawMessage(pl.Arguments), folder)
 	}
-	if !progRe.MatchString(pl.Name) {
+	if !agentlog.IsProgramName(pl.Name) {
 		return "other", ""
 	}
 	return pl.Name, ""
@@ -517,4 +512,67 @@ var codexExitRe = regexp.MustCompile(`(?:Process exited with code|Exit code:|"ex
 func codexExitFailed(text string) bool {
 	m := codexExitRe.FindStringSubmatch(text)
 	return m != nil && m[1] != "0"
+}
+
+// ParseAnalytics is agentlog's Codex importer (agentlog.CodexRollouts).
+func (module) ParseAnalytics(r io.Reader, startOffset int64, o agentlog.ParseOptions) (*agentlog.ParseResult, error) {
+	return parseAnalytics(r, startOffset, o)
+}
+
+// RolloutHead reads the first 200 lines of a rollout from r: cwd is the cwd
+// of session id's own session_meta ("" when there is none; a fork writes its
+// own session_meta, then replays its parent's, and only its own counts) and
+// lineage the rollout's codexLineage. err is a read failure.
+func (module) RolloutHead(r io.Reader, id string) (cwd, lineage string, err error) {
+	var lin codexLineage
+	br := bufio.NewReaderSize(r, 64<<10)
+	for range 200 {
+		raw, _, complete, err := agentlog.NextLine(br, agentlog.MaxLineBytes)
+		if !complete {
+			if err != nil && !errors.Is(err, io.EOF) {
+				return "", "", err
+			}
+			break
+		}
+		if raw == nil {
+			continue
+		}
+		var l codexRolloutLine
+		var pl codexPayload
+		if json.Unmarshal(raw, &l) != nil || !codexKnownTypes[l.Type] || json.Unmarshal(l.Payload, &pl) != nil {
+			continue
+		}
+		lin.see(l.Type, pl.ID)
+		if l.Type == "session_meta" && pl.ID == id && pl.CWD != "" && cwd == "" {
+			cwd = pl.CWD
+		}
+		if lin.done && cwd != "" {
+			break
+		}
+	}
+	return cwd, lin.id, nil
+}
+
+// RolloutPriorModel is the model of the last turn_context read from r to its
+// end ("" when none); err is a read failure.
+func (module) RolloutPriorModel(r io.Reader) (string, error) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	model := ""
+	for {
+		raw, _, complete, err := agentlog.NextLine(br, agentlog.MaxLineBytes)
+		if !complete {
+			if err != nil && !errors.Is(err, io.EOF) {
+				return "", err
+			}
+			return model, nil
+		}
+		if raw == nil || !bytes.Contains(raw, []byte(`"turn_context"`)) {
+			continue
+		}
+		var l codexRolloutLine
+		var pl codexPayload
+		if json.Unmarshal(raw, &l) == nil && l.Type == "turn_context" && json.Unmarshal(l.Payload, &pl) == nil && pl.Model != "" {
+			model = pl.Model
+		}
+	}
 }

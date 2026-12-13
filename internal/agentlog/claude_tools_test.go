@@ -103,7 +103,7 @@ func TestShellTarget_FirstRealCommand(t *testing.T) {
 		"env X=1 gh pr create --title secret":         "gh pr",
 	}
 	for in, want := range cases {
-		assert.Equal(t, want, shellTarget(in), in)
+		assert.Equal(t, want, ShellTarget(in), in)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestShellTarget_ContentSafe(t *testing.T) {
 		`echo SECRET | tee f`:        "echo",
 	}
 	for in, want := range cases {
-		got := shellTarget(in)
+		got := ShellTarget(in)
 		assert.Equal(t, want, got, in)
 		for _, bad := range []string{"abc", "def", "SECRET", "x y"} {
 			assert.NotContains(t, got, bad)
@@ -186,7 +186,7 @@ func TestToolResults_AgentIDAndAsync(t *testing.T) {
 }
 
 func TestToolTarget_WorkbenchTargetID(t *testing.T) {
-	tt := func(name, in string) string { return toolTarget(name, json.RawMessage(in), "/w") }
+	tt := func(name, in string) string { return ToolTarget(name, json.RawMessage(in), "/w") }
 	assert.Equal(t, "#298", tt("mcp__watchtower-workbench__update_target", `{"target_id":298,"reason":"SENTINEL"}`))
 	assert.Equal(t, "#298", tt("mcp__watchtower_workbench__add_comment", `{"target_id":298,"text":"SENTINEL"}`))
 	assert.Equal(t, "#296", tt("mcp__watchtower-workbench__create_targets", `{"items":[{"text":"x"},{"text":"SENTINEL","parent_id":296},{"parent_id":5}]}`))
