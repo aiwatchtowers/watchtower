@@ -527,6 +527,30 @@ final class AskFormTests: XCTestCase {
         ], "the blank comment is dropped, the other anchored as Core anchors it")
     }
 
+    /// The form closes once the answer is in the outbox; an answer the
+    /// outbox did not take, or one the draft cannot make, keeps it open.
+    func testTheFormClosesOnlyOnceTheAnswerIsQueued() async throws {
+        let fixture = try await makeFixture()
+        let ask = try makeAsk(130, Self.review)
+
+        let failing = AskAnswerer(
+            drafts: fixture.drafts, enqueue: { _, _, _ in throw QueueFailure() }, remove: { _ in })
+        let refused = AskViewModel(askID: 130, drafts: fixture.drafts, answerer: failing)
+        await refused.send(ask)
+        XCTAssertFalse(refused.answerQueued, "a review with no verdict is not an answer yet")
+        await refused.review(.approved, ask)
+        XCTAssertFalse(refused.answerQueued, "the outbox threw: the form stays with its error")
+        XCTAssertNotNil(refused.sendError)
+
+        let model = AskViewModel(askID: 130, drafts: fixture.drafts, answerer: fixture.answerer)
+        XCTAssertFalse(model.answerQueued)
+        await model.review(.approved, ask)
+        XCTAssertTrue(model.answerQueued, "queued: back to where the form was opened")
+        XCTAssertNil(model.sendError)
+    }
+
+    private struct QueueFailure: Error {}
+
     // MARK: - A review with questions, no verdict (#1260)
 
     /// A review the hub marks verdict-optional: a document plus two
@@ -1032,6 +1056,72 @@ final class AskFormTests: XCTestCase {
         XCTAssertEqual(moved.title, "Review the plan, round 3")
         XCTAssertTrue(moved.isEditable)
         XCTAssertEqual(moved.status, AskFormModel.Status.none)
+    }
+
+    /// #2946: the form closed once its answer was queued, so the
+    /// `ask_not_open` refusal lands with no form open. Opening the newest
+    /// round takes the refused round's draft text, as `followSuccessor` would.
+    func testOpeningTheNewRoundTakesTheRefusedRoundsDraft() async throws {
+        let fixture = try await makeFixture()
+        let old = try makeAsk(170, Self.review)
+        let sent = AskViewModel(askID: 170, drafts: fixture.drafts, answerer: fixture.answerer)
+        let document = try XCTUnwrap(try formOf(sent, try replica([old])).review?.document)
+        sent.addComment(on: NSRange(location: 6, length: 4), in: document, body: "Which flag?")
+        sent.setNote("Looks fine otherwise")
+        await sent.review(.changes, old)
+        XCTAssertTrue(sent.answerQueued, "the form closed here")
+        try await echo(fixture, .failed, reason: .askNotOpen, message: "The ask is no longer open")
+
+        let withdrawn = try makeAsk(170, Self.review.merging(["status": "withdrawn", "withdrawn_reason": "superseded"]) { _, new in new })
+        let middle = try makeAsk(171, Self.review.merging([
+            "status": "withdrawn", "withdrawn_reason": "superseded", "previous_ask_id": 170
+        ]) { _, new in new })
+        let newest = try makeAsk(172, Self.review.merging(["previous_ask_id": 171]) { _, new in new })
+        let caughtUp = try replica([withdrawn, middle, newest], store: fixture.store)
+
+        let opened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        opened.adoptRefusedRounds(snapshot: caughtUp)
+        XCTAssertEqual(opened.draft.note, "“Ship” — Which flag?\n\nLooks fine otherwise")
+        XCTAssertEqual(opened.carriedNotice, "This ask was replaced by a newer round. Your earlier draft is in the note.")
+        XCTAssertNil(fixture.drafts.byAsk[170], "the old draft went")
+        XCTAssertTrue(try fixture.store.pendingActions().isEmpty, "the refused row went")
+
+        opened.adoptRefusedRounds(snapshot: try replica([withdrawn, middle, newest], store: fixture.store))
+        XCTAssertEqual(opened.draft.note, "“Ship” — Which flag?\n\nLooks fine otherwise", "taken once")
+    }
+
+    /// An answer to the new round already on its way was built without the
+    /// old text: taking it in then would lose it, so the old draft stays.
+    func testTheNewRoundsQueuedAnswerKeepsTheRefusedDraft() async throws {
+        let fixture = try await makeFixture()
+        let old = try makeAsk(170, Self.review)
+        let sent = AskViewModel(askID: 170, drafts: fixture.drafts, answerer: fixture.answerer)
+        sent.setNote("Looks fine otherwise")
+        await sent.review(.approved, old)
+        try await echo(fixture, .failed, reason: .askNotOpen, message: "The ask is no longer open")
+
+        let withdrawn = try makeAsk(170, Self.review.merging(["status": "withdrawn", "withdrawn_reason": "superseded"]) { _, new in new })
+        let newest = try makeAsk(172, Self.review.merging(["previous_ask_id": 170]) { _, new in new })
+        let opened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        await opened.review(.approved, newest)
+        XCTAssertTrue(opened.answerQueued)
+
+        opened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
+        XCTAssertEqual(fixture.drafts.draft(for: 170).note, "Looks fine otherwise", "the old draft stays")
+        XCTAssertEqual(try fixture.store.pendingActions().filter { $0.state == .failed }.count, 1, "and its refused row")
+
+        let reopened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        reopened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
+        XCTAssertEqual(fixture.drafts.draft(for: 170).note, "Looks fine otherwise", "a form opened again sees the answer on its way")
+
+        // That answer fails and can be sent again: now the old text comes in.
+        var failed = try XCTUnwrap(fixture.store.pendingActions().first { $0.state == .pending }).action
+        failed.status = .failed
+        failed.reason = .expired
+        try await fixture.outbox.applyEcho(failed)
+        reopened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
+        XCTAssertTrue(fixture.drafts.draft(for: 172).note.contains("Looks fine otherwise"))
+        XCTAssertTrue(fixture.drafts.draft(for: 170).note.isEmpty)
     }
 
     func testAskNotOpenWithoutANewerRoundStaysAndShowsTheStatus() async throws {
