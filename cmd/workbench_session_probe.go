@@ -291,6 +291,6 @@ func sessionOutcome(row *db.TerminalSession, now time.Time) (outcome, rawStatus 
 		return probeUnknown, "", nil
 	}
 	r := sessionagent.Row{SessionID: row.ClaudeSessionID.String, TranscriptPath: row.TranscriptPath.String,
-		Home: a.Home(terminalAgentHomes())}
+		Home: a.Home(agentSeamsEnv(nil))}
 	return a.Probe(r, probeProcs, now)
 }

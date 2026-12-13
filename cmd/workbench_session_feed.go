@@ -17,6 +17,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/tools"
@@ -254,7 +255,11 @@ func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *s
 		}
 		codex := strings.HasPrefix(sub, "codex:")
 		out.Activity = sessionFeedActivity(path, codex, !codex)
-		setSessionFeedLive(&out, sessionfeed.Conversation{Path: path, Codex: codex, AgentSessionID: strings.TrimPrefix(sub, "codex:")}, !codex)
+		h := harness.ID(agentkind.Claude)
+		if codex {
+			h = harness.ID(agentkind.Codex)
+		}
+		setSessionFeedLive(&out, sessionfeed.Conversation{Path: path, Harness: h, AgentSessionID: strings.TrimPrefix(sub, "codex:")}, !codex)
 		var markers []sessionfeed.Entry
 		for _, e := range res.Entries {
 			if e.Kind == sessionfeed.KindSubagent {
@@ -282,7 +287,7 @@ func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *s
 	}
 	if len(convs) > 0 {
 		last := convs[len(convs)-1]
-		out.Activity = sessionFeedActivity(last.Path, last.Codex, false)
+		out.Activity = sessionFeedActivity(last.Path, last.Rollout(), false)
 		setSessionFeedLive(&out, last, false)
 	}
 	out.Entries, out.Subagents = toSessionFeedEntries(feed.Entries), toSessionFeedSubagentItems(feed.Subagents)
@@ -296,7 +301,7 @@ func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *s
 func transcriptDirs(convs []sessionfeed.Conversation) map[string]string {
 	var dirs map[string]string
 	for _, c := range convs {
-		if c.Codex || c.AgentSessionID == "" || c.Path == "" {
+		if c.Rollout() || c.AgentSessionID == "" || c.Path == "" {
 			continue
 		}
 		if dirs == nil {
@@ -338,12 +343,17 @@ func sessionFeedConversations(ctx context.Context, database *db.DB, sess *db.Ter
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sess.ID)
 	}
-	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedEnv())
 }
 
-// sessionFeedDirs are where this process finds the agents' transcripts.
-func sessionFeedDirs() sessionfeed.Dirs {
-	return sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()}
+// sessionFeedEnv is where this process finds the agents' transcripts: each
+// harness's home through this package's test seams (agentsClaudeDir,
+// terminalCodexHome).
+func sessionFeedEnv() harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {Home: func() string { return agentsClaudeDir() }},
+		harness.ID(agentkind.Codex):  {Home: func() string { return terminalCodexHome() }},
+	}}
 }
 
 // sessionOwnerTurns is record_decision's owner_quote reader: the owner's
@@ -361,7 +371,7 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 		if err != nil {
 			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
 		}
-		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
+		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedEnv())
 		if err != nil {
 			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
 		}

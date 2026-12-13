@@ -50,7 +50,7 @@ type SessionAgent interface {
 // Feed reads the agent's transcripts into the Workchat feed.
 type Feed interface {
 	// TranscriptDir is the root the agent's session transcripts live under
-	// (today's sessionfeed.Dirs entry of the agent).
+	// (the agent's home; Claude Code keeps them under its projects/).
 	TranscriptDir(e Env) string
 }
 

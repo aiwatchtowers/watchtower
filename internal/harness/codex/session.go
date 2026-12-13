@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/rollout"
@@ -78,18 +77,18 @@ func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
 	return ev, nil
 }
 
-func (adapter) Home(h sessionagent.Homes) string { return home(h.Env) }
+func (adapter) Home(e harness.Env) string { return home(e) }
 
 func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript {
 	return codexTranscript{row: row}
 }
 
-func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversations(ctx, d, rowID, true, folder, storedPath, dirs)
+func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversations(ctx, d, rowID, ID, folder, storedPath, home(e))
 }
 
-func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversationsAll(ctx, d, rowID, true, folder, storedPath, dirs)
+func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, ID, folder, storedPath, home(e))
 }
 
 // Probe is a codex row's verdict from its rollout's subagent lifecycle (S6;
@@ -102,7 +101,7 @@ func (adapter) Probe(row sessionagent.Row, _ sessionagent.ProcInfo, now time.Tim
 	if !ok {
 		return sessionagent.ProbeUnknown, "", nil
 	}
-	live, err := sessionfeed.LiveOf(sessionfeed.Conversation{Path: path, AgentSessionID: row.SessionID, Codex: true}, false, now)
+	live, err := sessionfeed.LiveOf(sessionfeed.Conversation{Path: path, AgentSessionID: row.SessionID, Harness: ID}, false, now)
 	if err != nil || live.AgentsState != "known" {
 		return sessionagent.ProbeUnknown, "", nil //nolint:nilerr // an unreadable rollout is an unknown verdict, which ends the count
 	}
@@ -403,17 +402,14 @@ func noSymlinkBelow(root, p string) bool {
 	return true
 }
 
-func (adapter) Binary(cfg *config.Config, f sessionagent.Finders) (string, string) {
-	return setup{}.Binary(harness.Env{Config: cfg, Overrides: f.Env.Overrides})
-}
+func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e) }
 
 // SessionModel reads the newest model of the session's main rollout.
-func (a adapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, homes sessionagent.Homes) (string, error) {
+func (a adapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, e harness.Env) (string, error) {
 	if session.TranscriptPath.Valid && session.TranscriptPath.String != "" {
 		return sessionagent.TranscriptModel(ctx, session.TranscriptPath.String, true)
 	}
-	conversations, err := a.Conversations(ctx, database, session.ID, session.FolderPath, session.TranscriptPath.String,
-		sessionfeed.Dirs{CodexHome: home(homes.Env)})
+	conversations, err := a.Conversations(ctx, database, session.ID, session.FolderPath, session.TranscriptPath.String, e)
 	if err != nil || len(conversations) == 0 {
 		return "", err
 	}

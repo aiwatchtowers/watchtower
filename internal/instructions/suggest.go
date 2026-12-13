@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -46,14 +47,14 @@ type OwnerLine struct {
 type FeedReader func(s db.RecentWorkbenchSession) ([]sessionfeed.Entry, error)
 
 // NewFeedReader reads a session's conversations from the agents' transcripts
-// (Claude Code or Codex), the way `workbench session-feed` does.
-func NewFeedReader(ctx context.Context, d *db.DB, dirs sessionfeed.Dirs) FeedReader {
+// (each under its home in e), the way `workbench session-feed` does.
+func NewFeedReader(ctx context.Context, d *db.DB, e harness.Env) FeedReader {
 	return func(s db.RecentWorkbenchSession) ([]sessionfeed.Entry, error) {
 		a, ok := sessionagent.Of(s.Kind)
 		if !ok {
 			return nil, fmt.Errorf("session %d is not an agent session", s.ID)
 		}
-		convs, err := a.Conversations(ctx, d, s.ID, s.FolderPath, s.TranscriptPath, dirs)
+		convs, err := a.Conversations(ctx, d, s.ID, s.FolderPath, s.TranscriptPath, e)
 		if err != nil {
 			return nil, fmt.Errorf("session %d conversations: %w", s.ID, err)
 		}

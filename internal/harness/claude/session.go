@@ -12,7 +12,6 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentkind"
-	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
@@ -108,18 +107,19 @@ func HookSpecs() []sessionagent.HookSpec {
 
 func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return harness.DecodeEvent(raw) }
 
-func (adapter) Home(h sessionagent.Homes) string { return h.Claude() }
+// Home is ~/.claude (never $CLAUDE_CONFIG_DIR), or e's Claude override.
+func (adapter) Home(e harness.Env) string { return home(e) }
 
 func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript {
 	return claudeTranscript{row: row}
 }
 
-func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversations(ctx, d, rowID, false, folder, storedPath, dirs)
+func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversations(ctx, d, rowID, ID, folder, storedPath, home(e))
 }
 
-func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversationsAll(ctx, d, rowID, false, folder, storedPath, dirs)
+func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, ID, folder, storedPath, home(e))
 }
 
 // Probe is Claude Code's session registry verdict on the conversation, with
@@ -244,9 +244,7 @@ func (claudeTranscript) Open(path string) (io.ReadCloser, bool, error) {
 	return f, false, nil
 }
 
-func (adapter) Binary(cfg *config.Config, f sessionagent.Finders) (string, string) {
-	return resolveBinary(cfg.ClaudePath, f.Claude), "claude"
-}
+func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e) }
 
 // resolveBinary: a configured path that exists and is not a directory wins
 // over the lookup (FindBinary's rule).
@@ -261,8 +259,8 @@ func resolveBinary(override string, find func() string) string {
 
 // SessionModel reads only the selected session's main conversation. Discovery
 // and transcript syntax belong to the adapter, not to review consumers.
-func (adapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, homes sessionagent.Homes) (string, error) {
-	path, err := claudeMainTranscript(ctx, database, session, homes.Claude())
+func (adapter) SessionModel(ctx context.Context, database *db.DB, session *db.TerminalSession, e harness.Env) (string, error) {
+	path, err := claudeMainTranscript(ctx, database, session, home(e))
 	if err != nil || path == "" {
 		return "", err
 	}

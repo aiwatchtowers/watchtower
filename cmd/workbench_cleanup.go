@@ -74,7 +74,7 @@ var cleanupDeps = func(database *db.DB) sessioncleanup.Deps {
 		Sizer:   sessioncleanup.DiskSizer{},
 		LS:      sessioncleanup.SystemLaunchServices{},
 		Results: database,
-		// The projects directory the session feed reads (sessionfeed.Dirs).
+		// The projects directory the session feed reads (the Claude module's home + /projects).
 		ClaudeProjects: func() string { return sessioncleanup.ClaudeProjectsDir(agentsClaudeDir()) },
 		Lock:           workbenchCleanupLock,
 	}

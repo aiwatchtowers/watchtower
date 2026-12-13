@@ -69,16 +69,16 @@ func defaultTerminalCodexHome() string {
 	return filepath.Join(home, ".codex")
 }
 
-// terminalAgentHomes resolves each agent's home dir, through the test seams.
-func terminalAgentHomes() sessionagent.Homes {
-	return sessionagent.Homes{Claude: terminalClaudeDir, Env: agentSeamsEnv(nil)}
-}
-
-// agentSeamsEnv is the harness Env over cfg with the Codex module's home
-// and binary read through this package's test seams (terminalCodexHome,
-// codexFindBinary), at call time so a test's swap holds.
+// agentSeamsEnv is the harness Env over cfg with each module's home and
+// binary read through this package's test seams (terminalClaudeDir,
+// claudeFindBinary, terminalCodexHome, codexFindBinary), at call time so a
+// test's swap holds.
 func agentSeamsEnv(cfg *config.Config) harness.Env {
 	return harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {
+			Home:   func() string { return terminalClaudeDir() },
+			Binary: func() (string, error) { return claudeFindBinary(), nil },
+		},
 		harness.ID(agentkind.Codex): {
 			Home:   func() string { return terminalCodexHome() },
 			Binary: func() (string, error) { return codexFindBinary() },
@@ -283,6 +283,6 @@ func readTerminalOwnerText(kind agentkind.Kind, sessionID, storedPath string) (s
 	if !ok {
 		return "", fmt.Errorf("not an agent kind: %q", kind)
 	}
-	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(terminalAgentHomes())}
+	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(agentSeamsEnv(nil))}
 	return a.Transcript(row).OwnerText(terminalTitleOwnerChars)
 }

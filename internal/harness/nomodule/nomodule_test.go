@@ -53,7 +53,7 @@ func TestNoModule_CompressedRolloutFailsClosed(t *testing.T) {
 	if err := os.WriteFile(path, enc.EncodeAll([]byte("{}\n"), nil), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := sessionfeed.Conversation{AgentSessionID: "A", Path: path, Codex: true}
+	c := sessionfeed.Conversation{AgentSessionID: "A", Path: path, Harness: harness.ID(agentkind.Codex)}
 	if _, err := sessionfeed.Build([]sessionfeed.Conversation{c}, nil, nil); !errors.Is(err, sessionfeed.ErrNoCodexModule) {
 		t.Fatalf("Build err = %v, want ErrNoCodexModule (not a silent <zstd> unknown)", err)
 	}

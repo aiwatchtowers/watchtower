@@ -138,11 +138,11 @@ func testFiles(convs []Conversation) ([]testFile, error) {
 		fi, err := os.Stat(c.Path)
 		switch {
 		case err == nil:
-			out = append(out, testFile{path: c.Path, codex: c.Codex, mod: fi.ModTime()})
+			out = append(out, testFile{path: c.Path, codex: c.Rollout(), mod: fi.ModTime()})
 		case !errors.Is(err, fs.ErrNotExist):
 			return nil, err
 		}
-		if c.Codex {
+		if c.Rollout() {
 			continue
 		}
 		dir := filepath.Join(strings.TrimSuffix(c.Path, ".jsonl"), "subagents")

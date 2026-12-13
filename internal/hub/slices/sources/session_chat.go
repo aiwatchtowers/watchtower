@@ -7,15 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
-	"watchtower/internal/agentlog"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
@@ -62,7 +60,8 @@ type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]s
 // SessionChatOptions wires the session_chat source. Timing zero is
 // StandardChatTiming; Fetch nil reads the feed in-process with
 // sessionfeed.ReadSession (what `workbench session-feed --json` prints)
-// under Dirs (zero = ~/.claude/projects and the Codex home); Liveness nil is
+// under each harness's home in Env (zero = every module's own default:
+// ~/.claude, never CLAUDE_CONFIG_DIR, and the Codex home); Liveness nil is
 // nothing live; Active nil is always (the hub's linked-phone gate); OnChange
 // (nil = none) is called after a run stored a payload that differs from the
 // previous one — the hub nudges the publisher's fast lane with it; Now nil
@@ -71,7 +70,7 @@ type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]s
 type SessionChatOptions struct {
 	Timing   ChatTiming
 	Fetch    ChatFetch
-	Dirs     sessionfeed.Dirs
+	Env      harness.Env
 	Liveness func() Liveness
 	Active   func() bool
 	OnChange func()
@@ -234,27 +233,12 @@ func SessionChat(w handlers.ChatWatches, d *db.DB, o SessionChatOptions) *Sessio
 	}
 	s := &SessionChatSource{w: w, d: d, o: o, runs: map[chatKey]*chatRun{}, wake: make(chan struct{}, 1), encode: encodeChatCut}
 	if s.o.Fetch == nil {
-		dirs := o.Dirs
-		if dirs == (sessionfeed.Dirs{}) {
-			dirs = defaultFeedDirs()
-		}
+		e := o.Env
 		s.o.Fetch = func(ctx context.Context, id int64, toolUseID string) ([]sessionfeed.Entry, error) {
-			return sessionagent.ReadSession(ctx, d, id, toolUseID, dirs)
+			return sessionagent.ReadSession(ctx, d, id, toolUseID, e)
 		}
 	}
 	return s
-}
-
-// defaultFeedDirs is the CLI's transcript dirs: ~/.claude/projects (never
-// CLAUDE_CONFIG_DIR) and $CODEX_HOME when absolute, else ~/.codex.
-func defaultFeedDirs() sessionfeed.Dirs {
-	dirs := sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentlog.DefaultClaudeDir(), "projects")}
-	if dir := os.Getenv("CODEX_HOME"); filepath.IsAbs(dir) {
-		dirs.CodexHome = dir
-	} else if home, err := os.UserHomeDir(); err == nil {
-		dirs.CodexHome = filepath.Join(home, ".codex")
-	}
-	return dirs
 }
 
 // Kind is "session_chat".
