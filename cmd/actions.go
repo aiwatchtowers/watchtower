@@ -59,7 +59,7 @@ CLI face for inspection and recovery.`,
 var actionsListCmd = &cobra.Command{Use: "list", Short: "List proposed actions", RunE: runActionsList}
 var actionsShowCmd = &cobra.Command{Use: "show <id>", Short: "Show one action", Args: cobra.ExactArgs(1), RunE: runActionsShow}
 var actionsApproveCmd = &cobra.Command{Use: "approve <id>", Short: "Approve a pending action and execute it", Args: cobra.ExactArgs(1), RunE: runActionsApprove}
-var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action", Args: cobra.ExactArgs(1), RunE: runActionsReject}
+var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action, or close a failed one instead of retrying it", Args: cobra.ExactArgs(1), RunE: runActionsReject}
 var actionsDismissCmd = &cobra.Command{Use: "dismiss <id>", Short: "Dismiss a chat-session call whose outcome is unknown, or a failed action that is never retried",
 	Args: cobra.ExactArgs(1), RunE: runActionsDismiss}
 var actionsApplyCmd = &cobra.Command{Use: "apply <id>", Short: "Retry an approved or failed action", Args: cobra.ExactArgs(1), RunE: runActionsApply}
@@ -368,8 +368,8 @@ func buttonStateExit(err error) error {
 	return err
 }
 
-// decideOrExplain moves a pending row to to; a row in another state is an
-// error naming its status.
+// decideOrExplain moves a pending row (or, for a reject, a failed one) to
+// to; a row in another state is an error naming its status.
 func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string, warn io.Writer) error {
 	ok, err := decide(reg, id, to, warn)
 	if err != nil || ok {
@@ -518,10 +518,14 @@ func refuseUnderAgent(verb string) error {
 
 // decide records the owner's decision through the registry: an approval
 // merges --patch and checks the tool is ready to run; a rejection is
-// Registry.Reject, pending → rejected (the only other decision).
+// Registry.RejectPending, or Registry.Reject once the owner confirmed
+// closing a failed row that waits on a Retry (the only other decision).
 func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, error) {
 	if to != "approved" {
-		return reg.Reject(id)
+		if actionsRejectFailed {
+			return reg.Reject(id)
+		}
+		return reg.RejectPending(id)
 	}
 	var ok bool
 	var err error
@@ -589,8 +593,45 @@ func checkAlwaysRule(idArg string) error {
 	return nil
 }
 
+// runActionsReject declines a pending row — open under an AI agent, as it
+// only reduces activity — or closes a failed one that waits on a Retry
+// (board #1237), which is an owner gesture like `actions dismiss` (AGENT-07):
+// refused under an agent, and otherwise run only on the owner's Confirm.
 func runActionsReject(cmd *cobra.Command, args []string) error {
+	actionsRejectFailed = false
+	if id, err := parseActionID(args[0]); err == nil {
+		if failed, err := actionIsFailed(id); err != nil {
+			return err
+		} else if failed {
+			if err := refuseUnderAgent("close a failed action"); err != nil {
+				return err
+			}
+			if err := confirmWithOwner("close a failed action", actionConfirmDetail(args[0])); err != nil {
+				return err
+			}
+			actionsRejectFailed = true
+		}
+	}
 	return decideAndMaybeApply(cmd, args[0], "rejected", false)
+}
+
+// actionsRejectFailed is set by runActionsReject once the owner confirmed
+// closing a failed row: only then does decide take failed → rejected.
+var actionsRejectFailed bool
+
+// actionIsFailed reports whether action id is failed (false when it is
+// gone: the usual path reports that).
+func actionIsFailed(id int64) (bool, error) {
+	database, err := openDBFromConfig()
+	if err != nil {
+		return false, err
+	}
+	defer database.Close()
+	row, err := database.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	return row != nil && row.Status == "failed", nil
 }
 
 // runActionsDismiss acknowledges a claude.ai connector call whose session

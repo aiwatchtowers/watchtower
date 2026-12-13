@@ -21,10 +21,12 @@ import (
 // ApproveSeen bound to the args the phone showed: a hash that no longer
 // matches is refused changed ("The action changed — look again") and the
 // row stays pending. An approved action no chat session runs itself is then
-// run after the answer, as `watchtower actions approve` runs it. A row that
-// is no longer pending (decided on the Mac, or failed by the chat's gate
-// because its session died) answers not_pending with its status, the row's
-// final state. An action of a chat that is not a main chat (a Discuss chat,
+// run after the answer, as `watchtower actions approve` runs it. reject goes
+// through Registry.Reject: a pending row, or a failed one that waits on a
+// Retry (board #1237: failed → rejected, its error kept). Any other row
+// (decided on the Mac, failed by the chat's gate because its session died,
+// a settled failure, a NoRetry tool's failure) answers not_pending with its
+// status, the row's final state. An action of a chat that is not a main chat (a Discuss chat,
 // spec §1) or of a deleted chat is not_found. retry and dismiss (mobile
 // Inbox spec §12.9) follow inbox.act's own rules (inboxfeed.RetryAction,
 // inboxfeed.DismissAction): a retried row is run after the answer as an
