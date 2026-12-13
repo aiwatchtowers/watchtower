@@ -59,7 +59,7 @@ since: next
 
 The line at the top of **Inbox** usually shows your plan limits and today's AI spend, and the **Usage** tile in **Apps** shows the limits, read-only. Open either for the **Usage** screen for a card per plan and **AI spend on this tower** (**Today**, **7 days**, **30 days**).
 
-Your Mac publishes a change within about 90 seconds, and the phone shows it on its next sync, which can take longer: the phone polls less for a tower you haven't selected, and pauses while the app is inactive or in the background. Plan limits older than 15 minutes show "as of" a time in gray. Pulling down on the phone only redraws what it already has, so refresh on the Mac. If your organization limits the phone to workbenches, the line is gone and **Usage** says so.
+Your Mac publishes a change within about 90 seconds, and the phone shows it on its next sync, which can take longer: the phone polls less for a tower you haven't selected, and pauses while the app is inactive or in the background. Plan limits older than 15 minutes show "as of" a time in gray. A limit whose reset time has passed shows dimmed until your Mac reads it again, and its number drops out of the line and the tile. "Updated" at the bottom of the screen is when the numbers last changed. Pulling down on the phone only redraws what it already has, so refresh on the Mac. If your organization limits the phone to workbenches, the line is gone and **Usage** says so.
 
 ## When it's empty or wrong
 <!-- learn: none -->
