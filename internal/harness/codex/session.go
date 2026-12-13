@@ -132,7 +132,7 @@ func (adapter) Caps() sessionagent.Caps {
 		// so it does not wait for the phone (owner decision); no idle event.
 		MidturnInput: true, PhoneInput: true,
 		RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true,
-		LaunchHooks: true, ReportsPermissionPrompt: true,
+		LaunchHooks: true,
 	}
 }
 

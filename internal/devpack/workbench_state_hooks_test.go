@@ -3,6 +3,7 @@ package devpack
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -447,5 +448,85 @@ func TestInstalledWorkbenchIDs(t *testing.T) {
 	}
 	if ids, err := InstalledWorkbenchIDs(dir); err != nil || !slices.Equal(ids, []int64{12}) {
 		t.Fatalf("after removing 7: ids=%v err=%v", ids, err)
+	}
+}
+
+// A folder whose entries carry the generic hook form (`workbench hook
+// --agent claude <event> --workbench N`, spec 2026-12-13-harness-modules
+// P3) counts as installed, names its workbench, is repaired without a
+// duplicate entry and is removed like the per-verb lines.
+func TestStateHooksRecogniseTheGenericForm(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	file := settingsFile(dir)
+	text := readTestFile(t, file)
+	for _, spec := range installedStateSpecs {
+		text = strings.ReplaceAll(text, `"watchtower`+spec.suffix(7)+`"`, `"watchtower`+spec.genericSuffix(7)+`"`)
+	}
+	if strings.Contains(text, " workbench session-state ") || !strings.Contains(text, " workbench hook --agent claude session-state --workbench 7") {
+		t.Fatalf("the fixture still holds a per-verb line or lacks the generic one:\n%s", text)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if core, err := HasCoreStateHooks(dir, 7); err != nil || !core {
+		t.Fatalf("HasCoreStateHooks = %v err=%v over generic entries", core, err)
+	}
+	if full, err := HasStateHooks(dir, 7); err != nil || !full {
+		t.Fatalf("HasStateHooks = %v err=%v over generic entries", full, err)
+	}
+	if core, err := HasCoreStateHooks(dir, 8); err != nil || core {
+		t.Fatalf("workbench 8's hooks read as installed: %v err=%v", core, err)
+	}
+	if ids, err := InstalledWorkbenchIDs(dir); err != nil || !slices.Equal(ids, []int64{7}) {
+		t.Fatalf("InstalledWorkbenchIDs = %v err=%v, want [7]", ids, err)
+	}
+
+	// A repair keeps one entry per spec: the generic line is ours, so it is
+	// rewritten in place, never doubled.
+	if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	m := decodeSettings(t, dir)
+	for _, spec := range installedStateSpecs {
+		n := 0
+		for _, g := range eventGroups(t, m, spec.event) {
+			_, hs, _ := GroupHooks(g)
+			for _, h := range hs {
+				if isOurHook(h, spec, 7) {
+					n++
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s (%s): %d entries of ours after the repair", spec.event, spec.subcommand, n)
+		}
+	}
+
+	if _, err := RemoveStateHooks(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := InstalledWorkbenchIDs(dir); err != nil || len(ids) != 0 {
+		t.Fatalf("after the removal: ids=%v err=%v", ids, err)
+	}
+}
+
+// Every Claude hook the install owns has a generic form, and
+// OwnedHookSuffixes lists it.
+func TestOwnedHookSuffixesListTheGenericForm(t *testing.T) {
+	got := OwnedHookSuffixes(3)
+	for _, spec := range ownedHookSpecs {
+		if spec.genericEvent == "" {
+			t.Errorf("%s %s maps no generic event", spec.event, spec.subcommand)
+		}
+		if !slices.Contains(got, spec.genericSuffix(3)) {
+			t.Errorf("OwnedHookSuffixes lacks %q", spec.genericSuffix(3))
+		}
+	}
+	if !slices.Contains(got, " workbench hook --agent claude ask-guard-stop --workbench 3") {
+		t.Errorf("OwnedHookSuffixes lacks the ask guard's generic line: %q", got)
 	}
 }

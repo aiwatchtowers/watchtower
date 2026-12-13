@@ -24,9 +24,10 @@ import (
 // finds its module through the modules' LegacyHookCommands and calls the
 // same handler, so their behaviour is unchanged.
 //
-// A hook never fails the agent's turn: an unknown agent or event is one
-// stderr line and exit 0. An empty --agent is the configured default agent
-// (P1).
+// A hook never fails the agent's turn: an unknown agent or event, a flag
+// that does not parse, or an event the agent cannot serve is one stderr line
+// and exit 0, before stdin is read. An empty --agent is the configured
+// default agent (P1); any other id, whitespace included, must be a module.
 var workbenchHookCmd = &cobra.Command{
 	Use:   "hook <event>",
 	Short: "Run a workbench hook for a session agent (installed by the workbench setup)",
@@ -35,11 +36,10 @@ var workbenchHookCmd = &cobra.Command{
 		"An agent whose hooks are installed into the folder takes --workbench N; an agent whose\n" +
 		"hooks arrive with its launch flags finds its row through WATCHTOWER_TERMINAL_SESSION_ID.\n" +
 		"It always exits 0; a hook it cannot run is one line on stderr.",
-	Hidden:             true,
-	PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
-	Args:               cobra.ArbitraryArgs,
-	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
-	RunE:               runWorkbenchHook,
+	Hidden:            true,
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	Args:              cobra.ArbitraryArgs,
+	RunE:              runWorkbenchHook,
 }
 
 var (
@@ -50,6 +50,13 @@ var (
 func init() {
 	workbenchHookCmd.Flags().StringVar(&workbenchHookFlagAgent, hookAgentFlag, "", "the session agent (a harness module id; empty = the configured default)")
 	workbenchHookCmd.Flags().StringVar(&workbenchHookFlagWorkbench, workbenchFlag, "", "workbench id (an agent whose hooks are installed into the folder)")
+	// A flag that does not parse (an unknown one, a trailing --agent with no
+	// value) runs no handler: cobra returns this func's nil before RunE, so
+	// the hook exits 0 without reading stdin or picking the default agent.
+	workbenchHookCmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		fmt.Fprintf(c.ErrOrStderr(), "watchtower: workbench hook skipped: %s\n", briefClip(err.Error(), 120))
+		return nil
+	})
 	workbenchCmd.AddCommand(workbenchHookCmd)
 }
 
@@ -106,10 +113,6 @@ var hookHandlers = map[string]func(c hookCall){
 		runWatchmanGuard(c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), c.h, defaultWatchmanGuardDeps())
 	},
 	harness.HookPermissionWait: func(c hookCall) {
-		if !c.caps().PermissionWait {
-			fmt.Fprintf(c.cmd.ErrOrStderr(), "watchtower: permission wait skipped: %s cannot hold a permission prompt\n", c.h.ID())
-			return
-		}
 		ctx, stop := signal.NotifyContext(c.ctx(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
 		runPermissionWaitHook(ctx, c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), c.workbench)
@@ -149,16 +152,36 @@ func runWorkbenchHook(cmd *cobra.Command, args []string) error {
 			h.ID(), terminalSessionEnv, workbenchFlag)
 		return nil
 	}
+	if why := hookUnserved(h, event); why != "" {
+		fmt.Fprintf(stderr, "watchtower: workbench hook skipped: %s\n", why)
+		return nil
+	}
 	run(hookCall{cmd: cmd, h: h, workbench: workbenchHookFlagWorkbench})
 	return nil
 }
 
+// hookUnserved says why module h cannot run event, "" when it can: a
+// permission prompt is held only by a PermissionWait agent, and the
+// outside-touch count is a folder hook's (it names the workbench), so a
+// launch-hook agent has none.
+func hookUnserved(h harness.Harness, event string) string {
+	caps := h.Caps().Session
+	switch {
+	case event == harness.HookPermissionWait && !caps.PermissionWait:
+		return string(h.ID()) + " cannot hold a permission prompt"
+	case event == harness.HookOutsideTouch && caps.LaunchHooks:
+		return string(h.ID()) + " hooks have no " + event + " event (it is a folder hook's)"
+	}
+	return ""
+}
+
 // hookAgentModule is the session agent module of the hook's --agent: the
 // configured default when raw is empty (a config that fails to load gives
-// harness.DefaultID), an error for an unknown id (harness.ErrUnknown) or a
-// module that runs no workbench session.
+// harness.DefaultID), an error for an unknown id (harness.ErrUnknown; a
+// whitespace-only id is one, never the default — HARNESS-02) or a module
+// that runs no workbench session.
 func hookAgentModule(raw string) (harness.Harness, error) {
-	id := harness.ID(strings.TrimSpace(raw))
+	id := harness.ID(raw)
 	var cfg *config.Config
 	if id == "" {
 		cfg, _ = config.Load(flagConfig) // best effort: the default id without it
@@ -236,6 +259,10 @@ func runLegacyHook(cmd *cobra.Command, verb, rawAgent, workbench, event, what st
 	h, err := legacyHookModule(cmd, verb, rawAgent)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: %s: %v\n", what, err)
+		return
+	}
+	if why := hookUnserved(h, event); why != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: %s: %s\n", what, why)
 		return
 	}
 	hookHandlers[event](hookCall{cmd: cmd, h: h, workbench: workbench})

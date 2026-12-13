@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -222,9 +223,18 @@ func TestHookUnknownAgent(t *testing.T) {
 		{"no event", []string{"hook", "--agent", "claude", "--workbench", n}, `unknown event ""`},
 		{"launch hooks with --workbench", []string{"hook", "--agent", "codex", "session-state", "--workbench", n},
 			"codex hooks find their row through " + terminalSessionEnv},
+		{"whitespace agent is unknown, not the default", []string{"hook", "--agent", " ", "session-state", "--workbench", n},
+			`unknown agent " "`},
+		{"unknown flag", []string{"hook", "--agnt", "codex", "session-state", "--workbench", n}, "unknown flag: --agnt"},
+		{"trailing --agent without a value", []string{"hook", "session-state", "--workbench", n, "--agent"},
+			"flag needs an argument"},
+		{"folder-only event for a launch-hook agent", []string{"hook", "--agent", "codex", "outside-touch"},
+			"codex hooks have no outside-touch event"},
+		{"permission wait for an agent that cannot hold one", []string{"hook", "--agent", "codex", "permission-wait"},
+			"codex cannot hold a permission prompt"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rootCmd.SetIn(strings.NewReader(statePayload("UserPromptSubmit", briefLaunchID, "")))
+			rootCmd.SetIn(failOnRead{t})
 			out, errOut, err := runWorkbench(t, c.argv...)
 			rootCmd.SetIn(nil)
 			require.NoError(t, err, "a hook always exits 0")
@@ -235,6 +245,49 @@ func TestHookUnknownAgent(t *testing.T) {
 			assert.Equal(t, before, storedAgentState(t, database, row), "the row is untouched")
 		})
 	}
+}
+
+// failOnRead is a hook's stdin that fails the test when read: a refused
+// hook never reads (so never blocks on) its input.
+type failOnRead struct{ t *testing.T }
+
+func (r failOnRead) Read([]byte) (int, error) {
+	r.t.Error("the refused hook read stdin")
+	return 0, io.EOF
+}
+
+// The watchman guard's alias command resolves its module through the cobra
+// command, both forms: the folder line (`--workbench N`, Claude) and the
+// launch line (`--agent codex`). An armed session's push to main is denied
+// either way.
+func TestHookWatchmanGuardAliasCommand(t *testing.T) {
+	wb := agentsFixture(t)
+	id, folder := armSession(t, wb, "claude", nil, false)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(id, 10))
+	var path string
+	d := openAgentsTestMain(t, &path)
+	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	input := guardInput(t, "Bash", map[string]any{"command": "git push origin main"}, folder)
+	for _, argv := range [][]string{
+		{"watchman-guard", "--workbench", strconv.FormatInt(wb, 10)},
+		{"watchman-guard", "--agent", "codex"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			rootCmd.SetIn(strings.NewReader(input))
+			out, _, err := runWorkbench(t, argv...)
+			rootCmd.SetIn(nil)
+			require.NoError(t, err, "a hook always exits 0")
+			assert.NotEmpty(t, guardDenial(t, out), "the push to main is denied")
+		})
+	}
+	t.Run("watchman-guard --agent claude is refused", func(t *testing.T) {
+		rootCmd.SetIn(failOnRead{t})
+		out, errOut, err := runWorkbench(t, "watchman-guard", "--agent", "claude")
+		rootCmd.SetIn(nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+		assert.Contains(t, errOut, "watchtower: watchman guard skipped: unsupported --agent \"claude\" (only codex)")
+	})
 }
 
 // TestHookLegacyFormsResolve: every line a module declares in

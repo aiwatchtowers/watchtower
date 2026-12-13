@@ -54,11 +54,6 @@ type SessionCaps struct {
 	// WATCHTOWER_TERMINAL_SESSION_ID (`--agent <kind>`); otherwise the hooks
 	// are installed into the folder and name the workbench (`--workbench N`).
 	LaunchHooks bool `json:"launch_hooks"`
-	// ReportsPermissionPrompt: the agent's PermissionRequest hook only
-	// reports the prompt (state Needs approval) and cannot hold it for the
-	// phone (Codex's); with PermissionWait it is the permission-wait hook's.
-	// Go-only: the Desktop and the phone read PermissionWait.
-	ReportsPermissionPrompt bool `json:"-"`
 	// BackgroundTasks: the agent's Stop and SubagentStop list the background
 	// tasks still in flight; otherwise the count is the subagent turns still
 	// open.

@@ -309,16 +309,6 @@ var codexStateEvents = map[string]bool{
 	"SubagentStart": true, "SubagentStop": true, "Interrupt": true,
 }
 
-// launchStateEvent says the session-state hook of launch-hook module h
-// records event: one of codexStateEvents, a PermissionRequest only when h
-// reports the prompt that way (SessionCaps.ReportsPermissionPrompt).
-func launchStateEvent(h harness.Harness, event string) bool {
-	if event == "PermissionRequest" && !h.Caps().Session.ReportsPermissionPrompt {
-		return false
-	}
-	return codexStateEvents[event]
-}
-
 // runCodexSessionStateHook is the session-state hook of a launch-hook
 // module h (`workbench session-state --agent codex`): the Claude Code
 // hook's contract (nothing on stdout, exit 0, a real failure is one stderr
@@ -335,7 +325,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if !ok {
 		return
 	}
-	if launchStateEvent(h, in.Event) {
+	if codexStateEvents[in.Event] {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
 	reportStateHookError(stderr, recordCodexHookState(h, stderr, row, in, at))
@@ -351,7 +341,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 // state write comes the session's worktree ledger, as for Claude Code. Every
 // event clears the row's watch issue (spec 2026-11-05 §3.5).
 func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
-	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
+	if !codexStateEvents[in.Event] || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
 		(in.AgentTurnEvent() && in.AgentID == "") {
 		return nil
 	}

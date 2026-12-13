@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"slices"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/harness"
 )
 
 // hookCommands are the subcommands Claude Code and Codex hooks run (the
@@ -16,6 +19,10 @@ var hookCommands = map[string]bool{
 	"workbench watchman-guard": true,
 	"workbench outside-touch":  true,
 }
+
+// genericHookCommand is the generic hook command's path (workbench_hook.go):
+// its role names the event it runs, as the per-verb commands' roles do.
+const genericHookCommand = "workbench hook"
 
 // roleFor names this process in lock-metrics events from its arguments,
 // resolving the command the way cobra's Execute will. It runs before
@@ -43,10 +50,38 @@ func processRole(path string, args []string) string {
 		return "mcp"
 	case hookCommands[path]:
 		return "hook:" + path[strings.LastIndexByte(path, ' ')+1:]
+	case path == genericHookCommand:
+		return "hook:" + genericHookVerb(args)
 	case path == "":
 		return "cli"
 	}
 	return "cli:" + path
+}
+
+// genericHookVerb is the per-verb command's name of the event a generic
+// hook's args run, so both forms of one hook share a role: the first arg
+// after "hook" that is a generic event, the values of --agent and
+// --workbench skipped, the two ask guard events as "ask-guard" like
+// `workbench ask-guard`. Args with no event are "hook" (the command
+// refuses them).
+func genericHookVerb(args []string) string {
+	i := slices.Index(args, "hook")
+	if i < 0 {
+		return "hook"
+	}
+	rest := args[i+1:]
+	for j := 0; j < len(rest); j++ {
+		a := rest[j]
+		switch {
+		case a == "--"+hookAgentFlag, a == "--"+workbenchFlag:
+			j++ // its value
+		case a == harness.HookAskGuardStop, a == harness.HookAskGuardPreToolUse:
+			return "ask-guard"
+		case slices.Contains(harness.HookEvents(), a):
+			return a
+		}
+	}
+	return "hook"
 }
 
 // daemonFlag reports whether args set --daemon.
