@@ -25,6 +25,15 @@ struct NavigationRoot: View {
         return needsOnboarding ? .onboarding : .main
     }
 
+    /// The Enter recovery phrase sheet shows while its model exists; a
+    /// dismissal (Escape) drops the model and the phrase.
+    private var recoveryUnlockShown: Binding<Bool> {
+        Binding(
+            get: { appState.databaseKeyRecovery.unlock != nil },
+            set: { shown in if !shown { appState.dismissRecoveryUnlock() } }
+        )
+    }
+
     var body: some View {
         switch Self.screen(
             isLoading: appState.isLoading,
@@ -35,17 +44,23 @@ struct NavigationRoot: View {
         case .splash:
             SplashView(compaction: appState.databaseCompaction)
         case .databaseKey:
-            if let failure = appState.databaseKeyFailure {
+            if let model = appState.databaseKeyScreenModel {
                 DatabaseKeyView(
-                    model: DatabaseKeyScreenModel(failure: failure),
+                    model: model,
                     isWorking: appState.isDatabaseKeyActionRunning,
                     startFreshError: appState.startFreshError
                 ) { action in
                     switch action {
+                    case .enterRecoveryPhrase: appState.openRecoveryUnlock()
                     case .startFresh: Task { await appState.startFreshFromKeyScreen() }
                     case .checkAgain, .tryAgain: Task { await appState.retryDatabaseKeyOpen() }
                     case .reportProblem: appState.reportProblem()
                     case .quit: NSApp.terminate(nil)
+                    }
+                }
+                .sheet(isPresented: recoveryUnlockShown) {
+                    if let unlock = appState.databaseKeyRecovery.unlock {
+                        RecoveryUnlockSheet(model: unlock)
                     }
                 }
             }

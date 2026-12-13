@@ -29,14 +29,100 @@ enum OnboardingDatabaseOpenFailure: Equatable {
     }
 }
 
-/// The key screen's actions (spec §8). Nothing here writes the Keychain: the
-/// only write, Start fresh, runs the CLI.
+/// The key screen's recovery file and the Enter recovery phrase sheet (spec
+/// §5.8, §8). The sheet's model lives here, in AppState, so an unlock that
+/// is running survives the view.
+struct DatabaseKeyRecovery {
+    /// The workspace's `dbkey.recovery`, read each time the key screen shows
+    /// (a key failure, Check Again) and when the sheet closes for a re-read;
+    /// after a re-read, the CLI's verdict when the header alone reads ready.
+    var file = RecoveryFileState.absent
+    /// The open sheet's model; nil when no sheet shows.
+    var unlock: RecoveryUnlockModel?
+    /// Continue's reopen (`retryDatabaseKeyOpen`), kept so tests can await it.
+    var reopen: Task<Void, Never>?
+    /// Seams: the file read and the CLI.
+    var readFile: @MainActor () -> RecoveryFileState = { AppState.readRecoveryFileState() }
+    var cli: @MainActor () -> (any RecoveryCLI)? = { RecoveryCLIRunner.makeDefault() }
+}
+
+/// The key screen's actions (spec §8). Nothing here writes the Keychain or a
+/// key file: Start fresh and the recovery unlock run the CLI.
 extension AppState {
-    /// Shows the key screen for `failure`, met by the `source` open.
+    /// Shows the key screen for `failure`, met by the `source` open, and
+    /// reads the recovery file that picks its variant.
     func showDatabaseKeyScreen(_ failure: DatabaseKeyFailure, source: DatabaseKeyFailureSource) {
         NSLog("[Watchtower] the database's key did not open it (%@): %@", "\(source)", "\(failure)")
         databaseKeyFailure = failure
         databaseKeyFailureSource = source
+        refreshDatabaseRecoveryFile()
+    }
+
+    /// The key screen's text and buttons.
+    var databaseKeyScreenModel: DatabaseKeyScreenModel? {
+        databaseKeyFailure.map { DatabaseKeyScreenModel(failure: $0, recovery: databaseKeyRecovery.file) }
+    }
+
+    func refreshDatabaseRecoveryFile() {
+        databaseKeyRecovery.file = databaseKeyRecovery.readFile()
+    }
+
+    /// The live workspace's recovery file, checked against its sidecar. The
+    /// key screen shows after this database failed to open, so its path
+    /// resolves; if it does not, the screen shows the no-file variant.
+    static func readRecoveryFileState() -> RecoveryFileState {
+        let path: String
+        do {
+            path = try DatabaseManager.resolveDBPath()
+        } catch {
+            NSLog("[Watchtower] recovery file not read: %@", error.localizedDescription)
+            return .absent
+        }
+        let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+        // A damaged sidecar has no key id to compare: the header rules still apply.
+        let keyID = (try? DatabaseKeySidecar.read(directory: directory))??.keyID
+        return DatabaseRecoveryFile.inspect(directory: directory, sidecarKeyID: keyID)
+    }
+
+    /// Enter recovery phrase…: only for a missing key with a ready file.
+    func openRecoveryUnlock() {
+        guard databaseKeyFailure == .keyMissing, case .ready = databaseKeyRecovery.file,
+              databaseKeyRecovery.unlock == nil else { return }
+        let cli = databaseKeyRecovery.cli() ?? MissingRecoveryCLI()
+        databaseKeyRecovery.unlock = RecoveryUnlockModel(cli: cli) { [weak self] close in
+            self?.closeRecoveryUnlock(close)
+        }
+    }
+
+    /// The sheet asked to close: a re-read code reads the file again (the
+    /// screen's variant follows, the CLI's verdict over a file that still
+    /// reads as ready), Continue reopens the database (its success
+    /// clears the failure).
+    func closeRecoveryUnlock(_ close: RecoveryUnlockModel.Close) {
+        databaseKeyRecovery.unlock = nil
+        switch close {
+        case .cancelled:
+            break
+        case .reread(let verdict):
+            // The file is read again; if it still reads as ready, the CLI's
+            // verdict wins (a key id that matches but a key that opens
+            // nothing is `other_key`), so the screen never offers the same
+            // phrase entry again with no word of why.
+            let read = databaseKeyRecovery.readFile()
+            if case .ready = read {
+                databaseKeyRecovery.file = verdict
+            } else {
+                databaseKeyRecovery.file = read
+            }
+        case .reopen:
+            databaseKeyRecovery.reopen = Task { [weak self] in await self?.retryDatabaseKeyOpen() }
+        }
+    }
+
+    /// The sheet went away without its own button (Escape): the phrase goes.
+    func dismissRecoveryUnlock() {
+        databaseKeyRecovery.unlock?.dismissed()
+        databaseKeyRecovery.unlock = nil
     }
 
     /// Try Again and Check Again: re-runs the open that failed. Its success
@@ -108,4 +194,14 @@ extension AppState {
         }
         await traySyncNow()
     }
+}
+
+/// The sheet's CLI when no `watchtower` binary is found: every verb answers
+/// with a sentence, so the sheet says why instead of doing nothing.
+private struct MissingRecoveryCLI: RecoveryCLI {
+    private static let failure = RecoveryCLIError.launch("Watchtower couldn't unlock: the watchtower command was not found.")
+
+    func create() async throws -> RecoveryCreateAnswer { throw Self.failure }
+    func forget() async throws -> RecoveryForgetAnswer { throw Self.failure }
+    func unlock(phrase: String) async throws -> RecoveryUnlockAnswer { throw Self.failure }
 }

@@ -28,13 +28,51 @@ enum DatabaseKeyShotFixtures {
                 screen(.keyMissing, startFreshError: "Watchtower's background sync is running. "
                     + "Stop it (watchtower sync stop) and try again.")
             }
-        ]
+        ] + recoveryShots
     }
 
-    private static func screen(_ failure: DatabaseKeyFailure, startFreshError: String? = nil) -> AnyView {
+    /// Task 14: the key-loss variants a recovery file picks, and the Enter
+    /// recovery phrase sheet's states (mockups §1a, §1c, §1d, §3).
+    private static var recoveryShots: [DesignShot] {
+        let variants: [(String, RecoveryFileState)] = [
+            ("recovery-ready", .ready(createdAt: "2026-12-12T10:00:00Z")),
+            ("recovery-damaged", .corrupt),
+            ("recovery-other-database", .otherKey)
+        ]
+        let sheets: [(String, RecoveryUnlockModel.Phase, String, String?)] = [
+            ("entry", .entry, "K7QM-3XRT-P2WD-N5FH-ZB4L-6CJE", nil),
+            ("working", .working, "K7QM-3XRT-P2WD-N5FH-ZB4L-6CJE", nil),
+            ("wrong-phrase", .entry, "K7QM-3XRT-P2WD-N5FH-ZB4L-6CJA",
+             "That phrase doesn't open this recovery file. Check it and try again."),
+            ("done", .done, "", nil)
+        ]
+        return variants.map { name, recovery in
+            DesignShot(name: "launch-database-key-\(name)", size: size) {
+                screen(.keyMissing, recovery: recovery)
+            }
+        } + sheets.map { name, phase, text, errorLine in
+            DesignShot(name: "launch-database-key-recovery-sheet-\(name)", size: sheetSize) {
+                AnyView(
+                    RecoveryUnlockSheetContent(
+                        phase: phase, text: .constant(text), errorLine: errorLine,
+                        canUnlock: RecoveryPhrase.normalize(text) != nil,
+                        onCancel: {}, onUnlock: {}, onContinue: {}
+                    )
+                    .background(Surface.window)
+                )
+            }
+        }
+    }
+
+    private static let sheetSize = NSSize(width: 420, height: 220)
+
+    private static func screen(
+        _ failure: DatabaseKeyFailure, recovery: RecoveryFileState = .absent, startFreshError: String? = nil
+    ) -> AnyView {
         AnyView(
             DatabaseKeyView(
-                model: DatabaseKeyScreenModel(failure: failure), isWorking: false, startFreshError: startFreshError
+                model: DatabaseKeyScreenModel(failure: failure, recovery: recovery),
+                isWorking: false, startFreshError: startFreshError
             ) { _ in }
             .detailBackground()
         )
