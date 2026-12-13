@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,7 +82,8 @@ type UsageOptions struct {
 // and 30 days. Every commit marks the kind dirty and the spend reads the
 // whole ledger, so the payload is rebuilt at most once per MinGap; in
 // between Items serves the last one (a change shows within one full-diff
-// period plus the gap). A failed plan read is that provider's
+// period plus the gap). A rebuild whose only change is the clock keeps the
+// cached bytes, so an idle tower is not republished. A failed plan read is that provider's
 // `error`/`storage`, a failed spend `spend: null` with a spend_error class:
 // no error text reaches the phone. Wire shape: the Kit's UsageSnapshot.
 func Usage(o UsageOptions) hubslices.Source {
@@ -99,6 +101,9 @@ type usageSource struct {
 	mu    sync.Mutex
 	built time.Time
 	item  *hubslices.Item
+	// content is the cached payload without its clock fields (see
+	// usageContent): a rebuild whose content matches keeps the cached bytes.
+	content []byte
 	// failing remembers which reads failed on the last build, so a lasting
 	// failure is logged once when it starts, not on every rebuild.
 	failing map[string]bool
@@ -170,19 +175,51 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	if s.item != nil && !now.Before(s.built) && now.Sub(s.built) < s.o.MinGap {
 		return []hubslices.Item{*s.item}, nil
 	}
-	b, err := s.build(ctx, now)
+	p, err := s.build(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	content, err := usageContent(p)
+	if err != nil {
+		return nil, err
+	}
+	s.built = now
+	if s.item != nil && bytes.Equal(content, s.content) {
+		return []hubslices.Item{*s.item}, nil
+	}
+	b, err := wire.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
 	item := hubslices.Item{ID: usageRecordID, Payload: b}
-	s.item, s.built = &item, now
+	s.item, s.content = &item, content
 	return []hubslices.Item{item}, nil
 }
 
-// build reads the plans and the spend into the encoded payload. A cancelled
+// usageContent is the payload without what moves with the clock alone:
+// generated_at and the rolling periods' start and end. The publisher saves
+// on a payload change, so an idle tower would otherwise republish on every
+// rebuild; with it, a rebuild that changed nothing else keeps the cached
+// bytes. Today's start and end stay in, so the Mac's day change publishes.
+func usageContent(p usagePayload) ([]byte, error) {
+	p.GeneratedAt = wire.Time{}
+	if p.Spend != nil {
+		spend := *p.Spend
+		spend.Periods = slices.Clone(spend.Periods)
+		for i := range spend.Periods {
+			if spend.Periods[i].Period != "today" {
+				spend.Periods[i].Start, spend.Periods[i].End = wire.Time{}, wire.Time{}
+			}
+		}
+		p.Spend = &spend
+	}
+	return wire.Marshal(p)
+}
+
+// build reads the plans and the spend into the payload. A cancelled
 // context (the hub stopping) is an error: nothing half-read is published or
 // cached.
-func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) {
+func (s *usageSource) build(ctx context.Context, now time.Time) (usagePayload, error) {
 	p := usagePayload{Schema: usageSchema, GeneratedAt: wire.Time{Time: now.UTC()}, PlansEnabled: true}
 	if s.o.PlansEnabled != nil {
 		on, err := s.o.PlansEnabled()
@@ -198,7 +235,7 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 		p.SpendError = "unavailable"
 	} else if spend, err := s.o.Spend(ctx, now); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return usagePayload{}, ctx.Err()
 		}
 		s.logChange("spend", err, "hub slices: usage: building the AI spend: %v")
 		p.SpendError = "failed"
@@ -214,9 +251,9 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 		p.Spend = js
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return usagePayload{}, err
 	}
-	return wire.Marshal(p)
+	return p, nil
 }
 
 // plan is one provider's entry: PublicStatus' state, reason, plan, fetch
@@ -242,7 +279,7 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 		out.LimitsMore = *more
 	}
 	for _, l := range limits {
-		ul := usageLimit{WindowMins: l.WindowDurationMinutes, Percent: int(math.Round(l.Percent)),
+		ul := usageLimit{WindowMins: l.WindowDurationMinutes, Percent: usagePercent(l.Percent),
 			ResetsAt: wireTime(l.ResetsAt), Primary: usagePrimary(l.Key)}
 		ul.Key, ul.KeyClipped = usageKey(l.Key)
 		ul.Label, ul.LabelClipped = clipText(l.Label, maxUsageLabel)
@@ -252,6 +289,16 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 		out.Limits = append(out.Limits, ul)
 	}
 	return out
+}
+
+// usagePercent is a limit's percent on the wire, rounded, except that a
+// window under 100 % never rounds up to 100: the phone reads 100 as reached.
+func usagePercent(raw float64) int {
+	pct := int(math.Round(raw))
+	if raw < 100 && pct >= 100 {
+		return 99
+	}
+	return pct
 }
 
 func usagePrimary(key string) bool { return key == "session" || key == "weekly_all" }

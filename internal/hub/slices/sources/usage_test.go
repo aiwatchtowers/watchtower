@@ -600,3 +600,99 @@ func TestUsageLongKeysStayDistinctAndStable(t *testing.T) {
 		t.Fatalf("short key %q, %v", k, c)
 	}
 }
+
+// An idle tower republishes nothing: rebuilds at a later time over the same
+// inputs serve the cached bytes, though generated_at and the rolling
+// periods' bounds moved; a change in spend, today's period or the plans
+// (a new poll) publishes a new item.
+func TestUsageRebuildKeepsBytesWhenOnlyTheClockMoved(t *testing.T) {
+	d := openUsageDB(t)
+	seedClaudeUsage(t, d)
+	at := usageNow
+	extra := 0.0
+	day := 0
+	spend := func(ctx context.Context, now time.Time) (UsageSpend, error) {
+		s, err := fakeUsageSpend(ctx, now.AddDate(0, 0, day))
+		*s.Periods[1].CostUSD += extra
+		return s, err
+	}
+	src := Usage(UsageOptions{DB: d, Spend: spend, Now: func() time.Time { return at }, MinGap: time.Nanosecond})
+	build := func() []byte {
+		t.Helper()
+		at = at.Add(time.Minute)
+		return usageItem(t, src)
+	}
+	first := build()
+	if again := build(); !bytes.Equal(first, again) {
+		t.Fatalf("an idle rebuild changed the record:\n%s\n%s", first, again)
+	}
+	extra = 0.01
+	changed := build()
+	if bytes.Equal(first, changed) {
+		t.Fatal("a spend change kept the cached record")
+	}
+	if p := decodeUsage(t, changed); !p.GeneratedAt.After(decodeUsage(t, first).GeneratedAt.Time) {
+		t.Fatalf("the new record kept the old generated_at %v", p.GeneratedAt)
+	}
+	day = 1
+	if next := build(); bytes.Equal(changed, next) {
+		t.Fatal("a new day for today's period kept the cached record")
+	} else {
+		changed = next
+	}
+	p := &planusage.Poller{Store: d, Now: func() time.Time { return at }, Logger: log.New(io.Discard, "", 0),
+		Read: func(context.Context) (claude.UsageSnapshot, error) {
+			return claude.UsageSnapshot{Plan: "Max", Windows: []claude.UsageWindow{{Key: "session", Label: "5-hour", Group: "session", Percent: 50}}}, nil
+		}}
+	if _, err := p.PollOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if next := build(); bytes.Equal(changed, next) {
+		t.Fatal("a new poll kept the cached record")
+	}
+}
+
+// The comparison leaves out only the clock: a limit's percent or a plan's
+// fetched_at alone is a change.
+func TestUsageContentKeepsLimitsAndFetchTime(t *testing.T) {
+	fetched := wire.Time{Time: usageNow}
+	base := func() usagePayload {
+		return usagePayload{Schema: usageSchema, GeneratedAt: wire.Time{Time: usageNow}, Plans: []usagePlan{{
+			Provider: "claude", State: "ok", FetchedAt: &fetched, Limits: []usageLimit{{Key: "session", Percent: 40}},
+		}}}
+	}
+	content := func(p usagePayload) []byte {
+		t.Helper()
+		b, err := usageContent(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	want := content(base())
+	clock := base()
+	clock.GeneratedAt = wire.Time{Time: usageNow.Add(time.Hour)}
+	if !bytes.Equal(want, content(clock)) {
+		t.Fatal("generated_at alone changed the content")
+	}
+	limit := base()
+	limit.Plans[0].Limits[0].Percent = 41
+	if bytes.Equal(want, content(limit)) {
+		t.Fatal("a limit change left the content equal")
+	}
+	fetch := base()
+	later := wire.Time{Time: usageNow.Add(time.Minute)}
+	fetch.Plans[0].FetchedAt = &later
+	if bytes.Equal(want, content(fetch)) {
+		t.Fatal("a fetched_at change left the content equal")
+	}
+}
+
+// A window under 100 % never reads as reached on the wire.
+func TestUsagePercentNeverRoundsUpToReached(t *testing.T) {
+	for raw, want := range map[float64]int{99.4: 99, 99.6: 99, 99.99: 99, 100: 100, 100.4: 100, 42.5: 43} {
+		if got := usagePercent(raw); got != want {
+			t.Errorf("usagePercent(%v) = %d, want %d", raw, got, want)
+		}
+	}
+}

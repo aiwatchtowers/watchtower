@@ -59,7 +59,8 @@ public struct UsageLimitRow: Equatable, Sendable {
     public let resetText: String?
     public let tone: UsageTone
     /// Drawn smaller and dimmed: the plan marks some of its limits primary and this one is not (the mockup's
-    /// "Week · Opus"). A plan that marks none draws every row alike.
+    /// "Week · Opus"), or its reset time has passed (last-known numbers). A plan that marks none draws every
+    /// other row alike.
     public let dimmed: Bool
 }
 
@@ -107,12 +108,12 @@ public enum UsagePresentation {
         // F7: with no fresh plan marking primary windows (Claude hidden or stale),
         // a plan without them takes Claude's long form too.
         let primaryFresh = fresh.contains(where: hasPrimary)
-        let anyReached = fresh.contains { reachedLimit($0) != nil }
+        let anyReached = fresh.contains { reachedLimit($0, c.now) != nil }
         var parts: [String] = []
         for plan in shown {
             if isStale(plan, c) {
                 parts.append("\(shortForm(plan)) as of \(time(plan.fetchedAt ?? s.generatedAt, c))")
-            } else if let reached = reachedLimit(plan) {
+            } else if let reached = reachedLimit(plan, c.now) {
                 var part = "\(name(plan)) \(reachedName(reached, in: plan)) \(reached.percent)%"
                 if let reset = reached.resetsAt, reset > c.now { part += " · resets \(clock(reset, c))" }
                 parts.append(part)
@@ -150,8 +151,10 @@ public enum UsagePresentation {
     }
 
     /// The tone of one limit, fresh: red at 100 %, orange from 80 % or when
-    /// the window is projected to be reached before it resets.
+    /// the window is projected to be reached before it resets. A window whose
+    /// reset time has passed is last-known data: never toned.
     public static func limitTone(_ l: UsageSnapshot.Limit, now: Date) -> UsageTone {
+        if hasReset(l, now) { return .normal }
         if l.percent >= 100 { return .critical }
         if l.percent >= 80 || willHit(l, now) { return .warning }
         return .normal
@@ -185,7 +188,7 @@ public enum UsagePresentation {
                 label: l.label, percent: l.percent,
                 resetText: stale ? nil : resetText(l, c),
                 tone: stale ? .stale : limitTone(l, now: c.now),
-                dimmed: marksPrimary && !l.primary
+                dimmed: (marksPrimary && !l.primary) || hasReset(l, c.now)
             )
         }
         let status = stale ? p.fetchedAt.map { "as of \(time($0, c))" } ?? "Not fetched yet" : nil
@@ -195,9 +198,12 @@ public enum UsagePresentation {
         )
     }
 
-    /// The spend card for "today", "7d" or "30d"; nil without that period.
+    /// The spend card for "today", "7d" or "30d"; nil without that period, and
+    /// for "today" once the Mac's day has ended (`now` past its `end`), as the
+    /// line and the tile read it.
     public static func spendCard(_ s: UsageSnapshot, period: String, _ c: UsageContext) -> UsageSpendCard? {
         guard let spend = s.spend, let p = spend.periods.first(where: { $0.period == period }) else { return nil }
+        if period == "today", c.now >= p.end { return nil }
         var meta = "\(compact(p.tokens)) \(plural(p.tokens, "token")) · \(p.calls) \(plural(p.calls, "call"))"
         if p.costUsd == nil, p.calls > 0 {
             meta += " · no price"
@@ -245,16 +251,23 @@ public enum UsagePresentation {
     /// The tool that signs in on the Mac, for the "doesn't apply" copy.
     private static func tool(_ p: UsageSnapshot.Plan) -> String { p.tool }
 
-    /// The first limit at 100 % among the most telling ones; nil when none is reached.
-    private static func reachedLimit(_ p: UsageSnapshot.Plan) -> UsageSnapshot.Limit? {
-        let primaries = p.limits.filter { $0.primary && $0.percent >= 100 }
-        return primaries.first ?? p.limits.first { $0.percent >= 100 }
+    /// The first limit at 100 % among the most telling ones; nil when none is
+    /// reached. A window whose reset time has passed is not reached.
+    private static func reachedLimit(_ p: UsageSnapshot.Plan, _ now: Date) -> UsageSnapshot.Limit? {
+        let reached = p.limits.filter { $0.percent >= 100 && !hasReset($0, now) }
+        return reached.first(where: \.primary) ?? reached.first
     }
 
-    /// The first limit at 100 %, else the drawable will_hit with the earliest
+    /// The window's reset time has passed: its numbers are last-known, the window has started over.
+    private static func hasReset(_ l: UsageSnapshot.Limit, _ now: Date) -> Bool {
+        guard let reset = l.resetsAt else { return false }
+        return reset <= now
+    }
+
+    /// The reached limit (`reachedLimit`), else the drawable will_hit with the earliest
     /// hit (as the Mac ranks them), else the highest percent.
     private static func mostRestrictive(_ p: UsageSnapshot.Plan, _ now: Date) -> UsageSnapshot.Limit? {
-        p.limits.first { $0.percent >= 100 }
+        reachedLimit(p, now)
             ?? p.limits.filter { willHit($0, now) }.min { ($0.hitAt ?? .distantFuture) < ($1.hitAt ?? .distantFuture) }
             ?? p.limits.max { $0.percent < $1.percent }
     }
@@ -263,7 +276,7 @@ public enum UsagePresentation {
     /// number agrees with the red tone; else the highest primary window when
     /// the provider marks any (Claude), the most restrictive limit otherwise (Codex).
     private static func tilePercent(_ p: UsageSnapshot.Plan, _ now: Date) -> Int {
-        if let reached = reachedLimit(p) { return reached.percent }
+        if let reached = reachedLimit(p, now) { return reached.percent }
         return hasPrimary(p) ? shortPercent(p) : mostRestrictive(p, now)?.percent ?? 0
     }
 

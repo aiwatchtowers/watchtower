@@ -108,6 +108,20 @@ func TestUsageSpendReadsThePeriods(t *testing.T) {
 	}
 }
 
+// The report's ledger read takes the build's context: a cancelled one stops
+// the read itself, not only the next period.
+func TestUsageSpendLedgerReadTakesTheContext(t *testing.T) {
+	usageLLMEnv(t)
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	if _, err := buildUsageLLMReport(ctx, cfg, "today", now.Add(-time.Hour)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled report = %v", err)
+	}
+}
+
 // ledger_since is the earliest parsable value; an unparsable one is left
 // out instead of failing the spend.
 func TestUsageSpendLedgerSinceSkipsAnUnparsableValue(t *testing.T) {

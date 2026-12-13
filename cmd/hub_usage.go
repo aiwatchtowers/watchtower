@@ -18,6 +18,7 @@ var hubUsagePeriods = []string{"today", "7d", "30d"}
 // report for today, 7 days and 30 days, each reduced to its totals. It
 // reads like the CLI (database read-only, the spool in place, agentlog.db
 // read-only), so the phone matches the Mac's Usage tab at the same moment.
+// The ledger read takes ctx; the agentlog.db totals do not.
 func hubUsageSpend(cfg *config.Config) func(context.Context, time.Time) (sources.UsageSpend, error) {
 	return func(ctx context.Context, now time.Time) (sources.UsageSpend, error) {
 		var out sources.UsageSpend
@@ -29,7 +30,7 @@ func hubUsageSpend(cfg *config.Config) func(context.Context, time.Time) (sources
 			if err != nil {
 				return sources.UsageSpend{}, err
 			}
-			r, err := buildUsageLLMReport(cfg, p, since)
+			r, err := buildUsageLLMReport(ctx, cfg, p, since)
 			if err != nil {
 				return sources.UsageSpend{}, fmt.Errorf("usage spend %s: %w", p, err)
 			}
