@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -169,6 +172,13 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, err
 		}
 	}
+	var swept []string
+	if goal {
+		// After the link: the files this turn binds are no longer pending.
+		if swept, err = sweepStalePendingTx(tx, conv, now-stalePendingAge.Seconds()); err != nil {
+			return nil, err
+		}
+	}
 	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, provider)
 		VALUES (?, 'assistant', '', ?, ?, 'partial', ?)`, conv, now, turnID, sql.NullString{String: provider, Valid: provider != ""})
 	if err != nil {
@@ -180,7 +190,67 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
+	removeUnreferenced(swept)
 	return et, nil
+}
+
+// stalePendingAge is how long a file attached and never sent stays
+// pending in a Watchman chat: a Mac tray is memory only, so an app quit
+// (or an abandoned phone draft) leaves its rows behind.
+const stalePendingAge = 7 * 24 * time.Hour
+
+// sweepStalePendingTx deletes conv's pending files attached before cutoff
+// and answers the paths no row points at any more: the caller removes them
+// after its commit (a crash in between leaves the file until the chat is
+// deleted, RemoveConversationFiles).
+func sweepStalePendingTx(tx *sql.Tx, conv int64, cutoff float64) ([]string, error) {
+	const stale = `conversation_id = ? AND message_id IS NULL AND created_at < ?`
+	rows, err := tx.Query(`SELECT path FROM chat_attachments WHERE `+stale, conv, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+		}
+		paths = append(paths, p)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_attachments WHERE `+stale, conv, cutoff); err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	var orphans []string
+	for _, p := range paths {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE path = ?`, p).Scan(&n); err != nil {
+			return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+		}
+		if n == 0 && !slices.Contains(orphans, p) {
+			orphans = append(orphans, p)
+		}
+	}
+	return orphans, nil
+}
+
+// removeUnreferenced removes swept files; a failure leaves the file to the
+// chat's delete and is only logged, by class (never the path).
+func removeUnreferenced(paths []string) {
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("chatstore: a swept chat attachment stayed on disk (%T)", err)
+		}
+	}
 }
 
 // contextTypeTx is conv's context_type ("" for a main chat).

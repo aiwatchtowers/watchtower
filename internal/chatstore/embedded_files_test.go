@@ -2,6 +2,7 @@ package chatstore
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"watchtower/internal/db"
@@ -69,4 +70,55 @@ func TestEmbeddedTurn_AttachmentMissingWritesNothing(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalid)
 	_, err = s.BeginEmbeddedWithFiles(ctx, newEmbeddedConversation(t, d), &text, "t1", "", []int64{file})
 	require.ErrorIs(t, err, ErrNotAttachable)
+}
+
+// TestEmbeddedTurn_SweepsStalePendingFiles: a Watchman turn deletes the
+// chat's pending files attached more than seven days ago, and their files
+// once no row points at them; a fresh pending file, the file the turn binds
+// and another chat's stale file stay; a path another row still shares stays
+// on disk. A main or other embedded chat's turn sweeps nothing.
+func TestEmbeddedTurn_SweepsStalePendingFiles(t *testing.T) {
+	d, s, clock := newStore(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	now := float64(clock.now().Unix())
+	stale, fresh := now-stalePendingAge.Seconds()-1, now-60
+	conv, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, '7', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	goal, _ := conv.LastInsertId()
+	other, _ := goalChatWithFile(t, d)
+	n := 0
+	save := func(c int64, at float64) (int64, string) {
+		n++ // distinct bytes: equal bytes of one chat share a file
+		id, err := SaveAttachment(ctx, d, root, c, "a.png", AttachmentKind{"image", "image/png"}, []byte(fmt.Sprint("png", n)), at)
+		require.NoError(t, err)
+		var p string
+		require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, id).Scan(&p))
+		return id, p
+	}
+	oldID, oldPath := save(goal, stale)
+	sharedID, sharedPath := save(goal, stale)
+	_, err = d.Exec(`INSERT INTO chat_attachments (conversation_id, name, mime, size, path, sha256, created_at)
+		VALUES (?, 'b.png', 'image/png', 3, ?, 'x', ?)`, other, sharedPath, fresh)
+	require.NoError(t, err)
+	boundID, boundPath := save(goal, stale)
+	freshID, _ := save(goal, fresh)
+	otherStaleID, _ := save(other, stale)
+
+	text := "look"
+	et, err := s.BeginEmbeddedWithFiles(ctx, goal, &text, "t1", "claude", []int64{boundID})
+	require.NoError(t, err)
+	exists := func(id int64) bool {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE id = ?`, id).Scan(&n))
+		return n == 1
+	}
+	assert.False(t, exists(oldID))
+	assert.False(t, exists(sharedID))
+	assert.True(t, exists(boundID) && exists(freshID) && exists(otherStaleID))
+	assert.NoFileExists(t, oldPath)
+	assert.FileExists(t, sharedPath, "another row still points at it")
+	assert.FileExists(t, boundPath)
+	require.Len(t, et.Attachments, 1)
 }
