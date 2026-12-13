@@ -1090,6 +1090,31 @@ final class AskFormTests: XCTestCase {
         XCTAssertEqual(opened.draft.note, "“Ship” — Which flag?\n\nLooks fine otherwise", "taken once")
     }
 
+    /// An answer to the new round already on its way was built without the
+    /// old text: taking it in then would lose it, so the old draft stays.
+    func testTheNewRoundsQueuedAnswerKeepsTheRefusedDraft() async throws {
+        let fixture = try await makeFixture()
+        let old = try makeAsk(170, Self.review)
+        let sent = AskViewModel(askID: 170, drafts: fixture.drafts, answerer: fixture.answerer)
+        sent.setNote("Looks fine otherwise")
+        await sent.review(.approved, old)
+        try await echo(fixture, .failed, reason: .askNotOpen, message: "The ask is no longer open")
+
+        let withdrawn = try makeAsk(170, Self.review.merging(["status": "withdrawn", "withdrawn_reason": "superseded"]) { _, new in new })
+        let newest = try makeAsk(172, Self.review.merging(["previous_ask_id": 170]) { _, new in new })
+        let opened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        await opened.review(.approved, newest)
+        XCTAssertTrue(opened.answerQueued)
+
+        opened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
+        XCTAssertEqual(fixture.drafts.draft(for: 170).note, "Looks fine otherwise", "the old draft stays")
+        XCTAssertEqual(try fixture.store.pendingActions().filter { $0.state == .failed }.count, 1, "and its refused row")
+
+        let reopened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        reopened.adoptRefusedRounds(snapshot: try replica([withdrawn, newest], store: fixture.store))
+        XCTAssertEqual(fixture.drafts.draft(for: 170).note, "Looks fine otherwise", "a form opened again sees the answer on its way")
+    }
+
     func testAskNotOpenWithoutANewerRoundStaysAndShowsTheStatus() async throws {
         let fixture = try await makeFixture()
         let open = try makeAsk(180, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])

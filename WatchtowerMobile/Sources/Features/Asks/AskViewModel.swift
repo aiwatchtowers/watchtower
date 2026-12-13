@@ -263,8 +263,11 @@ final class AskViewModel {
     /// The form closes once its answer is queued, so an `ask_not_open`
     /// refusal of an older round lands with no form to follow it: opening
     /// the newer round takes the older rounds' refused drafts in, as
-    /// `followSuccessor` would have.
+    /// `followSuccessor` would have. Not while this round's own answer is
+    /// on its way.
     func adoptRefusedRounds(snapshot: WorkbenchReplicaSnapshot) {
+        // An answer to this round already on its way was built without the text: keep the old draft and its row.
+        guard !answerQueued, snapshot.answerRow(askID) == nil else { return }
         var seen: Set<Int64> = [askID]
         var previous = snapshot.asks.first { $0.id == askID }?.previousAskID
         while let id = previous, seen.insert(id).inserted, let old = snapshot.asks.first(where: { $0.id == id }) {
