@@ -69,6 +69,16 @@ final class ComposerChipMacTests: XCTestCase {
         return view
     }
 
+    /// A view showing `before`, the label of a chip holding `payload`, then `after`; returns the label's range.
+    private func viewWithChip(_ payload: String, before: String, after: String) -> (PastingTextView, NSRange) {
+        let view = makeView()
+        var chips = ComposerChips()
+        let label = chips.add(.text(payload))
+        box.state.chips = chips
+        view.string = before + label + after
+        return (view, NSRange(location: (before as NSString).length, length: (label as NSString).length))
+    }
+
     private func grouped(_ edit: () -> Void) {
         delegate.undo.beginUndoGrouping()
         edit()
@@ -161,7 +171,43 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertTrue(copied.hasSuffix("cd"), "the second range after it")
         XCTAssertTrue([Self.longText + "cd", Self.longText + "\ncd"].contains(copied), "nothing else: \(copied)")
         let lines = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
-        XCTAssertEqual((board.propertyList(forType: lines) as? [Int])?.count, 2, "one line count per range")
+        let plain = NSTextView(frame: view.frame)
+        plain.string = "ab " + Self.longText + " cd"
+        let payloadEnd = 3 + (Self.longText as NSString).length
+        plain.selectedRanges = [NSValue(range: NSRange(location: 3, length: payloadEnd - 3)),
+                                NSValue(range: NSRange(location: payloadEnd + 1, length: 2))]
+        let appKits = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        defer { appKits.releaseGlobally() }
+        XCTAssertTrue(plain.writeSelection(to: appKits, types: plain.writablePasteboardTypes))
+        XCTAssertEqual(board.propertyList(forType: lines) as? [Int], appKits.propertyList(forType: lines) as? [Int],
+                       "the line counts AppKit writes for the same ranges")
+    }
+
+    /// Codex P2 (round 5): a chip whose text is empty (a paste of only line breaks) adds nothing to a multi-range
+    /// copy: the other range is still copied, not lost to an empty range AppKit refuses to write.
+    func testMultiRangeCopySkipsAnEmptyChip() throws {
+        let (view, label) = viewWithChip("\n\n", before: "ab ", after: " cd")
+        XCTAssertEqual(box.state.chips.payloads[1], .text(""))
+        view.selectedRanges = [NSValue(range: label), NSValue(range: NSRange(location: NSMaxRange(label) + 1, length: 2))]
+        let board = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, types: view.writablePasteboardTypes))
+        XCTAssertEqual(board.string(forType: .string), "cd")
+    }
+
+    /// Codex P2 (round 5): a chip whose text starts with a combining mark, after an unselected gap ending in a base
+    /// character, does not pull that gap character into the copy (AppKit would widen the range to the grapheme); the
+    /// ranges then go joined by a line break, each one's line count alongside.
+    func testMultiRangeCopyKeepsAnUnselectedGapOut() throws {
+        let payload = "\u{0301}" + Self.longText
+        let (view, label) = viewWithChip(payload, before: "ab", after: "")
+        view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)), NSValue(range: label)]
+        let board = NSPasteboard(name: NSPasteboard.Name("wt-test-copy-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, types: view.writablePasteboardTypes))
+        XCTAssertEqual(board.string(forType: .string), "a\n" + payload)
+        let lines = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
+        XCTAssertEqual(board.propertyList(forType: lines) as? [Int], [1, 20])
     }
 
     /// Re-review P2: the ranges join the way a plain NSTextView joins them for the same text (no separator, line
@@ -190,6 +236,7 @@ final class ComposerChipMacTests: XCTestCase {
 
         XCTAssertEqual(ours.string(forType: .string), appKits.string(forType: .string))
         XCTAssertTrue(ours.string(forType: .string)?.hasPrefix("b " + Self.longText) == true)
+        XCTAssertTrue(ours.string(forType: .string)?.hasSuffix("cd") == true)
         let lines = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
         XCTAssertEqual(ours.propertyList(forType: lines) as? [Int], appKits.propertyList(forType: lines) as? [Int])
         func pasted(from board: NSPasteboard) -> String {

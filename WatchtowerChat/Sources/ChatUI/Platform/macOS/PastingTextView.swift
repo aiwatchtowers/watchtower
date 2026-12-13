@@ -223,19 +223,34 @@ public final class PastingTextView: NSTextView {
     /// ⌘C, ⌘X and a drag out of the field of a selection holding whole chips or Workchat text tokens put their full
     /// text on the pasteboard (a move inside the field moves the labels, `performDragOperation`). Several ranges are
     /// written by AppKit itself, from a plain text view holding the expanded text with the same ranges selected: how
-    /// it joins them differs between macOS versions, so the composer never picks a separator of its own.
+    /// it joins them differs between macOS versions, so the composer never picks a separator of its own. A range
+    /// that expands to nothing (a chip whose text is empty) is left out. When AppKit would move a range there (a chip
+    /// text starting with a combining mark widens it to the grapheme, pulling in a character that was not selected),
+    /// the ranges go as written here instead: joined by a line break, each range's line count alongside.
     override public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
         guard let document = expandedSelectionDocument() else { return super.writeSelection(to: pboard, types: types) }
-        guard document.ranges.count > 1 else {
+        let text = document.text as NSString
+        let ranges = document.ranges.filter { $0.length > 0 }
+        guard ranges.count > 1 else {
             pboard.clearContents()
-            return pboard.setString((document.text as NSString).substring(with: document.ranges[0]), forType: .string)
+            return pboard.setString(ranges.first.map(text.substring(with:)) ?? "", forType: .string)
         }
         let scratch = NSTextView(frame: .zero)
         scratch.isRichText = false
         scratch.string = document.text
-        scratch.selectedRanges = document.ranges.map { NSValue(range: $0) }
+        scratch.selectedRanges = ranges.map { NSValue(range: $0) }
+        guard scratch.selectedRanges.map(\.rangeValue) == ranges else {
+            let pieces = ranges.map(text.substring(with:))
+            pboard.clearContents()
+            guard pboard.setString(pieces.joined(separator: "\n"), forType: .string) else { return false }
+            return pboard.setPropertyList(pieces.map { max(PasteTokens.lineCount($0), 1) },
+                                          forType: Self.multipleTextSelection)
+        }
         return scratch.writeSelection(to: pboard, types: types.filter(scratch.writablePasteboardTypes.contains))
     }
+
+    /// AppKit's multi-range selection type: one line count per range of the joined string.
+    static let multipleTextSelection = NSPasteboard.PasteboardType("com.apple.cocoa.pasteboard.multiple-text-selection")
 
     /// Hands the paste to the owner and puts the token it returns where the paste was made: over the selection
     /// then, when the field has not changed meanwhile, otherwise at the caret, on a line of its own when it would
