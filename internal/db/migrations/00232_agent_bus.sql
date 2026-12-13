@@ -47,6 +47,13 @@ CREATE TABLE workbench_bus_settings (
 
 -- A notice is the deliverer's line to a sender: it never wakes a session.
 ALTER TABLE session_messages ADD COLUMN notice INTEGER NOT NULL DEFAULT 0;
+-- A queued failure row that does not go child -> parent (a child's start
+-- failure does) is a deliverer notice written before this column existed.
+UPDATE session_messages SET notice = 1
+WHERE kind = 'failure' AND state = 'queued'
+  AND NOT EXISTS (SELECT 1 FROM terminal_sessions c
+                  WHERE c.id = session_messages.from_session_id
+                    AND c.parent_session_id = session_messages.to_session_id);
 
 -- +goose Down
 ALTER TABLE session_messages DROP COLUMN notice;

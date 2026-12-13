@@ -244,6 +244,10 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 		if err := stricterWatchmanSettings(ctx, tx, from, into); err != nil {
 			return fmt.Errorf("merging the Watchman settings of workbench %d: %w", from, err)
 		}
+		// Before anything moves: each session still names its own bench.
+		if err := rewindChannelCursors(ctx, tx, m); err != nil {
+			return fmt.Errorf("rewinding the channel cursors of workbench %d: %w", from, err)
+		}
 		for _, t := range mergeTables {
 			if mergeStepHook != nil {
 				if err := mergeStepHook(t.table); err != nil {
@@ -345,6 +349,22 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 		}
 	}
 	return nil
+}
+
+// rewindChannelCursors rewinds, for every session of either bench, its cursor
+// on a channel the other bench has posts in to just before the oldest of
+// them: once both benches' posts share the channel, a cursor past the
+// session's own newest post must not hide the other bench's older ones. A
+// channel only one side had keeps its cursor. Merge runs it before the posts
+// and the sessions move (channel_cursors is session-keyed, not in mergeTables).
+func rewindChannelCursors(ctx context.Context, tx *sql.Tx, m *merger) error {
+	_, err := tx.ExecContext(ctx, `UPDATE channel_cursors SET last_id = MIN(last_id, COALESCE((
+			SELECT MIN(p.id) - 1 FROM channel_posts p
+			WHERE p.channel = channel_cursors.channel
+			  AND p.workbench_id = (SELECT CASE s.project_id WHEN ?1 THEN ?2 ELSE ?1 END
+			                        FROM terminal_sessions s WHERE s.id = channel_cursors.session_id)), last_id))
+		WHERE session_id IN (SELECT id FROM terminal_sessions WHERE project_id IN (?1, ?2))`, m.from, m.into)
+	return err //nolint:wrapcheck // Merge names the step
 }
 
 // stricterBusSettings keeps the stricter wake switch: from's "off" lands on
