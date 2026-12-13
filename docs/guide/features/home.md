@@ -77,7 +77,7 @@ changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
 
 Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens it in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"). Under Tomorrow: **Due tomorrow:** and the overlaps.
 
-**Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days.
+**Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days. A failed read says "Couldn't read today's plan." with **Retry**.
 
 ### Workbench
 <!-- learn
@@ -114,7 +114,7 @@ The block shows three cards you haven't seen ("3 of 12 new to you"). A card's bu
 ### Watchman
 <!-- learn: none -->
 
-The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens the latest [Watchman tab](watchman-tab.md). When off, **Turn On** opens your last workbench's **Watchman** tab.
+The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens the latest [Watchman tab](watchman-tab.md). A quiet night says "Quiet night, nothing to decide.", a failed read "Couldn't read last night." with **Retry**. When off, **Turn On** opens your last workbench's **Watchman** tab.
 
 ### Numbers
 <!-- learn
@@ -143,13 +143,9 @@ A zero shows 0; a number whose source is off is left out, one that couldn't be r
 
 The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Digests**, each while its tab (for the first two, the Inbox) is in the menu. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" until **I'm caught up**. **Briefing** and **Day plan** open today's **Your day** card in the [Inbox](inbox.md).
 
-### The recovery phrase card
-
-Once after onboarding, a new install's Home asks you to make a recovery phrase: **Create Recovery Phrase…** opens it in **Settings → System → Database**; **Not Now** hides it for good. See [Moving to a new Mac](../concepts/privacy.md#move-watchtower-to-a-new-mac).
-
 ### Data scheduled for deletion
 
-When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts.
+When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts. Once after onboarding, a [recovery phrase card](../concepts/privacy.md#the-recovery-phrase-card-on-home) may show at the top too.
 
 ### The Getting ready zone
 

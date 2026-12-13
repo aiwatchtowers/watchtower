@@ -33,6 +33,11 @@ A database this version creates is encrypted, `watchtower.db` and `agentlog.db` 
 - **What it does not cover.** A database created before this version stays unencrypted (**Not encrypted yet.**). Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
 - **Getting it back.** The only way to open the database on another Mac is a **recovery phrase**, and only if you made one. There is no escrow, no iCloud copy and no key file Watchtower writes on its own. A copy of the folder **with** the phrase is readable, so keep the phrase like a password. Without one, a lost key (a new Mac, an erased macOS, a deleted Keychain item) means starting fresh: see [Watchtower can't unlock its database](../troubleshooting/database-cannot-be-unlocked.md).
 
+### The recovery phrase card on Home
+<!-- learn: none -->
+
+Right after onboarding on a new install, a card at the top of Home says **Your Watchtower data is locked to this Mac. Create a recovery phrase so you can move it to a new Mac.** **Create Recovery Phrase…** opens **Settings → System → Database** with the phrase sheet open; **Not Now** hides it for good. It never shows once a recovery phrase exists, after an unlock with one, or on an install from before encryption; only a new key after Start fresh brings it back once.
+
 ### Move Watchtower to a new Mac
 <!-- learn
 id: privacy-move-to-new-mac
