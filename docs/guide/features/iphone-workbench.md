@@ -17,11 +17,11 @@ kind: tip
 since: 0.30.3
 -->
 
-The phone gets no terminal output. The Mac sends the session's dialog while the screen is open and five minutes after, every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
+The phone gets no terminal output. The Mac sends the dialog while the screen is open and five minutes after, every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
 
-The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat can show its newest 40 messages first, under **Loading earlier messages…**.
+The phone keeps the last 20 chats for 7 days, encrypted. A kept chat shows at once with **as of 12 min ago** under it until the fresh one replaces it. A long chat shows its newest 40 messages first, under **Loading earlier messages…**.
 
-A Claude Code session takes your line while it works and reads it at its next step. A Codex session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
+A Claude Code session takes your line while it works, at its next step. A Codex session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 ## Using it
 
@@ -36,14 +36,14 @@ kind: feature
 since: 0.28.3
 -->
 
-The top of **Inbox** is the old Now. Tab roots have no large title: the top row is the status chip plus its actions: **All ▾** and **Tune** on Inbox, New chat on Chats. It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
+The top of **Inbox** is the old Now. The top row is the status chip and its actions (**All ▾**, **Tune**). It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
 
 - **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; if many or long, **Answer…** opens the ask. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** when trying again can help, else **Dismiss**. Past 20: **N more on your tower**.
 - **Working**: sessions whose agent works, with a timer (**as of 40 min ago** while the Mac is asleep).
-- **Ended**: sessions that stopped, finished or failed in the last 24 hours. A session with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold a row) hides one.
+- **Ended**: sessions that stopped, finished or failed in the last 24 hours. A session with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold) hides one.
 - **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if it is today. The Mac's Inbox follows **Ended**.
 
-The **Inbox** tab's badge counts asks, permission prompts and failed runs to continue on the tower on screen, plus the Inbox's waiting rows. The app icon counts only the first part, over all your towers.
+The **Inbox** tab's badge counts the waiting rows plus asks, prompts and failed runs on the tower on screen; the app icon counts only the latter, over all towers.
 
 A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), **N older** folded. **N closed** at the end holds answered asks. The board's counts show on **Board**; a group there counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks. **Watchman**: [the console](watchman-tab.md).
 
@@ -71,7 +71,7 @@ since: 0.28.3
 
 Tap a session in **Inbox** or a workbench. The top shows the workbench, the title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits on you. **Brief** opens what the session was told at start. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
-Under it, once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**. The phone can't restart a session.
+While the agent works, a line above the field shows its tool and what it runs, or **Thinking…**, with a timer; a session without a field shows it too. At the end, once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**. The phone can't restart a session.
 
 ### Answer what waits at the bottom
 
@@ -93,7 +93,7 @@ since: 0.27.0
 Type into **Message the session…** and send; **+** [adds images](iphone-images.md). Your line shows under it:
 
 - **Queued · the agent reads it at its next step**: a Claude Code session took it while working.
-- **Sent**: the agent was idle and got it at once.
+- **Sent**: the agent was idle and got it at once. **Agent took it** replaces it once the agent starts on the line.
 - **Queued · sends when the agent stops**: the Mac holds it until the session can take it, with **Cancel**.
 - **Typed into the session — press Return on the tower**: text was already typed there.
 
@@ -128,7 +128,7 @@ kind: feature
 since: 0.26.2
 -->
 
-A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac now, as **Run now** does there; a recipe that asks first asks on the phone. Each row shows its last run, or **Running**. Your run reads **Sending…**, then **Received by your tower**. Confirm, edit or switch recipes on the Mac; results land in its **Inbox**. Running needs the same allow as starting sessions (see [Let the phone do more](iphone.md#let-the-phone-do-more)).
+A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac now, as **Run now** does there; a recipe that asks first asks on the phone. Each row shows its last run or **Running**. Your run reads **Sending…**, then **Received by your tower**. Confirm, edit or switch recipes on the Mac; results land in its **Inbox**. Running needs the same allow as starting sessions (see [Let the phone do more](iphone.md#let-the-phone-do-more)).
 
 ### Keep the Mac awake for the phone
 <!-- learn
@@ -141,17 +141,17 @@ kind: tip
 since: 0.26.0
 -->
 
-While a session runs and the phone was in touch in the last 24 hours, the Mac does not sleep on its own. Turn this off under Settings → **Mobile** → **Keep this Mac awake for the iPhone**.
+While a session runs and the phone was in touch in the last 24 hours, the Mac stays awake. Switch it off under Settings → **Mobile** → **Keep this Mac awake for the iPhone**.
 
 ## When it's empty or wrong
 
 - **Asking your tower…** then **Your tower has not sent this chat yet. Is it awake?**: it is asleep or offline.
-- **as of 12 min ago** under the chat, after a minute **Is it awake?**: the phone's kept copy; the tower has not answered.
-- **Unlock this iPhone to see the chat.**: it is sealed while the phone is locked.
+- **as of 12 min ago** under the chat, then **Is it awake?**: the kept copy; the tower is silent.
+- **Unlock this iPhone to see the chat.**: it is sealed while locked.
 - **<tower> is asleep · last seen 40 min ago. New lines go when it wakes.** above the chat, **Waiting for your tower** under the field and your line, and a state line that reads **as of 40 min ago**: no check-in for over 35 minutes.
-- **Answer the request above** or **Needs approval on the tower** instead of the field: the agent waits on a permission prompt, and nothing else goes to it until that is answered.
+- **Answer the request above** or **Needs approval on the tower** instead of the field: the agent waits on a permission prompt; nothing else goes to it until you answer.
 - No field: typing is off for this phone; the bar says why, with **Turn On**. On a Codex session with a Mac that has not been updated, the bar says **Write to Codex sessions on the tower.**
-- **Confirm on the tower** beside an automation: it changed since you confirmed it; confirm it in its tab. **Off**: turned off there. **Not allowed**: the Mac has not allowed this phone to start sessions. A refused run shows why in red; **Dismiss** clears it.
+- **Confirm on the tower** beside an automation: changed since you confirmed it; confirm again in its tab. **Off**: turned off there. **Not allowed**: the Mac has not allowed this phone to start sessions. A refused run shows why; **Dismiss** clears it.
 
 Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-syncing.md).
 
