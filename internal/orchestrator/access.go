@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"watchtower/internal/tools"
 )
 
 // ChatPurpose is the usage-ledger purpose of an orchestrator chat turn (`ai
@@ -204,12 +206,13 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 
 // WatchmanTurnGate is the goal chat's Binding.TurnGate (spec
 // 2026-12-13-watchman-chat-session-control §4): a session tool (ToolGrants or
-// GoalToolGrants) passes a.Allows; any other tool — the three watchman_*
-// card tools — passes, as before the gate existed, so a phone, stale or
-// unknown-origin turn keeps proposing cards the owner approves.
+// GoalToolGrants) passes a.Allows; the three watchman_* card tools pass by
+// name, as before the gate existed, so a phone, stale or unknown-origin turn
+// keeps proposing cards the owner approves. Any other tool goes through
+// a.Allows too, so a write with no grant entry is refused off the Mac.
 func WatchmanTurnGate(a Access) func(tool string, args json.RawMessage) error {
 	return func(tool string, args json.RawMessage) error {
-		if _, gated := toolGrant(tool); !gated {
+		if tools.WatchmanCardTool(tool) {
 			return nil
 		}
 		return a.Allows(tool, args)

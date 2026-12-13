@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
@@ -197,6 +199,38 @@ func TestWatchmanTurn_CardToolsUngated(t *testing.T) {
 				require.NoError(t, gate(tool, json.RawMessage(`{"text":"x"}`)), tool)
 			}
 			require.Error(t, gate("stop_session", json.RawMessage(`{"session":1}`)), "a session tool is still gated")
+			require.Error(t, gate("some_new_write", json.RawMessage(`{}`)), "a write with no grant entry is refused off the Mac")
+		})
+	}
+}
+
+// TestWatchmanTurn_CardFiledThroughRegistry: on a phone turn with no grants
+// and on a stale one, the real registry behind the binding's gate files a
+// card (pending, for the owner's Approve) and refuses a session tool's write
+// before it reaches the tool.
+func TestWatchmanTurn_CardFiledThroughRegistry(t *testing.T) {
+	sent := time.Now().UTC().Format(time.RFC3339)
+	stale := time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339)
+	for name, access := range map[string]db.OrchestratorTurnAccess{
+		"phone none": {Origin: orchestrator.OriginPhone, Grants: "none", SentAt: sent},
+		"stale":      {Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions", SentAt: stale},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, target := newWatchmanTurnFx(t)
+			fx.turnWith(t, "t1", "user", access)
+			unlock := fx.holdLock(t, fx.conv)
+			t.Setenv(orchestrator.TurnEnv, "t1")
+			b := fx.watchmanBinding(t, target, "t1")
+			unlock()
+			reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+			rc, err := reg.Propose(context.Background(), "watchman_instruction_set",
+				json.RawMessage(`{"scope":"target","ref_id":`+strconv.FormatInt(target, 10)+`,"text":"be careful","reason":"asked"}`), b)
+			require.NoError(t, err)
+			assert.Equal(t, "pending", rc.Status, "a card waits for the owner's Approve")
+			var rows int
+			require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE tool = 'watchman_instruction_set'`).Scan(&rows))
+			assert.Equal(t, 1, rows)
+			require.Error(t, b.TurnGate("stop_session", json.RawMessage(`{"session_id":1}`)), "a session tool only reads")
 		})
 	}
 }

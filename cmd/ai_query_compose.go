@@ -143,18 +143,15 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 // turn with no workbench (tools.ResolveChatWorkbench).
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, err = watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), logf)
+	system, prompt, workbench, err := watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), logf)
 	if err != nil {
 		return system, prompt, err
 	}
 	if withTools {
-		target, err := watchmangoal.ContextID(ctx, d, conv)
-		if err != nil {
-			return "", "", err
-		}
-		if aiFlagChatWorkbench, err = tools.ResolveChatWorkbench(ctx, d, db.WatchmanGoalContextType, target, 0); err != nil {
-			return "", "", err
-		}
+		// The pin comes from the snapshot the prompt was built from, so the
+		// prompt and the MCP child's workbench never disagree; a target moved
+		// after it resolves to no workbench there (ResolveChatWorkbench).
+		aiFlagChatWorkbench = workbench
 	}
 	orchestratorTurnClock = orchestratorTurnNow()
 	return system, prompt, nil

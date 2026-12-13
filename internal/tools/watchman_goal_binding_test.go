@@ -96,3 +96,35 @@ func TestBinding_WatchmanGoalCarriesWorkbenchAndGoal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, rebuilt.WorkbenchID)
 }
+
+// TestPropose_WatchmanWithoutGateOnlyFilesCards: a goal-chat binding with no
+// TurnGate (its turn's origin never read) refuses every write but the three
+// card tools, as the console refuses all of them; with a gate, the gate
+// decides.
+func TestPropose_WatchmanWithoutGateOnlyFilesCards(t *testing.T) {
+	d := openDB(t)
+	target := seedTargetOn(t, d, seedWorkbench(t, d, "acme-web"))
+	schema, err := jsonschema.For[orchArgs](nil)
+	require.NoError(t, err)
+	reg := New(d)
+	for _, name := range []string{"watchman_goal_set", "goal_write"} {
+		require.NoError(t, reg.Register(&Tool{Name: name, Description: "x", InputSchema: schema, Access: AccessWrite, AlwaysAsk: true,
+			Surfaces: []string{SurfaceWatchman},
+			Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
+			Execute:  func(context.Context, *db.DB, Call) (any, error) { return "ok", nil }}))
+	}
+	t.Cleanup(SetNarrowSurfaceForTest(SurfaceWatchman, "watchman_goal_set", "goal_write"))
+	ctx := context.Background()
+	args := json.RawMessage(`{"text":"x","reason":"asked"}`)
+
+	b := goalBinding(d, target, 0)
+	_, err = reg.Propose(ctx, "goal_write", args, b)
+	require.ErrorContains(t, err, "origin is unknown, so it only reads")
+	rc, err := reg.Propose(ctx, "watchman_goal_set", args, b)
+	require.NoError(t, err, "a card tool files its card without a gate")
+	assert.Equal(t, "pending", rc.Status)
+
+	b.TurnGate = func(string, json.RawMessage) error { return nil }
+	_, err = reg.Propose(ctx, "goal_write", args, b)
+	require.NoError(t, err, "a gate that allows lets the write through")
+}
