@@ -190,7 +190,7 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 
 | Caller | Locked | Key missing / wrong key | No entitlement, Keychain error, damaged sidecar, busy, no key source |
 |---|---|---|---|
-| Daemon (`sync --daemon`) | waits: retries the open (and a schema upgrade the root deferred) every 30 s, one log line, until stopped (a clean exit) | exits 1 with the sentence in `daemon.log` | exits 1 with the sentence |
+| Daemon (`sync --daemon`) | waits: retries the open (and a schema upgrade the root deferred) every 30 s, one log line, one more when the key comes, until stopped (a clean exit); `daemon.pid` is written before the wait | logs the sentence and a restart hint to `watchtower.log`, exits 0 (launchd stops relaunching) | no entitlement, no key source: as key missing; the others log the sentence and exit 1 |
 | One-off commands, `watchtower mcp` | exit 1 with the sentence (`printFinalError`) | same | same |
 | Hooks | fail open per their contracts; the workbench brief says "is unavailable: <sentence>" | same | same |
 | `watchtower diagnostics` | `unknown (database unreadable: key (locked))` | `key (key_missing)` / `key (wrong_key)` | `key (<code>)`: `no_entitlement`, `keychain`, `sidecar_corrupt`, `create_busy`, `no_key_source` (DIAG-01, ask #1256) |

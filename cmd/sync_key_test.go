@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -47,7 +48,8 @@ func keychainCalls(kc *dbkeytest.FakeKeychain, op string) int {
 
 // TestSyncDaemon_LockedRetriesThenRuns: a locked key (twice: the item read,
 // then the unwrap) is retried at the injected interval with one log line,
-// and the daemon then opens its encrypted database and runs.
+// one more when the key comes, and the daemon then opens its encrypted
+// database and runs.
 func TestSyncDaemon_LockedRetriesThenRuns(t *testing.T) {
 	w := newKeyWorkspace(t)
 	kc := w.macWorkspace(t)
@@ -64,8 +66,8 @@ func TestSyncDaemon_LockedRetriesThenRuns(t *testing.T) {
 	defer database.Close()
 	assert.True(t, database.Keyed())
 	assert.Equal(t, 3, keychainCalls(kc, "GetWrapped"), "locked, locked at the unwrap, then open")
-	assert.Equal(t, 1, strings.Count(logBuf.String(), "\n"), "one log line: %q", logBuf.String())
-	assert.Contains(t, logBuf.String(), keySentenceLocked)
+	assert.Equal(t, keySentenceLocked+" Retrying every 1ms.\n"+daemonKeyWaitOver+"\n", logBuf.String(),
+		"one line when the wait starts, one when it ends")
 
 	cfg, err := config.Load(w.cfgPath)
 	require.NoError(t, err)
@@ -191,9 +193,20 @@ func runDaemonCLI(t *testing.T) (code int, stdout, stderr string) {
 	return execKeyCLI(t, []*cobra.Command{syncCmd}, "", "sync", "--daemon")
 }
 
-// TestSyncDaemon_KeyMissingExits1: a missing key is never retried; the
-// daemon exits 1 with the sentence on its stderr (daemon.log).
-func TestSyncDaemon_KeyMissingExits1(t *testing.T) {
+// daemonLog reads w's watchtower.log, the daemon's logger.
+func daemonLog(t *testing.T, w keyWorkspace) string {
+	t.Helper()
+	cfg, err := config.Load(w.cfgPath)
+	require.NoError(t, err)
+	data, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	return string(data)
+}
+
+// TestSyncDaemon_KeyMissingLogsAndExitsClean: a missing key is never
+// retried; the daemon logs its sentence and the restart hint and exits 0, so
+// launchd's KeepAlive (SuccessfulExit false) stops relaunching it.
+func TestSyncDaemon_KeyMissingLogsAndExitsClean(t *testing.T) {
 	w := newKeyWorkspace(t)
 	kc := w.macWorkspace(t)
 	kc.Wipe()
@@ -209,14 +222,18 @@ func TestSyncDaemon_KeyMissingExits1(t *testing.T) {
 	assert.Empty(t, logBuf.String())
 
 	code, stdout, stderr := runDaemonCLI(t)
-	assert.Equal(t, 1, code)
-	assert.Equal(t, keySentenceKeyMissing+"\n", stderr)
+	assert.Equal(t, 0, code, "stderr %q", stderr)
 	assert.Empty(t, stdout)
+	logged := daemonLog(t, w)
+	assert.Contains(t, logged, keySentenceKeyMissing)
+	assert.Contains(t, logged, daemonKeyStopHint)
+	assert.Less(t, strings.Index(logged, keySentenceKeyMissing), strings.Index(logged, daemonKeyStopHint), "the sentence first")
 }
 
-// TestSyncDaemon_NoKeySourceExits1: an encrypted database met with no key
-// source is never retried; exit 1 with its own sentence.
-func TestSyncDaemon_NoKeySourceExits1(t *testing.T) {
+// TestSyncDaemon_NoKeySourceLogsAndExitsClean: an encrypted database met
+// with no key source is never retried; its own sentence is logged and the
+// exit is clean.
+func TestSyncDaemon_NoKeySourceLogsAndExitsClean(t *testing.T) {
 	w := newKeyWorkspace(t)
 	w.writeEncrypted(t, devKeyStore(), "watchtower.db")
 	withTestKeyStore(t, nil)
@@ -228,15 +245,70 @@ func TestSyncDaemon_NoKeySourceExits1(t *testing.T) {
 	require.ErrorIs(t, err, db.ErrNoKeySource)
 
 	code, stdout, stderr := runDaemonCLI(t)
-	assert.Equal(t, 1, code)
-	assert.Equal(t, keySentenceNoKeySource+"\n", stderr)
+	assert.Equal(t, 0, code, "stderr %q", stderr)
 	assert.Empty(t, stdout)
+	logged := daemonLog(t, w)
+	assert.Contains(t, logged, keySentenceNoKeySource)
+	assert.Contains(t, logged, daemonKeyStopHint)
+}
+
+// TestSyncDaemon_KeychainErrorLogsAndExits1: a Keychain error may pass, so
+// the daemon still exits 1 (launchd relaunches it), now with its sentence
+// in the log and no stop hint.
+func TestSyncDaemon_KeychainErrorLogsAndExits1(t *testing.T) {
+	w := newKeyWorkspace(t)
+	kc := w.macWorkspace(t)
+	kc.Fail("GetWrapped", &dbkey.OSStatusError{Op: "get", Status: -26276})
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	setDaemonKeyRetry(t, time.Millisecond)
+
+	code, _, _ := runDaemonCLI(t)
+	assert.Equal(t, 1, code)
+	logged := daemonLog(t, w)
+	assert.Contains(t, logged, "Watchtower couldn't read its database key. (OSStatus -26276)")
+	assert.NotContains(t, logged, daemonKeyStopHint)
+}
+
+// TestDaemonOpenFailed_Codes: which key failures end the daemon cleanly.
+func TestDaemonOpenFailed_Codes(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		err   error
+		clean bool
+	}{
+		{"key missing", dbkey.ErrKeyMissing, true},
+		{"wrong key", db.ErrWrongKey, true},
+		{"no entitlement", dbkey.ErrNoEntitlement, true},
+		{"no key source", db.ErrNoKeySource, true},
+		{"keychain", &dbkey.OSStatusError{Op: "get", Status: -26276}, false},
+		{"sidecar corrupt", dbkey.ErrSidecarCorrupt, false},
+		{"create busy", dbkey.ErrCreateBusy, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := daemonOpenFailed(log.New(&buf, "", 0), c.err)
+			ke, ok := classifyKeyError(c.err)
+			require.True(t, ok)
+			assert.True(t, strings.HasPrefix(buf.String(), ke.msg+"\n"), "the sentence first: %q", buf.String())
+			if c.clean {
+				assert.NoError(t, err)
+				assert.Contains(t, buf.String(), daemonKeyStopHint)
+			} else {
+				assert.ErrorIs(t, err, c.err)
+				assert.NotContains(t, buf.String(), daemonKeyStopHint)
+			}
+		})
+	}
+	var buf bytes.Buffer
+	assert.Error(t, daemonOpenFailed(log.New(&buf, "", 0), errors.New("disk I/O error")))
+	assert.Empty(t, buf.String(), "not a key failure")
 }
 
 // TestSyncDaemon_LockedSchemaUpgradeRetries: when the root's schema upgrade
 // (schema_format behind) meets a locked key, the daemon does not exit: the
-// upgrade waits in the same retry loop as the open, with one log line in
-// all, and then both run. Any other command still fails at once.
+// upgrade waits in the same retry loop as the open, with one line for the
+// wait's start and one for its end, and then both run. Any other command
+// still fails at once.
 func TestSyncDaemon_LockedSchemaUpgradeRetries(t *testing.T) {
 	w := newKeyWorkspace(t)
 	kc := w.macWorkspace(t)
@@ -278,5 +350,15 @@ func TestSyncDaemon_LockedSchemaUpgradeRetries(t *testing.T) {
 	assert.True(t, database.Keyed())
 	assert.Equal(t, db.CurrentSchemaFormat, schemaFormat(), "the deferred upgrade ran")
 	assert.False(t, schemaUpgradeDeferred.Load())
-	assert.Equal(t, 1, strings.Count(logBuf.String(), "\n"), "one log line: %q", logBuf.String())
+	assert.Equal(t, 2, strings.Count(logBuf.String(), "\n"), "the wait's start and end lines: %q", logBuf.String())
+	assert.True(t, strings.HasSuffix(logBuf.String(), daemonKeyWaitOver+"\n"))
+
+	// A missing key in the daemon's pre-run is deferred too: the pre-run
+	// has no log, and openDaemonDatabase's failure is logged.
+	schemaUpgradeDeferred.Store(false)
+	require.NoError(t, os.WriteFile(w.cfgPath, []byte(behind), 0o600))
+	withTestKeyStore(t, dbkey.NewStore(kc)) // nothing cached
+	kc.FailNext("GetWrapped", dbkey.ErrKeyMissing)
+	require.NoError(t, ensureSchemaFormat(syncCmd, nil))
+	require.True(t, schemaUpgradeDeferred.Load())
 }
