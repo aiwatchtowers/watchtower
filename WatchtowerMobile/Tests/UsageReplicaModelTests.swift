@@ -37,11 +37,8 @@ final class UsageReplicaModelTests: XCTestCase {
         let read = try await store.reader.read { db in try UsageReplicaSnapshot.read(from: db, store: store) }
         XCTAssertNil(read.usage)
         XCTAssertEqual(read.skippedRecords, 0)
-        let model = UsageReplicaModel()
-        model.start(store: store)
-        XCTAssertNil(model.snapshot)
-        XCTAssertNil(UsagePresentation.inboxLine(model.snapshot, UsageContext(now: Date())))
-        XCTAssertEqual(UsagePresentation.tileSubtitle(model.snapshot, UsageContext(now: Date())).text, "Not on this Mac yet")
+        XCTAssertNil(UsagePresentation.inboxLine(read.usage, UsageContext(now: Date())))
+        XCTAssertEqual(UsagePresentation.tileSubtitle(read.usage, UsageContext(now: Date())).text, "Not on this Mac yet")
     }
 
     /// F12: a record that does not decode is no snapshot, and counted.
@@ -92,6 +89,26 @@ final class UsageReplicaModelTests: XCTestCase {
         try await poll({ self.todayCost(env) == 9.9 }, "the second Mac's numbers")
         env.activate(DemoSeed.primary.hubID)
         XCTAssertEqual(todayCost(env), 3.2, "the first Mac's numbers, unchanged")
+    }
+
+    /// F10: the tower is away once its heartbeat is past the away threshold: the context says so, the line reads
+    /// "as of" in the stale tone, and that tone is grey. With a fresh heartbeat the tower is not away.
+    func testTowerAwayFollowsTheHeartbeat() async throws {
+        let (env, _) = try await demoEnv()
+        try await poll({ env.usageReplica.snapshot != nil }, "the first Mac's usage record")
+        let now = Date()
+        let fresh = env.usageContext(now: now)
+        XCTAssertFalse(fresh.towerAway, "a fresh heartbeat")
+        XCTAssertNotEqual(UsagePresentation.inboxLine(env.usageReplica.snapshot, fresh)?.tone, .stale)
+
+        // The same heartbeat read past `MacStatus.isOnline`'s threshold.
+        let later = now.addingTimeInterval(2_400)
+        XCTAssertFalse(env.macReachability(now: later).isOnline)
+        let away = env.usageContext(now: later)
+        XCTAssertTrue(away.towerAway)
+        let line = try XCTUnwrap(UsagePresentation.inboxLine(env.usageReplica.snapshot, away))
+        XCTAssertEqual(line.tone, .stale)
+        XCTAssertEqual(PhoneTone.usage(.stale), .gray)
     }
 
     // MARK: - Helpers

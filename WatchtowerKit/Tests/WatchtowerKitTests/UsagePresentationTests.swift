@@ -251,6 +251,13 @@ final class UsagePresentationTests: XCTestCase {
         XCTAssertEqual(card.tone, .warning)
         XCTAssertEqual(card.rows.map(\.label), ["5-hour", "Weekly", "Weekly · Opus"])
         XCTAssertEqual(card.rows.map(\.tone), [.warning, .normal, .normal])
+        // The plan marks its primary windows: the scoped week is dimmed, the primaries are not.
+        XCTAssertEqual(card.rows.map(\.dimmed), [false, false, true])
+    }
+
+    func testAPlanWithoutPrimaryLimitsDimsNothing() {
+        let card = UsagePresentation.providerCard(codex(fetched: at(13, 58), week: 40), context())
+        XCTAssertEqual(card.rows.map(\.dimmed), [false, false])
     }
 
     func testLimitWithoutResetHasNoResetText() {

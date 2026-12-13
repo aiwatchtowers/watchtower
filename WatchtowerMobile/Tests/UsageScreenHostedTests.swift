@@ -71,18 +71,28 @@ final class UsageScreenHostedTests: XCTestCase {
         try assertPushed(ScreenID.usage, host)
     }
 
-    /// Each period draws its own total from the demo's numbers: today $3.20, 7 days $12.80.
+    /// The segment switches the total: today $3.20, then 7 days $12.80 on the same screen.
     func testThePeriodSwitchesTheTotal() async throws {
         let root = try await demo()
-        for (period, total) in [("today", "$3.20"), ("7d", "$12.80")] {
-            let host = HostedStack(NavigationStack { UsageScreen(period: period) }, env: root.env, linking: root.linking)
-            defer { host.close() }
-            var labels: [String] = []
-            XCTAssertTrue(host.pump {
-                labels = HostedStack.accessibilityLabels(in: host.window)
-                return labels.contains(total)
-            }, "\(period) shows \(total): \(labels)")
-        }
+        let host = HostedStack(NavigationStack { UsageScreen() }, env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains("$3.20")
+        }, "today shows $3.20: \(labels)")
+        let control = try XCTUnwrap(Self.views(UISegmentedControl.self, in: host.window).first, "the period segment")
+        XCTAssertEqual(control.selectedSegmentIndex, 0)
+        control.selectedSegmentIndex = 1
+        control.sendActions(for: .valueChanged)
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains("$12.80") && !labels.contains("$3.20")
+        }, "7 days shows $12.80: \(labels)")
+    }
+
+    private static func views<V: UIView>(_ type: V.Type, in root: UIView) -> [V] {
+        root.subviews.flatMap { ($0 as? V).map { [$0] } ?? views(type, in: $0) }
     }
 
     private func assertPushed(_ screen: String, _ host: HostedStack, file: StaticString = #filePath, line: UInt = #line) throws {

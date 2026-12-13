@@ -3,16 +3,12 @@ import WatchtowerKit
 
 /// The Usage screen (iPhone usage mockup §3), pushed from the Apps tile and from the Inbox's usage line: a card per
 /// provider plan with its limits, the tower's AI spend for today, 7 or 30 days, and where the numbers come from.
-/// Read-only: pull-to-refresh fetches the relay's records and sends nothing to the Mac. Every word comes from the Kit's
-/// `UsagePresentation`; the screen draws by the data and never by a provider's name.
+/// Read-only: pull-to-refresh fetches and sends nothing, since the replica's observation keeps the numbers current.
+/// Every word comes from the Kit's `UsagePresentation`; the screen draws by the data and never by a provider's name.
 struct UsageScreen: View {
     @Environment(AppEnvironment.self) private var env
     /// The spend period on screen: "today", "7d" or "30d".
-    @State private var period: String
-
-    init(period: String = "today") {
-        _period = State(initialValue: period)
-    }
+    @State private var period = "today"
 
     static let periods: [(id: String, title: String)] = [("today", "Today"), ("7d", "7 days"), ("30d", "30 days")]
 
@@ -23,8 +19,7 @@ struct UsageScreen: View {
         .navigationTitle("Usage")
         .navigationBarTitleDisplayMode(.inline)
         // The replica is live: a pull only gives the observation a turn; the phone never asks the Mac to refresh (D3).
-        // A pull fetches what the relay holds; nothing goes to the Mac.
-        .refreshable { await env.refresh(.pull) }
+        .refreshable {}
     }
 
     @ViewBuilder
@@ -48,7 +43,7 @@ struct UsageScreen: View {
     }
 
     private var hubName: String {
-        env.activeSession.hubName ?? env.workbenchReplica.snapshot.heartbeat?.macName ?? ""
+        env.activeSession.displayName
     }
 
     // MARK: - Plan limits
@@ -62,7 +57,7 @@ struct UsageScreen: View {
         } else {
             ForEach(Array(usage.plans.enumerated()), id: \.offset) { index, plan in
                 Section {
-                    planCard(plan, UsagePresentation.providerCard(plan, context))
+                    planCard(UsagePresentation.providerCard(plan, context))
                 } header: {
                     if index == 0 { Text("Plan limits") }
                 }
@@ -71,7 +66,7 @@ struct UsageScreen: View {
     }
 
     @ViewBuilder
-    private func planCard(_ plan: UsageSnapshot.Plan, _ card: UsageProviderCard) -> some View {
+    private func planCard(_ card: UsageProviderCard) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(card.title).font(TypeScale.rowEmphasis)
             Spacer(minLength: Spacing.regular)
@@ -83,33 +78,29 @@ struct UsageScreen: View {
         if card.rows.isEmpty, let status = card.statusLine {
             Text(status).font(TypeScale.meta).foregroundStyle(.secondary)
         }
-        // The card's rows are the plan's limits, in order: a provider that marks its telling windows as primary
-        // draws the others smaller and dimmed (the mockup's "Week · Opus").
-        let marksPrimary = plan.limits.contains(where: \.primary)
-        ForEach(Array(card.rows.enumerated()), id: \.offset) { index, row in
-            let secondary = marksPrimary && plan.limits.indices.contains(index) && !plan.limits[index].primary
-            limitRow(row, secondary: secondary)
+        ForEach(Array(card.rows.enumerated()), id: \.offset) { _, row in
+            limitRow(row)
         }
         if let more = card.moreLine {
             Text(more).font(TypeScale.meta).foregroundStyle(.secondary)
         }
     }
 
-    private func limitRow(_ row: UsageLimitRow, secondary: Bool) -> some View {
+    private func limitRow(_ row: UsageLimitRow) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             HStack {
                 Text(row.label)
                 Spacer(minLength: Spacing.regular)
                 Text("\(row.percent)%").fontWeight(.semibold).monospacedDigit()
             }
-            .font(secondary ? TypeScale.meta : TypeScale.rowTitle)
+            .font(row.dimmed ? TypeScale.meta : TypeScale.rowTitle)
             ProgressView(value: Double(min(max(row.percent, 0), 100)), total: 100)
                 .tint(Self.barTone(row.tone).color)
             if let reset = row.resetText {
                 Text(reset).font(TypeScale.meta).foregroundStyle(.secondary)
             }
         }
-        .opacity(secondary ? PhoneOpacity.dimmed : 1)
+        .opacity(row.dimmed ? PhoneOpacity.dimmed : 1)
         .accessibilityElement(children: .combine)
     }
 

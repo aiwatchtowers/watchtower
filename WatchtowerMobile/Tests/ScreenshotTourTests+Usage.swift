@@ -30,6 +30,10 @@ extension ScreenshotTourTests {
     func captureUsage(host: ScreenshotHost, demo: DemoHub) async throws -> [ScreenshotHost.IndexRow] {
         let env = host.env
         let usageScreen = Self.app(.apps, path: [AppsRoute.usage])
+        // A fresh record first: the demo's own was seeded when the tour began, and a slow run would show it stale.
+        let seeded = try XCTUnwrap(env.usageReplica.snapshot?.generatedAt)
+        let fresh = DemoSeed.usageJSON(now: max(Date(), seeded.addingTimeInterval(121)))
+        try await republishUsage(fresh, demo, env: env) { $0.generatedAt > seeded }
         try await host.capture("U1-inbox-usage-line", Self.app(.inbox)(env))
         try await host.capture("U2-apps-usage-tile", Self.app(.apps)(env))
         try await host.capture("U3-usage-screen", usageScreen(env))
