@@ -207,9 +207,20 @@ struct MobileHubCLI {
         /// The `chat` grant (spec 2026-11-15, ask #1340: on by default); nil
         /// from a hub that does not report it yet.
         let chatAllowed: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        /// The phone's own facts (spec 2026-12-12 §3), each nil from an older
+        /// hub or a phone that has not reported yet: its device model, its app
+        /// version, when the hub last heard from it, and whether it turned
+        /// work alerts off on the phone.
+        let model: String?
+        let appVersion: String?
+        let lastContactAt: Date?
+        let workAlertsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
         enum CodingKeys: String, CodingKey {
-            case name, scope, transport, paying, undelivered, alerts
+            case name, scope, transport, paying, undelivered, alerts, model
+            case appVersion = "app_version"
+            case lastContactAt = "last_contact_at"
+            case workAlertsOff = "work_alerts_off"
             case chatAllowed = "chat_allowed"
             case mailboxFull = "mailbox_full"
             case deviceID = "device_id"
@@ -238,7 +249,11 @@ struct MobileHubCLI {
             undelivered: Int? = nil,
             mailboxFull: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
             alerts: String? = nil,
-            chatAllowed: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+            chatAllowed: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+            model: String? = nil,
+            appVersion: String? = nil,
+            lastContactAt: Date? = nil,
+            workAlertsOff: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
         ) {
             self.deviceID = deviceID
             self.name = name
@@ -256,6 +271,10 @@ struct MobileHubCLI {
             self.mailboxFull = mailboxFull
             self.alerts = alerts
             self.chatAllowed = chatAllowed
+            self.model = model
+            self.appVersion = appVersion
+            self.lastContactAt = lastContactAt
+            self.workAlertsOff = workAlertsOff
         }
     }
 
