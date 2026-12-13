@@ -26,13 +26,14 @@ action: nav:chat
 
 **Lists.** In a line that starts with `-`, `*` or `1.`, press Shift+Enter on the Mac (Enter still sends) or Return on the iPhone to start the next item. On an empty item the same key ends the list. On the Mac, Tab and Shift+Tab change the level, and numbers after it count again.
 
-**Chips.** On the Mac, click a paste chip for a popover with the text and **Expand to text**, **Copy** and **Remove**. Hover a link chip for its full address with **Open**. On the iPhone, tap a chip for a sheet with the same buttons. One Backspace removes a chip whole. In Chats, ⌘Z brings it back. In a Workchat, ⌘Z after Backspace on a long-text pill brings back the label only, not the text; use the popover's **Remove** or **Expand to text** instead, whose ⌘Z does restore it.
+**Chips.** On the Mac, click a paste chip for a popover with the text and **Expand to text**, **Copy** and **Remove**. Hover a link chip for its full address with **Open**. On the iPhone, tap a chip for a sheet with the same buttons. One Backspace removes a chip whole. In Chats, ⌘Z brings it back. In a Workchat, ⌘Z after Backspace on a long-text pill brings back the label only, not the text; use the popover's **Remove** or **Expand to text** instead, whose ⌘Z does restore it. Copy or cut a selection that holds a chip and you get its full text.
 
-**Over the limit.** In Chats, on the Mac and the iPhone, Send turns off when the message passes 32,000 characters; the Mac Workchat does not block it. The iPhone's Workchat sends a line of up to 4,000 characters (line breaks count as spaces) and does not send a longer one. If a paste chip holds the long text and the chat takes files, a line above the box offers **Attach Pasted text #N as a file**. Text you typed yourself has no such line: shorten it.
+**Over the limit.** In Chats, on the Mac and the iPhone, Send turns off when the message passes 32,000 characters; the Mac Workchat does not block it. The iPhone's Workchat sends a line of up to 4,000 characters (line breaks count as spaces) and does not send a longer one. If the message is over, quoted replies included, and a paste chip holds long text and the chat takes files, a line above the box offers **Attach Pasted text #N as a file**. Text you typed yourself has no such line: shorten it.
 
 ## When it's empty or wrong
 
 - **A paste stayed plain text:** it is under 15 lines and 2,000 characters, or it came from dictation or Services.
+- **No Expand to text in a Workchat popover:** the pasted text holds another chip's label, and expanding it would break that chip.
 - **A chip came back as plain text:** after you quit and reopen the app, a kept draft returns as the full text.
 
 ## Related
