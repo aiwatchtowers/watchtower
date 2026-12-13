@@ -38,6 +38,11 @@ final class ChatComposerProvisionalTests: XCTestCase {
         XCTAssertTrue(condition(), message)
     }
 
+    /// Gives the main actor's tasks turns to run (for a change that must not happen).
+    private func settle() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
     /// The draw delay passes (the Mac client's 300 ms, on the test clock).
     private func drawDelayPasses() async {
         await until(clock.pendingSleeps > 0, "the bubble waits for its delay")
@@ -162,14 +167,25 @@ final class ChatComposerProvisionalTests: XCTestCase {
         let gate = Gate()
         let send = await sendHeld("Hello", gate: gate)
         XCTAssertNotNil(composer.provisional)
-        XCTAssertFalse(composer.provisionalIsDue)
+        await until(clock.pendingSleeps > 0, "the bubble waits for its delay")
+        clock.advance(by: .milliseconds(299))
+        await settle()
+        XCTAssertFalse(composer.provisionalIsDue, "299 ms: not yet")
         XCTAssertNil(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional,
                      "not due: no bubble and no row")
-        await drawDelayPasses()
+        clock.advance(by: .milliseconds(1))
+        await until(composer.provisionalIsDue, "300 ms: due")
         XCTAssertEqual(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional?.turn.text,
                        "Hello")
         await gate.release()
         _ = await send.value
+    }
+
+    /// A client that keeps every default of `ChatClient` (the Mac's chat.sock) waits 300 ms.
+    func testTheProtocolDefaultDrawDelayIs300ms() {
+        XCTAssertEqual(DefaultsChatClient().provisionalDrawDelay, .milliseconds(300))
+        XCTAssertEqual(DefaultsChatClient().sendStage(clientKey: "k"), .sending)
+        XCTAssertNil(DefaultsChatClient().waitingForHostLine)
     }
 
     func testCaptionPerStage() {
@@ -226,10 +242,14 @@ final class ChatComposerProvisionalTests: XCTestCase {
     /// A skill's (and a mention's) message is stored composed: the row that lands before the echo still matches by
     /// the words the bubble shows, so the bubble never doubles it.
     func testComposedRowBeforeAppliedNoDuplicate() async {
+        composer.skill = "review"
+        composer.mentions = [ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")]
         let gate = Gate()
-        let send = await sendHeld("Hello", gate: gate)
-        let stored = "Use skill review: load it with load_skill first.\n\nHello\n\nREFERENCED: person:U1 \"Anna\""
-        XCTAssertEqual(ChatOwnerText.displayParts(stored).body, "Hello", "the row shows the owner's words")
+        let send = await sendHeld("Hello @Anna", gate: gate)
+        XCTAssertEqual(composer.provisional?.skill, "review")
+        XCTAssertEqual(composer.provisional?.mentionTokens, ["person:U1"])
+        let stored = "Use skill review: load it with load_skill first.\n\nHello @Anna\n\nREFERENCED: person:U1 \"Anna\""
+        XCTAssertEqual(ChatOwnerText.displayParts(stored).body, "Hello @Anna", "the row shows the owner's words")
         conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: stored)))
         XCTAssertNil(composer.provisional, "the composed row is this send's")
         await gate.release()
@@ -262,4 +282,120 @@ final class ChatComposerProvisionalTests: XCTestCase {
         await gate.release()
         await until(composer.provisional?.userMessageID == 3, "applied, it waits for its row")
     }
+
+    // MARK: - Review round 2
+
+    /// The queued head on its way shows as the bubble, not also in the strip; it stays queued until its echo, and a
+    /// refused one comes back.
+    func testAQueuedHeadOnItsWayLeavesTheStripAndARefusedOneComesBack() async {
+        await queueBehindARunningTurn("And then?")
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "invalid", message: "No.")
+        }
+        endTheRunningTurn()
+        _ = await client.nextOp()
+        XCTAssertEqual(composer.visibleQueued.map(\.preview), ["And then?"], "before the bubble shows, the strip has it")
+        await drawDelayPasses()
+        XCTAssertEqual(composer.queued.count, 1, "still queued until its echo")
+        XCTAssertTrue(composer.visibleQueued.isEmpty, "the bubble shows it: the strip does not")
+        await gate.release()
+        await until(composer.provisional == nil, "refused: the bubble goes")
+        XCTAssertTrue(composer.draft.contains("And then?"), "the refused message comes back to the field")
+        XCTAssertEqual(composer.visibleQueued, composer.queued)
+    }
+
+    /// Same words from elsewhere with another skill (or other mentions) do not take the bubble; this send's composed
+    /// text does.
+    func testSameBodyAnotherSkillIsNotTheSend() {
+        let turn = ChatProvisionalTurn(clientKey: "k", text: "Hello", startedAt: Date(), ownerMessageFloor: 1, skill: "review",
+                                       mentionTokens: ["person:U1"])
+        let other = "Use skill other: load it with load_skill first.\n\nHello\n\nREFERENCED: person:U1 \"Anna\""
+        XCTAssertFalse(ChatProvisionalTurn.isMatched(turn, in: [ChatUIFixtures.message(3, role: "user", text: other)]))
+        let noMention = "Use skill review: load it with load_skill first.\n\nHello"
+        XCTAssertFalse(ChatProvisionalTurn.isMatched(turn, in: [ChatUIFixtures.message(3, role: "user", text: noMention)]))
+        XCTAssertFalse(ChatProvisionalTurn.isMatched(Self.turn(), in: [ChatUIFixtures.message(3, role: "user", text: noMention)]),
+                       "a plain send is not a skill's message of the same words")
+        let own = "Use skill review: load it with load_skill first.\n\nHello\n\nREFERENCED: person:U1 \"Anna\""
+        XCTAssertTrue(ChatProvisionalTurn.isMatched(turn, in: [ChatUIFixtures.message(3, role: "user", text: own)]))
+    }
+
+    /// A send of files alone after an applied text send leaves no stale bubble with the wrong caption.
+    func testAFilesOnlySendClearsTheEarlierBubble() async {
+        client.respond { _ in Self.started }
+        composer.draft = "Hello"
+        await composer.send()
+        XCTAssertNotNil(composer.provisional, "applied; its row is not in the feed yet")
+        composer.draft = ""
+        composer.hasShellAttachments = true // the phone's staged files
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.turn(ChatTurnStarted(userMessageID: 5, assistantMessageID: 6, turnID: "t6")))
+        }
+        let send = Task { await composer.send() }
+        _ = await client.nextOp()
+        XCTAssertNil(composer.provisional, "files alone: no words, and the old bubble goes")
+        XCTAssertFalse(composer.provisionalIsDue)
+        XCTAssertNil(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional)
+        await gate.release()
+        _ = await send.value
+    }
+
+    /// Applied, the bubble reads "picked up" even when the client has already forgotten the send (`.sending`).
+    func testAnAppliedBubbleReadsPickedUpWhateverTheClientSays() async {
+        client.respond { _ in Self.started }
+        composer.draft = "Hello"
+        await composer.send()
+        await drawDelayPasses()
+        XCTAssertEqual(client.sendStage(clientKey: composer.provisional?.clientKey ?? ""), .sending)
+        XCTAssertEqual(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional?.caption,
+                       ChatProvisionalTurn.receivedLine)
+    }
+
+    /// An applied echo that names no message (the Tune chat's) keeps the bubble, "picked up", until a row past its
+    /// floor with its text lands.
+    func testAnAppliedEchoWithNoIDKeepsTheBubbleUntilTheRow() async {
+        client.respond { _ in .applied(.none) }
+        composer.draft = "Hello"
+        await composer.send()
+        XCTAssertEqual(composer.provisional?.isApplied, true)
+        XCTAssertNil(composer.provisional?.userMessageID)
+        await drawDelayPasses()
+        XCTAssertEqual(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional?.caption,
+                       ChatProvisionalTurn.receivedLine)
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(1, role: "user", text: "Hello")))
+        XCTAssertNotNil(composer.provisional, "a row at the floor is an older one")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: "Hello")))
+        XCTAssertNil(composer.provisional)
+    }
+
+    // MARK: - Queue helpers
+
+    private func queueBehindARunningTurn(_ text: String) async {
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(
+            messages: [ChatUIFixtures.message(1, role: "user", text: "Earlier"),
+                       ChatUIFixtures.message(2, status: ChatMessageStatus.partial)],
+            lease: ChatFeed.Lease(owner: "desktop", turnID: "t2")
+        )))
+        composer.draft = text
+        let queued = await composer.send()
+        XCTAssertFalse(queued)
+    }
+
+    private func endTheRunningTurn() {
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(1, role: "user", text: "Earlier"),
+            ChatUIFixtures.message(2, text: "Done.")
+        ])))
+    }
+}
+
+/// A client that keeps every `ChatClient` default (it answers nothing).
+private struct DefaultsChatClient: ChatClient {
+    func send(_ op: ChatOperation) async throws -> ChatEcho { .refused(code: "unsupported", message: "") }
+    func feed(_ conversation: Int64) -> AsyncStream<ChatFeedUpdate> { AsyncStream { $0.finish() } }
+    func list() -> AsyncStream<ChatListUpdate> { AsyncStream { $0.finish() } }
+    var reachability: AsyncStream<ChatReachability> { AsyncStream { $0.finish() } }
 }

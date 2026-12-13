@@ -92,10 +92,17 @@ actor Gate {
     }
 }
 
-/// A clock whose sleeps end only when the test fires them; a cancelled sleep ends at once (`CancellationError`).
+/// A clock whose sleeps end only when the test fires them, or when `advance(by:)` moves its time past their end; a
+/// cancelled sleep ends at once (`CancellationError`).
 final class ManualClock: ChatUIClock, @unchecked Sendable {
+    private struct Sleeper {
+        let deadline: Duration
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
     private let lock = NSLock()
-    private var sleepers: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var sleepers: [UUID: Sleeper] = [:]
+    private var now: Duration = .zero
 
     var pendingSleeps: Int { lock.withLock { sleepers.count } }
 
@@ -105,23 +112,33 @@ final class ManualClock: ChatUIClock, @unchecked Sendable {
             try await withCheckedThrowingContinuation { continuation in
                 let cancelled: Bool = lock.withLock {
                     if Task.isCancelled { return true }
-                    sleepers[id] = continuation
+                    sleepers[id] = Sleeper(deadline: now + duration, continuation: continuation)
                     return false
                 }
                 if cancelled { continuation.resume(throwing: CancellationError()) }
             }
         } onCancel: {
             let sleeper = lock.withLock { sleepers.removeValue(forKey: id) }
-            sleeper?.resume(throwing: CancellationError())
+            sleeper?.continuation.resume(throwing: CancellationError())
         }
     }
 
     /// Ends every pending sleep.
     func fire() {
         let due = lock.withLock {
-            let due = Array(sleepers.values)
+            let due = sleepers.values.map(\.continuation)
             sleepers = [:]
             return due
+        }
+        due.forEach { $0.resume() }
+    }
+
+    /// Moves the clock's time on by `duration`, ending the sleeps whose end it reaches.
+    func advance(by duration: Duration) {
+        let due: [CheckedContinuation<Void, Error>] = lock.withLock {
+            now += duration
+            let ids = sleepers.filter { $0.value.deadline <= now }.map(\.key)
+            return ids.compactMap { sleepers.removeValue(forKey: $0)?.continuation }
         }
         due.forEach { $0.resume() }
     }

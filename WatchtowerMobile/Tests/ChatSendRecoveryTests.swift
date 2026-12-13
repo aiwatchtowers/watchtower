@@ -339,7 +339,13 @@ final class ChatSendRecoveryTests: XCTestCase {
                        "Waiting for your Mac…")
         center.receiveApplied(applied(1, .chatNew, ["conversation_id": .integer(88)]))
         try await poll({ conversation.conversationID == 88 }, "created")
-        send.cancel()
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "its turn goes into the new chat")
+        center.receiveApplied(applied(2, .chatTurn, [
+            "user_message_id": .integer(41), "assistant_message_id": .integer(42), "turn_id": .string("t-1")
+        ]))
+        let sent = await send.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(center.stage(clientKey: key), .received)
     }
 
     func testRecoveryFindsAQueuedTurnTheKeptSendNeverHeardOf() async throws {

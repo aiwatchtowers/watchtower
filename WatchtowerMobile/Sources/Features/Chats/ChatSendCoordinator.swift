@@ -255,7 +255,8 @@ final class ChatSendCoordinator {
         let attachments: [String]
         /// The composer's client key of the send (the provisional bubble's, `ChatsCenter.stage(clientKey:)`).
         var clientKey: String?
-        /// Set once the `chat_turn` echo is applied: the bubble stops dimming until the feed has the message.
+        /// Set once the `chat_turn` echo is applied: the send is in, and its bubble (still dimmed) reads "picked up"
+        /// until the feed has the message.
         var userMessageID: Int64?
         /// The patience ran out but the action could not be taken back (the hub may have it): the bubble says it
         /// waits for the hub, and the echo settles it whenever it comes.

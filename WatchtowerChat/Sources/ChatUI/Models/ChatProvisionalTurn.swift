@@ -13,27 +13,49 @@ public struct ChatProvisionalTurn: Equatable {
     public let startedAt: Date
     /// The newest owner message id when it went (nil: none): an older row of the same text is not this send's.
     public let ownerMessageFloor: Int64?
+    /// The skill the send picked, and its mentions still in the text (`<kind>:<id>`, in pick order): the engine
+    /// composes them around the text (Go `chatstore.ComposeOwnerText`).
+    public let skill: String?
+    public let mentionTokens: [String]
     /// The owner message the applied echo named.
     public var userMessageID: Int64?
+    /// The send's echo was applied (with or without naming its message): the host has it.
+    public var isApplied: Bool
 
-    public init(clientKey: String, text: String, startedAt: Date, ownerMessageFloor: Int64?, userMessageID: Int64? = nil) {
+    public init(
+        clientKey: String,
+        text: String,
+        startedAt: Date,
+        ownerMessageFloor: Int64?,
+        skill: String? = nil,
+        mentionTokens: [String] = [],
+        userMessageID: Int64? = nil,
+        isApplied: Bool = false
+    ) {
         self.clientKey = clientKey
         self.text = text
         self.startedAt = startedAt
         self.ownerMessageFloor = ownerMessageFloor
+        self.skill = skill
+        self.mentionTokens = mentionTokens
         self.userMessageID = userMessageID
+        self.isApplied = isApplied || userMessageID != nil
     }
 
     /// The feed has the message the send became: by the applied echo's id once known, else an owner message newer
-    /// than the floor whose text is this send's, as stored or as its bubble shows it (a skill's or a mention's
-    /// composed message keeps the owner's words as its body, `ChatOwnerText.displayParts`). Pure.
+    /// than the floor that is this send as the engine composed it — its text as stored, or the same words, skill and
+    /// mentions read back (`ChatOwnerText.displayParts`): a newer message from elsewhere with the same words but
+    /// another skill or other mentions is not it. Pure.
     public static func isMatched(_ turn: Self, in messages: [ChatFeed.Message]) -> Bool {
         if let id = turn.userMessageID { return messages.contains { $0.id == id } }
         let floor = turn.ownerMessageFloor ?? 0
+        let plain = turn.skill == nil && turn.mentionTokens.isEmpty
         let body = ChatOwnerText.displayParts(turn.text).body
         return messages.contains { message in
-            message.role == "user" && message.id > floor
-                && (message.text == turn.text || ChatOwnerText.displayParts(message.text).body == body)
+            guard message.role == "user", message.id > floor else { return false }
+            if plain, message.text == turn.text { return true }
+            let parts = ChatOwnerText.displayParts(message.text)
+            return parts.body == body && parts.skill == turn.skill && parts.references.map(\.token) == turn.mentionTokens
         }
     }
 

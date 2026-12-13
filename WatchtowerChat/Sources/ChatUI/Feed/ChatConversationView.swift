@@ -99,14 +99,18 @@ extension ChatConversationModel {
         )
         context.conversationID = conversation.conversationID
         context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
-        if let turn = composer.provisional, composer.provisionalIsDue,
-           !ChatProvisionalTurn.isMatched(turn, in: conversation.messages) {
-            // The client names its host: a first send's chat has no id yet, so no hold says it then.
-            let client = conversation.client
-            let caption = ChatProvisionalTurn.caption(client.sendStage(clientKey: turn.clientKey),
-                                                      waitingLine: client.waitingForHostLine)
-            context.provisional = ChatFeedProvisional(turn: turn, caption: caption)
-        }
+        context.provisional = provisional(of: composer)
         return context
+    }
+
+    /// The composer's provisional bubble as the feed draws it: once due, until the feed has its message. Applied, it
+    /// reads "picked up" whatever the client says (the phone forgets its pending send as the echo lands, a frame
+    /// before the feed has the row); else the client's stage, the host named in the client's own words (a first
+    /// send's chat has no id yet, so no hold says it then).
+    public func provisional(of composer: ChatComposerModel) -> ChatFeedProvisional? {
+        guard let turn = composer.provisional, composer.provisionalIsDue,
+              !ChatProvisionalTurn.isMatched(turn, in: messages) else { return nil }
+        let stage = turn.isApplied ? .received : client.sendStage(clientKey: turn.clientKey)
+        return ChatFeedProvisional(turn: turn, caption: ChatProvisionalTurn.caption(stage, waitingLine: client.waitingForHostLine))
     }
 }

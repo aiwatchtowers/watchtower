@@ -150,6 +150,12 @@ public final class ChatComposerModel {
     @ObservationIgnored private var lastImportRefusal: String?
     /// The messages sent while a turn ran, oldest first.
     public private(set) var queued: [ChatQueuedMessage] = []
+    /// The queue as the strip shows it: the head on its way leaves the strip once its provisional bubble shows in
+    /// the feed (never both at once); it stays in `queued` until its echo settles it.
+    public var visibleQueued: [ChatQueuedMessage] {
+        guard provisionalIsDue, let key = provisional?.clientKey, key == inFlightKey else { return queued }
+        return queued.filter { !$0.isSending }
+    }
     /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
     @ObservationIgnored private var awaited: ReplyWait?
     /// The newest reply seen while a lease was up: a `partial` reply at or before it was seen running.
@@ -297,7 +303,7 @@ public final class ChatComposerModel {
         unanswered = (clientKey, content)
         inFlightKey = clientKey
         // An edit's message is in the feed already.
-        if editing == nil { startProvisional(clientKey: clientKey, text: text) }
+        if editing == nil { startProvisional(clientKey: clientKey, text: text, content: content) }
         // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
         let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
         if let created {
@@ -343,14 +349,22 @@ public final class ChatComposerModel {
         }
     }
 
-    /// The bubble of a send going now (a Send's or a queued head's); a send of files alone has no words to show. Its
-    /// floor is past the previous send's message too, even before that row is in the feed: the same text sent again
-    /// is never matched by the first one's row.
-    private func startProvisional(clientKey: String, text: String) {
-        guard !text.isEmpty else { return }
+    /// The bubble of a send going now (a Send's or a queued head's); a send of files alone has no words to show, and
+    /// the previous send's bubble goes with it (its stage would read as this send's). Its floor is past the previous
+    /// send's message too, even before that row is in the feed: the same text sent again is never matched by the
+    /// first one's row.
+    private func startProvisional(clientKey: String, text: String, content: SentContent) {
+        guard !text.isEmpty else {
+            provisional = nil
+            provisionalIsDue = false
+            return
+        }
         let newest = conversation.messages.last { $0.role == "user" }?.id
         let floor = [newest, provisional?.userMessageID].compactMap { $0 }.max()
-        provisional = ChatProvisionalTurn(clientKey: clientKey, text: text, startedAt: Date(), ownerMessageFloor: floor)
+        provisional = ChatProvisionalTurn(
+            clientKey: clientKey, text: text, startedAt: Date(), ownerMessageFloor: floor, skill: content.skill,
+            mentionTokens: content.mentions.map { "\($0.kind):\($0.id)" }
+        )
         let delay = client.provisionalDrawDelay
         provisionalIsDue = delay <= .zero
         guard !provisionalIsDue else { return }
@@ -361,16 +375,18 @@ public final class ChatComposerModel {
         }
     }
 
-    /// The send's echo decides the bubble: applied, it waits for the message the echo names (gone if that is in the
-    /// feed already, or if the echo named none); refused or stopped, it goes.
+    /// The send's echo decides the bubble: applied, the host has it and it waits for its message — by the id the
+    /// echo names, or (an echo that names none, the Tune chat's) by its floor and composed text; gone at once if the
+    /// feed has it already. Refused or stopped, it goes.
     private func settleProvisional(_ echo: ChatEcho?, clientKey: String) {
         guard provisional?.clientKey == clientKey else { return }
-        if case .applied(.turn(let started))? = echo {
-            provisional?.userMessageID = started.userMessageID
-            dropMatchedProvisional()
-        } else {
+        guard case .applied(let result)? = echo else {
             provisional = nil
+            return
         }
+        provisional?.isApplied = true
+        if case .turn(let started) = result, started.userMessageID > 0 { provisional?.userMessageID = started.userMessageID }
+        dropMatchedProvisional()
     }
 
     /// The feed has the provisional send's message: the bubble goes.
@@ -581,7 +597,7 @@ public final class ChatComposerModel {
                                       frozenFilesKey: shellFileHooks == nil ? nil : head.shellFiles?.key ?? "",
                                       queued: true)
         // The composer that queued it is the one that settles it (`inFlightKey`, as for its own Send).
-        startProvisional(clientKey: clientKey, text: head.text)
+        startProvisional(clientKey: clientKey, text: head.text, content: head.content)
         inFlightKey = clientKey
         let echo = await conversation.sendTurn(request)
         inFlightKey = nil
