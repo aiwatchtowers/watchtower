@@ -17,7 +17,7 @@ struct DatabaseSettingsSection: View {
     /// path does not resolve. Tests pass their own.
     typealias Load = @MainActor () async -> DatabaseSettingsModel?
 
-    @ObservedObject var center: DatabaseRecoveryCenter
+    let center: DatabaseRecoveryCenter
     var load: Load = { await Self.liveModel() }
     @State private var model: DatabaseSettingsModel?
     @State private var loaded = false

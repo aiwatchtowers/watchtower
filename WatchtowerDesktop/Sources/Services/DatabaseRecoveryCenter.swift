@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import WatchtowerCore
 
 /// Settings → System → Database's actions (spec §5.8, §8.1): Prepare to move
@@ -12,36 +13,37 @@ import WatchtowerCore
 /// file or the Keychain. The phrase lives in `state` and, after Copy, on the
 /// pasteboard marked concealed until the two-minute clear.
 @MainActor
-final class DatabaseRecoveryCenter: ObservableObject {
+@Observable
+final class DatabaseRecoveryCenter {
     /// How long a copied phrase may stay on the pasteboard.
     static let pasteboardLifetime = Duration.seconds(120)
 
-    @Published private(set) var state = PrepareMoveModel.State.closed
+    private(set) var state = PrepareMoveModel.State.closed
     /// Bumped when a create or a forget finishes: the recovery file may have
     /// changed, so Settings reads its lines again. Never carries the phrase.
-    @Published private(set) var revision = 0
+    private(set) var revision = 0
     /// Home's Create Recovery Phrase… asked Settings to open the Prepare
     /// sheet; the Database section answers it once it has read its lines.
-    @Published private(set) var prepareRequested = false
+    private(set) var prepareRequested = false
     /// Forget runs; its button is off.
-    @Published private(set) var isForgetting = false
+    private(set) var isForgetting = false
     /// Forget's refusal, the CLI's sentence; the confirm shows it again,
     /// even after Settings was closed meanwhile.
-    @Published private(set) var forgetError: String?
+    private(set) var forgetError: String?
 
     /// The running create, kept so tests can await it.
-    private(set) var creating: Task<Void, Never>?
+    @ObservationIgnored private(set) var creating: Task<Void, Never>?
     /// The running forget, kept so tests can await it.
-    private(set) var forgetting: Task<Void, Never>?
+    @ObservationIgnored private(set) var forgetting: Task<Void, Never>?
     /// The pending two-minute clear, kept so tests can await it.
-    private(set) var pendingClear: Task<Void, Never>?
+    @ObservationIgnored private(set) var pendingClear: Task<Void, Never>?
     /// The pasteboard's change count after the last Copy, until it is
     /// cleared (or found replaced).
-    private var copiedCount: Int?
+    @ObservationIgnored private var copiedCount: Int?
 
-    private let cli: any RecoveryCLI
-    private let pasteboard: any ConcealedPasteboard
-    private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let cli: any RecoveryCLI
+    @ObservationIgnored private let pasteboard: any ConcealedPasteboard
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
 
     init(
         cli: any RecoveryCLI,
