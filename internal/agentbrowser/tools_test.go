@@ -647,12 +647,46 @@ func TestNetwork(t *testing.T) {
 	noScratchLeft(t, f.dir)
 }
 
+// Without static, the requests --allowed-origins aborted (sub-requests
+// outside the grant) are only counted; scripts and source maps are left
+// out like the other static resources. With static, a blocked line stays.
+func TestNetworkCountsRequestsTheGrantBlocked(t *testing.T) {
+	f := &fakeChild{network: strings.Join([]string{
+		"1. [GET] https://example.com/api/items => [200] OK",
+		"2. [GET] https://cdn.acme.example.net/lib.js => [FAILED] net::ERR_BLOCKED_BY_CLIENT",
+		"3. [GET] https://tracker.example.org/pixel.gif => [FAILED] net::ERR_BLOCKED_BY_CLIENT",
+		"4. [POST] https://api.acme.example.net/v1/beacon => [FAILED] net::ERR_BLOCKED_BY_CLIENT",
+		"5. [GET] https://example.com/app.js => [FAILED] net::ERR_ABORTED",
+		"6. [GET] https://example.com/app.mjs => [200] OK",
+		"7. [GET] https://example.com/app.js.map => [200] OK",
+		"8. [GET] https://example.com/api/save => [FAILED] net::ERR_CONNECTION_RESET",
+		"",
+		"Note: 4 static requests not shown, run with \"static\" option to see them.",
+	}, "\n")}
+	l, _ := newTestLayer(t, f)
+
+	res := callTool(t, l, "browser_network", nil)
+	assert.Equal(t, "1. [GET] https://example.com/api/items => [200] OK\n"+
+		"8. [GET] https://example.com/api/save => [FAILED] net::ERR_CONNECTION_RESET\n"+
+		"3 requests outside the grant blocked", unwrapped(t, resText(t, res)))
+
+	res = callTool(t, l, "browser_network", map[string]any{"url_contains": "acme"})
+	assert.Equal(t, "no matching requests\n2 requests outside the grant blocked", unwrapped(t, resText(t, res)))
+
+	res = callTool(t, l, "browser_network", map[string]any{"static": true, "url_contains": "beacon"})
+	assert.Equal(t, "4. [POST] https://api.acme.example.net/v1/beacon => [FAILED] net::ERR_BLOCKED_BY_CLIENT",
+		unwrapped(t, resText(t, res)))
+}
+
 func TestNetworkDropsStaticAndAnalytics(t *testing.T) {
 	for u, drop := range map[string]bool{
 		"https://example.com/a.png":                  true,
 		"https://example.com/a.JPG?x=1":              true,
 		"https://example.com/font.ttf":               true,
 		"https://example.com/s.css#x":                true,
+		"https://example.com/app.js?v=2":             true,
+		"https://example.com/m.mjs":                  true,
+		"https://example.com/app.js.map":             true,
 		"https://www.googletagmanager.com/gtm.js":    true,
 		"https://region1.google-analytics.com/g/c":   true,
 		"https://example.com/api/png":                false,

@@ -305,7 +305,7 @@ func Tools() []Tool {
 			props{"text": str, "textGone": str, "time": props{"type": "number"}}, nil, passthrough("browser_wait_for", clampWait)),
 		newTool(dialogTool, "Accept or dismiss the open dialog (alert, confirm, prompt); prompt_text answers a prompt."+passthroughNote,
 			props{"accept": boolean, "prompt_text": str}, []string{"accept"}, passthrough("browser_handle_dialog", dialogArgs)),
-		newTool("browser_network", "Requests since the page loaded: xhr/fetch, static adds the rest (no finer type filter). Images, fonts, CSS and analytics left out. body adds each response body, cut at 64 KB.",
+		newTool("browser_network", "Requests since the page loaded: xhr/fetch plus failed requests, static adds the rest (no finer type filter). Images, fonts, CSS, scripts and analytics left out; requests the grant blocked are only counted. body adds each response body, cut at 64 KB.",
 			props{"url_contains": str, "static": boolean, "body": boolean, "max": integer}, nil, (*Layer).network),
 		newTool("browser_eval", "Run JavaScript in the page (an expression or () => ...); returns its JSON result.",
 			props{"js": str}, []string{"js"}, (*Layer).eval),
@@ -810,13 +810,19 @@ func (l *Layer) changes(ctx context.Context, _ map[string]any) (*mcp.CallToolRes
 // requestLine is one line of the child's network list: "N. [METHOD] url ...".
 var requestLine = regexp.MustCompile(`^(\d+)\. \[[A-Z]+\] (\S+)`)
 
+// blockedByGrant marks a request --allowed-origins aborted: a sub-request
+// outside the grant. Without static, the child hides only successful
+// non-fetch requests, so these would fill the list; they are counted.
+const blockedByGrant = "=> [FAILED] net::ERR_BLOCKED_BY_CLIENT"
+
 func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
 	if refused := nonNegative(args, "max"); refused != nil {
 		return refused, nil
 	}
 	contains := argString(args, "url_contains")
 	limit := min(max(argInt(args, "max", defaultNetworkMax), 1), maxNetworkMax)
-	list, err := l.childData(ctx, "browser_network_requests", map[string]any{"static": argBool(args, "static")}, ".log")
+	static := argBool(args, "static")
+	list, err := l.childData(ctx, "browser_network_requests", map[string]any{"static": static}, ".log")
 	if err != nil {
 		return nil, err
 	}
@@ -825,9 +831,17 @@ func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallTool
 		index int
 	}
 	var kept []request
+	blocked := 0
 	for _, line := range strings.Split(string(list), "\n") {
 		m := requestLine.FindStringSubmatch(line)
-		if m == nil || droppedRequest(m[2]) || !strings.Contains(m[2], contains) {
+		if m == nil || !strings.Contains(m[2], contains) {
+			continue
+		}
+		if !static && strings.Contains(line, blockedByGrant) {
+			blocked++
+			continue
+		}
+		if droppedRequest(m[2]) {
 			continue
 		}
 		idx, err := strconv.Atoi(m[1])
@@ -836,7 +850,14 @@ func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallTool
 		}
 		kept = append(kept, request{line, idx})
 	}
+	blockedLine := ""
+	if blocked > 0 {
+		blockedLine = fmt.Sprintf("%d requests outside the grant blocked", blocked)
+	}
 	if len(kept) == 0 {
+		if blockedLine != "" {
+			return l.pageResult("no matching requests\n"+blockedLine, "log")
+		}
 		return l.pageResult("no matching requests", "log")
 	}
 	shown := kept[:min(limit, len(kept))]
@@ -849,6 +870,9 @@ func (l *Layer) network(ctx context.Context, args map[string]any) (*mcp.CallTool
 	}
 	if more := len(kept) - len(shown); more > 0 {
 		fmt.Fprintf(&b, "\n(%d more not shown; raise max)", more)
+	}
+	if blockedLine != "" {
+		b.WriteString("\n" + blockedLine)
 	}
 	if argBool(args, "body") {
 		for _, r := range shown {
@@ -908,7 +932,7 @@ func cutRune(s string) string {
 var droppedExts = map[string]bool{
 	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".avif": true, ".svg": true,
 	".ico": true, ".bmp": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
-	".css": true,
+	".css": true, ".js": true, ".mjs": true, ".map": true,
 }
 
 // analyticsDomains are trackers browser_network leaves out (the domain and
@@ -919,8 +943,8 @@ var analyticsDomains = []string{
 	"facebook.net", "plausible.io", "posthog.com",
 }
 
-// droppedRequest reports whether a request is an image, font, stylesheet
-// or analytics call.
+// droppedRequest reports whether a request is an image, font, stylesheet,
+// script (or its source map) or analytics call.
 func droppedRequest(raw string) bool {
 	lower := strings.ToLower(raw)
 	if strings.HasPrefix(lower, "data:image/") || strings.HasPrefix(lower, "data:font/") {

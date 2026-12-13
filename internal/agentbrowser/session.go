@@ -105,8 +105,13 @@ type Server struct {
 type activeGrant struct {
 	askID   int64
 	domains []string
-	b       browser
-	l       *Layer
+	// loaded are the granted domains whose saved login the browser
+	// started from (or the sign-in window saved): only these may be saved
+	// over at browser_close. A grant with no cookies, or whose saved
+	// logins could not be read, never overwrites a saved login.
+	loaded map[string]bool
+	b      browser
+	l      *Layer
 }
 
 // NewServer is a browser server for cfg's terminal session, with a fresh
@@ -360,13 +365,13 @@ func (s *Server) requestGrant(args map[string]any) (*mcp.CallToolResult, int64) 
 // startGrant builds the starting state of an answered grant and starts
 // the headless browser on it.
 func (s *Server) startGrant(ctx context.Context, askID int64, d decision) *mcp.CallToolResult {
-	state, notes := s.grantState(ctx, d)
+	state, loaded, notes := s.grantState(ctx, d)
 	b, l, err := s.start(ctx, d.domains, state, false)
 	if err != nil {
 		s.logf("grant ask #%d: the browser did not start", askID)
 		return toolError("the browser did not start: " + err.Error())
 	}
-	g := &activeGrant{askID: askID, domains: d.domains, b: b, l: l}
+	g := &activeGrant{askID: askID, domains: d.domains, loaded: loaded, b: b, l: l}
 	s.mu.Lock()
 	if s.closed { // Close ran meanwhile: it ends the grant; this browser goes too
 		s.mu.Unlock()
@@ -532,7 +537,7 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 		save = v
 	}
 	var saveErr error
-	saved := 0
+	var saved savedLogins
 	if save {
 		saved, saveErr = s.saveLogins(ctx, g)
 	}
@@ -543,7 +548,13 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 	}
 	msg := "browser closed and grant ended"
 	if save {
-		msg += fmt.Sprintf("; logins of %d domain(s) saved", saved)
+		msg += fmt.Sprintf("; logins of %d domain(s) saved", saved.saved)
+		if saved.notLoaded > 0 {
+			msg += fmt.Sprintf("; %d domain(s) left as saved before: this grant started without their saved logins", saved.notLoaded)
+		}
+		if saved.empty > 0 {
+			msg += fmt.Sprintf("; %d domain(s) left as saved before: the browser holds no login for them", saved.empty)
+		}
 	}
 	return textResult(joinNotes(note, msg), false), g.askID
 }
@@ -572,30 +583,55 @@ func joinNotes(a, b string) string {
 	return a + "\n" + b
 }
 
+// savedLogins counts browser_close's save: domains saved, and domains
+// left as they were because the grant never loaded their saved login or
+// the browser holds nothing for them.
+type savedLogins struct{ saved, notLoaded, empty int }
+
 // saveLogins exports g's storage state (before any write) and upserts one
-// browser_logins row per granted domain (source session) in one short
-// transaction: all saved or none.
-func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (int, error) {
+// browser_logins row (source session) per granted domain whose saved
+// login the grant loaded and whose part of the state is not empty, in one
+// short transaction: all saved or none. A domain the grant did not load
+// (no cookies asked, the read failed) or that the browser holds nothing
+// for keeps its saved row: saving would replace a login with nothing.
+func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (savedLogins, error) {
+	var n savedLogins
+	if len(g.loaded) == 0 {
+		n.notLoaded = len(g.domains)
+		return n, nil
+	}
 	raw, err := g.b.ExportState(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("exporting the browser's state: %s", sessionErrorKind(err))
+		return savedLogins{}, fmt.Errorf("exporting the browser's state: %s", sessionErrorKind(err))
 	}
 	var st StorageState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return 0, errors.New("the browser's state does not parse")
+		return savedLogins{}, errors.New("the browser's state does not parse")
 	}
 	rows := make([]db.BrowserLogin, 0, len(g.domains))
 	for _, d := range g.domains {
+		if !g.loaded[d] {
+			n.notLoaded++
+			continue
+		}
+		part := stateFor(st, []string{d})
+		if len(part.Cookies) == 0 && len(part.Origins) == 0 {
+			n.empty++
+			continue
+		}
 		row, err := s.loginRow(d, st, "session")
 		if err != nil {
-			return 0, err
+			return savedLogins{}, err
 		}
 		rows = append(rows, row)
 	}
-	if err := s.cfg.DB.UpsertBrowserLogins(ctx, rows); err != nil {
-		return 0, fmt.Errorf("saving the logins: %w", err)
+	if len(rows) > 0 {
+		if err := s.cfg.DB.UpsertBrowserLogins(ctx, rows); err != nil {
+			return savedLogins{}, fmt.Errorf("saving the logins: %w", err)
+		}
 	}
-	return len(rows), nil
+	n.saved = len(rows)
+	return n, nil
 }
 
 // loginRow is domain's part of st as its browser_logins row.
@@ -658,17 +694,25 @@ func (s *Server) Close() {
 // of its domains (unless it asked for none), merged with the chosen
 // browser's cookies (an imported cookie wins over a saved one with the
 // same name, domain and path), filtered to the granted domains. A failed
-// read leaves its part out and says so; the browser still starts.
-func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []string) {
+// read leaves its part out and says so; the browser still starts. loaded
+// are the granted domains whose saved login it read (activeGrant.loaded):
+// none for a grant with no cookies or a failed read; a domain whose row
+// does not parse is left out.
+func (s *Server) grantState(ctx context.Context, d decision) (StorageState, map[string]bool, []string) {
 	st := emptyState()
 	if d.cookies == cookiesNone {
-		return st, nil
+		return st, nil, nil
 	}
 	var notes []string
+	loaded := map[string]bool{}
 	logins, err := s.cfg.DB.BrowserLoginsFor(ctx, d.domains)
 	if err != nil {
 		s.logf("reading saved logins: %v", err)
 		notes = append(notes, "The saved logins could not be read; the browser starts without them.")
+	} else {
+		for _, dom := range d.domains {
+			loaded[dom] = true
+		}
 	}
 	// Rows overlap (example.com's row holds .example.com cookies, and so
 	// does app.example.com's): merged oldest first, the newest row wins;
@@ -684,6 +728,7 @@ func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []st
 		var part StorageState
 		if err := json.Unmarshal([]byte(l.StorageState), &part); err != nil {
 			s.logf("saved login row does not parse (%d bytes): skipped", len(l.StorageState))
+			delete(loaded, l.Domain)
 			continue
 		}
 		st = mergeState(st, part)
@@ -695,7 +740,7 @@ func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []st
 		}
 		st = mergeState(st, imported)
 	}
-	return stateFor(st, d.domains), notes
+	return stateFor(st, d.domains), loaded, notes
 }
 
 // importCookies reads the chosen browser's cookies of d's domains under

@@ -477,6 +477,21 @@ func TestBROWSER02_DomainAllowed(t *testing.T) {
 	}
 }
 
+// A suffix from the list's private section (a hosting service's shared
+// suffix) is refused with a hint to grant the site's own subdomain; an
+// ICANN suffix keeps the plain refusal.
+func TestGrantDomainSharedHostingSuffix(t *testing.T) {
+	_, err := grantDomain("https://github.io/")
+	require.Error(t, err)
+	assert.Equal(t, "github.io is a shared-hosting suffix: grant the site's own subdomain", err.Error())
+	got, err := grantDomain("acme.github.io")
+	require.NoError(t, err)
+	assert.Equal(t, "acme.github.io", got)
+	_, err = grantDomain("co.uk")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is a public suffix, not a site")
+}
+
 // BROWSER-02: a navigation outside the grant never reaches the child.
 func TestBROWSER02_NavigateOutsideIsRefused(t *testing.T) {
 	ts := newTestServer(t, nil)
@@ -650,27 +665,55 @@ func TestBROWSER04_ReaderRejectsWatchmanAnswer(t *testing.T) {
 	}
 }
 
-// browser_close saves one login row per granted domain from the export.
+// browser_close saves one login row per granted domain from the export,
+// for a grant that loaded its saved logins; a domain the browser holds
+// nothing for keeps its row (here: none).
 func TestCloseSavesOneLoginPerGrantedDomain(t *testing.T) {
 	ts := newTestServer(t, nil)
-	ts.grant(t, optNone, "example.com", "example.org")
+	ts.grant(t, optSaved, "example.com", "example.org")
 	res := ts.call(t, toolClose, nil)
 	require.False(t, res.IsError, resultText(res))
-	assert.Contains(t, resultText(res), "logins of 2 domain(s) saved")
+	assert.Contains(t, resultText(res), "logins of 1 domain(s) saved")
+	assert.Contains(t, resultText(res), "1 domain(s) left as saved before: the browser holds no login for them")
 	logins, err := ts.d.BrowserLoginsFor(context.Background(), []string{"example.com", "example.org"})
 	require.NoError(t, err)
-	require.Len(t, logins, 2)
-	for _, l := range logins {
-		assert.Equal(t, "session", l.Source)
-		var st StorageState
-		require.NoError(t, json.Unmarshal([]byte(l.StorageState), &st))
-		if l.Domain == "example.com" {
-			assert.Equal(t, map[string]string{"sid@.example.com": "exported"}, cookieValues(st))
-		} else {
-			assert.Empty(t, st.Cookies, "example.org gets none of example.com's cookies")
-		}
-	}
+	require.Len(t, logins, 1)
+	assert.Equal(t, "example.com", logins[0].Domain)
+	assert.Equal(t, "session", logins[0].Source)
+	var st StorageState
+	require.NoError(t, json.Unmarshal([]byte(logins[0].StorageState), &st))
+	assert.Equal(t, map[string]string{"sid@.example.com": "exported"}, cookieValues(st))
 	ts.st.waitAllGone(t)
+}
+
+// A grant that started without cookies never loaded the saved logins:
+// browser_close leaves a saved login exactly as it was, even though the
+// browser holds a cookie for the domain.
+func TestCloseNoCookiesGrantKeepsSavedLogin(t *testing.T) {
+	for _, answer := range []string{grantAnswer(optNone, ""), grantAnswer("", "example.com")} {
+		ts := newTestServer(t, nil)
+		saveLoginRow(t, ts.d, "example.com", StorageState{Cookies: []Cookie{{Name: "sid", Value: "saved", Domain: ".example.com"}}})
+		before, err := ts.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
+		require.NoError(t, err)
+		require.Len(t, before, 1)
+
+		ts.call(t, toolOpen, openArgs("example.com"))
+		ts.answer(t, ts.lastAsk(t), answer)
+		res := ts.call(t, toolOpen, openArgs("example.com"))
+		require.False(t, res.IsError, resultText(res))
+		res = ts.call(t, toolClose, nil)
+		require.False(t, res.IsError, resultText(res))
+		assert.Contains(t, resultText(res), "logins of 0 domain(s) saved")
+		assert.Contains(t, resultText(res), "this grant started without their saved logins")
+
+		after, err := ts.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "the saved row is unchanged")
+		for _, c := range ts.st.calls(t) {
+			assert.NotEqual(t, storageStateTool, c.Tool, "nothing exported")
+		}
+		ts.st.waitAllGone(t)
+	}
 }
 
 // A busy database at close: the error is returned, the browser still
@@ -682,7 +725,7 @@ func TestCloseOnBusyDatabase(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = rw.Close() })
 	ts.Server = ts.newServer(t, rw)
-	id := ts.grant(t, optNone, "example.com")
+	id := ts.grant(t, optSaved, "example.com")
 
 	holder, err := db.Open(ts.dbPath)
 	require.NoError(t, err)
@@ -1105,8 +1148,8 @@ func TestSavedLoginsMergeNewestWins(t *testing.T) {
 // Item 13: browser_close saves every granted domain or none.
 func TestCloseSavesAllLoginsOrNone(t *testing.T) {
 	ts := newTestServer(t, nil)
-	ts.grant(t, optNone, "example.com", "example.org")
-	_, err := ts.d.Exec(`CREATE TRIGGER no_org BEFORE INSERT ON browser_logins WHEN NEW.domain = 'example.org'
+	ts.grant(t, optSaved, "example.com", "app.example.com")
+	_, err := ts.d.Exec(`CREATE TRIGGER no_org BEFORE INSERT ON browser_logins WHEN NEW.domain = 'app.example.com'
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
 	require.NoError(t, err)
 	res := ts.call(t, toolClose, nil)

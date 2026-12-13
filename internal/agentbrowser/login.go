@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -244,7 +245,7 @@ func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) 
 	} else {
 		msg = fmt.Sprintf("signed in to %s: login saved", w.domain)
 	}
-	reload, ok := s.reloadWith(ctx, st)
+	reload, ok := s.reloadWith(ctx, w.domain, st)
 	return msg + "; " + reload, failed || !ok
 }
 
@@ -286,9 +287,9 @@ func answeredDone(raw string) bool {
 }
 
 // reloadWith restarts the headless browser on its own state merged with
-// signin (whose cookies win), and reports whether it did. A browser that
-// does not come back ends the grant.
-func (s *Server) reloadWith(ctx context.Context, signin StorageState) (string, bool) {
+// signin, domain's login from the sign-in window (whose cookies win), and
+// reports whether it did. A browser that does not come back ends the grant.
+func (s *Server) reloadWith(ctx context.Context, domain string, signin StorageState) (string, bool) {
 	g := s.current()
 	if g == nil {
 		return "no browser was open to reload", false
@@ -308,7 +309,14 @@ func (s *Server) reloadWith(ctx context.Context, signin StorageState) (string, b
 		s.shutGrant(g)
 		return "the browser did not restart with it; the grant ended, call browser_open again", false
 	}
-	fresh := &activeGrant{askID: g.askID, domains: g.domains, b: b, l: l}
+	// The signed-in domain's login is now the browser's: browser_close
+	// may save it.
+	loaded := maps.Clone(g.loaded)
+	if loaded == nil {
+		loaded = map[string]bool{}
+	}
+	loaded[domain] = true
+	fresh := &activeGrant{askID: g.askID, domains: g.domains, loaded: loaded, b: b, l: l}
 	s.mu.Lock()
 	if s.closed || s.active != g {
 		s.mu.Unlock()

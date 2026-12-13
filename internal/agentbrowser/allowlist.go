@@ -57,7 +57,12 @@ func grantDomain(d string) (string, error) {
 	if !strings.Contains(key, ".") {
 		return "", fmt.Errorf("%q is not a registrable domain", d)
 	}
-	if ps, _ := publicsuffix.PublicSuffix(key); ps == key {
+	if ps, icann := publicsuffix.PublicSuffix(key); ps == key {
+		if !icann {
+			// The list's private section: a hosting service's shared
+			// suffix (github.io), whose subdomains are separate sites.
+			return "", fmt.Errorf("%s is a shared-hosting suffix: grant the site's own subdomain", key)
+		}
 		return "", fmt.Errorf("%q is a public suffix, not a site", d)
 	}
 	return key, nil
