@@ -47,6 +47,8 @@ public struct ChatFeedContext {
     /// The feed's flat actions; the ones no approval part shows are drawn after the last message.
     public var actions: [ChatFeed.Action]
     public var isTurnRunning: Bool
+    /// The running hub turn waits for a free session: the screen says so, so no reply shows "Thinking…".
+    public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
     public var hasEarlier: Bool
@@ -61,6 +63,9 @@ public struct ChatFeedContext {
     public var messageHeader: ((ChatFeed.Message) -> AnyView?)?
     /// What the app draws after the last message (the Mac's cards of an interrupted turn).
     public var footer: AnyView?
+    /// The composer's own send whose message is not in the feed yet, drawn after the messages as a dimmed owner
+    /// bubble with its stage; nil draws none. It is not a message: it never takes the newest message's place.
+    public var provisional: ChatFeedProvisional?
     /// What the app draws before the first message (the tuning chat's figures line); nil draws nothing.
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
@@ -123,6 +128,18 @@ public struct ChatFeedContext {
         self.footer = footer
         self.focusMessageID = focusMessageID
         self.runningTurnID = runningTurnID
+    }
+}
+
+/// A provisional owner bubble as the feed draws it (`ChatFeedContext.provisional`).
+public struct ChatFeedProvisional: Equatable {
+    public let turn: ChatProvisionalTurn
+    /// The send's stage: "Sending…", "Tower picked it up", or the shell's waiting line.
+    public let caption: String
+
+    public init(turn: ChatProvisionalTurn, caption: String) {
+        self.turn = turn
+        self.caption = caption
     }
 }
 
@@ -271,6 +288,11 @@ public struct ChatFeedRows: View {
                 accessory.chatFeedItemFrame()
             }
         }
+        if let provisional = context.provisional {
+            ChatProvisionalBubble(provisional: provisional,
+                                  context: partContext(Self.provisionalMessage(provisional.turn)))
+                .id(ChatProvisionalBubble.rowID).chatFeedItemFrame()
+        }
         if let footer = context.footer {
             footer.chatFeedItemFrame()
         }
@@ -308,6 +330,21 @@ public struct ChatFeedRows: View {
         }
     }
 
+    /// The one reply of `messages` that may show "Thinking…": the newest message, an assistant reply that follows the
+    /// last owner message, while a turn runs and is not waiting for a slot. A reply before the owner's latest message
+    /// (a stopped one) never; none when the live reply is drawn outside `messages` (`liveOutsideID` names a message
+    /// not in them). Messages carry no turn id, so position decides. Pure.
+    static func thinkingMessageID(
+        messages: [ChatFeed.Message],
+        isTurnRunning: Bool,
+        isWaitingForSlot: Bool,
+        liveOutsideID: Int64?
+    ) -> Int64? {
+        guard isTurnRunning, !isWaitingForSlot, let newest = messages.last, newest.role == "assistant" else { return nil }
+        if let liveOutsideID, liveOutsideID != newest.id { return nil }
+        return newest.id
+    }
+
     func partContext(_ message: ChatFeed.Message, settled: [ChatFeedLayout.SettledAction] = []) -> ChatPartContext {
         var partContext = ChatPartContext(
             message: message,
@@ -320,6 +357,10 @@ public struct ChatFeedRows: View {
             agentTextHighlighting: context.agentTextHighlighting
         )
         partContext.settledActions = settled
+        let thinkingID = Self.thinkingMessageID(messages: messages, isTurnRunning: context.isTurnRunning,
+                                                isWaitingForSlot: context.isWaitingForSlot,
+                                                liveOutsideID: context.lastMessageID)
+        partContext.isTurnRunning = message.id == thinkingID
         return partContext
     }
 
@@ -334,4 +375,10 @@ public struct ChatFeedRows: View {
     }
 
     private static let placeholder = ChatFeed.Message(id: 0, role: "assistant", text: "", createdAt: .distantPast)
+
+    /// The provisional send as a message, for its text part's context only (never put in `messages`; the context
+    /// reads no date).
+    private static func provisionalMessage(_ turn: ChatProvisionalTurn) -> ChatFeed.Message {
+        ChatFeed.Message(id: 0, role: "user", text: turn.text, createdAt: .distantPast)
+    }
 }

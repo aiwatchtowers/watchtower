@@ -288,6 +288,66 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertTrue(try copy.outgoing().sends.isEmpty)
     }
 
+    /// The provisional bubble's stage across a stall (spec 2026-12-13-phone-live-feedback §5): waiting for the host
+    /// while the turn is stalled, then "picked up" once applied, with the feed still behind — never back to Sending.
+    func testAStalledSendWaitsForTheHostThenIsPickedUpWhileTheFeedIsBehind() async throws {
+        withdrawal = .onItsWay
+        let center = center()
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let (conversation, composer) = center.conversation(ChatRoute(id: 7))
+        composer.draft = "Hello"
+        let send = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let key = try XCTUnwrap(composer.inFlightKey)
+        XCTAssertEqual(center.stage(clientKey: key), .sending)
+        try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
+        sleeper.tick()
+        try await poll({ center.sending.pending[7]?.isStalled == true }, "stalled")
+        XCTAssertEqual(center.stage(clientKey: key), .waitingForHost)
+        let stalled = conversation.feedContext(composer: composer, partActions: ChatPartActions())
+        XCTAssertEqual(stalled.provisional?.turn.text, "Hello", "the phone draws the bubble at once")
+        XCTAssertEqual(stalled.provisional?.caption, "Waiting for your Mac…")
+
+        center.receiveApplied(applied(1, .chatTurn, [
+            "user_message_id": .integer(41), "assistant_message_id": .integer(42), "turn_id": .string("t-1")
+        ]))
+        await send.value
+        XCTAssertEqual(center.sending.pending[7]?.isApplied, true, "applied; the feed has not got message 41 yet")
+        XCTAssertEqual(composer.provisional?.userMessageID, 41)
+        XCTAssertEqual(center.stage(clientKey: key), .received, "the outbox row is gone, the stage stays picked up")
+        let applied = conversation.feedContext(composer: composer, partActions: ChatPartActions())
+        XCTAssertEqual(applied.provisional?.caption, ChatProvisionalTurn.receivedLine)
+    }
+
+    /// A first send stalls before its conversation exists (`chat_new`, no id, no Send hold): the bubble still says
+    /// it waits for the host.
+    func testAStalledFirstSendWaitsForTheHost() async throws {
+        withdrawal = .onItsWay
+        let center = center()
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let (conversation, composer) = center.conversation(.new)
+        composer.draft = "Hello"
+        let send = Task { await composer.send() }
+        try await poll({ !((try? self.recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+        let key = try XCTUnwrap(composer.inFlightKey)
+        try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
+        sleeper.tick()
+        try await poll({ center.sending.pending[0]?.isStalled == true }, "stalled")
+        XCTAssertNil(conversation.conversationID, "no conversation yet")
+        XCTAssertEqual(center.stage(clientKey: key), .waitingForHost)
+        XCTAssertEqual(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional?.caption,
+                       "Waiting for your Mac…")
+        center.receiveApplied(applied(1, .chatNew, ["conversation_id": .integer(88)]))
+        try await poll({ conversation.conversationID == 88 }, "created")
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "its turn goes into the new chat")
+        center.receiveApplied(applied(2, .chatTurn, [
+            "user_message_id": .integer(41), "assistant_message_id": .integer(42), "turn_id": .string("t-1")
+        ]))
+        let sent = await send.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(center.stage(clientKey: key), .received)
+    }
+
     func testRecoveryFindsAQueuedTurnTheKeptSendNeverHeardOf() async throws {
         try copy.saveOutgoing(ChatOutgoingSend(
             clientKey: "k1", conversationID: 7, mode: "send", messageID: nil, text: "Hi there", draftText: "Hi there", quotes: [],
@@ -302,6 +362,8 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertEqual(center.sending.pending[7]?.text, "Hi there")
         XCTAssertEqual(center.hold(7, composerSending: false, host: .mac), "Waiting for your Mac…", "shown, and Send held")
         XCTAssertEqual(try copy.outgoing().sends.first?.turnActionID, "turn-9")
+        XCTAssertEqual(center.stage(clientKey: "k1"), .waitingForHost, "a recovered send waits for the host")
+        XCTAssertEqual(center.stage(clientKey: "other"), .sending)
 
         try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
         sleeper.tick()

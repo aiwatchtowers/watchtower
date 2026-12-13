@@ -619,3 +619,23 @@ final class ChatKeptDraftTests: XCTestCase {
         XCTAssertTrue(disappearBody.contains("center.composerDisappeared(composer)"))
     }
 }
+
+/// The provisional bubble's stage on the phone (spec 2026-12-13-phone-live-feedback §5): "Tower picked it up" once
+/// the hub's `received` echo is on the queued turn of this send's client key.
+@MainActor
+final class ChatsCenterTests: XCTestCase {
+    private func queued(_ key: String, echo: ActionStatus?) throws -> QueuedChatAction {
+        QueuedChatAction(kind: .chatTurn,
+                         params: try ChatTurnParams(conversationID: 7, mode: .send, text: "Hi", clientKey: key).wireParams(),
+                         echoStatus: echo)
+    }
+
+    func testStageReceivedFromEcho() throws {
+        let center = ChatFixture.center(RecordingChatSender(), sleeper: TickSleeper())
+        center.apply(ChatsSnapshot(queued: ["a1": try queued("k", echo: nil)]))
+        XCTAssertEqual(center.client.sendStage(clientKey: "k"), .sending, "queued, the hub has not said it has it")
+        center.apply(ChatsSnapshot(queued: ["a1": try queued("k", echo: .received)]))
+        XCTAssertEqual(center.client.sendStage(clientKey: "k"), .received)
+        XCTAssertEqual(center.client.sendStage(clientKey: "other"), .sending, "another send's echo is not this one's")
+    }
+}
