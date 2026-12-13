@@ -323,7 +323,9 @@ func hostRule(prog string, words []string) (host string, at int, named, ok bool)
 //   - curl carries -q / --disable as its first word or finds no curlrc
 //     ($CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc, ~/.config/curlrc,
 //     ~/.curlrc); wget carries --no-config among its leading words or
-//     WGETRC and SYSTEM_WGETRC are unset and ~/.wgetrc absent. Each
+//     WGETRC and SYSTEM_WGETRC are unset and ~/.wgetrc absent. With no
+//     home (HOME unset) only -q / --disable or --no-config pass: both
+//     tools then read the password database's home (#2874 review). Each
 //     candidate is looked up through the protected-aware walk (mayExist). Such a file can turn on
 //     redirects, recursion or a proxy no word of the line shows. The gate
 //     reads its own environment: a variable the chat's shell sets apart
@@ -362,9 +364,10 @@ func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
 				files = append(files, filepath.Join(d, ".curlrc"), filepath.Join(d, "curlrc"))
 			}
 		}
-		if home != "" {
-			files = append(files, filepath.Join(home, ".config", "curlrc"), filepath.Join(home, ".curlrc"))
+		if home == "" {
+			return false // curl falls back to the password database's home
 		}
+		files = append(files, filepath.Join(home, ".config", "curlrc"), filepath.Join(home, ".curlrc"))
 		return !slices.ContainsFunc(files, b.mayExist)
 	case "wget":
 		if !p.named {
@@ -398,7 +401,8 @@ func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
 				return false
 			}
 		}
-		return home == "" || !b.mayExist(filepath.Join(home, ".wgetrc"))
+		// With no home wget too falls back to the password database's.
+		return home != "" && !b.mayExist(filepath.Join(home, ".wgetrc"))
 	}
 	return true
 }

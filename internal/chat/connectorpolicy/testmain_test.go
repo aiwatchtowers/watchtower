@@ -2,23 +2,16 @@ package connectorpolicy
 
 import (
 	"os"
-	"slices"
 	"testing"
 )
 
-// TestMain gives the gate neutral inputs: the PATH it reads for the chat's
-// child (childPATH; the real one runs the owner's login shell) and its own
-// environment, so the host's PATH, GREP_OPTIONS, MAGIC, CDPATH, POSIXLY_CORRECT, a curl /
-// wget variable (hostEnv) or a git variable cannot flip a test.
+// TestMain gives the gate neutral inputs (NeutralGateEnvForTest: the
+// child's PATH and the variables the gate reads) and a fixed PATH of its
+// own, so the host's shell cannot flip a test.
 func TestMain(m *testing.M) {
-	childPATH = func() string { return "/usr/bin:/bin" }
+	NeutralGateEnvForTest()
 	if err := os.Setenv("PATH", "/usr/bin:/bin"); err != nil {
 		panic(err)
-	}
-	for _, v := range slices.Concat([]string{"GREP_OPTIONS", "MAGIC", "CDPATH", "POSIXLY_CORRECT"}, hostEnv, gitRepoEnv) {
-		if err := os.Unsetenv(v); err != nil {
-			panic(err)
-		}
 	}
 	os.Exit(m.Run())
 }

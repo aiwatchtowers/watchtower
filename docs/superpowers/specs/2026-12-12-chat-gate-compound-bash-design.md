@@ -130,7 +130,7 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
 - `connectorpolicy.Decision` gains `AlwaysKeys []string`. `AlwaysKey` stays and is `AlwaysKeys[0]`, so every non-Bash caller is unchanged.
 - The gate (`internal/chat/gate.go`, `cmd/ai_session_gate.go`) copies `AlwaysKeys` into the proposal.
 - `StoredBuiltinCall` gains `always_keys`. `alwaysRulesOf` (was `alwaysRuleOf`) returns every key: `always_keys` when present, else `always_key`. `always_key` stays written (the first key) for older readers.
-- `db.ApproveAgentActionWithRule` takes `[]ChatToolRule` and writes them all inside one savepoint. If any insert fails, none is kept, the approve stands alone, and `rule_error` goes on the row, as today. The approve, the rules and the outcome stay one transaction.
+- `db.ApproveAgentActionWithRule` takes `[]ChatToolRule` and writes them all inside one savepoint. If any insert fails, none is kept, the approve stands alone, and `rule_error` goes on the row, as today; a savepoint that cannot be opened, rolled back to or released rolls the whole approve back instead. The approve, the rules and the outcome stay one transaction.
 - An older binary reading a new row sees only `always_key` and saves only the first rule. The next run of the line then cards again, offering the missing keys. That is degraded, not unsafe.
 - Swift: no new code. The label comes from Go, and `isCompound` is already false when a label is present. The phone gets the label through the hub unchanged.
 
@@ -139,7 +139,8 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
 | Event | Result |
 |---|---|
 | Host crash, kill or power loss during the approve transaction | SQLite rolls it back. The row stays `pending`, no rule is saved, and the next gate start's orphan sweep expires it (existing `TestBuiltinCall_OrphanExpiredAtStart`). |
-| One of several rule inserts fails part-way (a CHECK, a busy savepoint) | All of this press's rules roll back to the savepoint; the call is approved once; `rule_error` on the row; the card shows "Allowed once — the rule was not saved". Test: T4 `TestApproveWithRules_OneFailsNoneKept`. |
+| One of several rule inserts fails part-way (an insert that fails, e.g. a CHECK) | All of this press's rules roll back to the savepoint; the call is approved once; `rule_error` on the row; the card shows "Allowed once — the rule was not saved". Test: T4 `TestApproveWithRules_OneFailsNoneKept`. |
+| The savepoint cannot be opened, rolled back to or released | A hard error: the whole approve rolls back, no rule is kept and the card stays pending. Tests: `TestApproveWithRules_SavepointLostRollsBackTheApprove` (rollback), `TestAddChatToolRulesTx_SavepointFailuresAreHard` (open, release). |
 | Daemon or chat restart after the rules are saved | Rules are in `chat_tool_rules`; the next decision loads them (`LoadRules` per decision). Nothing in memory to lose. |
 | The folder a `cd` names is replaced by a symlink between the decision and the run | Time-of-check gap, the same as today's path checks (feature note limits). The sandbox still denies its list. |
 | The model sends a line the reader splits differently from the shell | The split is the conservative `SplitCommands`; any `$(`, backtick, subshell or group is `Hidden` and refused. Test: T1 `TestBashRules_HiddenPartsRefused`. |
@@ -198,6 +199,7 @@ Writers:
 | curl `--follow`, `--expand-…`, a word with `@` → no rule | T3 | `TestBashRules_CurlFollowExpandAndAtRefused` |
 | curl/wget never write a sensitive name; curl/wget never choose the name or folder | T3 | `TestBashRules_HostOutputNotSensitive` |
 | A curlrc / wgetrc found → no rule unless `-q` / `--no-config` | T3 | `TestBashRules_HostConfigFiles` |
+| No home (HOME unset; curl and wget read the password database's) → no rule unless `-q` / `--no-config` | review | `TestBashRules_HostConfigWithoutHome` |
 | curl/wget words besides the URL stay path-checked | T3 | `TestBashRules_HostWordsPathChecked` |
 | curl `@` check skips the URL by index: a value spelled as the URL is checked | T3 | `TestBashRules_CurlAtValueSpelledAsURL` |
 | A proxy variable or `SSLKEYLOGFILE` in the gate's env, or `SYSTEM_WGETRC` without `--no-config` → no rule | T3 | `TestBashRules_HostProxyEnv`, `TestMain_NeutralGateEnv` |

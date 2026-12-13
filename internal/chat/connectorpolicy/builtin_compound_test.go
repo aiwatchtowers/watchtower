@@ -1397,6 +1397,9 @@ func TestMain_NeutralGateEnv(t *testing.T) {
 	if got := os.Getenv("PATH"); got != "/usr/bin:/bin" {
 		t.Errorf("PATH = %q", got)
 	}
+	if got := childPATH(); got != "/usr/bin:/bin" {
+		t.Errorf("childPATH = %q", got)
+	}
 	for _, v := range slices.Concat([]string{"GREP_OPTIONS", "MAGIC", "CDPATH", "POSIXLY_CORRECT"}, hostEnv, gitRepoEnv) {
 		if _, set := os.LookupEnv(v); set {
 			t.Errorf("%s is set", v)
@@ -1853,6 +1856,30 @@ func TestBashRules_HostConfigFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// #2874 review (codex C2): with no home to look in (HOME unset, so
+// os.UserHomeDir fails) curl and wget still find the owner's home through
+// the password database and load ~/.curlrc / ~/.wgetrc, a file the gate
+// never checked: such a part gets the card, under its host rule too,
+// unless it turns its config off itself (curl -q / --disable first, wget
+// --no-config).
+func TestBashRules_HostConfigWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	h := newBuiltinHome(t)
+	p := hostRulesPolicy(h)
+	p.Builtin.Home = ""
+	hostRuleRefused(t, p, "curl https://example.com/a", "curl -s -q https://example.com/a",
+		"wget --max-redirect=0 -O out.html https://example.com/a")
+	for _, line := range []string{
+		"curl -q https://example.com/a",
+		"curl --disable -s https://example.com/a",
+		"wget --no-config --max-redirect=0 -O out.html https://example.com/a",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow under its host rule", line, d)
+		}
 	}
 }
 

@@ -48,7 +48,7 @@ A `curl` or `wget` rule covers one site (**Allow “curl” to example.com alway
 
 Commands that read files, such as `cat` and `grep`, can also look into folders where you already allowed reads. If such a folder is a git repository, `git` there runs under that repository's own settings, which can run programs, so allow reads only in repositories you trust.
 
-Some commands never get **Allow always**: `rm`, `mv`, `cp`, `chmod`, `ln`, `tar`, `zip`, `unzip` and `rmdir`; a line where one part can change files and another has an argument (not a subcommand such as `status`, a leading `cd` folder or a `tail -5` count); programs that run code (`python`, `node`, `go run`); `cd` alone; and Watchtower's own command line. A web address with `?`, `&` or `#`, a `$(…)` and quoted `|`, `;` or `$` always ask, because the assistant cannot tell what such text will do.
+Some commands never get **Allow always**: `rm`, `mv`, `cp`, `chmod`, `ln`, `tar`, `zip`, `unzip` and `rmdir`; a line where one part can change files and another has an argument (not a subcommand such as `status`, a leading `cd` folder or a `tail -5` count); programs that run code (`python`, `node`, `go run`); `cd` alone; and Watchtower's own command line. A web address with `?`, `&` or `#`, a `$(…)`, a redirect into a file (`> out.txt`; `2>/dev/null` is fine) and quoted `|`, `;` or `$` always ask, because the assistant cannot tell what such text will do.
 
 Rules you saved earlier for `curl`, `wget`, `rm` and the others are removed, so those commands ask again. Reads never get a rule for `/`, a folder directly under `/`, your home folder, Documents, Desktop, Downloads or a folder holding credentials. Programs outside Watchtower's built-in list ask every time too.
 
