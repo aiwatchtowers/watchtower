@@ -84,7 +84,12 @@ struct WorkchatView: View {
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let model { composer(model.composer) }
+            if let model {
+                VStack(spacing: 0) {
+                    if let session { liveLine(session, composer: model.composer) }
+                    composer(model.composer)
+                }
+            }
         }
         .toolbar {
             if let badge = model?.agents.badge {
@@ -270,7 +275,7 @@ struct WorkchatView: View {
                 ForEach(chat.sentLines) { line in
                     VStack(alignment: .trailing, spacing: Spacing.small) {
                         SentImagesRow(images: draft.sentImages[line.id] ?? [])
-                        ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
+                        ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
                     }
                     .onAppear { chat.localRowAppeared(.sent(line.id)) }
                     .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
@@ -388,6 +393,30 @@ struct WorkchatView: View {
                 onPick: { pick(askID, $0) },
                 onOpen: { openAsk = AskRoute(id: askID) }
             )
+        }
+    }
+
+    /// "Agent took it" once the agent works on a submitted line, else where the Mac put it (#2936).
+    private func lineCaption(_ id: String, _ session: TerminalSessionState) -> String? {
+        guard let delivery = env.sessionInputs.lineDeliveries[id] else { return nil }
+        return WorkchatLineProgress.caption(delivery: delivery, deliveredAt: env.sessionInputs.lineDeliveredAt[id], session: session)
+            ?? delivery.caption(for: session)
+    }
+
+    /// The agent's live line over the composer (#2936): only while the composer shows on a live session that works,
+    /// so the second's tick runs only then. A kept copy (FEED-06) or an away Mac reads "as of".
+    @ViewBuilder
+    private func liveLine(_ session: TerminalSessionState, composer state: ComposerState) -> some View {
+        if session.live, session.stateKind == .working, state.bar != nil {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let mac = env.macReachability(now: context.date)
+                if let line = WorkchatLiveLineModel.make(
+                    stateKind: session.stateKind, stateAt: session.stateAt, activity: chat.chat?.activity,
+                    macOnline: mac.isOnline, fromKeptCopy: chat.keptAt != nil, dataAt: chat.keptAt ?? mac.asOf
+                ) {
+                    WorkchatLiveLineRow(model: line, now: context.date)
+                }
+            }
         }
     }
 

@@ -1,0 +1,67 @@
+import WatchtowerKit
+import WatchtowerSync
+import XCTest
+@testable import WatchtowerMobile
+
+/// "Agent took it" under a submitted line (#2936, spec 2026-12-13 §3.2).
+final class WorkchatLineProgressTests: XCTestCase {
+    private let delivered = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func session(_ kind: String, stateAt: Date?) throws -> TerminalSessionState {
+        var overrides: [String: Any] = ["state_kind": kind]
+        if let stateAt { overrides["state_at"] = stateAt.timeIntervalSince1970 }
+        return try mirror(TerminalSessionState.self, DemoSeed.JSON.session(31, workbench: 7, overrides))
+    }
+
+    private func caption(_ delivery: SessionInputDelivery, _ session: TerminalSessionState) -> String? {
+        WorkchatLineProgress.caption(delivery: delivery, deliveredAt: delivered, session: session)
+    }
+
+    func testSubmittedThenWorkingSaysTaken() throws {
+        XCTAssertEqual(caption(.submitted, try session("working", stateAt: delivered.addingTimeInterval(0.5))), "Agent took it")
+    }
+
+    /// The agent may start before the phone sees the echo: a 2 s lead.
+    func testWorkingJustBeforeDeliverySaysTaken() throws {
+        XCTAssertEqual(caption(.submitted, try session("working", stateAt: delivered.addingTimeInterval(-1.5))), "Agent took it")
+        XCTAssertNil(caption(.submitted, try session("working", stateAt: delivered.addingTimeInterval(-3))))
+    }
+
+    func testQueuedLineNeverClaimsTaken() throws {
+        XCTAssertNil(caption(.queued, try session("working", stateAt: delivered.addingTimeInterval(1))))
+    }
+
+    func testTypedLineNeverClaimsTaken() throws {
+        XCTAssertNil(caption(.typed, try session("working", stateAt: delivered.addingTimeInterval(1))))
+    }
+
+    func testIdleAfterTurnShowsEchoNotTaken() throws {
+        XCTAssertNil(caption(.submitted, try session("stopped", stateAt: delivered.addingTimeInterval(1))))
+    }
+
+    func testMacAwayKeepsSent() throws {
+        // The Mac went away before the hook reported Working: the bubble keeps "Sent".
+        let session = try session("running", stateAt: delivered.addingTimeInterval(-10))
+        XCTAssertNil(caption(.submitted, session))
+        XCTAssertEqual(SessionInputDelivery.submitted.caption(for: session), "Sent")
+    }
+
+    func testUnknownTimesNeverClaimTaken() throws {
+        XCTAssertNil(caption(.submitted, try session("working", stateAt: nil)))
+        XCTAssertNil(WorkchatLineProgress.caption(delivery: .submitted, deliveredAt: nil, session: try session("working", stateAt: delivered)))
+    }
+
+    /// The sender stamps the first sighting of a line's `applied` echo from its injected clock; a repeated echo
+    /// keeps it.
+    @MainActor
+    func testSenderStampsTheFirstAppliedSighting() {
+        var clock = delivered
+        let sender = SessionInputSender(enqueue: { _, _, _ in "" }, remove: { _ in }, now: { clock })
+        let echo = ActionRequestPayload(id: "line-1", kind: .sessionInput, entityID: "31", params: [:], createdAt: delivered)
+        sender.receiveApplied(echo)
+        clock = delivered.addingTimeInterval(5)
+        sender.receiveApplied(echo)
+        XCTAssertEqual(sender.lineDeliveries["line-1"], .submitted)
+        XCTAssertEqual(sender.lineDeliveredAt["line-1"], delivered)
+    }
+}
