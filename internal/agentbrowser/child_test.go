@@ -2,17 +2,20 @@ package agentbrowser
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/fsutil"
@@ -30,16 +33,64 @@ func TestLaunchArgs(t *testing.T) {
 		"--browser", "chrome", "--headless", "--isolated",
 		"--caps", "storage",
 		"--storage-state", "/tmp/wt-browser-state-1.json",
+		"--config", "/tmp/wt-browser-config-1.json",
 		"--allowed-origins", "https://example.com;https://app.example.com",
 		"--output-dir", "/tmp/out",
 		"--image-responses", "omit",
 		"--snapshot-mode", "none",
-	}, launchArgs(opts, "/tmp/wt-browser-state-1.json"))
+	}, launchArgs(opts, "/tmp/wt-browser-state-1.json", "/tmp/wt-browser-config-1.json"))
 	require.Equal(t, "@playwright/mcp@0.0.87", playwrightMCPPackage)
 
-	noState := launchArgs(opts, "")
+	noState := launchArgs(opts, "", "/tmp/wt-browser-config-1.json")
 	require.NotContains(t, noState, "--storage-state", "no saved state: no flag")
 	require.Contains(t, noState, "storage", "the storage tools load without a state too")
+}
+
+// BROWSER-02 / final review F3: the child resolves only the grant's
+// domains. Chrome gets --host-resolver-rules through the @playwright/mcp
+// config, a 0600 temp file held while the child runs and removed on stop;
+// with no domain nothing resolves.
+func TestBROWSER02_ChildResolvesOnlyGrantedDomains(t *testing.T) {
+	assert.Equal(t, "MAP * ~NOTFOUND, EXCLUDE example.com, EXCLUDE *.example.com, EXCLUDE example.org, EXCLUDE *.example.org",
+		hostResolverRules([]string{"example.com", "example.org"}))
+	assert.Equal(t, "MAP * ~NOTFOUND", hostResolverRules(nil), "no domain: nothing resolves")
+
+	st := newStub(t, nil)
+	st.opts.Domains = []string{"example.com"}
+	s := st.start(t)
+	path := configArg(t, st.starts(t)[0].Args)
+	require.Equal(t, os.TempDir(), filepath.Dir(path))
+	require.True(t, strings.HasPrefix(filepath.Base(path), fsutil.BrowserConfigTempPrefix), "temp file %q", path)
+	n, err := fsutil.SweepStaleTemp(10*time.Minute, time.Now().Add(11*time.Minute))
+	require.NoError(t, err)
+	require.Zero(t, n, "the config file is held while the child runs")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var cfg struct {
+		Browser struct {
+			LaunchOptions struct {
+				Args []string `json:"args"`
+			} `json:"launchOptions"`
+		} `json:"browser"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cfg))
+	assert.Equal(t, []string{"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE example.com, EXCLUDE *.example.com"},
+		cfg.Browser.LaunchOptions.Args)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	s.Stop()
+	assert.NoFileExists(t, path, "removed with the child")
+}
+
+// configArg is the --config path in a child's argv.
+func configArg(t *testing.T, args []string) string {
+	t.Helper()
+	i := slices.Index(args, "--config")
+	require.GreaterOrEqual(t, i, 0, "no --config in %q", args)
+	require.Less(t, i+1, len(args))
+	return args[i+1]
 }
 
 // The storage state goes over a 0600 temp file held from the sweep for
@@ -53,7 +104,7 @@ func TestStart_StateThroughHeldTempFile(t *testing.T) {
 	starts := st.starts(t)
 	require.Len(t, starts, 1)
 	path := starts[0].StatePath
-	require.Equal(t, launchArgs(st.opts, path), starts[0].Args)
+	require.Equal(t, launchArgs(st.opts, path, configArg(t, starts[0].Args)), starts[0].Args)
 	require.Equal(t, os.TempDir(), filepath.Dir(path))
 	require.True(t, strings.HasPrefix(filepath.Base(path), fsutil.BrowserStateTempPrefix), "temp file %q", path)
 	require.Equal(t, initialState, starts[0].State)
@@ -520,9 +571,12 @@ func TestHostDeath_ChildExitsAndSweepRemovesTempFile(t *testing.T) {
 	waited = true
 	st.waitGone(t, pids[0])
 
+	config := configArg(t, starts[0].Args)
 	require.FileExists(t, path, "a killed server cannot remove its file")
+	require.FileExists(t, config)
 	n, err := fsutil.SweepStaleTemp(10*time.Minute, time.Now().Add(11*time.Minute))
 	require.NoError(t, err)
-	require.Equal(t, 1, n)
+	require.Equal(t, 2, n, "the storage state and the launch config")
 	require.NoFileExists(t, path)
+	require.NoFileExists(t, config)
 }

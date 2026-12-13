@@ -95,6 +95,7 @@ func TestSweepStaleTemp_AllPrefixes(t *testing.T) {
 		write("wt-mcp-a.json", old),
 		write(PRBodyTempPrefix+"123", old),          // a killed daemon's PR body file
 		write(BrowserStateTempPrefix+"a.json", old), // a killed browser server's storage state
+		write(BrowserConfigTempPrefix+"a.json", old), // a killed browser server's launch config
 	}
 	fresh := write(SystemPromptTempPrefix+"fresh.txt", now)
 	turn := write("wt-chat-turn-x.txt", old)     // lives for a whole session

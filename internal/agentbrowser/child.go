@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -75,6 +76,11 @@ type Options struct {
 	// AllowedOrigins become --allowed-origins (joined with ";"). Not a
 	// security boundary: the caller still checks every URL.
 	AllowedOrigins []string
+	// Domains are the grant's registrable domains: the only names the
+	// browser resolves (each with its subdomains), through Chrome's
+	// --host-resolver-rules (hostResolverRules). None resolves nothing.
+	// Fixed for the child's life: a grant never widens while it runs.
+	Domains []string
 	// OutputDir is the child's --output-dir (snapshots, downloads, the
 	// storage-state export).
 	OutputDir string
@@ -245,14 +251,20 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 
 // launch starts one child on state and connects to it under ctx.
 func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
-	sf, err := s.newStateFile(state)
+	cf, err := s.newConfigFile()
 	if err != nil {
 		return nil, err
 	}
+	sf, err := s.newStateFile(state)
+	if err != nil {
+		cf.release()
+		return nil, err
+	}
+	release := func() { sf.release(); cf.release() }
 	spec := externalmcp.ServerSpec{
 		Kind:    "stdio",
 		Command: s.opts.command,
-		Args:    launchArgs(s.opts, sf.path),
+		Args:    launchArgs(s.opts, sf.path, cf.path),
 		Env:     s.opts.env,
 	}
 	// Background: the child's group is ended by stop, never by a
@@ -263,10 +275,10 @@ func (s *Session) launch(ctx context.Context, state []byte) (*child, error) {
 	cmd.Stderr = stderr
 	p, stdin, stdout, err := startProc(cmd)
 	if err != nil {
-		sf.release()
+		release()
 		return nil, &LaunchError{Err: err}
 	}
-	c := &child{proc: p, stdin: stdin, stdout: stdout, release: sf.release, after: s.opts.after, sweep: s.sweepAfterExit}
+	c := &child{proc: p, stdin: stdin, stdout: stdout, release: release, after: s.opts.after, sweep: s.sweepAfterExit}
 	client := mcp.NewClient(&mcp.Implementation{Name: "watchtower-browser", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
@@ -290,9 +302,37 @@ func childEnv(env []string) []string {
 	return out
 }
 
+// hostResolverRules is Chrome's --host-resolver-rules for domains: every
+// host name fails to resolve but a granted domain and its subdomains. A
+// page can then reach no other host by name, whatever request it makes
+// (a WebSocket, a beacon, a prefetch, a service worker), which
+// --allowed-origins' request routing does not see. An IP literal skips
+// name resolution; the layer refuses one in the tab (a grant is never an
+// IP), but a subresource or WebSocket to an IP literal still leaves (v1
+// limit, see the feature note).
+func hostResolverRules(domains []string) string {
+	rules := []string{"MAP * ~NOTFOUND"}
+	for _, d := range domains {
+		rules = append(rules, "EXCLUDE "+d, "EXCLUDE *."+d)
+	}
+	return strings.Join(rules, ", ")
+}
+
+// launchConfig is the @playwright/mcp config a child of opts starts with
+// (--config): Chrome's launch flags, which the CLI has no option for and
+// the child's PLAYWRIGHT_MCP_* environment cannot carry (childEnv strips it).
+func launchConfig(opts Options) []byte {
+	cfg := map[string]any{"browser": map[string]any{"launchOptions": map[string]any{
+		"args": []string{"--host-resolver-rules=" + hostResolverRules(opts.Domains)},
+	}}}
+	raw, _ := json.Marshal(cfg) // strings only: never fails
+	return raw
+}
+
 // launchArgs is the child's argv after the command: npx's package and the
-// @playwright/mcp flags. statePath "" leaves --storage-state out.
-func launchArgs(opts Options, statePath string) []string {
+// @playwright/mcp flags. statePath "" leaves --storage-state out;
+// configPath is launchConfig's file.
+func launchArgs(opts Options, statePath, configPath string) []string {
 	args := []string{"--yes", playwrightMCPPackage, "--browser", "chrome", "--headless", "--isolated",
 		"--caps", "storage"}
 	if opts.headed {
@@ -302,6 +342,7 @@ func launchArgs(opts Options, statePath string) []string {
 		args = append(args, "--storage-state", statePath)
 	}
 	return append(args,
+		"--config", configPath,
 		"--allowed-origins", strings.Join(opts.AllowedOrigins, ";"),
 		"--output-dir", opts.OutputDir,
 		"--image-responses", "omit",

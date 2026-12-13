@@ -846,6 +846,56 @@ func TestSigninDoneSavesAndReloads(t *testing.T) {
 	require.False(t, res.IsError, resultText(res))
 }
 
+// BROWSER-02 / final review F3: every child of a grant (the headless
+// browser, the sign-in window, the reload after Done) resolves exactly the
+// grant's domains, and the grant cannot widen while a child runs: a second
+// browser_open is refused without a launch.
+func TestBROWSER02_GrantChildrenResolveOnlyItsDomains(t *testing.T) {
+	ts := newTestServer(t, nil)
+	fakeLaunches(t, ts)
+	launch := ts.launch
+	var domains [][]string
+	ts.launch = func(ctx context.Context, opts Options) (browser, *Layer, error) {
+		domains = append(domains, slices.Clone(opts.Domains))
+		return launch(ctx, opts)
+	}
+	ts.grant(t, optNone, "example.com", "example.org")
+	res := ts.call(t, toolOpen, map[string]any{"domains": []any{"evil.example.net"}, "reason": "more"})
+	assert.Contains(t, resultText(res), "already open")
+	res = ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.False(t, res.IsError, resultText(res))
+	ts.answer(t, ts.lastAsk(t), signinDone)
+	res = ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	require.False(t, res.IsError, resultText(res))
+	grant := []string{"example.com", "example.org"}
+	assert.Equal(t, [][]string{grant, grant, grant}, domains, "open, sign-in window, reload")
+}
+
+// BROWSER-02 / final review F3: an IP literal skips the host resolver
+// rules, so the layer refuses it: no grant is ever an IP, and no URL on
+// an IP literal (dotted, IPv6, a bare integer) passes the grant check,
+// whatever the grant; a navigate there never reaches the child.
+func TestBROWSER02_IPLiteralsRefused(t *testing.T) {
+	for _, d := range []string{"192.0.2.1", "[2001:db8::1]", "http://192.0.2.1/", "2001:db8::1"} {
+		_, err := grantDomains([]string{d})
+		assert.Error(t, err, d)
+	}
+	for _, raw := range []string{"http://192.0.2.1/", "https://[2001:db8::1]/", "http://3221225985/", "http://0xc0000201/"} {
+		assert.False(t, urlAllowed(raw, []string{"example.com"}), raw)
+	}
+
+	ts := newTestServer(t, nil)
+	launches := fakeLaunches(t, ts)
+	ts.grant(t, optNone, "example.com")
+	res := ts.call(t, NavigateTool, map[string]any{"url": "http://192.0.2.1/"})
+	require.True(t, res.IsError, resultText(res))
+	for _, c := range (*launches)[0].callList() {
+		if c.Tool == NavigateTool {
+			assert.NotEqual(t, "http://192.0.2.1/", c.Args["url"])
+		}
+	}
+}
+
 // Sign-in: the owner closed the window before Done: nothing is saved.
 func TestSigninWindowClosedBeforeDone(t *testing.T) {
 	ts := newTestServer(t, map[string]string{stubModeEnv: "closed", stubModeFromEnv: "2"})

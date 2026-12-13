@@ -404,6 +404,7 @@ func (s *Server) start(ctx context.Context, askID int64, domains []string, state
 	}
 	opts := s.base
 	opts.AllowedOrigins = allowedOrigins(domains)
+	opts.Domains = domains
 	opts.OutputDir = s.grantDir(askID)
 	opts.StorageState = raw
 	opts.Logger = s.logger

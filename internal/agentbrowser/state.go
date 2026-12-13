@@ -45,6 +45,23 @@ func (s *Session) newStateFile(state []byte) (stateFile, error) {
 	return stateFile{path: path, release: release}, nil
 }
 
+// newConfigFile writes launchConfig(s.opts) to a 0600 temp file held from
+// the sweep while the child runs (@playwright/mcp reads it at start and
+// again when it relaunches Chrome); release removes it. It carries no
+// secret: the granted domains only.
+func (s *Session) newConfigFile() (stateFile, error) {
+	path, err := fsutil.WritePrivateTemp(fsutil.BrowserConfigTempPrefix+"*.json", string(launchConfig(s.opts)))
+	if err != nil {
+		return stateFile{}, fmt.Errorf("browser config file: %w", withoutPath(err))
+	}
+	release, err := fsutil.HoldTempFile(path)
+	if err != nil {
+		s.logf("browser config file not shielded from the sweep: %v", withoutPath(err))
+		release = func() { _ = os.Remove(path) }
+	}
+	return stateFile{path: path, release: release}, nil
+}
+
 // newChildFile names a fresh file in dir, prefix plus a random part plus
 // ext, for the child to write: one export, one HTML or snapshot read.
 func newChildFile(dir, prefix, ext string) (string, error) {
