@@ -204,7 +204,9 @@ var pipeFilters = map[string]bool{"cat": true, "head": true, "tail": true, "wc":
 //   - one by which prog reads a list of file names from a file or stdin,
 //     names no word of the line carries, so bashPathsInScope could never
 //     place them: --files0-from (GNU sort, wc, du), file's -f / --files-from;
-//   - file's -C / --compile, which writes a compiled magic file;
+//   - file's -C / --compile, which writes a compiled magic file, and
+//     -m / -M / --magic-file, whose value is a colon-separated list of
+//     magic files, each read with a compiled ".mgc" beside it;
 //   - jq's --run-tests, which reads jq programs from its input.
 //
 // Long options count in any abbreviation down to three bytes, short ones
@@ -217,7 +219,8 @@ func unruledOption(prog, w string) bool {
 		return longOptionPrefix(w, "--files0-from")
 	case "file":
 		return longOptionPrefix(w, "--files-from") || shortCluster(w, 'f') ||
-			longOptionPrefix(w, "--compile") || shortCluster(w, 'C')
+			longOptionPrefix(w, "--compile") || shortCluster(w, 'C') ||
+			longOptionPrefix(w, "--magic-file") || shortCluster(w, 'm') || shortCluster(w, 'M')
 	case "jq":
 		return longOptionPrefix(w, "--run-tests")
 	case "grep":
@@ -355,17 +358,22 @@ func (b *BuiltinContext) locate(raw string) spot {
 		p = strings.TrimSuffix(b.Cwd, "/") + "/" + p
 	}
 	s := spot{lexical: chatsandbox.Lexical(p)}
-	// Only a trusted folder lying inside a protected folder opens it; a
-	// home or "/" as the chat's folder opens nothing (R-I).
-	exempt := chatsandbox.Exempt(b.trusted(), b.homes())
-	if chatsandbox.Protected(s.lexical, b.homes()) && !slices.ContainsFunc(exempt, func(t string) bool {
-		return chatsandbox.Within(s.lexical, t, false)
-	}) {
+	if b.untouchable(s.lexical) {
 		s.err = chatsandbox.ErrProtected
 		return s
 	}
 	s.resolved, s.err = chatsandbox.Walk(p, b.homes(), b.trusted()...)
 	return s
+}
+
+// untouchable reports a path the gate must not touch: a protected (TCC)
+// one, unless it lies in a trusted folder that opens it. Only a trusted
+// folder lying inside a protected folder does; a home or "/" as the chat's
+// folder opens nothing (R-I).
+func (b *BuiltinContext) untouchable(p string) bool {
+	return chatsandbox.Protected(p, b.homes()) && !slices.ContainsFunc(chatsandbox.Exempt(b.trusted(), b.homes()), func(t string) bool {
+		return chatsandbox.Within(p, t, false)
+	})
 }
 
 // trusted are the chat's own folders, cleaned: its cwd, its own folder and
@@ -1045,9 +1053,10 @@ func (b *BuiltinContext) plainWords(text string) ([]string, bool) {
 // shell's later parts open relative paths from it. The cd part writes
 // nothing and runs before every later part, so no part of the line can
 // change what its operand names before it runs: it is no writer and its
-// operand no argument for D8 (writerBesidePath never sees it).
+// operand no argument for D8 (writerBesidePath never sees it). A relative
+// or empty PATH entry (relativePATH) refuses every cd.
 func (b *BuiltinContext) cdFolder(words []string) (dir string, outside, ok bool) {
-	if len(words) != 2 || strings.HasPrefix(words[1], "-") || hasDotDot(words[1]) {
+	if len(words) != 2 || strings.HasPrefix(words[1], "-") || hasDotDot(words[1]) || relativePATH() {
 		return "", false, false
 	}
 	s := b.locate(words[1])
@@ -1064,6 +1073,13 @@ func (b *BuiltinContext) cdFolder(words []string) (dir string, outside, ok bool)
 		return s.resolved, true, true
 	}
 	return "", false, false
+}
+
+// relativePATH reports an empty or relative entry in the gate's PATH, which
+// the chat's CLI inherits (an empty PATH is one empty entry): after a cd a
+// bare program name ("ls") may then run a file in the cd folder.
+func relativePATH() bool {
+	return slices.ContainsFunc(strings.Split(os.Getenv("PATH"), ":"), func(d string) bool { return !filepath.IsAbs(d) })
 }
 
 // readsOnly reports a part Read rules reach (D4): a read-only program
@@ -1112,7 +1128,11 @@ func (b *BuiltinContext) cdPlacedSecret(line string) bool {
 			words = strings.Fields(sp.Text)
 		}
 		for _, w := range words {
-			for _, cand := range pathCandidates(w) {
+			cands, ok := pathCandidates(w)
+			if !ok {
+				return true
+			}
+			for _, cand := range cands {
 				if strings.Contains(cand, "$") {
 					continue
 				}
@@ -1168,8 +1188,10 @@ func walkOption(prog, w string) bool {
 
 // gitRepoEnv are the variables by which git takes its repository, work
 // tree or objects from elsewhere than the folder it runs in.
+// GIT_CEILING_DIRECTORIES may stop git's search for a repository before
+// the one gitRoot finds.
 var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE"}
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"}
 
 // gitPastRule reports a git part a Read rule placed (bashPathsInScope's
 // viaRead) that may read past that rule. --no-index diffs what it is given
@@ -1180,7 +1202,9 @@ var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJ
 // under a Read rule. git diff given a path outside the repository it runs
 // in (from the cd folder, else the chat's folder) runs as --no-index, so
 // every path a git diff word names must lie inside that repository. Other
-// git subcommands stop on such a path ("outside repository").
+// git subcommands stop on such a path ("outside repository"). git stops
+// its search at a device boundary (unless GIT_DISCOVERY_ACROSS_FILESYSTEM),
+// so a root on another device than the run folder refuses too.
 // core.worktree and alternates in a repository's config stay a limit.
 func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 	if p.words[0] != "git" {
@@ -1200,15 +1224,26 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 	if run == "" {
 		run = b.resolveDir(b.Cwd)
 	}
-	root, ok := gitRoot(run)
+	root, ok := b.gitRoot(run)
 	if !ok || outside && !b.inScope(root) && !b.ruleCovers("Read", root) {
+		return true
+	}
+	runInfo, err := b.probe(run)
+	if err != nil {
+		return true
+	}
+	if rootInfo, err := b.probe(root); err != nil || !sameDevice(runInfo, rootInfo) {
 		return true
 	}
 	if p.pattern != "git diff" {
 		return false
 	}
 	for _, w := range p.words[1:] {
-		for _, cand := range pathCandidates(w) {
+		cands, ok := pathCandidates(w)
+		if !ok {
+			return true
+		}
+		for _, cand := range cands {
 			if s := b.locateIn(cand, p.dir); s.err != nil || !b.within(s.resolved, root) {
 				return true
 			}
@@ -1222,18 +1257,19 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 // folder (validGitDir) with no commondir. ok is false when git might take
 // another: a folder on the way up that may be a bare repository
 // (looksLikeRepo), a ".git" file (a repository elsewhere), an invalid
-// ".git" (git skips it for one higher up), one that cannot be checked, or
-// no repository up to "/".
-func gitRoot(run string) (root string, ok bool) {
+// ".git" (git skips it for one higher up), one that cannot be checked (a
+// protected folder the probe refuses to touch included), or no repository
+// up to "/".
+func (b *BuiltinContext) gitRoot(run string) (root string, ok bool) {
 	for d := run; ; d = filepath.Dir(d) {
-		if looksLikeRepo(d) {
+		if b.looksLikeRepo(d) {
 			return "", false
 		}
 		gitDir := filepath.Join(d, ".git")
-		info, err := os.Lstat(gitDir)
+		info, err := b.probe(gitDir)
 		switch {
 		case err == nil && info.IsDir():
-			return d, validGitDir(gitDir) && !exists(filepath.Join(gitDir, "commondir"))
+			return d, b.validGitDir(gitDir) && !b.exists(filepath.Join(gitDir, "commondir"))
 		case err == nil || !errors.Is(err, fs.ErrNotExist):
 			return "", false
 		}
@@ -1243,20 +1279,40 @@ func gitRoot(run string) (root string, ok bool) {
 	}
 }
 
+// probe is os.Lstat for gitRoot's lookups, refused with
+// chatsandbox.ErrProtected and no syscall for a path locate would refuse
+// (untouchable): a lookup there from Watchtower's process can raise a
+// macOS privacy prompt in its name.
+func (b *BuiltinContext) probe(p string) (fs.FileInfo, error) {
+	if b.untouchable(p) {
+		return nil, chatsandbox.ErrProtected
+	}
+	return os.Lstat(p)
+}
+
+// sameDevice reports two lookups on one device; a variable so a test can
+// stand in a device boundary.
+var sameDevice = func(a, b fs.FileInfo) bool {
+	sa, okA := a.Sys().(*syscall.Stat_t)
+	sb, okB := b.Sys().(*syscall.Stat_t)
+	return okA && okB && sa.Dev == sb.Dev
+}
+
 // looksLikeRepo reports a folder git may take as a bare repository: HEAD,
 // objects and refs are there, or cannot be checked. Loose on purpose: a
 // false hit costs a card.
-func looksLikeRepo(d string) bool {
-	return exists(filepath.Join(d, "HEAD")) && exists(filepath.Join(d, "objects")) && exists(filepath.Join(d, "refs"))
+func (b *BuiltinContext) looksLikeRepo(d string) bool {
+	return b.exists(filepath.Join(d, "HEAD")) && b.exists(filepath.Join(d, "objects")) && b.exists(filepath.Join(d, "refs"))
 }
 
 // validGitDir reports a ".git" folder git takes as a repository: HEAD is a
 // symlink into refs/ or a file holding "ref: refs/…" or a 40/64-hex object
-// id, and objects and refs are folders. Strict on purpose: any doubt (a
-// lookup error included) makes it invalid, which refuses.
-func validGitDir(d string) bool {
+// id, and objects and refs are folders (not symlinks: the probe never
+// follows one). Strict on purpose: any doubt (a lookup error included)
+// makes it invalid, which refuses.
+func (b *BuiltinContext) validGitDir(d string) bool {
 	head := filepath.Join(d, "HEAD")
-	info, err := os.Lstat(head)
+	info, err := b.probe(head)
 	if err != nil {
 		return false
 	}
@@ -1274,7 +1330,7 @@ func validGitDir(d string) bool {
 		return false
 	}
 	for _, sub := range []string{"objects", "refs"} {
-		if info, err := os.Stat(filepath.Join(d, sub)); err != nil || !info.IsDir() {
+		if info, err := b.probe(filepath.Join(d, sub)); err != nil || !info.IsDir() {
 			return false
 		}
 	}
@@ -1282,7 +1338,8 @@ func validGitDir(d string) bool {
 }
 
 // validHead reports a HEAD file as git reads one: "ref: refs/…" or a
-// 40- or 64-hex object id, trailing white space ignored.
+// 40- or 64-hex object id, trailing white space ignored. The caller probed
+// path as a regular file first.
 func validHead(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -1301,9 +1358,10 @@ func validHead(path string) bool {
 	return (len(text) == 40 || len(text) == 64) && strings.Trim(text, "0123456789abcdef") == ""
 }
 
-// exists reports a path that is there or cannot be checked.
-func exists(p string) bool {
-	_, err := os.Lstat(p)
+// exists reports a path that is there or cannot be checked (a protected
+// one included).
+func (b *BuiltinContext) exists(p string) bool {
+	_, err := b.probe(p)
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
@@ -1440,7 +1498,11 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 		return "", "", false
 	}
 	for _, w := range words[1:] {
-		for _, cand := range pathCandidates(w) {
+		cands, ok := pathCandidates(w)
+		if !ok {
+			return "", "", false
+		}
+		for _, cand := range cands {
 			if strings.HasPrefix(cand, "@") || strings.Contains(strings.ToLower(cand), "file:") {
 				return "", "", false // curl -d @file, file:///…: reads a file the rule never named
 			}
@@ -1469,28 +1531,36 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 // pathCandidates are the spellings of a path one shell word can carry: the
 // word; for a word with "=" (--output=x, VAR=x) the value; for a short
 // option cluster glued to its operand (-C/x, -ofile, -xzf/x.tar,
-// grep -if<file>) every tail after one of its letters and the tail from its
-// first "/".
-func pathCandidates(w string) []string {
+// grep -if<file>) every relative tail after one of its letters and the
+// tail from its first "/". ok is false for a short option cluster past
+// maxOptionWord: its tails are quadratic in its length, so every caller
+// treats it as refused (no key, or a card), whatever words it read.
+func pathCandidates(w string) (cands []string, ok bool) {
 	out := []string{w}
 	// A short option may glue its value whatever that value holds, an "="
 	// included (-o/abs/evil=.plist), so it gives its glued value and the
 	// tail from its first slash (R-H). The value may follow any letter of
 	// a cluster (-if<file> is -i -f <file>), and which letters take one
 	// differs per program and version, so every tail counts: a false
-	// candidate only costs a card.
+	// candidate only costs a card. A later "/" lies inside the value, so a
+	// tail from it is no spelling of a path: only relative tails count.
 	if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 2 {
-		for i := 2; i < len(w); i++ {
-			out = append(out, w[i:])
+		if len(w) > maxOptionWord {
+			return nil, false
 		}
-		if i := strings.Index(w, "/"); i > 2 {
+		for i := 2; i < len(w); i++ {
+			if w[i] != '/' {
+				out = append(out, w[i:])
+			}
+		}
+		if i := strings.Index(w, "/"); i >= 2 {
 			out = append(out, w[i:])
 		}
 	}
 	if _, v, ok := strings.Cut(w, "="); ok && v != "" {
 		out = append(out, v)
 	}
-	return out
+	return out, true
 }
 
 // bashPathsInScope reports whether every path a ruled command's arguments
@@ -1508,7 +1578,11 @@ func pathCandidates(w string) []string {
 func (b *BuiltinContext) bashPathsInScope(words []string, dir string, readOnly bool) (inside, viaRead bool) {
 	viaRead = dir != "" && !b.inScope(dir)
 	for _, w := range words[1:] {
-		for _, cand := range pathCandidates(w) {
+		cands, ok := pathCandidates(w)
+		if !ok {
+			return false, viaRead
+		}
+		for _, cand := range cands {
 			s := b.locateIn(cand, dir)
 			if s.err != nil {
 				return false, viaRead
@@ -1558,7 +1632,11 @@ func (b *BuiltinContext) bashTouchesSecrets(line string) bool {
 	}
 	home := b.home()
 	for _, w := range words {
-		for _, cand := range pathCandidates(w) {
+		cands, ok := pathCandidates(w)
+		if !ok {
+			return true
+		}
+		for _, cand := range cands {
 			if b.mentionsSecret(filepath.Clean(cand)) {
 				return true
 			}

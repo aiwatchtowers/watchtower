@@ -1,6 +1,7 @@
 package connectorpolicy
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -340,7 +341,7 @@ func TestBashRules_WriterThenPathBranches(t *testing.T) {
 		"git checkout evil && ls -C/x",
 		"git checkout evil && grep -f5", // a digit option value is still a file
 		"git checkout evil && git diff -O5",
-		"git checkout evil && file -m5",
+		"git checkout evil && file -F5",
 		"git checkout evil && du -X5",
 		"git checkout evil && git blame -S5 --",
 		"git checkout evil && grep -f -5",
@@ -860,7 +861,7 @@ func TestBashRules_GluedValueAfterAnyLetter(t *testing.T) {
 	} {
 		wantNoKeys(t, line, p.Decide(bash(line)))
 	}
-	if got := pathCandidates("-ifx"); !slices.Contains(got, "x") {
+	if got, _ := pathCandidates("-ifx"); !slices.Contains(got, "x") {
 		t.Errorf("pathCandidates(-ifx) = %q; want the tail after f", got)
 	}
 	for _, line := range []string{"grep -in x a.txt", "cd " + c.r + " && grep -in x a.txt"} {
@@ -1087,5 +1088,125 @@ func TestBashRules_LongOptionWordCards(t *testing.T) {
 	for _, n := range []int{2 << 10, 1 << 20} {
 		line := "grep -e" + strings.Repeat("a", n) + " a.txt"
 		wantNoKeys(t, line[:40], p.Decide(bash(line)))
+	}
+}
+
+// Review round 4, fix 1: after a cd, a bare program name resolves through
+// PATH, and a relative or empty PATH entry ("." or "::") names a file in
+// the cd folder; with one in the gate's own PATH (the CLI inherits it) a
+// line led by a cd gets no key.
+func TestBashRules_CdRefusedWithRelativePATH(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	line := "cd sub && ls"
+	for _, path := range []string{".:/usr/bin:/bin", "/usr/bin::/bin", "/usr/bin:bin", "/usr/bin:/bin:", ""} {
+		t.Run(path, func(t *testing.T) {
+			t.Setenv("PATH", path)
+			wantNoKeys(t, line, p.Decide(bash(line)))
+		})
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	if d := p.Decide(bash(line)); d.Verdict != Allow {
+		t.Errorf("%q = %+v; want Allow", line, d)
+	}
+}
+
+// Review round 4, fix 2: gitRoot's probes never touch a protected (TCC)
+// folder: a chat in a workbench under ~/Documents whose repository lies
+// above ~/Documents (a dotfiles repository at the home) would make the gate
+// stat ~/Documents/.git for a git diff of a Read-ruled path; the probe
+// refuses instead.
+func TestBashRules_GitProbesSkipProtectedFolders(t *testing.T) {
+	c := newCdHome(t)
+	wb := filepath.Join(c.home, "Documents", "wb")
+	if err := os.MkdirAll(wb, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(c.r, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	mkGitRepo(t, filepath.Join(c.home, ".git"))
+	p := Policy{Builtin: &BuiltinContext{Cwd: wb, OwnWorkDir: c.work, WorkbenchFolder: wb,
+		Rules: []db.ChatToolRule{rule("Bash", "git diff"), rule("Read", c.r)}, Home: c.home,
+		Secrets: chatsandbox.ExpandSecrets([]string{c.home})}}
+	line := "git diff " + filepath.Join(c.r, "a.txt")
+	wantNoKeys(t, line, p.Decide(bash(line)))
+}
+
+// Review round 4, fix 3: GIT_CEILING_DIRECTORIES, or a repository root on
+// another device than the run folder (git stops there unless
+// GIT_DISCOVERY_ACROSS_FILESYSTEM), may stop git's search before the
+// repository gitRoot found, and git diff then runs as --no-index.
+func TestBashRules_ReadRuledGitDiscoveryBoundaries(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	allow := "cd " + c.r + " && git log"
+	if d := p.Decide(bash(allow)); d.Verdict != Allow {
+		t.Fatalf("%q = %+v; want Allow", allow, d)
+	}
+	t.Run("ceiling", func(t *testing.T) {
+		t.Setenv("GIT_CEILING_DIRECTORIES", c.home)
+		wantNoKeys(t, allow, p.Decide(bash(allow)))
+	})
+	t.Run("other device", func(t *testing.T) {
+		saved := sameDevice
+		t.Cleanup(func() { sameDevice = saved })
+		sameDevice = func(_, _ fs.FileInfo) bool { return false }
+		for _, line := range []string{allow, "cd " + c.r + " && git diff a.txt"} {
+			wantNoKeys(t, line, c.cdPolicy(rule("Bash", "git diff")).Decide(bash(line)))
+		}
+	})
+}
+
+// Review round 4, fix 4: file's -m / -M / --magic-file take a magic file
+// list (colon-separated, a compiled ".mgc" read beside each) no word names
+// whole; no file rule covers them anywhere.
+func TestBashRules_FileMagicOptionsNeverRuled(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "file"))
+	for _, line := range []string{
+		"file -m magic a.txt",
+		"file -mmagic a.txt",
+		"file -bm magic a.txt",
+		"file -M magic a.txt",
+		"file --magic-file=magic a.txt",
+		"file --magic magic a.txt",
+		"cd " + c.r + " && file -m magic a.txt",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("file -b a.txt")); d.Verdict != Allow {
+		t.Errorf("file -b = %+v; want Allow", d)
+	}
+}
+
+// Review round 4, fix 5: pathCandidates itself refuses a single-dash word
+// past maxOptionWord, so a caller that reads words longOptionWord never saw
+// (a quoted option holding blanks, read whole by SplitWords after a cd,
+// when another part fails Split) stays bounded.
+func TestBashRules_PathCandidatesBounded(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "grep"))
+	long := "'-x" + strings.Repeat("a ", 32<<10) + "'"
+	for _, line := range []string{
+		"cd sub && cat " + long + " && echo 'x", // the open quote fails Split, not this part
+		"cd sub && cat " + long + " ; echo 'x",
+	} {
+		wantNoKeys(t, line[:40], p.Decide(bash(line)))
+	}
+	if _, ok := pathCandidates("-x" + strings.Repeat("a", maxOptionWord)); ok {
+		t.Error("pathCandidates of a word past maxOptionWord: ok; want refused")
+	}
+}
+
+// Review round 4, fix 6: a glued absolute value gives one absolute
+// candidate, from its first "/"; later slashes give relative tails only.
+func TestBashRules_GluedAbsoluteValueInScope(t *testing.T) {
+	c := newCdHome(t)
+	writeFile(t, filepath.Join(c.w, "pats"), "x")
+	p := c.cdPolicy(rule("Bash", "grep"))
+	line := "grep -f" + filepath.Join(c.w, "pats") + " a.txt"
+	if d := p.Decide(bash(line)); d.Verdict != Allow {
+		t.Errorf("%q = %+v; want Allow", line, d)
 	}
 }
