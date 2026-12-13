@@ -374,9 +374,7 @@ func TestBashRules_WriterThenPathBranches(t *testing.T) {
 		"pwd && ls",
 		"pwd && ls src", // pwd changes no file
 		"echo hi && cat a",
-		"git log --oneline && cat a",       // --oneline is not an abbreviation of --output
-		"git log -- --output && cat a",     // after "--" it is a path, not the option
-		"git grep foo -- -Oecho && head a", // likewise for -O
+		"git log --oneline && cat a", // --oneline is not an abbreviation of --output
 	} {
 		if d := p.Decide(bash(line)); d.Verdict != Allow {
 			t.Errorf("%q = %+v; want Allow", line, d)
@@ -393,14 +391,49 @@ func TestBashRules_FileCompileRefused(t *testing.T) {
 			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
 		}
 	}
-	// After "--" a word is an operand, not an option.
-	for _, line := range []string{"file -- -fixture", "file -- -Cx", "file -- --files-from=x"} {
+}
+
+// "--" may be an option's value (sort -T --, file -m --, git grep -e --),
+// and getopt and git go on parsing options after it, so every word is
+// scanned for a refused option. The cost: "file -- -fixture" offers no
+// rule either.
+func TestBashRules_DashDashValueNotTerminator(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "sort"), rule("Bash", "file"), rule("Bash", "git grep"),
+		rule("Bash", "git log"), rule("Bash", "cat"), rule("Bash", "head"))
+	for _, line := range []string{
+		"sort -T -- --files0-from=list",
+		"sort -o out -- --files0-from=list",
+		"file -m -- -f list",
+		"file -e -- -flist",
+		"file -m -- -C",
+		"file -- -fixture",
+		"file -- --files-from=x",
+		"git grep -e -- -Orm && cat a",
+		"git grep foo -- -Oecho && head a",
+		"git log -- --output && cat a",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict == Allow || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
+		}
+	}
+}
+
+// jq --run-tests reads jq programs from its input.
+func TestBashRules_JqRunTestsRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("Bash", "jq"), rule("Bash", "cat"), rule("Bash", "curl"))
+	for _, line := range []string{"cat x | jq --run-tests", "jq --ru", "jq --run-tests=t.txt", "curl https://example.com | jq --run"} {
+		if d := p.Decide(bash(line)); d.Verdict == Allow || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a card with no Allow always", line, d)
+		}
+	}
+	// Next to another part jq cards under D8 (it is no read-only program),
+	// so the rule itself is checked on jq alone.
+	for _, line := range []string{"jq .a", "jq --raw-output .a"} {
 		if d := p.Decide(bash(line)); d.Verdict != Allow {
 			t.Errorf("%q = %+v; want Allow", line, d)
 		}
-	}
-	if d := h.policy(h.repo).Decide(bash("file -- -fixture")); len(d.AlwaysKeys) != 1 || d.AlwaysKeys[0] != AlwaysKey("Bash", "file") {
-		t.Errorf("file -- -fixture offers %v; want the file key", d.AlwaysKeys)
 	}
 }
 

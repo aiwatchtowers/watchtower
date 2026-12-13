@@ -105,9 +105,10 @@ var nonWriters = map[string]bool{"echo": true, "pwd": true, "which": true, "date
 // not a nonWriter, or a read-only git pattern given an option that writes
 // a file or runs a program: --output on git log/show/diff, -O /
 // --open-files-in-pager on git grep (#2874 T3 refuses both for a rule).
-// Long options count in any abbreviation down to three bytes.
+// Long options count in any abbreviation down to three bytes; every word
+// is scanned, "--" included (git grep -e -- -O<cmd> still runs <cmd>).
 func canWrite(p bashPart) bool {
-	opts := options(p.words[1:])
+	opts := p.words[1:]
 	switch p.pattern {
 	case "git log", "git show", "git diff":
 		if slices.ContainsFunc(opts, func(w string) bool { return longOptionPrefix(w, "--output") }) {
@@ -121,15 +122,6 @@ func canWrite(p bashPart) bool {
 		}
 	}
 	return !isReadOnly(p.pattern) && !nonWriters[p.pattern]
-}
-
-// options returns the words before a "--": after it every word is an
-// operand, not an option.
-func options(words []string) []string {
-	if i := slices.Index(words, "--"); i >= 0 {
-		return words[:i]
-	}
-	return words
 }
 
 // longOptionPrefix reports a word GNU-style option parsing reads as opt:
@@ -210,11 +202,13 @@ var pipeFilters = map[string]bool{"cat": true, "head": true, "tail": true, "wc":
 //   - one by which prog reads a list of file names from a file or stdin,
 //     names no word of the line carries, so bashPathsInScope could never
 //     place them: --files0-from (GNU sort, wc, du), file's -f / --files-from;
-//   - file's -C / --compile, which writes a compiled magic file.
+//   - file's -C / --compile, which writes a compiled magic file;
+//   - jq's --run-tests, which reads jq programs from its input.
 //
-// Long options count in any abbreviation down to "--f" / "--c", short
-// ones anywhere in a cluster (-bf, -flist, -bC). The caller passes only
-// the words before "--".
+// Long options count in any abbreviation down to three bytes, short ones
+// anywhere in a cluster (-bf, -flist, -bC). Every word is scanned, "--"
+// included: it may be an option's value (sort -T --, file -m --), and
+// getopt goes on parsing options after it.
 func unruledOption(prog, w string) bool {
 	switch prog {
 	case "sort", "wc", "du":
@@ -222,6 +216,8 @@ func unruledOption(prog, w string) bool {
 	case "file":
 		return longOptionPrefix(w, "--files-from") || shortCluster(w, 'f') ||
 			longOptionPrefix(w, "--compile") || shortCluster(w, 'C')
+	case "jq":
+		return longOptionPrefix(w, "--run-tests")
 	}
 	return false
 }
@@ -1064,7 +1060,7 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 		}
 	}
 	prog := words[0]
-	if slices.ContainsFunc(options(words[1:]), func(w string) bool { return unruledOption(prog, w) }) {
+	if slices.ContainsFunc(words[1:], func(w string) bool { return unruledOption(prog, w) }) {
 		return "", "", false
 	}
 	if plainPrograms[prog] {
