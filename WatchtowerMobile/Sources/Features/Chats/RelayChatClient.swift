@@ -138,6 +138,14 @@ final class RelayChatClient: ChatClient {
 
     nonisolated var createsConversationOnTurn: Bool { true }
 
+    /// The provisional bubble's stage, from the outbox and the hub's echo (`ChatsCenter.stage(clientKey:)`).
+    func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
+
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
+
     /// A new chat's screen: it adopts the chat its first turn creates.
     func follow(_ model: ChatConversationModel) {
         newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model)]

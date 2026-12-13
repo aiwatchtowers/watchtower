@@ -384,6 +384,14 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if set.Git != nil {
 		w.lane.changed = append(w.lane.changed, set.Git.SessionStateChanged)
 	}
+	if set.Chat != nil {
+		// A changed session state reads its watched chat at once.
+		w.lane.changedSessions = append(w.lane.changedSessions, func(ids []int64) {
+			for _, id := range ids {
+				set.Chat.Kick(id)
+			}
+		})
+	}
 	return w, nil
 }
 
@@ -412,6 +420,8 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 	// (runners on request).
 	if set.Chat != nil {
 		deps.ChatWatches = set.Chat.RequestWatches()
+		// An applied phone line reads the watched chat at once.
+		deps.OnSessionInputApplied = set.Chat.Kick
 	}
 	return deps
 }

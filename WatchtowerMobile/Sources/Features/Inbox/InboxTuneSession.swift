@@ -240,10 +240,12 @@ final class InboxTuneSession: Identifiable {
         rows.copy = copy
         rows.allowsEdit = false
         rows.allowsRegenerate = false
-        return ChatFeedContext(
+        var context = ChatFeedContext(
             isTurnRunning: conversation.isTurnRunning, partActions: actions, rowActions: rows,
             runningTurnID: conversation.runningTurnID
         )
+        context.provisional = conversation.provisional(of: composer)
+        return context
     }
 
     /// This chat's field: a Watchman chat's placeholder names Watchman.

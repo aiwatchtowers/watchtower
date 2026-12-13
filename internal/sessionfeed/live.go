@@ -48,7 +48,17 @@ type Live struct {
 	Steps           []LiveAction `json:"steps"`
 	StepsMore       int          `json:"steps_more"`
 	inspectedAgents int
+	// lastDone is the turn's last completed action, kept past the turn's
+	// end (Latest is not); see LastCompleted.
+	lastDone *LiveAction
 }
+
+// LastCompleted is the last action the newest turn completed, nil when it
+// completed none. Unlike Latest it survives the turn's end, for a reader
+// that shows "last: …" once the agent stopped; Latest and the JSON stay as
+// they are.
+func (l *Live) LastCompleted() *LiveAction { return l.lastDone }
+
 type LiveAction struct {
 	ID          string    `json:"id"`
 	Tool        string    `json:"tool"`
@@ -153,6 +163,7 @@ func (r *liveReader) reset(at time.Time) {
 	r.live.TurnActive = true
 	r.live.Current = nil
 	r.live.Latest = nil
+	r.live.lastDone = nil
 	r.open = nil
 	r.steps = nil
 	r.stepIdx = nil
@@ -187,6 +198,8 @@ func (r *liveReader) complete(id string, at time.Time) {
 		if a.ID == id {
 			a.CompletedAt = at
 			r.live.Latest = &a
+			done := a
+			r.live.lastDone = &done
 			r.open = append(r.open[:i], r.open[i+1:]...)
 			return
 		}

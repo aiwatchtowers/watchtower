@@ -1,4 +1,10 @@
 {
+  "activity": {
+    "current": {"started_at": 1700000060, "summary": "go test ./internal/hub", "tool": "Bash"},
+    "latest": {"completed_at": 1700000058, "started_at": 1700000055, "summary": "session_chat.go", "tool": "Read"},
+    "turn_active": true,
+    "turn_at": 1700000045
+  },
   "entries": [
     {"at": 1700000000, "id": "e1", "kind": "brief", "text": "Brief for the Acme board."},
     {"at": 1700000010, "id": "e2", "kind": "owner", "text": "Please add the login test."},

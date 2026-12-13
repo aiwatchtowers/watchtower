@@ -84,7 +84,12 @@ struct WorkchatView: View {
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let model { composer(model.composer) }
+            if let model {
+                VStack(spacing: 0) {
+                    if let session { liveLine(session) }
+                    composer(model.composer)
+                }
+            }
         }
         .toolbar {
             if let badge = model?.agents.badge {
@@ -270,7 +275,11 @@ struct WorkchatView: View {
                 ForEach(chat.sentLines) { line in
                     VStack(alignment: .trailing, spacing: Spacing.small) {
                         SentImagesRow(images: draft.sentImages[line.id] ?? [])
-                        ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
+                        // Re-read once when the heartbeat expires, so "Agent took it" steps back to "Sent" on time;
+                        // a new heartbeat redraws the view and moves the date. No tick.
+                        TimelineView(.explicit(env.macAwayAt(now: .now).map { [$0] } ?? [])) { _ in
+                            ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
+                        }
                     }
                     .onAppear { chat.localRowAppeared(.sent(line.id)) }
                     .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
@@ -389,6 +398,38 @@ struct WorkchatView: View {
                 onPick: { pick(askID, $0) },
                 onOpen: { openAsk = AskRoute(id: askID) }
             )
+        }
+    }
+
+    /// "Agent took it" once the agent works on a submitted line, else where the Mac put it (#2936). Never while
+    /// the Mac is away or the chat is the kept copy: the Working state may be old.
+    private func lineCaption(_ id: String, _ session: TerminalSessionState) -> String? {
+        guard let delivery = env.sessionInputs.lineDeliveries[id] else { return nil }
+        let stale = !env.macReachability(now: .now).isOnline || chat.keptAt != nil
+        return WorkchatLineProgress.caption(
+            delivery: delivery, deliveredAt: env.sessionInputs.lineDeliveredAt[id], session: session, stale: stale
+        ) ?? delivery.caption(for: session)
+    }
+
+    /// The agent's live line at the foot of the screen, over the composer or its hint (#2936): while a live session
+    /// works, with or without a composer (a Codex session gets the line too), and not for background work alone
+    /// (`WorkchatLiveLineModel.agentWorks`), so the second's tick runs only then.
+    /// A kept copy (FEED-06) or an away Mac makes it stale.
+    @ViewBuilder
+    private func liveLine(_ session: TerminalSessionState) -> some View {
+        if WorkchatLiveLineModel.shows(
+            live: session.live, stateKind: session.stateKind, stateGlyph: session.stateGlyph, activity: chat.chat?.activity,
+            fromKeptCopy: chat.keptAt != nil
+        ) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let mac = env.macReachability(now: context.date)
+                if let line = WorkchatLiveLineModel.make(
+                    stateKind: session.stateKind, stateGlyph: session.stateGlyph, stateAt: session.stateAt,
+                    activity: chat.chat?.activity, macOnline: mac.isOnline, fromKeptCopy: chat.keptAt != nil, dataAt: chat.keptAt ?? mac.asOf
+                ) {
+                    WorkchatLiveLineRow(model: line, now: context.date)
+                }
+            }
         }
     }
 
