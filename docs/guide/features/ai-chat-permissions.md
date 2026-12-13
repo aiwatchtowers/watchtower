@@ -42,9 +42,9 @@ A rule for a program trusts everything that program runs from the chat's folders
 
 A command with several parts (`a && b`, `a; b`, `a || b`, a pipe) gets one **Allow always**, and its label names each program that has no rule yet (**Allow always “git log”, “grep”**); all of them are saved together. A leading `cd` into the chat's folder, `~/` paths and `2>/dev/null` are fine. After a pipe only simple filters such as `grep` or `head` are covered, so `ls | sort` always asks.
 
-`curl` and `wget` get a rule for one site at a time (**Allow “curl” to example.com always**), and only for simple downloads. Commands that read files, such as `cat` and `grep`, can also look into folders where you already allowed reads.
+A `curl` or `wget` rule covers one site (**Allow “curl” to example.com always**), including sending data to it and saving its reply to a file in the chat's folder. Commands that read files, such as `cat` and `grep`, can also look into folders where you already allowed reads. If such a folder is a git repository, `git` there runs under that repository's own settings, which can run programs, so allow reads only in repositories you trust.
 
-Some commands never get **Allow always**: `rm`, `mv`, `cp`, `chmod`, `ln`, `tar`, `zip`, `unzip` and `rmdir`; a line where one part can change files and another names a path; programs that run code (`python`, `node`, `go run`); `cd` alone; and Watchtower's own command line. A web address with `?`, `&` or `#`, a `$(…)` and quoted `|`, `;` or `$` always ask, because the assistant cannot tell what such text will do.
+Some commands never get **Allow always**: `rm`, `mv`, `cp`, `chmod`, `ln`, `tar`, `zip`, `unzip` and `rmdir`; a line where one part can change files and another has any argument; programs that run code (`python`, `node`, `go run`); `cd` alone; and Watchtower's own command line. A web address with `?`, `&` or `#`, a `$(…)` and quoted `|`, `;` or `$` always ask, because the assistant cannot tell what such text will do.
 
 Rules you saved earlier for `curl`, `wget`, `rm` and the others are removed, so those commands ask again. Reads never get a rule for `/`, a folder directly under `/`, your home folder, Documents, Desktop, Downloads or a folder holding credentials. Programs outside Watchtower's built-in list ask every time too.
 
