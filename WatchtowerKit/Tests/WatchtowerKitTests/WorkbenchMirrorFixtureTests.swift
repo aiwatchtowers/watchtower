@@ -687,6 +687,35 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(sub.entries.count, 2)
     }
 
+    /// The live line (#2936): unix-seconds times, as every other `wire.Time`.
+    func testSessionChatDecodesActivity() throws {
+        let activity = try XCTUnwrap(SessionChat.decode(payload: try fixture("session_chat")).activity)
+        XCTAssertTrue(activity.turnActive)
+        XCTAssertEqual(activity.turnAt, Date(timeIntervalSince1970: 1_700_000_045))
+        XCTAssertEqual(
+            activity.current,
+            .init(tool: "Bash", summary: "go test ./internal/hub", startedAt: Date(timeIntervalSince1970: 1_700_000_060))
+        )
+        XCTAssertEqual(
+            activity.latest,
+            .init(
+                tool: "Read", summary: "session_chat.go",
+                startedAt: Date(timeIntervalSince1970: 1_700_000_055), completedAt: Date(timeIntervalSince1970: 1_700_000_058)
+            )
+        )
+    }
+
+    /// Absent in a subagent's payload and an older Mac's: nil, "unknown".
+    func testSessionChatDecodesWithoutActivity() throws {
+        XCTAssertNil(try SessionChat.decode(payload: try fixture("session_chat_subagent")).activity)
+        var json = try object("session_chat")
+        json["activity"] = nil
+        XCTAssertNil(try SessionChat.decode(payload: try data(json)).activity)
+        json["activity"] = ["turn_active": false]
+        let idle = try XCTUnwrap(SessionChat.decode(payload: try data(json)).activity)
+        XCTAssertEqual(idle, .init(turnActive: false))
+    }
+
     func testSessionChatRecordName() {
         XCTAssertEqual(SessionChat.recordName(sessionID: 7, agentID: nil), "session_chat-7")
         XCTAssertEqual(SessionChat.recordName(sessionID: 7, agentID: "a1b2"), "session_chat-7-a1b2")
