@@ -511,6 +511,8 @@ final class MobileSettingsModel {
         pairing = MobilePairingModel(
             streamer: pairStreamer, macName: macName,
             relayOnlyWarning: { [weak self] in self?.relayOnlyCodeWarning },
+            phoneLookup: { [weak self] in self?.phoneRow(id: $0) },
+            onLinked: { [weak self] in await self?.load() },
             now: now, sleep: sleep
         )
     }
