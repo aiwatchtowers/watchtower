@@ -29,14 +29,15 @@ final class AmbiguousWorkspaceViewTests: XCTestCase {
     /// with no database to onboard into.
     func testRootPrefersAmbiguousWorkspaceOverOnboarding() {
         let two = ["alpha", "zenith"]
-        XCTAssertEqual(NavigationRoot.screen(isLoading: true, ambiguousWorkspaces: two, needsOnboarding: true), .splash)
-        XCTAssertEqual(
-            NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: two, needsOnboarding: true), .ambiguousWorkspace
-        )
-        XCTAssertEqual(
-            NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: two, needsOnboarding: false), .ambiguousWorkspace
-        )
-        XCTAssertEqual(NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: [], needsOnboarding: true), .onboarding)
-        XCTAssertEqual(NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: [], needsOnboarding: false), .main)
+        func screen(_ loading: Bool, _ ambiguous: [String], _ onboarding: Bool) -> NavigationRoot.Screen {
+            NavigationRoot.screen(
+                isLoading: loading, ambiguousWorkspaces: ambiguous, databaseKeyFailure: nil, needsOnboarding: onboarding
+            )
+        }
+        XCTAssertEqual(screen(true, two, true), .splash)
+        XCTAssertEqual(screen(false, two, true), .ambiguousWorkspace)
+        XCTAssertEqual(screen(false, two, false), .ambiguousWorkspace)
+        XCTAssertEqual(screen(false, [], true), .onboarding)
+        XCTAssertEqual(screen(false, [], false), .main)
     }
 }

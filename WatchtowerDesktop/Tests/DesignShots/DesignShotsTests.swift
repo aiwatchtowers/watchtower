@@ -221,6 +221,10 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(ReviewQuestionsShotFixtures.shots)
     }
 
+    func testDatabaseKeyShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
+    }
+
     func testReportProblemShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("report-problem-") })
     }

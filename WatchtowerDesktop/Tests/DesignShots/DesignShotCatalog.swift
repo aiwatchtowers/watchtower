@@ -346,7 +346,8 @@ enum DesignShotCatalog {
             // The launch screen the database key screen shares its place with (db encryption Stage 2, #1277).
             DesignShot(name: "launch-ambiguous-workspace", size: NSSize(width: 900, height: 560)) {
                 AnyView(AmbiguousWorkspaceView(candidates: ["acme", "acme-labs"]) {}.detailBackground())
-            },
+            }
+        ] + DatabaseKeyShotFixtures.shots + [
             DesignShot(name: "connections-blocked", size: NSSize(width: 900, height: 520)) {
                 AnyView(HomeShotFixtures.connectionsBlocked().shotFrame().detailBackground())
             },
