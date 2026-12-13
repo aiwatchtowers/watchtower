@@ -2,7 +2,7 @@
 
 Target #2998, group #2850. **Spec:** [2026-12-13-harness-pi-design](../../../superpowers/specs/2026-12-13-harness-pi-design.md).
 
-Mockup: [index.html](index.html) (open in a browser; light and dark follow the system). Drawn from the real views, not a new screen:
+Mockup: [index.html](index.html), published at https://claude.ai/artifact/Xmkem2ASpNp2BnkjE8KQsK (open in a browser; light and dark follow the system). Drawn from the real views, not a new screen:
 
 | Scene | Real view | What changes for Pi |
 |---|---|---|
