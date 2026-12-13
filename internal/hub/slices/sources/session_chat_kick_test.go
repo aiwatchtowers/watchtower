@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,5 +214,104 @@ func TestSessionChatKickWaitsForTheHeldFullPayload(t *testing.T) {
 	s.RunDue(ctx)
 	if r.callCount() != 2 {
 		t.Fatalf("the kick after the release gave %d reads, want 2", r.callCount())
+	}
+}
+
+// A pass reads its feeds one after the other, so the gap of each counts from
+// its own read's start: a kick landing during the second read, after a slow
+// first one, waits MinGap from that second read's start.
+func TestSessionChatKickGapCountsFromEachReadStart(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7], r.live[8] = time.Now(), time.Now()
+	var mu sync.Mutex
+	block := false
+	entered := map[int64]chan struct{}{7: make(chan struct{}), 8: make(chan struct{})}
+	release := map[int64]chan struct{}{7: make(chan struct{}), 8: make(chan struct{})}
+	s := r.source(func(_ context.Context, id int64, _ string) ([]sessionfeed.Entry, error) {
+		mu.Lock()
+		b := block
+		mu.Unlock()
+		if b {
+			entered[id] <- struct{}{}
+			<-release[id]
+		}
+		return []sessionfeed.Entry{feedEntry(1, "read")}, nil
+	}, kickTiming)
+	r.watch(7, "", "")
+	r.watch(8, "", "")
+	s.RunDue(ctx)
+	if r.callCount() != 2 {
+		t.Fatalf("the opens read %d times, want 2", r.callCount())
+	}
+
+	mu.Lock()
+	block = true
+	mu.Unlock()
+	r.clock.advance(3 * time.Second) // both due by Every
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RunDue(ctx)
+	}()
+	<-entered[7]
+	r.clock.advance(800 * time.Millisecond) // the first read is slow
+	close(release[7])
+	<-entered[8] // the second read starts 800 ms into the pass
+	s.Kick(8)
+	close(release[8])
+	<-done
+	mu.Lock()
+	block = false
+	mu.Unlock()
+	if r.callCount() != 4 {
+		t.Fatalf("the pass read %d times, want 4", r.callCount())
+	}
+
+	s.RunDue(ctx) // at the second read's start: the gap has not passed
+	r.clock.advance(700 * time.Millisecond)
+	s.RunDue(ctx)
+	if r.callCount() != 4 {
+		t.Fatal("the kicked feed was read before MinGap from its own read's start")
+	}
+	if d, ok := s.kickWait(); !ok || d != 50*time.Millisecond {
+		t.Fatalf("kickWait %v %v, want 50ms", d, ok)
+	}
+	r.clock.advance(50 * time.Millisecond)
+	s.RunDue(ctx)
+	if r.callCount() != 5 || r.calls[4] != "8/" {
+		t.Fatalf("calls %v, want one more read of session 8 at MinGap", r.calls)
+	}
+}
+
+// A second kick of an already kicked run does not wake the loop again: its
+// gap timer or read is already pending.
+func TestSessionChatKickWakesOnce(t *testing.T) {
+	r, s := kickRig(t, nil)
+	drain := func() bool {
+		select {
+		case <-s.wake:
+			return true
+		default:
+			return false
+		}
+	}
+	drain()
+	s.Kick(7)
+	if !drain() {
+		t.Fatal("the first kick did not wake the loop")
+	}
+	s.Kick(7)
+	if drain() {
+		t.Fatal("a second kick of a kicked run woke the loop")
+	}
+	r.clock.advance(kickTiming.MinGap)
+	s.RunDue(context.Background())
+	if r.callCount() != 2 {
+		t.Fatalf("%d reads, want the open and one kicked", r.callCount())
+	}
+	s.Kick(7)
+	if !drain() {
+		t.Fatal("a kick after the kicked read did not wake the loop")
 	}
 }

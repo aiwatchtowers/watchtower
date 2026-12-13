@@ -1782,10 +1782,13 @@ func TestSessionInputAppliedKicksChat(t *testing.T) {
 	le := newLineEnv(t)
 	var mu sync.Mutex
 	var applied []int64
+	noted := map[int64]bool{} // the line's submit was recorded when the kick ran
 	le.deps = func(d *Deps) {
 		d.OnSessionInputApplied = func(sid int64) {
+			_, ok := le.h.lines.submittedAt(sid)
 			mu.Lock()
 			applied = append(applied, sid)
+			noted[sid] = ok
 			mu.Unlock()
 		}
 	}
@@ -1802,6 +1805,11 @@ func TestSessionInputAppliedKicksChat(t *testing.T) {
 	if !slices.Equal(got(), []int64{submitted}) {
 		t.Fatalf("after a submitted line: %v, want [%d]", got(), submitted)
 	}
+	mu.Lock()
+	if !noted[submitted] {
+		t.Error("the chat kick ran before the submit was recorded: its read would not see the line busy")
+	}
+	mu.Unlock()
 
 	typed := le.liveSession()
 	le.setState(typed, "stopped")

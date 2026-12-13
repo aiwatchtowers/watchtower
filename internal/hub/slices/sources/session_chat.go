@@ -344,17 +344,19 @@ func (s *SessionChatSource) Run(ctx context.Context) error {
 // MinGap has passed since its last read began (its state changed, or a line
 // the phone sent was applied). A session with no run is ignored: a watch
 // not yet synced reads on its open anyway. Safe from any goroutine; it
-// takes only s.mu, which no holder keeps across a read.
+// takes only s.mu, which no holder keeps across a read. Only a run newly
+// kicked wakes the loop: a run already kicked has its gap timer armed
+// (kickWait) or its read pending.
 func (s *SessionChatSource) Kick(sessionID int64) {
 	s.mu.Lock()
-	kicked := false
+	woke := false
 	for k, r := range s.runs {
-		if k.session == sessionID {
-			r.kicked, kicked = true, true
+		if k.session == sessionID && !r.kicked {
+			r.kicked, woke = true, true
 		}
 	}
 	s.mu.Unlock()
-	if kicked {
+	if woke {
 		notify(s.wake)
 	}
 }
@@ -525,8 +527,10 @@ type dueRun struct {
 // first. The run keeps it until a store commits it, so a pass cut before
 // the store leaves it for the next; its read cadence (last) stays the tail
 // read's, and a kick waits until it is stored. A kicked run is due once
-// MinGap has passed since its last read began, finished session or not;
-// any read taken clears the kick, since it begins after it.
+// MinGap has passed since its last read began, finished session or not.
+// run restamps last and clears the kick when the read really starts (a
+// pass reads its feeds one after the other), so a kick that lands before
+// that start is covered by it and one that lands during it reads once more.
 func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
@@ -573,6 +577,7 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 	}
 	k := d.key
 	readAt := s.o.Now()
+	s.startRead(d, gen, readAt)
 	rctx, cancel := context.WithTimeout(ctx, s.o.Timing.Timeout)
 	defer cancel()
 	entries, err := bounded(rctx, s.o.Timing.Timeout, func(ctx context.Context) ([]sessionfeed.Entry, error) {
@@ -631,6 +636,16 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 	}
 	st.payload, st.tail = payload, false
 	s.store(d, gen, st)
+}
+
+// startRead stamps d's run with the start of its read: MinGap counts from
+// it, and the read covers every kick before it.
+func (s *SessionChatSource) startRead(d dueRun, gen int, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) {
+		r.last, r.kicked = at, false
+	}
 }
 
 // dropActivity, after a failed read, takes the activity out of d's stored

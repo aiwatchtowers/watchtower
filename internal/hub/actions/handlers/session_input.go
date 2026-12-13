@@ -350,12 +350,16 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 	if err != nil {
 		return failed(reasonOutcomeUnknown, lostWhileTypingMessage), ""
 	}
+	if res.Outcome == DeliverSubmitted {
+		// Recorded before the chat kick, so the read it starts sees the
+		// line busy (justSubmitted) as every later reader does.
+		h.lines.noteSubmit(l.sessionID, h.d.Clock())
+	}
 	if (res.Outcome == DeliverSubmitted || res.Outcome == DeliverTyped) && h.d.OnSessionInputApplied != nil {
 		h.d.OnSessionInputApplied(l.sessionID)
 	}
 	switch res.Outcome {
 	case DeliverSubmitted:
-		h.lines.noteSubmit(l.sessionID, h.d.Clock())
 		o := actions.Outcome{Status: wire.StatusApplied, Delivery: deliverySubmitted}
 		if whileBusy {
 			o.Result = map[string]any{"while_busy": true}
