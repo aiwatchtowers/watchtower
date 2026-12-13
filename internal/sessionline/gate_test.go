@@ -69,6 +69,9 @@ func TestGate_ClaudeTakesTheLineWhileWorking(t *testing.T) {
 // is the capability row's, never the kind's: a row that takes lines while
 // working gets the line.
 func TestGate_CodexOnlyWhenIdle(t *testing.T) {
+	if _, ok := sessionagent.For(sessionagent.Kind("codex")); !ok {
+		t.Fatal("the codex adapter is not registered: the cases below would read zero caps")
+	}
 	at := runStart.Add(time.Minute)
 	runGate(t, []gateCase{
 		{"working", row("codex", "working", at), HoldAgentBusy, false},

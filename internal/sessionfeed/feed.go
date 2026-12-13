@@ -397,6 +397,9 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 		if res, err = ParseCodex(rc, start, c.AgentSessionID); err == nil {
 			return res, nil
 		}
+		if errors.Is(err, ErrNoCodexModule) {
+			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
+		}
 	}
 	key := "<zstd>"
 	if errors.Is(err, rollout.ErrTooLarge) {

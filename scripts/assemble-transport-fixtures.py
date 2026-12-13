@@ -316,8 +316,8 @@ def codex():
     write(t, "quick_connection.jsonl", ["#! argv-has acme"] + CX_START + [cx(e) for e in qc + [cx_msg(2, "PAY-1 is open."), cx_done()]])
     big = cx_tool(1, "list_targets", {}, result=PAD)
     write(t, "oversized_line.jsonl", CX_START + [cx(big[0]), "#! emit " + syn(big[1]), cx(cx_msg(2, "After the big line.")), cx(cx_done())])
-    # failures: the captured shapes of internal/codex/testdata/turn_failures.json
-    caps = {c["name"]: c for c in json.load(open(os.path.join(ROOT, "internal/codex/testdata/turn_failures.json")))}
+    # failures: the captured shapes of internal/harness/codex/testdata/turn_failures.json
+    caps = {c["name"]: c for c in json.load(open(os.path.join(ROOT, "internal/harness/codex/testdata/turn_failures.json")))}
     model = [l for l in caps["model not offered on ChatGPT sign-in"]["jsonl"].splitlines() if l.strip()]
     rate = [l for l in caps["rate limit keeps the envelope's type and status"]["jsonl"].splitlines() if l.strip()]
     write(t, "fail_model.jsonl", model + ["#! exit 1"], ["# expect-owner isn't available on your Codex account"])

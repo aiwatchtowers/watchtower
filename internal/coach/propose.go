@@ -497,6 +497,8 @@ func applyEdit(t CurrentText, find, replace string) (string, bool) {
 		}
 		switch {
 		case t.Destination == DestCodexRulesAllow:
+			// Unreachable without the module: reading a Codex rules
+			// destination (userFileOf) already fails with ErrNoCodexModule.
 			d, err := codexRules()
 			if err != nil {
 				return "", false

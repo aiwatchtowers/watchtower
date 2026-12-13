@@ -94,12 +94,16 @@ func (module) LocateRollout(home, sessionID, storedPath string) (string, bool) {
 // TranscriptDir is the Codex home the rollouts live under.
 func (module) TranscriptDir(e harness.Env) string { return home(e) }
 
-// home is the Codex home: the Env override, else CODEX_HOME or ~/.codex.
+// home is the Codex home: the Env override, else CODEX_HOME when absolute
+// (Codex's own rule), else ~/.codex.
 func home(e harness.Env) string {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		return o.Home()
 	}
-	return OwnerHome()
+	if v := os.Getenv("CODEX_HOME"); filepath.IsAbs(v) {
+		return v
+	}
+	return codexHomeIn("")
 }
 
 // setup finds, installs and signs in to the Codex CLI.
@@ -117,7 +121,13 @@ func (setup) Binary(e harness.Env) (string, string) {
 			return override, "codex"
 		}
 	}
-	find := func() (string, error) { return FindBinary(""), nil }
+	find := func() (string, error) {
+		// FindBinary's bare "codex" fallback means no install was found.
+		if p := FindBinary(""); filepath.IsAbs(p) {
+			return p, nil
+		}
+		return "", errors.New("codex not found")
+	}
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		find = o.Binary
 	}

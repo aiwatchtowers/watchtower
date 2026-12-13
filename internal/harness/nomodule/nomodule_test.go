@@ -3,8 +3,12 @@ package nomodule
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
@@ -36,6 +40,22 @@ func TestNoModule_FeedReadsFailClosed(t *testing.T) {
 	}
 	if p, ok := sessionfeed.LocateCodex(t.TempDir(), "00000000-0000-0000-0000-000000000000", ""); ok || p != "" {
 		t.Fatalf("LocateCodex = %q, %v; want none", p, ok)
+	}
+}
+
+func TestNoModule_CompressedRolloutFailsClosed(t *testing.T) {
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = enc.Close() }()
+	path := filepath.Join(t.TempDir(), "rollout-x.jsonl")
+	if err := os.WriteFile(path, enc.EncodeAll([]byte("{}\n"), nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := sessionfeed.Conversation{AgentSessionID: "A", Path: path, Codex: true}
+	if _, err := sessionfeed.Build([]sessionfeed.Conversation{c}, nil, nil); !errors.Is(err, sessionfeed.ErrNoCodexModule) {
+		t.Fatalf("Build err = %v, want ErrNoCodexModule (not a silent <zstd> unknown)", err)
 	}
 }
 

@@ -144,7 +144,7 @@ func (adapter) WireAgent() string { return "codex_cli" }
 // the script from sessionagent.LaunchScriptEnv, so only /bin/sh ever parses values.
 const codexLoginCommand = `exec /bin/sh -c 'eval "$` + sessionagent.LaunchScriptEnv + `"'`
 
-// sessionagent.LaunchCommand runs codex as `workbench launch-args` resolved it
+// LaunchCommand runs codex as `workbench launch-args` resolved it
 // (s.Binary); with none there is no binary and the start exits 127 ("Codex
 // was not found"). The script is `<binary> <launch-args…> [resume '<id>']
 // [-- "$PROMPT"]`, every value single-quoted, with path_prepend ahead of
@@ -212,7 +212,7 @@ func (codexPuller) LastTurn(path string) (sessionfeed.Turn, error) {
 	return LastTurn(path)
 }
 
-// sessionagent.Event is a failed turn's StopFailure-equivalent event (its
+// Event is a failed turn's StopFailure-equivalent event (its
 // codex_error_info as the error) or an aborted turn's Interrupt.
 func (codexPuller) Event(sessionID string, turn sessionfeed.Turn) (sessionagent.Event, bool) {
 	switch {
@@ -225,12 +225,13 @@ func (codexPuller) Event(sessionID string, turn sessionfeed.Turn) (sessionagent.
 	return sessionagent.Event{}, false
 }
 
-// HomeOf is the launch's Codex home: CODEX_HOME from its environment when
-// absolute (Codex's own rule), else ~/.codex.
+// ApprovalFailure is ApprovalFailure for the host's pull watch.
 func (codexPuller) ApprovalFailure(home, path, sessionID, turnID string) (sessionfeed.Turn, bool) {
 	return ApprovalFailure(home, path, sessionID, turnID)
 }
 
+// HomeOf is the launch's Codex home: CODEX_HOME from its environment when
+// absolute (Codex's own rule), else ~/.codex.
 func (codexPuller) HomeOf(env []string) string {
 	for i := len(env) - 1; i >= 0; i-- {
 		if v, ok := strings.CutPrefix(env[i], "CODEX_HOME="); ok {

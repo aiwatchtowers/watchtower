@@ -14,8 +14,9 @@ import (
 // bucket of 100 percent. A failure is ReadUsage's *UsageError.
 func (module) ReadPlanUsage(ctx context.Context, e harness.Env) ([]harness.UsageBucket, error) {
 	bin, _ := setup{}.Binary(e)
-	env := append(os.Environ(), "PATH="+RuntimePATH())
-	snap, err := ReadUsage(ctx, bin, env, home(e))
+	h := home(e)
+	env := append(os.Environ(), "PATH="+RuntimePATH(), "CODEX_HOME="+h)
+	snap, err := ReadUsage(ctx, bin, env, h)
 	if err != nil {
 		return nil, err
 	}
