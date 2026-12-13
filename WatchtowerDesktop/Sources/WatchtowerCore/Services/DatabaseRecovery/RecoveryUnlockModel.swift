@@ -24,9 +24,13 @@ package final class RecoveryUnlockModel {
     package enum Close: Equatable, Sendable {
         /// Cancel.
         case cancelled
-        /// The recovery file turned out missing, damaged or another
-        /// database's: the key screen re-reads its variant.
-        case reread
+        /// The CLI found the recovery file missing, damaged or another
+        /// database's: the key screen re-reads the file and shows the
+        /// variant for the CLI's verdict (the `RecoveryFileState` here)
+        /// when the file still reads as ready — Go answers `other_key` also
+        /// for a file whose key id matches but whose key does not open
+        /// `watchtower.db`, which the header alone cannot see.
+        case reread(RecoveryFileState)
         /// Continue after the unlock: the host reopens the database.
         case reopen
     }
@@ -35,6 +39,16 @@ package final class RecoveryUnlockModel {
     /// the key screen shows the file's variant. Every other code stays in
     /// the sheet with its sentence.
     package static let rereadCodes: Set<RecoveryErrorCode> = [.recoveryCorrupt, .otherKey, .recoveryMissing]
+
+    /// The file state a re-read code says the recovery file is in.
+    package static func verdict(_ code: RecoveryErrorCode) -> RecoveryFileState? {
+        switch code {
+        case .recoveryCorrupt: .corrupt
+        case .otherKey: .otherKey
+        case .recoveryMissing: .absent
+        default: nil
+        }
+    }
 
     package private(set) var phase = Phase.entry
     /// The field's text, grouped as it is typed (`RecoveryPhrase.grouped`).
@@ -76,7 +90,7 @@ package final class RecoveryUnlockModel {
         } catch let RecoveryCLIError.answer(answer) where Self.rereadCodes.contains(answer.error) {
             text = ""
             phase = .entry
-            onClose(.reread)
+            onClose(.reread(Self.verdict(answer.error) ?? .corrupt))
         } catch let error as RecoveryCLIError {
             errorLine = error.message
             phase = .entry

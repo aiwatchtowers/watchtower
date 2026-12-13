@@ -85,14 +85,17 @@ final class RecoveryUnlockModelTests: XCTestCase {
     }
 
     func testRereadCodesCloseTheSheet() async {
-        for code in [RecoveryErrorCode.otherKey, .recoveryCorrupt, .recoveryMissing] {
+        let verdicts: [(RecoveryErrorCode, RecoveryFileState)] = [
+            (.otherKey, .otherKey), (.recoveryCorrupt, .corrupt), (.recoveryMissing, .absent)
+        ]
+        for (code, verdict) in verdicts {
             cli = FakeCLI()
             closes = []
             cli.unlockAnswers = [.failure(Self.refusal(code))]
             let model = makeModel()
             model.edit(Self.phrase)
             await model.unlock()
-            XCTAssertEqual(closes, [.reread], "\(code)")
+            XCTAssertEqual(closes, [.reread(verdict)], "\(code)")
             XCTAssertEqual(model.text, "", "\(code): the phrase is cleared")
         }
     }

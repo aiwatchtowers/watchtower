@@ -154,6 +154,49 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         XCTAssertEqual(appState.databaseKeyFailure, .keyMissing)
     }
 
+    /// I1: Go answers `other_key` also when the key id matches but the key
+    /// opens nothing (or there is no sidecar), so the header still reads
+    /// ready. The CLI's verdict wins: the screen shows the other-database
+    /// variant, never the same Enter recovery phrase again with no word of
+    /// why, and the phrase is cleared.
+    func testOtherKeyOverAFileThatStillReadsReadyShowsTheVerdict() async throws {
+        let cli = FakeCLI([.failure(.answer(RecoveryErrorAnswer(
+            error: .otherKey, message: "The recovery file belongs to a different Watchtower database."
+        )))])
+        let (appState, reads) = await keyScreen(
+            KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing)]), files: [Self.ready], cli: cli
+        )
+        appState.openRecoveryUnlock()
+        let model = try XCTUnwrap(appState.databaseKeyRecovery.unlock)
+        model.edit(Self.phrase)
+        await model.unlock()
+
+        XCTAssertEqual(reads(), 2, "the file was read again")
+        XCTAssertNil(appState.databaseKeyRecovery.unlock)
+        XCTAssertEqual(model.text, "", "the phrase is cleared")
+        XCTAssertEqual(appState.databaseKeyRecovery.file, .otherKey)
+        let screen = try XCTUnwrap(appState.databaseKeyScreenModel)
+        XCTAssertEqual(screen.body, DatabaseKeyCopy.recoveryFileOtherDatabaseBody)
+        XCTAssertFalse(screen.actions.contains(.enterRecoveryPhrase), "no loop back into the sheet")
+        XCTAssertEqual(screen.defaultAction, .checkAgain)
+        appState.openRecoveryUnlock()
+        XCTAssertNil(appState.databaseKeyRecovery.unlock, "Enter recovery phrase is off")
+    }
+
+    /// A re-read that finds the file changed (removed meanwhile) shows what
+    /// is there now, not the CLI's verdict.
+    func testRereadThatFindsAChangedFileShowsIt() async throws {
+        let cli = FakeCLI([.failure(.answer(RecoveryErrorAnswer(error: .otherKey, message: "Another database.")))])
+        let (appState, _) = await keyScreen(
+            KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing)]), files: [Self.ready, .absent], cli: cli
+        )
+        appState.openRecoveryUnlock()
+        let model = try XCTUnwrap(appState.databaseKeyRecovery.unlock)
+        model.edit(Self.phrase)
+        await model.unlock()
+        XCTAssertEqual(appState.databaseKeyRecovery.file, .absent)
+    }
+
     func testDismissalClearsThePhrase() async throws {
         let (appState, _) = await keyScreen(KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing)]), files: [Self.ready])
         appState.openRecoveryUnlock()

@@ -34,7 +34,8 @@ enum OnboardingDatabaseOpenFailure: Equatable {
 /// is running survives the view.
 struct DatabaseKeyRecovery {
     /// The workspace's `dbkey.recovery`, read each time the key screen shows
-    /// (a key failure, Check Again) and when the sheet closes for a re-read.
+    /// (a key failure, Check Again) and when the sheet closes for a re-read;
+    /// after a re-read, the CLI's verdict when the header alone reads ready.
     var file = RecoveryFileState.absent
     /// The open sheet's model; nil when no sheet shows.
     var unlock: RecoveryUnlockModel?
@@ -94,15 +95,25 @@ extension AppState {
     }
 
     /// The sheet asked to close: a re-read code reads the file again (the
-    /// screen's variant follows), Continue reopens the database (its success
+    /// screen's variant follows, the CLI's verdict over a file that still
+    /// reads as ready), Continue reopens the database (its success
     /// clears the failure).
     func closeRecoveryUnlock(_ close: RecoveryUnlockModel.Close) {
         databaseKeyRecovery.unlock = nil
         switch close {
         case .cancelled:
             break
-        case .reread:
-            refreshDatabaseRecoveryFile()
+        case .reread(let verdict):
+            // The file is read again; if it still reads as ready, the CLI's
+            // verdict wins (a key id that matches but a key that opens
+            // nothing is `other_key`), so the screen never offers the same
+            // phrase entry again with no word of why.
+            let read = databaseKeyRecovery.readFile()
+            if case .ready = read {
+                databaseKeyRecovery.file = verdict
+            } else {
+                databaseKeyRecovery.file = read
+            }
         case .reopen:
             databaseKeyRecovery.reopen = Task { [weak self] in await self?.retryDatabaseKeyOpen() }
         }
