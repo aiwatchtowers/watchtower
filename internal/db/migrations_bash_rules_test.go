@@ -9,8 +9,8 @@ import (
 )
 
 // staleBashRulesPrevVersion is the goose version before
-// 00230_drop_stale_bash_rules.
-const staleBashRulesPrevVersion = 229
+// 00232_drop_stale_bash_rules.
+const staleBashRulesPrevVersion = 231
 
 // rawRules renders every chat_tool_rules row as "<tool> <pattern>",
 // ordered by id.

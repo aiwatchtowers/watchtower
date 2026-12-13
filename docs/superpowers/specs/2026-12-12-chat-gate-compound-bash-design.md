@@ -153,7 +153,7 @@ Writers:
 - `ApproveAgentActionWithRule`, reached from the Mac CLI `actions approve --always`, the hub `chat_action_answer` (phone) and `inbox.act`;
 - `AddChatToolRule` (tests and tooling);
 - `RemoveChatToolRule` (Settings).
-- migration `00230_drop_stale_bash_rules` (T3), once, at `db.Open` under the migrate flock: one `DELETE` in goose's transaction, so a crash or kill mid-migration rolls it back and the next open runs it again whole.
+- migration `00232_drop_stale_bash_rules` (T3), once, at `db.Open` under the migrate flock: one `DELETE` in goose's transaction, so a crash or kill mid-migration rolls it back and the next open runs it again whole.
 
 | Race | Winner |
 |---|---|
