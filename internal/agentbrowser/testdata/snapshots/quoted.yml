@@ -1,0 +1,6 @@
+- generic [ref=e1]:
+  - 'button "Save: draft" [ref=e5] [cursor=pointer]'
+  - 'link "Rock ''n'' roll: live" [ref=e6] [cursor=pointer]':
+    - /url: https://example.com/live
+  - "textbox \"Note: \\\"draft\\\"\" [ref=e7]": Draft
+  - paragraph [ref=e8]: "Status: saved"

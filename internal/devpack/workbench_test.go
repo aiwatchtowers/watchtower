@@ -339,6 +339,7 @@ type fakeClaude struct {
 	missing    bool                // behave as if claude is not installed
 	failAdd    bool                // every `mcp add` exits non-zero
 	failRemove bool                // every `mcp remove` exits non-zero
+	getText    string              // what `mcp get` of an absent server prints; the not-found line when ""
 }
 
 func newFakeClaude() *fakeClaude {
@@ -380,6 +381,9 @@ func (f *fakeClaude) run(_ context.Context, dir, name string, args ...string) ([
 	case "get":
 		if isRegistered {
 			return []byte(server + ":\n  Scope: Local config"), nil
+		}
+		if f.getText != "" {
+			return []byte(f.getText), ErrCommandExit
 		}
 		return []byte("No MCP server found with name: " + server), ErrCommandExit
 	case "add":
@@ -763,6 +767,33 @@ func TestProjectMCPCommand_MatchesTheDesktopFixture(t *testing.T) {
 		if got := WorkbenchMCPCommand(c.o); got != c.want {
 			t.Errorf("ProjectMCPCommand(%+v):\n got %s\nwant %s", c.o, got, c.want)
 		}
+	}
+}
+
+// The workbench server's paths keep reading any failed `mcp get` as "not
+// registered", whatever it prints: only the browser's paths are strict
+// (fix round 4, item 1).
+func TestWorkbenchMCP_AnyFailedGetIsAbsent(t *testing.T) {
+	folder := fakeRepo(t)
+	f := newFakeClaude()
+	f.getText = "Error: config file is not valid JSON"
+	o := workbenchOpts(folder, f)
+	if _, err := InstallWorkbench(context.Background(), o); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, ok := f.registered[folder]; !ok {
+		t.Fatalf("install did not register: %v", f.calls)
+	}
+	st, err := StatusWorkbench(context.Background(), o)
+	if err != nil || !st.CurrentMCP || st.LegacyMCP {
+		t.Fatalf("status: %+v, %v", st, err)
+	}
+	if err := UnregisterWorkbenchMCP(context.Background(), o); err != nil {
+		t.Fatalf("unregister: %v", err)
+	}
+	st, err = StatusWorkbench(context.Background(), o)
+	if err != nil || st.CurrentMCP {
+		t.Fatalf("status after unregister: %+v, %v", st, err)
 	}
 }
 

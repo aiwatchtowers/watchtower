@@ -35,3 +35,5 @@
 ## Changelog
 
 - 2026-10-25: file created with FILES-01 (Enforced) and FILES-02 (Planned), introduced by board #604 Stage A (owner approval in asks #571 and #577).
+- 2026-12-12: no contract change — the stale-temp sweep in `internal/fsutil/private_temp.go` also removes `wt-browser-cookies-*` dirs (the agent browser's cookie-import copies, `fsutil.BrowserCookieCopyPrefix`) older than 10 minutes; agent browser Task 5.
+- 2026-12-13: no contract change — the agent browser (board #2816) keeps its cookies in the encrypted database (`browser_logins`), never in a file; the child's storage state is a 0600 `wt-browser-state-*` temp file held for the child's run, removed on stop and in `fsutil.StaleTempPatterns` for a crash; the browser server's output dir is a held `wt-browser-out-*` temp dir (`fsutil.BrowserOutDirPrefix`, in `StaleTempHomePatterns`), removed on exit and swept after a crash only once unheld. Audit rows and logs carry ids and sizes only (FILES-01, `TestFILES01_AgentBrowser`, BROWSER-03).
