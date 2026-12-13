@@ -8,33 +8,47 @@ import WatchtowerCore
 /// so a phrase on screen survives closing Settings; this view reads the key
 /// status and the recovery file again when a create or a forget finishes
 /// (`revision`).
+///
+/// The section always has its status row, a spinner until the first read,
+/// and the `.task`, sheet and alert hang on that row: modifiers on a view
+/// that is not there never run (an empty `Group` starts no task).
 struct DatabaseSettingsSection: View {
+    /// Reads the key status and the recovery file; nil when the database's
+    /// path does not resolve. Tests pass their own.
+    typealias Load = @MainActor () async -> DatabaseSettingsModel?
+
     @ObservedObject var center: DatabaseRecoveryCenter
+    var load: Load = { await DatabaseSettingsSection.liveModel() }
     @State private var model: DatabaseSettingsModel?
+    @State private var loaded = false
     @State private var confirmsForget = false
 
     var body: some View {
-        Group {
+        Section(DatabaseKeyCopy.settingsSectionTitle) {
+            DatabaseSettingsStatusRow(model: model, loaded: loaded)
+                .task(id: center.revision) {
+                    model = await load()
+                    loaded = true
+                }
+                .sheet(isPresented: Binding(get: { center.state.isPresented }, set: { if !$0 { center.close() } })) {
+                    PrepareMoveSheet(center: center)
+                }
+                .alert(DatabaseKeyCopy.forgetConfirmTitle, isPresented: forgetConfirmShown) {
+                    Button(DatabaseKeyCopy.forgetConfirmButton, role: .destructive) { center.startForget() }
+                    // Cancel is the default (spec §8.1), as in the Start fresh confirm:
+                    // one Enter never forgets the phrase.
+                    Button(DatabaseKeyCopy.cancelButton, role: .cancel) {}
+                        .keyboardShortcut(.defaultAction)
+                } message: {
+                    Text(center.forgetError ?? DatabaseKeyCopy.forgetConfirmMessage)
+                }
             if let model {
-                DatabaseSettingsSectionContent(
+                DatabaseSettingsDetailRows(
                     model: model, isForgetting: center.isForgetting,
                     onForget: { confirmsForget = true },
                     onPrepare: { center.open(replacing: model.hasRecoveryFile) }
                 )
             }
-        }
-        .task(id: center.revision) { model = await Self.load() }
-        .sheet(isPresented: Binding(get: { center.state.isPresented }, set: { if !$0 { center.close() } })) {
-            PrepareMoveSheet(center: center)
-        }
-        .alert(DatabaseKeyCopy.forgetConfirmTitle, isPresented: forgetConfirmShown) {
-            Button(DatabaseKeyCopy.forgetConfirmButton, role: .destructive) { center.startForget() }
-            // Cancel is the default (spec §8.1), as in the Start fresh confirm:
-            // one Enter never forgets the phrase.
-            Button(DatabaseKeyCopy.cancelButton, role: .cancel) {}
-                .keyboardShortcut(.defaultAction)
-        } message: {
-            Text(center.forgetError ?? DatabaseKeyCopy.forgetConfirmMessage)
         }
     }
 
@@ -52,8 +66,9 @@ struct DatabaseSettingsSection: View {
     }
 
     /// The live workspace's key status and recovery file; nil when its
-    /// database path does not resolve (the section then stays hidden).
-    private static func load() async -> DatabaseSettingsModel? {
+    /// database path does not resolve (logged; the status row says the key
+    /// could not be read).
+    static func liveModel() async -> DatabaseSettingsModel? {
         let path: String
         do {
             path = try DatabaseManager.resolveDBPath()
@@ -68,36 +83,51 @@ struct DatabaseSettingsSection: View {
     }
 }
 
-/// The section's lines and buttons (mockups §4): the label lines on the
-/// left, the buttons at the right under them.
-struct DatabaseSettingsSectionContent: View {
+/// The section's first row: the status line, a spinner until the first
+/// read, or "couldn't read its database key" when the database's path did
+/// not resolve.
+struct DatabaseSettingsStatusRow: View {
+    let model: DatabaseSettingsModel?
+    let loaded: Bool
+
+    var body: some View {
+        if let model {
+            Text(model.statusLine)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if loaded {
+            Text(DatabaseKeyCopy.unreadableTitle).foregroundStyle(.secondary)
+        } else {
+            ProgressView().controlSize(.small)
+        }
+    }
+}
+
+/// The rows under the status line (mockups §4): the recovery and restored
+/// lines, then the buttons at the right.
+struct DatabaseSettingsDetailRows: View {
     let model: DatabaseSettingsModel
     var isForgetting = false
     let onForget: () -> Void
     let onPrepare: () -> Void
 
     var body: some View {
-        Section(DatabaseKeyCopy.settingsSectionTitle) {
-            Text(model.statusLine)
-                .fixedSize(horizontal: false, vertical: true)
-            if let line = model.recoveryLine {
-                Text(line).foregroundStyle(.secondary)
-            }
-            if let line = model.restoredLine {
-                Text(line).foregroundStyle(.secondary)
-            }
-            if model.showsForget || model.showsPrepare {
-                HStack(spacing: Spacing.regular) {
-                    Spacer()
-                    if model.showsForget {
-                        Button(DatabaseKeyCopy.forgetButton, action: onForget)
-                            .buttonStyle(.kitSecondary)
-                            .disabled(isForgetting)
-                    }
-                    if model.showsPrepare {
-                        Button(DatabaseKeyCopy.prepareButton, action: onPrepare)
-                            .buttonStyle(.kitSecondary)
-                    }
+        if let line = model.recoveryLine {
+            Text(line).foregroundStyle(.secondary)
+        }
+        if let line = model.restoredLine {
+            Text(line).foregroundStyle(.secondary)
+        }
+        if model.showsForget || model.showsPrepare {
+            HStack(spacing: Spacing.regular) {
+                Spacer()
+                if model.showsForget {
+                    Button(DatabaseKeyCopy.forgetButton, action: onForget)
+                        .buttonStyle(.kitSecondary)
+                        .disabled(isForgetting)
+                }
+                if model.showsPrepare {
+                    Button(DatabaseKeyCopy.prepareButton, action: onPrepare)
+                        .buttonStyle(.kitSecondary)
                 }
             }
         }

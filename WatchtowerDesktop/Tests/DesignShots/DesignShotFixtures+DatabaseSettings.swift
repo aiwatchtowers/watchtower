@@ -46,6 +46,13 @@ enum DatabaseSettingsShotFixtures {
                 )
             }
         } + [
+            DesignShot(name: "settings-database-loading", size: size) {
+                AnyView(Form {
+                    Section(DatabaseKeyCopy.settingsSectionTitle) { DatabaseSettingsStatusRow(model: nil, loaded: false) }
+                }
+                .formStyle(.grouped)
+                .detailBackground())
+            },
             DesignShot(name: "settings-database-forget-confirm", size: NSSize(width: 420, height: 0)) {
                 AnyView(ForgetConfirmMock().padding(Spacing.page).frame(maxWidth: .infinity).detailBackground())
             }
@@ -58,7 +65,10 @@ enum DatabaseSettingsShotFixtures {
             Section("Workspace") {
                 LabeledContent("Active Workspace") { Text("acme").foregroundStyle(.secondary) }
             }
-            DatabaseSettingsSectionContent(model: model, onForget: {}, onPrepare: {})
+            Section(DatabaseKeyCopy.settingsSectionTitle) {
+                DatabaseSettingsStatusRow(model: model, loaded: true)
+                DatabaseSettingsDetailRows(model: model, onForget: {}, onPrepare: {})
+            }
             Section("AI") {
                 LabeledContent("Provider") { Text("Claude").foregroundStyle(.secondary) }
             }
