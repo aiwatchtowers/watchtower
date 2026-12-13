@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
@@ -78,7 +77,7 @@ func NewPostToChannel(sessionEnv func() string) *Tool {
 			if err != nil {
 				return nil, refusalAsValidation(err)
 			}
-			id, err := agentbus.Post(ctx, d, call.Binding.WorkbenchID, from, ch, a.Text, time.Now())
+			id, err := agentbus.Post(ctx, d, call.Binding.WorkbenchID, from, ch, a.Text)
 			if err != nil {
 				return nil, refusalAsValidation(err)
 			}

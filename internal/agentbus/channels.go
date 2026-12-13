@@ -120,8 +120,11 @@ func ParseChannel(ctx context.Context, q db.Querier, workbenchID int64, name str
 // characters stripped, at most 4000 runes, forged prefixes quoted); empty and
 // too_long are refusals. Posting to a group joins it: the poster gets a
 // cursor there at 0, so the group's whole history (retention) is unread to
-// it, its own posts aside. The post and the cursor are one transaction.
-func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Channel, text string, now time.Time) (int64, error) {
+// it, its own posts aside. The post and the cursor are one transaction. The
+// post's created_at is the database clock, read inside the INSERT under the
+// write lock, so timestamp order follows id order (the cursorless floor of a
+// new session relies on it).
+func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Channel, text string) (int64, error) {
 	body, err := sessionmsg.Clean(text)
 	if err != nil {
 		return 0, err //nolint:wrapcheck // a refusal the caller shows as is
@@ -136,7 +139,7 @@ func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Chan
 		from = fromSession
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO channel_posts (workbench_id, channel, from_session_id, text, created_at)
-		VALUES (?, ?, ?, ?, ?)`, workbenchID, ch.Name, from, body, now.UTC().Format(timeLayout))
+		VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`, workbenchID, ch.Name, from, body)
 	if err != nil {
 		return 0, fmt.Errorf("storing the channel post: %w", err)
 	}

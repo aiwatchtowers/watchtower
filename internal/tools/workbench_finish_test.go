@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -327,7 +326,7 @@ func TestFinishSession_ResultCarriesHint(t *testing.T) {
 	out := mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
 	assert.NotContains(t, out, "channels_hint", "nothing unread: no key")
 
-	_, err := agentbus.Post(t.Context(), fx.d, fx.a, 0, agentbus.Channel{Name: agentbus.BenchChannel}, "TOP-SECRET text", time.Now())
+	_, err := agentbus.Post(t.Context(), fx.d, fx.a, 0, agentbus.Channel{Name: agentbus.BenchChannel}, "TOP-SECRET text")
 	require.NoError(t, err)
 	out = mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done again.","reason":"r"}`)
 	assert.Equal(t, "Unread in channels: bench 1 — read_channel", out["channels_hint"])

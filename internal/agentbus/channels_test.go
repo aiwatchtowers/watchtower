@@ -77,9 +77,16 @@ func (b *bench) post(t *testing.T, from int64, channel, text string) int64 {
 	t.Helper()
 	ch, err := ParseChannel(t.Context(), b.d, b.wb, channel)
 	require.NoError(t, err)
-	id, err := Post(t.Context(), b.d, b.wb, from, ch, text, time.Now())
+	id, err := Post(t.Context(), b.d, b.wb, from, ch, text)
 	require.NoError(t, err)
 	return id
+}
+
+// stamp sets a post's created_at (Post takes it from the database clock).
+func (b *bench) stamp(t *testing.T, id int64, at time.Time) {
+	t.Helper()
+	_, err := b.d.Exec(`UPDATE channel_posts SET created_at = ? WHERE id = ?`, at.UTC().Format(timeLayout), id)
+	require.NoError(t, err)
 }
 
 func since(id int64) *int64 { return &id }
@@ -116,9 +123,9 @@ func itoa(i int64) string { return strconv.FormatInt(i, 10) }
 func TestChannel_PostOfOnlyControlCharsIsEmpty(t *testing.T) {
 	b := newBench(t)
 	s := b.session(t, b.wb, "a", 0)
-	_, err := Post(t.Context(), b.d, b.wb, s, Channel{Name: BenchChannel}, "\x00\x07\x1b  ", time.Now())
+	_, err := Post(t.Context(), b.d, b.wb, s, Channel{Name: BenchChannel}, "\x00\x07\x1b  ")
 	assert.Equal(t, "empty", code(err))
-	_, err = Post(t.Context(), b.d, b.wb, s, Channel{Name: BenchChannel}, strings.Repeat("x", 4001), time.Now())
+	_, err = Post(t.Context(), b.d, b.wb, s, Channel{Name: BenchChannel}, strings.Repeat("x", 4001))
 	assert.Equal(t, "too_long", code(err))
 }
 
@@ -191,7 +198,7 @@ func TestChannel_GroupCreatedByFirstPost(t *testing.T) {
 	// Another workbench's groups are not listed.
 	other := b.otherBench(t)
 	ch := Channel{Name: "group:elsewhere"}
-	_, err := Post(t.Context(), b.d, other, 0, ch, "x", time.Now())
+	_, err := Post(t.Context(), b.d, other, 0, ch, "x")
 	require.NoError(t, err)
 	assert.Len(t, mustGroups(t, b), 1)
 }
@@ -277,8 +284,9 @@ func TestChannel_RetentionDropsOldPosts(t *testing.T) {
 	b := newBench(t)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	for _, age := range []int{31, 29} {
-		_, err := Post(t.Context(), b.d, b.wb, 0, Channel{Name: BenchChannel}, "age"+itoa(int64(age)), now.AddDate(0, 0, -age))
+		id, err := Post(t.Context(), b.d, b.wb, 0, Channel{Name: BenchChannel}, "age"+itoa(int64(age)))
 		require.NoError(t, err)
+		b.stamp(t, id, now.AddDate(0, 0, -age))
 	}
 	n, err := PruneChannels(t.Context(), b.d, now)
 	require.NoError(t, err)
@@ -351,8 +359,9 @@ func TestChannel_NewSessionSeesOnlyNewerBenchPosts(t *testing.T) {
 	w := b.session(t, b.wb, "w", 0)
 	ch := Channel{Name: BenchChannel}
 	for i := range 3 {
-		_, err := Post(t.Context(), b.d, b.wb, w, ch, "old"+itoa(int64(i)), time.Now().Add(-time.Hour))
+		id, err := Post(t.Context(), b.d, b.wb, w, ch, "old"+itoa(int64(i)))
 		require.NoError(t, err)
+		b.stamp(t, id, time.Now().Add(-time.Hour))
 	}
 	r := b.session(t, b.wb, "r", 0)
 	hint, err := HintLine(t.Context(), b.d, b.wb, r)
@@ -361,8 +370,9 @@ func TestChannel_NewSessionSeesOnlyNewerBenchPosts(t *testing.T) {
 	res, err := Read(t.Context(), b.d, b.wb, r, nil, nil, 10)
 	require.NoError(t, err)
 	assert.Empty(t, res.Posts)
-	_, err = Post(t.Context(), b.d, b.wb, w, ch, "new", time.Now().Add(time.Minute))
+	id, err := Post(t.Context(), b.d, b.wb, w, ch, "new")
 	require.NoError(t, err)
+	b.stamp(t, id, time.Now().Add(time.Minute))
 	hint, err = HintLine(t.Context(), b.d, b.wb, r)
 	require.NoError(t, err)
 	assert.Equal(t, "Unread in channels: bench 1 — read_channel", hint)
@@ -391,4 +401,24 @@ func TestChannel_SinceZeroReplaysWithoutMovingTheCursor(t *testing.T) {
 	res, err = Read(t.Context(), b.d, b.wb, r, &Channel{Name: BenchChannel}, since(last-1), 10)
 	require.NoError(t, err)
 	assert.Len(t, res.Posts, 1, "a re-read returns posts")
+}
+
+// A post's created_at comes from the database clock inside the INSERT, not
+// from a Go time taken before the write lock: Post has no time argument, and
+// the stored value is the database's now (a Go clock cannot be moved back
+// here, so this asserts the source, not a replayed skew).
+func TestChannel_PostTimestampIsTheDatabaseClock(t *testing.T) {
+	b := newBench(t)
+	id := b.post(t, 0, "bench", "x")
+	var got, dbNow string
+	require.NoError(t, b.d.QueryRow(`SELECT created_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM channel_posts WHERE id = ?`, id).Scan(&got, &dbNow))
+	gt, err := time.Parse(timeLayout, got)
+	require.NoError(t, err)
+	nt, err := time.Parse(timeLayout, dbNow)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, nt.Sub(gt), 2*time.Second)
+	second := b.post(t, 0, "bench", "y")
+	var later string
+	require.NoError(t, b.d.QueryRow(`SELECT created_at FROM channel_posts WHERE id = ?`, second).Scan(&later))
+	assert.GreaterOrEqual(t, later, got, "timestamp order follows id order")
 }

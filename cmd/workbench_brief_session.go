@@ -274,7 +274,7 @@ func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB,
 	if err != nil {
 		return "", fmt.Errorf("reading the hook input: %w", err)
 	}
-	source = codexSessionSource(ev)
+	source = ev.Source // raw: the hint needs an explicit startup, resume or compact
 	if planCodexSessionStart(row.ClaudeSessionID, ev) == sessionStartNone {
 		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+codexSessionSource(ev)+")")
 	}

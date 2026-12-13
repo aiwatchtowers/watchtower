@@ -29,7 +29,7 @@ func briefTarget(t *testing.T, database *db.DB, wb int64) int64 {
 
 func briefPost(t *testing.T, database *db.DB, wb int64, channel, text string) {
 	t.Helper()
-	_, err := agentbus.Post(t.Context(), database, wb, 0, agentbus.Channel{Name: channel}, text, time.Now())
+	_, err := agentbus.Post(t.Context(), database, wb, 0, agentbus.Channel{Name: channel}, text)
 	require.NoError(t, err)
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -124,7 +123,7 @@ func runWorkbenchChannelPost(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return channelRefused(cmd, err)
 	}
-	id, err := agentbus.Post(ctx, database, channelFlagWorkbench, from, ch, string(b), time.Now())
+	id, err := agentbus.Post(ctx, database, channelFlagWorkbench, from, ch, string(b))
 	if err != nil {
 		return channelRefused(cmd, err)
 	}
