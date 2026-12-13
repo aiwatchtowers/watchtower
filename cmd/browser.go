@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentbrowser"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 )
@@ -51,11 +55,39 @@ func init() {
 	browserCmd.AddCommand(logCmd)
 }
 
-// browserFolders is the install options for every folder of the workbench
-// whose registration is its own: the live folder rows (the home folder when
-// there are none), one per registration place — a folder in a linked
-// worktree registers in its main checkout, shared with the others there.
-func browserFolders(ctx context.Context, database *db.DB, workbenchID int64) ([]devpack.WorkbenchInstallOptions, error) {
+// browserOptions is the browser registration's options for workbench w's
+// folder: the saved command carries the workspace cfg resolved, and the
+// config file when it is not the default one, so the server opens the
+// database this CLI run opened.
+func browserOptions(cfg *config.Config, w *db.Workbench) (devpack.BrowserOptions, error) {
+	o, err := workbenchInstallOptions(w)
+	if err != nil {
+		return devpack.BrowserOptions{}, err
+	}
+	return devpack.BrowserOptions{WorkbenchInstallOptions: o, Workspace: cfg.ActiveWorkspace, Config: browserConfigArg()}, nil
+}
+
+// browserConfigArg is --config as an absolute path, "" when it is the
+// default config file (the server finds that one by itself).
+func browserConfigArg() string {
+	abs := func(p string) string {
+		if a, err := filepath.Abs(p); err == nil {
+			return filepath.Clean(a)
+		}
+		return p
+	}
+	if flagConfig == "" || abs(flagConfig) == abs(defaultConfigPath()) {
+		return ""
+	}
+	return abs(flagConfig)
+}
+
+// browserFolders is the options for every folder of the workbench whose
+// registration is its own: the live folder rows (the home folder when
+// there are none), one per registration place (devpack.BrowserPlace) — a
+// folder in a linked worktree registers in its main checkout, shared with
+// the others there.
+func browserFolders(ctx context.Context, cfg *config.Config, database *db.DB, workbenchID int64) ([]devpack.BrowserOptions, error) {
 	if workbenchID <= 0 {
 		return nil, errors.New("--workbench N is required (a workbench id)")
 	}
@@ -63,7 +95,7 @@ func browserFolders(ctx context.Context, database *db.DB, workbenchID int64) ([]
 	if err != nil {
 		return nil, fmt.Errorf("workbench %d: %w", workbenchID, err)
 	}
-	base, err := workbenchInstallOptions(w)
+	base, err := browserOptions(cfg, w)
 	if err != nil {
 		return nil, err
 	}
@@ -78,14 +110,11 @@ func browserFolders(ctx context.Context, database *db.DB, workbenchID int64) ([]
 			paths = append(paths, r.FolderPath)
 		}
 	}
-	var out []devpack.WorkbenchInstallOptions
+	var out []devpack.BrowserOptions
 	var seen []string
 	for _, p := range paths {
-		place := p
-		if main, linked := devpack.MainCheckout(p); linked {
-			place = main
-		}
-		if containsFold(seen, place) {
+		place := devpack.BrowserPlace(p)
+		if slices.Contains(seen, place) {
 			continue
 		}
 		seen = append(seen, place)
@@ -96,22 +125,17 @@ func browserFolders(ctx context.Context, database *db.DB, workbenchID int64) ([]
 	return out, nil
 }
 
-func containsFold(list []string, s string) bool {
-	for _, x := range list {
-		if strings.EqualFold(x, s) {
-			return true
-		}
-	}
-	return false
-}
-
 // openBrowserFolders opens the database and lists the workbench's folders.
-func openBrowserFolders(cmd *cobra.Command) (*db.DB, []devpack.WorkbenchInstallOptions, error) {
-	database, err := openDBFromConfig()
+func openBrowserFolders(cmd *cobra.Command) (*db.DB, []devpack.BrowserOptions, error) {
+	cfg, err := workspaceConfigFromFlags()
 	if err != nil {
 		return nil, nil, err
 	}
-	folders, err := browserFolders(cmd.Context(), database, flagBrowserWorkbench)
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening database: %w", err)
+	}
+	folders, err := browserFolders(cmd.Context(), cfg, database, flagBrowserWorkbench)
 	if err != nil {
 		_ = database.Close()
 		return nil, nil, err
@@ -119,12 +143,25 @@ func openBrowserFolders(cmd *cobra.Command) (*db.DB, []devpack.WorkbenchInstallO
 	return database, folders, nil
 }
 
+// refuseBrowserUnderAgent is refuseUnderAgent's check (AGENT-07's markers)
+// with the browser's own words: the opt-in is the owner's, made from a
+// plain Terminal (the Desktop has no browser switch).
+func refuseBrowserUnderAgent() error {
+	for _, name := range agentEnvMarkers {
+		if os.Getenv(name) != "" {
+			return fmt.Errorf("refusing to enable the agent browser under an AI agent (%s is set): the owner turns it on — run `watchtower browser enable` from a plain Terminal", name)
+		}
+	}
+	return nil
+}
+
 // runBrowserEnable registers the server in each folder. Every folder is
 // tried; the failures come back joined, so a non-zero exit names each one.
-// The opt-in is the owner's: refused under an AI agent (AGENT-07's markers),
-// so a session cannot give itself the browser. Disable stays open.
+// A place bound to another workbench is refused, never replaced. The
+// opt-in is the owner's: refused under an AI agent, so a session cannot
+// give itself the browser. Disable stays open.
 func runBrowserEnable(cmd *cobra.Command, _ []string) error {
-	if err := refuseUnderAgent("enable the agent browser"); err != nil {
+	if err := refuseBrowserUnderAgent(); err != nil {
 		return err
 	}
 	database, folders, err := openBrowserFolders(cmd)
@@ -149,8 +186,9 @@ func runBrowserEnable(cmd *cobra.Command, _ []string) error {
 	return errors.Join(errs...)
 }
 
-// runBrowserDisable removes the server's registration from each folder;
-// a folder without one is reported, not an error.
+// runBrowserDisable removes this workbench's registration from each
+// folder's place; a place without one, or bound to another workbench, is
+// reported, not an error.
 func runBrowserDisable(cmd *cobra.Command, _ []string) error {
 	database, folders, err := openBrowserFolders(cmd)
 	if err != nil {
@@ -160,14 +198,16 @@ func runBrowserDisable(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	var errs []error
 	for _, o := range folders {
-		removed, err := devpack.UnregisterBrowserMCP(cmd.Context(), o)
+		b, removed, err := devpack.UnregisterBrowserMCP(cmd.Context(), o)
 		switch {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", o.Folder, err))
 		case removed:
-			fmt.Fprintf(out, "removed %s from %s\n", devpack.BrowserMCPServerName, o.Folder)
+			fmt.Fprintf(out, "removed %s from %s\n", devpack.BrowserMCPServerName, b.Place)
+		case b.Registered:
+			fmt.Fprintf(out, "%s: %s there serves workbench %d, left alone\n", b.Place, devpack.BrowserMCPServerName, b.WorkbenchID)
 		default:
-			fmt.Fprintf(out, "%s: not registered\n", o.Folder)
+			fmt.Fprintf(out, "%s: not registered\n", b.Place)
 		}
 	}
 	return errors.Join(errs...)
@@ -184,18 +224,30 @@ func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	var errs []error
 	for _, o := range folders {
-		on, err := devpack.BrowserMCPRegistered(cmd.Context(), o)
+		b, err := devpack.ReadBrowserBinding(cmd.Context(), o)
 		switch {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", o.Folder, err))
-		case on:
-			fmt.Fprintf(out, "%s: registered\n", o.Folder)
+		case !b.Registered:
+			fmt.Fprintf(out, "%s: not registered\n", b.Place)
+		case !b.Known:
+			fmt.Fprintf(out, "%s: registered, but whose it is cannot be read\n", b.Place)
+		case b.WorkbenchID != o.WorkbenchID || b.Workspace != o.Workspace || b.Config != o.Config:
+			fmt.Fprintf(out, "%s: registered for workbench %d%s, not this one\n", b.Place, b.WorkbenchID, workspaceNote(b.Workspace, o.Workspace))
 		default:
-			fmt.Fprintf(out, "%s: not registered\n", o.Folder)
+			fmt.Fprintf(out, "%s: registered\n", b.Place)
 		}
 	}
 	printBrowserRequirements(cmd.Context(), out)
 	return errors.Join(errs...)
+}
+
+// workspaceNote names the binding's workspace when it is not this run's.
+func workspaceNote(bound, mine string) string {
+	if bound == mine {
+		return ""
+	}
+	return fmt.Sprintf(" (workspace %q)", bound)
 }
 
 func printBrowserRequirements(ctx context.Context, out io.Writer) {

@@ -77,6 +77,13 @@ func mcpPreRun(cmd *cobra.Command, args []string) error {
 		// schema hook either.
 		return checkMCPConnectFlags(cmd)
 	}
+	if mcpFlagBrowser {
+		// Before the schema hook: a refused flag set never opens or
+		// migrates the database.
+		if err := checkMCPBrowserCmd(cmd); err != nil {
+			return err
+		}
+	}
 	return ensureSchemaFormat(cmd, args)
 }
 
@@ -663,9 +670,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return runMCPConnect(cmd.Context(), mcpFlagConnect, os.Getenv)
 	}
 	if mcpFlagBrowser {
-		var changed []string
-		cmd.LocalNonPersistentFlags().Visit(func(f *pflag.Flag) { changed = append(changed, f.Name) })
-		if err := checkMCPBrowserFlags(changed, mcpFlagWorkbench); err != nil {
+		if err := checkMCPBrowserCmd(cmd); err != nil {
 			return err
 		}
 	}

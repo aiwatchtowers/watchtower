@@ -14,12 +14,12 @@ Claude Code session ──stdio──▶ watchtower mcp --browser --workbench N 
 
 - **Server.** `watchtower mcp --browser --workbench N` is its own MCP server, named `watchtower-browser`. It is not part of `watchtower mcp --workbench` and not in `internal/tools`' registry, so the workbench server's tool list and its guards are untouched. It accepts only `--workbench` (and the global `--db-path`); any other `mcp` flag is refused before the database opens. Process role `mcp:browser` (`cmd/process_role.go`), surface `workbench` for lock metrics.
 - **Lifetime.** The server reads the calling terminal session (`terminalSessionID`, the same lookup `mcp --workbench` uses), makes a held output dir `$TMPDIR/wt-browser-out-*` (`fsutil.HoldTempHome`), serves stdio, and on exit calls `Server.Close` (ends the grant, stops the browser, withdraws an open sign-in ask, clears result files) before it removes the dir and before the database closes.
-- **Opt-in.** `watchtower browser enable --workbench N` registers the server in every live folder of the workbench (`claude mcp add --scope local watchtower-browser -- <bin> mcp --browser --workbench N`, through `internal/devpack.RegisterBrowserMCP`). A linked worktree registers in its main checkout, the rule `registerWorkbenchMCP` follows; folders that share a main checkout get one registration. Enable is idempotent (remove-if-present, then add). `disable` removes only `watchtower-browser`. `status` names each folder's state and the missing requirements (Node.js 20+, npx, Google Chrome). Nothing is registered by default, and `InstallWorkbench` never registers it. `enable` is refused under an agent (AGENT-07 markers): the owner turns the browser on.
+- **Opt-in.** `watchtower browser enable --workbench N` registers the server in every live folder of the workbench (`claude mcp add --scope local watchtower-browser -- <bin> mcp --browser --workbench N --workspace W [--config C]`, through `internal/devpack.RegisterBrowserMCP`; the workspace and a non-default config the CLI resolved ride along, so the server opens the same database). A linked worktree registers in its main checkout (`devpack.BrowserPlace`; with a relative `CLAUDE_CONFIG_DIR` the CLI keys each folder by itself, and so does the place); folders that share a place get one registration. One place holds one binding: whose it is comes from the saved command line in the Claude config (`projects[place].mcpServers`), and `enable` for another workbench, workspace or config is refused naming the bound workbench and the `disable` to run first. A binding that cannot be read (no readable config, or a command line that is not ours) fails closed: `enable`/`disable` refuse and print the `claude mcp remove` to run by hand. Enable is idempotent (its own entry is removed, then added). `disable` removes only this workbench's `watchtower-browser` and prints the place it removed it from; another workbench's is left and named. `status` reports per place: not registered, registered, registered for another workbench (named), or unreadable. The uninstall path (folder remove, workbench delete, merge, stale reinstall: `removeWorkbenchInstall`) also takes the folder's entry when it is this workbench's and no other live folder of the workbench in the same place still has the workbench's `SessionStart` hook; an unreadable binding is left there silently. `status` names each folder's state and the missing requirements (Node.js 20+, npx, Google Chrome). Nothing is registered by default, and `InstallWorkbench` never registers it. `enable` is refused under an agent (AGENT-07 markers): the owner turns the browser on.
 - **Audit.** `watchtower browser log --session N` prints the session's `browser_audit` rows: time, tool, host, bytes out, ok. No ids, no URLs, no page text.
 
 ## Tools
 
-`browser_open(domains, reason)`, `browser_navigate`, `browser_read`, `browser_table`, `browser_find`, `browser_snapshot`, `browser_changes`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_select`, `browser_press`, `browser_wait_for`, `browser_network` (`static` keeps images/fonts/css), `browser_dialog`, `browser_eval`, `browser_screenshot`, `browser_login(domain)`, `browser_close(save_logins)`. The serialized list stays under the 3k-token budget (`internal/agentbrowser` tools test). Large results go to a file in the output dir; the tool returns its path, size and the first 2 000 chars. Every text result is wrapped in a page-content marker (prompt injection, epic #551).
+`browser_open(domains, reason)`, `browser_navigate`, `browser_read`, `browser_table`, `browser_find`, `browser_snapshot`, `browser_changes`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_select`, `browser_press`, `browser_wait_for`, `browser_network` (xhr/fetch by default; `static` asks the child for the rest too, but images, fonts, CSS and analytics are always left out), `browser_dialog`, `browser_eval`, `browser_screenshot`, `browser_login(domain)`, `browser_close(save_logins)`. The serialized list stays under the 3k-token budget (`internal/agentbrowser` tools test). Large results go to a file in the output dir; the tool returns its path, size and the first 2 000 chars. Every text result is wrapped in a page-content marker (prompt injection, epic #551).
 
 ## Grant
 
@@ -41,28 +41,32 @@ Registrable domain plus subdomains; IP addresses refused; default ports only. `-
 | grant answer | the owner (Mac, phone) | Watchman paths refuse; a Watchman answer that lands anyway is rejected by the reader |
 | `browser_grants` row | the server instance that filed it | none |
 | `browser_audit` | the browser server, append only | none |
-| folder registration | `browser enable` / `disable` | two enables leave one identical entry |
+| folder registration | `browser enable` / `disable`, the uninstall path | two enables leave one identical entry; one binding per place, another workbench's is never replaced or removed |
 | `wt-browser-out-*` dir | its server only | the sweep skips it while held |
 
 ## Failure modes of the wiring
 
 | Path | Failure | Behaviour | Test |
 |---|---|---|---|
-| `mcp --browser` | no `--workbench`, or another `mcp` flag | refused before the DB opens | `cmd` `TestBrowserMCPFlags` |
+| `mcp --browser` | no `--workbench`, or another `mcp` flag | refused in `mcpPreRun`, before the schema hook opens the DB | `cmd` `TestBrowserMCPFlags`, `TestBrowserMCPFlagsRefusedBeforeTheDatabase` |
 | `mcp --browser` | unknown workbench | error, no output dir made | `TestBrowserMCPServeRefusesAMissingWorkbench` |
-| `mcp --browser` | not inside a terminal session | serves; `browser_open` errors (no session to bind a grant to) | `TestBrowserMCPServeWithoutASessionStillServes` |
+| `mcp --browser` | not inside a terminal session | serves; `browser_open` errors (no session to bind a grant to); stderr says why | `TestBrowserMCPServeWithoutASessionStillServes` |
+| `mcp --browser` | SIGTERM / SIGINT | serve runs under `notifyShutdownContext`: the context ends, `Server.Close` runs, the dir goes | `TestBrowserMCPServeEndsOnShutdown` |
 | `mcp --browser` | host closes stdio | `Server.Close`, dir removed, DB closed after | `TestBrowserMCPServeListsToolsAuditsAndCleansUp` |
 | `mcp --browser` | server SIGKILLed | the child exits on stdin EOF; the unheld dir and state file are swept | `fsutil` `TestSweepStaleTemp_RemovesBrowserOutDirsUnlessHeld`, T2 child tests |
 | a tool call | arguments not a JSON object | error result, nothing runs, no audit row | `TestBrowserMCPServeNonObjectArgumentsAreAnError` |
 | `browser enable` | `claude` not on PATH | error naming the command to run by hand | `TestBrowserEnableClaudeMissingFails`, devpack `TestBrowserMCP_ClaudeMissingNamesTheManualCommand` |
-| `browser enable` | one folder fails | others still registered, the error names the folder, exit non-zero | joined errors in `runBrowserEnable` |
+| `browser enable` | one folder fails | others still registered, the error names the folder, exit non-zero, no "New agent sessions" or requirements lines | `TestBrowserEnablePartialFailure` |
+| `browser enable` | the place is bound to another workbench | refused, naming it and its `disable` | `TestBrowserSecondWorkbenchOnTheSameMainCheckout`, devpack `TestBrowserMCP_AnotherWorkbenchsBindingIsNeverReplacedOrRemoved` |
+| `browser enable` / `disable` | binding unreadable | refused with the manual `claude mcp remove` | devpack `TestBrowserMCP_UnknownBindingFailsClosed` |
+| folder remove / workbench delete | the entry is another workbench's, or another live folder still needs it | left | `TestPROJ02_UninstallRemovesOnlyItsOwnBrowserEntry`, devpack `TestBrowserMCP_RemoveForFolder` |
 | `browser status` | Node, npx or Chrome missing | named, exit 0 | `TestBrowserStatusNamesMissingRequirements` |
 
 The engine's own failure paths (child crash and restart, grant, redirect, sign-in, import, busy DB at save) are in the spec's "Failure paths" table, tested in T1–T5.
 
 ## v1 limits
 
-Claude Code only (Codex MCP config is a follow-up); no MDM key to forbid it; no Desktop screen for saved logins; no Safari import; not on the phone. A linked worktree's registration lives in its main checkout, shared by every worktree of that repository. Sessions already running need a restart to see the tools. Imported cookies may be rejected by device-bound sessions or anti-bot checks; `browser_login` is the way out.
+Claude Code only (Codex MCP config is a follow-up); no MDM key to forbid it; no Desktop screen for saved logins; no Safari import; not on the phone. A linked worktree's registration lives in its main checkout, shared by every worktree of that repository, so one workbench per repository has the browser. The binding is read from Claude Code's config file format; an unreadable one is left in place by the uninstall path. Sessions already running need a restart to see the tools. Imported cookies may be rejected by device-bound sessions or anti-bot checks; `browser_login` is the way out.
 
 ## Smoke: tokens against the spike
 

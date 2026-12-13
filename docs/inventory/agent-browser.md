@@ -48,7 +48,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** Every browser tool call writes one `browser_audit` row (`session_id`, the grant's `ask_id`, `tool`, `host`, `bytes_out`, `ok`, `created_at`). No page text, no URL path or query string, no cookie lands in the row or in the server's logs. `watchtower browser log --session N` prints time, tool, host, bytes and ok, nothing else.
+**Observable:** Every browser tool call writes one `browser_audit` row (one exception: a call whose arguments are not a JSON object is refused before dispatch and writes no row) (`session_id`, the grant's `ask_id`, `tool`, `host`, `bytes_out`, `ok`, `created_at`). No page text, no URL path or query string, no cookie lands in the row or in the server's logs. `watchtower browser log --session N` prints time, tool, host, bytes and ok, nothing else.
 
 **Why locked:** The audit log is how the owner sees what an agent did inside the allowlist (the accepted risk of D4); the database and logs can travel in support bundles (FILES-01).
 
@@ -56,6 +56,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/agentbrowser/session_test.go::TestBROWSER03_OneAuditRowPerCallNoContent`
 - `internal/agentbrowser/session_test.go::TestFILES01_AgentBrowser`
 - `cmd/browser_test.go::TestBrowserLogPrintsAuditRowsOnly`
+- `cmd/mcp_browser_test.go::TestBrowserMCPServeNonObjectArgumentsAreAnError` (the exception)
 
 **Locked since:** 2026-12-13
 

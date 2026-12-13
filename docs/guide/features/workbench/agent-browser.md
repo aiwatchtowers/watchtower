@@ -19,7 +19,7 @@ Every run starts with an ask: the agent names the domains and the reason. You pi
 
 Dismiss the ask to refuse. To change the domains, write them in **Other**, one per line. A domain covers its subdomains: `example.com` also grants `app.example.com`.
 
-The agent can open only the granted domains. A page that redirects elsewhere is closed, and the agent gets an error naming the site. The access ends with the session or when the agent closes the browser; the next run asks again. Watchman never answers this ask for you.
+The agent can open only the granted domains. A page that redirects elsewhere is left blank, and the agent gets an error naming the site. The access ends with the session or when the agent closes the browser; the next run asks again. Watchman never answers this ask for you.
 
 When a site needs a sign-in, the agent can open a visible window and file an ask **Sign in to example.com in the window, then press Done**. Sign in there and answer **Done**; the browser saves that login for later runs.
 
@@ -42,12 +42,16 @@ since: next
 
 To see what the agent did, run `watchtower browser log --session N` with the session's number. It lists each call: time, tool, site, bytes returned and whether it worked. It never shows page text.
 
-To turn the browser off, run `watchtower browser disable --workbench N`.
+To turn the browser off, run `watchtower browser disable --workbench N`. Removing a folder or deleting the workbench turns it off there too.
+
+Worktrees of one repository share one browser registration, so only one workbench of that repository can have the browser at a time.
 
 ## When it's empty or wrong
 
 - **The agent has no browser tools.** Run `watchtower browser status --workbench N`. A folder that says "not registered" needs `enable`. A session started before `enable` needs a restart.
 - **"need Node.js 20 or newer" or "need Google Chrome".** Install what the error names; `status` lists every missing one.
+- **`enable` refuses under an AI agent.** Only you turn the browser on: run the command from a plain Terminal, not from an agent session.
+- **`enable` says the registration serves another workbench.** Another workbench of the same repository has the browser. Run the `disable` command it prints, then `enable` again.
 - **`enable` says the `claude` command is missing.** It prints the command to run yourself in that folder.
 - **The agent says it waits for an ask.** Answer the ask on the Mac or the phone.
 - **A site shows a login page after a cookie import.** Some sites reject copied cookies. Let the agent open the sign-in window and sign in there.

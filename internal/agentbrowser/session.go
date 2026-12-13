@@ -39,6 +39,10 @@ type Config struct {
 	Home string
 	// Logger gets ids and sizes only; nil discards.
 	Logger *log.Logger
+	// Requirements checks Node and Chrome before a browser opens; nil is
+	// CheckRequirements (a login shell, `node --version`, the Chrome
+	// probe). Hosts' tests pass a fake.
+	Requirements func(ctx context.Context) error
 }
 
 // keychainDeadline bounds a cookie import: the Keychain prompt waits for
@@ -125,8 +129,11 @@ func NewServer(cfg Config) (*Server, error) {
 	life, stopLife := context.WithCancel(context.Background())
 	s := &Server{
 		cfg: cfg, instance: hex.EncodeToString(id[:]), logger: logger,
-		now: time.Now, requirements: CheckRequirements, keychain: SecurityKeychain(),
+		now: time.Now, requirements: cfg.Requirements, keychain: SecurityKeychain(),
 		life: life, stopLife: stopLife, ended: map[int64]bool{},
+	}
+	if s.requirements == nil {
+		s.requirements = CheckRequirements
 	}
 	s.importChrome = func(ctx context.Context, kc Keychain, domains []string) (StorageState, error) {
 		return ImportChrome(ctx, ChromeDir(cfg.Home), kc, domains)

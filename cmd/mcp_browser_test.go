@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -115,8 +117,15 @@ func TestBrowserMCPServeRefusesAMissingWorkbench(t *testing.T) {
 	assert.Empty(t, dirs, "no output dir for a refused start")
 }
 
+// Without a session the server still serves; browser_open refuses with the
+// session text, and stderr says why. The requirements are the host's fake:
+// no login shell, node or Chrome probe runs (fix round 1, item 2).
 func TestBrowserMCPServeWithoutASessionStillServes(t *testing.T) {
 	database, wb, _, _ := browserServerFixture(t)
+	checks := 0
+	prev := browserRequirements
+	browserRequirements = func(context.Context) error { checks++; return nil }
+	t.Cleanup(func() { browserRequirements = prev })
 	var stderr bytes.Buffer
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
@@ -129,8 +138,86 @@ func TestBrowserMCPServeWithoutASessionStillServes(t *testing.T) {
 		Arguments: map[string]any{"domains": []string{"example.com"}, "reason": "docs"}})
 	require.NoError(t, err)
 	assert.True(t, res.IsError, "browser_open refuses outside a terminal session")
+	assert.Contains(t, textOf(res), "no terminal session")
+	assert.Equal(t, 1, checks, "the requirements go through the host's seam")
 	require.NoError(t, cs.Close())
 	require.NoError(t, <-done)
+	assert.Contains(t, stderr.String(), "no terminal session of workbench "+strconv.FormatInt(wb, 10))
+	assert.Contains(t, stderr.String(), "the browser will not open")
+}
+
+// A refused flag set is refused before the schema hook: no database is
+// opened or created (item 3). The root's --workspace and --config are not
+// mcp flags and pass.
+func TestBrowserMCPFlagsRefusedBeforeTheDatabase(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "never.db")
+	// A config with an old schema format: the schema hook would rewrite it
+	// (and upgrade the database); a refusal before the hook leaves it.
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	const configText = "active_workspace: test\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600))
+	prevConfig := flagConfig
+	flagConfig = configPath
+	t.Cleanup(func() { flagConfig = prevConfig })
+	for _, extra := range [][]string{{"--chat"}, {"--surface", "main"}, {"--agent", "codex"}} {
+		args := append([]string{"mcp", "--browser", "--workbench", "1", "--db-path", dbPath}, extra...)
+		_, _, err := runRootCmd(t, []*cobra.Command{mcpCmd}, args...)
+		require.ErrorContains(t, err, "drop "+extra[0], extra)
+		_, statErr := os.Stat(dbPath)
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "no database is opened")
+		got, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+		assert.Equal(t, configText, string(got), "the schema hook did not run")
+	}
+	_, _, err := runRootCmd(t, []*cobra.Command{mcpCmd}, "mcp", "--browser", "--db-path", dbPath)
+	require.ErrorContains(t, err, "--browser needs --workbench")
+
+	_, _, err = runRootCmd(t, []*cobra.Command{mcpCmd}, "mcp", "--browser", "--workbench", "1", "--workspace", "acme", "--db-path", dbPath)
+	if err != nil {
+		assert.NotContains(t, err.Error(), "drop", "the persistent workspace flag goes with --browser")
+	}
+}
+
+// SIGINT/SIGTERM end the serve context (mcpBrowserShutdown), and the server
+// is closed on the way out: its output dir goes (item 7). The fake hook
+// stands in for the signal.
+func TestBrowserMCPServeEndsOnShutdown(t *testing.T) {
+	database, wb, _, getenv := browserServerFixture(t)
+	var mu sync.Mutex
+	var signal context.CancelFunc
+	prev := mcpBrowserShutdown
+	mcpBrowserShutdown = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(ctx)
+		mu.Lock()
+		signal = cancel
+		mu.Unlock()
+		return ctx, cancel
+	}
+	t.Cleanup(func() { mcpBrowserShutdown = prev })
+	st, ct := mcpsdk.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() { done <- serveMCPBrowser(context.Background(), database, wb, getenv, st, &bytes.Buffer{}) }()
+	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() })
+	_, err = cs.ListTools(context.Background(), nil)
+	require.NoError(t, err)
+	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), fsutil.BrowserOutDirPrefix+"*"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+
+	mu.Lock()
+	stop := signal
+	mu.Unlock()
+	if !assert.NotNil(t, stop, "the serve context goes through the shutdown hook") {
+		_ = cs.Close()
+		<-done
+		return
+	}
+	stop()
+	<-done
+	_, err = os.Stat(dirs[0])
+	assert.True(t, os.IsNotExist(err), "the server closed and its output dir went")
 }
 
 func TestBrowserMCPServeNonObjectArgumentsAreAnError(t *testing.T) {

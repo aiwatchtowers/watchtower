@@ -60,7 +60,7 @@ Target: the whole schema under 3k tokens (guard test on the serialized tool list
 | `browser_snapshot(scope_ref?, depth?)` | the subtree under a ref (default: interactive elements only) | same, filtered in Go |
 | `browser_changes()` | what changed in the snapshot since the previous call (added/removed lines) | Go line diff over the snapshot text |
 | `browser_click/type/fill_form/select/press/wait_for` | passthrough, then URL + outline delta | child tools unchanged |
-| `browser_network(url_contains?, static=false, body=false, max=20)` | matching requests; body on request, cut at 64 KB | child network tools; images/fonts/css/analytics dropped unless `static` is set |
+| `browser_network(url_contains?, static=false, body=false, max=20)` | matching requests; body on request, cut at 64 KB | child network tools; xhr/fetch by default, `static` passes the child's `static` flag for the other requests; images/fonts/css/analytics are always dropped |
 | `browser_dialog(accept, prompt_text?)` | answers a JavaScript dialog the page opened | child `browser_handle_dialog` |
 | `browser_eval(js)` | the JSON result | child evaluate |
 | `browser_screenshot(selector?)` | an image, only when asked | child screenshot |
