@@ -132,7 +132,7 @@ struct InstalledRecoveryCLI: RecoveryCLI {
 
     private func runner() throws -> RecoveryCLIRunner {
         guard let runner = RecoveryCLIRunner.makeDefault() else {
-            throw RecoveryCLIError.launch("Watchtower couldn't run its watchtower command: it was not found.")
+            throw RecoveryCLIError.launch(DatabaseKeyCopy.recoveryCLINotFound)
         }
         return runner
     }

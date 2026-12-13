@@ -123,4 +123,8 @@ package enum DatabaseKeyCopy {
     package static let copiedButton = "Copied"
     package static let doneButton = "Done"
     package static let closeButton = "Close"
+    /// The Prepare sheet's and the Forget confirm's sentence when no
+    /// `watchtower` binary is found (not in §8.1: a launch failure, shown
+    /// like the CLI's own sentences).
+    package static let recoveryCLINotFound = "Watchtower couldn't run its watchtower command: it was not found."
 }
