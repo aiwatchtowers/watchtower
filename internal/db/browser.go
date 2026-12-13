@@ -260,6 +260,29 @@ func (db *DB) IsBrowserGrantAsk(ctx context.Context, askID int64) (bool, error) 
 	return true, nil
 }
 
+// BrowserDomain is d keyed the way browser_logins and browser_grants store
+// it (browserDomain): the agent browser matches hosts against a grant in
+// the same form.
+func BrowserDomain(d string) (string, error) { return browserDomain(d) }
+
+// AskAnsweredByWatchman reports whether Watchman, not the owner, wrote ask
+// askID's answer: the project's Watchman chat answered it
+// (orchestrator_answers), or the twin did (its journal's authorship rule,
+// wmTwinAnswered, or a done item that answered it). The agent browser
+// honours a grant only from the owner's own answer (BROWSER-04), so a
+// caller treats an error as "Watchman's" too.
+func (db *DB) AskAnsweredByWatchman(ctx context.Context, askID int64) (bool, error) {
+	var yes bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_asks q WHERE q.id = ? AND (`+
+		wmOrchestratorAnswered("q")+` OR `+wmTwinAnswered("q")+` OR EXISTS (SELECT 1 FROM watchman_items w
+			WHERE w.ref_kind = 'ask' AND w.ref_id = q.id AND w.kind != 'handover' AND w.state = 'done' AND w.outcome = 'answered')))`,
+		askID).Scan(&yes)
+	if err != nil {
+		return false, fmt.Errorf("reading who answered ask #%d: %w", askID, err)
+	}
+	return yes, nil
+}
+
 // BrowserAuditRow is one agent browser tool call: ids and sizes only, never
 // page text or a URL's query string. AskID is 0 for a call outside a grant.
 type BrowserAuditRow struct {

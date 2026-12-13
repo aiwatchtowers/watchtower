@@ -62,11 +62,16 @@ type Layer struct {
 	// holdScratch tells the session which scratch file a read is in
 	// flight on ("" once removed), so its stop sweep spares it.
 	holdScratch func(name string)
+	// allowed is the grant's URL check (urlAllowed over its domains); nil
+	// checks nothing (the layer on its own, in tests). See enforceGrant.
+	allowed func(raw string) bool
 
 	mu       sync.Mutex // held for a whole handler
 	url      string
 	tabURLs  []string
+	current  int  // the current tab's index in tabURLs, -1 when unknown
 	touched  bool // the running handler reached the child since the last probe
+	probed   bool // the running handler read the tab list
 	outline  *outline
 	snapshot string
 	haveSnap bool
@@ -85,7 +90,7 @@ func newLayer(c caller, dir string, logger *log.Logger) *Layer {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}}
+	return &Layer{c: c, dir: dir, logger: logger, nonce: newNonce, maxFile: maxChildFile, holdScratch: func(string) {}, current: -1}
 }
 
 // PageURL is the current tab's URL, as the browser itself reports it
@@ -140,22 +145,34 @@ func newTool(name, desc string, properties props, required []string, h handler) 
 			defer l.mu.Unlock()
 			defer func() {
 				if p := recover(); p != nil {
-					l.url, l.tabURLs = "", nil // the browser's place is unknown
+					l.url, l.tabURLs, l.current = "", nil, -1 // the browser's place is unknown
 					panic(p)
 				}
 			}()
-			l.touched = false
+			l.touched, l.probed = false, false
 			res, err := h(l, ctx, args)
 			var cr *childRefusal
 			var pf *pageFault
 			refused := errors.As(err, &cr) || errors.As(err, &pf)
 			if err != nil && !refused {
-				l.url, l.tabURLs = "", nil // the session failed: the browser's place is unknown
+				l.url, l.tabURLs, l.current = "", nil, -1 // the session failed: the browser's place is unknown
 				return nil, err
 			}
 			if l.touched {
 				if err := l.probeURL(ctx); err != nil {
 					return nil, err
+				}
+			}
+			if l.probed {
+				// Every tab against the grant, after every tool that
+				// reached the child: its result wins over the tool's.
+				off, err := l.enforceGrant(ctx)
+				if err != nil {
+					l.url, l.tabURLs, l.current = "", nil, -1
+					return nil, err
+				}
+				if off != nil {
+					return off, nil
 				}
 			}
 			switch {
@@ -220,6 +237,8 @@ func Tools() []Tool {
 			props{"key": str}, []string{"key"}, passthrough("browser_press_key", nil)),
 		newTool("browser_wait_for", "Wait for text to appear or go, or for time seconds (at most 30)."+passthroughNote,
 			props{"text": str, "textGone": str, "time": props{"type": "number"}}, nil, passthrough("browser_wait_for", clampWait)),
+		newTool("browser_dialog", "Accept or dismiss the open dialog (alert, confirm, prompt); prompt_text answers a prompt."+passthroughNote,
+			props{"accept": boolean, "prompt_text": str}, []string{"accept"}, passthrough("browser_handle_dialog", dialogArgs)),
 		newTool("browser_network", "Requests since the page loaded: xhr/fetch, static adds the rest (no finer type filter). Images, fonts, CSS and analytics left out. body adds each response body, cut at 64 KB.",
 			props{"url_contains": str, "static": boolean, "body": boolean, "max": integer}, nil, (*Layer).network),
 		newTool("browser_eval", "Run JavaScript in the page (an expression or () => ...); returns its JSON result.",
@@ -250,9 +269,9 @@ func (l *Layer) call(ctx context.Context, tool string, args map[string]any) (*mc
 // nil) when the list is refused or cannot be read. Only a session error
 // is returned (and leaves them unknown too).
 func (l *Layer) probeURL(ctx context.Context) error {
-	l.url, l.tabURLs = "", nil
+	l.url, l.tabURLs, l.current = "", nil, -1
 	res, err := l.call(ctx, "browser_tabs", map[string]any{"action": "list"})
-	l.touched = false
+	l.touched, l.probed = false, true
 	var cr *childRefusal
 	if errors.As(err, &cr) {
 		l.logf("tab list refused (%d bytes): URL unknown", len(cr.text))
@@ -261,7 +280,10 @@ func (l *Layer) probeURL(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	l.url, l.tabURLs = parseTabs(resultText(res))
+	l.current, l.tabURLs = parseTabList(resultText(res))
+	if l.current >= 0 {
+		l.url = l.tabURLs[l.current]
+	}
 	if l.url == "" {
 		l.logf("tab list named no single current tab with a URL (%d tabs): URL unknown", len(l.tabURLs))
 	}
@@ -280,28 +302,38 @@ var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
 // the URL must be absolute. urls has one entry per tab, "" when unknown;
 // current is the one current tab's URL, "" unless exactly one is marked.
 func parseTabs(text string) (current string, urls []string) {
+	i, urls := parseTabList(text)
+	if i >= 0 {
+		current = urls[i]
+	}
+	return current, urls
+}
+
+// parseTabList is parseTabs with the current tab's index (its position in
+// urls, -1 unless exactly one is marked).
+func parseTabList(text string) (current int, urls []string) {
 	body, ok := strings.CutPrefix(text, "### Result\n")
 	if !ok {
-		return "", nil
+		return -1, nil
 	}
 	if i := strings.Index(body, "\n### "); i >= 0 {
 		body = body[:i]
 	}
+	current = -1
 	currents := 0
 	for _, line := range strings.Split(body, "\n") {
 		m := tabLine.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
-		u := tabURL(strings.TrimSuffix(line, " [crashed]"))
-		urls = append(urls, u)
+		urls = append(urls, tabURL(strings.TrimSuffix(line, " [crashed]")))
 		if m[1] != "" {
 			currents++
-			current = u
+			current = len(urls) - 1
 		}
 	}
 	if currents != 1 {
-		current = ""
+		current = -1
 	}
 	return current, urls
 }
@@ -364,11 +396,12 @@ func (l *Layer) childFile(ctx context.Context, tool string, args map[string]any,
 	}
 	data, size, err := readChildFile(name, limit)
 	missing := errors.Is(err, fs.ErrNotExist)
-	if missing || (err == nil && size == 0) {
+	if missing || (err == nil && size == 0 && tool == "browser_snapshot") {
 		// A dialog or file chooser that opened during the tool cut it
 		// short: the reply carries a Modal state section, the file is
-		// missing (or, for a snapshot, written empty).
-		if modal := modalRest(resultText(res)); modal != "" {
+		// missing (or, for a snapshot, written empty). Any other tool's
+		// empty file is its value (an empty body), not a refusal.
+		if modal := modalText(resultText(res)); modal != "" {
 			l.logf("%s cut short by a modal state (%d bytes)", tool, len(modal))
 			return nil, 0, &childRefusal{tool: tool, text: modal, dialog: true}
 		}
@@ -474,6 +507,13 @@ func (l *Layer) navigate(ctx context.Context, args map[string]any) (*mcp.CallToo
 	if u == "" {
 		return toolError("url is required"), nil
 	}
+	if l.allowed != nil {
+		u = navigateURL(u)
+		if !l.allowed(u) {
+			// Refused before the child sees it; the page stays where it is.
+			return toolError(shownHost(u) + " is outside the domains the owner granted; ask for a new grant (browser_close, then browser_open) to go there"), nil
+		}
+	}
 	if _, err := l.call(ctx, NavigateTool, map[string]any{"url": u}); err != nil {
 		return nil, err
 	}
@@ -500,6 +540,16 @@ func clampWait(args map[string]any) map[string]any {
 	return args
 }
 
+// dialogArgs is browser_dialog's arguments as the child's
+// browser_handle_dialog takes them (promptText).
+func dialogArgs(args map[string]any) map[string]any {
+	out := map[string]any{"accept": argBool(args, "accept")}
+	if t, ok := args["prompt_text"].(string); ok {
+		out["promptText"] = t
+	}
+	return out
+}
+
 // passthrough forwards an action's arguments to the child's tool (through
 // adjust when given, else unchanged), then reports the URL, a modal state
 // if one opened and the outline delta.
@@ -512,7 +562,7 @@ func passthrough(childTool string, adjust func(map[string]any) map[string]any) h
 		if err != nil {
 			return nil, err
 		}
-		modal := resultSection(resultText(res), "Modal state")
+		modal := modalText(resultText(res))
 		o, err := l.outlineAfter(ctx, false)
 		if err != nil {
 			return nil, err
@@ -528,44 +578,54 @@ func passthrough(childTool string, adjust func(map[string]any) map[string]any) h
 	}
 }
 
-// modalRest is all of a child result after its first "### Modal state"
-// heading outside a ``` fence, to the end ("" when none): a dialog's
-// message can hold its own "### " lines, so the section is not cut there.
-func modalRest(text string) string {
+// modalEnd is the tail of the child's modal-state line (its
+// renderModalStates: `- ["alert" dialog with message "…"]: can be handled
+// by browser_handle_dialog`, `- [File chooser]: can be handled by …`).
+var modalEnd = regexp.MustCompile(`\]: can be handled by [A-Za-z0-9_]+$`)
+
+// modalText is a child result's Modal state section: the lines after its
+// first "### Modal state" heading outside a ``` fence, through the last
+// line ending like a modal-state line before the next "### " heading that
+// follows one ("" when there is no such section). A dialog's message can
+// hold its own "### " lines, so those are kept; what the child adds after
+// the section (### Snapshot with a scratch link, ### Events) is not. A
+// section with no such line ends at its next "### " heading.
+func modalText(text string) string {
 	lines := strings.Split(text, "\n")
-	fenced := false
+	start, fenced := -1, false
 	for i, line := range lines {
 		if strings.HasPrefix(line, "```") {
 			fenced = !fenced
 		}
 		if !fenced && line == "### Modal state" {
-			return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+			start = i + 1
+			break
 		}
 	}
-	return ""
-}
-
-// resultSection is the body of a child result's first "### <title>"
-// section outside a ``` fence ("" when none).
-func resultSection(text, title string) string {
-	var out []string
-	in, fenced := false, false
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "```") {
-			fenced = !fenced
-		}
-		if !fenced && strings.HasPrefix(line, "### ") {
-			if in {
-				break
-			}
-			in = line == "### "+title
+	if start < 0 {
+		return ""
+	}
+	rest := lines[start:]
+	end := -1
+	for i, line := range rest {
+		if modalEnd.MatchString(line) {
+			end = i + 1
 			continue
 		}
-		if in {
-			out = append(out, line)
+		if end >= 0 && strings.HasPrefix(line, "### ") {
+			break
 		}
 	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	if end < 0 {
+		end = len(rest)
+		for i, line := range rest {
+			if strings.HasPrefix(line, "### ") {
+				end = i
+				break
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(rest[:end], "\n"))
 }
 
 // nonNegative refuses when any of keys is a negative number.

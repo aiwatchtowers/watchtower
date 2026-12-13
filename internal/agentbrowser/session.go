@@ -1,0 +1,666 @@
+package agentbrowser
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/net/publicsuffix"
+
+	"watchtower/internal/db"
+)
+
+// Config is what one browser MCP server needs from its caller.
+type Config struct {
+	DB *db.DB
+	// WorkbenchID and SessionID are the calling terminal session's
+	// workbench and terminal_sessions id (resolved the way
+	// `watchtower mcp --workbench` resolves terminalSessionID). Without a
+	// session browser_open refuses: a grant ask is always bound to one.
+	WorkbenchID int64
+	SessionID   int64
+	// OutputDir is the browser's output dir (required): the tool layer's
+	// result files and scratch, the storage-state exports. The server
+	// clears its result files when the browser closes.
+	OutputDir string
+	// Home is the owner's home directory, where Chrome's and Firefox's
+	// profiles are read for a cookie import; "" is os.UserHomeDir.
+	Home string
+	// Logger gets ids and sizes only; nil discards.
+	Logger *log.Logger
+}
+
+// keychainDeadline bounds a cookie import: the Keychain prompt waits for
+// the owner, and an import that outlives it continues without cookies,
+// like a refusal.
+const keychainDeadline = 60 * time.Second
+
+// browser is a running child as the server drives it: *Session.
+type browser interface {
+	caller
+	ExportState(ctx context.Context) ([]byte, error)
+	Stop()
+}
+
+// Server is one browser MCP server: at most one grant and one headless
+// browser at a time, plus the owner's sign-in window while one is open.
+// Tool calls run one at a time; Close may run during one.
+type Server struct {
+	cfg      Config
+	instance string // a random id of this server process (browser_grants.server_instance)
+	logger   *log.Logger
+
+	// Seams (tests).
+	now           func() time.Time
+	requirements  func(ctx context.Context) error
+	keychain      Keychain
+	importChrome  func(ctx context.Context, kc Keychain, domains []string) (StorageState, error)
+	importFirefox func(ctx context.Context, domains []string) (StorageState, error)
+	base          Options // the child's command and env (tests)
+	launch        func(ctx context.Context, opts Options) (browser, *Layer, error)
+
+	callMu sync.Mutex // one tool call at a time
+
+	mu     sync.Mutex // the fields below; never held across a call or a write
+	closed bool
+	active *activeGrant
+	signin *signinWindow
+	ended  map[int64]bool // grants this server ended (in memory too: a failed write never revives one)
+}
+
+// activeGrant is the running browser of an answered grant.
+type activeGrant struct {
+	askID   int64
+	domains []string
+	b       browser
+	l       *Layer
+}
+
+// NewServer is a browser server for cfg's terminal session, with a fresh
+// server instance id: a grant another instance filed is never honoured.
+func NewServer(cfg Config) (*Server, error) {
+	if cfg.DB == nil || cfg.OutputDir == "" {
+		return nil, errors.New("agentbrowser: a server needs a database and an output dir")
+	}
+	if cfg.Home == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("agentbrowser: the home directory: %w", err)
+		}
+		cfg.Home = home
+	}
+	if err := os.MkdirAll(cfg.OutputDir, 0o700); err != nil {
+		return nil, fmt.Errorf("agentbrowser: the output dir: %w", withoutPath(err))
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	s := &Server{
+		cfg: cfg, instance: hex.EncodeToString(id[:]), logger: logger,
+		now: time.Now, requirements: CheckRequirements, keychain: SecurityKeychain(),
+		ended: map[int64]bool{},
+	}
+	s.importChrome = func(ctx context.Context, kc Keychain, domains []string) (StorageState, error) {
+		return ImportChrome(ctx, ChromeDir(cfg.Home), kc, domains)
+	}
+	s.importFirefox = func(ctx context.Context, domains []string) (StorageState, error) {
+		return ImportFirefox(ctx, FirefoxDir(cfg.Home), domains)
+	}
+	s.launch = func(ctx context.Context, opts Options) (browser, *Layer, error) {
+		b, err := Start(ctx, opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return b, NewLayer(b), nil
+	}
+	return s, nil
+}
+
+func (s *Server) logf(format string, args ...any) {
+	s.logger.Printf("agentbrowser: "+format, args...)
+}
+
+// Session tools the server adds to the curated set.
+const (
+	toolOpen  = "browser_open"
+	toolClose = "browser_close"
+	toolLogin = "browser_login"
+)
+
+// ServerTools is every tool a browser server lists: the session tools,
+// then the curated set.
+func ServerTools() []*mcp.Tool {
+	defs := []*mcp.Tool{
+		{Name: toolOpen, Description: "Ask the owner for a browser on these domains (and subdomains), then call again once they answered: " +
+			"opens a headless browser limited to the granted domains.",
+			InputSchema: map[string]any{"type": "object", "properties": props{"domains": strList, "reason": str},
+				"required": []string{"domains", "reason"}}},
+		{Name: toolLogin, Description: "Open a visible window on a granted domain for the owner to sign in; call again after their answer.",
+			InputSchema: map[string]any{"type": "object", "properties": props{"domain": str}, "required": []string{"domain"}}},
+		{Name: toolClose, Description: "Close the browser and end the grant; save_logins (default true) keeps its cookies for next time.",
+			InputSchema: map[string]any{"type": "object", "properties": props{"save_logins": boolean}}},
+	}
+	for _, t := range Tools() {
+		defs = append(defs, t.Def)
+	}
+	return defs
+}
+
+// Call runs one tool and records its audit row. Every failure the agent
+// can act on is a result with IsError; the server never returns a Go error
+// for a tool call.
+func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mcp.CallToolResult {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	if args == nil {
+		args = map[string]any{}
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return toolError("the browser server is shutting down")
+	}
+	note := s.settleSignin(ctx, false)
+	var res *mcp.CallToolResult
+	var askID int64
+	switch {
+	case name == toolLogin && note != "":
+		// The call after the owner's answer: its outcome, no new window.
+		res, note = textResult(note, false), ""
+		if g := s.current(); g != nil {
+			askID = g.askID
+		}
+	case name == toolOpen:
+		res, askID = s.open(ctx, args)
+	case name == toolClose:
+		res, askID = s.closeTool(ctx, args)
+	case name == toolLogin:
+		res, askID = s.login(ctx, args)
+	default:
+		res, askID = s.curated(ctx, name, args)
+	}
+	if note != "" {
+		res.Content = append([]mcp.Content{&mcp.TextContent{Text: note}}, res.Content...)
+	}
+	s.audit(name, args, askID, res)
+	return res
+}
+
+// open is browser_open: file the grant ask, or read its answer and start.
+func (s *Server) open(ctx context.Context, args map[string]any) (*mcp.CallToolResult, int64) {
+	if g := s.current(); g != nil {
+		return textResult(fmt.Sprintf("a browser is already open on %s (ask #%d); browser_close first to change the grant",
+			strings.Join(g.domains, ", "), g.askID), false), g.askID
+	}
+	if err := s.requirements(ctx); err != nil {
+		return toolError("the browser cannot run on this Mac: " + err.Error()), 0
+	}
+	if s.cfg.SessionID == 0 {
+		return toolError("no terminal session to ask the owner from; the browser runs only inside a Watchtower session"), 0
+	}
+	g, ok, err := s.pendingGrant(ctx)
+	if err != nil {
+		s.logf("reading the pending grant: %v", err)
+		return toolError("the grant could not be read; try again"), 0
+	}
+	if !ok {
+		return s.requestGrant(args)
+	}
+	d, msg, granted := s.readGrant(ctx, g)
+	if !granted {
+		return toolError(msg), g.AskID
+	}
+	return s.startGrant(ctx, g.AskID, d), g.AskID
+}
+
+// requestGrant files a new grant ask for the requested domains.
+func (s *Server) requestGrant(args map[string]any) (*mcp.CallToolResult, int64) {
+	var raw []string
+	if list, ok := args["domains"].([]any); ok {
+		for _, v := range list {
+			if d, ok := v.(string); ok {
+				raw = append(raw, d)
+			}
+		}
+	}
+	domains, err := grantDomains(raw)
+	if err != nil {
+		return toolError(err.Error()), 0
+	}
+	if len(domains) == 0 {
+		return toolError("domains is required: the sites the browser may open"), 0
+	}
+	reason := strings.TrimSpace(argString(args, "reason"))
+	if reason == "" {
+		return toolError("reason is required: what the browser is for, in one line the owner reads"), 0
+	}
+	id, err := s.fileAsk(grantAsk(domains, reason), domains)
+	if err != nil {
+		s.logf("filing the grant ask failed (%s)", errKind(err)) // never its text: it may quote the reason
+		return toolError("the grant ask could not be filed: " + err.Error()), 0
+	}
+	s.logf("grant ask #%d filed for %d domain(s)", id, len(domains))
+	return textResult(fmt.Sprintf("waits for the owner, ask #%d. End your turn: the answer arrives as a message; then call browser_open again.", id), false), id
+}
+
+// startGrant builds the starting state of an answered grant and starts
+// the headless browser on it.
+func (s *Server) startGrant(ctx context.Context, askID int64, d decision) *mcp.CallToolResult {
+	state, notes := s.grantState(ctx, d)
+	b, l, err := s.start(ctx, d.domains, state, false)
+	if err != nil {
+		s.logf("grant ask #%d: the browser did not start", askID)
+		return toolError("the browser did not start: " + err.Error())
+	}
+	g := &activeGrant{askID: askID, domains: d.domains, b: b, l: l}
+	s.mu.Lock()
+	if s.closed { // Close ran meanwhile: it ends the grant; this browser goes too
+		s.mu.Unlock()
+		b.Stop()
+		return toolError("the browser server is shutting down")
+	}
+	s.active = g
+	s.mu.Unlock()
+	s.logf("grant ask #%d: browser open on %d domain(s), %d cookie(s)", askID, len(d.domains), len(state.Cookies))
+	text := fmt.Sprintf("browser open on %s (ask #%d) with %s, %d cookie(s).", strings.Join(d.domains, ", "), askID, d.cookies, len(state.Cookies))
+	for _, n := range notes {
+		text += " " + n
+	}
+	return textResult(text+" Start with browser_navigate.", false)
+}
+
+// start launches a browser limited to domains on state: the headless one,
+// or the owner's visible sign-in window (headed: no restart, its own
+// output dir so neither session's sweep takes the other's files).
+func (s *Server) start(ctx context.Context, domains []string, state StorageState, headed bool) (browser, *Layer, error) {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := s.base
+	opts.AllowedOrigins = allowedOrigins(domains)
+	opts.OutputDir = s.cfg.OutputDir
+	opts.StorageState = raw
+	opts.Logger = s.logger
+	if headed {
+		opts.headed, opts.noRestart = true, true
+		opts.OutputDir = signinDir(s.cfg.OutputDir)
+		if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
+			return nil, nil, withoutPath(err)
+		}
+	}
+	b, l, err := s.launch(ctx, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	l.allowed = func(raw string) bool { return urlAllowed(raw, domains) }
+	return b, l, nil
+}
+
+func (s *Server) current() *activeGrant {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active
+}
+
+// curated runs a tool of the curated set on the running browser. A
+// session error ends the browser and the grant: a restart is reported
+// once the fresh browser's tabs are checked against the grant again.
+func (s *Server) curated(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, int64) {
+	var tool *Tool
+	for _, t := range Tools() {
+		if t.Def.Name == name {
+			tool = &t
+			break
+		}
+	}
+	if tool == nil {
+		return toolError("unknown tool " + name), 0
+	}
+	g := s.current()
+	if g == nil {
+		return toolError("no browser is open: call browser_open first"), 0
+	}
+	res, err := tool.Handle(ctx, g.l, args)
+	if err == nil {
+		return res, g.askID
+	}
+	if errors.Is(err, ErrRestarted) {
+		// The fresh browser went back to the last page: check it.
+		off, cerr := g.l.CheckGrant(ctx)
+		if cerr == nil {
+			if off != nil {
+				return off, g.askID
+			}
+			return toolError("the browser crashed and restarted; page state is lost, repeat the action"), g.askID
+		}
+		err = cerr
+	}
+	s.logf("%s: the browser session failed (%s): browser closed, grant of ask #%d ended", name, sessionErrorKind(err), g.askID)
+	s.shutGrant(g)
+	return toolError("the browser session ended (" + sessionErrorKind(err) + "); call browser_open to ask the owner again"), g.askID
+}
+
+// sessionErrorKind names a session error without its text (which may
+// quote the child).
+func sessionErrorKind(err error) string {
+	switch {
+	case errors.Is(err, errOffGrant):
+		return "a tab stayed outside the grant"
+	case errors.Is(err, ErrClosed):
+		return "the browser closed"
+	case errors.Is(err, ErrRestarted):
+		return "the browser crashed"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "the call was cancelled"
+	}
+	return "the browser failed"
+}
+
+// shutGrant stops g's browser, clears its result files and ends its grant.
+func (s *Server) shutGrant(g *activeGrant) {
+	s.mu.Lock()
+	if s.active == g {
+		s.active = nil
+	}
+	s.mu.Unlock()
+	g.b.Stop()
+	s.clearOutput()
+	s.endGrant(g.askID)
+}
+
+// clearOutput removes the tool layer's result files: they hold page
+// content of a grant that ended. Scratch and export files are the
+// session's own sweep's (it spares a read in flight).
+func (s *Server) clearOutput() {
+	if err := removeLeftovers(s.cfg.OutputDir, outputFilePrefix, ""); err != nil {
+		s.logf("clearing result files: %v", err) // counts and errno only
+	}
+}
+
+// closeTool is browser_close: save the logins (unless save_logins is
+// false), stop the browser, end the grant. A save that fails is returned,
+// and the browser still stops and the grant still ends.
+func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallToolResult, int64) {
+	note := s.settleSignin(ctx, true)
+	g := s.current()
+	if g == nil {
+		// A grant still waiting for its answer ends too: it is never
+		// honoured, and its ask goes.
+		if p, ok, err := s.pendingGrant(ctx); err == nil && ok {
+			s.endGrant(p.AskID)
+			if err := s.cfg.DB.WithdrawOwnerAsk(s.cfg.WorkbenchID, p.AskID, db.WithdrawnByAgent); err != nil {
+				s.logf("withdrawing grant ask #%d: %v", p.AskID, err)
+			}
+			return textResult(joinNotes(note, fmt.Sprintf("no browser was open; grant ask #%d withdrawn", p.AskID)), false), p.AskID
+		}
+		return textResult(joinNotes(note, "no browser was open"), false), 0
+	}
+	save := true
+	if v, ok := args["save_logins"].(bool); ok {
+		save = v
+	}
+	var saveErr error
+	saved := 0
+	if save {
+		saved, saveErr = s.saveLogins(ctx, g)
+	}
+	s.shutGrant(g)
+	if saveErr != nil {
+		s.logf("grant ask #%d: saving logins failed (%s)", g.askID, errKind(saveErr))
+		return toolError(joinNotes(note, "browser closed and grant ended, but the logins were not saved: "+saveErr.Error())), g.askID
+	}
+	msg := "browser closed and grant ended"
+	if save {
+		msg += fmt.Sprintf("; logins of %d domain(s) saved", saved)
+	}
+	return textResult(joinNotes(note, msg), false), g.askID
+}
+
+// errKind is a store error for the log without its text (which may name a
+// domain or quote an ask): busy, too many open asks, or its type.
+func errKind(err error) string {
+	switch {
+	case db.IsBusy(err):
+		return "database busy"
+	case errors.Is(err, db.ErrTooManyOpenAsks):
+		return "too many open asks"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "cancelled"
+	}
+	if u := errors.Unwrap(err); u != nil {
+		err = u
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+func joinNotes(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "\n" + b
+}
+
+// saveLogins exports g's storage state and upserts one browser_logins row
+// per granted domain (source session), each its own short write. The
+// first failure is returned; the rest are still tried.
+func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (int, error) {
+	raw, err := g.b.ExportState(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("exporting the browser's state: %s", sessionErrorKind(err))
+	}
+	var st StorageState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return 0, errors.New("the browser's state does not parse")
+	}
+	saved := 0
+	var first error
+	for _, d := range g.domains {
+		if err := s.saveLogin(ctx, d, st, "session"); err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		saved++
+	}
+	return saved, first
+}
+
+// saveLogin upserts domain's part of st as its browser_logins row.
+func (s *Server) saveLogin(ctx context.Context, domain string, st StorageState, source string) error {
+	part, err := json.Marshal(stateFor(st, []string{domain}))
+	if err != nil {
+		return err
+	}
+	if err := s.cfg.DB.UpsertBrowserLogin(ctx, db.BrowserLogin{Domain: domain, StorageState: string(part),
+		Source: source, UpdatedAt: s.now()}); err != nil {
+		return fmt.Errorf("saving the login of %s: %w", domain, err)
+	}
+	return nil
+}
+
+// Close ends the server: the sign-in window and the browser stop (a call
+// in flight returns ErrClosed), the result files go, and every grant this
+// server filed ends, so nothing it leaves can start a browser later.
+func (s *Server) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	g, w := s.active, s.signin
+	s.active, s.signin = nil, nil
+	s.mu.Unlock()
+	if w != nil {
+		w.b.Stop()
+	}
+	if g != nil {
+		g.b.Stop()
+		s.endGrant(g.askID)
+	}
+	s.clearOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
+	defer cancel()
+	for {
+		p, ok, err := s.pendingGrant(ctx)
+		if err != nil {
+			s.logf("reading the pending grant at close: %v", err)
+			return
+		}
+		if !ok {
+			return
+		}
+		s.endGrant(p.AskID)
+	}
+}
+
+// grantState is the storage state a grant starts with: the saved logins
+// of its domains (unless it asked for none), merged with the chosen
+// browser's cookies (an imported cookie wins over a saved one with the
+// same name, domain and path), filtered to the granted domains. A failed
+// read leaves its part out and says so; the browser still starts.
+func (s *Server) grantState(ctx context.Context, d decision) (StorageState, []string) {
+	st := emptyState()
+	if d.cookies == cookiesNone {
+		return st, nil
+	}
+	var notes []string
+	logins, err := s.cfg.DB.BrowserLoginsFor(ctx, d.domains)
+	if err != nil {
+		s.logf("reading saved logins: %v", err)
+		notes = append(notes, "The saved logins could not be read; the browser starts without them.")
+	}
+	for _, l := range logins {
+		var part StorageState
+		if err := json.Unmarshal([]byte(l.StorageState), &part); err != nil {
+			s.logf("saved login row does not parse (%d bytes): skipped", len(l.StorageState))
+			continue
+		}
+		st = mergeState(st, part)
+	}
+	if d.cookies == cookiesChrome || d.cookies == cookiesFirefox {
+		imported, note := s.importCookies(ctx, d)
+		if note != "" {
+			notes = append(notes, note)
+		}
+		st = mergeState(st, imported)
+	}
+	return stateFor(st, d.domains), notes
+}
+
+// importCookies reads the chosen browser's cookies of d's domains under
+// keychainDeadline. A failure (a refused or unanswered Keychain, an
+// unknown cookie format, a profile that cannot be read) is an empty state
+// and a note naming the kind of failure only.
+func (s *Server) importCookies(ctx context.Context, d decision) (StorageState, string) {
+	ctx, cancel := context.WithDeadline(ctx, s.now().Add(keychainDeadline))
+	defer cancel()
+	from := "Chrome"
+	var st StorageState
+	var err error
+	if d.cookies == cookiesChrome {
+		st, err = s.importChrome(ctx, s.keychain, d.domains)
+	} else {
+		from = "Firefox"
+		st, err = s.importFirefox(ctx, d.domains)
+	}
+	if err == nil {
+		return st, ""
+	}
+	var why string
+	switch {
+	case errors.Is(err, ErrKeychainRefused), ctx.Err() != nil:
+		why = "the Keychain refused or did not answer in time"
+	case errors.Is(err, ErrChromeKeyMissing):
+		why = "Chrome's key is not in the Keychain"
+	case errors.Is(err, ErrUnknownCookieVersion):
+		why = "the cookies use a format this version does not read"
+	default:
+		why = "its profile could not be read"
+	}
+	s.logf("%s import failed: %s", from, why)
+	return emptyState(), fmt.Sprintf("Cookies from %s were not imported (%s); the browser starts without them.", from, why)
+}
+
+// mergeState is a with b's cookies and origins added; b wins a cookie
+// with the same name, domain and path, and an origin with the same URL.
+func mergeState(a, b StorageState) StorageState {
+	out := emptyState()
+	type key struct{ name, domain, path string }
+	at := map[key]int{}
+	for _, c := range append(append([]Cookie(nil), a.Cookies...), b.Cookies...) {
+		k := key{c.Name, c.Domain, c.Path}
+		if i, ok := at[k]; ok {
+			out.Cookies[i] = c
+			continue
+		}
+		at[k] = len(out.Cookies)
+		out.Cookies = append(out.Cookies, c)
+	}
+	origin := map[string]int{}
+	for _, o := range append(append([]Origin(nil), a.Origins...), b.Origins...) {
+		if i, ok := origin[o.Origin]; ok {
+			out.Origins[i] = o
+			continue
+		}
+		origin[o.Origin] = len(out.Origins)
+		out.Origins = append(out.Origins, o)
+	}
+	return out
+}
+
+// stateFor is st cut to domains: a cookie a page of one of them gets (its
+// domain is one of them, under one, or a parent of one that is not a
+// public suffix) and an origin on one of them.
+func stateFor(st StorageState, domains []string) StorageState {
+	out := emptyState()
+	for _, c := range st.Cookies {
+		if cookieFor(c.Domain, domains) {
+			out.Cookies = append(out.Cookies, c)
+		}
+	}
+	for _, o := range st.Origins {
+		if u, err := url.Parse(o.Origin); err == nil && (u.Scheme == "https" || u.Scheme == "http") && DomainAllowed(u.Hostname(), domains) {
+			out.Origins = append(out.Origins, o)
+		}
+	}
+	return out
+}
+
+func cookieFor(cookieDomain string, domains []string) bool {
+	cd, err := db.BrowserDomain(strings.TrimPrefix(cookieDomain, "."))
+	if err != nil || cd == "" {
+		return false
+	}
+	if DomainAllowed(cd, domains) {
+		return true
+	}
+	if ps, _ := publicsuffix.PublicSuffix(cd); ps == cd {
+		return false
+	}
+	for _, d := range domains {
+		if strings.HasSuffix(d, "."+cd) {
+			return true
+		}
+	}
+	return false
+}

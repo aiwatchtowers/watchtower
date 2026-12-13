@@ -279,3 +279,46 @@ func TestBrowserStore_BusyWriteReturnsError(t *testing.T) {
 		wantRowCount(t, holder, table, 0)
 	}
 }
+
+// A browser grant is the owner's to give (BROWSER-04): an answer the
+// project's Watchman chat stored, or one the twin's item claims, is
+// Watchman's; the owner's own answer is not.
+func TestAskAnsweredByWatchman(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb, session, owner := newBrowserAsk(t, d)
+	markAskAnswered(t, d, owner)
+	got, err := d.AskAnsweredByWatchman(ctx, owner)
+	require.NoError(t, err)
+	assert.False(t, got, "the owner's answer")
+
+	chat := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "chat"})
+	markAskAnswered(t, d, chat)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return RecordOrchestratorAnswerTx(tx, chat, 1, "2026-12-12T00:00:00Z") }))
+	got, err = d.AskAnsweredByWatchman(ctx, chat)
+	require.NoError(t, err)
+	assert.True(t, got, "the Watchman chat's answer")
+
+	twin := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "twin"})
+	markAskAnswered(t, d, twin)
+	_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
+		VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', '2026-12-12T00:00:00Z')`, wb, session, twin)
+	require.NoError(t, err)
+	got, err = d.AskAnsweredByWatchman(ctx, twin)
+	require.NoError(t, err)
+	assert.True(t, got, "the twin's answer")
+
+	_, err = d.AskAnsweredByWatchman(ctx, owner)
+	require.NoError(t, err)
+	require.NoError(t, d.Close())
+	_, err = d.AskAnsweredByWatchman(ctx, owner)
+	assert.Error(t, err, "a failed read is an error, for the caller to refuse on")
+}
+
+func TestBrowserDomainExported(t *testing.T) {
+	got, err := BrowserDomain("App.EXAMPLE.com.")
+	require.NoError(t, err)
+	assert.Equal(t, "app.example.com", got)
+	_, err = BrowserDomain("exa mple.com")
+	assert.Error(t, err)
+}

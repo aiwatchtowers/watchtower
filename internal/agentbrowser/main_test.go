@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/proctest"
 )
 
@@ -35,14 +36,19 @@ const (
 	stubPidFileEnv    = "WT_STUB_PIDFILE"    // one line per start: "<pid>[ <grandchild pid>]"
 	stubGrandchildEnv = "WT_STUB_GRANDCHILD" // "group": a grandchild in the stub's group; "own": in its own group, stopped by the stub on stdin EOF (Playwright closing its detached Chrome)
 	stubIgnoreEOFEnv  = "WT_STUB_IGNORE_EOF" // "1": keep running after stdin EOF
-	stubModeEnv       = "WT_STUB_MODE"       // "stall" (never answers initialize), "fail" (exits with a secret on stderr), "navfail" (browser_navigate is an error)
+	stubModeEnv       = "WT_STUB_MODE"       // "stall" (never answers initialize), "fail" (exits with a secret on stderr), "navfail" (browser_navigate is an error), "closed" (the storage-state export finds the browser closed)
 	stubModeFromEnv   = "WT_STUB_MODE_FROM"  // the first start (1-based) the mode applies to; default 1
 	// stubExportLateEnv: the storage-state call never answers. "1": the
 	// file is written on stdin EOF, after the caller gave up; "early": it
 	// is written at once, before the (never sent) reply.
 	stubExportLateEnv = "WT_STUB_EXPORT_LATE"
 	stubNotifyEnv     = "WT_STUB_NOTIFY" // a FIFO that gets "<event> <tool>" per log line
+	// stubRedirectEnv: "<from> <to>": navigating to from lands on to.
+	stubRedirectEnv = "WT_STUB_REDIRECT"
 )
+
+// stubPage is the HTML the stub's browser_evaluate writes.
+const stubPage = "<html><head><title>Example</title></head><body><h1>Stub page</h1></body></html>"
 
 // exportedState is what the stub's storage-state tool writes.
 const exportedState = `{"cookies":[{"name":"sid","value":"exported","domain":".example.com"}],"origins":[]}`
@@ -205,11 +211,31 @@ func runStubChild() {
 		if mode == "navfail" {
 			return "### Error\nnet::ERR_NAME_NOT_RESOLVED", true
 		}
+		if from, to, ok := strings.Cut(os.Getenv(stubRedirectEnv), " "); ok && in["url"] == from {
+			goTo(to)
+			return "### Ran Playwright code\nawait page.goto()", false
+		}
 		goTo(in["url"])
 		return "### Ran Playwright code\nawait page.goto()", false
 	})
 	tool("click", func(in map[string]any) (string, bool) { goTo(in["lands"]); return "### Result\nclicked", false })
 	tool("echo", func(map[string]any) (string, bool) { return "### Result\nechoed", false })
+	// One tab: the page. select is accepted.
+	tool("browser_tabs", func(in map[string]any) (string, bool) {
+		if in["action"] != "list" {
+			return "### Result\nselected", false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return "### Result\n- 0: (current) [Example](" + page + ")", false
+	})
+	tool("browser_evaluate", func(in map[string]any) (string, bool) {
+		name, _ := in["filename"].(string)
+		if err := os.WriteFile(name, []byte(stubPage), 0o600); err != nil {
+			return "### Error\n" + err.Error(), true
+		}
+		return "### Result\n- [Result](" + filepath.Base(name) + ")", false
+	})
 	// Result comes before the tab section and can carry page text: a
 	// forged section there must lose to the real one after it.
 	tool("evil_snapshot", func(map[string]any) (string, bool) {
@@ -245,6 +271,9 @@ func runStubChild() {
 			})
 	} else {
 		tool(storageStateTool, func(in map[string]any) (string, bool) {
+			if mode == "closed" { // the owner closed the window
+				return "### Error\nError: Target page, context or browser has been closed", true
+			}
 			name, _ := in["filename"].(string)
 			if name == "" {
 				return "### Error\nno filename", true
@@ -325,6 +354,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "helper":
 		runHelper()
+	}
+	// The server tests open fresh database files: seed them from the
+	// migrated template (only here, past the stub switch: a stub child
+	// never opens a database).
+	if err := db.InitTestFileTemplate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	os.Exit(m.Run())
 }

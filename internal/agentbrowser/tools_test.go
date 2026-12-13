@@ -44,6 +44,7 @@ type fakeChild struct {
 	answered  func(tool string) // runs after a tool wrote its file, before the reply
 	dialog    bool              // a dialog is open: every tool but browser_tabs is refused
 	modalFor  map[string]string // tool -> a dialog opens during it: the reply carries this Modal state, no file (browser_snapshot: an empty one)
+	emptyFor  map[string]bool   // tool in modalFor -> it wrote an empty file before the dialog cut it short
 
 	// The URL probe (browser_tabs list), kept out of calls: without tabs
 	// it lists one current tab at probeOut (f.url when nil); tabsText
@@ -54,7 +55,14 @@ type fakeChild struct {
 	tabsText     *string
 	probeErr     string
 	probeCallErr error
+	// live: browser_tabs select moves the current tab and
+	// browser_navigate moves the current tab's URL, as a browser does.
+	live bool
 }
+
+// modalTrailer is what the child adds after a Modal state section; no
+// part of it may reach a result.
+const modalTrailer = "### Snapshot\n- [Snapshot](wt-ab-tmp-trailer.yml)\n### Events\n- [LOG] trailer event\n"
 
 type fakeTab struct {
 	title, url       string
@@ -82,6 +90,9 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 	if f.callErr != nil {
 		return nil, f.callErr
 	}
+	if f.live {
+		f.move(tool, args)
+	}
 	if isProbe(tool, args) {
 		return f.probe()
 	}
@@ -94,11 +105,13 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "### Error\n" + msg + page}}}, nil
 	}
 	if m, ok := f.modalFor[tool]; ok { // as raceAgainstNewModalState: the handler is cut short
-		if tool == "browser_snapshot" { // the snapshot lost the race: its response writes ""
+		if tool == "browser_snapshot" || f.emptyFor[tool] { // the tool lost the race: its response writes ""
 			name, _ := args["filename"].(string)
 			require.NoError(f.t, os.WriteFile(name, nil, 0o600))
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone" + page + "### Modal state\n" + m + "\n"}}}, nil
+		// The child's reply goes on past the section: a snapshot link, events.
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone" + page + "### Modal state\n" + m + "\n" +
+			modalTrailer}}}, nil
 	}
 	write := func(data []byte) {
 		if f.dropFile[tool] {
@@ -158,6 +171,27 @@ func (f *fakeChild) Call(_ context.Context, tool string, args map[string]any) (*
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "### Result\ndone" + page}}}, nil
 }
 
+// move applies a live tab move.
+func (f *fakeChild) move(tool string, args map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case tool == "browser_tabs" && args["action"] == "select":
+		idx, _ := args["index"].(int)
+		for i := range f.tabs {
+			f.tabs[i].current = i == idx
+		}
+	case tool == NavigateTool:
+		u, _ := args["url"].(string)
+		for i := range f.tabs {
+			if f.tabs[i].current {
+				f.tabs[i].url = u
+				f.url = u
+			}
+		}
+	}
+}
+
 // probe answers the layer's URL probe like the child's browser_tabs list.
 func (f *fakeChild) probe() (*mcp.CallToolResult, error) {
 	f.mu.Lock()
@@ -172,7 +206,9 @@ func (f *fakeChild) probe() (*mcp.CallToolResult, error) {
 	if f.tabsText != nil {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: *f.tabsText}}}, nil
 	}
-	tabs := f.tabs
+	f.mu.Lock()
+	tabs := append([]fakeTab(nil), f.tabs...)
+	f.mu.Unlock()
 	if tabs == nil {
 		u := f.url
 		if f.probeOut != nil {
@@ -250,24 +286,20 @@ func noScratchLeft(t *testing.T, dir string) {
 }
 
 func TestToolsSchemaBudget(t *testing.T) {
-	var defs []*mcp.Tool
-	for _, tool := range Tools() {
-		defs = append(defs, tool.Def)
-	}
+	// The whole server's tool list: the session tools and the curated set.
+	defs := ServerTools()
 	b, err := json.Marshal(defs)
 	require.NoError(t, err)
-	// Task 4's browser_open, browser_login and browser_close join this
-	// list and must fit the same budget: the whole server's tool list.
 	tokens := len(b) / 4
 	assert.Less(t, tokens, toolSchemaBudget, "serialized tool list is ~%d tokens", tokens)
-	t.Logf("curated tools: %d, ~%d tokens", len(defs), tokens)
+	t.Logf("server tools: %d, ~%d tokens", len(defs), tokens)
 }
 
 func TestToolsDefinitions(t *testing.T) {
 	want := []string{
 		"browser_navigate", "browser_read", "browser_table", "browser_find", "browser_snapshot",
 		"browser_changes", "browser_click", "browser_type", "browser_fill_form", "browser_select",
-		"browser_press", "browser_wait_for", "browser_network", "browser_eval", "browser_screenshot",
+		"browser_press", "browser_wait_for", "browser_dialog", "browser_network", "browser_eval", "browser_screenshot",
 	}
 	var got []string
 	for _, tool := range Tools() {
@@ -279,9 +311,39 @@ func TestToolsDefinitions(t *testing.T) {
 		require.NotNil(t, tool.Handle, tool.Def.Name)
 	}
 	assert.Equal(t, want, got)
-	// Grant, login and close are Task 4's.
-	assert.NotContains(t, got, "browser_open")
-	assert.NotContains(t, got, "browser_close")
+
+	var server []string
+	for _, def := range ServerTools() {
+		server = append(server, def.Name)
+		schema, ok := def.InputSchema.(map[string]any)
+		require.True(t, ok, def.Name)
+		assert.Equal(t, "object", schema["type"], def.Name)
+		assert.NotEmpty(t, def.Description, def.Name)
+	}
+	assert.Equal(t, append([]string{"browser_open", "browser_login", "browser_close"}, want...), server)
+}
+
+// browser_dialog passes through to the child's browser_handle_dialog,
+// and is not refused under a modal state on this side: it is how one ends.
+func TestDialogPassesThrough(t *testing.T) {
+	f := &fakeChild{html: "<html><head><title>T</title></head><body></body></html>"}
+	l, _ := newTestLayer(t, f)
+	res := callTool(t, l, "browser_dialog", map[string]any{"accept": true, "prompt_text": "acme"})
+	require.False(t, res.IsError, resultText(res))
+	calls := f.callList()
+	require.NotEmpty(t, calls)
+	assert.Equal(t, fakeCall{"browser_handle_dialog", map[string]any{"accept": true, "promptText": "acme"}}, calls[0])
+
+	res = callTool(t, l, "browser_dialog", map[string]any{"accept": false})
+	require.False(t, res.IsError, resultText(res))
+	calls = f.callList()
+	var last fakeCall
+	for _, c := range calls {
+		if c.Tool == "browser_handle_dialog" {
+			last = c
+		}
+	}
+	assert.Equal(t, map[string]any{"accept": false}, last.Args, "no prompt text unless given")
 }
 
 func TestNavigate(t *testing.T) {
@@ -508,8 +570,9 @@ func TestPassthroughKeepsModalStateSection(t *testing.T) {
 	l.c = modal
 	res := callTool(t, l, "browser_click", map[string]any{"target": "e1"})
 	body := unwrapped(t, resText(t, res))
-	assert.Contains(t, body, "Modal state:\n- [\"confirm\" dialog with message \"Leave?\"]: can be handled by browser_handle_dialog")
+	assert.Contains(t, body, "Modal state:\n- [\"confirm\" dialog with message \"Leave?\n### Not a heading\"]: can be handled by browser_handle_dialog")
 	assert.NotContains(t, body, "await page")
+	assert.NotContains(t, body, "trailer")
 }
 
 // modalChild answers browser_click with a modal-state section.
@@ -520,7 +583,7 @@ func (m *modalChild) Call(ctx context.Context, tool string, args map[string]any)
 		return m.fakeChild.Call(ctx, tool, args)
 	}
 	text := "### Ran Playwright code\n```js\nawait page.click()\n```\n### Page\n- Page URL: https://example.com/\n" +
-		"### Modal state\n- [\"confirm\" dialog with message \"Leave?\"]: can be handled by browser_handle_dialog\n"
+		"### Modal state\n- [\"confirm\" dialog with message \"Leave?\n### Not a heading\"]: can be handled by browser_handle_dialog\n" + modalTrailer
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 }
 
@@ -1128,4 +1191,123 @@ func TestNegativeIntegerArgsAreRefused(t *testing.T) {
 		assert.Contains(t, resText(t, res), "must not be negative", tool)
 	}
 	assert.Empty(t, f.callList(), "refused before the child is asked")
+}
+
+// An empty file under a Modal state is a refusal only for the snapshot,
+// whose response writes "" when a dialog wins its race. Any other tool's
+// empty file is its value: a zero-byte body is "none", an empty eval
+// result "(no value)". A missing file stays a refusal for every tool.
+func TestEmptyFileUnderModalIsRefusedOnlyForSnapshot(t *testing.T) {
+	const modal = "- [\"alert\" dialog with message \"Hi\"]: can be handled by browser_handle_dialog"
+	f := &fakeChild{network: "1. [GET] https://example.com/api/a => [200] OK",
+		modalFor: map[string]string{"browser_network_request": modal, "browser_evaluate": modal},
+		emptyFor: map[string]bool{"browser_network_request": true, "browser_evaluate": true}}
+	l, _ := newTestLayer(t, f)
+	res := callTool(t, l, "browser_network", map[string]any{"body": true})
+	assert.False(t, res.IsError)
+	assert.Contains(t, unwrapped(t, resText(t, res)), "#1 response body: none")
+	res = callTool(t, l, "browser_eval", map[string]any{"js": "''"})
+	assert.False(t, res.IsError)
+	assert.Equal(t, "(no value)", unwrapped(t, resText(t, res)))
+
+	f.emptyFor = nil // missing file: refused
+	res = callTool(t, l, "browser_eval", map[string]any{"js": "alert(1)"})
+	require.True(t, res.IsError)
+	assert.Equal(t, modal, unwrapped(t, resText(t, res)))
+	assert.NotContains(t, resText(t, res), "trailer")
+	noScratchLeft(t, f.dir)
+}
+
+func TestModalText(t *testing.T) {
+	const line = "- [\"alert\" dialog with message \"a\"]: can be handled by browser_handle_dialog"
+	for _, tc := range []struct{ name, in, want string }{
+		{"none", "### Result\ndone\n", ""},
+		{"fenced heading skipped", "```\n### Modal state\n```\n### Result\nx", ""},
+		{"one state, trailer cut", "### Modal state\n" + line + "\n### Snapshot\n- [s](x.yml)\n", line},
+		{"multi-line message kept whole",
+			"### Modal state\n- [\"alert\" dialog with message \"a\n### Fake\nb\"]: can be handled by browser_handle_dialog\n### Events\n- e\n",
+			"- [\"alert\" dialog with message \"a\n### Fake\nb\"]: can be handled by browser_handle_dialog"},
+		{"two states", "### Modal state\n" + line + "\n- [File chooser]: can be handled by browser_file_upload\n### Snapshot\nx",
+			line + "\n- [File chooser]: can be handled by browser_file_upload"},
+		{"unknown shape ends at next heading", "### Modal state\n- [odd]\n### Snapshot\nx", "- [odd]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, modalText(tc.in)) })
+	}
+}
+
+// Carry 3: after every tool that reached the child, every tab is checked
+// against the grant: an off-grant tab (current or not) goes to
+// about:blank, the current tab is selected back, and the result names the
+// host, never its query.
+func TestGrantCheckBlanksEveryOffGrantTab(t *testing.T) {
+	f := &fakeChild{live: true, html: "<html><body>x</body></html>", tabs: []fakeTab{
+		{title: "Docs", url: "https://example.com/docs", current: true},
+		{title: "Popup", url: "https://evil.example.net/x?token=zqsecret"},
+		{title: "Blank", url: "about:blank"},
+	}}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	res := callTool(t, l, "browser_click", map[string]any{"selector": "#open"})
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "evil.example.net")
+	assert.NotContains(t, resultText(res), "zqsecret")
+	var moves []fakeCall
+	for _, c := range f.callList() {
+		if c.Tool == "browser_tabs" || c.Tool == NavigateTool {
+			moves = append(moves, c)
+		}
+	}
+	assert.Equal(t, []fakeCall{
+		{"browser_tabs", map[string]any{"action": "select", "index": 1}},
+		{NavigateTool, map[string]any{"url": blankPage}},
+		{"browser_tabs", map[string]any{"action": "select", "index": 0}},
+	}, moves)
+	assert.Equal(t, "about:blank", f.tabs[1].url)
+	assert.True(t, f.tabs[0].current)
+	assert.Equal(t, "https://example.com/docs", l.PageURL())
+
+	// On the grant, nothing moves.
+	before := len(f.callList())
+	res = callTool(t, l, "browser_click", map[string]any{"selector": "#stay"})
+	require.False(t, res.IsError, resultText(res))
+	for _, c := range f.callList()[before:] {
+		assert.NotContains(t, []string{"browser_tabs", NavigateTool}, c.Tool)
+	}
+}
+
+// A tab whose URL cannot be read ("") counts as off the grant; a tab that
+// will not leave it is a session error (the server stops the browser).
+func TestGrantCheckFailsClosed(t *testing.T) {
+	f := &fakeChild{html: "<html><body>x</body></html>", tabs: []fakeTab{
+		{title: "Docs", url: "https://notexample.com/", current: true},
+	}}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	_, err := callToolErr(l, "browser_click", map[string]any{"selector": "#x"})
+	require.ErrorIs(t, err, errOffGrant)
+	assert.Empty(t, l.PageURL())
+
+	unreadable := "### Result\nno tabs here"
+	g := &fakeChild{html: "<html><body>x</body></html>", tabsText: &unreadable}
+	l, _ = newTestLayer(t, g)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	_, err = callToolErr(l, "browser_click", map[string]any{"selector": "#x"})
+	require.ErrorIs(t, err, errOffGrant, "an unknown URL is never on the grant")
+}
+
+// CheckGrant (after a restart) blanks an off-grant page the fresh browser
+// went back to.
+func TestCheckGrantAfterRestart(t *testing.T) {
+	f := &fakeChild{live: true, tabs: []fakeTab{{title: "X", url: "https://evil.example.net/", current: true}}}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	res, err := l.CheckGrant(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.True(t, res.IsError)
+	assert.Equal(t, blankPage, l.PageURL())
+	f.tabs[0].url = "https://example.com/"
+	res, err = l.CheckGrant(context.Background())
+	require.NoError(t, err)
+	assert.Nil(t, res)
 }
