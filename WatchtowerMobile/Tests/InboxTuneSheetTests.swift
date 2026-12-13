@@ -253,11 +253,10 @@ final class InboxTuneSheetTests: XCTestCase {
         let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == DemoSeed.Inbox.slackProposal })
         var carried = feed.cards.remove(at: index)
         carried.approval?.title = "Change the instruction"
-        let json = String(decoding: try JSONEncoder().encode(carried), as: UTF8.self)
+        let json = try XCTUnwrap(String(data: try JSONEncoder().encode(carried), encoding: .utf8))
         let hub = FakeInboxHub(feed: feed)
         let inbox = try await startedInboxCenter(hub)
-        var proposal = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "pending", messageID: 2)
-        proposal.card = json
+        let proposal = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "pending", messageID: 2, card: json)
         XCTAssertNil(inbox.approvalCard(actionID: 101), "the Inbox has no card for it")
         guard case let .card(card)? = InboxTuneProposals.rows([proposal], inbox: inbox).first else {
             return XCTFail("the carried card")
@@ -281,12 +280,10 @@ final class InboxTuneSheetTests: XCTestCase {
                        [.status("Change the instruction · Awaiting your approval")],
                        "decided here: the stale card never comes back while the chat's record still says pending")
 
-        var decided = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "applied", messageID: 2)
-        decided.card = json
+        let decided = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "applied", messageID: 2, card: json)
         XCTAssertEqual(InboxTuneProposals.rows([decided], inbox: inbox), [.status("Change the instruction · Done")],
                        "a decided proposal never draws a stale card")
-        var broken = proposal
-        broken.card = "{"
+        let broken = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "pending", messageID: 2, card: "{")
         XCTAssertEqual(InboxTuneProposals.rows([broken], inbox: inbox), [.status("Change the instruction · Awaiting your approval")])
     }
 

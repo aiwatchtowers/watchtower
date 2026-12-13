@@ -83,14 +83,33 @@ struct TuneFeed: SliceMirror {
         let status: String
         /// The reply that proposed it.
         let messageID: Int64
-        /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON, `folder_id` 0), so
-        /// the strip can approve it before the phone's Inbox holds that card (#2985); nil once decided, past the
-        /// newest ten, or dropped for the record's budget.
-        var card: String? = nil
+        /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON in the record's
+        /// `card` string, `folder_id` 0), so the strip can approve it before the phone's Inbox holds that card
+        /// (#2985); nil once decided, past the newest ten, dropped for the record's budget, or undecodable.
+        let carriedCard: InboxCard?
 
-        /// The carried card, decoded with the interface's own snake_case keys (not the relay decoder). One that does
+        init(actionID: Int64, tool: String, status: String, messageID: Int64, card: String? = nil) {
+            self.actionID = actionID
+            self.tool = tool
+            self.status = status
+            self.messageID = messageID
+            carriedCard = Self.decodeCard(card, actionID: actionID)
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(
+                actionID: c.decode(Int64.self, forKey: .actionID),
+                tool: c.decode(String.self, forKey: .tool),
+                status: c.decode(String.self, forKey: .status),
+                messageID: c.decode(Int64.self, forKey: .messageID),
+                card: c.decodeIfPresent(String.self, forKey: .card)
+            )
+        }
+
+        /// Decoded once per record with the interface's own snake_case keys (not the relay decoder). One that does
         /// not decode is logged (a Go/Swift drift would bring back the bare status line) and reads as none.
-        var carriedCard: InboxCard? {
+        private static func decodeCard(_ card: String?, actionID: Int64) -> InboxCard? {
             guard let card else { return nil }
             do {
                 return try JSONDecoder().decode(InboxCard.self, from: Data(card.utf8))
