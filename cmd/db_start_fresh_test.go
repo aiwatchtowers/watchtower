@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -106,10 +107,10 @@ func TestStartFresh_SetsAsideOnKeyMissing(t *testing.T) {
 			names = append(names, n.(string))
 		}
 		assert.Equal(t, []string{
-			"watchtower.db.unreadable-" + startFreshStamp, "watchtower.db-wal.unreadable-" + startFreshStamp,
-			"watchtower.db-shm.unreadable-" + startFreshStamp, "agentlog.db.unreadable-" + startFreshStamp,
-			"agentlog.db-wal.unreadable-" + startFreshStamp, "dbkey.json.unreadable-" + startFreshStamp,
-		}, names)
+			"agentlog.db.unreadable-" + startFreshStamp, "agentlog.db-wal.unreadable-" + startFreshStamp,
+			"dbkey.json.unreadable-" + startFreshStamp, "watchtower.db-wal.unreadable-" + startFreshStamp,
+			"watchtower.db-shm.unreadable-" + startFreshStamp, "watchtower.db.unreadable-" + startFreshStamp,
+		}, names, "watchtower.db last")
 		assert.NotContains(t, stdout, w.dir, "names only, no paths")
 		for _, gone := range []string{"watchtower.db", "agentlog.db", dbkey.SidecarFile} {
 			assert.NoFileExists(t, filepath.Join(w.dir, gone))
@@ -407,4 +408,80 @@ func TestStartFresh_HoldsTheKeyLockAcrossRenames(t *testing.T) {
 	sc, err := dbkey.ReadSidecar(w.dir)
 	require.NoError(t, err, "the new key's sidecar is in place")
 	assert.Equal(t, dbkey.KindMac, sc.Kind)
+}
+
+// fullStartFreshWorkspace is a key-missing workspace holding every file
+// Start fresh sets aside.
+func fullStartFreshWorkspace(t *testing.T) keyWorkspace {
+	t.Helper()
+	w := newKeyWorkspace(t)
+	kc := newFakeKeychain()
+	w.writeEncrypted(t, dbkey.NewStore(kc), "watchtower.db", "agentlog.db")
+	for _, name := range []string{
+		"watchtower.db-wal", "watchtower.db-shm", "agentlog.db-wal", "agentlog.db-shm",
+		dbkey.RecoveryFile, dbkey.DevKeyFile,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(w.dir, name), []byte(name), 0o600))
+	}
+	kc.Wipe()
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	return w
+}
+
+// stubStartFreshRename swaps the rename seam for fn.
+func stubStartFreshRename(t *testing.T, fn func(from, to string) error) {
+	t.Helper()
+	prev := startFreshRename
+	t.Cleanup(func() { startFreshRename = prev })
+	startFreshRename = fn
+}
+
+// TestStartFresh_SetsAsideWatchtowerDBLast: every other file is renamed
+// before watchtower.db, so the workspace reads as needing Start fresh until
+// the very last rename.
+func TestStartFresh_SetsAsideWatchtowerDBLast(t *testing.T) {
+	fullStartFreshWorkspace(t)
+	startFreshSeams(t, false)
+	var order []string
+	stubStartFreshRename(t, func(from, to string) error {
+		order = append(order, filepath.Base(from))
+		return os.Rename(from, to)
+	})
+
+	code, _, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, stderr)
+	require.Len(t, order, len(startFreshFiles), "every file present was renamed")
+	assert.Equal(t, "watchtower.db", order[len(order)-1])
+}
+
+// TestStartFresh_ResumesAfterAPartWayFailure: a rename failing part-way
+// leaves watchtower.db in place and reports failed; a second run is not
+// refused as not_needed and sets aside the rest.
+func TestStartFresh_ResumesAfterAPartWayFailure(t *testing.T) {
+	w := fullStartFreshWorkspace(t)
+	startFreshSeams(t, false)
+	stubStartFreshRename(t, func(from, to string) error {
+		if filepath.Base(from) == dbkey.RecoveryFile {
+			return errors.New("no space left on device")
+		}
+		return os.Rename(from, to)
+	})
+
+	code, stdout, _ := runStartFresh(t, true)
+	require.Equal(t, 1, code, stdout)
+	line := lastStartFreshLine(t, stdout)
+	assert.Equal(t, "failed", line["error"])
+	assert.Contains(t, line["message"], "dbkey.json.unreadable-"+startFreshStamp, "names what was set aside")
+	assert.FileExists(t, w.dbPath, "watchtower.db stays until the last rename")
+	assert.FileExists(t, filepath.Join(w.dir, dbkey.RecoveryFile))
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
+
+	stubStartFreshRename(t, os.Rename)
+	code, stdout, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
+	assert.Equal(t, true, lastStartFreshLine(t, stdout)["ok"])
+	for _, name := range startFreshFiles {
+		assert.NoFileExists(t, filepath.Join(w.dir, name))
+		assert.FileExists(t, filepath.Join(w.dir, name+".unreadable-"+startFreshStamp))
+	}
 }

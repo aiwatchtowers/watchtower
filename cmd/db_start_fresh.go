@@ -30,7 +30,8 @@ key is missing, or the key does not open it): watchtower.db, agentlog.db,
 their -wal/-shm files and the key files (dbkey.json, dbkey.recovery,
 dbkey.dev) are renamed to <name>.unreadable-<UTC time> in the same folder.
 Nothing is deleted: the set-aside database still opens later with its key or
-its recovery phrase. Watchtower then starts empty.
+its recovery phrase. Watchtower then starts empty. A run stopped part-way
+is finished by running it again.
 
 Refused under an AI agent, while the background sync runs, and for a
 database that opens, is locked until the first login, or belongs to the
@@ -177,19 +178,27 @@ func needsStartFresh(path string) error {
 	return &startFreshError{code: ke.code, msg: ke.msg, err: err}
 }
 
-// startFreshFiles are the names Start fresh sets aside, when present: the
-// databases with their WAL and shared-memory files, then the key files (the
-// recovery file and a dev key file go with the database they open).
+// startFreshFiles are the names Start fresh sets aside, when present, in
+// order: agentlog.db with its WAL and shared-memory files, the key files
+// (the recovery file and a dev key file go with the database they open),
+// then watchtower.db's WAL and shared-memory files and watchtower.db itself
+// last. Until that last rename the workspace still reads as needing Start
+// fresh (needsStartFresh answers not_needed once watchtower.db is gone), so
+// a run that stops part-way is finished by a re-run.
 var startFreshFiles = []string{
-	"watchtower.db", "watchtower.db-wal", "watchtower.db-shm",
 	"agentlog.db", "agentlog.db-wal", "agentlog.db-shm",
 	dbkey.SidecarFile, dbkey.RecoveryFile, dbkey.DevKeyFile,
+	"watchtower.db-wal", "watchtower.db-shm", "watchtower.db",
 }
+
+// startFreshRename renames one file; a seam for the part-way failure test.
+var startFreshRename = os.Rename
 
 // setAsideWorkspace renames each present startFreshFiles entry in dir to
 // <name>.unreadable-<stamp>, never over an existing file, and never deletes.
-// A failure part-way returns what was set aside so far in its message; a
-// re-run sets aside the rest (the open still fails without the key).
+// A failure part-way returns what was set aside so far in its message and
+// leaves watchtower.db in place; a re-run sets aside the rest (the open
+// still fails without the key).
 func setAsideWorkspace(dir, stamp string) ([]string, error) {
 	var done []string
 	for _, name := range startFreshFiles {
@@ -205,7 +214,7 @@ func setAsideWorkspace(dir, stamp string) ([]string, error) {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return done, setAsideFailed(done, err)
 		}
-		if err := os.Rename(from, filepath.Join(dir, to)); err != nil {
+		if err := startFreshRename(from, filepath.Join(dir, to)); err != nil {
 			return done, setAsideFailed(done, err)
 		}
 		done = append(done, to)
