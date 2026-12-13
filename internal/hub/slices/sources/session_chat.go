@@ -363,8 +363,10 @@ func (s *SessionChatSource) Kick(sessionID int64) {
 	}
 }
 
-// kickWait is how long until the earliest kicked run's MinGap ends; false
-// when none waits on one. A run holding a full payload waits for its
+// kickWait is how long until the earliest run held back only by the MinGap
+// floor — kicked, or due by Every — may read; false when none waits on it.
+// Only a floor still running counts, so the wait is never zero for a run
+// takeDue would not take. A run holding a full payload waits for its
 // release (takeDue), which a save or the tick brings.
 func (s *SessionChatSource) kickWait() (time.Duration, bool) {
 	now := s.o.Now()
@@ -373,10 +375,12 @@ func (s *SessionChatSource) kickWait() (time.Duration, bool) {
 	var wait time.Duration
 	found := false
 	for _, r := range s.runs {
-		if !r.kicked || r.full != nil {
+		floor := s.o.Timing.MinGap - now.Sub(r.readStart)
+		due := r.kicked || !r.last.IsZero() && now.Sub(r.last) >= s.o.Timing.Every
+		if r.full != nil || floor <= 0 || !due {
 			continue
 		}
-		d := max(s.o.Timing.MinGap-now.Sub(r.readStart), 0)
+		d := floor
 		if !found || d < wait {
 			wait, found = d, true
 		}
@@ -530,7 +534,9 @@ type dueRun struct {
 // the store leaves it for the next; its read cadence (last) stays the tail
 // read's, and a kick waits until it is stored. A kicked run is due once
 // MinGap has passed since its last read began, finished session or not.
-// run stamps readStart and clears the kick when the read really starts (a
+// MinGap is a floor for every read of a run, the regular one too: a pass
+// late behind a slow feed does not read a feed again sooner than MinGap
+// after its last read began. run stamps readStart and clears the kick when the read really starts (a
 // pass reads its feeds one after the other), so a kick that lands before
 // that start is covered by it and one that lands during it reads once more.
 // Every still counts from last, the pass's stamp: a slow read of another
@@ -553,9 +559,11 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 			}
 			continue
 		}
+		if now.Sub(r.readStart) < s.o.Timing.MinGap {
+			continue // the floor: no read sooner than MinGap after the last began
+		}
 		_, isLive := live[k.session]
-		kicked := r.kicked && now.Sub(r.readStart) >= s.o.Timing.MinGap
-		if !r.last.IsZero() && !kicked && (now.Sub(r.last) < s.o.Timing.Every || !isLive && r.payload != nil && !r.storedLive) {
+		if !r.last.IsZero() && !r.kicked && (now.Sub(r.last) < s.o.Timing.Every || !isLive && r.payload != nil && !r.storedLive) {
 			continue
 		}
 		r.last, r.kicked = now, false

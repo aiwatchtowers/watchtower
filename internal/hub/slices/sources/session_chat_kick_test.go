@@ -368,10 +368,28 @@ func TestSessionChatEveryCountsFromThePass(t *testing.T) {
 		t.Fatalf("the pass read %d times, want 4", r.callCount())
 	}
 
-	// One Every after that pass's stamp both feeds are due again, though
-	// feed 8's read began only now.
+	// One Every after that pass's stamp both feeds are due again. Feed 7
+	// reads now; feed 8's read began only now, so the MinGap floor holds it
+	// until MinGap after that start — not until Every after it.
+	s.RunDue(ctx)
+	if r.callCount() != 5 || r.calls[4] != "7/" {
+		t.Fatalf("calls %v, want feed 7 read again and feed 8 held by the floor", r.calls)
+	}
+	if d, ok := s.kickWait(); !ok || d != kickTiming.MinGap {
+		t.Fatalf("kickWait = %v, %v; want the floor's %v", d, ok, kickTiming.MinGap)
+	}
+	r.clock.advance(kickTiming.MinGap - time.Millisecond)
+	s.RunDue(ctx)
+	if r.callCount() != 5 {
+		t.Fatalf("calls %v, want feed 8 held until the floor ends", r.calls)
+	}
+	r.clock.advance(time.Millisecond)
+	s.RunDue(ctx)
 	s.RunDue(ctx)
 	if r.callCount() != 6 || r.calls[5] != "8/" {
-		t.Fatalf("calls %v, want both feeds read again one Every after the pass", r.calls)
+		t.Fatalf("calls %v, want feed 8 read once at the floor's end", r.calls)
+	}
+	if _, ok := s.kickWait(); ok {
+		t.Fatal("a floor wait is left after the held read")
 	}
 }
