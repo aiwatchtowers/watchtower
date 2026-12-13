@@ -81,6 +81,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_watch_issue.go:DB.ClearAgentWatchIssue":              {1, "one row by id"},
 	"internal/db/terminal_watch_issue.go:DB.GetCodexWatchRow":                  {1, "one row by id"},
 	"internal/db/watchman_stalls.go:handOverWorktreeTx":                        {2, "a restart's hand-over (the stall restart's and the chat's restart_session): the replaced session's worktree columns and folder by id, in the hand-over's transaction; a deleting replaced row still hands its worktree to the replacement working in it"},
+	"internal/db/goal_session_tree.go:goalSessionTreeCTE":                      {1, "the goal session tree: a row being deleted stays in the walk so its unmarked children are reached; the selects that list it filter with NotDeletingSQL"},
 	"internal/db/watchman_drive.go:watchmanTargetItemsSQL":                     {1, "Watchman items history: a deleting row's merge and handover items still belong to the target until the cascade"},
 	"internal/db/workbench_agent_analytics.go:DB.ClaudeTerminalSessionIDs":     {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.CodexTerminalSessionIDs":      {1, "agent analytics: a transcript uuid to its row (spec §4)"},
