@@ -51,7 +51,11 @@ func workspaceTeamIDs(result json.RawMessage) []string {
 
 // CodexExecEvent is one `codex exec --json` line as the probe reads it:
 // the Codex harness module decodes the line (CodexProbeDialect.SlackLiveEvent).
-type CodexExecEvent struct {
+// It is an alias of an unnamed struct so the module can spell the same type
+// without importing this package (slacklive imports chat, whose tests
+// import the module); the module's copy must stay field-for-field equal,
+// which its test pins (var _ slacklive.CodexProbeDialect = module{}).
+type CodexExecEvent = struct {
 	Type    string          // item.completed, turn.completed, turn.failed, error, ...
 	Message string          // a top-level error event's text
 	Error   json.RawMessage // turn.failed's error, raw

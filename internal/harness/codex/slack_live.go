@@ -6,14 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"watchtower/internal/slacklive"
+	"watchtower/internal/llmusage"
 )
 
 // The Slack Live probe's Codex dialect (slacklive.CodexProbeDialect): where
 // Codex keeps its sign-in and apps cache, the probe's exec arguments and the
 // `codex exec --json` line format. The probe's flow stays in slacklive.
-
-var _ slacklive.CodexProbeDialect = module{}
 
 // slackLiveHome is the CODEX_HOME the child will see: from env, else the
 // process's, else ~/.codex.
@@ -86,6 +84,26 @@ func slackLiveExecArgs(apps, mcp []string) []string {
 	return append(append(append(args, mcp...), apps...), "-")
 }
 
+// slackLiveProbeEvent is slacklive.CodexExecEvent spelled out: the same
+// unnamed struct, so this package need not import slacklive (slacklive
+// imports chat, whose tests import this package). Keep the two equal; the
+// test's var _ slacklive.CodexProbeDialect = module{} fails to build when
+// they drift.
+type slackLiveProbeEvent = struct {
+	Type    string
+	Message string
+	Error   json.RawMessage
+	Item    struct {
+		Type   string
+		Tool   string
+		Status string
+		Result json.RawMessage
+		Error  json.RawMessage
+		Text   string
+	}
+	Tokens *llmusage.Tokens
+}
+
 // slackLiveEvent is a `codex exec --json` line as the probe decodes it: the
 // tool call's result and errors stay raw.
 type slackLiveEvent struct {
@@ -136,12 +154,12 @@ func (module) SlackLiveExecArgs(home, connectorID string, tools []string) ([]str
 }
 
 // SlackLiveEvent implements slacklive.CodexProbeDialect.
-func (module) SlackLiveEvent(line string) (slacklive.CodexExecEvent, bool) {
+func (module) SlackLiveEvent(line string) (slackLiveProbeEvent, bool) {
 	var raw slackLiveEvent
 	if json.Unmarshal([]byte(line), &raw) != nil {
-		return slacklive.CodexExecEvent{}, false
+		return slackLiveProbeEvent{}, false
 	}
-	ev := slacklive.CodexExecEvent{Type: raw.Type, Message: raw.Message, Error: raw.Error}
+	ev := slackLiveProbeEvent{Type: raw.Type, Message: raw.Message, Error: raw.Error}
 	if it := raw.Item; it != nil {
 		ev.Item.Type, ev.Item.Tool, ev.Item.Status = it.Type, it.Tool, it.Status
 		ev.Item.Result, ev.Item.Error = it.Result, it.Error

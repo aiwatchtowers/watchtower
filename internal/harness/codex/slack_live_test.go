@@ -11,7 +11,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/slacklive"
 )
+
+// The module is the Slack Live probe's Codex dialect; this also pins
+// slackLiveProbeEvent to slacklive.CodexExecEvent.
+var _ slacklive.CodexProbeDialect = module{}
 
 // slackLiveAuthHome is a CODEX_HOME whose auth.json carries authMode.
 func slackLiveAuthHome(t *testing.T, authMode string) string {
