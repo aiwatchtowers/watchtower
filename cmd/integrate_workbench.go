@@ -123,8 +123,8 @@ var installPreset = func(id int64, folder string) string {
 // removeWorkbenchInstall is `workbench delete`'s folder cleanup (PROJ-02),
 // assigned to workbenchRemoveInstall in integrate.go's init: the Claude Code
 // install, then the codex part (the hook trust in ~/.codex is shared by
-// every folder and stays), then the agent browser's registration when it is
-// this workbench's and no other folder still needs it.
+// every folder and stays), then the agent browser's registration when no
+// other live folder maps to the same place.
 func removeWorkbenchInstall(ctx context.Context, cfg *config.Config, p *db.Workbench) error {
 	o, err := workbenchInstallOptions(p)
 	if err != nil {
@@ -135,32 +135,63 @@ func removeWorkbenchInstall(ctx context.Context, cfg *config.Config, p *db.Workb
 		return err
 	}
 	_, codexErr := devpack.RemoveCodex(ctx, o)
-	return errors.Join(err, codexErr, removeWorkbenchBrowser(ctx, cfg, p))
+	return errors.Join(err, codexErr, removeWorkbenchBrowser(ctx, cfg, p, false))
 }
 
-// removeWorkbenchBrowser takes the folder's browser registration out
-// (devpack.RemoveBrowserForFolder): only this workbench's binding, and
-// only when no other live folder of the workbench in the same place still
-// has the workbench installed. A workbench delete removes its folders one
-// by one, so the last folder of a shared place takes the entry.
-func removeWorkbenchBrowser(ctx context.Context, cfg *config.Config, p *db.Workbench) error {
-	if cfg == nil {
+// removeWorkbenchBrowser takes the browser registration out of the place
+// of p's folder (devpack.BrowserPlace) unless another live folder row of
+// any workbench maps to the same place: the entry names no workbench, so
+// it serves them all. p's own row of that folder never counts, and none of
+// p's rows count when wholeWorkbench (a workbench delete, whose rows are
+// still live until the row delete). A folder gone from disk is skipped: its
+// place (a linked worktree's main checkout) cannot be read any more, and a
+// leftover entry only refuses its tools.
+func removeWorkbenchBrowser(ctx context.Context, cfg *config.Config, p *db.Workbench, wholeWorkbench bool) error {
+	if cfg == nil || !isExistingDir(p.FolderPath) {
 		return nil
 	}
-	o, err := browserOptions(cfg, p)
+	o, err := browserOptions("", p)
 	if err != nil {
 		return err
 	}
-	others, err := liveWorkbenchFolders(ctx, cfg.DBPath(), p.ID)
+	live, err := liveFolderRows(ctx, cfg.DBPath())
 	if err != nil {
-		return fmt.Errorf("the browser registration was left (listing the workbench's folders: %w)", err)
+		return fmt.Errorf("the browser registration was left (listing the live folders: %w)", err)
 	}
-	return devpack.RemoveBrowserForFolder(ctx, o, others)
+	place := devpack.BrowserPlace(p.FolderPath)
+	for _, r := range live {
+		if r.WorkbenchID == p.ID && (wholeWorkbench || strings.EqualFold(r.FolderPath, p.FolderPath)) {
+			continue
+		}
+		if devpack.BrowserPlace(r.FolderPath) == place {
+			return nil
+		}
+	}
+	_, _, err = devpack.UnregisterBrowserMCP(ctx, o)
+	return err
 }
 
-// liveWorkbenchFolders is the paths of workbench id's live folder rows; no
-// database file is no folders (never created here).
-func liveWorkbenchFolders(ctx context.Context, dbPath string, id int64) ([]string, error) {
+// removeDeletedWorkbenchBrowser is the browser step of a workbench delete
+// over all its folders at once (removeWorkbenchBrowser with
+// wholeWorkbench): the per-folder pass keeps an entry while the workbench's
+// other folders at the same place are still live rows. Failures are warned
+// on stderr and joined.
+func removeDeletedWorkbenchBrowser(ctx context.Context, stderr io.Writer, cfg *config.Config, paths []string, p *db.Workbench) error {
+	var errs []error
+	for _, path := range paths {
+		in := *p
+		in.FolderPath = path
+		if err := removeWorkbenchBrowser(ctx, cfg, &in, true); err != nil {
+			fmt.Fprintf(stderr, "warning: removing the agent browser's registration for %s failed: %v (the delete continues)\n", path, err)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// liveFolderRows is every live folder row of every workbench (workbench id
+// and path only); no database file is no folders (never created here).
+func liveFolderRows(ctx context.Context, dbPath string) ([]db.WorkbenchFolder, error) {
 	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -169,15 +200,20 @@ func liveWorkbenchFolders(ctx context.Context, dbPath string, id int64) ([]strin
 		return nil, err
 	}
 	defer database.Close()
-	rows, err := database.WorkbenchFolders(ctx, id, false)
+	rows, err := database.QueryContext(ctx, `SELECT workbench_id, folder_path FROM workbench_folders WHERE removed_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
-	paths := make([]string, 0, len(rows))
-	for _, r := range rows {
-		paths = append(paths, r.FolderPath)
+	defer rows.Close()
+	var out []db.WorkbenchFolder
+	for rows.Next() {
+		var f db.WorkbenchFolder
+		if err := rows.Scan(&f.WorkbenchID, &f.FolderPath); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
 	}
-	return paths, nil
+	return out, rows.Err()
 }
 
 func isExistingDir(p string) bool {

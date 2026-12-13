@@ -3,13 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,35 +22,12 @@ import (
 )
 
 // browserClaude is a claude CLI fake keeping local-scope servers per folder
-// (a linked worktree's under its main checkout, like the real CLI) and
-// writing them to $CLAUDE_CONFIG_DIR/.claude.json, as the real CLI does.
+// (a linked worktree's under its main checkout, like the real CLI).
 type browserClaude struct {
 	mu      sync.Mutex
 	servers map[string]map[string][]string
 	missing bool
-	config  string
 	failAdd string // a folder whose add fails
-}
-
-// save writes projects[folder].mcpServers[name] = {command, args}.
-func (f *browserClaude) save() error {
-	projects := map[string]any{}
-	for dir, in := range f.servers {
-		servers := map[string]any{}
-		for name, add := range in {
-			entry := map[string]any{"type": "stdio"}
-			if sep := slices.Index(add, "--"); sep >= 0 && sep+1 < len(add) {
-				entry["command"], entry["args"] = add[sep+1], add[sep+2:]
-			}
-			servers[name] = entry
-		}
-		projects[dir] = map[string]any{"mcpServers": servers}
-	}
-	b, err := json.Marshal(map[string]any{"projects": projects})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(f.config, b, 0o600)
 }
 
 func (f *browserClaude) run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
@@ -89,14 +64,14 @@ func (f *browserClaude) run(_ context.Context, dir, name string, args ...string)
 			return []byte("already exists"), devpack.ErrCommandExit
 		}
 		in[args[4]] = args
-		return nil, f.save()
+		return nil, nil
 	case "remove":
 		server := args[len(args)-1]
 		if _, ok := in[server]; !ok {
 			return nil, devpack.ErrCommandExit
 		}
 		delete(in, server)
-		return nil, f.save()
+		return nil, nil
 	}
 	return nil, fmt.Errorf("unexpected %v", args)
 }
@@ -110,10 +85,8 @@ func browserCLIFixture(t *testing.T) (database *db.DB, wb int64, folder string, 
 	require.NoError(t, err)
 	wb, err = database.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
-	claudeDir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
-	f = &browserClaude{servers: map[string]map[string][]string{}, config: filepath.Join(claudeDir, ".claude.json")}
-	require.NoError(t, f.save())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	f = &browserClaude{servers: map[string]map[string][]string{}}
 	prevRun, prevExe, prevReq := workbenchCommandRunner, workbenchExecutable, browserRequirements
 	workbenchCommandRunner = f.run
 	workbenchExecutable = func() (string, error) { return "/tmp/acme bin/watchtower", nil }
@@ -140,17 +113,18 @@ func runBrowserCmd(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
-// browserSaved is the command line a browser registration saved for
-// workbench id in the fixture's config and workspace "test".
-func browserSaved(id string) []string {
+// browserSaved is the command line a browser registration saves in the
+// fixture: no workbench (the session names it), no workspace (the fixture's
+// is the config file's active one) and the config file, which is not the
+// built-in default (fix round 2, items 1 and 4).
+func browserSaved() []string {
 	return []string{"mcp", "add", "--scope", "local", devpack.BrowserMCPServerName, "--",
-		"/tmp/acme bin/watchtower", "mcp", "--browser", "--workbench", id, "--workspace", "test", "--config", flagConfig}
+		"/tmp/acme bin/watchtower", "mcp", "--browser", "--config", flagConfig}
 }
 
 func TestBrowserEnableRegistersOnceAndDisableRemovesOnlyIt(t *testing.T) {
 	_, wb, folder, f := browserCLIFixture(t)
 	f.servers[folder] = map[string][]string{devpack.WorkbenchMCPServerName: {"mcp"}}
-	require.NoError(t, f.save())
 	id := strconv.FormatInt(wb, 10)
 
 	out, err := runBrowserCmd(t, "enable", "--workbench", id)
@@ -158,7 +132,7 @@ func TestBrowserEnableRegistersOnceAndDisableRemovesOnlyIt(t *testing.T) {
 	assert.Contains(t, out, folder)
 	out, err = runBrowserCmd(t, "enable", "--workbench", id)
 	require.NoError(t, err, out)
-	assert.Equal(t, browserSaved(id), f.servers[folder][devpack.BrowserMCPServerName])
+	assert.Equal(t, browserSaved(), f.servers[folder][devpack.BrowserMCPServerName])
 	assert.Len(t, f.servers[folder], 2, "enable twice keeps one browser entry beside the workbench one")
 
 	out, err = runBrowserCmd(t, "status", "--workbench", id)
@@ -260,9 +234,10 @@ func TestBrowserEnableRefusedUnderAnAgent(t *testing.T) {
 	assert.Empty(t, f.servers[folder], "nothing registered")
 }
 
-// One main checkout holds one browser registration: a second workbench in
-// another worktree of the same repo is refused, naming the bound one; its disable leaves the
-// entry and its status names the other workbench (fix round 1, item 5).
+// The registration names no workbench: a second workbench in another
+// worktree of the same repo re-registers the one entry (the last enable
+// wins) and its disable turns the browser off for both (fix round 2,
+// items 1-2).
 func TestBrowserSecondWorkbenchOnTheSameMainCheckout(t *testing.T) {
 	database, _, _, f := browserCLIFixture(t)
 	folder := gitBranchRepo(t)
@@ -273,22 +248,50 @@ func TestBrowserSecondWorkbenchOnTheSameMainCheckout(t *testing.T) {
 	id, otherID := strconv.FormatInt(wb, 10), strconv.FormatInt(other, 10)
 	out, err := runBrowserCmd(t, "enable", "--workbench", id)
 	require.NoError(t, err, out)
-
 	out, err = runBrowserCmd(t, "enable", "--workbench", otherID)
-	require.Error(t, err, out)
-	assert.ErrorContains(t, err, "serves workbench "+id)
-	assert.ErrorContains(t, err, "watchtower browser disable --workbench "+id)
-	assert.Equal(t, browserSaved(id), f.servers[folder][devpack.BrowserMCPServerName], "the first binding stays")
-
-	out, err = runBrowserCmd(t, "status", "--workbench", otherID)
 	require.NoError(t, err, out)
-	assert.Contains(t, out, folder+": registered for workbench "+id)
-	assert.Contains(t, out, "not this one")
+	assert.Equal(t, browserSaved(), f.servers[folder][devpack.BrowserMCPServerName])
+	assert.Len(t, f.servers[folder], 1)
+
+	out, err = runBrowserCmd(t, "status", "--workbench", id)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, folder+": registered")
 
 	out, err = runBrowserCmd(t, "disable", "--workbench", otherID)
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "serves workbench "+id+", left alone")
-	assert.Equal(t, browserSaved(id), f.servers[folder][devpack.BrowserMCPServerName], "another workbench's disable removes nothing")
+	assert.Contains(t, out, "removed "+devpack.BrowserMCPServerName+" from "+folder)
+	assert.NotContains(t, f.servers[folder], devpack.BrowserMCPServerName, "disable turns it off for the checkout")
+}
+
+// The saved command carries the workspace only when it is not the config
+// file's active one, and the config file whenever it is not the built-in
+// default — a WATCHTOWER_CONFIG_PATH override included (fix round 2,
+// item 4).
+func TestBrowserSavedWorkspaceAndConfig(t *testing.T) {
+	writeActionsConfig(t) // active_workspace: test; HOME is a temp dir
+	prevWS := flagWorkspace
+	t.Cleanup(func() { flagWorkspace = prevWS })
+
+	for ws, want := range map[string]string{"": "", "test": "", "acme-two": "acme-two"} {
+		flagWorkspace = ws
+		got, err := browserWorkspaceArg()
+		require.NoError(t, err, ws)
+		assert.Equal(t, want, got, ws)
+	}
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	builtin := filepath.Join(home, ".config", "watchtower", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(builtin), 0o700))
+	require.NoError(t, os.WriteFile(builtin, []byte("active_workspace: test\n"), 0o600))
+	prevConfig := flagConfig
+	t.Cleanup(func() { flagConfig = prevConfig })
+	flagConfig = builtin
+	assert.Empty(t, browserConfigArg(), "the built-in default is left out")
+	override := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("WATCHTOWER_CONFIG_PATH", override)
+	flagConfig = override
+	assert.Equal(t, override, browserConfigArg(), "an env override is saved: the agent's environment need not carry it")
 }
 
 // A folder that fails does not stop the others; the error names it, and the
@@ -345,11 +348,11 @@ func TestBrowserWorktreesShareTheMainCheckoutPlace(t *testing.T) {
 	assert.Contains(t, f.servers[linked], devpack.BrowserMCPServerName, "a relative config dir keeps each folder its own place")
 }
 
-// The uninstall path (folder remove, workbench delete) takes the folder's
-// browser registration with it: only this workbench's, and a shared entry
-// another live folder of the workbench still needs stays (fix round 1,
-// item 6; PROJ-02).
-func TestPROJ02_UninstallRemovesOnlyItsOwnBrowserEntry(t *testing.T) {
+// The uninstall path (folder remove, workbench delete, merge) removes the
+// browser entry at a folder's place only when no other live folder of any
+// workbench maps to that place: the entry names no workbench and serves
+// every one there (fix round 2, item 3; PROJ-02).
+func TestPROJ02_UninstallKeepsTheBrowserEntryWhileAPlaceIsLive(t *testing.T) {
 	database, _, _, f := browserCLIFixture(t)
 	ctx := context.Background()
 	cfg, err := workspaceConfigFromFlags()
@@ -364,28 +367,77 @@ func TestPROJ02_UninstallRemovesOnlyItsOwnBrowserEntry(t *testing.T) {
 	require.NoError(t, err)
 	otherWB, err := database.CreateWorkbench("acme other", other)
 	require.NoError(t, err)
-	id := strconv.FormatInt(wb, 10)
-	out, err := runBrowserCmd(t, "enable", "--workbench", id)
+	out, err := runBrowserCmd(t, "enable", "--workbench", strconv.FormatInt(wb, 10))
 	require.NoError(t, err, out)
-	hook := "/tmp/acme bin/watchtower workbench brief --workbench " + id
-	for _, dir := range []string{repo, linked} {
-		_, err = devpack.InstallSessionStartHook(dir, hook, wb)
+	removed := func(path string) {
+		_, err := database.Exec(`UPDATE workbench_folders SET removed_at = CURRENT_TIMESTAMP WHERE folder_path = ?`, path)
 		require.NoError(t, err)
 	}
 
-	// Another workbench's uninstall in the same main checkout leaves ours.
-	require.NoError(t, removeWorkbenchInstall(ctx, cfg, &db.Workbench{ID: otherWB, FolderPath: other}))
-	assert.Equal(t, browserSaved(id), f.servers[repo][devpack.BrowserMCPServerName])
-
-	// Removing one folder while the other still has the workbench keeps it.
-	_, err = database.Exec(`UPDATE workbench_folders SET removed_at = CURRENT_TIMESTAMP WHERE folder_path = ?`, linked)
-	require.NoError(t, err)
+	// A folder removed while another folder of the workbench maps there.
+	removed(linked)
 	assertNoBrowserError(t, removeWorkbenchInstall(ctx, cfg, &db.Workbench{ID: wb, FolderPath: linked}))
-	assert.Equal(t, browserSaved(id), f.servers[repo][devpack.BrowserMCPServerName], "the main folder still needs it")
+	assert.Equal(t, browserSaved(), f.servers[repo][devpack.BrowserMCPServerName], "the main folder still maps there")
 
-	// The last folder takes it.
+	// The workbench's last folder: another workbench's live folder keeps it.
+	removed(repo)
 	assertNoBrowserError(t, removeWorkbenchInstall(ctx, cfg, &db.Workbench{ID: wb, FolderPath: repo}))
+	assert.Equal(t, browserSaved(), f.servers[repo][devpack.BrowserMCPServerName], "another workbench's folder still maps there")
+
+	// The last live folder at the place takes it.
+	removed(other)
+	assertNoBrowserError(t, removeWorkbenchInstall(ctx, cfg, &db.Workbench{ID: otherWB, FolderPath: other}))
 	assert.NotContains(t, f.servers[repo], devpack.BrowserMCPServerName)
+}
+
+// A workbench delete runs while its rows are still live: the per-folder
+// pass keeps the entry its other folder maps to, and the whole-workbench
+// pass removes it once no other workbench's folder maps there (fix round
+// 2, item 3).
+func TestPROJ02_WorkbenchDeleteRemovesTheBrowserEntry(t *testing.T) {
+	database, _, _, f := browserCLIFixture(t)
+	ctx := context.Background()
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	repo := gitBranchRepo(t)
+	linked := gitWorktree(t, repo, "feature-e")
+	wb, err := database.CreateWorkbench("acme main", repo)
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, ?, 1, 'owner', 'linked')`, wb, linked)
+	require.NoError(t, err)
+	out, err := runBrowserCmd(t, "enable", "--workbench", strconv.FormatInt(wb, 10))
+	require.NoError(t, err, out)
+	p := &db.Workbench{ID: wb, FolderPath: repo}
+
+	assertNoBrowserError(t, removeWorkbenchInstall(ctx, cfg, p))
+	assert.Contains(t, f.servers[repo], devpack.BrowserMCPServerName, "its linked folder is still a live row")
+	var stderr bytes.Buffer
+	require.NoError(t, removeDeletedWorkbenchBrowser(ctx, &stderr, cfg, []string{repo, linked}, p))
+	assert.NotContains(t, f.servers[repo], devpack.BrowserMCPServerName)
+	assert.Empty(t, stderr.String())
+}
+
+// A merge moves the folder rows to the surviving workbench before its
+// reinstall: the entry stays and serves the surviving workbench's sessions
+// (fix round 2, item 6).
+func TestBrowserMergeKeepsTheEntry(t *testing.T) {
+	database, _, _, f := browserCLIFixture(t)
+	ctx := context.Background()
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	repo := gitBranchRepo(t)
+	from, err := database.CreateWorkbench("acme from", repo)
+	require.NoError(t, err)
+	into, err := database.CreateWorkbench("acme into", t.TempDir())
+	require.NoError(t, err)
+	out, err := runBrowserCmd(t, "enable", "--workbench", strconv.FormatInt(from, 10))
+	require.NoError(t, err, out)
+	_, err = database.Exec(`UPDATE workbench_folders SET workbench_id = ? WHERE folder_path = ?`, into, repo)
+	require.NoError(t, err)
+
+	assertNoBrowserError(t, removeWorkbenchBrowser(ctx, cfg, &db.Workbench{ID: from, FolderPath: repo}, false))
+	assert.Equal(t, browserSaved(), f.servers[repo][devpack.BrowserMCPServerName])
 }
 
 // assertNoBrowserError: the fake has no workbench MCP entry, so the

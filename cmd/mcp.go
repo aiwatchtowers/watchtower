@@ -669,11 +669,6 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		}
 		return runMCPConnect(cmd.Context(), mcpFlagConnect, os.Getenv)
 	}
-	if mcpFlagBrowser {
-		if err := checkMCPBrowserCmd(cmd); err != nil {
-			return err
-		}
-	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -703,7 +698,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		if err := database.SetBusyTimeout(ownerWriteBusyTimeout); err != nil {
 			return err
 		}
-		return serveMCPBrowser(cmd.Context(), database, mcpFlagWorkbench, os.Getenv, &mcpsdk.StdioTransport{}, mcpStderr)
+		return serveMCPBrowser(cmd.Context(), database, os.Getenv, &mcpsdk.StdioTransport{}, mcpStderr)
 	}
 
 	opts := []internalmcp.ServerOption{

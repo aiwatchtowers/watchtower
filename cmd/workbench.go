@@ -531,6 +531,7 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", n)
 	}
 	rerr := removeFolderInstalls(cmd.Context(), cmd.ErrOrStderr(), cfg, folders, p)
+	rerr = errors.Join(rerr, removeDeletedWorkbenchBrowser(cmd.Context(), cmd.ErrOrStderr(), cfg, folders, p))
 	// A file or directory linked outside the folder is never written through
 	// (PROJ-04), so what Watchtower put there stays: name it and what to
 	// remove by hand (PROJ-02's exception, ask #118).

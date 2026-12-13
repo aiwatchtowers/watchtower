@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,8 +21,9 @@ import (
 	"watchtower/internal/fsutil"
 )
 
-// mcpFlagBrowser is `--browser`: the agent browser's MCP server for one
-// workbench (serveMCPBrowser), registered by `watchtower browser enable`.
+// mcpFlagBrowser is `--browser`: the agent browser's MCP server
+// (serveMCPBrowser), registered by `watchtower browser enable`. It names no
+// workbench: the terminal session it runs in does.
 var mcpFlagBrowser bool
 
 // checkMCPBrowserCmd is checkMCPBrowserFlags over the mcp flags the run
@@ -34,27 +36,50 @@ func checkMCPBrowserCmd(cmd *cobra.Command) error {
 			changed = append(changed, f.Name)
 		}
 	})
-	return checkMCPBrowserFlags(changed, mcpFlagWorkbench)
+	return checkMCPBrowserFlags(changed)
 }
 
-// checkMCPBrowserFlags refuses --browser without a workbench and next to
-// any mcp flag but --workbench and --db-path: the browser mode mounts no
-// Watchtower tool.
-func checkMCPBrowserFlags(changed []string, workbenchID int64) error {
-	if workbenchID <= 0 {
-		return errors.New("--browser needs --workbench N (a workbench id)")
-	}
+// checkMCPBrowserFlags refuses --browser next to any mcp flag but
+// --db-path: the browser mode mounts no Watchtower tool, and the workbench
+// comes from the terminal session, never from --workbench.
+func checkMCPBrowserFlags(changed []string) error {
 	var others []string
 	for _, name := range changed {
-		if name != "browser" && name != workbenchFlag && name != "db-path" {
+		if name != "browser" && name != "db-path" {
 			others = append(others, "--"+name)
 		}
 	}
 	if len(others) > 0 {
 		slices.Sort(others)
-		return fmt.Errorf("--browser runs with --workbench only: drop %s", strings.Join(others, ", "))
+		return fmt.Errorf("--browser takes its workbench from the terminal session and no other mcp flag: drop %s", strings.Join(others, ", "))
 	}
 	return nil
+}
+
+// browserSession is the terminal session the environment names and its
+// workbench; unset, garbage, a gone row, a session with no workbench or
+// whose workbench is gone is 0, 0 with no error. A failed read is the error.
+func browserSession(d *db.DB, getenv func(string) string) (sessionID, workbenchID int64, err error) {
+	id, perr := strconv.ParseInt(strings.TrimSpace(getenv(terminalSessionEnv)), 10, 64)
+	if perr != nil || id <= 0 {
+		return 0, 0, nil //nolint:nilerr // garbage in the environment names no session
+	}
+	s, err := d.GetTerminalSession(id)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if !s.WorkbenchID.Valid || s.WorkbenchID.Int64 <= 0 {
+		return 0, 0, nil
+	}
+	if _, err := d.GetWorkbench(s.WorkbenchID.Int64); errors.Is(err, db.ErrWorkbenchNotFound) {
+		return 0, 0, nil
+	} else if err != nil {
+		return 0, 0, err
+	}
+	return id, s.WorkbenchID.Int64, nil
 }
 
 // mcpBrowserShutdown is the serve context's signal hook: SIGINT/SIGTERM
@@ -64,28 +89,26 @@ var mcpBrowserShutdown = func(ctx context.Context) (context.Context, context.Can
 	return notifyShutdownContext(ctx, silentShutdownLogf)
 }
 
-// serveMCPBrowser is `watchtower mcp --browser --workbench N`: the agent
-// browser's tools for the terminal session the environment names, served
-// over t until the client leaves or ctx ends. Its output dir is a held
+// serveMCPBrowser is `watchtower mcp --browser`: the agent browser's tools
+// for the terminal session the environment names (and that session's
+// workbench), served over t until the client leaves or ctx ends. Without a
+// session, or with its workbench gone, it still serves and every tool
+// refuses. Its output dir is a held
 // private temp dir (fsutil.BrowserOutDirPrefix), removed on the way out; a
 // killed server's is swept at the next process start. The browser server
 // is closed (grant ended, browser stopped, sign-in ask withdrawn) before
 // this returns, so the caller closes the database only after it.
-func serveMCPBrowser(ctx context.Context, database *db.DB, workbenchID int64, getenv func(string) string, t mcpsdk.Transport, stderr io.Writer) error {
+func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) string, t mcpsdk.Transport, stderr io.Writer) error {
 	ctx, stop := mcpBrowserShutdown(ctx)
 	defer stop()
-	if _, err := database.GetWorkbench(workbenchID); err != nil {
-		return fmt.Errorf("workbench %d: %w", workbenchID, err)
-	}
 	// No session: the server still starts; browser_open refuses without one.
-	sessionID, err := terminalSessionID(database, workbenchID, getenv)
+	sessionID, workbenchID, err := browserSession(database, getenv)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "watchtower: reading terminal session %s: %v; the browser will not open\n",
 			strings.TrimSpace(getenv(terminalSessionEnv)), err)
 	case sessionID == 0:
-		fmt.Fprintf(stderr, "watchtower: no terminal session of workbench %d in %s; the browser will not open\n",
-			workbenchID, terminalSessionEnv)
+		fmt.Fprintf(stderr, "watchtower: no live workbench session in %s; the browser will not open\n", terminalSessionEnv)
 	}
 	dir, err := os.MkdirTemp("", fsutil.BrowserOutDirPrefix+"*")
 	if err != nil {
@@ -110,6 +133,11 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, workbenchID int64, ge
 	}
 	defer srv.Close()
 
+	// The SDK detaches a handler's ctx from Run's (jsonrpc2 notDone) and its
+	// Close waits for in-flight handlers, so a call blocked in the browser
+	// would keep Run, and srv.Close below, from ever running after a
+	// shutdown: each handler's ctx also ends with the serve ctx.
+	serveCtx := ctx
 	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower-browser", Title: "Watchtower agent browser", Version: Version}, nil)
 	for _, tool := range agentbrowser.ServerTools() {
 		name := tool.Name
@@ -120,7 +148,11 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, workbenchID int64, ge
 				return &mcpsdk.CallToolResult{IsError: true,
 					Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "the arguments must be a JSON object"}}}, nil
 			}
-			return srv.Call(ctx, name, args), nil
+			hctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stopAfter := context.AfterFunc(serveCtx, cancel)
+			defer stopAfter()
+			return srv.Call(hctx, name, args), nil
 		})
 	}
 	return s.Run(ctx, t)
