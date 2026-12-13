@@ -36,8 +36,10 @@ struct DatabaseSettingsSection: View {
         }
         .alert(DatabaseKeyCopy.forgetConfirmTitle, isPresented: $confirmsForget) {
             Button(DatabaseKeyCopy.forgetConfirmButton, role: .destructive) { Task { await forget() } }
-            // Cancel is the default (spec §8.1), as in the Start fresh confirm.
+            // Cancel is the default (spec §8.1), as in the Start fresh confirm:
+            // one Enter never forgets the phrase.
             Button(DatabaseKeyCopy.cancelButton, role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
         } message: {
             Text(forgetError ?? DatabaseKeyCopy.forgetConfirmMessage)
         }
