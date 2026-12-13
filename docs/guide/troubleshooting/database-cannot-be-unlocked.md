@@ -49,6 +49,10 @@ To bring a set-aside database back, quit Watchtower, move the new `watchtower.db
 
 Stop the background sync first if you run Start fresh from a terminal (`watchtower db start-fresh`): it refuses while the sync runs. It cannot see other `watchtower` commands that still have the old database open, so close them first.
 
+## A Mac without the app: restart the background sync
+
+On a Mac that runs Watchtower without the app, the background sync stops when it can't unlock the database, and stays stopped. Once the database opens again, start it with `launchctl kickstart gui/$(id -u)/com.watchtower.daemon`. `watchtower service install` does not restart it.
+
 ## How to check it worked
 
 Home opens, and **Settings → System → Database** says **Encrypted · the key stays on this Mac**, with **Restored on this Mac on <date>** after an unlock. In a terminal, `watchtower db key status` shows **Keychain: available**.

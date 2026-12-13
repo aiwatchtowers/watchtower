@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -193,6 +194,20 @@ func runDaemonCLI(t *testing.T) (code int, stdout, stderr string) {
 	return execKeyCLI(t, []*cobra.Command{syncCmd}, "", "sync", "--daemon")
 }
 
+// stopHint is this machine's daemonKeyStopHint.
+var stopHint = daemonKeyStopHint(runtime.GOOS, os.Getuid())
+
+// TestDaemonKeyStopHint_NamesARealRestart: on a Mac the hint kickstarts the
+// loaded LaunchAgent (service install leaves a loaded agent alone), with the
+// owner's uid and the agent's label; elsewhere it restarts the systemd unit.
+func TestDaemonKeyStopHint_NamesARealRestart(t *testing.T) {
+	assert.Equal(t, "The background sync stays stopped. Once the database key is fixed, restart it with "+
+		"`launchctl kickstart gui/501/com.watchtower.daemon`, or open the Watchtower app.", daemonKeyStopHint("darwin", 501))
+	assert.Equal(t, "The background sync stays stopped. Once the database key is fixed, restart it with "+
+		"`systemctl --user restart watchtower.service`.", daemonKeyStopHint("linux", 1000))
+	assert.NotContains(t, daemonKeyStopHint("darwin", 501), "watchtower service")
+}
+
 // daemonLog reads w's watchtower.log, the daemon's logger.
 func daemonLog(t *testing.T, w keyWorkspace) string {
 	t.Helper()
@@ -226,8 +241,8 @@ func TestSyncDaemon_KeyMissingLogsAndExitsClean(t *testing.T) {
 	assert.Empty(t, stdout)
 	logged := daemonLog(t, w)
 	assert.Contains(t, logged, keySentenceKeyMissing)
-	assert.Contains(t, logged, daemonKeyStopHint)
-	assert.Less(t, strings.Index(logged, keySentenceKeyMissing), strings.Index(logged, daemonKeyStopHint), "the sentence first")
+	assert.Contains(t, logged, stopHint)
+	assert.Less(t, strings.Index(logged, keySentenceKeyMissing), strings.Index(logged, stopHint), "the sentence first")
 }
 
 // TestSyncDaemon_NoKeySourceLogsAndExitsClean: an encrypted database met
@@ -249,7 +264,7 @@ func TestSyncDaemon_NoKeySourceLogsAndExitsClean(t *testing.T) {
 	assert.Empty(t, stdout)
 	logged := daemonLog(t, w)
 	assert.Contains(t, logged, keySentenceNoKeySource)
-	assert.Contains(t, logged, daemonKeyStopHint)
+	assert.Contains(t, logged, stopHint)
 }
 
 // TestSyncDaemon_KeychainErrorLogsAndExits1: a Keychain error may pass, so
@@ -266,7 +281,7 @@ func TestSyncDaemon_KeychainErrorLogsAndExits1(t *testing.T) {
 	assert.Equal(t, 1, code)
 	logged := daemonLog(t, w)
 	assert.Contains(t, logged, "Watchtower couldn't read its database key. (OSStatus -26276)")
-	assert.NotContains(t, logged, daemonKeyStopHint)
+	assert.NotContains(t, logged, stopHint)
 }
 
 // TestDaemonOpenFailed_Codes: which key failures end the daemon cleanly.
@@ -292,10 +307,10 @@ func TestDaemonOpenFailed_Codes(t *testing.T) {
 			assert.True(t, strings.HasPrefix(buf.String(), ke.msg+"\n"), "the sentence first: %q", buf.String())
 			if c.clean {
 				assert.NoError(t, err)
-				assert.Contains(t, buf.String(), daemonKeyStopHint)
+				assert.Contains(t, buf.String(), stopHint)
 			} else {
 				assert.ErrorIs(t, err, c.err)
-				assert.NotContains(t, buf.String(), daemonKeyStopHint)
+				assert.NotContains(t, buf.String(), stopHint)
 			}
 		})
 	}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -62,6 +63,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/service"
 	"watchtower/internal/sessionmsg/delivery"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/skills"
@@ -876,8 +878,18 @@ func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*
 // daemonKeyWaitOver ends a locked-key wait in the daemon's log.
 const daemonKeyWaitOver = "Watchtower's database key is available; opening the database."
 
-// daemonKeyStopHint follows a permanent key failure in the daemon's log.
-const daemonKeyStopHint = "The background sync stays stopped. Once the database key is fixed, restart it with `watchtower service` or open the Watchtower app."
+// daemonKeyStopHint follows a permanent key failure in the daemon's log. It
+// names a command that starts the stopped service: after a clean exit the
+// LaunchAgent stays loaded but not running, and `service install` leaves a
+// loaded agent as it is, so on a Mac only a kickstart (or the app) brings it
+// back.
+func daemonKeyStopHint(goos string, uid int) string {
+	restart := "`systemctl --user restart " + service.SystemdUnitName + "`"
+	if goos == "darwin" {
+		restart = fmt.Sprintf("`launchctl kickstart gui/%d/%s`, or open the Watchtower app", uid, service.LaunchdLabel)
+	}
+	return "The background sync stays stopped. Once the database key is fixed, restart it with " + restart + "."
+}
 
 // daemonOpenFailed is the daemon's answer to a failed open. A key failure's
 // sentence goes to the log first (a LaunchAgent's stderr goes nowhere). A
@@ -893,7 +905,7 @@ func daemonOpenFailed(logger *log.Logger, err error) error {
 	logger.Println(ke.msg)
 	switch ke.code {
 	case "key_missing", "wrong_key", "no_entitlement", "no_key_source":
-		logger.Println(daemonKeyStopHint)
+		logger.Println(daemonKeyStopHint(runtime.GOOS, os.Getuid()))
 		return nil
 	}
 	return fmt.Errorf("opening database: %w", err)
