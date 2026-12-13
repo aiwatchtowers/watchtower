@@ -7,10 +7,10 @@ import (
 	"os"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/planusage"
 )

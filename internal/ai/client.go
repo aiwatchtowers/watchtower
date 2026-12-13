@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"

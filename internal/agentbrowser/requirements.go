@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 )
 
 // minNodeMajor is the oldest Node.js @playwright/mcp runs on.

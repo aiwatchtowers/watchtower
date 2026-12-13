@@ -15,9 +15,9 @@ import (
 	"github.com/dop251/goja"
 
 	"watchtower/internal/aiconsent"
-	"watchtower/internal/claude"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/policy"
 )
 

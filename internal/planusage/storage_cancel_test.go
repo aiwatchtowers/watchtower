@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 
 	"github.com/stretchr/testify/require"
 )

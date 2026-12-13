@@ -7,8 +7,8 @@ import (
 	"log"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 )
 
 const (

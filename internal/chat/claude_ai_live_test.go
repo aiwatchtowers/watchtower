@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 )
 
 // TestClaudeAILive_Probe drives the real `claude` CLI in the main chat's
