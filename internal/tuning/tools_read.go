@@ -72,8 +72,12 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if a.Session == "" {
 					return nil, &tools.ValidationError{Msg: "session is required"}
 				}
-				if err := goalSessionScope(ctx, d, b, a.WorkbenchID, a.Session); err != nil {
+				checked, err := goalSessionScope(ctx, d, b, a.WorkbenchID, a.Session)
+				if err != nil {
 					return nil, err
+				}
+				if afterGoalScope != nil {
+					afterGoalScope()
 				}
 				if b.Surface == tools.SurfaceWatchman {
 					a.WorkbenchID = 0 // the chat's own, checked above
@@ -82,9 +86,11 @@ func ReadTools(deps Deps) []*tools.Tool {
 				if err != nil {
 					return nil, err
 				}
-				uuid, err := agentSessionUUID(ctx, d, wb, a.Session)
-				if err != nil {
-					return nil, err
+				uuid := checked // the goal chat reads the uuid its scope checked, never a second lookup
+				if b.Surface != tools.SurfaceWatchman {
+					if uuid, err = agentSessionUUID(ctx, d, wb, a.Session); err != nil {
+						return nil, err
+					}
 				}
 				res, err := deps.AgentSession(ctx, d, wb, uuid)
 				if errors.Is(err, ErrNotFound) {
@@ -192,21 +198,27 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 // workbench, never one the call names, and a session in the goal's session
 // tree. The report is read by agent session uuid, and one uuid can sit on
 // several terminal rows (a resume in another tab): every row carrying it must
-// be in the tree, whether the call names the uuid or a row's id. Every other
-// surface passes.
-func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, named int64, session string) error {
+// be in the tree, whether the call names the uuid or a row's id. It returns
+// the uuid it checked, read in the same transaction, and the caller reads the
+// report for exactly that one (a SessionStart hook re-pointing the row
+// afterwards does not change what is read). A row being deleted counts
+// neither way: it is not in the tree (InGoalSessionTreeTx skips it), names
+// no uuid, and is not among the uuid's rows; a uuid left with no live row is
+// refused. Every other surface passes with "", and the caller resolves the
+// session itself.
+func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, named int64, session string) (string, error) {
 	if b.Surface != tools.SurfaceWatchman {
-		return nil
+		return "", nil
 	}
 	if b.WorkbenchID == 0 || b.GoalTargetID == 0 {
-		return &tools.ValidationError{Msg: "this chat has no project"}
+		return "", &tools.ValidationError{Msg: "this chat has no project"}
 	}
 	if named != 0 && named != b.WorkbenchID {
-		return &tools.ValidationError{Msg: fmt.Sprintf("this chat works on workbench %d: leave workbench_id out", b.WorkbenchID)}
+		return "", &tools.ValidationError{Msg: fmt.Sprintf("this chat works on workbench %d: leave workbench_id out", b.WorkbenchID)}
 	}
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return fmt.Errorf("reading the goal's sessions: %w", err)
+		return "", fmt.Errorf("reading the goal's sessions: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	refusal := &tools.ValidationError{Msg: "session " + session + " is not in this goal's sessions"}
@@ -215,42 +227,49 @@ func goalSessionScope(ctx context.Context, d *db.DB, b tools.Binding, named int6
 		refusal.Msg = fmt.Sprintf("session #%d is not in this goal's sessions", id)
 		in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, id)
 		if err != nil {
-			return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
+			return "", err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
 		}
 		if !in {
-			return refusal
+			return "", refusal
 		}
 		var u sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT claude_session_id FROM terminal_sessions WHERE id = ?`, id).Scan(&u); err != nil {
-			return fmt.Errorf("reading session %d: %w", id, err)
+		err = tx.QueryRowContext(ctx, `SELECT claude_session_id FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL,
+			id, b.WorkbenchID).Scan(&u)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", refusal
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading session %d: %w", id, err)
 		}
 		if u.String == "" {
-			return nil // no report yet: agentSessionUUID says not found
+			return "", &tools.ValidationError{Msg: "session " + session + " not found"} // no agent session yet
 		}
 		uuid = u.String
 	}
 	ids, err := sessionIDsOf(ctx, tx, uuid)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(ids) == 0 {
-		return refusal
+		return "", refusal
 	}
 	for _, id := range ids {
 		in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, id)
 		if err != nil {
-			return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
+			return "", err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
 		}
 		if !in {
-			return refusal
+			return "", refusal
 		}
 	}
-	return nil
+	return uuid, nil
 }
 
-// sessionIDsOf is the ids of the sessions whose agent session is uuid.
+// sessionIDsOf is the ids of the sessions whose agent session is uuid, in
+// any workbench, rows being deleted left out.
 func sessionIDsOf(ctx context.Context, tx *sql.Tx, uuid string) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE claude_session_id = ?`, uuid)
+	//nolint:gosec // G202: db.NotDeletingSQL is a package constant; every value is a bound arg.
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE claude_session_id = ? AND `+db.NotDeletingSQL, uuid)
 	if err != nil {
 		return nil, fmt.Errorf("reading session %s: %w", uuid, err)
 	}
@@ -268,6 +287,11 @@ func sessionIDsOf(ctx context.Context, tx *sql.Tx, uuid string) ([]int64, error)
 	}
 	return ids, nil
 }
+
+// afterGoalScope, when set, runs in get_agent_session right after
+// goalSessionScope: a test seam for a row re-pointed after the check (a
+// SessionStart hook). Production leaves it nil.
+var afterGoalScope func()
 
 // agentSessionUUID is get_agent_session's session: a uuid as given, or the
 // numeric id list_sessions shows (the console chat has no

@@ -422,3 +422,108 @@ func TestGoalScope_GetAgentSession(t *testing.T) {
 	require.ErrorAs(t, err, &ve)
 	assert.Equal(t, "this chat has no project", ve.Msg, "a named workbench does not stand in for the chat's")
 }
+
+// goalReadFx is a goal T with its Watchman chat binding and a registry whose
+// get_agent_session records the uuid it reads.
+type goalReadFx struct {
+	*fixture
+	reg         *tools.Registry
+	goal, other int64
+	chat        tools.Binding
+	read        []string
+}
+
+func newGoalReadFx(t *testing.T) *goalReadFx {
+	t.Helper()
+	g := &goalReadFx{fixture: newFixture(t)}
+	deps := g.deps
+	deps.AgentSession = func(_ context.Context, _ *db.DB, _ int64, uuid string) (any, error) {
+		g.read = append(g.read, uuid)
+		return map[string]any{"session": map[string]any{"uuid": uuid}}, nil
+	}
+	g.reg = tools.New(g.d)
+	for _, tl := range ReadTools(deps) {
+		require.NoError(t, g.reg.Register(tl))
+	}
+	target := func(text string) int64 {
+		res, err := g.d.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id)
+			VALUES (?, '2026-12-01', '2026-12-31', 'in_progress', ?)`, text, g.wb)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	g.goal, g.other = target("feature/billing"), target("feature/search")
+	g.chat = tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1, ContextType: db.WatchmanGoalContextType,
+		ContextID: fmt.Sprint(g.goal), WorkbenchID: g.wb}
+	return g
+}
+
+func (g *goalReadFx) session(t *testing.T, target int64, uuid string) int64 {
+	t.Helper()
+	res, err := g.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 'billing', '/tmp/acme', ?, ?)`, g.wb, uuid, target)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+func (g *goalReadFx) call(b tools.Binding, session string) error {
+	_, err := g.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(fmt.Sprintf(`{"session":%q}`, session)), b)
+	return err
+}
+
+// TestGoalScope_GetAgentSessionReadsCheckedUUID: the goal chat reads the
+// report of the uuid its scope checked. A SessionStart hook re-pointing the
+// row to another agent session after the check (here to one that also sits
+// outside the tree) does not change what is read.
+func TestGoalScope_GetAgentSessionReadsCheckedUUID(t *testing.T) {
+	g := newGoalReadFx(t)
+	in := g.session(t, g.goal, "s-1")
+	g.session(t, g.other, "s-9")
+	afterGoalScope = func() {
+		_, err := g.d.Exec(`UPDATE terminal_sessions SET claude_session_id = 's-9' WHERE id = ?`, in)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { afterGoalScope = nil })
+	require.NoError(t, g.call(g.chat, fmt.Sprint(in)))
+	assert.Equal(t, []string{"s-1"}, g.read)
+}
+
+// TestGoalScope_GetAgentSessionDeletingRows: a row being deleted counts
+// neither in nor out of the goal's tree. Its uuid sitting out of the tree
+// does not refuse a live in-tree row's read; a uuid on deleting rows only,
+// and a deleting row named by id, are refused.
+func TestGoalScope_GetAgentSessionDeletingRows(t *testing.T) {
+	g := newGoalReadFx(t)
+	deleting := func(id int64) {
+		_, err := g.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-14T00:00:00Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+	g.session(t, g.goal, "s-4")
+	deleting(g.session(t, g.other, "s-4"))
+	require.NoError(t, g.call(g.chat, "s-4"), "the deleting row out of the tree does not count")
+	gone := g.session(t, g.goal, "s-5")
+	deleting(gone)
+	var ve *tools.ValidationError
+	require.ErrorAs(t, g.call(g.chat, "s-5"), &ve)
+	assert.Equal(t, "session s-5 is not in this goal's sessions", ve.Msg, "the deleting row in the tree does not count")
+	require.ErrorAs(t, g.call(g.chat, fmt.Sprint(gone)), &ve)
+	assert.Equal(t, fmt.Sprintf("session #%d is not in this goal's sessions", gone), ve.Msg)
+	assert.Equal(t, []string{"s-4"}, g.read)
+}
+
+// TestGoalScope_GetAgentSessionNoGoal: a watchman binding with a workbench but
+// no goal (its context is not a goal's) reads nothing.
+func TestGoalScope_GetAgentSessionNoGoal(t *testing.T) {
+	g := newGoalReadFx(t)
+	g.session(t, g.goal, "s-1")
+	b := g.chat
+	b.ContextType = ""
+	b.ContextID = ""
+	var ve *tools.ValidationError
+	require.ErrorAs(t, g.call(b, "s-1"), &ve)
+	assert.Equal(t, "this chat has no project", ve.Msg)
+	assert.Empty(t, g.read)
+}
