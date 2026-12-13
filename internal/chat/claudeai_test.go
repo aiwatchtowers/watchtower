@@ -186,6 +186,7 @@ func TestClaudeEnv_DropsCDPATH(t *testing.T) {
 func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
 	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin::/bin")
 	t.Setenv("GREP_OPTIONS", "-r")
+	t.Setenv("MAGIC", "magic")
 	last := func(env []string, key string) string {
 		got := ""
 		for _, kv := range env {
@@ -198,4 +199,5 @@ func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
 	env := claudeEnv(ClaudeOptions{})
 	assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"))
 	assert.Equal(t, "GREP_OPTIONS=", last(env, "GREP_OPTIONS"))
+	assert.Equal(t, "MAGIC=", last(env, "MAGIC"))
 }

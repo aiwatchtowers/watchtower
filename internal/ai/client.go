@@ -261,7 +261,8 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // folder (claude.KeepStartFolderEnv) and runs with CDPATH emptied, so a
 // leading `cd` lands where the Bash gate placed it, never in a CDPATH folder,
 // with only the absolute PATH entries (a relative one would run a file of
-// that folder) and GREP_OPTIONS emptied (BSD grep prepends it).
+// that folder), GREP_OPTIONS emptied (BSD grep prepends it) and MAGIC
+// emptied (file's magic path, a relative one read from that folder).
 func (c *Client) childEnviron() []string {
 	base := os.Environ()
 	if c.childEnvSet {
@@ -274,7 +275,7 @@ func (c *Client) childEnviron() []string {
 	}
 	if c.chatGated() {
 		return append(base, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv,
-			"CDPATH=", "GREP_OPTIONS=")
+			"CDPATH=", "GREP_OPTIONS=", "MAGIC=")
 	}
 	return append(base, "PATH="+claude.RichPATH())
 }

@@ -368,6 +368,7 @@ func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
 	SetChatBuiltinsForTest(t, true)
 	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin:/bin")
 	t.Setenv("GREP_OPTIONS", "-r")
+	t.Setenv("MAGIC", "magic")
 	last := func(env []string, key string) string {
 		got := ""
 		for _, e := range env {
@@ -382,12 +383,13 @@ func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
 	for _, set := range []bool{false, true} {
 		c := NewClient("m", "", "claude")
 		if set {
-			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "PATH=."})
+			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "PATH=."})
 		}
 		c.SetStreamJSONInput(true)
 		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
 		env := c.childEnviron()
 		assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"), "SetChildEnv=%v", set)
 		assert.Equal(t, "GREP_OPTIONS=", last(env, "GREP_OPTIONS"), "SetChildEnv=%v", set)
+		assert.Equal(t, "MAGIC=", last(env, "MAGIC"), "SetChildEnv=%v", set)
 	}
 }

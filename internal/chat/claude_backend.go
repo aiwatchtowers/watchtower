@@ -403,11 +403,12 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // (claude.KeepStartFolderEnv), CDPATH emptied (the Bash gate places a
 // leading "cd sub" in the chat's folder, #2874), only the absolute PATH
 // entries (a relative one would run a file of the cd folder), GREP_OPTIONS
-// emptied (BSD grep prepends it to every grep the gate checked), the claude.ai mode
+// emptied (BSD grep prepends it to every grep the gate checked), MAGIC
+// emptied (file's magic path, a relative one read from the cd folder), the claude.ai mode
 // values, then the extra ClaudeOptions.Env (a later entry of a key wins).
 func claudeEnv(o ClaudeOptions) []string {
 	env := append(os.Environ(), "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv,
-		"CDPATH=", "GREP_OPTIONS=")
+		"CDPATH=", "GREP_OPTIONS=", "MAGIC=")
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
 	return append(env, o.Env...)
 }

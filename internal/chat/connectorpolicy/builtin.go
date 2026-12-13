@@ -1233,8 +1233,8 @@ var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJ
 
 // gitPastRule reports a git part a Read rule placed (bashPathsInScope's
 // viaRead) that may read past that rule. --no-index diffs what it is given
-// as given, folders included, and --recurse-submodules reads every
-// submodule's repository, so both refuse, and so does a gitRepoEnv
+// as given, folders included, and --recurse-submodules and --submodule
+// read every submodule's repository, so they refuse, and so does a gitRepoEnv
 // variable set in the environment the chat's CLI inherits. Run in a folder
 // only a Read rule reaches, git reads the whole repository gitRoot finds
 // from there (none refuses), so its root must be in the chat's folders or
@@ -1250,7 +1250,8 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 		return false
 	}
 	if slices.ContainsFunc(p.words[1:], func(w string) bool {
-		return longOptionPrefix(w, "--no-index") || longOptionPrefix(w, "--recurse-submodules")
+		return longOptionPrefix(w, "--no-index") || longOptionPrefix(w, "--recurse-submodules") ||
+			longOptionPrefix(w, "--submodule")
 	}) {
 		return true
 	}
@@ -1296,14 +1297,15 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 // gitRoot is the work tree of the repository git finds from run: the
 // nearest folder up holding ".git", which must be a valid repository
 // folder (validGitDir) with no commondir. ok is false when git might take
-// another: a folder on the way up that may be a bare repository
-// (looksLikeRepo), a ".git" file (a repository elsewhere), an invalid
+// another: a folder on the way up, the root included, that may be a bare
+// repository (looksLikeRepo) or holds a commondir (a linked worktree's
+// admin folder, whose objects live elsewhere), a ".git" file (a repository elsewhere), an invalid
 // ".git" (git skips it for one higher up), one that cannot be checked (a
 // protected folder the probe refuses to touch included), or no repository
 // up to "/".
 func (b *BuiltinContext) gitRoot(run string) (root string, ok bool) {
 	for d := run; ; d = filepath.Dir(d) {
-		if b.looksLikeRepo(d) {
+		if b.looksLikeRepo(d) || b.exists(filepath.Join(d, "commondir")) {
 			return "", false
 		}
 		gitDir := filepath.Join(d, ".git")
@@ -1556,6 +1558,9 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 	}
 	if prog == "grep" && os.Getenv("GREP_OPTIONS") != "" {
 		return "", "", false // BSD grep prepends it: options no word of the line shows
+	}
+	if prog == "file" && os.Getenv("MAGIC") != "" {
+		return "", "", false // file's magic path, a relative one read from the run folder
 	}
 	if plainPrograms[prog] {
 		return prog, "Allow any “" + prog + "” command always", true

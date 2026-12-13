@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/db"
 )
@@ -1251,6 +1253,9 @@ func TestBashRules_ReadRuledGitNeedsSearchableFolders(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+			if unix.Access(d, unix.X_OK) == nil {
+				t.Skip("the folder stays searchable after chmod 0600 (a root runner)")
+			}
 			wantNoKeys(t, line, p.Decide(bash(line)))
 		})
 	}
@@ -1313,5 +1318,81 @@ func TestBashRules_LineCandidateBudget(t *testing.T) {
 	line = "grep" + word + " a.txt"
 	if d := p.Decide(bash(line)); d.Verdict != Allow {
 		t.Errorf("one such option = %+v; want Allow", d)
+	}
+}
+
+// Review round 6, fix 1: --submodule=log|diff makes git diff/log read each
+// submodule's repository; a Read-placed git part carrying it gets no key.
+func TestBashRules_ReadRuledGitSubmoduleOptionRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "git diff"))
+	for _, line := range []string{
+		"cd " + c.r + " && git log --submodule",
+		"cd " + c.r + " && git log --submodule=diff",
+		"cd " + c.r + " && git diff --submod=log",
+		"cd " + c.r + " && git diff --sub",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("cd " + c.r + " && git log")); d.Verdict != Allow {
+		t.Errorf("git log = %+v; want Allow", d)
+	}
+}
+
+// Review round 6, fix 2: git takes a folder holding "commondir" on its way
+// up (a linked worktree's admin folder) for a repository whose objects live
+// elsewhere, so any such folder from the run folder up to the repository's
+// root refuses.
+func TestBashRules_ReadRuledGitCommondirOnTheWayUpRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	sub := filepath.Join(c.r, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := "cd " + sub + " && git log"
+	if d := p.Decide(bash(line)); d.Verdict != Allow {
+		t.Fatalf("%q = %+v; want Allow", line, d)
+	}
+	for _, d := range []string{sub, c.r} {
+		f := filepath.Join(d, "commondir")
+		if err := os.WriteFile(f, []byte("/elsewhere\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantNoKeys(t, line, p.Decide(bash(line)))
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Review round 6, fix 3: file reads its magic from $MAGIC (a relative one
+// resolves against the folder it runs in), so a set MAGIC in the gate's
+// environment gives a file part no rule.
+func TestBashRules_MagicEnvRefusesFile(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "file"))
+	if d := p.Decide(bash("file a.txt")); d.Verdict != Allow {
+		t.Fatalf("file a.txt = %+v; want Allow", d)
+	}
+	t.Setenv("MAGIC", "magic")
+	for _, line := range []string{"file a.txt", "cat a.txt | file -", "cd " + c.r + " && file a.txt"} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("cat a.txt")); d.Verdict != Allow {
+		t.Errorf("cat a.txt = %+v; want Allow", d)
+	}
+}
+
+// Review round 6, fix 4: TestMain sets the gate's own environment to
+// neutral values, so the host's cannot flip a test.
+func TestMain_NeutralGateEnv(t *testing.T) {
+	if got := os.Getenv("PATH"); got != "/usr/bin:/bin" {
+		t.Errorf("PATH = %q", got)
+	}
+	for _, v := range append([]string{"GREP_OPTIONS", "MAGIC", "CDPATH"}, gitRepoEnv...) {
+		if _, set := os.LookupEnv(v); set {
+			t.Errorf("%s is set", v)
+		}
 	}
 }
