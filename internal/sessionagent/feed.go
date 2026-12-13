@@ -3,6 +3,7 @@ package sessionagent
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
@@ -42,6 +43,33 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 		return nil, err
 	}
 	return feed.Entries, nil
+}
+
+// ReadSessionLive is sessionfeed.LiveOf over the session's newest main
+// conversation, its conversations located as ReadSession locates them. A
+// session no agent runs in, or one with no transcript yet, is nil, nil; a
+// missing session wraps db.ErrTerminalSessionNotFound.
+func ReadSessionLive(ctx context.Context, d *db.DB, sessionID int64, dirs sessionfeed.Dirs, now time.Time) (*sessionfeed.Live, error) {
+	sess, err := LoadSession(d, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session %d: %w", sessionID, err)
+	}
+	a, ok := Of(sess.Kind)
+	if !ok {
+		return nil, nil
+	}
+	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, dirs)
+	if err != nil {
+		return nil, fmt.Errorf("session %d conversations: %w", sessionID, err)
+	}
+	if len(convs) == 0 {
+		return nil, nil
+	}
+	live, err := sessionfeed.LiveOf(convs[len(convs)-1], false, now)
+	if err != nil {
+		return nil, fmt.Errorf("session %d live activity: %w", sessionID, err)
+	}
+	return live, nil
 }
 
 // LoadSession is terminal_sessions row id with its stored transcript path
