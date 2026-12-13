@@ -7,8 +7,9 @@ import XCTest
 final class WorkchatLineProgressTests: XCTestCase {
     private let delivered = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func session(_ kind: String, stateAt: Date?) throws -> TerminalSessionState {
+    private func session(_ kind: String, stateAt: Date?, glyph: String? = nil) throws -> TerminalSessionState {
         var overrides: [String: Any] = ["state_kind": kind]
+        if let glyph { overrides["state_glyph"] = glyph }
         if let stateAt { overrides["state_at"] = stateAt.timeIntervalSince1970 }
         return try mirror(TerminalSessionState.self, DemoSeed.JSON.session(31, workbench: 7, overrides))
     }
@@ -25,6 +26,14 @@ final class WorkchatLineProgressTests: XCTestCase {
     func testWorkingJustBeforeDeliverySaysTaken() throws {
         XCTAssertEqual(caption(.submitted, try session("working", stateAt: delivered.addingTimeInterval(-1.5))), "Agent took it")
         XCTAssertNil(caption(.submitted, try session("working", stateAt: delivered.addingTimeInterval(-3))))
+    }
+
+    /// Working only for background agents or shells (the hub's background glyphs) is not the agent taking the line.
+    func testBackgroundWorkNeverClaimsTaken() throws {
+        let justBefore = delivered.addingTimeInterval(-1)
+        XCTAssertNil(caption(.submitted, try session("working", stateAt: justBefore, glyph: "hourglass")))
+        XCTAssertNil(caption(.submitted, try session("working", stateAt: justBefore, glyph: "person.2.fill")))
+        XCTAssertEqual(caption(.submitted, try session("working", stateAt: justBefore)), "Agent took it")
     }
 
     func testQueuedLineNeverClaimsTaken() throws {

@@ -47,7 +47,7 @@ public struct ChatFeedContext {
     /// The feed's flat actions; the ones no approval part shows are drawn after the last message.
     public var actions: [ChatFeed.Action]
     public var isTurnRunning: Bool
-    /// The running hub turn waits for a free session: the screen says so, so no reply shows "Thinking…".
+    /// The running hub turn waits for a free session: no reply shows "Thinking…" meanwhile (v1 draws no slot label).
     public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
@@ -206,6 +206,11 @@ public struct ChatFeedView: View {
             .onChange(of: rows.last?.id) { _, last in
                 guard let last, focusRow(in: rows) == nil else { return }
                 proxy.scrollTo(last, anchor: .bottom)
+            }
+            // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom.
+            .onChange(of: context.provisional?.turn.clientKey) { _, key in
+                guard key != nil, focusRow(in: rows) == nil else { return }
+                proxy.scrollTo(ChatProvisionalBubble.rowID, anchor: .bottom)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }

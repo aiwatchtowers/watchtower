@@ -12,9 +12,11 @@ enum WorkchatLineProgress {
 
     /// "Agent took it", or nil for the delivery's own caption (`SessionInputDelivery.caption(for:)`). `stale`: the
     /// Mac is away or the screen shows a kept copy, so a Working state may be old news and claims nothing. The Mac's
-    /// own delivery decides: a queued line stays queued even where the caption reads it as sent.
+    /// own delivery decides: a queued line stays queued even where the caption reads it as sent. A Working that is
+    /// only background work (the state glyph in `WorkchatLiveLineModel.backgroundGlyphs`) is not the agent's turn.
     static func caption(delivery: SessionInputDelivery, deliveredAt: Date?, session: TerminalSessionState, stale: Bool) -> String? {
         guard !stale, delivery == .submitted, session.stateKind == .working,
+              !WorkchatLiveLineModel.backgroundGlyphs.contains(session.stateGlyph),
               let deliveredAt, let stateAt = session.stateAt,
               stateAt >= deliveredAt.addingTimeInterval(-lead) else { return nil }
         return taken

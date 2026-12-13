@@ -68,6 +68,8 @@ Streamed text and steps in the AI chat already reach the phone about once a seco
 - (a) the state lane sees that session's hook facts change. Every `PreToolUse`, `PostToolUse`, `UserPromptSubmit` and `Stop` write moves `agent_state_at`, which the lane reads within 250 ms of the write (the `data_version` poll);
 - (b) `session_input` applies a line to that session (`submitted` or `typed`).
 
+**Corrected at final review.** (a) overstates it. The state writer skips a working→working write (`internal/db/terminal_sessions.go`, inventory `docs/inventory/workbench.md`), so `PreToolUse` and `PostToolUse` inside a working turn change no session facts and kick nothing. The kick covers a turn's start (`UserPromptSubmit`, or an applied `session_input`) and its end (`Stop`). A change from one tool to the next and agent text in the middle of a turn reach the phone on the regular read (~3 s). Also, the wire key is `activity`, not `live`, and the real tests are `TestSessionChatActivity*`; see the plan's "Decisions taken while planning".
+
 **How.**
 
 - `stateLane` gets `changedSessions []func(sessionIDs []int64)`, called with the ids whose facts differ, next to the per-workbench `changed` callbacks.

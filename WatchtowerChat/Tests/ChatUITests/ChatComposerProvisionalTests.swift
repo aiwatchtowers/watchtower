@@ -400,11 +400,13 @@ final class ChatComposerProvisionalTests: XCTestCase {
         client.respond { _ in Self.started }
         composer.draft = "ok"
         await composer.send()
+        _ = await client.nextOp() // so sendHeld waits for the third send's op, not this one
         XCTAssertEqual(composer.provisional?.userMessageID, 3, "acked as 3; its row is not in the feed yet")
         composer.draft = ""
         composer.hasShellAttachments = true
         client.respond { _ in .applied(.none) }
         await composer.send()
+        _ = await client.nextOp()
         XCTAssertNil(composer.provisional)
         composer.hasShellAttachments = false
         let gate = Gate()
