@@ -33,6 +33,18 @@ type Conversation struct {
 // rather than as a Claude Code transcript.
 func (c Conversation) Rollout() bool { return c.Harness != "" && c.Harness != claudeID }
 
+// known reports ErrNoDialect for a harness whose records this package
+// cannot read: the line readers (LiveOf, TestOutput, FindSubagent) know the
+// Claude transcript and the Codex rollout only, so any other harness fails
+// instead of being parsed as a rollout.
+func (c Conversation) known() error {
+	switch c.Harness {
+	case "", claudeID, codexID:
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrNoDialect, c.Harness)
+}
+
 // Cursor marks how far a caller has read: a conversation and a byte offset
 // into its transcript. Encoded "conv:offset".
 type Cursor struct {

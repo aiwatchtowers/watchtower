@@ -60,6 +60,9 @@ func renderRefusal(err error) string {
 // speed.
 func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, error) {
 	for _, c := range convs {
+		if err := c.known(); err != nil {
+			return nil, "", err
+		}
 		if c.Rollout() {
 			res, path, err := findCodexSubagent(c, toolUseID, 0)
 			if err != nil {

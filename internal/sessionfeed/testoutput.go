@@ -135,6 +135,9 @@ type testFile struct {
 func testFiles(convs []Conversation) ([]testFile, error) {
 	var out []testFile
 	for _, c := range convs {
+		if err := c.known(); err != nil {
+			return nil, err
+		}
 		fi, err := os.Stat(c.Path)
 		switch {
 		case err == nil:

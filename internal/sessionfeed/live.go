@@ -84,6 +84,9 @@ type liveReader struct {
 // LiveOf reads a bounded tail independently of the dialog cursor. A truncated
 // lifecycle is explicitly unknown. It never writes a transcript or database.
 func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
+	if err := c.known(); err != nil {
+		return nil, err
+	}
 	st, err := os.Lstat(c.Path)
 	if err != nil {
 		return nil, err

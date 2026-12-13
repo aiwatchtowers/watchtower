@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/agentlog"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/providers"
@@ -91,14 +92,25 @@ func TestSetup_BinaryAndAuth(t *testing.T) {
 
 	assert.Equal(t, harness.AuthNotInstalled, setup{}.AuthStatus(context.Background(), none))
 	assert.Equal(t, harness.AuthUnknown, setup{}.AuthStatus(context.Background(), found))
-	assert.Nil(t, setup{}.LoginArgv())
+	// FindBinary's last resort is the bare name "claude" (exec reports the
+	// miss): that is no install found.
+	bare0 := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return "claude", nil }}}}
+	assert.Equal(t, harness.AuthNotInstalled, setup{}.AuthStatus(context.Background(), bare0))
+	// The Desktop signs in with `claude auth login` (ClaudeSessionAgent).
+	assert.Equal(t, []string{"auth", "login"}, setup{}.LoginArgv())
 	assert.Contains(t, setup{}.InstallRecipe().Command, "claude.ai/install.sh")
 }
 
 func TestModule_TranscriptDir(t *testing.T) {
 	e := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return "/x/.claude" }}}}
 	assert.Equal(t, "/x/.claude", module{}.TranscriptDir(e))
+	// $CLAUDE_CONFIG_DIR is never read: the transcripts stay under ~/.claude.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(home, ".claude"), module{}.TranscriptDir(harness.Env{}))
+	// No home dir: ".claude", agentlog.DefaultClaudeDir's answer.
+	t.Setenv("HOME", "")
+	assert.Equal(t, agentlog.DefaultClaudeDir(), module{}.TranscriptDir(harness.Env{}))
+	assert.Equal(t, ".claude", module{}.TranscriptDir(harness.Env{}))
 }

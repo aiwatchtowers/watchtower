@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/harness"
@@ -95,16 +96,14 @@ func (module) ClassifyFailure(err error) providers.Failure {
 func (module) TranscriptDir(e harness.Env) string { return home(e) }
 
 // home is the Claude config dir: the Env override, else ~/.claude (never
-// $CLAUDE_CONFIG_DIR: the transcript readers' dual path rule).
+// $CLAUDE_CONFIG_DIR: the transcript readers' dual path rule). With no home
+// dir it is ".claude", as agentlog.DefaultClaudeDir has always answered.
 func home(e harness.Env) string {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		return o.Home()
 	}
-	h, err := os.UserHomeDir()
-	if err != nil || h == "" {
-		return ""
-	}
-	return h + "/.claude"
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, ".claude")
 }
 
 // setup finds, installs and signs in to Claude Code.
@@ -139,15 +138,16 @@ func (setup) InstallRecipe() harness.Install {
 	}
 }
 
-// LoginArgv: Claude Code signs in inside its own session (/login), so
-// there is no argv to run.
-func (setup) LoginArgv() []string { return nil }
+// LoginArgv is the sign-in the Desktop runs today (ClaudeSessionAgent's
+// signInArguments): `claude auth login`.
+func (setup) LoginArgv() []string { return []string{"auth", "login"} }
 
-// AuthStatus: no binary is not installed; Claude Code keeps its sign-in in
-// the login keychain, which nothing here reads, so an installed one is
-// unknown.
+// AuthStatus: no binary is not installed — FindBinary's last resort, the
+// bare name "claude" left for exec to report, counts as none; Claude Code
+// keeps its sign-in in the login keychain, which nothing here reads, so an
+// installed one is unknown.
 func (s setup) AuthStatus(_ context.Context, e harness.Env) harness.AuthState {
-	if p, _ := s.Binary(e); p == "" {
+	if p, _ := s.Binary(e); p == "" || !filepath.IsAbs(p) {
 		return harness.AuthNotInstalled
 	}
 	return harness.AuthUnknown

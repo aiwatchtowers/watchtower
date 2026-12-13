@@ -95,7 +95,7 @@ package struct AgentLaunchCommand: Equatable, Sendable {
 }
 
 /// Each agent's transcript lookup, through the caller's test seams (Go's
-/// `sessionagent.Homes`): an adapter calls only its own.
+/// `harness.Env` overrides): an adapter calls only its own.
 package struct AgentTranscriptLookups {
     /// Claude Code: a transcript for a session id under `~/.claude/projects`.
     package var claude: (String) -> Bool
