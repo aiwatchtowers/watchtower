@@ -42,7 +42,12 @@ struct AskView: View {
                let ask = replica.snapshot.asks.first(where: { $0.id == model.askID }) {
                 content(form, ask: ask)
                     .onChange(of: form.status) { model.followSuccessor(snapshot: replica.snapshot, now: context.date) }
-                    .onAppear { model.followSuccessor(snapshot: replica.snapshot, now: context.date) }
+                    .onAppear {
+                        model.followSuccessor(snapshot: replica.snapshot, now: context.date)
+                        model.adoptRefusedRounds(snapshot: replica.snapshot)
+                    }
+                    // An older round's refusal may land while this round is open.
+                    .onChange(of: replica.snapshot.pending.count) { model.adoptRefusedRounds(snapshot: replica.snapshot) }
             } else {
                 ContentUnavailableView("Ask not found", systemImage: "questionmark.bubble", description: Text("It is no longer on your tower."))
             }

@@ -221,7 +221,7 @@ final class AskViewModel {
     func send(_ ask: OwnerAsk) async {
         sendError = nil
         do {
-            answerQueued = try await answerer.send(ask)
+            if try await answerer.send(ask) { answerQueued = true }
         } catch {
             sendError = BoardWriteText.sendError(error)
         }
@@ -253,17 +253,40 @@ final class AskViewModel {
         guard let form = form(snapshot: snapshot, now: now),
               case let .notOpen(_, rowID, successor?) = form.status,
               let old = snapshot.asks.first(where: { $0.id == askID }) else { return false }
-        let carried = draft.freeText(for: old)
+        carriedNotice = nil
+        carry(from: old, rowID: rowID, to: successor, snapshot: snapshot)
+        askID = successor
+        page = 0
+        return true
+    }
+
+    /// The form closes once its answer is queued, so an `ask_not_open`
+    /// refusal of an older round lands with no form to follow it: opening
+    /// the newer round takes the older rounds' refused drafts in, as
+    /// `followSuccessor` would have.
+    func adoptRefusedRounds(snapshot: WorkbenchReplicaSnapshot) {
+        var seen: Set<Int64> = [askID]
+        var previous = snapshot.asks.first { $0.id == askID }?.previousAskID
+        while let id = previous, seen.insert(id).inserted, let old = snapshot.asks.first(where: { $0.id == id }) {
+            if let row = snapshot.answerRow(id), row.state == .failed, row.reason == .askNotOpen,
+               AskFormModel.successor(of: id, in: snapshot)?.id == askID {
+                carry(from: old, rowID: row.id, to: askID, snapshot: snapshot)
+            }
+            previous = old.previousAskID
+        }
+    }
+
+    /// Moves `old`'s free text into `successor`'s note, drops `old`'s draft
+    /// and its refused row.
+    private func carry(from old: OwnerAsk, rowID: String, to successor: Int64, snapshot: WorkbenchReplicaSnapshot) {
+        let carried = drafts.draft(for: old.id).freeText(for: old)
         if !carried.isEmpty {
             drafts.update(successor) { draft in
                 draft.note = draft.note.isEmpty ? carried : draft.note + "\n\n" + carried
             }
+            carriedNotice = AskText.carriedNotice
         }
-        drafts.discard(askID)
+        drafts.discard(old.id)
         dismiss(rowID: rowID, snapshot: snapshot)
-        askID = successor
-        page = 0
-        carriedNotice = carried.isEmpty ? nil : AskText.carriedNotice
-        return true
     }
 }

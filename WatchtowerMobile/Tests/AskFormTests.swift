@@ -1058,6 +1058,38 @@ final class AskFormTests: XCTestCase {
         XCTAssertEqual(moved.status, AskFormModel.Status.none)
     }
 
+    /// #2946: the form closed once its answer was queued, so the
+    /// `ask_not_open` refusal lands with no form open. Opening the newest
+    /// round takes the refused round's draft text, as `followSuccessor` would.
+    func testOpeningTheNewRoundTakesTheRefusedRoundsDraft() async throws {
+        let fixture = try await makeFixture()
+        let old = try makeAsk(170, Self.review)
+        let sent = AskViewModel(askID: 170, drafts: fixture.drafts, answerer: fixture.answerer)
+        let document = try XCTUnwrap(try formOf(sent, try replica([old])).review?.document)
+        sent.addComment(on: NSRange(location: 6, length: 4), in: document, body: "Which flag?")
+        sent.setNote("Looks fine otherwise")
+        await sent.review(.changes, old)
+        XCTAssertTrue(sent.answerQueued, "the form closed here")
+        try await echo(fixture, .failed, reason: .askNotOpen, message: "The ask is no longer open")
+
+        let withdrawn = try makeAsk(170, Self.review.merging(["status": "withdrawn", "withdrawn_reason": "superseded"]) { _, new in new })
+        let middle = try makeAsk(171, Self.review.merging([
+            "status": "withdrawn", "withdrawn_reason": "superseded", "previous_ask_id": 170
+        ]) { _, new in new })
+        let newest = try makeAsk(172, Self.review.merging(["previous_ask_id": 171]) { _, new in new })
+        let caughtUp = try replica([withdrawn, middle, newest], store: fixture.store)
+
+        let opened = AskViewModel(askID: 172, drafts: fixture.drafts, answerer: fixture.answerer)
+        opened.adoptRefusedRounds(snapshot: caughtUp)
+        XCTAssertEqual(opened.draft.note, "“Ship” — Which flag?\n\nLooks fine otherwise")
+        XCTAssertEqual(opened.carriedNotice, "This ask was replaced by a newer round. Your earlier draft is in the note.")
+        XCTAssertNil(fixture.drafts.byAsk[170], "the old draft went")
+        XCTAssertTrue(try fixture.store.pendingActions().isEmpty, "the refused row went")
+
+        opened.adoptRefusedRounds(snapshot: try replica([withdrawn, middle, newest], store: fixture.store))
+        XCTAssertEqual(opened.draft.note, "“Ship” — Which flag?\n\nLooks fine otherwise", "taken once")
+    }
+
     func testAskNotOpenWithoutANewerRoundStaysAndShowsTheStatus() async throws {
         let fixture = try await makeFixture()
         let open = try makeAsk(180, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
