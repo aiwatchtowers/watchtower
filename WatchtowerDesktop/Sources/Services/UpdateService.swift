@@ -499,10 +499,16 @@ final class UpdateService {
     /// the next launch.
     func showWhatsNewIfUpdated(currentVersion: String = Constants.appVersion) async {
         guard updatesSupported else { return }
-        heldWhatsNewVersion = nil
-        // A held pass is not settled: its window is still to come.
+        // A held pass is not settled: its window is still to come. A held
+        // version stays until a pass ends unheld (a re-run's fetch counts as
+        // still pending), so the consent sheet never slips in before it.
         var held = false
-        defer { if !held { whatsNewPassReturned = true } }
+        defer {
+            if !held {
+                whatsNewPassReturned = true
+                heldWhatsNewVersion = nil
+            }
+        }
         let lastLaunched = defaults.string(forKey: Self.lastLaunchedVersionKey)
         let lastOffered = Self.newer(defaults.string(forKey: Self.lastPresentedVersionKey),
                                      defaults.string(forKey: Self.lastAnnouncedVersionKey))
@@ -528,8 +534,10 @@ final class UpdateService {
         }
         guard let present = presentUpdateWindow, !isBusy() else { return }
         held = holdsWhatsNew
-        heldWhatsNewVersion = held ? currentVersion : nil
-        if held { return }
+        if held {
+            heldWhatsNewVersion = currentVersion
+            return
+        }
         installedRelease = InstalledRelease(version: currentVersion, notes: notes)
         guard present() else {
             installedRelease = nil

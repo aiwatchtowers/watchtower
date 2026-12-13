@@ -142,7 +142,9 @@ extension AppState {
         }
     }
 
-    private var backgroundAIReleaseNotesPending: Bool {
+    /// A release notes window is open or still to come (a held pass
+    /// included); the consent presenter re-checks when it changes.
+    var backgroundAIReleaseNotesPending: Bool {
         !updateService.isWhatsNewSettled || updateService.installedRelease != nil || updateService.heldWhatsNewVersion != nil
     }
 

@@ -197,6 +197,51 @@ final class WelcomeTourAppStateTests: XCTestCase {
         XCTAssertFalse(state.isWelcomeTourShown, "Help does not cover it either")
     }
 
+    /// A notes fetch that waits until the test lets it return.
+    private final class FetchGate: @unchecked Sendable {
+        var continuation: CheckedContinuation<String?, Never>?
+    }
+
+    /// A What's New pass that already settled, then a later one held by the
+    /// tour: after the tour closes, consent waits through the re-run's fetch
+    /// and comes up once the re-run returns with nothing to show.
+    func testConsentAfterAHeldRerunThatShowsNothing() async throws {
+        let state = try appState(config: nil)
+        state.welcomeTourDefaults.set("1.0.0", forKey: "lastLaunchedAppVersion")
+        state.updateService.presentUpdateWindow = { true }
+        state.updateService.fetchInstalledNotes = { _ in nil } // offline: settles, retried later
+        await state.updateService.showWhatsNewIfUpdated(currentVersion: "1.1.0")
+        XCTAssertTrue(state.updateService.isWhatsNewSettled)
+
+        state.openWelcomeTour()
+        state.updateService.fetchInstalledNotes = { _ in "## New" }
+        await state.updateService.showWhatsNewIfUpdated(currentVersion: "1.1.0") // the periodic retry
+        XCTAssertEqual(state.updateService.heldWhatsNewVersion, "1.1.0")
+        XCTAssertTrue(state.backgroundAIReleaseNotesPending)
+
+        let gate = FetchGate()
+        state.updateService.fetchInstalledNotes = { _ in
+            await withCheckedContinuation { gate.continuation = $0 }
+        }
+        state.closeWelcomeTour(dontShowAgain: false)
+        XCTAssertFalse(state.isBackgroundAIConsentPresented, "the held notes come first")
+        let deadline = Date().addingTimeInterval(60)
+        while gate.continuation == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(gate.continuation, "the re-run is fetching")
+        state.syncBackgroundAIConsentSheet()
+        XCTAssertFalse(state.isBackgroundAIConsentPresented, "not during the re-run's fetch")
+        XCTAssertTrue(state.backgroundAIReleaseNotesPending)
+
+        gate.continuation?.resume(returning: nil) // offline again: no window
+        while state.updateService.heldWhatsNewVersion != nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(state.updateService.heldWhatsNewVersion)
+        XCTAssertFalse(state.backgroundAIReleaseNotesPending, "the presenter's input changes, so it re-checks")
+        state.syncBackgroundAIConsentSheet()
+        XCTAssertEqual(state.backgroundAIConsentSheet.opened, .upgrade)
+    }
+
     func testHelpMidWorkKeepsSelection() throws {
         let state = try appState()
         state.selectedDestination = .workbench

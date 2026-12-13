@@ -22,8 +22,7 @@ struct BackgroundAIConsentPresenter: ViewModifier {
         Inputs(
             state: appState.backgroundAI,
             configUnreadable: appState.backgroundAIConfigUnreadable,
-            releaseNotesPending: !appState.updateService.isWhatsNewSettled
-                || appState.updateService.installedRelease != nil,
+            releaseNotesPending: appState.backgroundAIReleaseNotesPending,
             welcomeTourShown: appState.isWelcomeTourShown
         )
     }
