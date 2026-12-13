@@ -122,6 +122,10 @@ final class MobilePairingModel: Identifiable {
     /// The phone's row in Settings → Mobile's last read (nil before it has
     /// one); it reads the settings model, so the sheet follows its refreshes.
     @ObservationIgnored private let phoneLookup: @MainActor (String) -> MobileSettingsModel.PhoneRow?
+    /// The code step's row, `phoneLookup` when nil. Settings passes one that
+    /// keeps the last good read through a failed one; the linked step's live
+    /// controls never use it, so a failed read there shows "Loading…".
+    @ObservationIgnored private let previewLookup: (@MainActor (String) -> MobileSettingsModel.PhoneRow?)?
     /// Runs once on `linked`: Settings → Mobile reads the phones again.
     @ObservationIgnored private let onLinked: @MainActor () async -> Void
     /// The read `onLinked` started (tests await it).
@@ -146,7 +150,7 @@ final class MobilePairingModel: Identifiable {
     /// a re-link, a new phone's defaults when Settings has no row for it.
     var grantsPreview: PairingGrantsPreview? {
         guard case let .sas(_, _, deviceID, typingRequested) = step else { return nil }
-        return .make(deviceID: deviceID, typingRequested: typingRequested, stored: phoneLookup(deviceID))
+        return .make(deviceID: deviceID, typingRequested: typingRequested, stored: (previewLookup ?? phoneLookup)(deviceID))
     }
 
     /// The linked phone's row (only in `.linked`); nil until Settings has read it ("Loading…").
@@ -182,6 +186,7 @@ final class MobilePairingModel: Identifiable {
         macName: String = "",
         relayOnlyWarning: @escaping @MainActor () -> String? = { nil },
         phoneLookup: @escaping @MainActor (String) -> MobileSettingsModel.PhoneRow? = { _ in nil },
+        previewLookup: (@MainActor (String) -> MobileSettingsModel.PhoneRow?)? = nil,
         onLinked: @escaping @MainActor () async -> Void = {},
         now: @escaping () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -191,6 +196,7 @@ final class MobilePairingModel: Identifiable {
         self.relayOnlyProvider = relayOnlyWarning
         self.relayOnlyWarning = relayOnlyWarning()
         self.phoneLookup = phoneLookup
+        self.previewLookup = previewLookup
         self.onLinked = onLinked
         self.now = now
         self.sleep = sleep

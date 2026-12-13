@@ -231,4 +231,22 @@ final class PairingSheetGrantsTests: XCTestCase {
         XCTAssertEqual(pairing.grantsPreview, stored)
         withExtendedLifetime(model) {}
     }
+
+    // MARK: - Fix round 2
+
+    func testFailedReadOnTheLinkedStepShowsLoading() async throws {
+        let (model, pairing) = try await settings(phone(typing: true, permissions: false, startGranted: false, chat: true))
+        pairing.receive(sas)
+        pairing.receive(linked)
+        await pairing.linkedRefresh?.value
+        XCTAssertNotNil(pairing.linkedPhone, "the linked phone's row is read")
+
+        model.present(failure: "Error: hub not answering")
+        XCTAssertNil(pairing.linkedPhone, "no stale row with live controls")
+        let sheet = MobilePairingSheet(model: pairing, settings: model) {}
+        let texts = try texts(sheet)
+        XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
+        XCTAssertTrue(try sheet.inspect().findAll(ViewType.Toggle.self).isEmpty, "no Chat switch")
+        XCTAssertFalse(texts.contains(MobileSettingsModel.revokeTitle), "\(texts)")
+    }
 }
