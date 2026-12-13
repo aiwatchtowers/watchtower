@@ -26,9 +26,9 @@ action: nav:chat
 
 **Lists.** In a line that starts with `-`, `*` or `1.`, press Shift+Enter on the Mac (Enter still sends) or Return on the iPhone to start the next item. On an empty item the same key ends the list. On the Mac, Tab and Shift+Tab change the level, and numbers after it count again.
 
-**Chips.** On the Mac, click a paste chip for a popover with the text and **Expand to text**, **Copy** and **Remove**. Hover a link chip for its full address with **Open**. On the iPhone, tap a chip for a sheet with the same buttons. One Backspace removes a chip whole. In Chats, ⌘Z brings it back. In a Workchat, ⌘Z brings back the label only, not the text: to undo, use the popover's **Remove** or **Expand to text**, whose ⌘Z does restore it.
+**Chips.** On the Mac, click a paste chip for a popover with the text and **Expand to text**, **Copy** and **Remove**. Hover a link chip for its full address with **Open**. On the iPhone, tap a chip for a sheet with the same buttons. One Backspace removes a chip whole. In Chats, ⌘Z brings it back. In a Workchat, ⌘Z after Backspace on a long-text pill brings back the label only, not the text; use the popover's **Remove** or **Expand to text** instead, whose ⌘Z does restore it.
 
-**Over the limit.** In Chats, on the Mac and the iPhone, Send turns off when the message passes 32,000 characters; a Workchat does not block it. If a paste chip holds the long text and the chat takes files, a line above the box offers **Attach Pasted text #N as a file**. Text you typed yourself has no such line: shorten it.
+**Over the limit.** In Chats, on the Mac and the iPhone, Send turns off when the message passes 32,000 characters; the Mac Workchat does not block it. The iPhone's Workchat sends a line of up to 4,000 characters (line breaks count as spaces) and does not send a longer one. If a paste chip holds the long text and the chat takes files, a line above the box offers **Attach Pasted text #N as a file**. Text you typed yourself has no such line: shorten it.
 
 ## When it's empty or wrong
 
