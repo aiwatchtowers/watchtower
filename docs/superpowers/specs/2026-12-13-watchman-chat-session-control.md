@@ -27,7 +27,7 @@ restarts, closes, starts and answers asks inside that tree, right away, without 
   - the tree takes every session with a target under the goal, finished ones included, not only armed roots (armed sessions exclude finished ones, and closing finished sub-sessions was the owner's own request);
   - a restart keeps the old session's parent on the console too (today a restarted sub-session silently becomes a root);
   - `start_project_session` without `parent_session_id` starts under the oldest live root of the tree (where the handed-over work lives);
-  - `close_session` refuses a session that still has sub-sessions in the tree ("close its sub-sessions first").
+  - `close_session` of a session with sub-sessions: refused while a child runs; with only stopped or finished children it cleans the parent up but keeps its row (as "kept") until no child row is left, so no child is cut off the tree.
 
 ## 1. The session tree
 
@@ -205,9 +205,19 @@ which a chat child cannot reach. The chat child runs the same steps on the same 
 The new op takes only ids and writes nothing. The socket is the owner's alone (0600, peer uid), the same
 as `OpDesktopView`. An unknown session id is harmless because the drop is idempotent.
 
-**A session with sub-sessions** is refused before the stop: "#N has sub-sessions #A, #B; close them
-first". Closing a root first would cut its children off the tree when they carry no target under T. A
-closed armed root leaves its `watchman_arming` session row to `PruneWatchmanArming` (upkeep), as a phone
+**A session with sub-sessions.** Deleting a parent's row first would cut its children off the tree when
+they carry no target under T, so:
+
+- a child that is still running (or starting) refuses the close before the stop: "#N has running
+  sub-sessions #A, #B; stop or close them first";
+- with only stopped or finished children left (for example a child whose own close kept unmerged work),
+  the close runs steps 1–3 for the parent and then keeps its row like a kept item: the mark is cleared and
+  the result line says "kept the row: sub-sessions #A still exist". Once the last child row is gone (the
+  owner merged or dropped its work and closed it), closing the parent again deletes it; the cleanup is
+  idempotent. So a kept child never blocks the parent's cleanup, and the root can always be closed in the
+  end.
+
+A closed armed root leaves its `watchman_arming` session row to `PruneWatchmanArming` (upkeep), as a phone
 close does. The goal's `target` arming is untouched, so the goal chat and the rest of the tree stay.
 
 The result is `sessionResult{Line: "Closed #N: <summary>" | "Stopped #N, kept: <items>", Stopped: N}`.
@@ -221,7 +231,8 @@ The result is `sessionResult{Line: "Closed #N: <summary>" | "Stopped #N, kept: <
 | cleanup errors part-way | mark cleared (own stamp only), row visible again, `failed` with the reason | `TestClose_CleanupFailsClearsMark` |
 | the Desktop's launch recovery deleted the row first | the row is gone → `applied` "Closed", no second delete | `TestClose_DeletedElsewhereIsClosed` |
 | unmerged work | kept, mark cleared, row stays | `TestClose_KeepsUnmerged` (cmd, real git) |
-| session still has sub-sessions | refused before the stop, nothing touched | `TestClose_RefusesParentWithChildren` |
+| a child still running | refused before the stop, nothing touched | `TestClose_RefusesParentWithRunningChild` |
+| only a stopped child with kept work | parent stopped and cleaned, its row kept and unmarked, line names the child; after the child's row is deleted a second close deletes the parent | `TestClose_ParentWithKeptChildKeepsRowThenCloses` |
 | armed root closed | row deleted; its session arming pruned by upkeep; target arming stays | `TestClose_ArmedRootLeavesTargetArming` |
 | hub not listening | the close still `applied`; the notify error is logged, not returned | `TestClose_NoHubStillCloses` |
 | the chat child dies after the mark | row stays marked; the Desktop's launch recovery of marked rows (`deletingLiveAtLaunch` path) finishes or unmarks it, as for an interrupted phone close; the action row is settled `failed` by §5 | `TestSettle_WatchmanGoalRowsFailed` (§5) |
@@ -247,7 +258,10 @@ The result is `sessionResult{Line: "Closed #N: <summary>" | "Stopped #N, kept: <
 - **`NoRetry`** stays on the reused tools, and `close_session` is `NoRetry` too: a failed write is never
   replayed by Retry. `close_session` joins `internal/tools/testdata/no_retry_tools.json`
   (`TestBuildToolRegistry_NoRetryToolsMatchFixture`, cmd) and Swift `ChatAgentAction.noRetryTools`
-  (WatchtowerChat), so neither the Mac nor the iPhone card offers Retry on it.
+  (WatchtowerChat) and `InboxApprovalModel.noRetryTools` (WatchtowerInterface, the Inbox list on the Mac
+  and the iPhone), so neither a chat card nor an Inbox row offers Retry or Reject on it. Both Swift sets are
+  pinned to the fixture by their own tests (`InboxApprovalModelTests` reads the fixture; `ChatAgentAction`'s
+  set is listed next to it), so the three change together.
 - **The retry note follows the row's surface**, not the tool's, on both sides: Go `inboxfeed.noRetryReason`
   gets the row's surface, and Swift `ChatAgentAction.askAgainNote` reads the row's `surface` field.
   `watchman` gives "Ask Watchman to propose it again." and `orchestrator` keeps today's note.
@@ -318,6 +332,7 @@ same tools, scope and refusals apply.
 | `TestRetryAction_NoRetryNamesTheToolsChat` (inboxfeed) | behaviour | expectation keyed on the row's surface; both surfaces asserted |
 | `internal/mcp/actions_test.go:104` (0 chat tools on watchman) | maybe | `get_agent_session` comes from ReadTools; the count is updated to the read tools the narrow row now allows, asserted by name |
 | `TestBuildToolRegistry_NoRetryToolsMatchFixture` (cmd) | yes | `close_session` added to `internal/tools/testdata/no_retry_tools.json`; Swift `noRetryTools` gets the same name (its doc comment names the fixture) |
+| Swift `InboxApprovalModelTests` (WatchtowerInterface, equals the fixture) | yes | `close_session` added to `InboxApprovalModel.noRetryTools` in the same task as the fixture |
 | `TestWATCHMAN06_NoActingImports` (internal/watchman) | no | nothing in `internal/watchman` changes; the new code sits in `internal/orchestrator`, `internal/db`, `internal/hub`, `internal/watchmanact` and `cmd` |
 | Swift `ActionHeadlineTests` / `ChatAgentAction` tests (WatchtowerChat) | no, extended | a test per new rule: `close_session` offers no Retry, the note by surface |
 | `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` | no | Surfaces stay `{orchestrator, watchman}`; `session` never |
@@ -346,9 +361,9 @@ Inventory amendments (owner approval ask #2525), written in Task 9:
 | 3. mount + scope + fence | §3.1, §3.3, §4 fence | `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`, scope tests, `TestResultsFenced_Watchman`, guard fixes |
 | 4. compose: tree in the data block, rules text | §2 | compose tests |
 | 5. start/restart parent + brief | §3.4, §3.5 | start/restart tests |
-| 6. `close_session` + hub op + NoRetry fixture | §3.6, §4 NoRetry | close and control tests, `TestBuildToolRegistry_NoRetryToolsMatchFixture` |
+| 6. `close_session` + hub op + NoRetry fixture and both Swift `noRetryTools` sets | §3.6, §4 NoRetry | close and control tests, `TestBuildToolRegistry_NoRetryToolsMatchFixture`, `make interface-test FILTER=InboxApprovalModelTests`, `ChatAgentActionTests` |
 | 7. migration 00233 | §4 trust | `TestSeed00233_InsertOrIgnore` |
-| 8. Mac/phone text, retry note (Go + Swift), Swift `noRetryTools`, Swift turn origin | §4 NoRetry and note, §7 | Swift `ActionHeadlineTests` + `ChatAgentActionTests` (FILTER), `TestApprovalText_CloseSession`, `TestRetryNote_BySurface`, the flipped hub runner test |
+| 8. Mac/phone text, retry note (Go + Swift), Swift turn origin | §4 NoRetry and note, §7 | Swift `ActionHeadlineTests` + `ChatAgentActionTests` (FILTER), `TestApprovalText_CloseSession`, `TestRetryNote_BySurface`, the flipped hub runner test |
 | 9. docs | watchman.md, README summary, inventory, docs/guide | `go test ./docs/guide` |
 
 ## Out of scope
