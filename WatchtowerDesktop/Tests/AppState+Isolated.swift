@@ -50,6 +50,7 @@ extension AppState {
         appState.chatShutdownCLI = {} // never `watchtower chat shutdown` on this Mac
         appState.readinessEnvironmentOverride = FakeReadinessEnvironment()
         appState.homeDefaultsOverride = defaults
+        appState.welcomeTourDefaults = defaults // never this Mac's tour flag
         appState.compactionDBPathOverride = { "/isolated/watchtower.db" }
         // The banner Start's wait for the daemon runs on a clock that moves
         // only when slept on: its bound is a count of polls, not real time.

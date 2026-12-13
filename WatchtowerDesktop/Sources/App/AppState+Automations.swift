@@ -88,6 +88,8 @@ extension AppState {
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate
     ) {
+        // Not behind the welcome tour.
+        guard mainCommandsEnabled else { return }
         guard RunAutomationCommand.target(hasCenter: quickRunCenter != nil,
                                           selected: selectedDestination) == .runAutomationPalette else { return }
         bringMainWindowForward(windows: windows, activate: activate)
