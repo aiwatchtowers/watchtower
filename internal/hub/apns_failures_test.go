@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/relay/relayv1"
 )
@@ -95,24 +96,79 @@ func TestPushFailureClearedOnRecheck(t *testing.T) {
 	})
 }
 
-// TestPushFailureReadAtStart: a refusal the relay already holds when the
-// hub reads its account state shows in the status without any control, and
-// a refusal changed or cleared at the relay follows through the control.
+// TestPushFailureReadAtStart: a refusal the relay already holds when the hub
+// starts shows in its first status with a known account state, with no
+// control queued: only the account read of the start carries it.
 func TestPushFailureReadAtStart(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r := startOnRelay(t, false)
 		l := r.link()
 		dev := r.device(t)
-		r.srv.SetPushFailure(dev.RelayDeviceID, "BadEnvironmentKeyInToken", failAt.UnixMilli())
 		r.admit(l)
+		if err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+		r.srv.SetPushFailure(dev.RelayDeviceID, "BadEnvironmentKeyInToken", failAt.UnixMilli())
+		r2 := r.restart(t)
 		want := ApnsFailure{Reason: "BadEnvironmentKeyInToken", At: rfc3339(failAt.Truncate(time.Minute))}
-		eventually(t, "the failure in the status", func() bool {
-			return r.rec.last().ApnsFailures[dev.ID] == want
+		eventually(t, "the failure in the first known status", func() bool {
+			s := r2.rec.last()
+			return s.ApnsFailures != nil && s.ApnsFailures[dev.ID] == want
 		})
+		if r2.statusSeen(func(s Status) bool { return s.ApnsFailures != nil && len(s.ApnsFailures) == 0 }) {
+			t.Fatal("a known status without the refusal came first")
+		}
+	})
+}
+
+// TestPushFailureFollowsTheControl: a refusal that appears and is cleared at
+// the relay follows through PUSH_HEALTH_CHANGED.
+func TestPushFailureFollowsTheControl(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r := startOnRelay(t, false)
+		l := r.link()
+		dev := r.device(t)
+		r.admit(l)
+		r.srv.SetPushFailure(dev.RelayDeviceID, "BadTopic", failAt.UnixMilli())
+		r.srv.NotifyPushHealth(dev.RelayDeviceID)
+		eventually(t, "the failure in the status", func() bool { return r.rec.last().ApnsFailures[dev.ID].Reason == "BadTopic" })
 		r.srv.SetPushFailure(dev.RelayDeviceID, "", 0)
+		r.srv.NotifyPushHealth(dev.RelayDeviceID)
 		eventually(t, "the failure cleared", func() bool {
 			m := r.rec.last().ApnsFailures
 			return m != nil && len(m) == 0
+		})
+	})
+}
+
+// TestPushFailureNullWhileARestartedRuntimeReads (F3): a restart of the
+// runtime (a rename) publishes the starting status, with the relay facts
+// null, before the new runtime starts and reads the account state; the
+// stopped run's refusal is not shown as current meanwhile.
+func TestPushFailureNullWhileARestartedRuntimeReads(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r := startOnRelay(t, false)
+		l := r.link()
+		dev := r.device(t)
+		r.srv.SetPushFailure(dev.RelayDeviceID, "BadTopic", failAt.UnixMilli())
+		r.admit(l)
+		eventually(t, "the failure in the status", func() bool { return r.rec.last().ApnsFailures[dev.ID].Reason == "BadTopic" })
+		setMeta(t, r.dir, state.MetaDisplayName, "Renamed hub")
+		// The restart writes the starting status (unknown relay facts) between
+		// the stop and the new runtime's start, which waits on its account read.
+		eventually(t, "a starting status after the refusal was shown", func() bool {
+			r.rec.mu.Lock()
+			defer r.rec.mu.Unlock()
+			seen := false
+			for _, s := range r.rec.all {
+				switch {
+				case s.ApnsFailures[dev.ID].Reason == "BadTopic":
+					seen = true
+				case seen && s.State == StateStarting:
+					return s.ApnsFailures == nil && s.PayingPhones == nil
+				}
+			}
+			return false
 		})
 	})
 }

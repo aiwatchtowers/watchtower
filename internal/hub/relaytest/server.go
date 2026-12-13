@@ -498,12 +498,18 @@ type pushFailure struct {
 }
 
 // SetPushFailure sets the APNs refusal the account state lists for phone
-// ("" clears it) and sends Control{PUSH_HEALTH_CHANGED} to every hub the
-// phone holds in a slot.
+// ("" clears it); no control goes out (NotifyPushHealth sends it).
 func (s *Server) SetPushFailure(phone, reason string, atMs int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pushFail[phone] = pushFailure{reason: reason, atMs: atMs}
+}
+
+// NotifyPushHealth sends Control{PUSH_HEALTH_CHANGED} to every hub the phone
+// holds in a slot.
+func (s *Server) NotifyPushHealth(phone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, mac := range s.slots[phone] {
 		s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED, phone)
 	}

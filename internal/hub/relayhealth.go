@@ -303,7 +303,7 @@ func apnsFailures(active transport.Kind, acct *relayv1.AccountState, known bool,
 // phones whose mailbox is full and the APNs refusals (nil: unknown).
 // devicesRead false (the linked phones could not be read) keeps the mailbox
 // flags and leaves paying and the refusals unknown.
-func (h *hubRuntime) relayFacts(devices []state.Device, devicesRead bool) (*RelayHealth, []string, []string, map[string]ApnsFailure) {
+func (h *hubRuntime) relayFacts(active transport.Kind, devices []state.Device, devicesRead bool) (*RelayHealth, []string, []string, map[string]ApnsFailure) {
 	rt := h.relayT()
 	if h.health == nil || rt == nil {
 		return nil, []string{}, []string{}, map[string]ApnsFailure{}
@@ -325,6 +325,6 @@ func (h *hubRuntime) relayFacts(devices []state.Device, devicesRead bool) (*Rela
 	if a, ok := rt.(accountKnower); ok {
 		acct, known = a.KnownAccountState()
 	}
-	return &health, payingPhones(h.tr.Kind(), acct, known && devicesRead, devices), full,
-		apnsFailures(h.tr.Kind(), acct, known && devicesRead, devices)
+	return &health, payingPhones(active, acct, known && devicesRead, devices), full,
+		apnsFailures(active, acct, known && devicesRead, devices)
 }
