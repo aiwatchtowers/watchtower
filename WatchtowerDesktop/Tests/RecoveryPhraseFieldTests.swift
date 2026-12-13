@@ -88,6 +88,23 @@ final class RecoveryPhraseFieldTests: XCTestCase {
         XCTAssertEqual(submits, 1, "Return")
     }
 
+    /// Dismantling the view empties the field and the window's field editor.
+    func testDismantleWipesTheFieldAndItsEditor() throws {
+        let (window, field) = focusedField()
+        defer { window.close() }
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.string = "AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"
+        field.stringValue = "AUHV-H5QP-4E3D-6A3Q-SFMN-KP7N"
+        let coordinator = RecoveryPhraseField.Coordinator(parent: RecoveryPhraseField(
+            text: .constant(""), isEnabled: true, onSubmit: {}
+        ))
+
+        RecoveryPhraseField.dismantleNSView(field, coordinator: coordinator)
+
+        XCTAssertEqual(field.stringValue, "")
+        XCTAssertEqual(editor.string, "")
+    }
+
     /// A window that is never ordered in, with the field focused in it.
     private func focusedField() -> (NSWindow, RecoveryPhraseTextField) {
         let window = NSWindow(

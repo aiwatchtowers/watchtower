@@ -28,6 +28,12 @@ struct RecoveryPhraseField: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
+    /// The sheet went away: the field and the window's field editor drop
+    /// their copy of the phrase now, not when the window is freed.
+    static func dismantleNSView(_ field: RecoveryPhraseTextField, coordinator: Coordinator) {
+        field.wipe()
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: RecoveryPhraseField
@@ -82,6 +88,12 @@ final class RecoveryPhraseTextField: NSTextField {
         let became = super.becomeFirstResponder()
         if became { quietFieldEditor() }
         return became
+    }
+
+    /// Empties the field and the field editor editing it.
+    func wipe() {
+        (currentEditor() as? NSTextView)?.string = ""
+        stringValue = ""
     }
 
     /// Turns every text service off on the field editor now editing this
