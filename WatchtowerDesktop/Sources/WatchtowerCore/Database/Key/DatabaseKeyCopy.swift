@@ -1,7 +1,8 @@
 /// The key screen's and the Start fresh confirm's text, copied from spec
-/// §8.1 (canonical: where another source differs, §8.1 wins), and the Enter
-/// recovery phrase sheet's. Settings → System → Database, the Prepare sheet
-/// and the Home card bring their own text with their screens.
+/// §8.1 (canonical: where another source differs, §8.1 wins), the Enter
+/// recovery phrase sheet's, Settings → System → Database's, its Forget
+/// confirm's and the Prepare to move sheet's. The Home card brings its own
+/// text with its screen.
 package enum DatabaseKeyCopy {
     // MARK: - Key screen titles
 
@@ -70,4 +71,60 @@ package enum DatabaseKeyCopy {
         + "Your recovery phrase still works with copies of this folder: once you've moved, make a new one or "
         + "forget it in Settings → System → Database."
     package static let continueButton = "Continue"
+
+    // MARK: - Settings → System → Database
+
+    package static let settingsSectionTitle = "Database"
+    package static let statusMac = "Encrypted · the key stays on this Mac"
+    package static let statusDev = "Encrypted with a development key (not bound to this Mac). "
+        + "Migration Assistant carries it as it is."
+    package static let statusPlaintext = "Not encrypted yet. Migration Assistant carries it as it is."
+    package static let recoveryNotSetUp = "Recovery phrase: not set up"
+    package static func recoverySetUp(on date: String) -> String {
+        "Recovery phrase: set up on \(date)"
+    }
+    package static let recoveryDamaged = "Recovery phrase: damaged — make a new one"
+    package static let recoveryOtherDatabase = "Recovery phrase: belongs to another database — make a new one"
+    package static func restoredOn(_ date: String) -> String {
+        "Restored on this Mac on \(date)"
+    }
+    package static let prepareButton = "Prepare to move to a new Mac…"
+    package static let forgetButton = "Forget Recovery Phrase…"
+
+    // MARK: - Forget confirm
+
+    package static let forgetConfirmTitle = "Forget the recovery phrase?"
+    package static let forgetConfirmMessage = "The recovery file is deleted from this Mac. "
+        + "Copies of your Watchtower folder made earlier still open with the old phrase."
+    /// Destructive; Cancel is the default.
+    package static let forgetConfirmButton = "Forget"
+
+    // MARK: - Prepare to move sheet
+
+    /// The sheet's title in every state.
+    package static let prepareTitle = "Prepare to move to a new Mac"
+    package static let prepareIntro = "Use Migration Assistant to move from this Mac to the new one: it carries "
+        + "your Watchtower data and your account sign-ins. Your database stays locked to this Mac until you "
+        + "enter a recovery phrase on the new one. Keep the phrase somewhere safe even if you're not moving: "
+        + "it also opens a copy of your folder if this Mac stops working. Move Mac to Mac: Time Machine "
+        + "backups don't include Watchtower's data. Your iPhone needs to be paired again after the move."
+    /// Secondary text under the intro.
+    package static let prepareWarning = "Anyone with this phrase and a copy of your Watchtower folder can "
+        + "read your data."
+    /// With a recovery file present.
+    package static let prepareReplaces = "This replaces your current recovery phrase; the old one stops "
+        + "working with this Mac's file."
+    package static let createPhraseButton = "Create Recovery Phrase"
+    package static let replacePhraseButton = "Replace Recovery Phrase"
+    package static let phraseNote = "Write it down or save it in your password manager. "
+        + "Watchtower can't show it again."
+    package static let copyButton = "Copy"
+    /// Copy's label for two seconds after a copy.
+    package static let copiedButton = "Copied"
+    package static let doneButton = "Done"
+    package static let closeButton = "Close"
+    /// The Prepare sheet's and the Forget confirm's sentence when no
+    /// `watchtower` binary is found (not in §8.1: a launch failure, shown
+    /// like the CLI's own sentences).
+    package static let recoveryCLINotFound = "Watchtower couldn't run its watchtower command: it was not found."
 }
