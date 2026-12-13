@@ -47,6 +47,8 @@ public struct ChatFeedContext {
     /// The feed's flat actions; the ones no approval part shows are drawn after the last message.
     public var actions: [ChatFeed.Action]
     public var isTurnRunning: Bool
+    /// The running hub turn waits for a free session: the screen says so, so no reply shows "Thinking…".
+    public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
     public var hasEarlier: Bool
@@ -308,6 +310,21 @@ public struct ChatFeedRows: View {
         }
     }
 
+    /// The one reply of `messages` that may show "Thinking…": the newest message, an assistant reply that follows the
+    /// last owner message, while a turn runs and is not waiting for a slot. A reply before the owner's latest message
+    /// (a stopped one) never; none when the live reply is drawn outside `messages` (`liveOutsideID` names a message
+    /// not in them). Messages carry no turn id, so position decides. Pure.
+    static func thinkingMessageID(
+        messages: [ChatFeed.Message],
+        isTurnRunning: Bool,
+        isWaitingForSlot: Bool,
+        liveOutsideID: Int64?
+    ) -> Int64? {
+        guard isTurnRunning, !isWaitingForSlot, let newest = messages.last, newest.role == "assistant" else { return nil }
+        if let liveOutsideID, liveOutsideID != newest.id { return nil }
+        return newest.id
+    }
+
     func partContext(_ message: ChatFeed.Message, settled: [ChatFeedLayout.SettledAction] = []) -> ChatPartContext {
         var partContext = ChatPartContext(
             message: message,
@@ -320,8 +337,10 @@ public struct ChatFeedRows: View {
             agentTextHighlighting: context.agentTextHighlighting
         )
         partContext.settledActions = settled
-        partContext.isTurnRunning = context.isTurnRunning && message.role == "assistant"
-            && message.id == messages.last { $0.role == "assistant" }?.id
+        let thinkingID = Self.thinkingMessageID(messages: messages, isTurnRunning: context.isTurnRunning,
+                                                isWaitingForSlot: context.isWaitingForSlot,
+                                                liveOutsideID: context.lastMessageID)
+        partContext.isTurnRunning = message.id == thinkingID
         return partContext
     }
 

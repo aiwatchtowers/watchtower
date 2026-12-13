@@ -98,6 +98,7 @@ extension ChatConversationModel {
             runningTurnID: conversation.runningTurnID
         )
         context.conversationID = conversation.conversationID
+        context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
         return context
     }
 }
