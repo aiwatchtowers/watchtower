@@ -42,23 +42,16 @@ final class WelcomeTourDataTests: XCTestCase {
         let available = tour.claims.claims.filter { $0.status == .available }
         XCTAssertFalse(available.isEmpty)
         for claim in available {
-            let check = {
-                guard let source = claim.source, let phrase = claim.phrase else {
-                    XCTFail("\(claim.id): an available claim needs a source and a phrase")
-                    return
-                }
-                let url = Self.repoRoot.appendingPathComponent(source)
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-                    XCTFail("\(claim.id): cannot read \(source)")
-                    return
-                }
-                XCTAssertTrue(text.contains(phrase), "\(claim.id): \"\(phrase)\" is gone from \(source)")
+            guard let source = claim.source, let phrase = claim.phrase else {
+                XCTFail("\(claim.id): an available claim needs a source and a phrase")
+                continue
             }
-            if claim.id == "relay-iphone" {
-                XCTExpectFailure("privacy.md Relay line, Task 6", failingBlock: check)
-            } else {
-                check()
+            let url = Self.repoRoot.appendingPathComponent(source)
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                XCTFail("\(claim.id): cannot read \(source)")
+                continue
             }
+            XCTAssertTrue(text.contains(phrase), "\(claim.id): \"\(phrase)\" is gone from \(source)")
         }
     }
 
