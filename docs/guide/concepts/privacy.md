@@ -4,7 +4,7 @@ Watchtower has no account, no cloud service and no analytics of its own. Three t
 
 ## What stays on your Mac
 
-- **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
+- **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, encrypted on a new install ([below](#your-database-is-locked-to-this-mac)), next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
 - **Sign-ins.** OAuth tokens for Slack, Google, Jira and Linear, and Atlassian API tokens, are stored as separate files in that folder, readable only by your user. Quick Connection secrets are the same, and so are [company setups](../start/company-setup.md) (folder `company/`), which hold your company's app ids and the Google and Atlassian app secrets but no one's sign-in.
 - **Meeting transcription.** Audio is captured and transcribed on the Mac. The speech models are downloaded once, on first use, then run locally. Recording audio is deleted after 30 days (**Settings → Meetings → Delete audio after N days**); transcript text is kept.
 - **Knowledge search.** The index is local; only its image descriptions use AI (below).
@@ -15,6 +15,42 @@ Removing an account deletes its sign-in file. **Delete an account's data when it
 In **Settings → System**, **Reset & Regenerate…** deletes the AI-generated data (raw Slack data, config and profile stay) and **Reset All Data…** removes the config, the database folder, preferences and caches, then quits.
 
 Reset All Data leaves your meeting recordings in `~/Library/Application Support/Watchtower/recordings`, an older version's iPhone-sync folder next to them (`MobileHub`, with any `set-aside-<time>` folder in it) and anything already in iCloud. The Mac's iPhone-sync keys go with the database folder. If an older version's keys were not handed over yet, they stay in your Keychain under `com.watchtower` until the hand-over finishes; Reset All Data does not remove them. Delete the recordings by hand. To clear iPhone data, turn off **Mobile sync** and remove the phone before you reset.
+
+## Your database is locked to this Mac
+<!-- learn
+id: privacy-database-encrypted
+title: Your database is locked to this Mac
+text: A new Watchtower database is encrypted with a key that stays in this Mac's Keychain, so a copied folder shows nothing.
+area: setup
+level: next
+kind: feature
+since: next
+-->
+
+A database this version creates is encrypted, `watchtower.db` and `agentlog.db` alike. The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
+
+- **What a copy shows.** A copy of the folder on a USB stick, in a synced folder, in a support bundle or made by an agent is ciphertext; `sqlite3` cannot open it either. To look inside on this Mac, use `watchtower db shell` ([Command line](../reference/cli.md#database-and-its-key)).
+- **What it does not cover.** A database created before this version stays unencrypted (**Not encrypted yet.**). Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
+- **Getting it back.** The only way to open the database on another Mac is a **recovery phrase**, and only if you made one. There is no escrow, no iCloud copy and no key file Watchtower writes on its own. A copy of the folder **with** the phrase is readable, so keep the phrase like a password. Without one, a lost key (a new Mac, an erased macOS, a deleted Keychain item) means starting fresh: see [Watchtower can't unlock its database](../troubleshooting/database-cannot-be-unlocked.md).
+
+### Move Watchtower to a new Mac
+<!-- learn
+id: privacy-move-to-new-mac
+title: Move Watchtower to a new Mac
+text: Make a recovery phrase on the old Mac, move with Migration Assistant, then enter the phrase on the new one.
+area: setup
+level: next
+kind: tip
+since: next
+-->
+
+Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
+
+1. On the old Mac, open **Settings → System → Database**, choose **Prepare to move to a new Mac…**, then **Create Recovery Phrase**. Write the phrase down or save it in your password manager: Watchtower shows it once. **Copy** marks it private on the clipboard and clears it after two minutes if it is still there.
+2. Move with Migration Assistant, Mac to Mac. Not from a Time Machine backup: it holds no Watchtower data.
+3. Open Watchtower on the new Mac. It says **Watchtower can't unlock its database on this Mac.** Choose **Enter recovery phrase…**, type the phrase, press **Unlock**, then **Continue**. Your accounts keep working; nothing syncs again.
+4. Pair your iPhone again in **Settings → Mobile**.
+5. Back in **Settings → System → Database**, make a new phrase (**Prepare to move to a new Mac…** → **Replace Recovery Phrase**) or choose **Forget Recovery Phrase…**. The old phrase still opens copies of the folder made before.
 
 ## Watchtower stays out of Time Machine
 <!-- learn

@@ -21,6 +21,7 @@ A headless host does less than the Mac app:
 - **No recordings.** It cannot transcribe, so your recordings stay on the phone.
 - **No clipboard fallback.** A line the session cannot take right now fails with a message instead of going to a clipboard.
 - **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off.
+- **Unencrypted on Linux.** A Linux box's database is not encrypted: keep its disk to yourself.
 - **Always away on Linux.** Work alerts always go to the phone. A Mac without the app sends them only while you are away from it.
 
 ## Using it
@@ -50,7 +51,7 @@ You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Ras
 
 ### On a Mac without the app
 
-Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), put `watchtower` on your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only when you log in: a Mac that restarts to the login window runs no hub until you log in.
+Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, link `Watchtower CLI.app/Contents/MacOS/watchtower` onto your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only when you log in: a Mac that restarts to the login window runs no hub until you log in.
 
 ### Remove it
 

@@ -19,6 +19,30 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower features list\|enable\|disable <id>` | [Feature switches](../concepts/features-on-and-off.md) |
 | `watchtower config` | Read and change configuration |
 
+## Database and its key
+<!-- learn
+id: cli-db-shell
+title: Look inside the database
+text: Run `watchtower db shell` to query the encrypted database read-only; `sqlite3` can't open it.
+area: development
+level: power
+kind: tip
+since: next
+-->
+
+A new database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
+
+| Command | What it does |
+|---|---|
+| `watchtower db shell [-c SQL] [--json\|--tsv] [--file PATH] [--write]` | Run SQL on the workspace database, read-only unless `--write`. Statements end with `;`; dot-commands `.tables`, `.schema [table]`, `.mode table\|tsv\|json`, `.timer on\|off`, `.quit`. It never changes the key or writes an unencrypted copy, and `ATTACH` and `VACUUM` need `--write`. `--file` opens another Watchtower database that has its `dbkey.json` beside it |
+| `watchtower db key status [--json]` | Whether the database is encrypted and with which kind of key, the key's id and date, whether this Mac's Keychain gives it now, the recovery phrase's state, and **Other Watchtower keys in this Mac's Keychain**: keys of databases set aside or of other workspaces. Watchtower doesn't delete them, and no command does. Never shows key bytes |
+| `watchtower db key recovery create [--json]` | Make a recovery phrase for moving to a new Mac and show it once. Creating again replaces it: the old phrase stops working with this file |
+| `watchtower db key recovery unlock [--phrase-stdin] [--json]` | On the new Mac, unlock the database with the phrase, typed without echo or read from one line of stdin, never taken as an argument. The recovery file stays: make a new phrase or forget it afterwards |
+| `watchtower db key recovery forget [--json]` | Delete the recovery file. Copies of the folder made earlier keep theirs and still open with the old phrase |
+| `watchtower db start-fresh [--json]` | Set aside a database this Mac can't unlock: its files are renamed `<name>.unreadable-<time>`, nothing is deleted, and Watchtower starts empty. Refused while the background sync runs, and for a database whose key isn't lost (one that opens, or waits for your login after a restart) |
+
+`db shell --write`, `db key recovery create|unlock|forget` and `db start-fresh` are yours alone: a coding agent's shell is refused. `db shell` without `--write` and `db key status` work there.
+
 ## Accounts and sources
 
 | Command | What it does |

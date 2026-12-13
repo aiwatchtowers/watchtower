@@ -10,7 +10,7 @@ After a meeting you want one answer: what is waiting for me? Home puts what wait
 
 Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links.
 
-Day takes the left column's height and scrolls inside; other blocks fit their content. Below 900 points they stack.
+Day matches the left column's height and scrolls; other blocks fit their content. Below 900 points they stack.
 
 ### Switches you choose
 <!-- learn: none -->
@@ -77,7 +77,7 @@ changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
 
 Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens it in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"). Under Tomorrow: **Due tomorrow:** and the overlaps.
 
-**Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days. A failed read says "Couldn't read today's plan." with **Retry**.
+**Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days.
 
 ### Workbench
 <!-- learn
@@ -114,7 +114,7 @@ The block shows three cards you haven't seen ("3 of 12 new to you"). A card's bu
 ### Watchman
 <!-- learn: none -->
 
-The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens the latest [Watchman tab](watchman-tab.md). A quiet night says "Quiet night, nothing to decide.", a failed read "Couldn't read last night." with **Retry**. When off, **Turn On** opens your last workbench's **Watchman** tab.
+The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens the latest [Watchman tab](watchman-tab.md). When off, **Turn On** opens your last workbench's **Watchman** tab.
 
 ### Numbers
 <!-- learn
@@ -143,6 +143,10 @@ A zero shows 0; a number whose source is off is left out, one that couldn't be r
 
 The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Digests**, each while its tab (for the first two, the Inbox) is in the menu. Hover one for its status: "ready 08:05", "2 of 5 done", or "new recap" until **I'm caught up**. **Briefing** and **Day plan** open today's **Your day** card in the [Inbox](inbox.md).
 
+### The recovery phrase card
+
+Once after onboarding, a new install's Home asks you to make a recovery phrase: **Create Recovery Phrase…** opens it in **Settings → System → Database**; **Not Now** hides it for good. See [Moving to a new Mac](../concepts/privacy.md#move-watchtower-to-a-new-mac).
+
 ### Data scheduled for deletion
 
 When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts.
@@ -161,21 +165,20 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 
 - Click **×** in the Getting ready header to hide it for good.
 - If the tab you were on is turned off or loses its source, you land on Home.
-- The menu beside Home has its own page: [The menu on the left](menu.md).
 
 ## When it's empty or wrong
 
-- **No Getting ready zone.** It shows only while something is preparing or waiting for a source, and is gone after three days or once you hid it.
+- **No Getting ready zone.** Nothing is preparing or waiting for a source, three days passed, or you hid it.
 - **A block is missing.** It has nothing to show: no sessions or asks for Workbench, every card seen for Learn Watchtower.
 - **A link or number is missing.** Its tab is hidden, or its feature or source is off.
 - **No meetings in Day.** Calendar isn't connected, or the events are all-day, cancelled or declined.
 - **Older rows aren't in the Inbox list.** They fold under **Older than 7 days** at the end of **Waiting for you**, on **All**.
-- **"Couldn't read … — see the log."** A block or the links couldn't read the local database; if it persists, check the app log.
+- **"Couldn't read … — see the log."** The local database couldn't be read; if it persists, check the app log.
 
 A tab stays empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
 ## Related
 
-[Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Inbox](inbox.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
+[Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
 
 For developers: [docs/features/first-run.md](../../features/first-run.md)
