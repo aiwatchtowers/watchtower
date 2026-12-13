@@ -112,33 +112,35 @@ func TestDiagnostics_OpensEncryptedDevWorkspace(t *testing.T) {
 }
 
 // TestDiagnostics_KeyErrorIsAnOpenFailure: a key the database cannot be
-// opened with reads as the existing unreadable state (DIAG-01's closed
-// vocabulary), and no path or key sentence leaks.
+// opened with reads as an unreadable database named by its key error code
+// (DIAG-01's closed vocabulary), in the text and in --json's text, and no
+// path or key sentence leaks.
 func TestDiagnostics_KeyErrorIsAnOpenFailure(t *testing.T) {
 	cases := []struct {
 		name  string
+		want  string
 		setup func(t *testing.T) diagInstall
 	}{
-		{"locked", func(t *testing.T) diagInstall {
+		{"locked", diagnostics.DatabaseKeyLocked, func(t *testing.T) diagInstall {
 			kc := newFakeKeychain()
 			in := encryptedDiagInstall(t, dbkey.NewStore(kc))
 			kc.Fail("GetWrapped", dbkey.ErrLocked)
 			withTestKeyStore(t, dbkey.NewStore(kc))
 			return in
 		}},
-		{"key missing", func(t *testing.T) diagInstall {
+		{"key missing", diagnostics.DatabaseKeyMissing, func(t *testing.T) diagInstall {
 			kc := newFakeKeychain()
 			in := encryptedDiagInstall(t, dbkey.NewStore(kc))
 			kc.Wipe()
 			withTestKeyStore(t, dbkey.NewStore(kc))
 			return in
 		}},
-		{"no entitlement", func(t *testing.T) diagInstall {
+		{"no entitlement", diagnostics.DatabaseKeyNoEntitlement, func(t *testing.T) diagInstall {
 			in := encryptedDiagInstall(t, dbkey.NewStore(newFakeKeychain()))
 			withTestKeyStore(t, devKeyStore())
 			return in
 		}},
-		{"no key source", func(t *testing.T) diagInstall {
+		{"no key source", diagnostics.DatabaseKeyNoKeySource, func(t *testing.T) diagInstall {
 			in := encryptedDiagInstall(t, devKeyStore())
 			withTestKeyStore(t, nil)
 			return in
@@ -157,8 +159,11 @@ func TestDiagnostics_KeyErrorIsAnOpenFailure(t *testing.T) {
 				require.Equal(t, 0, code)
 				if !jsonOut {
 					assert.True(t, strings.HasPrefix(lineWith(t, out, diagnostics.LabelDatabase),
-						"Database: schema "+diagnostics.DatabaseUnreadableOther+" · "), out)
-					assert.Equal(t, "Sources: "+diagnostics.DatabaseUnreadableOther, lineWith(t, out, diagnostics.LabelSources))
+						"Database: schema "+c.want+" · "), out)
+					assert.Equal(t, "Sources: "+c.want, lineWith(t, out, diagnostics.LabelSources))
+				} else {
+					text, _ := lastJSON(t, out)["text"].(string)
+					assert.Contains(t, text, "Sources: "+c.want, out)
 				}
 				for _, leak := range []string{in.home, in.ws, "/Users/", "dbkey", "keychain", diagWorkspace} {
 					assert.NotContains(t, out, leak)
