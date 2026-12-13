@@ -1047,7 +1047,7 @@ func rawWords(text string) []string {
 // the R-A allowlists (matched exactly, so "Git" or "./build.sh" never
 // match), a subcommand program without a plain subcommand word, go run, a
 // file operand (R-D: "@file", "file:"), or a list of file names read from
-// a file or stdin, or file -C (unruledOption).
+// a file or stdin, file -C, or jq --run-tests (unruledOption).
 func bashPartRule(words []string) (pattern, label string, ok bool) {
 	if len(words) == 0 {
 		return "", "", false
