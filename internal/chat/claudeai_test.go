@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,4 +163,19 @@ func TestClaudeAIAvailability_PolicyOff(t *testing.T) {
 // warm chat child keeps its shell in the start folder after each Bash call.
 func TestClaudeEnv_KeepsTheStartFolder(t *testing.T) {
 	assert.Contains(t, claudeEnv(ClaudeOptions{}), claude.KeepStartFolderEnv)
+}
+
+// TestClaudeEnv_DropsCDPATH (#2874 T2 review round 1): the gate places a
+// leading "cd sub" in the chat's folder; an inherited CDPATH would send it
+// elsewhere, so the child gets it empty (the last entry wins).
+func TestClaudeEnv_DropsCDPATH(t *testing.T) {
+	t.Setenv("CDPATH", "/elsewhere")
+	env := claudeEnv(ClaudeOptions{})
+	last := ""
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "CDPATH=") {
+			last = kv
+		}
+	}
+	assert.Equal(t, "CDPATH=", last)
 }

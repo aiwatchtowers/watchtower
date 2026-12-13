@@ -400,10 +400,11 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 
 // claudeEnv is the child's environment: this process's, a PATH that finds
 // the CLI's own helpers, the shell kept in the start folder
-// (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
-// ClaudeOptions.Env (a later entry of a key wins).
+// (claude.KeepStartFolderEnv), CDPATH emptied (the Bash gate places a
+// leading "cd sub" in the chat's folder, #2874), the claude.ai mode
+// values, then the extra ClaudeOptions.Env (a later entry of a key wins).
 func claudeEnv(o ClaudeOptions) []string {
-	env := append(os.Environ(), "PATH="+claude.RichPATH(), claude.KeepStartFolderEnv)
+	env := append(os.Environ(), "PATH="+claude.RichPATH(), claude.KeepStartFolderEnv, "CDPATH=")
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
 	return append(env, o.Env...)
 }

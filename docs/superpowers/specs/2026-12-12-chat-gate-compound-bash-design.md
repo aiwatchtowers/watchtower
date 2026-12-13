@@ -52,14 +52,15 @@ The decision for a line:
 `cd <dir> && …` is accepted only:
 
 - as the **first** part;
-- followed by `&&`;
-- with exactly one operand that is not a flag and not `-`.
+- followed by `&&`, and with every later separator `&&` or `|`. A failed `cd` skips only the `&&` list it heads (a pipeline is one command of that list, skipped with it); a later `;` or `||` part would then run in the chat's folder, where the gate did not place it (`cd nope && ls; rm ../x`);
+- with exactly one operand that is not a flag, not `-`, and has no `..` component anywhere (bash's `cd` reads `..` logically, after a symlink, the gate physically);
+- whose folder exists as a folder at decision time (`stat`, a directory), so the `cd` does not fail for a missing name or a file.
 
-The operand is placed with `locate`. It must be inside the chat's folders, or under an owner Read rule (`ruleCovers("Read", …)`). The rest of the line places relative words against that folder.
+The operand is placed with `locate`. It must be inside the chat's folders, or under an owner Read rule (`ruleCovers("Read", …)`). The rest of the line places relative words against that folder. The chat child's environment carries `CDPATH=` (empty), so an inherited `CDPATH` cannot send a relative `cd sub` elsewhere (`claudeEnv`, test `TestClaudeEnv_DropsCDPATH`).
 
-If the folder is outside the chat's folders (only a Read rule covers it), every later part must be a read-only program (§3) given no option that writes (`git log --output=…`, `git grep -O…`). An operand with `..` is not covered by a Read rule (as for Read itself); inside the chat's folders it is placed as today. `cd` itself never becomes a rule key. A second `cd` anywhere in the line → `ok=false`.
+If the folder is outside the chat's folders (only a Read rule covers it), every later part must be a read-only program (§3) given no option that writes (`git log --output=…`, `git grep -O…`), with no option that walks a tree or follows a symlink (§3), and a git part there needs its repository root (the nearest folder up holding `.git`) in the chat's folders or under a Read rule: git reads the whole repository, not only the ruled subfolder. A `.git` file (a worktree pointing at a repository elsewhere) refuses. `cd` itself never becomes a rule key. A second `cd` anywhere in the line → `ok=false`.
 
-The later parts' relative words are placed against the walked folder (the shell opens them from it), and each part's words are checked for a secret placed there too, after the whole-line check (which placed them in the chat's folder): a hit is the credentials card.
+The later parts' relative words are placed against the walked folder (the shell opens them from it), and each part's words are checked for a secret placed there too, after the whole-line check (which placed them in the chat's folder) and before any shape refusal of the rest of the line: a hit is the credentials card (`cd sub && cat ../../vault; ls` too).
 
 D8 and `cd`: the consumed `cd` part writes nothing and runs before every later part, so no part of the line can change the folder its operand names before it runs. It is not a writer and its operand is not an argument for D8: `cd sub && make build` matches, `cd sub && make build && cat a` cards (the `cat` argument beside the `make` writer), as without the `cd`. Test: `TestBashRules_CdOperandNotAnArgumentForD8`.
 
@@ -68,6 +69,8 @@ D8 and `cd`: the consumed `cd` part writes nothing and runs before every later p
 `readOnlyPrograms = ls cat head tail wc grep stat file du diff`, plus the git subcommands `log show diff status blame grep` (D6). A git word that writes a file (`--output`, `-o` …) is still path-checked, so it must land in the chat's folders. `git log/show/diff --output` (any abbreviation down to `--o`) writes a file: T1 already counts such a part as a writer for D8, and T3 must refuse it for a rule outright. `git grep -O<cmd>` / `--open-files-in-pager[=<cmd>]` runs a program the line names: T1 counts such a part as a writer for D8, and it is on §4's list of code-running options and refuses the rule everywhere, not only in Read-ruled folders. D6 accepts the repository's `.git/config`, never a program named by the model's line.
 
 For these programs, a path word is in scope when it is inside the chat's folders (today's rule) **or** `ruleCovers("Read", resolved)` holds and, as `decideRead` requires for a Read rule, the word has no `..` and the file has a single name (a hard link may be a secret's other name). Every other program keeps today's rule: chat's folders only. A read-only git part given `--output` or `-O` loses the Read-rule reach for all its words. The secret and protected-folder checks run as today.
+
+Where a Read rule is what places a part (a path only a Read rule covers, or a leading `cd` into a Read-ruled folder), an option that walks a tree or follows a symlink could read past the ruled folder through a link inside it (`R/keys -> ~/.ssh`), so the part gets a card with no Allow always: grep `-r -R -S -O -d`, `--recursive`, `--dereference-recursive`, `--dereference`, `--directories` (BSD grep, GNU grep and ugrep, which Claude Code's shell may run as `grep`); diff `-r`/`--recursive`; ls `-R -L -H`, `--recursive`, `--dereference`, `--dereference-command-line…`; du `-L -H -D`, `--dereference`, `--dereference-args`; file and stat `-L`/`--dereference`. Short options count anywhere in a cluster, long ones down to three bytes. In the chat's own folders these options keep today's behaviour. Test: `TestBashRules_ReadRuleRefusesWalkingOptions`.
 
 `sort` (`-o`), `tree` (`-o`), `fd` (`-x`), `rg` (`--pre`) and `jq` are left out: they can write a file or run a program.
 
@@ -148,7 +151,9 @@ Writers:
 | A part that can change files next to a path in another part → card, no Allow always (D8) | T1 | `TestBashRules_WriterThenPathRefused`, `TestBashRules_WriterThenPathBranches` |
 | `cd <in-scope> && ruled` matches; relative words are placed against the cd folder | T2 | `TestBashRules_CdPlacesFollowingParts` |
 | `cd <Read-ruled folder> && <read-only>` (`git log` included) matches; `&& rm`, `&& make` or `&& git push` there do not | T2 | `TestBashRules_CdOutsideOnlyReadOnly` |
-| A second `cd`, `cd -`, a bare `cd`, `cd x; …`, `cd x \|\| …` → no rule | T2 | `TestBashRules_CdShapesRefused` |
+| A second `cd`, `cd -`, a bare `cd`, `cd x; …`, `cd x \|\| …`, `cd x && a; b`, `cd x && a \|\| b`, a missing folder or a file, a `..` in the operand → no rule | T2 | `TestBashRules_CdShapesRefused`, `TestBashRules_CdFailureCannotReachLaterParts`, `TestBashRules_CdDotDotRefused` |
+| Where a Read rule places a part, a walking or link-following option → no rule; a git part needs its repository root covered | T2 | `TestBashRules_ReadRuleRefusesWalkingOptions`, `TestBashRules_CdReadRuledGitNeedsRepoRoot` |
+| A secret placed against the `cd` folder marks the card even when the line is shape-refused | T2 | `TestBashRules_CdSecretBeforeShapeRefusal` |
 | `cd` into a folder holding a secret, or a later word that is a secret once placed against the `cd` folder → credentials card | T2 | `TestBashRules_CdIntoSecretFolderCards` |
 | A leading `cd` is no writer and its operand no argument for D8; a writer after it still cards | T2 | `TestBashRules_CdOperandNotAnArgumentForD8` |
 | Read-only programs accept Read-ruled paths; other programs do not | T2 | `TestBashRules_ReadRuleForReadOnly` |
@@ -203,4 +208,7 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 - Refused options are looked for in every word, so an operand that looks like one loses the rule: `file -- -fixture` and `jq --r` card every run.
 - Until T3 lands, `git log/show/diff --output=<file>` and `git grep -O<cmd>` as a single command still get a rule (a path is scope-checked); T3 adds them to the refused options. A writer that touches nothing the path reaches still cards; that only costs Allow always.
 - Time-of-check on paths, as today.
+- `cd`: the child's `CDPATH` is emptied, but a `CDPATH` set by a shell profile Claude Code sources, a `cd` wrapper function or alias, or zsh options such as `cdable_vars` can still send `cd` elsewhere. The operand must exist as a folder, which removes zsh's fallback for a missing name, not a profile's own `cd`.
+- `git status` (and other git read subcommands) may refresh `.git/index` in a Read-ruled repository: git's own write, accepted with D6.
+- ugrep's `--filter` runs commands and is not refused here; it belongs with §4's code-running options (T3).
 - The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.

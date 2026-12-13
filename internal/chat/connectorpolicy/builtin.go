@@ -3,6 +3,7 @@ package connectorpolicy
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -849,21 +850,26 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	if b.bashTouchesSecrets(line) {
 		return credentialsReason("the command")
 	}
+	// bashTouchesSecrets placed relative words in the chat's folder; the
+	// parts after a leading cd read them from the cd folder. Checked before
+	// a shape refusal, so such a line still gets the credentials card.
+	if b.cdPlacedSecret(line) {
+		return credentialsReason("the command")
+	}
 	parts, ok := b.bashRules(line)
 	if !ok {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: each run needs the owner's OK"}
-	}
-	// bashTouchesSecrets placed relative words in the chat's folder; a part
-	// after a leading cd reads them from the cd folder.
-	if slices.ContainsFunc(parts, b.placedSecret) {
-		return credentialsReason("the command")
 	}
 	if writerBesidePath(parts) {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: an earlier part may change what a later path points to, so each run needs the owner's OK"}
 	}
 	for _, p := range parts {
-		if !b.bashPathsInScope(p.words, p.dir, readsOnly(p)) {
+		inside, viaRead := b.bashPathsInScope(p.words, p.dir, readsOnly(p))
+		if !inside {
 			return Decision{Verdict: Ask, Reason: "names a path outside the chat's folders: each run needs the owner's OK"}
+		}
+		if viaRead && (slices.ContainsFunc(p.words[1:], func(w string) bool { return walkOption(p.words[0], w) }) || b.gitPastRule(p)) {
+			return Decision{Verdict: Ask, Reason: "may read past the folder an owner Read rule covers: each run needs the owner's OK"}
 		}
 	}
 	var patterns, missing []string
@@ -930,7 +936,10 @@ type bashPart struct {
 // shellread.Simple and bashPartRule. A leading cd is consumed instead
 // (cdFolder, D2): it is no part and no rule key, the later parts carry its
 // folder as their dir, and when only a Read rule covers that folder every
-// later part must be readsOnly. Any other cd is refused.
+// later part must be readsOnly. After it every separator is && or | (a
+// failed cd skips only the && list it heads: a later ; or || part would
+// run in the chat's folder, where the gate did not place it). Any other cd
+// is refused.
 func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 	if strings.ContainsRune(line, '#') {
 		return nil, false
@@ -942,6 +951,9 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 	dir, outside := "", false
 	for i, sp := range split {
 		if sp.Sep == "\n" || strings.TrimSpace(sp.Text) == "" {
+			return nil, false
+		}
+		if dir != "" && sp.Sep != "&&" && sp.Sep != "|" {
 			return nil, false
 		}
 		raw, tilde := checkedPartWords(sp.Text, filepath.IsAbs(b.home()))
@@ -980,22 +992,28 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 }
 
 // cdFolder places the operand of a leading "cd <dir> &&" (D2): exactly one
-// word, no option and not "-", placed against the chat's folder and walked
-// through its symlinks. ok is false unless the folder is inside the chat's
-// folders or under an owner Read rule (readRuleCovers: never through a
-// ".."); outside is true for the latter. dir is the walked folder, as the
+// word, no option, not "-" and no ".." (bash's cd reads ".." logically,
+// after a symlink, the gate physically), placed against the chat's folder
+// and walked through its symlinks. The folder must exist as a folder now:
+// a failed cd would leave later parts in the chat's folder. ok is false
+// unless it is inside the chat's folders or under an owner Read rule
+// (readRuleCovers); outside is true for the latter. dir is the walked folder, as the
 // shell's later parts open relative paths from it. The cd part writes
 // nothing and runs before every later part, so no part of the line can
 // change what its operand names before it runs: it is no writer and its
 // operand no argument for D8 (writerBesidePath never sees it).
 func (b *BuiltinContext) cdFolder(words []string) (dir string, outside, ok bool) {
-	if len(words) != 2 || strings.HasPrefix(words[1], "-") {
+	if len(words) != 2 || strings.HasPrefix(words[1], "-") || hasDotDot(words[1]) {
 		return "", false, false
 	}
 	s := b.locate(words[1])
-	switch {
-	case s.err != nil:
+	if s.err != nil {
 		return "", false, false
+	}
+	if info, err := os.Stat(s.resolved); err != nil || !info.IsDir() {
+		return "", false, false
+	}
+	switch {
 	case b.inScope(s.resolved):
 		return s.resolved, false, true
 	case b.readRuleCovers(words[1], s):
@@ -1025,20 +1043,98 @@ func (b *BuiltinContext) locateIn(raw, dir string) spot {
 	return b.locate(strings.TrimSuffix(dir, "/") + "/" + raw)
 }
 
-// placedSecret reports a part after a leading cd whose path candidates,
-// placed against the cd folder, are a secret or a folder holding one.
-func (b *BuiltinContext) placedSecret(p bashPart) bool {
-	if p.dir == "" {
+// cdPlacedSecret reports a line led by a cd cdFolder accepts whose later
+// words (every part, whatever its shape or separator), placed against the
+// cd folder, are a secret or a folder holding one. A word the shell would
+// expand ("$…") is left to bashTouchesSecrets' name check.
+func (b *BuiltinContext) cdPlacedSecret(line string) bool {
+	split := shellread.SplitCommands(line)
+	if len(split) < 2 {
 		return false
 	}
-	for _, w := range p.words[1:] {
-		for _, cand := range pathCandidates(w) {
-			if s := b.locateIn(cand, p.dir); b.isSecret(s) || b.holdsSecret(s) {
-				return true
+	first, ok := shellread.SplitWords(split[0].Text)
+	if !ok || len(first) == 0 || first[0] != "cd" {
+		return false
+	}
+	dir, _, ok := b.cdFolder(first)
+	if !ok {
+		return false
+	}
+	for _, sp := range split[1:] {
+		words, ok := shellread.SplitWords(sp.Text)
+		if !ok {
+			words = strings.Fields(sp.Text)
+		}
+		for _, w := range words {
+			for _, cand := range pathCandidates(w) {
+				if strings.Contains(cand, "$") {
+					continue
+				}
+				if s := b.locateIn(cand, dir); b.isSecret(s) || b.holdsSecret(s) {
+					return true
+				}
 			}
 		}
 	}
 	return false
+}
+
+// walkOption reports an option by which a read-only program walks a folder
+// tree or follows a symlink, so it may read past the folder a Read rule
+// names (R/keys -> ~/.ssh). It is refused only where a Read rule is what
+// placed the part (bashPathsInScope's viaRead): grep's -r -R -S -O -d (BSD
+// grep, GNU grep, and ugrep, which Claude Code's shell may run as grep)
+// and --recursive, --dereference-recursive, --dereference, --directories;
+// diff -r / --recursive; ls -R -L -H and --recursive, --dereference,
+// --dereference-command-line…; du -L -H -D and --dereference,
+// --dereference-args; file and stat -L / --dereference. Short options
+// count anywhere in a cluster, long ones in any abbreviation down to three
+// bytes, every word scanned: a false hit costs a card.
+func walkOption(prog, w string) bool {
+	short, long := "", []string(nil)
+	switch prog {
+	case "grep":
+		short, long = "rRSOd", []string{"--recursive", "--dereference-recursive", "--dereference", "--directories"}
+	case "diff":
+		short, long = "r", []string{"--recursive"}
+	case "ls":
+		short, long = "RLH", []string{"--recursive", "--dereference", "--dereference-command-line",
+			"--dereference-command-line-symlink-to-dir"}
+	case "du":
+		short, long = "LHD", []string{"--dereference", "--dereference-args"}
+	case "file", "stat":
+		short, long = "L", []string{"--dereference"}
+	}
+	for i := range len(short) {
+		if shortCluster(w, short[i]) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(long, func(opt string) bool { return longOptionPrefix(w, opt) })
+}
+
+// gitPastRule reports a git part run in a folder only a Read rule reaches
+// whose repository reaches past that rule: git reads the whole repository
+// from its root, the nearest folder up holding ".git". The root must be in
+// the chat's folders or under a Read rule. A ".git" file names a
+// repository elsewhere, and a ".git" that cannot be checked is taken as
+// one: both refuse. No ".git" up to "/" means git finds no repository.
+func (b *BuiltinContext) gitPastRule(p bashPart) bool {
+	if p.words[0] != "git" || p.dir == "" || b.inScope(p.dir) {
+		return false
+	}
+	for d := p.dir; ; d = filepath.Dir(d) {
+		info, err := os.Lstat(filepath.Join(d, ".git"))
+		switch {
+		case err == nil && info.IsDir():
+			return !b.inScope(d) && !b.ruleCovers("Read", d)
+		case err == nil || !errors.Is(err, fs.ErrNotExist):
+			return true
+		}
+		if d == filepath.Dir(d) {
+			return false
+		}
+	}
 }
 
 // Tilde marks of a raw word (checkedPartWords): none, a word "~/…", the
@@ -1193,20 +1289,27 @@ func pathCandidates(w string) []string {
 // beyond those folders. A relative word is placed against dir when set
 // (the folder a leading cd moved the part to). For a readOnly part
 // (readsOnly) a path under an owner Read rule counts too (D4), as
-// decideRead allows it (readRuleCovers).
-func (b *BuiltinContext) bashPathsInScope(words []string, dir string, readOnly bool) bool {
+// decideRead allows it (readRuleCovers). viaRead reports that a Read rule
+// placed the part: a path only it covers, or a dir outside the chat's
+// folders (a leading cd into a Read-ruled folder).
+func (b *BuiltinContext) bashPathsInScope(words []string, dir string, readOnly bool) (inside, viaRead bool) {
+	viaRead = dir != "" && !b.inScope(dir)
 	for _, w := range words[1:] {
 		for _, cand := range pathCandidates(w) {
 			s := b.locateIn(cand, dir)
 			if s.err != nil {
-				return false
+				return false, viaRead
 			}
-			if !b.inScope(s.resolved) && (!readOnly || !b.readRuleCovers(cand, s)) {
-				return false
+			if b.inScope(s.resolved) {
+				continue
 			}
+			if !readOnly || !b.readRuleCovers(cand, s) {
+				return false, viaRead
+			}
+			viaRead = true
 		}
 	}
-	return true
+	return true, viaRead
 }
 
 // mentionsSecret is chatsandbox.MentionsSecret over text with the chat's own

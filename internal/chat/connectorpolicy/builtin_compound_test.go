@@ -499,7 +499,6 @@ func TestBashRules_CdPlacesFollowingParts(t *testing.T) {
 		"cd sub && cat a.txt",
 		"cd sub && ls",
 		"cd sub && cat ../a.txt", // W/a.txt: in scope only when placed against sub
-		"cd ../acme/sub && ls",   // a ".." inside the chat's folders is placed as today
 		"cd " + c.w + "/sub && cat a.txt",
 		"cd ~/src/acme/sub && cat a.txt 2>/dev/null",
 	} {
@@ -636,6 +635,150 @@ func TestBashRules_CdOperandNotAnArgumentForD8(t *testing.T) {
 		wantNoKeys(t, line, d)
 		if !strings.Contains(d.Reason, "an earlier part may change what a later path points to") {
 			t.Errorf("%q reason = %q; want the D8 reason", line, d.Reason)
+		}
+	}
+}
+
+// Review round 1, fix 1: a cd that fails ("cd nope", "cd a.txt") skips
+// only the && list it heads; a later ; or || part would run in the chat's
+// folder while the gate placed it against the cd folder. After a leading
+// cd every separator is && or |, and the cd folder must exist as a folder.
+func TestBashRules_CdFailureCannotReachLaterParts(t *testing.T) {
+	c := newCdHome(t)
+	sib := filepath.Join(c.home, "src", "sibling")
+	if err := os.MkdirAll(sib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sib, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "rm"), rule("Bash", "head"))
+	for _, line := range []string{
+		"cd nope && ls; rm ../sibling/file",
+		"cd nope && ls || rm ../sibling/file",
+		"cd a.txt && ls; rm ../sibling/file",
+		"cd sub && ls; cat a.txt",
+		"cd sub && ls || cat a.txt",
+		"cd sub && ls | head; cat a.txt",
+		"cd nope && ls",
+		"cd a.txt && ls",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	for _, line := range []string{"cd sub && cat a.txt | head -3 && ls", "cd sub && ls && cat a.txt"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 1, fix 3: bash's cd reads ".." logically after a symlink,
+// the gate physically, so a cd operand with ".." gets no rule anywhere.
+func TestBashRules_CdDotDotRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	for _, line := range []string{
+		"cd ../acme/sub && ls",
+		"cd sub/.. && ls",
+		"cd " + c.w + "/sub/../sub && ls",
+		"cd .. && ls",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+}
+
+// Review round 1, fix 2: where only a Read rule reaches a path, an option
+// that walks a tree or follows a symlink could read past the ruled folder
+// (R/keys -> ~/.ssh): no rule. In the chat's folders they stay as today.
+func TestBashRules_ReadRuleRefusesWalkingOptions(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.Symlink(filepath.Join(c.home, ".config"), filepath.Join(c.r, "keys")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(c.w, "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "grep"), rule("Bash", "diff"), rule("Bash", "du"), rule("Bash", "file"),
+		rule("Bash", "stat"))
+	r, ra := c.r, filepath.Join(c.r, "a.txt")
+	for _, line := range []string{
+		"grep -rS PRIVATE " + r,
+		"cd " + r + " && grep -rS PRIVATE .",
+		"grep -R x " + r,
+		"grep -nr x " + r,
+		"grep --recursive x " + r,
+		"grep --dereference-rec x " + r,
+		"grep -d recurse x " + r,
+		"grep --directories=recurse x " + r,
+		"diff -rN " + r + " empty",
+		"diff --recursive " + r + " empty",
+		"cd " + r + " && ls -LR",
+		"ls -R " + r,
+		"ls --dereference " + r,
+		"du -L " + r,
+		"du -H " + r,
+		"du --dereference-args " + r,
+		"file -L " + ra,
+		"stat -L " + ra,
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	for _, line := range []string{
+		"grep x " + ra,
+		"cd " + r + " && ls -la",
+		"du -sh " + r,
+		"grep -r x sub",   // in the chat's folders: as today
+		"cd sub && ls -R", // the same
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 1, fix 4: git run in a folder only a Read rule reaches
+// reads its whole repository, so the repository's root (the nearest folder
+// holding .git) must be in the chat's folders or under a Read rule too. A
+// .git file points at a repository elsewhere: no rule.
+func TestBashRules_CdReadRuledGitNeedsRepoRoot(t *testing.T) {
+	c := newCdHome(t)
+	big := filepath.Join(c.home, "Projects", "big")
+	docs := filepath.Join(big, "docs")
+	wt := filepath.Join(c.home, "Projects", "wt")
+	for _, d := range []string{filepath.Join(big, ".git"), docs, wt} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: /elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitLog := []db.ChatToolRule{rule("Bash", "git log"), rule("Bash", "ls")}
+	line := "cd " + docs + " && git log --oneline"
+	wantNoKeys(t, line, c.policy(c.w, append(gitLog, rule("Read", docs))...).Decide(bash(line)))
+	if d := c.policy(c.w, append(gitLog, rule("Read", big))...).Decide(bash(line)); d.Verdict != Allow {
+		t.Errorf("%q under a Read rule on the repo root = %+v; want Allow", line, d)
+	}
+	// ls is no git part: the subfolder's rule is enough.
+	ls := "cd " + docs + " && ls"
+	if d := c.policy(c.w, append(gitLog, rule("Read", docs))...).Decide(bash(ls)); d.Verdict != Allow {
+		t.Errorf("%q = %+v; want Allow", ls, d)
+	}
+	wtLine := "cd " + wt + " && git log"
+	wantNoKeys(t, wtLine, c.policy(c.w, append(gitLog, rule("Read", wt))...).Decide(bash(wtLine)))
+}
+
+// Review round 1, fix 6: a line refused for its shape after a recognised
+// cd still gets the credentials card when a later word, placed against the
+// cd folder, is a secret.
+func TestBashRules_CdSecretBeforeShapeRefusal(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	p.Builtin.Secrets = append(p.Builtin.Secrets, chatsandbox.SecretPath{Path: filepath.Join(c.home, "src", "vault")})
+	for _, line := range []string{"cd sub && cat ../../vault; ls", "cd sub && cat ../../vault | sh"} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || !d.TouchesCredentials || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a credentials card with no keys", line, d)
 		}
 	}
 }
