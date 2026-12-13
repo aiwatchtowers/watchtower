@@ -32,6 +32,38 @@ enum SessionStartText {
     static let outcomeUnknown = "Your tower restarted while applying this — check it on the tower"
     static let startFailed = "Your tower could not start the session"
     static let stopFailed = "Your tower could not stop the session"
+    // Close Session… (phone session close spec §2, §3, mockup screens 1–6).
+    static let closeMenuTitle = "Close Session…"
+    static let closeConfirm = "Close this session?"
+    static let closeConfirmLive = "The agent is working. Stop it and close this session?"
+    static let closeStopButton = "Stop and Close"
+    static let closeButton = "Close Session"
+    static let closeDetail = "Its worktree and branch are removed only if it has no unsaved changes and its commits are merged or pushed."
+    static let closeWaiting = "Waiting for your tower…"
+    static let closeClosing = "Closing on your tower…"
+    static let closedToast = "Session closed"
+    static let closeKeptTitle = "Not closed: work was kept"
+    static let closeKeptBody =
+        "The session stays. Commit or push the work, then close it again, or clean it up on your tower."
+    /// An older tower answers the unknown kind `unsupported_in_poc` (decision #86: the item stays, the refusal says
+    /// what to do).
+    static let closeUnsupported = "Update Watchtower on your tower to close sessions from here."
+    /// The hub stopped part-way (spec §6): the tower's Mac finishes the close.
+    static let closeOutcomeUnknown = "The tower stopped during the close. Check the session on your tower."
+    static let closeFailed = "Your tower could not close the session"
+    /// The title over a refused close whose session the tower already hid (`outcome_unknown`).
+    static let closeNotConfirmed = "Close not finished"
+
+    /// A close's refusal: the update hint for an older tower, the hub's own sentence (it words the conflicts,
+    /// `not_found` and the cleanup error), else the reason's sentence, else `closeFailed`.
+    static func closeFailure(_ row: PendingAction) -> String {
+        switch row.reason {
+        case .unsupportedInPOC: return closeUnsupported
+        case .outcomeUnknown: return closeOutcomeUnknown
+        default: return row.failureText(fallback: closeFailed)
+        }
+    }
+
     /// Applied, but the session's record has not reached the phone within `StartStage.recordWait`.
     static let checkOnTower = "Your tower started it, but it has not shown up here yet — check it on the tower"
 

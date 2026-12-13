@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"watchtower/internal/db"
@@ -55,6 +56,12 @@ func PlanTurnOn(ctx context.Context, d *db.DB, git watchman.GitRunner, workbench
 		plan = append(plan, turnOn{wb, est.Decisions})
 	}
 	return plan, nil
+}
+
+// Only is the part of the plan for the given workbenches: an arm whose
+// sessions of a workbench were all dropped does not turn that one on.
+func (p TurnOnPlan) Only(workbenches []int64) TurnOnPlan {
+	return slices.DeleteFunc(slices.Clone(p), func(w turnOn) bool { return !slices.Contains(workbenches, w.workbench) })
 }
 
 // WriteTx turns Watchman and Agent analytics on in the caller's

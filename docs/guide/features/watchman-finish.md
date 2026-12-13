@@ -15,7 +15,7 @@ text: Write the **Goal** in **Project setup**, the gear in a workbench's **Watch
 area: development
 level: power
 kind: feature
-since: next
+since: 0.31.0
 replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
@@ -30,7 +30,7 @@ text: In a workbench's **Project setup**, set **Who merges**: you, Watchman for 
 area: development
 level: power
 kind: feature
-since: next
+since: 0.31.0
 -->
 
 Each workbench has its own choice. A card asks for it the first time you open the **Watchman** tab; later, change **Who merges** in **Project setup**, the gear in that tab.
@@ -64,15 +64,17 @@ A conflict, red checks or (unless you merge everything yourself) a branch missin
 
 ### Tasks main already covers
 <!-- learn
-id: watchman-closes-done-tasks
+id: watchman-undo-closed-task
 title: Undo a task Watchman closed
-text: Watchman closes a task main already covers; **Undo** in **Inbox → Watchman** reopens it unless its status changed since.
+text: Watchman closes a task main already covers; **undo** in the workbench's **Watchman** tab reopens it.
 area: development
 level: power
 kind: tip
-since: 0.29.11
+since: 0.31.0
+replaces: [watchman-closes-done-tasks]
+changed: **Undo** moved from the Inbox to the workbench's **Watchman** tab.
 -->
-Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; the card shows the reason and **Undo**, which reopens the task. If the task changed after Watchman closed it, **Undo** changes nothing and says so. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
+Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in the **Watchman** tab shows the reason and **undo**, which reopens the task. If the task changed after Watchman closed it, **undo** changes nothing and says so. A task you reopened after Watchman closed it, or brought back with **undo**, is never checked again.
 
 If a task looks obsolete, or you put it back to todo or dismissed it after the review, its merge waits for you instead.
 
@@ -92,8 +94,8 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
-2. Read **Inbox → Watchman**: merges, closed tasks (with **Undo**) and finished targets are cards of their own.
+1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
+2. Read the workbench's **Watchman** tab: merges, closed tasks (with **undo**) and finished targets.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
 4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal, **Done when** lines and, if unset, who approves, who merges; **◈** opens **Progress**, goal, instruction, journal, **Take back**, and **Finish** / **New goal…** when reached. Chat decisions take **OK** / **Correct…**. Needs your Mac on and the phone allowed to decide.
 

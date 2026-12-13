@@ -134,6 +134,9 @@ final class SessionLineDelivery {
     private var lastSubmit: [Int64: Date] = [:]
     /// Why each line's last try was held (`.held`); gone once a try is not.
     private var holdCauses: [LineKey: HoldCause] = [:]
+    /// The lines whose last try was cut off mid-way (`.typed` from the host's
+    /// `.mayBeTyped`): the line may or may not be in the prompt.
+    private var cutOff: Set<LineKey> = []
     /// The spec review lines' own order per session: a round's findings
     /// line and a thread's question go one at a time, in filing order.
     private(set) lazy var specReviewLines = SpecReviewLineOrder { [weak self] line, key, sessionID in
@@ -161,8 +164,8 @@ final class SessionLineDelivery {
     /// called only for a held line, never for the result returned here.
     /// `gate`, when given, is asked before every paste of the line (its
     /// first and each held retry). `freshCheck`, when given, is awaited once
-    /// the synchronous checks let the line go — the last await before the
-    /// paste, after which they run again — and a false one drops the line
+    /// the synchronous checks let the line go — then the state is read again
+    /// and they run again on it — and a false one drops the line
     /// (`.noSession`): a condition only an async read can tell (the Watchman
     /// courier's phone grant, #2811). `copyingWithoutPaste: false` (the Watchman
     /// courier's line, #2732): a session without bracketed paste gets nothing
@@ -266,6 +269,11 @@ final class SessionLineDelivery {
     /// Why the line `key`'s last try was held; nil when it was not.
     func holdCause(_ key: LineKey) -> HoldCause? { holdCauses[key] }
 
+    /// Whether the line `key`'s last try (`.typed`) was cut off mid-way, so
+    /// nobody knows it reached the prompt — the courier does not count it
+    /// sent (#2732).
+    func wasCutOff(_ key: LineKey) -> Bool { cutOff.contains(key) }
+
     /// Tries the held line `key` now under `gate` in place of its own (kept for
     /// its later tries), ahead of any earlier held line but back at its own place
     /// in the queue when held again, and only into the run it was held for: its
@@ -344,6 +352,7 @@ final class SessionLineDelivery {
         _ line: String, key: LineKey, sessionID: Int64, gate: Gate?, freshCheck: FreshCheck? = nil, copying: Bool = true
     ) async -> Delivery {
         holdCauses[key] = nil
+        cutOff.remove(key)
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
         guard !delivering.contains(sessionID) else { return .queued }
@@ -363,7 +372,8 @@ final class SessionLineDelivery {
         let fresh = await ownRead()
         if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: fresh, gate: gate) { return refused }
         // The line's own async condition (a CLI call) only for a line the free checks above let go; the state may
-        // change during its await, so they run again after it, with nothing awaited between them and the paste.
+        // change during its await, so the state is read again after it (a permission prompt shown meanwhile is seen,
+        // PROJ-12, #2732 R1) and the checks run again on that read, with nothing awaited between them and the paste.
         if let freshCheck {
             guard await freshCheck() else {
                 NSLog("%@: session %lld: %@ dropped — its fresh check refused it", key.logSource, sessionID, key.logNoun)
@@ -371,7 +381,8 @@ final class SessionLineDelivery {
                 // the check knows its own reason (the Watchman courier records it, #2811).
                 return .noSession
             }
-            if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: fresh, gate: gate) {
+            let freshAgain = await ownRead()
+            if let refused = refusal(key: key, sessionID: sessionID, run: run, fresh: freshAgain, gate: gate) {
                 return refused
             }
         }
@@ -387,6 +398,11 @@ final class SessionLineDelivery {
                                           refresh: reread) { [weak self] in
             self?.mayReturn(key: key, sessionID: sessionID) ?? false
         }
+        return settled(result, key: key, sessionID: sessionID)
+    }
+
+    /// What the host's delivery means for the line.
+    private func settled(_ result: TerminalCenter.HandoffDelivery, key: LineKey, sessionID: Int64) -> Delivery {
         switch result {
         case .submitted:
             lastSubmit[sessionID] = now()
@@ -394,7 +410,10 @@ final class SessionLineDelivery {
         // A delivery cut off mid-way may have typed the line: the owner
         // checks the prompt and presses Return — never "no session", which
         // would also send the answer to the brief.
-        case .pasted, .mayBeTyped: return .typed
+        case .pasted: return .typed
+        case .mayBeTyped:
+            cutOff.insert(key)
+            return .typed
         case .copied: return .copied
         case .held: return .held
         case .noSession: return .noSession

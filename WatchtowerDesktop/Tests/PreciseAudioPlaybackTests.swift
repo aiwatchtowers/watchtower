@@ -198,12 +198,19 @@ final class PreciseAudioPlaybackTests: XCTestCase {
         XCTAssertTrue(playback.reachedEnd)
         XCTAssertFalse(playback.isPlaying, "the end stops it even while the rate is still set")
 
+        let restarted = ContinuousClock.now
         XCTAssertTrue(playback.play())
         XCTAssertEqual(playback.currentTime, 0)
         XCTAssertFalse(playback.reachedEnd)
         XCTAssertTrue(playback.isPlaying)
         await waitUntil(15) { !playback.isSeeking }
-        XCTAssertLessThan(playerSeconds(playback), 1, "the player itself went back to the start")
+        // The player keeps playing from 0 while the predicate polls (about
+        // once a second) and the runner may stall, so its position is bounded
+        // by the time since the restart, not by a fixed second.
+        let position = playerSeconds(playback)
+        let sinceRestart = restarted.duration(to: .now)
+        let bound = Double(sinceRestart.components.seconds) + Double(sinceRestart.components.attoseconds) / 1e18 + 0.25
+        XCTAssertLessThan(position, bound, "the player itself went back to the start")
 
         playback.stop()
         NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: playback.item)

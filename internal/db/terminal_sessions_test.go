@@ -2489,3 +2489,86 @@ func TestGetTerminalSessionNeedsNoShellColumn(t *testing.T) {
 		t.Fatalf("background %v shells %v", s.Background, s.BackgroundShells)
 	}
 }
+
+// closeRow is a finished-or-not terminal row of a new workbench for the
+// phone close's helpers.
+func closeRow(t *testing.T, d *DB) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'shell', 'Ship it', '/tmp/acme')`,
+		newTestWorkbench(t, d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+const (
+	closeStampA = "2026-12-12T10:00:00.000000001Z"
+	closeStampB = "2026-12-12T10:00:00.000000002Z"
+)
+
+// The phone close marks only an unmarked row (a Desktop delete that marked
+// first wins), and keeps the first stamp.
+func TestMarkTerminalDeleteRequested_OnlyWhenUnmarked(t *testing.T) {
+	d := openTestDB(t)
+	id := closeRow(t, d)
+	ctx := t.Context()
+	if ok, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampA); err != nil || !ok {
+		t.Fatalf("first mark = %v, %v; want true", ok, err)
+	}
+	if ok, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampB); err != nil || ok {
+		t.Fatalf("second mark = %v, %v; want false", ok, err)
+	}
+	if at, err := d.TerminalDeleteRequestedAt(ctx, id); err != nil || at != closeStampA {
+		t.Fatalf("delete_requested_at = %q, %v; want %q", at, err, closeStampA)
+	}
+	if ok, err := d.MarkTerminalDeleteRequested(ctx, id+100, closeStampA); err != nil || ok {
+		t.Fatalf("mark of a missing row = %v, %v; want false", ok, err)
+	}
+}
+
+// The clear acts only on the close's own stamp: a mark another writer put
+// there stays.
+func TestClearTerminalDeleteRequested_OnlyItsOwnStamp(t *testing.T) {
+	d := openTestDB(t)
+	id := closeRow(t, d)
+	ctx := t.Context()
+	if _, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampA); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ClearTerminalDeleteRequested(ctx, id, closeStampB); err != nil {
+		t.Fatal(err)
+	}
+	if at, _ := d.TerminalDeleteRequestedAt(ctx, id); at != closeStampA {
+		t.Fatalf("another stamp's clear left %q, want %q", at, closeStampA)
+	}
+	if err := d.ClearTerminalDeleteRequested(ctx, id, closeStampA); err != nil {
+		t.Fatal(err)
+	}
+	if at, _ := d.TerminalDeleteRequestedAt(ctx, id); at != "" {
+		t.Fatalf("its own clear left %q", at)
+	}
+}
+
+// The DELETE removes the row only while it carries the close's own stamp.
+func TestDeleteMarkedTerminalSession_OnlyItsOwnStamp(t *testing.T) {
+	d := openTestDB(t)
+	id := closeRow(t, d)
+	ctx := t.Context()
+	if _, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampA); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.DeleteMarkedTerminalSession(ctx, id, closeStampB); err != nil || ok {
+		t.Fatalf("delete with another stamp = %v, %v; want false", ok, err)
+	}
+	if _, err := d.GetTerminalSession(id); err != nil {
+		t.Fatalf("the row went with another stamp: %v", err)
+	}
+	if ok, err := d.DeleteMarkedTerminalSession(ctx, id, closeStampA); err != nil || !ok {
+		t.Fatalf("delete with its own stamp = %v, %v; want true", ok, err)
+	}
+	if _, err := d.GetTerminalSession(id); !errors.Is(err, ErrTerminalSessionNotFound) {
+		t.Fatalf("the row stayed: %v", err)
+	}
+}

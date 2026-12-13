@@ -168,6 +168,23 @@ final class NotificationRouterTests: XCTestCase {
         XCTAssertEqual(navigation.alertOnScreen, session, "falls back to the opened alert")
     }
 
+    /// Review round 4: a Watchman chat opened from an alert tap reports only its session screen, which overrides the
+    /// opened-alert fallback, so its permission requests keep their banner; a workchat opened the same way quiets
+    /// them. The close double-push guard still sees either session on top.
+    func testAWatchmanChatOpenedFromAnAlertKeepsItsBanner() {
+        let navigation = AppNavigation()
+        let session = AlertDestination.session(hubID: "hub-a", sessionID: 11)
+        navigation.show(session)
+        navigation.sessionScreenAppeared(session)
+        XCTAssertNil(navigation.alertOnScreen)
+        XCTAssertEqual(AlertDestination.foregroundOptions(for: session, onScreen: navigation.alertOnScreen), [.banner, .sound])
+        XCTAssertEqual(navigation.sessionScreenOnTop, session, "the list still does not push it twice")
+
+        navigation.screenAppeared(session)
+        XCTAssertEqual(AlertDestination.foregroundOptions(for: session, onScreen: navigation.alertOnScreen), [], "the workchat")
+        XCTAssertEqual(navigation.sessionScreenOnTop, session)
+    }
+
     func testAHubSwitchResetsTheWorkbenchStack() {
         let navigation = AppNavigation()
         navigation.show(.session(hubID: "hub-a", sessionID: 11))

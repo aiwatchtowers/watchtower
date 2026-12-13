@@ -238,6 +238,19 @@ public struct SessionStopParams: ActionParams {
     public init() {}
 }
 
+/// `session_close`, entity: the session id. The hub cleans the session up and deletes it; the outcome is in the
+/// applied echo's result (`SessionCloseResult`). `stop` is true when the confirmation the owner tapped said the
+/// agent would be stopped: without it the hub refuses a session whose agent started since, stopping nothing.
+public struct SessionCloseParams: ActionParams {
+    public static let actionKind = ActionKind.sessionClose
+
+    public let stop: Bool
+
+    public init(stop: Bool) {
+        self.stop = stop
+    }
+}
+
 /// `session_report_request`, entity: the session id.
 public struct SessionReportRequestParams: ActionParams {
     public static let actionKind = ActionKind.sessionReportRequest

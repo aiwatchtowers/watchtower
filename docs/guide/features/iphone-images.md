@@ -22,7 +22,7 @@ text: Copy an image, hold the field in a session's chat on the phone and tap **P
 area: iphone
 level: next
 kind: feature
-since: next
+since: 0.31.0
 -->
 
 1. Open the session's chat.

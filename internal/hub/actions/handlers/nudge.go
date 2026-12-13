@@ -38,6 +38,7 @@ var NudgeTable = map[string][]slices.Kind{
 	"session_input_cancel":   sessionSlices,
 	"session_start":          sessionSlices,
 	"session_stop":           sessionSlices,
+	"session_close":          sessionSlices,
 	// The AI chat from the phone (iPhone chat §4.5): a write moves the list
 	// and the open feed; a request publishes what it asked for (a
 	// chat_feed_request for conversation 0 is the list's Retry).

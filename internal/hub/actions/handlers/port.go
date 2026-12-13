@@ -84,6 +84,15 @@ type SessionPort interface {
 // stopped.
 var ErrRunChanged = errors.New("the session's run changed since it was observed")
 
+// LaunchForgetter is a SessionPort that can drop an exited launch's record
+// from the session host (sessionhost Forget). session_close uses it when a
+// stop ran out of time before its own Forget: an exited record left on the
+// host keeps the host from going idle. A launch still running, or gone, is
+// left as it is.
+type LaunchForgetter interface {
+	ForgetLaunch(ctx context.Context, sessionID int64, launch uint64) error
+}
+
 // Hostless marks the SessionPort of a tower with no session host (the hub's
 // noSessionHost): nothing is live there because nothing can run, so a stop
 // is refused session_not_running rather than applied.

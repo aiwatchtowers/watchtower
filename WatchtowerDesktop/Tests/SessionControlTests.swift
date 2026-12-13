@@ -300,9 +300,48 @@ final class SessionControlTests: XCTestCase {
     /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
     private func courierLine(
         _ session: Int64, control: SessionControl, mayType: @escaping @MainActor () async -> Bool = { true }
-    ) async -> SessionLineDelivery.Delivery {
+    ) async -> WatchmanJournalViewModel.CourierOutcome {
         await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
                                    control: control, center: center, mayType: mayType)
+    }
+
+    /// #2732 fix round R1: a permission prompt shown during the grant read (a CLI call of up to 15 s) is seen — the
+    /// state is read again after the grant read, so the window left before the paste is that re-read (PROJ-12).
+    func testAPromptShownDuringTheGrantReadHoldsTheCourierLine() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let control = try makeControl()
+        var promptShown = false
+        var order: [String] = []
+        delivery.refreshStates = { [weak self] in
+            order.append("read")
+            if promptShown { self?.setState(session, .needsApproval) }
+            return true
+        }
+
+        let sent = await courierLine(session, control: control) {
+            order.append("grant")
+            promptShown = true
+            return true
+        }
+
+        XCTAssertEqual(sent, .delivered(.held))
+        XCTAssertEqual(order, ["read", "grant", "read"])
+        XCTAssertTrue(typed.isEmpty, "nothing typed over a prompt shown during the grant read")
+    }
+
+    /// #2732 S2: a courier line cut off mid-way (the host's `.mayBeTyped`) is `.cutOff`, never a typed one.
+    func testTheCourierLineCutOffMidWayIsNotDelivered() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        processes[0].host.forced = .interrupted
+
+        let sent = await courierLine(session, control: try makeControl())
+
+        XCTAssertEqual(sent, .cutOff)
+        processes[0].host.forced = nil
+        let next = await courierLine(session, control: try makeControl())
+        XCTAssertNotEqual(next, .cutOff, "the mark is the last try's only")
     }
 
     /// #2811 (P1): the phone's grant is revoked while the delivery awaits the session's state: the grant is read
@@ -322,7 +361,7 @@ final class SessionControlTests: XCTestCase {
             return granted
         }
 
-        XCTAssertEqual(sent, .noSession)
+        XCTAssertEqual(sent, .delivered(.noSession))
         XCTAssertEqual(grantReads, 1, "read after the state read")
         XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
         XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
@@ -345,25 +384,10 @@ final class SessionControlTests: XCTestCase {
             return true
         }
 
-        XCTAssertEqual(busy, .held)
-        XCTAssertEqual(prompted, .held)
+        XCTAssertEqual(busy, .delivered(.held))
+        XCTAssertEqual(prompted, .delivered(.held))
         XCTAssertEqual(grantReads, 0, "no grant read for a line that cannot go")
         XCTAssertTrue(typed.isEmpty)
-    }
-
-    /// The session turns to a permission prompt while the grant is read: the synchronous checks run again after
-    /// that await, so the line is held, not typed.
-    func testAPromptShownDuringTheGrantReadHoldsTheLine() async throws {
-        let session = try await liveSession()
-        setState(session, .stopped)
-
-        let sent = await courierLine(session, control: try makeControl()) { [weak self] in
-            self?.setState(session, .needsApproval)
-            return true
-        }
-
-        XCTAssertEqual(sent, .held)
-        XCTAssertTrue(typed.isEmpty, "nothing typed over a permission prompt")
     }
 
     /// The grant still held after the state read: the line goes as before.
@@ -373,7 +397,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: try makeControl()) { true }
 
-        XCTAssertEqual(sent, .submitted)
+        XCTAssertEqual(sent, .delivered(.submitted))
         XCTAssertFalse(typed.isEmpty)
     }
 
@@ -385,7 +409,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: control)
 
-        XCTAssertEqual(sent, .held)
+        XCTAssertEqual(sent, .delivered(.held))
         XCTAssertTrue(typed.isEmpty, "nothing typed into a working Codex session")
         XCTAssertNil(delivery.submittedAt(session))
     }
@@ -401,7 +425,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: control)
 
-        XCTAssertEqual(sent, .held)
+        XCTAssertEqual(sent, .delivered(.held))
         XCTAssertEqual(typed, typedBefore, "nothing more typed")
     }
 
@@ -414,7 +438,7 @@ final class SessionControlTests: XCTestCase {
 
         let sent = await courierLine(session, control: try makeControl())
 
-        XCTAssertEqual(sent, .submitted)
+        XCTAssertEqual(sent, .delivered(.submitted))
         XCTAssertFalse(typed.isEmpty)
     }
 

@@ -26,6 +26,7 @@ final class NotificationService: UNNotificationServiceExtension {
             original = request.content
         }
         guard let source = PushRouting.alertSource(for: request.content.userInfo, cloudKit: CloudKitPushWake()) else {
+            Self.logger.notice("ask alert not filled: the push names no alert this phone can read")
             deliver(nil)
             return
         }
@@ -56,17 +57,23 @@ final class NotificationService: UNNotificationServiceExtension {
     ) async -> UNNotificationContent? {
         do {
             guard let group = Bundle.main.object(forInfoDictionaryKey: "WTKeychainAlertGroup") as? String, !group.isEmpty,
-                  let material = try KeychainPhoneKeyStore.alertMaterial(
-                      source.hubID, backend: SecItemKeychainBackend(), alertGroup: group)
+                  // The answered hub id is the link's spelling, which tap routing and the sweep compare.
+                  let (hubID, material) = try KeychainPhoneKeyStore.alertMaterial(
+                      for: source, backend: SecItemKeychainBackend(), alertGroup: group)
             else {
                 logger.notice("ask alert not filled: no alert material for its hub")
                 return nil
             }
-            guard let envelope = try await PushRouting.envelope(for: source, timeout: fetchTimeout, cloudKit: CloudKitPushWake()),
-                  let payload = AlertOpener(material: material).open(wireName: source.wireName, envelope: envelope)
+            guard let envelope = try await PushRouting.envelope(for: source, timeout: fetchTimeout, cloudKit: CloudKitPushWake())
+            else {
+                logger.notice("ask alert not filled: no envelope for the push")
+                return nil
+            }
+            // AlertOpener logs its own refusal.
+            guard let payload = AlertOpener(material: material).open(wireName: source.wireName, envelope: envelope)
             else { return nil }
             let filled = content.mutableCopy() as? UNMutableNotificationContent ?? UNMutableNotificationContent()
-            let fields = WorkAlertContent(payload: payload, hubID: source.hubID)
+            let fields = WorkAlertContent(payload: payload, hubID: hubID)
             filled.title = fields.title
             filled.body = fields.body
             filled.threadIdentifier = fields.threadID

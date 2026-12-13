@@ -745,7 +745,7 @@ func TestMergeWorkbench_WatchmanSettingsStricterWins(t *testing.T) {
 		{"equal", "umbrella", "umbrella", "umbrella", intoAt},
 		{"only from", "off", "-", "off", fromAt},
 		{"only into", "-", "umbrella", "umbrella", intoAt},
-		{"only from, all", "all", "-", "all", fromAt},
+		{"only from, all is dropped (ask #2360)", "all", "-", "-", ""},
 		{"garbled from reads off", "bogus", "all", "off", fromAt},
 		{"empty into reads off", "umbrella", "", "off", intoAt},
 		{"neither", "-", "-", "-", ""},
@@ -971,8 +971,14 @@ func TestMerge_LoneWatchmanReviewIsDropped(t *testing.T) {
 			assert.Equal(t, "watchman", value, "the survivor's own choice stands")
 		})
 	}
-	value, _ := mergeSetting(t, "auto_merge", "all", "-")
-	assert.Equal(t, "all", value, "a lone merge choice moves")
+	// "Watchman merges everything" does not choose for him either (ask
+	// #2360); a stricter lone choice still moves.
+	for from, want := range map[string]string{"all": "-", "umbrella": "umbrella", "off": "off"} {
+		value, _ := mergeSetting(t, "auto_merge", from, "-")
+		assert.Equal(t, want, value, "lone auto_merge %q", from)
+	}
+	value, _ := mergeSetting(t, "auto_merge", "-", "all")
+	assert.Equal(t, "all", value, "the survivor's own choice stands")
 }
 
 // The orchestrator chat is keyed by the bare workbench id: a merge moves it

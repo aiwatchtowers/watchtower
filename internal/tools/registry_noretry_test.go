@@ -134,3 +134,15 @@ func TestNoRetryToolsFixtureIsSorted(t *testing.T) {
 	require.NotEmpty(t, names)
 	assert.True(t, slices.IsSorted(names))
 }
+
+// testdata/session_applied_tools.json lists the AppliedBySession tools,
+// sorted; cmd's TestBuildToolRegistry_SessionAppliedToolsMatchFixture checks
+// it against the real registry.
+func TestSessionAppliedToolsFixtureIsSorted(t *testing.T) {
+	raw, err := os.ReadFile("testdata/session_applied_tools.json")
+	require.NoError(t, err)
+	var names []string
+	require.NoError(t, json.Unmarshal(raw, &names))
+	require.NotEmpty(t, names)
+	assert.True(t, slices.IsSorted(names))
+}

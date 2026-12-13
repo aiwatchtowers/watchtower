@@ -113,7 +113,8 @@ struct NotDeliveredView: View {
     }
 }
 
-/// One Not delivered card: the summary, "Today 09:58 · No answer from …", a failed retry's message, and Retry.
+/// One Not delivered card: the summary, "Today 09:58 · No answer from …", a failed retry's message, and Retry
+/// (none on a close).
 private struct NotDeliveredRowView: View {
     let row: NotDeliveredRow
     let onRetry: () -> Void
@@ -129,12 +130,14 @@ private struct NotDeliveredRowView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: Spacing.medium)
-            Button(NotDeliveredModel.retryTitle, action: onRetry)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(row.isRetrying ? PhoneTone.secondary.color : PhoneTone.accent.color)
-                .buttonStyle(.plain)
-                .frame(minHeight: PhoneMetrics.minTouch)
-                .disabled(row.isRetrying)
+            if row.canRetry {
+                Button(NotDeliveredModel.retryTitle, action: onRetry)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(row.isRetrying ? PhoneTone.secondary.color : PhoneTone.accent.color)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: PhoneMetrics.minTouch)
+                    .disabled(row.isRetrying)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()

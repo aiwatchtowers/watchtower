@@ -273,9 +273,10 @@ func (db *DB) TerminalAgentCwd(id int64) (AgentCwd, error) {
 	return AgentCwd{Path: cwd.String, At: parsedStampOrZero(cwdAt), RunStart: parsedStampOrZero(runStart)}, nil
 }
 
-// TerminalDeleteRequestedAt is row id's delete_requested_at (board #1716,
-// the Desktop's only): the moment the owner's delete took effect, when the
-// row's terminal had ended; "" when the row is not being deleted.
+// TerminalDeleteRequestedAt is row id's delete_requested_at (board #1716;
+// read by the Desktop and by the hub's phone close, which re-reads its row
+// after a DELETE that wrote nothing): the moment a delete took effect;
+// "" when the row is not being deleted.
 // ErrTerminalSessionNotFound when there is no such row.
 func (db *DB) TerminalDeleteRequestedAt(ctx context.Context, id int64) (string, error) {
 	var at sql.NullString
@@ -287,6 +288,43 @@ func (db *DB) TerminalDeleteRequestedAt(ctx context.Context, id int64) (string, 
 		return "", fmt.Errorf("reading terminal session %d delete request: %w", id, err)
 	}
 	return at.String, nil
+}
+
+// MarkTerminalDeleteRequested is the phone close's mark (phone session close
+// spec §4.3 step 5, PROJ-17 amendment): row id's delete_requested_at becomes
+// stamp only while no mark is set, so whoever marks first — the Desktop's
+// delete or this close — wins. False when the row is missing or already
+// marked. stamp is unique per close (RFC 3339 with nanoseconds): the clear
+// and the DELETE below act only on it.
+func (db *DB) MarkTerminalDeleteRequested(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx,
+		`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ? AND delete_requested_at IS NULL`, stamp, id)
+	if err != nil {
+		return false, fmt.Errorf("marking terminal session %d closing: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("marking terminal session %d closing", id))
+}
+
+// ClearTerminalDeleteRequested takes back the phone close's mark: only while
+// row id still carries stamp, so a mark another writer put there stays.
+func (db *DB) ClearTerminalDeleteRequested(ctx context.Context, id int64, stamp string) error {
+	_, err := db.ExecContext(ctx,
+		`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?`, id, stamp)
+	if err != nil {
+		return fmt.Errorf("clearing the close mark of terminal session %d: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteMarkedTerminalSession deletes row id of a clean phone close, only
+// while it still carries the close's stamp. False when the mark was cleared
+// or replaced meanwhile (a Mac Resume), or the row is gone.
+func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, id, stamp)
+	if err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
 }
 
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when

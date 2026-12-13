@@ -64,7 +64,7 @@ const (
 	// the hub's events for Desktop (the connection stays open and gets one
 	// line per event: EventStatus, EventRecordingQueued, EventPair,
 	// EventSwitched, EventTypingRequest, EventBringForward,
-	// EventDevicesChanged).
+	// EventSessionClosed, EventDevicesChanged).
 	OpDesktopView, OpRecordingProgress, OpDesktopWatch = "desktop_view", "recording_progress", "desktop_watch"
 	// OpConfirmDeleted records that Desktop deleted its own Keychain items
 	// after the key hand-over (plan 3 Task 16): identity adopted ->
@@ -92,6 +92,10 @@ const (
 	// (mobile POC spec §6.5): WorkbenchID and SessionID are what Desktop
 	// brings forward.
 	EventBringForward = "bring_forward"
+	// EventSessionClosed is a session the phone closed (session_close, phone
+	// session close spec §4.3): WorkbenchID and SessionID name the row the
+	// hub deleted, so Desktop drops it from its list without a re-read.
+	EventSessionClosed = "session_closed"
 	// EventDevicesChanged is a change of the linked phones or their grants
 	// (a link, an unlink from either side): no fields; Desktop reads the
 	// status again.
