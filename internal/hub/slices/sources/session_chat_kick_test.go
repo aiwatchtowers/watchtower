@@ -254,10 +254,10 @@ func TestSessionChatKickGapCountsFromEachReadStart(t *testing.T) {
 		defer close(done)
 		s.RunDue(ctx)
 	}()
-	<-entered[7]
+	waitEntered(t, entered[7], done)
 	r.clock.advance(800 * time.Millisecond) // the first read is slow
 	close(release[7])
-	<-entered[8] // the second read starts 800 ms into the pass
+	waitEntered(t, entered[8], done) // the second read starts 800 ms into the pass
 	s.Kick(8)
 	close(release[8])
 	<-done
@@ -313,5 +313,65 @@ func TestSessionChatKickWakesOnce(t *testing.T) {
 	s.Kick(7)
 	if !drain() {
 		t.Fatal("a kick after the kicked read did not wake the loop")
+	}
+}
+
+// waitEntered waits for a blocked fetch to start, failing if the pass ended
+// without starting it (instead of hanging until the package timeout).
+func waitEntered(t *testing.T, entered <-chan struct{}, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("the pass ended without starting the blocked read")
+	}
+}
+
+// Every counts from the pass that took a run, not from its read's start: a
+// slow read of the first feed does not stretch the second feed's cadence.
+func TestSessionChatEveryCountsFromThePass(t *testing.T) {
+	ctx := context.Background()
+	r := newChatRig(t)
+	r.live[7], r.live[8] = time.Now(), time.Now()
+	var mu sync.Mutex
+	block := false
+	entered, release := make(chan struct{}), make(chan struct{})
+	s := r.source(func(_ context.Context, id int64, _ string) ([]sessionfeed.Entry, error) {
+		mu.Lock()
+		b := block && id == 7
+		block = block && id != 7
+		mu.Unlock()
+		if b {
+			entered <- struct{}{}
+			<-release
+		}
+		return []sessionfeed.Entry{feedEntry(1, "read")}, nil
+	}, kickTiming)
+	r.watch(7, "", "")
+	r.watch(8, "", "")
+	s.RunDue(ctx)
+
+	mu.Lock()
+	block = true
+	mu.Unlock()
+	r.clock.advance(kickTiming.Every) // the pass at Every
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RunDue(ctx)
+	}()
+	waitEntered(t, entered, done)
+	r.clock.advance(kickTiming.Every) // feed 7's read takes a whole Every
+	close(release)
+	<-done
+	if r.callCount() != 4 {
+		t.Fatalf("the pass read %d times, want 4", r.callCount())
+	}
+
+	// One Every after that pass's stamp both feeds are due again, though
+	// feed 8's read began only now.
+	s.RunDue(ctx)
+	if r.callCount() != 6 || r.calls[5] != "8/" {
+		t.Fatalf("calls %v, want both feeds read again one Every after the pass", r.calls)
 	}
 }

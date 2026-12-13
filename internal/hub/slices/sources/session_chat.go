@@ -158,8 +158,10 @@ type chatRun struct {
 	// per watch).
 	activityFailed bool
 	// kicked: the session changed since the last read began (Kick); the
-	// run is due MinGap after that read's start, whatever Every says.
-	kicked bool
+	// run is due MinGap after that read's start (readStart), whatever Every
+	// says. last, the pass that took the run, alone drives Every.
+	kicked    bool
+	readStart time.Time
 }
 
 // chatOpen is the numbers of one watch's open, logged once (chatOpenLine).
@@ -374,7 +376,7 @@ func (s *SessionChatSource) kickWait() (time.Duration, bool) {
 		if !r.kicked || r.full != nil {
 			continue
 		}
-		d := max(s.o.Timing.MinGap-now.Sub(r.last), 0)
+		d := max(s.o.Timing.MinGap-now.Sub(r.readStart), 0)
 		if !found || d < wait {
 			wait, found = d, true
 		}
@@ -528,9 +530,11 @@ type dueRun struct {
 // the store leaves it for the next; its read cadence (last) stays the tail
 // read's, and a kick waits until it is stored. A kicked run is due once
 // MinGap has passed since its last read began, finished session or not.
-// run restamps last and clears the kick when the read really starts (a
+// run stamps readStart and clears the kick when the read really starts (a
 // pass reads its feeds one after the other), so a kick that lands before
 // that start is covered by it and one that lands during it reads once more.
+// Every still counts from last, the pass's stamp: a slow read of another
+// feed in the same pass does not stretch this one's cadence.
 func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
@@ -550,7 +554,7 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 			continue
 		}
 		_, isLive := live[k.session]
-		kicked := r.kicked && now.Sub(r.last) >= s.o.Timing.MinGap
+		kicked := r.kicked && now.Sub(r.readStart) >= s.o.Timing.MinGap
 		if !r.last.IsZero() && !kicked && (now.Sub(r.last) < s.o.Timing.Every || !isLive && r.payload != nil && !r.storedLive) {
 			continue
 		}
@@ -638,13 +642,14 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 	s.store(d, gen, st)
 }
 
-// startRead stamps d's run with the start of its read: MinGap counts from
-// it, and the read covers every kick before it.
+// startRead stamps d's run with the start of its read: the kick's MinGap
+// counts from it, and the read covers every kick before it. Every keeps
+// counting from the pass's stamp (last).
 func (s *SessionChatSource) startRead(d dueRun, gen int, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r, ok := s.runs[d.key]; ok && s.generation == gen && r.watchAt.Equal(d.watchAt) {
-		r.last, r.kicked = at, false
+		r.readStart, r.kicked = at, false
 	}
 }
 
