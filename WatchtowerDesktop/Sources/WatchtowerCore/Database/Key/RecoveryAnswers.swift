@@ -10,6 +10,13 @@ package struct RecoveryCreateAnswer: Decodable, Equatable, Sendable {
     /// A recovery file was there before; its phrase no longer opens it.
     package let replaced: Bool
 
+    package init(ok: Bool, phrase: String, createdAt: String, replaced: Bool) {
+        self.ok = ok
+        self.phrase = phrase
+        self.createdAt = createdAt
+        self.replaced = replaced
+    }
+
     enum CodingKeys: String, CodingKey {
         case ok, phrase
         case createdAt = "created_at"
@@ -39,6 +46,11 @@ package struct RecoveryForgetAnswer: Decodable, Equatable, Sendable {
     package let ok: Bool
     /// False when there was no file to remove.
     package let removed: Bool
+
+    package init(ok: Bool, removed: Bool) {
+        self.ok = ok
+        self.removed = removed
+    }
 }
 
 /// A recovery verb's refusal or failure code (`classifyRecoveryError`,
