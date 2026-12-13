@@ -50,7 +50,8 @@ struct WorkchatComposer: View {
                     livePastes: model.pastes.mapValues(\.kind),
                     pasteMenu: true,
                     chipsKey: "workchat.\(model.sessionID)",
-                    livePasteTexts: Self.pasteTexts(model.pastes)
+                    livePasteTexts: Self.pasteTexts(model.pastes),
+                    restorePaste: restorePaste
                 ),
                 onSend: send,
                 onStop: stop,
@@ -72,8 +73,6 @@ struct WorkchatComposer: View {
 
     static let placeholder = "Message the agent… (/ for commands)"
 
-    /// U2's line (S5): while the agent works and the session holds lines
-    /// until it stops; nil otherwise.
     /// The texts behind the Workchat's own text tokens, for their popover (#2833 §4.6).
     static func pasteTexts(_ pastes: [Int: PastePayload]) -> [Int: String] {
         pastes.compactMapValues { payload in
@@ -82,9 +81,16 @@ struct WorkchatComposer: View {
         }
     }
 
+    /// U2's line (S5): while the agent works and the session holds lines
+    /// until it stops; nil otherwise.
     static func holdCaption(agent: AgentKind?, holdsUntilIdle: Bool, working: Bool) -> String? {
         guard working, holdsUntilIdle else { return nil }
         return "\(agent?.displayName ?? "The agent") takes your message when this turn ends."
+    }
+
+    /// ⌘Z of a popover's Remove or Expand on text token `number` (#2833 §4.6).
+    private func restorePaste(_ number: Int, _ text: String) {
+        model.restorePaste(text, as: number)
     }
 
     private func send() {

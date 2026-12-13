@@ -124,11 +124,12 @@ public struct ComposerChips: Equatable, Sendable {
         }
     }
 
-    /// The live chips of `display` as entries: what `restore` brings back after `sleep` (the Mac's ⌘Z after a send).
-    public func entries(liveIn display: String) -> [ComposerChipEntry] {
-        live(in: display).compactMap { item in
-            guard let chip = payloads[item.number], let label = labels[item.number] else { return nil }
-            return ComposerChipEntry(number: item.number, chip: chip, label: label)
+    /// Every stored payload not dormant, by number: what `restore` brings back after `sleep` (the Mac's ⌘Z after a
+    /// send). Not only the live ones: a chip removed before the send comes back live with its own later ⌘Z.
+    public var awakeEntries: [ComposerChipEntry] {
+        payloads.keys.sorted().compactMap { number in
+            guard !dormant.contains(number), let chip = payloads[number], let label = labels[number] else { return nil }
+            return ComposerChipEntry(number: number, chip: chip, label: label)
         }
     }
 

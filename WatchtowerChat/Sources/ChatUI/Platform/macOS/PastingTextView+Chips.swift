@@ -60,14 +60,34 @@ extension PastingTextView {
         chipHits().first { $0.number == number && $0.inField == inField }
     }
 
-    func showPopover(for hit: ComposerChipHit) {
-        let content = popoverContent(for: hit)
+    /// `hovered`: the pointer opened it (a link chip), and the pointer leaving it closes it.
+    func showPopover(for hit: ComposerChipHit, hovered: Bool = false) {
+        var content = popoverContent(for: hit)
+        if hovered {
+            content.pointerLeft = { [weak self] in
+                guard let self, let window, let hovered = hoveredLink else { return }
+                let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                if chipHit(at: point)?.number != hovered { closeChipPopover() }
+            }
+        }
         let rect = pillRects(for: hit.range).first ?? .zero
+        hoveredLink = nil
         if let presentChipPopover {
             presentChipPopover(content, rect)
         } else {
+            chipPopover.onClose = { [weak self] in self?.hoveredLink = nil }
             chipPopover.show(content, at: rect, of: self, style: chipStyle)
         }
+    }
+
+    /// Closes the chip popover, however it opened; a hovered link opens again when the pointer comes back.
+    func closeChipPopover() {
+        if let dismissChipPopover {
+            dismissChipPopover()
+        } else {
+            chipPopover.close()
+        }
+        hoveredLink = nil
     }
 
     func popoverContent(for hit: ComposerChipHit) -> ComposerChipPopoverContent {
@@ -102,16 +122,34 @@ extension PastingTextView {
     }
 
     private func chipAction(_ action: (PastingTextView) -> Void) {
-        chipPopover.close()
-        hoveredLink = nil
+        closeChipPopover()
         action(self)
     }
 
-    /// Remove: the label leaves the text as the user's own delete would (⌘Z brings the chip back; the payload stays).
+    /// Remove: the label leaves the text as the user's own delete would (⌘Z brings the chip back; a field chip's
+    /// payload stays, a Workchat token's comes back through `onRestorePaste`).
     func removeChip(_ number: Int, inField: Bool) {
         guard let hit = currentHit(number, inField: inField) else { return }
+        guard inField else { return replaceToken(hit, with: "", actionName: "Remove") }
         breakUndoCoalescing()
         replaceUndoably(hit.range, with: "", actionName: "Remove")
+    }
+
+    /// A Workchat token's Remove or Expand: a typed edit whose ⌘Z also hands the token's text back to the model
+    /// (`onRestorePaste`), which pruned it when the label left the draft. The restore is registered before the edit,
+    /// so the ⌘Z puts the label back first and then the payload behind it.
+    private func replaceToken(_ hit: ComposerChipHit, with replacement: String, actionName: String) {
+        guard isEditable else { return }
+        breakUndoCoalescing()
+        if onRestorePaste != nil { registerPasteRestore(hit.number, text: hit.chip.payload) }
+        replaceUndoably(hit.range, with: replacement, actionName: actionName)
+    }
+
+    private func registerPasteRestore(_ number: Int, text: String) {
+        undoManager?.registerUndo(withTarget: self) { view in
+            view.onRestorePaste?(number, text)
+            view.undoManager?.registerUndo(withTarget: view) { again in again.registerPasteRestore(number, text: text) }
+        }
     }
 
     /// Expand to text. A Workchat token's label is replaced by its text as a typed edit. A field chip expands through
@@ -120,9 +158,7 @@ extension PastingTextView {
     func expandChip(_ number: Int, inField: Bool) {
         guard let hit = currentHit(number, inField: inField) else { return }
         guard inField, let fieldState, var state = shownFieldState else {
-            breakUndoCoalescing()
-            replaceUndoably(hit.range, with: hit.chip.payload, actionName: "Expand to Text")
-            return
+            return replaceToken(hit, with: hit.chip.payload, actionName: "Expand to Text")
         }
         let before = string
         guard let forgotten = state.expandChip(number) else { return }
@@ -186,6 +222,14 @@ extension PastingTextView {
         breakUndoCoalescing()
     }
 
+    /// Drops every undo step of this field: its own (chips, outside edits) and AppKit's typing.
+    func clearUndoStack() {
+        guard let undoManager else { return }
+        undoManager.removeAllActions(withTarget: self)
+        if let textStorage { undoManager.removeAllActions(withTarget: textStorage) }
+        breakUndoCoalescing()
+    }
+
     private func registerWake(_ wake: [ComposerChipEntry]) {
         undoManager?.registerUndo(withTarget: self) { view in
             view.fieldState?.wrappedValue.chips.restore(wake)
@@ -210,20 +254,30 @@ extension PastingTextView {
     }
 
     /// The range of `old` (UTF-16) that differs from `new` (everything between their common prefix and suffix) and
-    /// what `new` has there.
+    /// what `new` has there. Both ends sit on composed-character boundaries of both texts, so the replacement never
+    /// splits a surrogate pair or an emoji sequence.
     static func change(from old: String, to new: String) -> (range: NSRange, replacement: String) {
         let lhs = old as NSString
         let rhs = new as NSString
         let shortest = min(lhs.length, rhs.length)
         var prefix = 0
         while prefix < shortest, lhs.character(at: prefix) == rhs.character(at: prefix) { prefix += 1 }
+        while prefix > 0, !isBoundary(prefix, in: lhs) || !isBoundary(prefix, in: rhs) { prefix -= 1 }
         var suffix = 0
         while suffix < shortest - prefix,
               lhs.character(at: lhs.length - 1 - suffix) == rhs.character(at: rhs.length - 1 - suffix) {
             suffix += 1
         }
+        while suffix > 0, !isBoundary(lhs.length - suffix, in: lhs) || !isBoundary(rhs.length - suffix, in: rhs) {
+            suffix -= 1
+        }
         let replacement = rhs.substring(with: NSRange(location: prefix, length: rhs.length - prefix - suffix))
         return (NSRange(location: prefix, length: lhs.length - prefix - suffix), replacement)
+    }
+
+    /// Whether UTF-16 offset `offset` starts a composed character of `text` (or is its end).
+    private static func isBoundary(_ offset: Int, in text: NSString) -> Bool {
+        offset >= text.length || text.rangeOfComposedCharacterSequence(at: offset).location == offset
     }
 }
 #endif

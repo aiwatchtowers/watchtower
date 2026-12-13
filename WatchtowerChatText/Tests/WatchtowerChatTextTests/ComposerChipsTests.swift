@@ -294,6 +294,21 @@ final class ComposerChipsTests: XCTestCase {
         XCTAssertEqual(c.expand("see " + label), "see " + log(15))
     }
 
+    /// What ⌘Z after a send wakes: every payload not dormant, live or not (a removed chip's own ⌘Z comes later).
+    func testAwakeEntriesHoldEveryPayloadNotDormant() {
+        var c = ComposerChips()
+        let first = c.add(.text(log(15)))
+        let second = c.add(.link(url))
+        XCTAssertEqual(c.awakeEntries.map(\.number), [1, 2], "the second is not in any display, still awake")
+        XCTAssertEqual(c.awakeEntries.map(\.label), [first, second])
+        XCTAssertEqual(c.awakeEntries.map(\.chip), [.text(log(15)), .link(url)])
+        let woken = c.awakeEntries
+        c.sleep()
+        XCTAssertTrue(c.awakeEntries.isEmpty)
+        c.restore(woken)
+        XCTAssertEqual(c.liveNumbers(in: first + " " + second), [1, 2])
+    }
+
     func testAddAvoidsALabelAlreadyInTheDisplay() {
         var c = ComposerChips()
         let typed = PasteTokens.textLabel(1, lines: 15)

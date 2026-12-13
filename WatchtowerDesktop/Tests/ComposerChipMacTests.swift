@@ -164,6 +164,73 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertEqual(box.state.chips.payloads[1], .text(Self.longText))
     }
 
+    /// A drop pasteboard holding `text`, released after the test.
+    private func dropBoard(_ text: String) -> NSPasteboard {
+        let drop = NSPasteboard(name: NSPasteboard.Name("wt-test-drop-\(UUID().uuidString)"))
+        addTeardownBlock { drop.releaseGlobally() }
+        drop.clearContents()
+        drop.setString(text, forType: .string)
+        return drop
+    }
+
+    /// A point inside the first pill, a few characters into its label.
+    private func insidePill(_ view: PastingTextView) throws -> NSPoint {
+        let pill = view.tokenRanges[0]
+        let rect = try XCTUnwrap(view.pillRects(for: NSRange(location: pill.location + 4, length: 1)).first)
+        return view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+    }
+
+    /// Fix round 1 item 5: a drop inside a chip lands after it, short or long; the chip stays whole and live.
+    func testDropInsideAChipLandsAfterIt() throws {
+        let view = makeView()
+        paste(Self.longText, into: view)
+        let point = try insidePill(view)
+        var accepted = false
+        grouped { accepted = view.performDragOperation(FakeDrop(pasteboard: dropBoard("zz"), location: point)) }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(view.string, Self.longLabel + "zz")
+        grouped { accepted = view.performDragOperation(FakeDrop(pasteboard: dropBoard(Self.longText), location: point)) }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(view.string, Self.longLabel + "[Pasted text #2 +20 lines]zz")
+        XCTAssertEqual(box.state.chips.liveNumbers(in: view.string), [1, 2])
+    }
+
+    /// Fix round 1 item 11: dragging a selection holding a chip within the field moves its label (not its text),
+    /// and the chip stays live; ⌘Z puts it back.
+    func testMovingAChipWithinTheFieldKeepsItsLabel() throws {
+        let view = makeView()
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.longText, into: view)
+        let chip = view.tokenRanges[0]
+        view.setSelectedRange(chip)
+        let start = view.convert(NSPoint(x: 1, y: 1), to: nil)
+        let move = FakeDrop(pasteboard: dropBoard(Self.longText), location: start, source: view, mask: [.copy, .move])
+        var accepted = false
+        grouped { accepted = view.performDragOperation(move) }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(view.string, Self.longLabel + "ab ")
+        XCTAssertEqual(box.state.chips.liveNumbers(in: view.string), [1])
+        XCTAssertEqual(box.state.chips.expand(view.string), Self.longText + "ab ", "the label still carries its text")
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, "ab " + Self.longLabel)
+    }
+
+    /// Fix round 1 item 6: the field's diff never cuts a surrogate pair, at either end.
+    func testChangeKeepsSurrogatePairsWhole() {
+        let prefix = PastingTextView.change(from: "a\u{1F600}]", to: "a\u{1F601}]")
+        XCTAssertEqual(prefix.range, NSRange(location: 1, length: 2))
+        XCTAssertEqual(prefix.replacement, "\u{1F601}")
+        // U+1F600 and U+10600 share the low surrogate DE00: the common suffix must not take it.
+        let suffix = PastingTextView.change(from: "a\u{1F600}", to: "a\u{10600}")
+        XCTAssertEqual(suffix.range, NSRange(location: 1, length: 2))
+        XCTAssertEqual(suffix.replacement, "\u{10600}")
+        let family = "\u{1F468}\u{200D}\u{1F469}"
+        let joined = PastingTextView.change(from: family + "x", to: family + "\u{200D}\u{1F467}x")
+        XCTAssertEqual((("\(family)x" as NSString).replacingCharacters(in: joined.range, with: joined.replacement)),
+                       family + "\u{200D}\u{1F467}x")
+    }
+
     func testPasteDuringMarkedTextKeepsLabelWhole() {
         let view = makeView()
         grouped {
@@ -297,6 +364,103 @@ final class ComposerChipMacTests: XCTestCase {
         XCTAssertNil(popovers.first?.copy)
     }
 
+    /// Fix round 1 item 9: the pointer leaving a link chip closes its hover popover, and coming back opens it again.
+    func testLinkChipHoverClosesOnLeaveAndReopens() throws {
+        let view = makeView()
+        var dismissed = 0
+        view.dismissChipPopover = { dismissed += 1 }
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.link, into: view)
+        let point = try center(of: view.tokenRanges[0], in: view)
+        let off = try XCTUnwrap(view.pillRects(for: NSRange(location: 0, length: 1)).first)
+        view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
+        XCTAssertEqual(popovers.count, 1)
+        XCTAssertNotNil(popovers[0].pointerLeft, "a hover-opened popover closes when the pointer leaves it")
+        view.mouseMoved(with: try mouse(.mouseMoved, at: NSPoint(x: off.minX, y: off.midY), in: view))
+        XCTAssertEqual(dismissed, 1, "off the chip: closed")
+        XCTAssertNil(view.hoveredLink)
+        view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
+        XCTAssertEqual(popovers.count, 2, "back on the chip: open again")
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        XCTAssertNil(popovers[2].pointerLeft, "a clicked one stays until closed")
+    }
+
+    /// Fix round 1 item 9: any close of the real popover clears the hovered chip, so it opens again.
+    func testPopoverHostCloseResetsHover() {
+        let host = ComposerChipPopoverHost()
+        var closed = 0
+        host.onClose = { closed += 1 }
+        host.close()
+        XCTAssertEqual(closed, 0, "nothing open: nothing to report")
+        let view = makeView()
+        view.hoveredLink = 1
+        view.presentChipPopover = nil
+        view.chipPopover.onClose = { view.hoveredLink = nil }
+        view.chipPopover.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: NSPopover()))
+        XCTAssertEqual(view.hoveredLink, 1, "another popover's close is not ours")
+        view.closeChipPopover()
+        XCTAssertNil(view.hoveredLink)
+    }
+
+    /// Fix round 1 item 10: a long address is shown whole (scrolling past the preview height), not cut to 4 lines.
+    func testLinkPopoverShowsTheWholeAddress() {
+        func height(_ url: String) -> CGFloat {
+            let content = ComposerChipPopoverContent(kind: .link, number: 1, payload: url, expand: {}, remove: {})
+            return NSHostingView(rootView: ComposerChipPopover(content: content)).fittingSize.height
+        }
+        let short = height(Self.link)
+        let long = height("https://example.com/" + String(repeating: "acme/", count: 60))
+        XCTAssertGreaterThan(long, short + 40, "the address takes more than four lines")
+        XCTAssertLessThanOrEqual(long, short + ComposerChipPopover.previewMaxHeight)
+    }
+
+    /// Fix round 1 item 3: ⌘Z of Remove on a Workchat token hands its text back to the model, and so does the ⌘Z
+    /// after a redo.
+    func testWorkchatTokenRemoveUndoRestoresItsText() throws {
+        let view = makeView()
+        var restored: [Int: String] = [:]
+        var order: [String] = []
+        view.onInlinePaste = { _ in nil }
+        view.onRestorePaste = { number, text in
+            order.append("restore with \(view.string.isEmpty ? "no label" : "label")")
+            restored[number] = text
+        }
+        view.livePastes = [1: .text]
+        view.livePasteTexts = [1: Self.longText]
+        view.string = Self.longLabel
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        grouped { popovers[0].remove() }
+        XCTAssertEqual(view.string, "")
+        XCTAssertTrue(restored.isEmpty)
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, Self.longLabel)
+        XCTAssertEqual(restored, [1: Self.longText])
+        XCTAssertEqual(order, ["restore with label"], "the label is back before the model takes the text")
+        restored = [:]
+        delegate.undo.redo()
+        XCTAssertEqual(view.string, "")
+        delegate.undo.undo()
+        XCTAssertEqual(restored, [1: Self.longText])
+    }
+
+    /// Fix round 1 item 3: the same for Expand to text on a Workchat token.
+    func testWorkchatTokenExpandUndoRestoresItsText() throws {
+        let view = makeView()
+        var restored: [Int: String] = [:]
+        view.onInlinePaste = { _ in nil }
+        view.onRestorePaste = { restored[$0] = $1 }
+        view.livePastes = [1: .text]
+        view.livePasteTexts = [1: Self.longText]
+        view.string = Self.longLabel
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        grouped { popovers[0].expand() }
+        XCTAssertEqual(view.string, Self.longText)
+        delegate.undo.undo()
+        XCTAssertEqual(view.string, Self.longLabel)
+        XCTAssertEqual(restored, [1: Self.longText])
+    }
+
     func testLinkChipOpenUsesInjectedOpener() throws {
         let view = makeView()
         var opened: [URL] = []
@@ -372,17 +536,19 @@ final class ComposerChipMacTests: XCTestCase {
 private final class FakeDrop: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingLocation: NSPoint
+    let draggingSource: Any?
+    let draggingSourceOperationMask: NSDragOperation
 
-    init(pasteboard: NSPasteboard, location: NSPoint) {
+    init(pasteboard: NSPasteboard, location: NSPoint, source: Any? = nil, mask: NSDragOperation = .copy) {
         draggingPasteboard = pasteboard
         draggingLocation = location
+        draggingSource = source
+        draggingSourceOperationMask = mask
     }
 
     var draggingDestinationWindow: NSWindow? { nil }
-    var draggingSourceOperationMask: NSDragOperation { .copy }
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
-    var draggingSource: Any? { nil }
     var draggingSequenceNumber: Int { 1 }
     var draggingFormation: NSDraggingFormation {
         get { .default }

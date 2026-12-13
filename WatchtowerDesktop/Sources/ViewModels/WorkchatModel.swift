@@ -32,7 +32,8 @@ final class WorkchatModel {
 
     let sessionID: Int64
     /// Each change drops the paste payloads whose token left it (#2065 §6):
-    /// a deleted token never comes back live, even typed again by hand.
+    /// a deleted token never comes back live, even typed again by hand
+    /// (only the ⌘Z of a popover's Remove or Expand does, `restorePaste`).
     var draft = "" {
         didSet { prunePastes() }
     }
@@ -332,6 +333,16 @@ final class WorkchatModel {
     /// lands, and the payload goes with it (the draft does not hold it).
     func pasteNotInserted(_ label: String) {
         pendingPastes.subtract(PasteTokens.numbers(in: label))
+        prunePastes()
+    }
+
+    /// ⌘Z of a popover's Remove or Expand on text token `number` gives its
+    /// text back (#2833 §4.6): kept when the draft holds the token live
+    /// again, dropped otherwise. The number is not given out again either way.
+    func restorePaste(_ text: String, as number: Int) {
+        guard pastes[number] == nil else { return }
+        lastPasteNumber = max(lastPasteNumber, number)
+        pastes[number] = .text(text)
         prunePastes()
     }
 

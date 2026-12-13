@@ -47,11 +47,15 @@ public final class PastingTextView: NSTextView {
     }
     /// Over the limit, a text chip's popover offers to attach it as a file through this (the field's attach).
     var onAttachChip: ((Int) -> Void)?
+    /// The Workchat only: ⌘Z of a token's Remove or Expand hands its number and text back to the model.
+    var onRestorePaste: ((Int, String) -> Void)?
     /// The chat's style and URL opener, from the SwiftUI environment: the popover's look and a link chip's Open.
     var chipStyle: any ChatUIStyle = PlainChatUIStyle()
     var openURL: OpenURLAction?
     /// Shows a chip's popover at a rect of this view; nil: `chipPopover`. Tests record here (no popover window).
     var presentChipPopover: ((ComposerChipPopoverContent, NSRect) -> Void)?
+    /// Closes the chip popover; nil: `chipPopover`. Tests record here.
+    var dismissChipPopover: (() -> Void)?
     let chipPopover = ComposerChipPopoverHost()
     /// The link chip the mouse is over, whose popover is up: moving within it does not reopen it.
     var hoveredLink: Int?
@@ -146,22 +150,55 @@ public final class PastingTextView: NSTextView {
         return replaceUndoably(selectedRange(), with: insertion, actionName: "Paste")
     }
 
-    /// A text dropped from elsewhere takes the paste's route at the drop point; a move inside the field, files and
-    /// anything else stay the stock drop.
+    /// A text dropped from elsewhere takes the paste's route at the drop point; a move inside the field moves the
+    /// selection as shown (its chips stay labels). A drop point inside a pill moves to the pill's end, so no drop
+    /// splits a chip. Files and anything else stay the stock drop.
     override public func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let board = sender.draggingPasteboard
-        if (sender.draggingSource as? NSView) !== self, isEditable,
-           board.availableType(from: [.fileURL]) == nil, let text = board.string(forType: .string) {
-            let index = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
-            let saved = selectedRange()
-            setSelectedRange(NSRange(location: index, length: 0))
-            if pasteText(text) { return true }
-            setSelectedRange(saved)
+        guard isEditable, board.availableType(from: [.fileURL]) == nil, let text = board.string(forType: .string) else {
+            return super.performDragOperation(sender)
         }
+        let dropped = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        let index = indexOutsidePills(dropped)
+        let inside = (sender.draggingSource as? NSView) === self
+        let mask = sender.draggingSourceOperationMask
+        if inside, mask.contains(.move) || mask.contains(.generic) {  // ⌥ leaves only .copy: a copy, expanded
+            return moveSelection(to: index) || super.performDragOperation(sender)
+        }
+        let saved = selectedRange()
+        setSelectedRange(NSRange(location: index, length: 0))
+        if pasteText(text) { return true }
+        if index != dropped {
+            breakUndoCoalescing()
+            return replaceUndoably(NSRange(location: index, length: 0), with: text, actionName: "Drop")
+        }
+        setSelectedRange(saved)
         return super.performDragOperation(sender)
     }
 
-    /// ⌘C and ⌘X of a selection holding whole chips or Workchat text tokens put their full text on the pasteboard.
+    /// `index`, or the end of the pill it falls inside.
+    func indexOutsidePills(_ index: Int) -> Int {
+        guard let pill = tokenRanges.first(where: { index > $0.location && index < NSMaxRange($0) }) else { return index }
+        return NSMaxRange(pill)
+    }
+
+    /// Moves the selection, as shown, to `index` as one undoable edit; false when there is nothing to move (no
+    /// selection, or a drop inside it).
+    private func moveSelection(to index: Int) -> Bool {
+        let source = selectedRange()
+        guard source.length > 0, index < source.location || index > NSMaxRange(source) else { return false }
+        let moved = (string as NSString).substring(with: source)
+        let result = NSMutableString(string: string)
+        result.deleteCharacters(in: source)
+        let target = index > source.location ? index - source.length : index
+        result.insert(moved, at: target)
+        breakUndoCoalescing()
+        return applyUndoably(result as String, selection: NSRange(location: target, length: source.length),
+                             actionName: "Move")
+    }
+
+    /// ⌘C, ⌘X and a drag out of the field of a selection holding whole chips or Workchat text tokens put their full
+    /// text on the pasteboard (a move inside the field moves the labels, `performDragOperation`).
     override public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
         guard let expanded = expandedSelection() else { return super.writeSelection(to: pboard, types: types) }
         pboard.clearContents()
@@ -297,16 +334,24 @@ public final class PastingTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
-    /// Hovering a link chip shows its popover with the full address.
+    /// Hovering a link chip shows its popover with the full address; the pointer leaving the chip (a few points
+    /// of slack toward the popover) or the popover closes it, so coming back opens it again.
     override public func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        guard let hit = chipHit(at: convert(event.locationInWindow, from: nil)), hit.isLink else {
-            hoveredLink = nil
+        let point = convert(event.locationInWindow, from: nil)
+        guard let hit = chipHit(at: point), hit.isLink else {
+            if let hovered = hoveredLink, !isNearChip(hovered, point) { closeChipPopover() }
             return
         }
         guard hoveredLink != hit.number else { return }
+        showPopover(for: hit, hovered: true)
         hoveredLink = hit.number
-        showPopover(for: hit)
+    }
+
+    /// Whether `point` is on field chip `number`'s pill or within a few points of it.
+    private func isNearChip(_ number: Int, _ point: NSPoint) -> Bool {
+        guard let hit = chipHits().first(where: { $0.number == number && $0.isLink }) else { return false }
+        return pillRects(for: hit.range).contains { $0.insetBy(dx: -4, dy: -4).contains(point) }
     }
 
     override public func updateTrackingAreas() {

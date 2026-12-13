@@ -24,6 +24,8 @@ struct ComposerChipPopoverContent {
     var open: (() -> Void)?
     /// Text only, while the message is over the limit and the field takes files.
     var attach: (() -> Void)?
+    /// A popover the pointer opened (a link's hover): the pointer left it.
+    var pointerLeft: (() -> Void)?
 
     var title: String {
         kind == .link ? "Link #\(number)" : "Pasted text #\(number)"
@@ -64,6 +66,7 @@ struct ComposerChipPopover: View {
             }
             .padding(Spacing.medium)
             .frame(width: Self.width, alignment: .leading)
+            .onHover { inside in if !inside { content.pointerLeft?() } }
         ))
     }
 
@@ -82,11 +85,16 @@ struct ComposerChipPopover: View {
     @ViewBuilder private var preview: some View {
         switch content.kind {
         case .link:
-            Text(content.payload)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .lineLimit(4)
-                .accessibilityIdentifier("chat.composer.chip.address")
+            // The whole address, however long: it scrolls past the preview's height.
+            ScrollView {
+                Text(content.payload)
+                    .font(.caption.monospaced())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: Self.previewMaxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("chat.composer.chip.address")
         case .text:
             ScrollView {
                 Text(content.payload)
@@ -123,25 +131,44 @@ struct ComposerChipPopover: View {
 
 /// Shows a chip's popover under its pill. One at a time: a new one replaces the one open.
 @MainActor
-final class ComposerChipPopoverHost {
+final class ComposerChipPopoverHost: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
+    /// The popover closed, however (an action, a click outside, Escape, a new one).
+    var onClose: (() -> Void)?
 
     var isShown: Bool { popover?.isShown == true }
 
     func show(_ content: ComposerChipPopoverContent, at rect: NSRect, of view: NSView, style: any ChatUIStyle) {
-        close()
+        dismiss()
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = false
         let root = ComposerChipPopover(content: content).environment(\.chatUIStyle, style)
         popover.contentViewController = NSHostingController(rootView: root)
+        popover.delegate = self
         popover.show(relativeTo: rect, of: view, preferredEdge: .maxY)
         self.popover = popover
     }
 
     func close() {
-        popover?.close()
+        guard popover != nil else { return }
+        dismiss()
+        onClose?()
+    }
+
+    /// Closes the one open without telling `onClose` (a new one replaces it).
+    private func dismiss() {
+        let open = popover
         popover = nil
+        open?.delegate = nil
+        open?.close()
+    }
+
+    /// Closed by AppKit (a click outside, Escape).
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        popover = nil
+        onClose?()
     }
 }
 #endif

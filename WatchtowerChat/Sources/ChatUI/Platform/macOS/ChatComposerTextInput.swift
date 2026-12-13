@@ -82,6 +82,8 @@ struct ComposerChipWiring {
     var livePasteTexts: [Int: String] = [:]
     /// Over the limit: attach text chip N as a file. nil: the field takes no files.
     var onAttachChip: ((Int) -> Void)?
+    /// The Workchat only: ⌘Z of a token's Remove or Expand gives its text back (`ChatComposerFieldConfig.restorePaste`).
+    var onRestorePaste: ((Int, String) -> Void)?
     /// The last edit made outside the text view that ⌘Z should undo.
     var outsideEdit: ComposerOutsideEdit?
 }
@@ -236,7 +238,14 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onOptionArrowDown = onOptionArrowDown
         wireChips(textView, context: context)
         let outside = chips?.outsideEdit
-        if textView.string != text {
+        if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
+            // Another draft took the field: its text as it is, and nothing to undo back into the last one.
+            if textView.string != text { textView.string = text }
+            textView.clearUndoStack()
+            DispatchQueue.main.async {
+                context.coordinator.recalculateHeight(textView)
+            }
+        } else if textView.string != text {
             if let outside, outside.id != context.coordinator.outsideEdit {
                 // The field already holds this text: the delegate's write back is skipped.
                 context.coordinator.applyingOutside = true
@@ -261,6 +270,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.fieldState = chips?.state
         textView.livePasteTexts = chips?.livePasteTexts ?? [:]
         textView.onAttachChip = chips?.onAttachChip
+        textView.onRestorePaste = chips?.onRestorePaste
         textView.openURL = context.environment.openURL
         textView.chipStyle = context.environment.chatUIStyle
     }
