@@ -202,7 +202,7 @@ public struct ChatFeedView: View {
                     ChatFeedRows(rows: rows, messages: messages, context: context)
                 }
             }
-            .defaultScrollAnchor(.bottom)
+            .bottomAnchoredScroll(hasContent: !rows.isEmpty)
             .onChange(of: rows.last?.id) { _, last in
                 guard let last, focusRow(in: rows) == nil else { return }
                 proxy.scrollTo(last, anchor: .bottom)
@@ -280,18 +280,24 @@ public struct ChatFeedRows: View {
         if let header = context.header {
             header.chatFeedItemFrame()
         }
+        // One view per row: a ForEach element that yields a varying number of views makes the lazy stack build and
+        // measure rows off screen on every scroll step (about 30% of the feed's scroll cost).
         ForEach(rows) { row in
-            if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
-                heading.chatFeedItemFrame()
+            VStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
+                if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
+                    heading
+                }
+                rowView(row)
+                if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
+                   let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
+                    ApproveAllRow(turnID: turn, approveAll: approveAll)
+                }
+                if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
+                    accessory
+                }
             }
-            rowView(row).id(row.id).chatFeedItemFrame()
-            if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
-               let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
-                ApproveAllRow(turnID: turn, approveAll: approveAll).chatFeedItemFrame()
-            }
-            if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
-                accessory.chatFeedItemFrame()
-            }
+            .id(row.id)
+            .chatFeedItemFrame()
         }
         if let provisional = context.provisional {
             ChatProvisionalBubble(provisional: provisional,

@@ -143,6 +143,14 @@ capability must route it through the proposal/approval mechanism, not grant dire
 flag it for owner review. A draft-only surface that mutates data, or new UI text calling the
 assistant a "secretary", is the tell. [5/6]
 
+### Scrolling
+
+- A scroll view that opens at its bottom (a chat, a feed, a log) uses `.bottomAnchoredScroll()` from ChatUI, never
+  `.defaultScrollAnchor(.bottom)`: the plain anchor's initial-offset role stays live after the open and makes each
+  scroll step of a lazy stack about four times dearer (`ChatFeedScrollCostTests`). A `ForEach` in a lazy stack yields
+  one view per element: an element that yields a varying number of views (an `if` beside the row) makes the stack
+  build rows off screen on every step. [4]
+
 ### Tests
 
 - Every new `@Observable` ViewModel/center ships with its own test suite in the same change — the recurring failure shape is bimodal coverage: a thorough library-layer suite beside a zero-test VM or CLI entry point, where green-overall masks the untested core. (weak-dimension 7 in ≥5 consecutive lesson entries) [7]
