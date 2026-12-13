@@ -55,6 +55,12 @@ type UsageSpendPeriod struct {
 	OwnAutomations   *float64 `json:"own_automations"`
 	Chats            *float64 `json:"chats"`
 	Workbenches      *float64 `json:"workbenches"`
+	// Start and End bound the window the period totals, as the Mac drew it:
+	// today runs from the Mac's local midnight to the next one, 7d and 30d
+	// end at the build time. The phone reads "today" and "counted since"
+	// from them instead of its own calendar.
+	Start wire.Time `json:"start"`
+	End   wire.Time `json:"end"`
 }
 
 // UsageOptions wire the usage source. DB is required.
@@ -126,6 +132,8 @@ type usagePayload struct {
 
 type usagePlan struct {
 	Provider    string       `json:"provider"`
+	Title       string       `json:"title"` // product name on screens, from the planusage registry
+	Tool        string       `json:"tool"`  // the tool that spends the plan
 	State       string       `json:"state"` // ok | off | unavailable | error
 	Reason      string       `json:"reason"`
 	Plan        string       `json:"plan"`
@@ -214,7 +222,7 @@ func (s *usageSource) build(ctx context.Context, now time.Time) ([]byte, error) 
 // plan is one provider's entry: PublicStatus' state, reason, plan, fetch
 // time and limits, never its LastError or Breakdown.
 func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePlan {
-	out := usagePlan{Provider: provider, Limits: []usageLimit{}}
+	out := usagePlan{Provider: provider, Title: planusage.SourceTitle(provider), Tool: planusage.SourceTool(provider), Limits: []usageLimit{}}
 	st, err := planusage.ReadStatus(s.o.DB, provider, enabled, now)
 	s.logChange("plan:"+provider, err, "hub slices: usage: reading the %s plan limits: %v", provider)
 	switch {

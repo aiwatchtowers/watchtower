@@ -87,6 +87,16 @@ func TestUsageSpendReadsThePeriods(t *testing.T) {
 		require.NotNil(t, p.CostUSD, want)
 		require.InDelta(t, 0.25, *p.CostUSD, 1e-9, want)
 	}
+	// The windows the hub totalled: today is the Mac's local day, the
+	// rolling periods end at the build time.
+	midnight := time.Date(2026, 12, 12, 0, 0, 0, 0, time.Local)
+	require.True(t, spend.Periods[0].Start.Equal(midnight), "today start %v", spend.Periods[0].Start)
+	require.True(t, spend.Periods[0].End.Equal(midnight.AddDate(0, 0, 1)), "today end %v", spend.Periods[0].End)
+	require.True(t, spend.Periods[1].Start.Equal(now.Add(-7*24*time.Hour)), "7d start %v", spend.Periods[1].Start)
+	require.True(t, spend.Periods[2].Start.Equal(now.Add(-30*24*time.Hour)), "30d start %v", spend.Periods[2].Start)
+	for _, p := range spend.Periods[1:] {
+		require.True(t, p.End.Equal(now), "%s end %v", p.Period, p.End)
+	}
 	at, err := time.Parse(time.RFC3339, call.At)
 	require.NoError(t, err)
 	require.True(t, spend.LedgerSince.Equal(at), "ledger_since %v, want %v", spend.LedgerSince, at)

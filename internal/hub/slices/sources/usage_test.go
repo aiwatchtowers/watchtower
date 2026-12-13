@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/claude"
 	"watchtower/internal/db"
 	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/hub/wire"
 	"watchtower/internal/planusage"
 )
 
@@ -68,16 +69,21 @@ func seedClaudeUsage(t *testing.T, d *db.DB) {
 func usageCost(v float64) *float64 { return &v }
 
 // fakeUsageSpend is a three-period spend with made-up numbers.
-func fakeUsageSpend(context.Context, time.Time) (UsageSpend, error) {
-	period := func(name string, scale float64) UsageSpendPeriod {
+// Its windows follow now in UTC: today from midnight to the next one, 7d and
+// 30d back from now.
+func fakeUsageSpend(_ context.Context, now time.Time) (UsageSpend, error) {
+	period := func(name string, scale float64, start, end time.Time) UsageSpendPeriod {
 		return UsageSpendPeriod{Period: name, CostUSD: usageCost(3.20 * scale), Tokens: int64(1_200_000 * scale), Calls: int64(214 * scale),
-			Watchtower: usageCost(1.10 * scale), OwnAutomations: usageCost(0.40 * scale), Chats: usageCost(1.20 * scale), Workbenches: usageCost(0.50 * scale)}
+			Watchtower: usageCost(1.10 * scale), OwnAutomations: usageCost(0.40 * scale), Chats: usageCost(1.20 * scale), Workbenches: usageCost(0.50 * scale),
+			Start: wire.Time{Time: start.UTC()}, End: wire.Time{Time: end.UTC()}}
 	}
-	week := period("7d", 4)
+	midnight := now.UTC().Truncate(24 * time.Hour)
+	today := period("today", 1, midnight, midnight.Add(24*time.Hour))
+	week := period("7d", 4, now.Add(-7*24*time.Hour), now)
 	week.CostIsEstimate = true
-	month := period("30d", 16)
+	month := period("30d", 16, now.Add(-30*24*time.Hour), now)
 	month.CostIsLowerBound = true
-	return UsageSpend{LedgerSince: time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC), Periods: []UsageSpendPeriod{period("today", 1), week, month}}, nil
+	return UsageSpend{LedgerSince: time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC), Periods: []UsageSpendPeriod{today, week, month}}, nil
 }
 
 func newUsageTestSource(d *db.DB, o UsageOptions) hubslices.Source {
@@ -150,6 +156,17 @@ func TestUsageSourcePayloadMatchesFixture(t *testing.T) {
 	}
 	if len(p.Plans) != 2 || p.Plans[0].Provider != "claude" || p.Plans[1].Provider != "codex" {
 		t.Fatalf("plans %+v", p.Plans)
+	}
+	if p.Plans[0].Title != "Claude" || p.Plans[0].Tool != "Claude Code" || p.Plans[1].Title != "Codex" || p.Plans[1].Tool != "Codex" {
+		t.Fatalf("plan titles/tools %+v", p.Plans)
+	}
+	if today := p.Spend.Periods[0]; today.Start.After(p.GeneratedAt.Time) || !p.GeneratedAt.Before(today.End.Time) {
+		t.Fatalf("today [%v, %v) does not hold generated_at %v", today.Start, today.End, p.GeneratedAt)
+	}
+	for _, sp := range p.Spend.Periods[1:] {
+		if !sp.End.Equal(p.GeneratedAt.Time) || !sp.Start.Before(sp.End.Time) {
+			t.Fatalf("%s [%v, %v), generated_at %v", sp.Period, sp.Start, sp.End, p.GeneratedAt)
+		}
 	}
 	c := p.Plans[0]
 	if c.State != "ok" || c.Plan != "Max" || c.FetchedAt == nil || len(c.Limits) != 3 || c.LimitsMore != 0 {
