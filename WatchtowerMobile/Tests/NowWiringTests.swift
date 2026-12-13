@@ -618,7 +618,7 @@ final class NowWiringTests: XCTestCase {
     // MARK: - The Relay banner (relay client Phase 4 Task 10)
 
     func testTheBannerSitsAboveWaitingToSend() {
-        XCTAssertEqual(NowTopBlocks.blocks, [.relayBanner, .outbox, .backgroundAI])
+        XCTAssertEqual(NowTopBlocks.blocks, [.relayBanner, .outbox, .backgroundAI, .usage])
     }
 
     @MainActor

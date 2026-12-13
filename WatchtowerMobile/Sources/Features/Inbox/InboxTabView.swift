@@ -49,6 +49,8 @@ struct InboxInputs {
 
 enum InboxCapability {
     static let on = "on"
+    /// The organization's workbench_only policy turns the Inbox off on the Mac (and the usage line with it).
+    static let policyOff = "policy_off"
 }
 
 /// The screenshot tour's Inbox: its own center (a feed and press states) and inputs, and the frame's extras.

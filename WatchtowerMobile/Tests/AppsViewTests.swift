@@ -46,10 +46,10 @@ final class AppsViewTests: XCTestCase {
 
     func testTilesInOrder() {
         let tiles = model().tiles
-        XCTAssertEqual(tiles.map(\.route), [.calendar, .recordings, .macs, .settings])
-        XCTAssertEqual(tiles.map(\.title), ["Calendar", "Recordings", "Towers", "Settings"])
-        XCTAssertEqual(tiles.map(\.systemImage), ["calendar", "waveform", "laptopcomputer", "gearshape"])
-        XCTAssertEqual(tiles.map(\.tone), [.red, .purple, .green, .secondary])
+        XCTAssertEqual(tiles.map(\.route), [.calendar, .recordings, .macs, .settings, .usage])
+        XCTAssertEqual(tiles.map(\.title), ["Calendar", "Recordings", "Towers", "Settings", "Usage"])
+        XCTAssertEqual(tiles.map(\.systemImage), ["calendar", "waveform", "laptopcomputer", "gearshape", "gauge.with.dots.needle.33percent"])
+        XCTAssertEqual(tiles.map(\.tone), [.red, .purple, .green, .secondary, .teal])
     }
 
     func testCalendarSubtitleNamesTheNextEvent() {

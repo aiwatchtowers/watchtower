@@ -58,6 +58,9 @@ public struct UsageLimitRow: Equatable, Sendable {
     /// "Resets 16:30" or "Resets Mon 09:00"; nil without a reset time or for stale numbers.
     public let resetText: String?
     public let tone: UsageTone
+    /// Drawn smaller and dimmed: the plan marks some of its limits primary and this one is not (the mockup's
+    /// "Week · Opus"). A plan that marks none draws every row alike.
+    public let dimmed: Bool
 }
 
 /// One labelled amount of the spend card.
@@ -176,11 +179,13 @@ public enum UsagePresentation {
             )
         }
         let stale = isStale(p, c)
+        let marksPrimary = p.limits.contains(where: \.primary)
         let rows = p.limits.map { l in
             UsageLimitRow(
                 label: l.label, percent: l.percent,
                 resetText: stale ? nil : resetText(l, c),
-                tone: stale ? .stale : limitTone(l, now: c.now)
+                tone: stale ? .stale : limitTone(l, now: c.now),
+                dimmed: marksPrimary && !l.primary
             )
         }
         let status = stale ? p.fetchedAt.map { "as of \(time($0, c))" } ?? "Not fetched yet" : nil
