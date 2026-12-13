@@ -361,3 +361,33 @@ func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
 		assert.Equal(t, "CDPATH=", lastCDPATH(c.childEnviron()), "SetChildEnv=%v", set)
 	}
 }
+
+// #2874 review round 5: a gated chat child gets only absolute PATH entries
+// and an empty GREP_OPTIONS; an ungated child keeps the rich PATH as is.
+func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin:/bin")
+	t.Setenv("GREP_OPTIONS", "-r")
+	last := func(env []string, key string) string {
+		got := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, key+"=") {
+				got = e
+			}
+		}
+		return got
+	}
+	plain := NewClient("m", "", "claude")
+	assert.Equal(t, "PATH=.:/usr/bin:node_modules/.bin:/bin", last(plain.childEnviron(), "PATH"))
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "PATH=."})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		env := c.childEnviron()
+		assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"), "SetChildEnv=%v", set)
+		assert.Equal(t, "GREP_OPTIONS=", last(env, "GREP_OPTIONS"), "SetChildEnv=%v", set)
+	}
+}

@@ -16,8 +16,10 @@ import (
 	"syscall"
 
 	"golang.org/x/net/idna"
+	"golang.org/x/sys/unix"
 
 	"watchtower/internal/chatsandbox"
+	"watchtower/internal/claude"
 	"watchtower/internal/db"
 	"watchtower/internal/shellread"
 )
@@ -207,7 +209,9 @@ var pipeFilters = map[string]bool{"cat": true, "head": true, "tail": true, "wc":
 //   - file's -C / --compile, which writes a compiled magic file, and
 //     -m / -M / --magic-file, whose value is a colon-separated list of
 //     magic files, each read with a compiled ".mgc" beside it;
-//   - jq's --run-tests, which reads jq programs from its input.
+//   - jq's --run-tests, which reads jq programs from its input;
+//   - tail's -F and --follow (any value): following by name reopens the
+//     file, so one swapped for a link after the check is read too.
 //
 // Long options count in any abbreviation down to three bytes, short ones
 // anywhere in a cluster (-bf, -flist, -bC). Every word is scanned, "--"
@@ -223,6 +227,8 @@ func unruledOption(prog, w string) bool {
 			longOptionPrefix(w, "--magic-file") || shortCluster(w, 'm') || shortCluster(w, 'M')
 	case "jq":
 		return longOptionPrefix(w, "--run-tests")
+	case "tail":
+		return shortCluster(w, 'F') || longOptionPrefix(w, "--follow")
 	case "grep":
 		// ugrep (Claude Code's grep): --config[=FILE] and ---FILE load
 		// options from a file, --save-config writes one.
@@ -860,7 +866,7 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	if err != nil || !ok || strings.TrimSpace(line) == "" {
 		return deny("Bash has no command")
 	}
-	if longOptionWord(line) {
+	if b.overCandidateBudget(line) {
 		if b.mentionsSecret(line) {
 			return credentialsReason("the command")
 		}
@@ -921,20 +927,40 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 // pathCandidates gives every tail of such a word, quadratic in its length.
 const maxOptionWord = 1024
 
-// longOptionWord reports a single-dash word longer than maxOptionWord in
-// line, as the shell reads it or split on blanks. Such a line gets the
-// card before any path candidate is built (a long "-m" message as its own
-// word is no single-dash word and is unaffected).
-func longOptionWord(line string) bool {
-	words := strings.Fields(line)
-	if parts, ok := shellread.Split(line); ok {
-		for _, part := range parts {
-			words = append(words, part.Words...)
+// maxLineCandidates caps the path candidates of a whole line, as any one
+// reading sees its words: each candidate is placed and walked (locate) by
+// several checks, so many words under maxOptionWord would still cost
+// seconds.
+const maxLineCandidates = 1024
+
+// overCandidateBudget reports a line that one of the gate's readings of its
+// words (split on blanks; per part as SplitWords, else on blanks, which is
+// also what shellread.Split gives; per part as plainWords) gives more than
+// maxLineCandidates path candidates, or a single-dash word past
+// maxOptionWord. Such a line gets the card before any candidate is placed,
+// so every later check stays bounded whatever words it reads.
+func (b *BuiltinContext) overCandidateBudget(line string) bool {
+	readings := [][]string{strings.Fields(line), nil, nil}
+	for _, sp := range shellread.SplitCommands(line) {
+		words, ok := shellread.SplitWords(sp.Text)
+		if !ok {
+			words = strings.Fields(sp.Text)
+		}
+		readings[1] = append(readings[1], words...)
+		if plain, ok := b.plainWords(sp.Text); ok {
+			readings[2] = append(readings[2], plain...)
 		}
 	}
-	return slices.ContainsFunc(words, func(w string) bool {
-		return len(w) > maxOptionWord && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--")
-	})
+	for _, words := range readings {
+		n := 0
+		for _, w := range words {
+			cands, ok := pathCandidates(w)
+			if n += len(cands); !ok || n > maxLineCandidates {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // quotedList is “a”, “b”: the patterns a Bash card or reason names.
@@ -1075,12 +1101,24 @@ func (b *BuiltinContext) cdFolder(words []string) (dir string, outside, ok bool)
 	return "", false, false
 }
 
-// relativePATH reports an empty or relative entry in the gate's PATH, which
-// the chat's CLI inherits (an empty PATH is one empty entry): after a cd a
-// bare program name ("ls") may then run a file in the cd folder.
+// relativePATH reports an empty or relative entry in the gate's own PATH
+// or in the rich PATH the chat's child is built from (childPATH; an empty
+// PATH is one empty entry): after a cd a bare program name ("ls") may then
+// run a file in the cd folder. The launchers already hand a gated child only
+// the absolute entries (claude.AbsolutePATH); this is the belt if one ever
+// does not.
 func relativePATH() bool {
-	return slices.ContainsFunc(strings.Split(os.Getenv("PATH"), ":"), func(d string) bool { return !filepath.IsAbs(d) })
+	for _, path := range []string{os.Getenv("PATH"), childPATH()} {
+		if slices.ContainsFunc(strings.Split(path, ":"), func(d string) bool { return !filepath.IsAbs(d) }) {
+			return true
+		}
+	}
+	return false
 }
+
+// childPATH is the PATH the chat's child is built from; a variable so tests
+// pin it (the real one reads the owner's login shell once per process).
+var childPATH = claude.RichPATH
 
 // readsOnly reports a part Read rules reach (D4): a read-only program
 // given no option that writes a file or runs one (canWrite). A git log
@@ -1195,7 +1233,8 @@ var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJ
 
 // gitPastRule reports a git part a Read rule placed (bashPathsInScope's
 // viaRead) that may read past that rule. --no-index diffs what it is given
-// as given, folders included, so it refuses, and so does a gitRepoEnv
+// as given, folders included, and --recurse-submodules reads every
+// submodule's repository, so both refuse, and so does a gitRepoEnv
 // variable set in the environment the chat's CLI inherits. Run in a folder
 // only a Read rule reaches, git reads the whole repository gitRoot finds
 // from there (none refuses), so its root must be in the chat's folders or
@@ -1210,7 +1249,9 @@ func (b *BuiltinContext) gitPastRule(p bashPart) bool {
 	if p.words[0] != "git" {
 		return false
 	}
-	if slices.ContainsFunc(p.words[1:], func(w string) bool { return longOptionPrefix(w, "--no-index") }) {
+	if slices.ContainsFunc(p.words[1:], func(w string) bool {
+		return longOptionPrefix(w, "--no-index") || longOptionPrefix(w, "--recurse-submodules")
+	}) {
 		return true
 	}
 	if slices.ContainsFunc(gitRepoEnv, func(v string) bool { return os.Getenv(v) != "" }) {
@@ -1308,7 +1349,7 @@ func (b *BuiltinContext) looksLikeRepo(d string) bool {
 // validGitDir reports a ".git" folder git takes as a repository: HEAD is a
 // symlink into refs/ or a file holding "ref: refs/…" or a 40/64-hex object
 // id, and objects and refs are folders (not symlinks: the probe never
-// follows one). Strict on purpose: any doubt (a lookup error included)
+// follows one) it can search (git skips a ".git" it cannot). Strict on purpose: any doubt (a lookup error included)
 // makes it invalid, which refuses.
 func (b *BuiltinContext) validGitDir(d string) bool {
 	head := filepath.Join(d, "HEAD")
@@ -1330,7 +1371,8 @@ func (b *BuiltinContext) validGitDir(d string) bool {
 		return false
 	}
 	for _, sub := range []string{"objects", "refs"} {
-		if info, err := b.probe(filepath.Join(d, sub)); err != nil || !info.IsDir() {
+		p := filepath.Join(d, sub)
+		if info, err := b.probe(p); err != nil || !info.IsDir() || unix.Access(p, unix.X_OK) != nil {
 			return false
 		}
 	}
@@ -1511,6 +1553,9 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 	prog := words[0]
 	if slices.ContainsFunc(words[1:], func(w string) bool { return unruledOption(prog, w) }) {
 		return "", "", false
+	}
+	if prog == "grep" && os.Getenv("GREP_OPTIONS") != "" {
+		return "", "", false // BSD grep prepends it: options no word of the line shows
 	}
 	if plainPrograms[prog] {
 		return prog, "Allow any “" + prog + "” command always", true

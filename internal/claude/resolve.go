@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 )
 
@@ -75,6 +77,9 @@ const KeepStartFolderEnv = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1"
 // Claude CLI shebang can resolve `node` even from a macOS .app bundle.
 // The result is cached after the first call.
 func RichPATH() string {
+	if p := richPATHForTest.Load(); p != nil {
+		return *p
+	}
 	cachedPATHMu.Do(func() {
 		// Merge the login-shell PATH (nvm, fnm, volta init) with the well-known
 		// dirs rather than trusting either source alone: a non-interactive
@@ -274,4 +279,29 @@ func parseLoginShellEnv(out []byte) map[string]string {
 		}
 	}
 	return env
+}
+
+// AbsolutePATH is p with every empty or relative entry dropped (".",
+// "node_modules/.bin"): the PATH a gated chat child gets, so a bare program
+// name never runs a file in the folder its shell stands in (#2874).
+func AbsolutePATH(p string) string {
+	var parts []string
+	for e := range strings.SplitSeq(p, ":") {
+		if filepath.IsAbs(e) {
+			parts = append(parts, e)
+		}
+	}
+	return strings.Join(parts, ":")
+}
+
+// richPATHForTest, when set, is what RichPATH returns (SetRichPATHForTest).
+var richPATHForTest atomic.Pointer[string]
+
+// SetRichPATHForTest makes RichPATH return p until the test ends.
+func SetRichPATHForTest(t testing.TB, p string) {
+	if !testing.Testing() {
+		panic("claude.SetRichPATHForTest called outside a test binary")
+	}
+	prev := richPATHForTest.Swap(&p)
+	t.Cleanup(func() { richPATHForTest.Store(prev) })
 }

@@ -259,7 +259,9 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
 // rich PATH; a gated chat run (chatGated) also keeps its shell in the start
 // folder (claude.KeepStartFolderEnv) and runs with CDPATH emptied, so a
-// leading `cd` lands where the Bash gate placed it, never in a CDPATH folder.
+// leading `cd` lands where the Bash gate placed it, never in a CDPATH folder,
+// with only the absolute PATH entries (a relative one would run a file of
+// that folder) and GREP_OPTIONS emptied (BSD grep prepends it).
 func (c *Client) childEnviron() []string {
 	base := os.Environ()
 	if c.childEnvSet {
@@ -270,11 +272,11 @@ func (c *Client) childEnviron() []string {
 			}
 		}
 	}
-	env := append(base, "PATH="+claude.RichPATH())
 	if c.chatGated() {
-		env = append(env, claude.KeepStartFolderEnv, "CDPATH=")
+		return append(base, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv,
+			"CDPATH=", "GREP_OPTIONS=")
 	}
-	return env
+	return append(base, "PATH="+claude.RichPATH())
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an

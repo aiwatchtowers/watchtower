@@ -1181,7 +1181,7 @@ func TestBashRules_FileMagicOptionsNeverRuled(t *testing.T) {
 }
 
 // Review round 4, fix 5: pathCandidates itself refuses a single-dash word
-// past maxOptionWord, so a caller that reads words longOptionWord never saw
+// past maxOptionWord, so a caller that reads words the early check never saw
 // (a quoted option holding blanks, read whole by SplitWords after a cd,
 // when another part fails Split) stays bounded.
 func TestBashRules_PathCandidatesBounded(t *testing.T) {
@@ -1208,5 +1208,110 @@ func TestBashRules_GluedAbsoluteValueInScope(t *testing.T) {
 	line := "grep -f" + filepath.Join(c.w, "pats") + " a.txt"
 	if d := p.Decide(bash(line)); d.Verdict != Allow {
 		t.Errorf("%q = %+v; want Allow", line, d)
+	}
+}
+
+// Review round 5, fix 1: the PATH the chat's child gets (the rich PATH,
+// childPATH) is checked as well as the gate's own: a relative entry in
+// either refuses every cd.
+func TestBashRules_CdRefusedWithRelativeChildPATH(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	line := "cd sub && ls"
+	saved := childPATH
+	t.Cleanup(func() { childPATH = saved })
+	childPATH = func() string { return "/usr/bin:node_modules/.bin:/bin" }
+	wantNoKeys(t, line, p.Decide(bash(line)))
+}
+
+// Review round 5, fix 2: BSD grep prepends GREP_OPTIONS to its words; with
+// one set in the gate's own environment no grep part gets a key.
+func TestBashRules_GrepOptionsEnvRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "grep"))
+	t.Setenv("GREP_OPTIONS", "-r")
+	for _, line := range []string{"grep x a.txt", "cat a.txt | grep x"} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("cat a.txt")); d.Verdict != Allow {
+		t.Errorf("cat a.txt = %+v; want Allow", d)
+	}
+}
+
+// Review round 5, fix 3: git skips a ".git" whose objects or refs folder
+// it cannot search; such a ".git" refuses.
+func TestBashRules_ReadRuledGitNeedsSearchableFolders(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	line := "cd " + c.r + " && git log"
+	for _, sub := range []string{"objects", "refs"} {
+		t.Run(sub, func(t *testing.T) {
+			d := filepath.Join(c.r, ".git", sub)
+			if err := os.Chmod(d, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+			wantNoKeys(t, line, p.Decide(bash(line)))
+		})
+	}
+	if d := p.Decide(bash(line)); d.Verdict != Allow {
+		t.Errorf("%q = %+v; want Allow", line, d)
+	}
+}
+
+// Review round 5, fix 4: --recurse-submodules makes git read every
+// submodule's repository; a Read-placed git part carrying it gets no key.
+func TestBashRules_ReadRuledGitRecurseSubmodulesRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "git grep"), rule("Bash", "git diff"))
+	for _, line := range []string{
+		"cd " + c.r + " && git grep --recurse-submodules x",
+		"cd " + c.r + " && git grep --recurse x",
+		"cd " + c.r + " && git grep --rec x",
+		"cd " + c.r + " && git log --recurse-submodules",
+		"cd " + c.r + " && git diff --recurse-submodules=yes",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if d := p.Decide(bash("cd " + c.r + " && git grep x")); d.Verdict != Allow {
+		t.Errorf("git grep x = %+v; want Allow", d)
+	}
+}
+
+// Review round 5, fix 5: tail -F / --follow reopens a file by name, so a
+// file swapped for a link after the check is read; no tail rule covers
+// them anywhere.
+func TestBashRules_TailFollowByNameRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "tail"))
+	for _, line := range []string{
+		"tail -F a.txt",
+		"tail -nF 5 a.txt",
+		"tail --follow a.txt",
+		"tail --follow=name a.txt",
+		"tail --fol a.txt",
+		"cd " + c.r + " && tail -F a.txt",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	for _, line := range []string{"tail -n 20 a.txt", "tail -20 a.txt"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 5, fix 6: the path candidates of a whole line are capped
+// (maxLineCandidates), so many option words under maxOptionWord each still
+// cost a bounded amount of work; past the cap the line gets the card.
+func TestBashRules_LineCandidateBudget(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "grep"))
+	word := " -e" + c.w + strings.Repeat("/a", 220) // about 500 candidates, all in the chat's folder
+	line := "grep" + strings.Repeat(word, 10) + " a.txt"
+	wantNoKeys(t, line[:40], p.Decide(bash(line)))
+	line = "grep" + word + " a.txt"
+	if d := p.Decide(bash(line)); d.Verdict != Allow {
+		t.Errorf("one such option = %+v; want Allow", d)
 	}
 }

@@ -391,3 +391,27 @@ func TestFindBinary_WellKnownFallback(t *testing.T) {
 		t.Errorf("FindBinary = %q, want %q", got, bin)
 	}
 }
+
+// #2874 review round 5: a gated chat child gets only the absolute PATH
+// entries, so a bare program name never runs a file in the folder its
+// shell stands in.
+func TestAbsolutePATH(t *testing.T) {
+	cases := map[string]string{
+		".:/usr/bin::node_modules/.bin:/bin:": "/usr/bin:/bin",
+		"/usr/bin:/bin":                       "/usr/bin:/bin",
+		"":                                    "",
+		"bin:.":                               "",
+	}
+	for in, want := range cases {
+		if got := AbsolutePATH(in); got != want {
+			t.Errorf("AbsolutePATH(%q) = %q; want %q", in, got, want)
+		}
+	}
+}
+
+func TestSetRichPATHForTest(t *testing.T) {
+	SetRichPATHForTest(t, ".:/usr/bin")
+	if got := RichPATH(); got != ".:/usr/bin" {
+		t.Errorf("RichPATH() = %q; want the test value", got)
+	}
+}

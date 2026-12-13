@@ -179,3 +179,23 @@ func TestClaudeEnv_DropsCDPATH(t *testing.T) {
 	}
 	assert.Equal(t, "CDPATH=", last)
 }
+
+// #2874 review round 5: the chat child gets only absolute PATH entries (a
+// relative one would run a file in the folder a leading cd moved to) and
+// an empty GREP_OPTIONS (BSD grep prepends it to every grep).
+func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
+	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin::/bin")
+	t.Setenv("GREP_OPTIONS", "-r")
+	last := func(env []string, key string) string {
+		got := ""
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				got = kv
+			}
+		}
+		return got
+	}
+	env := claudeEnv(ClaudeOptions{})
+	assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"))
+	assert.Equal(t, "GREP_OPTIONS=", last(env, "GREP_OPTIONS"))
+}
