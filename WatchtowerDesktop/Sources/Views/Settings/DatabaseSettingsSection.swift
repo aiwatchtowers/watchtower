@@ -12,19 +12,13 @@ struct DatabaseSettingsSection: View {
     @ObservedObject var center: DatabaseRecoveryCenter
     @State private var model: DatabaseSettingsModel?
     @State private var confirmsForget = false
-    /// Forget's refusal, shown in the confirm in place of its message.
-    @State private var forgetError: String?
-    @State private var isForgetting = false
 
     var body: some View {
         Group {
             if let model {
                 DatabaseSettingsSectionContent(
-                    model: model, isForgetting: isForgetting,
-                    onForget: {
-                        forgetError = nil
-                        confirmsForget = true
-                    },
+                    model: model, isForgetting: center.isForgetting,
+                    onForget: { confirmsForget = true },
                     onPrepare: { center.open(replacing: model.hasRecoveryFile) }
                 )
             }
@@ -33,27 +27,28 @@ struct DatabaseSettingsSection: View {
         .sheet(isPresented: Binding(get: { center.state.isPresented }, set: { if !$0 { center.close() } })) {
             PrepareMoveSheet(center: center)
         }
-        .alert(DatabaseKeyCopy.forgetConfirmTitle, isPresented: $confirmsForget) {
-            Button(DatabaseKeyCopy.forgetConfirmButton, role: .destructive) { Task { await forget() } }
+        .alert(DatabaseKeyCopy.forgetConfirmTitle, isPresented: forgetConfirmShown) {
+            Button(DatabaseKeyCopy.forgetConfirmButton, role: .destructive) { center.startForget() }
             // Cancel is the default (spec §8.1), as in the Start fresh confirm:
             // one Enter never forgets the phrase.
             Button(DatabaseKeyCopy.cancelButton, role: .cancel) {}
                 .keyboardShortcut(.defaultAction)
         } message: {
-            Text(forgetError ?? DatabaseKeyCopy.forgetConfirmMessage)
+            Text(center.forgetError ?? DatabaseKeyCopy.forgetConfirmMessage)
         }
     }
 
-    private func forget() async {
-        isForgetting = true
-        defer { isForgetting = false }
-        do {
-            try await center.forget()
-        } catch {
-            NSLog("[Watchtower] forget recovery phrase did not go through")
-            forgetError = (error as? RecoveryCLIError)?.message ?? error.localizedDescription
-            confirmsForget = true
-        }
+    /// The confirm shows when Forget… is pressed, and again with the CLI's
+    /// sentence when the forget is refused (the center keeps it).
+    private var forgetConfirmShown: Binding<Bool> {
+        Binding(
+            get: { confirmsForget || center.forgetError != nil },
+            set: { shown in
+                guard !shown else { return }
+                confirmsForget = false
+                center.dismissForgetError()
+            }
+        )
     }
 
     /// The live workspace's key status and recovery file; nil when its

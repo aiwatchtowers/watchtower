@@ -20,9 +20,16 @@ final class DatabaseRecoveryCenter: ObservableObject {
     /// Bumped when a create or a forget finishes: the recovery file may have
     /// changed, so Settings reads its lines again. Never carries the phrase.
     @Published private(set) var revision = 0
+    /// Forget runs; its button is off.
+    @Published private(set) var isForgetting = false
+    /// Forget's refusal, the CLI's sentence; the confirm shows it again,
+    /// even after Settings was closed meanwhile.
+    @Published private(set) var forgetError: String?
 
     /// The running create, kept so tests can await it.
     private(set) var creating: Task<Void, Never>?
+    /// The running forget, kept so tests can await it.
+    private(set) var forgetting: Task<Void, Never>?
     /// The pending two-minute clear, kept so tests can await it.
     private(set) var pendingClear: Task<Void, Never>?
     /// The pasteboard's change count after the last Copy, until it is
@@ -78,8 +85,30 @@ final class DatabaseRecoveryCenter: ObservableObject {
         state.acknowledge()
     }
 
-    /// Forget Recovery Phrase, after its confirm: `db key recovery forget`.
-    /// Throws `RecoveryCLIError`, whose message the alert shows.
+    /// The Forget confirm's Forget: runs `forget()` in a task the center
+    /// owns, so its progress and refusal outlive the Settings view.
+    func startForget() {
+        guard !isForgetting else { return }
+        isForgetting = true
+        forgetError = nil
+        forgetting = Task {
+            defer { self.isForgetting = false }
+            do {
+                try await self.forget()
+            } catch {
+                NSLog("[Watchtower] forget recovery phrase did not go through")
+                self.forgetError = (error as? RecoveryCLIError)?.message ?? error.localizedDescription
+            }
+        }
+    }
+
+    /// The refusal was read (the confirm closed).
+    func dismissForgetError() {
+        forgetError = nil
+    }
+
+    /// Forget Recovery Phrase: `db key recovery forget`. Throws
+    /// `RecoveryCLIError`.
     func forget() async throws {
         defer { revision += 1 }
         _ = try await cli.forget()

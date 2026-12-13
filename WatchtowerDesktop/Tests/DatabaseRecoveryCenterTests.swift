@@ -220,6 +220,29 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         XCTAssertEqual(cli.forgets, 2)
     }
 
+    /// Forget's progress and refusal live in the center: no view needs to
+    /// stay to hear the answer, and the next Settings shows it.
+    func testForgetStateSurvivesTheView() async {
+        let sentence = "Another Watchtower process is changing the database key. Try again in a moment."
+        cli.forgetAnswer = .failure(.answer(RecoveryErrorAnswer(error: .busy, message: sentence)))
+        let center = makeCenter()
+        center.startForget()
+        XCTAssertTrue(center.isForgetting)
+        center.startForget()
+        await center.forgetting?.value
+        XCTAssertEqual(cli.forgets, 1, "one forget at a time")
+        XCTAssertFalse(center.isForgetting)
+        XCTAssertEqual(center.forgetError, sentence)
+        center.dismissForgetError()
+        XCTAssertNil(center.forgetError)
+
+        cli.forgetAnswer = .success(RecoveryForgetAnswer(ok: true, removed: true))
+        center.startForget()
+        await center.forgetting?.value
+        XCTAssertNil(center.forgetError)
+        XCTAssertEqual(cli.forgets, 2)
+    }
+
     /// A refused create shows the CLI's sentence; Close returns to nothing.
     func testCreateErrorShowsTheSentence() async {
         cli.createAnswer = .failure(.answer(RecoveryErrorAnswer(error: .keychain, message: "Keychain sentence.")))
