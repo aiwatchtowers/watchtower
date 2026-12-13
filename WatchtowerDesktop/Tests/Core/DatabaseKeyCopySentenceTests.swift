@@ -31,7 +31,23 @@ final class DatabaseKeyCopySentenceTests: XCTestCase {
     func testKeyLostTitleIsTheKeyMissingFirstSentence() throws {
         let cli = try XCTUnwrap(try sentences()["ErrKeyMissing"])
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .keyMissing).title, firstSentence(cli))
+        // A wrong key keeps the screen's title; its body carries the
+        // wrong-key sentence (testWrongKeyBodyFollowsTheWrongKeySentence).
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .wrongKey).title, firstSentence(cli))
+    }
+
+    /// The wrong-key body says what the CLI's sentence says after its first
+    /// sentence: no phrase helps; Start fresh or Report a Problem.
+    func testWrongKeyBodyFollowsTheWrongKeySentence() throws {
+        let cli = try XCTUnwrap(try sentences()["ErrWrongKey"])
+        let body = try XCTUnwrap(DatabaseKeyScreenModel(failure: .wrongKey).body)
+        XCTAssertTrue(cli.contains("a recovery phrase can't help"), cli)
+        XCTAssertTrue(body.contains("a recovery phrase can't help"), body)
+        for name in ["Start fresh", "Report a Problem"] {
+            XCTAssertTrue(cli.contains(name), "CLI: \(name)")
+            XCTAssertTrue(body.contains(name), "body: \(name)")
+        }
+        XCTAssertFalse(cli.contains("recovery unlock"), "never points at the phrase")
     }
 
     func testKeychainTitleIsTheKeychainFirstSentence() throws {

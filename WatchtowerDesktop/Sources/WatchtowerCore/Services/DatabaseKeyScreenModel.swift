@@ -79,11 +79,13 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
                 defaultAction = .checkAgain
             }
         case .wrongKey:
+            // Check Again would only loop: nothing the owner copies in
+            // makes this key open the file.
             title = DatabaseKeyCopy.keyLostTitle
-            body = DatabaseKeyCopy.noRecoveryFileBody
+            body = DatabaseKeyCopy.wrongKeyBody
             secondary = nil
-            actions = [.startFresh, .checkAgain, .quit]
-            defaultAction = .checkAgain
+            actions = [.startFresh, .reportProblem, .quit]
+            defaultAction = .reportProblem
         case .notThisBuild:
             title = DatabaseKeyCopy.notThisBuildTitle
             body = nil

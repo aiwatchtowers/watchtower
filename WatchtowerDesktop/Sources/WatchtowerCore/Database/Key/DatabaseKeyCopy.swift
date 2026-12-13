@@ -38,6 +38,10 @@ package enum DatabaseKeyCopy {
     package static let recoveryFileOtherDatabaseBody = "This folder's recovery file belongs to a different "
         + "Watchtower database. If your old Mac still works, make a new recovery phrase there and move again. "
         + "Otherwise, start fresh."
+    /// `.wrongKey`: a key loads but does not open the file, so a phrase or a
+    /// copied recovery file cannot help (Go's `ErrWrongKey` sentence).
+    package static let wrongKeyBody = "The key on this Mac doesn't open this database, and a recovery phrase "
+        + "can't help. Start fresh, or send a report with Report a Problem… so we can look into it."
 
     // MARK: - Key screen buttons
 

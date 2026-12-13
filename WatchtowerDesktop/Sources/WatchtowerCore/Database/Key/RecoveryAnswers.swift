@@ -69,6 +69,10 @@ package enum RecoveryErrorCode: String, Decodable, Equatable, Sendable, CaseIter
     case keyMissing = "key_missing"
     case noEntitlement = "no_entitlement"
     case keychain
+    case sidecarCorrupt = "sidecar_corrupt"
+    /// The key on this Mac loads but does not open the database: a phrase
+    /// cannot help (Go's `dbkey.ErrLoadedKeyWrong`).
+    case wrongKey = "wrong_key"
     case noKeySource = "no_key_source"
     case failed
     /// Any code this build does not know.

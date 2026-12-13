@@ -15,11 +15,13 @@ since: next
 
 - **The key that opens it stays on the Mac that created it. Enter the recovery phrase you made on your old Mac.** with **Enter recovery phrase…**, **Start fresh** and **Quit**: the folder has a recovery file.
 - The same title with **… this folder has no recovery file.**, **This folder's recovery file is damaged and can't be used.** or **This folder's recovery file belongs to a different Watchtower database.**, and **Start fresh**, **Check Again** and **Quit**.
+- The same title with **The key on this Mac doesn't open this database, and a recovery phrase can't help.** and **Start fresh**, **Report a Problem…** and **Quit**.
 - **Watchtower's database key is not available yet.** with **Try Again** and **Quit**.
 - **Watchtower couldn't read its database key.**, sometimes with **OSStatus <n>**, and **Try Again**, **Report a Problem…** and **Quit**.
 - **This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace.** with **Quit** only.
 - In a terminal, a `watchtower` command stops with one of:
   - **Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh).**
+  - **Watchtower's database key on this Mac doesn't open its database, and a recovery phrase can't help. Start fresh in Watchtower, or send a report with Report a Problem (watchtower db start-fresh).**
   - **Watchtower's database key is not available until you log in once after a restart.**
   - **This Watchtower build can't open encrypted databases. Use the installed app's watchtower command.**
 
@@ -35,8 +37,9 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 4. **Not available yet** (in a terminal, **not available until you log in once after a restart**): log in to the Mac once after a restart, then **Try Again** or run the command again.
 5. **Couldn't read its database key**: **Try Again**. If it stays, use **Report a Problem…**; the report names the key error without any of your data.
 6. **Its key file (dbkey.json) is damaged** (in a terminal, or in the report): quit Watchtower, move `dbkey.json` out of the workspace folder (`~/.local/share/watchtower/<workspace>/`), and open Watchtower again. It then asks for your recovery phrase: step 1.
-7. **Locked to the signed Watchtower app**: quit this build and open the installed Watchtower. **This Watchtower build can't open encrypted databases.**: run the installed app's `watchtower` (the one `install.sh` links, `/Applications/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`), not a build of your own.
-8. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
+7. **The key on this Mac doesn't open this database**: a recovery phrase can't help here. Use **Report a Problem…** so the error is looked at, or choose **Start fresh** (step 9).
+8. **Locked to the signed Watchtower app**: quit this build and open the installed Watchtower. **This Watchtower build can't open encrypted databases.**: run the installed app's `watchtower` (the one `install.sh` links, `/Applications/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`), not a build of your own.
+9. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
 
 ## What Start fresh keeps
 

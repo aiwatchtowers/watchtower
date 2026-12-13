@@ -561,9 +561,9 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
 
 - **Key screen** (main window, where `AmbiguousWorkspaceView` shows today; the app icon above the title
   as there). Title: "Watchtower can't unlock its database on this Mac." Default button per variant:
-  recovery file ready → **Enter recovery phrase…**; no file, damaged, other database, wrong key →
-  **Check Again**; locked to the signed app → **Quit**; key not available yet and couldn't read its key →
-  **Try Again**.
+  recovery file ready → **Enter recovery phrase…**; no file, damaged, other database → **Check Again**;
+  wrong key → **Report a Problem…**; locked to the signed app → **Quit**; key not available yet and
+  couldn't read its key → **Try Again**.
   - No recovery file, body: "The key that opens it stays on the Mac that created it, and this folder has
     no recovery file. If your old Mac still works, open Watchtower there, choose Settings → System →
     Database → Prepare to move to a new Mac…, then move again or copy its `dbkey.recovery` into this
@@ -571,6 +571,9 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
   - Damaged: "This folder's recovery file is damaged and can't be used. If your old Mac still works, make
     a new recovery phrase there and move again. Otherwise, start fresh." Other database: the same with
     "belongs to a different Watchtower database" in place of "is damaged and can't be used".
+  - Wrong key (a key loads but does not open the file), body: "The key on this Mac doesn't open this
+    database, and a recovery phrase can't help. Start fresh, or send a report with Report a Problem… so
+    we can look into it." **Start fresh**, **Report a Problem…**, **Quit**.
   - Locked to the signed app, the title is replaced by the §5.4 sentence; **Quit** only.
   - Key not available yet, title: "Watchtower's database key is not available yet." **Try Again**, **Quit**.
   - Couldn't read its key, title: "Watchtower couldn't read its database key."; secondary text

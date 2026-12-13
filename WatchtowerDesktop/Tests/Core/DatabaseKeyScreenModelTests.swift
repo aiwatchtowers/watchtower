@@ -13,7 +13,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     func testButtonsPerVariant() {
         let expected: [(DatabaseKeyFailure, [Action])] = [
             (.keyMissing, [.startFresh, .checkAgain, .quit]),
-            (.wrongKey, [.startFresh, .checkAgain, .quit]),
+            (.wrongKey, [.startFresh, .reportProblem, .quit]),
             (.notThisBuild, [.quit]),
             (.locked, [.tryAgain, .quit]),
             (.keychain(status: -25293), [.tryAgain, .reportProblem, .quit]),
@@ -31,11 +31,12 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         }
     }
 
-    /// §8.1: no file and wrong key → Check Again; locked to the signed app →
-    /// Quit; not available yet and couldn't read → Try Again.
+    /// §8.1: no file → Check Again; wrong key → Report a Problem… (Check
+    /// Again would loop); locked to the signed app → Quit; not available yet
+    /// and couldn't read → Try Again.
     func testDefaultButtonPerVariant() {
         let expected: [(DatabaseKeyFailure, Action)] = [
-            (.keyMissing, .checkAgain), (.wrongKey, .checkAgain), (.notThisBuild, .quit),
+            (.keyMissing, .checkAgain), (.wrongKey, .reportProblem), (.notThisBuild, .quit),
             (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain)
         ]
         for (failure, action) in expected {
@@ -70,7 +71,12 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         let lost = DatabaseKeyScreenModel(failure: .keyMissing)
         XCTAssertEqual(lost.title, "Watchtower can't unlock its database on this Mac.")
         XCTAssertEqual(lost.body, DatabaseKeyCopy.noRecoveryFileBody)
-        XCTAssertEqual(DatabaseKeyScreenModel(failure: .wrongKey), lost, "wrong key shows the no-file screen")
+        let wrong = DatabaseKeyScreenModel(failure: .wrongKey)
+        XCTAssertEqual(wrong.title, lost.title)
+        XCTAssertEqual(wrong.body, DatabaseKeyCopy.wrongKeyBody, "never the no-file body")
+        for recovery: RecoveryFileState in [.absent, .corrupt, .otherKey] {
+            XCTAssertEqual(DatabaseKeyScreenModel(failure: .wrongKey, recovery: recovery), wrong, "\(recovery)")
+        }
 
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .notThisBuild).title, DatabaseKeyCopy.notThisBuildTitle)
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .locked).title, "Watchtower's database key is not available yet.")

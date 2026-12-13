@@ -266,7 +266,7 @@ Two unlockers at once: the flock serializes them and the second reports already 
 - **Variants** (`DatabaseKeyFailure` × `RecoveryFileState`, read from the workspace each time the screen shows):
   - key missing, recovery file ready: **Enter recovery phrase…** (default), **Start fresh**, **Quit**;
   - key missing with no recovery file, a damaged one or another database's: the matching body, **Start fresh**, **Check Again** (default), **Quit**;
-  - wrong key (a key loads but does not open the file; a phrase cannot help): the no-recovery-file body and buttons;
+  - wrong key (a key loads but does not open the file; a phrase cannot help): its own body (`DatabaseKeyCopy.wrongKeyBody`, the CLI's `ErrWrongKey` sentence in other words), **Start fresh**, **Report a Problem…** (default; Check Again would only loop), **Quit**; `recovery unlock` answers `wrong_key` too (its step 3), and Swift's `RecoveryErrorCode` knows `wrong_key` and `sidecar_corrupt`;
   - locked: "Watchtower's database key is not available yet.", **Try Again**, **Quit**;
   - not this build: the §5.4 sentence as title, **Quit** only;
   - Keychain error or damaged sidecar: "Watchtower couldn't read its database key." (with "OSStatus <n>" when known), **Try Again**, **Report a Problem…**, **Quit**;
