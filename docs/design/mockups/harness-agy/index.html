@@ -163,8 +163,8 @@ from the registry (<code>agents --json</code>) instead of a fixed Claude/Codex l
   <h2>5 · Settings → Workbench: Default Agent is Antigravity CLI, Watchtower AI on Claude</h2>
   <p class="note">Same <code>Picker("Default Agent")</code>; its list comes from the registry's session-role harnesses instead of
   <code>AgentKind.allCases</code>. Today the path field here shows only for Codex under a local AI server ("Cloud AI settings show both CLI
-  paths"). The rule becomes: show the default agent's path field when Settings → AI shows none for it (it is neither the preferred
-  provider nor the reserve shown there). For Codex the result is today's; Claude under a local AI server gains the field it lacks today.</p>
+  paths"). The rule becomes: for a Claude or Codex default agent nothing changes; for any other default agent the path field shows when
+  Settings → AI shows none for it (it is neither the preferred provider nor the reserve shown there).</p>
   <div class="form">
     <div class="frow"><span>Default Agent</span><div class="menu"><div class="popup">Antigravity CLI</div></div></div>
     <div class="frow"><span>Antigravity CLI path</span><span class="muted" style="background:var(--tile);border-radius:5px;padding:2px 8px;width:220px">Auto-detect</span></div>

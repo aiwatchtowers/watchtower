@@ -28,6 +28,6 @@ What changes against today (blue bars in the drawing):
 4. Settings → Workbench → Default Agent lists the registry's session-role harnesses instead of `AgentKind.allCases`.
 5. Settings → AI → Preferred: agy appears once its LLM role is in `ai models --json`; the CLI path field reads `agents.<id>.path`
    (phase 0 Task 10).
-6. Settings → Workbench path field: shown when Settings → AI shows no path field for the default agent.
+6. Settings → Workbench path field: unchanged for a Claude or Codex default agent; for any other default agent, shown when Settings → AI shows no path field for it.
 
 No live-install data: every status is a fixture state.

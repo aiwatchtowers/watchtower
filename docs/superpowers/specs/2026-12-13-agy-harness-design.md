@@ -12,7 +12,7 @@
 | # | Decision | Source |
 |---|---|---|
 | D1 | The new harnesses are OpenCode, agy, Copilot CLI and Pi. | ask #2487 |
-| D2 | Qwen Code is not done now and has no spec; it is out of scope here (deferred). | ask #2487; owner, conversation 2026-12-13 |
+| D2 | Qwen Code is **deferred, not cancelled**: no spec now; it is revisited on a new owner ask. | ask #2487; owner, conversation 2026-12-13 |
 | D3 | Gemini = `agy` (Antigravity CLI), not the `gemini` CLI. | ask #2489; parent spec D6 |
 | D4 | ACP is the default protocol for agy's app-wide LLM roles, through the shared `internal/harness/acpkit`. | ask #2489; parent spec D5 |
 | D5 | Workbench sessions stay native: live TUI in the terminal + a Go transcript reader; no ACP for a workbench session. | ask #2489; parent spec D9 |
@@ -25,10 +25,10 @@
 
 | # | Proposal |
 |---|---|
-| P1 | No new Settings control. Settings → AI "Preferred provider" and Settings → Workbench "Default Agent" list agy once its registry rows exist; onboarding's AI agent tiles list it in the OpenCode spec's grid. Two existing controls change their content only: the CLI path field in Settings → AI writes `agents.agy.path` (phase-0 Task 10), and the Workbench path field shows when Settings → AI shows no path field for the default agent (Task U1; Codex's case is today's). |
+| P1 | No new Settings control. Settings → AI "Preferred provider" and Settings → Workbench "Default Agent" list agy once its registry rows exist; onboarding's AI agent tiles list it in the OpenCode spec's grid. Two existing controls change their content only: the CLI path field in Settings → AI writes `agents.agy.path` (phase-0 Task 10), and the Workbench path field keeps today's behaviour exactly for a Claude or Codex default agent, and for any other default agent shows when Settings → AI shows no path field for it (Task U1; the same rule as the OpenCode spec's U1). |
 | P2 | Permission wait (research gap 1): agy reports no permission prompt. Watchtower treats every open tool call (`PreToolUse` seen, its `PostToolUse` not yet) as a possible prompt: an ask answer or a phone line is pasted but its Return is held until the tool call closes or the turn stops, the way a Claude `needsApproval` holds it today. The status shows "working", never a guessed "waiting for approval". Phone permission answers are off (`permission_wait: false`, as Codex). |
 | P3 | Session id (gap 2): agy picks it. The id comes from the `SessionStart` hook's `conversationId` (`app_session_id: false`, as Codex); resume is `agy -r <id>` once it is stored. |
-| P4 | Isolated batch (gap 3): background roles run `agy acp` under a private config root so the owner's global hooks and MCP servers do not load — `--gemini-dir`/`--app-data-dir` if L0-8 proves them, else `HOME` set to a private folder if L0-8 proves agy's keychain sign-in survives it. If neither holds, agy is offered for interactive roles only (chat, streaming) and Settings → AI → Background AI names agy as not available for background tasks; the owner decides in a new round of this spec before Task L1 merges (it narrows D8). |
+| P4 | Isolated batch (gap 3): background roles run `agy acp` under a private config root so the owner's global hooks and MCP servers do not load — `--gemini-dir`/`--app-data-dir` if L0-8 proves them, else `HOME` set to a private folder if L0-8 proves agy's keychain sign-in survives it. If neither holds, agy is offered for interactive roles only (chat, streaming): background roles are refused typed `unsupported`, background AI stays paused (never a silent fallback to another provider), and Settings → AI → Background AI shows the reason (failure-mode row "ACP isolation not proven"); the owner decides in a new round of this spec before Task L1 merges (it narrows D8). |
 | P5 | The workbench launch always passes `--mode accept-edits` (agy's default changed in 1.5.30; `auto` needs the sandbox and a personal account). The owner's own `permissions.allow/ask/deny` still apply. |
 | P6 | agy is not a default fallback peer (parent spec P2: the default pair stays Claude ↔ Codex). With `Caps.Quota` true (Decision 3) the owner may add it to `ai.fallback` by hand. |
 | P7 | No Slack Live on agy in v1: agy has no first-party Slack connector (`AssistantConnectors: false`, no `SlackLive` facet). |
@@ -50,7 +50,7 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 |---|---|---|---|
 | Base: `Info` | — | id `agy`, label `agy`, display name "Antigravity", product name "Antigravity CLI", docs URL of Google's agy page, wire agent `agy` | — |
 | Base: `Setup` | `agy login [--no-browser]`, `agy login --status` (exit 0 signed in / 1 signed out, verified), `agy logout`; credentials in the macOS keychain; closed binary, license not stated | `Binary`: `agents.agy.path` when it names a file, else PATH and the probe dirs; `InstallRecipe` from L0-11; `LoginArgv` `["login"]`; `AuthStatus`: `login --status` exit 0 → signed in, 1 → signed out, other exit / timeout → unknown; no binary → not installed. Watchtower never reads the keychain item | L0-11 (install/update commands) |
-| `SessionAgent` | TUI; `-r/--conversation <id>`, `-c`; `--model`, `--effort none..max`, `--mode`; hooks in `hooks.json` (global `~/.gemini/config/`, project `.agents/`): `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop` (`terminationReason`, `fullyIdle`, `error`); camelCase stdin (`conversationId`, `transcriptPath`, `cwd`, `hookEventName`); no permission event | Launch recipe `agy --mode accept-edits [--model {model}] [-r {agent_session_id}]` (P5) with the brief delivered per L0-4; hooks call `watchtower workbench hook --agent agy <event>`; `Normalize` maps `SessionStart` → run mark + `agent_session_id` + transcript path, `PreInvocation`/`PreToolUse` → working (tool window open on `PreToolUse`), `PostToolUse` → tool window closed, `Stop` → idle / interrupted / failed from its fields; P2 holds; ask guard via `Stop` if L0-5 shows it can send the turn back | L0-2 (payloads, exit codes, `decision` semantics), L0-4 (brief delivery, resume, update notice), L0-5 (Stop can continue the turn), L0-6 (composer keys) |
+| `SessionAgent` | TUI; `-r/--conversation <id>`, `-c`; `--model`, `--effort none..max`, `--mode`; hooks in `hooks.json` (global `~/.gemini/config/`, project `.agents/`): `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop` (`terminationReason`, `fullyIdle`, `error`); camelCase stdin (`conversationId`, `transcriptPath`, `cwd`, `hookEventName`); no permission event | Launch recipe: fixed `agy --mode accept-edits` (P5) plus optional pairs `--model {model}` and `-r {resume_id}`; phase-0 `harness.LaunchRecipe` has only fixed `Args`, so S3 adds an additive `Optional [][]string` field (a pair is dropped whole when its placeholder fills empty) to the struct, `agents --json` and the Swift launcher, used by every module with the brief delivered per L0-4; hooks call `watchtower workbench hook --agent agy <event>`; `Normalize` maps `SessionStart` → run mark + `agent_session_id` + transcript path, `PreInvocation`/`PreToolUse` → working (tool window open on `PreToolUse`), `PostToolUse` → tool window closed, `Stop` → idle / interrupted / failed from its fields; P2 holds; ask guard via `Stop` if L0-5 shows it can send the turn back | L0-2 (payloads, exit codes, `decision` semantics), L0-4 (brief delivery, resume, update notice), L0-5 (Stop can continue the turn), L0-6 (composer keys) |
 | `Feed` | `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` (undocumented schema; SQLite DBs beside it) | `ReadConversation`: tail the JSONL from the stored `transcriptPath` (P3), map lines to `sessionfeed.Entry`, cursor = byte offset + last line hash; read-only (FEED-01); never the SQLite DBs; an unknown record becomes one "unsupported format" entry | L0-3 (schema, subagent markers, flush timing) |
 | `WorkbenchSetup` | MCP `~/.gemini/config/mcp_config.json` and project `.agents/mcp_config.json` (stdio, Streamable HTTP, no SSE, no per-run flag); skills in `.agents/skills` | integrate merges Watchtower's own entries into the folder's `.agents/hooks.json` and `.agents/mcp_config.json` (own entries keyed by command suffix, foreign entries kept — PROJ-04), installs the watchtower-workbench skill into `.agents/skills`, adds the `.git/info/exclude` lines for files it created; nothing global | L0-2 (project files load without a trust prompt), L0-7 (MCP child env inheritance) |
 | `Coach` | `GEMINI.md`, `AGENTS.md`, `~/.gemini/GEMINI.md` | `InstructionFiles` = `AGENTS.md`, `GEMINI.md` (read); writes per P8 | — |
@@ -60,6 +60,8 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 | `SlackLive` | none | not implemented (P7) | — |
 
 ## Decision 1 — Session agent
+
+**Facets grow first.** Phase-0 facets are thin: `Feed` has only `TranscriptDir`, `Analytics` only `AnalyticsRoots`, `Coach` only `InstructionFiles`. The reader, importer and coach writer this spec relies on do not exist as facet methods. S4, A1 and S6 each first extend `harness.Feed` / `harness.Analytics` / `harness.Coach` additively (Claude and Codex modules implement the new methods over their existing code, no behaviour change) and update the conformance suite in the same task; the parent spec's D7 rule (no harness code outside its module) is what they serve.
 
 **Scope.** agy runs in a workbench terminal like Claude Code and Codex: installed / not found, sign-in status, launch with the brief, resume, live status (working / idle / error), the watchtower-workbench MCP and skill per folder, the ask guard, typing into the terminal (send_to_session, ask answers, phone lines), workchat feed and phone chat, session model and picker, coach, multi-folder sessions and sub-sessions, Watchman hand-over.
 
@@ -85,6 +87,8 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 | coach, skills | P8; `.agents/skills` | same |
 | multi-folder / sub-sessions | cwd + the brief's folder list | same |
 
+**v1 limits.** No permission-wait state and no phone permission answers (P2); ask guard and Watchman guard only if L0-5/L0-2 prove agy can block; hooks per folder, so a folder integrated before agy was installed needs integrate again; no ACP in sessions (D5).
+
 **Tasks:** S1 module skeleton, registration, Setup; S2 hooks + per-folder install + `Normalize`, P2 tool window, ask guard, Watchman guard; S3 launch recipe and resume; S4 feed reader; S5 input profile; S6 coach and skills; S7 conformance and transport-suite session rows.
 
 ## Decision 2 — Analytics
@@ -92,6 +96,8 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 **Scope.** Agent analytics, the session report and the coach read agy sessions Watchtower started (rows in `terminal_sessions` with kind `agy`): model, tokens (if the transcript carries them, L0-3), tool calls, turn times. Conversations run outside Watchtower are not imported in v1, and neither are the ACP conversations Watchtower's own LLM roles create — the usage ledger already counts those (counting them twice would double every number).
 
 **How.** `Analytics` facet: the importer takes session ids from `terminal_sessions`, reads each transcript from its stored path from the last imported offset, writes agentlog rows (`agent = 'agy'`) keyed by (session, line offset) in one transaction per session. Tokens absent in the transcript → the rows carry none and the report says "tokens not reported by Antigravity". `analytics: true` in the capability row only when the importer lands.
+
+**v1 limits.** Only sessions Watchtower started; no cost (agy reports none); tokens only if the transcript carries them (L0-3); no back-import of agy sessions run before the module landed.
 
 **Tasks:** A1 importer + capability flip; A2 session report and coach signals over agy rows.
 
@@ -101,7 +107,9 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 
 **How.** `PlanUsage` facet: `ReadPlanUsage` runs `agy usage --json` (timeout 10 s, process group killed on timeout) and maps windows to `UsageBucket{ID: "agy:<window>", Label, Used, Limit, ResetsAt}`. The daemon's poller (phase-0 Task 8's generic `plan_usage_status`/`plan_usage_samples` keyed by provider) is the only writer for `provider = 'agy'`. Like PLANUSAGE-01/02 for Claude: Watchtower never reads agy's keychain item or calls Google's usage endpoint, and only parsed numbers and a fixed reason code are stored — the child's stderr and unknown fields never reach the DB or logs. `ClassifyFailure` types agy's quota error with its reset time from captured shapes (L0-13); with both, `Caps.Quota = true` and Settings → AI shows "Saved provider limits" for agy (mockup scene 4). agy stays out of the default fallback pair (P6).
 
-**Tasks:** Q1 reader + parser + failure classifier; Q2 conformance plan-usage cells, card/menu-bar rows (data after phase-0 Task 9), `Caps.Quota` flip.
+**v1 limits.** Google sign-in only (no plan on an API key); the two windows `agy usage --json` reports, nothing per model; polled, not pushed; agy is never a default fallback peer (P6).
+
+**Tasks:** Q1 reader + parser + the quota branch of `ClassifyFailure` with its goldens; Q2 conformance plan-usage cells, card/menu-bar rows (data after phase-0 Task 9), `Caps.Quota` flip.
 
 ## Decision 4 — LLM transport (ACP)
 
@@ -113,7 +121,7 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 - model, effort and mode through `session/new` config options (`model`, `thought_level`, `mode`); light/strong tiers default to agy's own defaults, owner overrides in Settings; `mode = plan` for batch and read-folder calls, `accept-edits` for the chat (its tool calls go through K3's gate);
 - `Models` = `agy models` parsed (L0-10);
 - usage from `_meta.antigravity.turnUsage` read by the module (L0-1); absent → `Caps.LLM.Usage = "none"`;
-- `ClassifyFailure` from captured error shapes: auth, quota (with reset, Decision 3), rate limit, unknown model, crash → `transport_crashed`.
+- `ClassifyFailure` from captured error shapes: auth, rate limit, unknown model, crash → `transport_crashed` (L1). The quota branch and its goldens (with reset) belong to Q1 alone (Decision 3); L1 types an unrecognised quota error as unknown until Q1 lands.
 
 **Parity rows (LLM half):**
 
@@ -131,6 +139,8 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 | plan limits | Decision 3 |
 | consent text and policy allow-list | `Subscription` row "Antigravity CLI with your Google account"; policy id `agy` |
 
+**v1 limits.** Background roles only with P4's isolation; no mid-turn input unless L0-1 finds it; no cost in the usage ledger; PDFs only if L0-1 shows embedded context takes them; no Slack Live (P7).
+
 **Tasks:** L1 facet; L2 provider registry row, caps, constructors, cmd wiring, policy (Go + Swift `policy_cases.json`), consent row, `ai models --json` row; L3 transport-suite rows + golden.
 
 ## Choosing the harness in Settings and in onboarding
@@ -139,7 +149,7 @@ Read from the real views (`OnboardingAgentSection.swift`, `OnboardingAgentChoice
 
 - **Onboarding, AI agent section.** One tile per harness with both a session and an LLM role, in registry order (Claude, Codex, OpenCode, agy, …), in the OpenCode track's grid. agy's tile: "Antigravity CLI", status dot, today's status lines. The not-installed panel is today's (title "Install Antigravity CLI", steps "Install it in Terminal:" + the module's install command and "Sign in:" + `agy login`, Check again, Other ways to install, Choose the executable…, the auto-check footer). The signed-out panel runs `agy login` in today's sign-in terminal with Stop. The none-installed caption's product list ("Claude Code or Codex CLI") is built from the registry's tiles. Preselection is unchanged: the configured agent, else the first ready in registry order, so an owner with Claude ready lands on Claude (D6). Continue writes `workbench.default_agent` and `ai.provider` = `agy`.
 - **Settings → AI, Preferred provider.** The catalog picker lists "Antigravity" once L2 lands; the model fields' suggestions come from `agy models`; "Antigravity CLI path" writes `agents.agy.path`; Check/Test connection as today; no Reserve section (P6); "Saved provider limits" once `Caps.Quota` (Decision 3).
-- **Settings → Workbench, Default Agent.** The registry's session rows; the path field rule of P1 (Task U1). For Claude and Codex the visible result is today's, except that Claude under a local AI server gains the path field it lacks today.
+- **Settings → Workbench, Default Agent.** The registry's session rows; the path field rule of P1 (Task U1). Claude and Codex defaults behave exactly as today (D6); only a default agent other than Claude or Codex gets the new rule.
 - **Shots.** Task U1 registers the mockup's scenes in `DesignShotCatalog` and renders them (`make desktop-shots`) into `docs/design/mockups/harness-agy/`, replacing the HTML drawing; the OpenCode track's two-tile pixel-parity check stays green.
 
 ## Live capture — Task L0 (first step)
@@ -171,8 +181,10 @@ A capture that kills a promise (L0-2 says no deny, L0-5 says no continue, L0-8 s
 | `AuthStatus` (`login --status`) | binary missing; hangs; exit other than 0/1 | not installed; 5 s timeout → unknown, process group killed; unknown — never "signed in" by guess | `TestAgyAuthStatus` (fake binary per case, cancel through context) |
 | Launch | binary missing | not-found card from data; no row created | conformance "not-found" cell |
 | Launch | Watchtower closed mid-session | the TUI keeps running in its session host; hooks write through the CLI (no app needed); on reopen the row reattaches | conformance "reattach" cell for `agy` |
-| Launch | restart (resume) | `-r {agent_session_id}`; the feed resumes from the stored offset; no id stored yet (no `SessionStart` seen) → a fresh start, the row says so | `TestAgyResumeArgv`, `TestAgyResumeWithoutIDStartsFresh`, `TestAgyFeedCursorResume` |
+| Launch | restart (resume) | `-r {resume_id}` (filled from the stored `agent_session_id`); the feed resumes from the stored offset; no id stored yet (no `SessionStart` seen) → a fresh start, the row says so | `TestAgyResumeArgv`, `TestAgyResumeWithoutIDStartsFresh`, `TestAgyFeedCursorResume`, `TestLaunchRecipe_EmptyOptionalPairDropped` |
+| Hook command | the owner runs `agy` in a bench folder outside Watchtower (the folder's `.agents/hooks.json` fires for every run) | the hook is a no-op — exit 0, no output, no write — unless `WATCHTOWER_TERMINAL_SESSION_ID` is set in its env | `TestAgyHookNoopOutsideWatchtower` |
 | Hook command | `watchtower` binary missing or fails | agy's hook fails; with L0-2's exit codes the turn is never blocked (non-blocking exit used); status goes stale, the existing stale-state rule applies | `TestAgyHookExitNeverBlocks` (golden of the installed command), `TestHookUnknownAgent` |
+| Hook events | `SessionStart` never arrives (hooks disabled by the owner, project hooks behind a trust prompt, agy change) | the row keeps no `agent_session_id`: the feed shows "Waiting for Antigravity…" (no transcript path), status stays "starting" until the existing stale-state rule, analytics imports nothing for it, a restart starts fresh; integrate's status names the missing hook | `TestAgyNoSessionStartFeedWaits`, `TestAgyNoSessionStartResumeFresh`, `TestAgyAnalyticsSkipsRowWithoutID` |
 | Hook events | `PostToolUse` lost (agy killed mid-tool) | the tool window closes on the next `Stop`, `SessionStart` or process exit seen by the host; a held Return then goes or is dropped by today's PROJ-12 rules | `TestAgyToolWindowClosedByStop`, `TestAgyToolWindowClosedByExit` |
 | P2 hold | answer arrives while a tool window is open | pasted, Return held; sent when the window closes if the gates still pass; the owner typing meanwhile cancels the Return (today's rule) | `TestProj12_AgyAnswerHeldWhileToolOpen` (Go `sessionhost`), Swift twin in `TerminalCenterSubmitTests` |
 | Per-folder install | `.agents/hooks.json` or `mcp_config.json` malformed | integrate writes nothing and reports the folder as needing repair; never overwrites | `TestInstallAgy_MalformedFileUntouched` |
@@ -182,8 +194,11 @@ A capture that kills a promise (L0-2 says no deny, L0-5 says no continue, L0-8 s
 | Analytics import | crash part-way | one transaction per session keyed by (session, offset); a re-run skips imported lines | `TestAgyAnalyticsImportIdempotent` |
 | Plan usage | `agy usage` hangs, fails, unknown JSON, API-key account | 10 s timeout, group kill; status row gets a fixed reason code (`timeout`, `failed`, `format`, `no_plan`), no child text | `TestAgyPlanUsage_ReasonCodesOnly` (PLANUSAGE-02 analogue), `TestAgyPlanUsage_NoKeychainRead` (static scan, PLANUSAGE-01 analogue) |
 | ACP process | crash, hang, parent exit, bad protocol, permission without gate | the kit's behaviour (OpenCode spec): `transport_crashed`; cancel then group kill; group killed with the parent; typed `transport`; rejected | kit `TestACPKit*` + conformance LLM cells for `agy` |
+| ACP chat | Watchtower restarts or the `agy acp` process dies between turns | the next turn starts a fresh `session/new` and sends the conversation from Watchtower's chat store as context (the kit's rule); `session/load` of the stored ACP session id is used instead only if L0-1 proves it works across processes | `TestAgyChatResumeAfterRestart` (fake agent killed between turns) |
 | ACP | signed out mid-run | typed `auth`, no browser opened, the chat shows "Sign in to Antigravity CLI" | `TestAgyClassifyFailure` (auth golden) |
+| ACP isolation not proven (P4 fallback) | `ai.provider = agy` (from onboarding Continue or Settings) and a background role runs | the call is refused typed `unsupported` ("Antigravity can't run background tasks on this Mac"); background AI stays paused with that reason in Settings → AI → Background AI and does **not** fall back to another provider (consent is per provider); chat and streaming keep working on agy; onboarding's agy tile says "Background tasks need another provider" | `TestAgyBackgroundRoleRefusedWithoutIsolation`, `TestBackgroundAI_NoSilentFallbackForAgy`, Swift `BackgroundAISettingsTests.testAgyUnavailableReason` |
 | ACP isolation | private root rejected by a new agy version | the call fails typed `transport` with the reason; never silently run with the global config | `TestAgyIsolatedRootRequired` |
+| Onboarding Continue | the config write fails (disk, lock timeout) | `workbench.default_agent` and `ai.provider` are written in one config write (one lock, one rename): on failure neither changes, the error shows under Continue, Continue stays enabled; if today's path writes them separately U1 makes it one | `OnboardingAgentChoiceTests.testContinueWritesBothKeysOrNeither` |
 | Onboarding | `AuthStatus` unknown | "Check failed" + Check again, as today | `OnboardingAgentChoiceTests.agyCheckFailed` |
 | Older app meets an `agy` row | Desktop or phone without the module | parent spec P1: "unknown agent agy", never run on Claude | `TestHARNESS02_UnknownIDNeverFallsBack`, `AgentRegistryUnknownTests` (fixtures gain `agy`) |
 
@@ -193,7 +208,7 @@ A capture that kills a promise (L0-2 says no deny, L0-5 says no continue, L0-8 s
 |---|---|---|
 | `terminal_sessions` row (`kind`, `agent_session_id`, state) | Go `sessionstart`, Swift `TerminalCenter`, the hook command | parent spec: kind insert-only; `agent_session_id` written by the `SessionStart` hook only when empty (agy picks it, P3); state last-event-wins by `agent_state_at` |
 | Tool-window flag of a run | the hook command only (`PreToolUse` sets, `PostToolUse`/`Stop`/exit clears) | single writer; stored with the run's stamp, so a later run never inherits it |
-| Folder `.agents/hooks.json`, `.agents/mcp_config.json` | integrate, the owner, agy (if it edits them) | integrate re-reads under the config writer lock, writes only its own entries, keeps every foreign entry; a parse error stops it |
+| Folder `.agents/hooks.json`, `.agents/mcp_config.json` | integrate, the owner, agy (if it edits them) | no lock covers these files (the config writer lock guards `config.yaml` only): integrate re-reads the file, writes only its own entries to a temp file and renames it over; before the rename it compares size + mtime with its read and, if they changed, re-reads and merges once more, then gives up with "folder changed while integrating"; foreign entries always kept; a parse error stops it |
 | `.agents/skills/watchtower-workbench` | integrate | single writer; bytes equal the Claude copy |
 | `AGENTS.md` in a repo | the Codex, OpenCode and agy coaches, the owner | one coach writer per path (`internal/coach`), block-marked by proposal id: a proposal applied for one harness is not written again for another; the owner's text outside the markers is never touched |
 | `~/.gemini/GEMINI.md` | agy coach (user level), the owner | same block-marker rule |
@@ -246,7 +261,7 @@ Found by grep over `docs/inventory/` and the tests that read the files this spec
 | Swift `AgentKindRegistryTests`, Kit `AgentSessionCapabilitiesTests`, `WorkbenchMirrorFixtureTests.testOpenWireValuesAreFrozen` | yes where lists are literal | add `agy` / wire `agy` to frozen lists (additions only) — S1 |
 | Swift `ProviderCatalogRegistryTests`, `AIProviderTests`, `ProviderCapabilitiesTests` | literal ids before phase-0 Task 10 | add rows only where Task 10 left a literal — L2 |
 | `OnboardingAgentChoiceTests` (+ `…ProbesTests`, `…PathConfigTests`, `…CheckTests`) | after OpenCode's U1 they take statuses from the registry | the helper gains an `agy` status with default "not installed", so today's cases keep their meaning — U1 |
-| `SystemSettingsWorkbenchPathTests` (OpenCode U1) | yes: P1's rule replaces OpenCode's | cases: default = preferred → hidden; default = reserve → hidden; default agy, preferred Claude → shown; Codex under local server → shown (today) — U1 |
+| `SystemSettingsWorkbenchPathTests` (OpenCode U1) | no: P1 is the same rule as OpenCode's U1 | agy cases added: `testAgyDefaultClaudePreferredShowsField`, `testAgyDefaultAgyPreferredHidesField`; today's cases unchanged: `testCodexUnderLocalServerShowsField`, `testClaudeUnderLocalServerHidesField`, `testCodexPreferredHidesField` — U1 |
 | `testOnboardingAgentShotsRender` (`WatchtowerDesktop/Tests/DesignShots/`) | no (blank check), but agy would show "Checking…" | fixtures get `agy` statuses; the mockup's scenes — U1 |
 
 Inventory files whose entries point at the guards above, names unchanged: `harness.md`, `llm-transport.md`, `policy.md`, `background-ai.md`, `plan-usage.md`, `coach.md`, `watchman.md`, `session-feed.md`, `workbench.md` (PROJ-12 gains its agy paragraph, approved via P2). AGENTLOG and the Codex FEED guards are untouched; agy's reader and importer get their own tests.
@@ -267,7 +282,7 @@ Inventory files whose entries point at the guards above, names unchanged: `harne
 | LLM 1 — provider registry, `Subscription` | row + consent copy | L2 |
 | LLM 2 — caps row | | L2 |
 | LLM 3 — factory + cmd wiring | | L2 |
-| LLM 4 — failure classifier | | L1, Q1 |
+| LLM 4 — failure classifier | | L1 (all but quota), Q1 (quota branch) |
 | LLM 5 — policy + Swift twin | | L2 |
 | LLM 6 — contract suite rows + golden | | L3 |
 | LLM 7 — Desktop `ai models --json`, `AIProvider`, `fallbackDisplayName` | data after phase-0 Task 10 | L2, U1 |
@@ -282,20 +297,20 @@ Dependencies: L0 first (sign-in-free items at once). S1 needs phase 0. L1 needs 
 |---|---|---|
 | Unverified facts settled before use; goldens redacted | L0 | goldens + `TestAgyGoldensRedacted` |
 | Module registered; Setup (binary, install, login, auth status) | S1 | `TestAgyAuthStatus`, `TestAll_RegistersInDisplayOrder`, `TestGenAgentsUpToDate`, `AgentKindRegistryTests.testEveryKindHasSetup` |
-| Hooks, per-folder install, `Normalize`, P2 tool window, ask guard, Watchman guard | S2 | `TestAgyNormalize*`, `TestAgyToolWindowClosedBy*`, `TestProj12_AgyAnswerHeldWhileToolOpen` (+ Swift twin), `TestProj04_AgyInstallKeepsOwnerHooks`, `TestInstallAgy_*`, `TestAgyHookExitNeverBlocks`, Watchman case per L0-2 |
-| Launch, resume, not-found, `--mode` | S3 | `TestAgyLaunchRecipe`, `TestAgyResumeArgv`, `TestAgyResumeWithoutIDStartsFresh`, conformance not-found + reattach |
+| Hooks, per-folder install, `Normalize`, P2 tool window, ask guard, Watchman guard | S2 | `TestAgyNormalize*`, `TestAgyToolWindowClosedBy*`, `TestProj12_AgyAnswerHeldWhileToolOpen` (+ Swift twin), `TestProj04_AgyInstallKeepsOwnerHooks`, `TestInstallAgy_*`, `TestAgyHookExitNeverBlocks`, `TestAgyHookNoopOutsideWatchtower`, `TestAgyNoSessionStartFeedWaits`, `TestAgyNoSessionStartResumeFresh`, Watchman case per L0-2 |
+| Launch, resume, not-found, `--mode` | S3 | `TestAgyLaunchRecipe`, `TestAgyResumeArgv`, `TestAgyResumeWithoutIDStartsFresh`, conformance not-found + reattach, `TestLaunchRecipe_EmptyOptionalPairDropped` (+ Swift launcher twin) |
 | Feed: entries, cursor, read-only, unknown schema | S4 | conformance feed cells, `TestAgyFeedCursorResume`, `TestFeed01_AgyReaderLeavesTranscriptUntouched` |
 | Typing into the terminal | S5 | conformance composer cells with the L0-6 profile |
 | Coach and skills (P8) | S6 | `TestCoachSharedInstructionsFileOnce` with agy, `TestSkillKinds_EveryAgent` |
 | Conformance + transport-suite session rows | S7 | conformance self-test, `go test ./internal/transporttest -update` diff = `agy` rows |
-| Analytics import of Watchtower sessions only, idempotent | A1 | `TestAgyAnalyticsImportIdempotent`, `TestAgyAnalyticsSkipsACPConversations`, `TestAgyAnalyticsGolden` |
+| Analytics import of Watchtower sessions only, idempotent | A1 | `TestAgyAnalyticsImportIdempotent`, `TestAgyAnalyticsSkipsACPConversations`, `TestAgyAnalyticsSkipsRowWithoutID`, `TestAgyAnalyticsGolden` |
 | Session report and coach over agy rows | A2 | session report golden with an agy session |
 | Plan windows, reason codes only, no keychain read, typed quota with reset | Q1 | `TestAgyPlanUsage*`, `TestAgyClassifyFailure` (quota goldens) |
 | Card, menu bar, notices, `Caps.Quota` flip, not a default peer | Q2 | conformance plan-usage cells, `testPlanUsage03` agy case, `TestFallbackDefaultPairOnly` with `agy` |
-| agy as LLM: models, stream, chat, usage, typed failures, isolated batch (P4) | L1 | conformance LLM cells for `agy`, `TestAgyClassifyFailure`, `TestAgyIsolatedRootRequired`, `TestAgyBatchModeIsPlan` |
+| agy as LLM: models, stream, chat, usage, typed failures, isolated batch (P4) | L1 | conformance LLM cells for `agy`, `TestAgyClassifyFailure`, `TestAgyIsolatedRootRequired`, `TestAgyBatchModeIsPlan`, `TestAgyChatResumeAfterRestart`, `TestAgyBackgroundRoleRefusedWithoutIsolation`, `TestBackgroundAI_NoSilentFallbackForAgy`, `BackgroundAISettingsTests.testAgyUnavailableReason` |
 | Provider row, caps, wiring, policy, consent, `ai models --json` | L2 | `TestLLMTRANSPORT01_*`, policy cases (Go + Swift), `TestAIModels_JSONCarriesCapabilities -update` diff = the new row |
 | Transport suite golden | L3 | Claude/Codex/Ollama/OpenCode rows byte-identical |
-| Onboarding tile and panels, Settings pickers, path-field rule, shots | U1 | `OnboardingAgentChoiceTests` (agy ready, signed out, not installed, check failed; Claude still preselected), `SystemSettingsWorkbenchPathTests`, `DesignShotsTests` scenes |
+| Onboarding tile and panels, Settings pickers, path-field rule, shots | U1 | `OnboardingAgentChoiceTests` (agy ready, signed out, not installed, check failed; Claude still preselected; `testContinueWritesBothKeysOrNeither`), `OnboardingGoalsModelTests` agy row, `ProviderSettingsTests.agyPathWritesAgentsKey`, `ProviderSettingsTests.pickerListsAgy`, `ProviderSettingsTests.savedLimitsShownForAgyWithQuota`, `SystemSettingsWorkbenchPathTests` agy cases, `DesignShotsTests` scenes |
 | Docs: feature note, guide pages, adding-a-harness lessons, PROJ-12 agy paragraph | U2 | `go test ./docs/guide`, inventory guard |
 
 ## Verification
@@ -304,4 +319,4 @@ Per task the inner loop: `go test ./internal/harness/agy` and the touched host p
 
 ## Non-goals
 
-- No ACP in workbench sessions (D5); no Slack Live (P7); no import of conversations Watchtower did not start; no `gemini` CLI module; no Qwen Code (D2); no change to Claude, Codex, Ollama or OpenCode rows, prompts, routing or UI.
+- No ACP in workbench sessions (D5); no Slack Live (P7); no import of conversations Watchtower did not start; no `gemini` CLI module; Qwen Code is deferred, not cancelled (D2); no change to Claude, Codex, Ollama or OpenCode rows, prompts, routing or UI.
