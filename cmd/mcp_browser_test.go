@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,26 +47,27 @@ func TestBrowserMCPFlags(t *testing.T) {
 
 // browserServerFixture is a workbench with one terminal session named by
 // the environment, and TMPDIR inside the test.
-func browserServerFixture(t *testing.T) (database *db.DB, wb, session int64, getenv func(string) string) {
+func browserServerFixture(t *testing.T) (database *db.DB, wb, session int64, getenv func(string) string, folder string) {
 	t.Helper()
 	database = openMCPTestDB(t)
 	t.Setenv("TMPDIR", t.TempDir())
-	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	folder = t.TempDir()
+	wb, err := database.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
 	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 't', '/tmp/acme', 'uuid')`, wb)
 	require.NoError(t, err)
 	session, err = res.LastInsertId()
 	require.NoError(t, err)
 	env := map[string]string{terminalSessionEnv: strconv.FormatInt(session, 10)}
-	return database, wb, session, func(k string) string { return env[k] }
+	return database, wb, session, func(k string) string { return env[k] }, folder
 }
 
 func TestBrowserMCPServeListsToolsAuditsAndCleansUp(t *testing.T) {
-	database, _, session, getenv := browserServerFixture(t)
+	database, _, session, getenv, cwd := browserServerFixture(t)
 	var stderr bytes.Buffer
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, st, &stderr) }()
+	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, cwd, st, &stderr) }()
 
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
 	require.NoError(t, err)
@@ -111,8 +113,9 @@ func TestBrowserMCPServeListsToolsAuditsAndCleansUp(t *testing.T) {
 // names; a session with no workbench, a gone session or garbage is none
 // (fix round 2, item 1).
 func TestBrowserSessionDerivesTheWorkbench(t *testing.T) {
-	database, wb, session, getenv := browserServerFixture(t)
-	gotSession, gotWB, err := browserSession(database, getenv)
+	database, wb, session, getenv, cwd := browserServerFixture(t)
+	ctx := context.Background()
+	gotSession, gotWB, err := browserSession(ctx, database, getenv, cwd)
 	require.NoError(t, err)
 	assert.Equal(t, session, gotSession)
 	assert.Equal(t, wb, gotWB)
@@ -122,45 +125,110 @@ func TestBrowserSessionDerivesTheWorkbench(t *testing.T) {
 	loose, err := res.LastInsertId()
 	require.NoError(t, err)
 	for _, v := range []string{"", "x", "-1", "999999", strconv.FormatInt(loose, 10)} {
-		gotSession, gotWB, err := browserSession(database, func(string) string { return v })
+		gotSession, gotWB, err := browserSession(ctx, database, func(string) string { return v }, cwd)
 		require.NoError(t, err, v)
 		assert.Zero(t, gotSession, v)
 		assert.Zero(t, gotWB, v)
 	}
 }
 
-// A session whose workbench is gone: the server still serves and every
-// tool gives the session refusal (fix round 2, item 1).
+// The session id is trusted only where the server runs inside one of its
+// workbench's live folders or at their place (a linked worktree's main
+// checkout): a nested claude in another workbench's checkout, a workspace
+// switched after registration (the id names a row of a workbench elsewhere)
+// or an unreadable cwd is no session (fix round 3, item 1).
+func TestBrowserSessionBoundToTheServersFolder(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	database, wb, session, getenv, folder := browserServerFixture(t)
+	ctx := context.Background()
+	repo := gitBranchRepo(t)
+	linked := gitWorktree(t, repo, "feature-a") // outside repo: only the place matches
+	_, err := database.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, ?, 1, 'owner', 'repo')`, wb, repo)
+	require.NoError(t, err)
+	removed := t.TempDir()
+	_, err = database.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name, removed_at)
+		VALUES (?, ?, 2, 'owner', 'gone', '2026-12-01T00:00:00Z')`, wb, removed)
+	require.NoError(t, err)
+	other := t.TempDir()
+	_, err = database.CreateWorkbench("other", other)
+	require.NoError(t, err)
+	sub := filepath.Join(folder, "pkg")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+
+	for _, tc := range []struct {
+		name, cwd string
+		trusted   bool
+	}{
+		{"the folder", folder, true},
+		{"under the folder", sub, true},
+		{"a second live folder", repo, true},
+		{"a linked worktree of that folder", linked, true},
+		{"a removed folder", removed, false},
+		{"another workbench's checkout", other, false},
+		{"anywhere else", t.TempDir(), false},
+		{"unreadable cwd", "", false},
+	} {
+		gotSession, gotWB, err := browserSession(ctx, database, getenv, tc.cwd)
+		require.NoError(t, err, tc.name)
+		if tc.trusted {
+			assert.Equal(t, session, gotSession, tc.name)
+			assert.Equal(t, wb, gotWB, tc.name)
+		} else {
+			assert.Zero(t, gotSession, tc.name)
+			assert.Zero(t, gotWB, tc.name)
+		}
+	}
+}
+
+// A session whose workbench is gone: the server still serves, every tool
+// stays listed and refuses with the session text, browser_close included
+// (fix round 2, item 1; fix round 3, item 4). The workbench row goes on one
+// dedicated connection with foreign keys off: the pragma is per connection
+// (fix round 3, item 6).
 func TestBrowserMCPServeSessionOfAGoneWorkbenchRefuses(t *testing.T) {
-	database, wb, _, getenv := browserServerFixture(t)
-	_, err := database.Exec(`PRAGMA foreign_keys = OFF`)
+	database, wb, _, getenv, cwd := browserServerFixture(t)
+	ctx := context.Background()
+	conn, err := database.Conn(ctx)
 	require.NoError(t, err)
-	_, err = database.Exec(`DELETE FROM projects WHERE id = ?`, wb)
+	_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`)
 	require.NoError(t, err)
+	_, err = conn.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, wb)
+	require.NoError(t, err)
+	_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	probes := 0
 	prev := browserRequirements
-	browserRequirements = func(context.Context) error { return nil }
+	browserRequirements = func(context.Context) error { probes++; return nil }
 	t.Cleanup(func() { browserRequirements = prev })
 	var stderr bytes.Buffer
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, st, &stderr) }()
-	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	go func() { done <- serveMCPBrowser(ctx, database, getenv, cwd, st, &stderr) }()
+	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
 	require.NoError(t, err)
-	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "browser_open",
-		Arguments: map[string]any{"domains": []string{"example.com"}, "reason": "docs"}})
+	list, err := cs.ListTools(ctx, nil)
 	require.NoError(t, err)
-	assert.True(t, res.IsError)
-	assert.Contains(t, textOf(res), "no terminal session")
+	require.Len(t, list.Tools, len(agentbrowser.ServerTools()), "the tools stay listed")
+	for _, tool := range list.Tools {
+		res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: tool.Name,
+			Arguments: map[string]any{"domains": []string{"example.com"}, "reason": "docs"}})
+		require.NoError(t, err, tool.Name)
+		assert.True(t, res.IsError, tool.Name)
+		assert.Contains(t, textOf(res), "no terminal session", tool.Name)
+	}
+	assert.Zero(t, probes, "no requirement probe without a session")
 	require.NoError(t, cs.Close())
 	require.NoError(t, <-done)
 	assert.Contains(t, stderr.String(), "the browser will not open")
 }
 
 // Without a session the server still serves; browser_open refuses with the
-// session text, and stderr says why. The requirements are the host's fake:
-// no login shell, node or Chrome probe runs (fix round 1, item 2).
+// session text before any requirement probe, and stderr says why (fix
+// round 1, item 2; fix round 3, item 4).
 func TestBrowserMCPServeWithoutASessionStillServes(t *testing.T) {
-	database, _, _, _ := browserServerFixture(t)
+	database, _, _, _, cwd := browserServerFixture(t)
 	checks := 0
 	prev := browserRequirements
 	browserRequirements = func(context.Context) error { checks++; return nil }
@@ -169,7 +237,7 @@ func TestBrowserMCPServeWithoutASessionStillServes(t *testing.T) {
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
 	noEnv := func(string) string { return "" }
-	go func() { done <- serveMCPBrowser(context.Background(), database, noEnv, st, &stderr) }()
+	go func() { done <- serveMCPBrowser(context.Background(), database, noEnv, cwd, st, &stderr) }()
 
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
 	require.NoError(t, err)
@@ -178,10 +246,10 @@ func TestBrowserMCPServeWithoutASessionStillServes(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, res.IsError, "browser_open refuses outside a terminal session")
 	assert.Contains(t, textOf(res), "no terminal session")
-	assert.Equal(t, 1, checks, "the requirements go through the host's seam")
+	assert.Zero(t, checks, "no requirement probe without a session")
 	require.NoError(t, cs.Close())
 	require.NoError(t, <-done)
-	assert.Contains(t, stderr.String(), "no live workbench session in "+terminalSessionEnv)
+	assert.Contains(t, stderr.String(), "no live workbench session for this folder in "+terminalSessionEnv)
 	assert.Contains(t, stderr.String(), "the browser will not open")
 }
 
@@ -218,7 +286,7 @@ func TestBrowserMCPFlagsRefusedBeforeTheDatabase(t *testing.T) {
 // is closed on the way out: its output dir goes (item 7). The fake hook
 // stands in for the signal.
 func TestBrowserMCPServeEndsOnShutdown(t *testing.T) {
-	database, _, _, getenv := browserServerFixture(t)
+	database, _, _, getenv, cwd := browserServerFixture(t)
 	var mu sync.Mutex
 	var signal context.CancelFunc
 	prev := mcpBrowserShutdown
@@ -232,7 +300,7 @@ func TestBrowserMCPServeEndsOnShutdown(t *testing.T) {
 	t.Cleanup(func() { mcpBrowserShutdown = prev })
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, st, &bytes.Buffer{}) }()
+	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, cwd, st, &bytes.Buffer{}) }()
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() })
@@ -261,7 +329,7 @@ func TestBrowserMCPServeEndsOnShutdown(t *testing.T) {
 // handler's ctx ends with the serve ctx, and the server closes (fix round 2,
 // item 5). The requirements fake blocks until its ctx ends.
 func TestBrowserMCPServeShutdownWithABlockedCall(t *testing.T) {
-	database, _, _, getenv := browserServerFixture(t)
+	database, _, _, getenv, cwd := browserServerFixture(t)
 	entered := make(chan struct{})
 	prevReq := browserRequirements
 	browserRequirements = func(ctx context.Context) error {
@@ -282,7 +350,7 @@ func TestBrowserMCPServeShutdownWithABlockedCall(t *testing.T) {
 	t.Cleanup(func() { mcpBrowserShutdown = prev })
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, st, &bytes.Buffer{}) }()
+	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, cwd, st, &bytes.Buffer{}) }()
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() })
@@ -302,11 +370,51 @@ func TestBrowserMCPServeShutdownWithABlockedCall(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "the server closed and its output dir went")
 }
 
+// The client leaving while a call is blocked in the browser ends the
+// serve too: the transport's read error ends the calls' ctx, the blocked
+// handler returns, Run returns and the server closes (fix round 3, item 5).
+func TestBrowserMCPServeClientGoneWithABlockedCall(t *testing.T) {
+	database, _, _, getenv, cwd := browserServerFixture(t)
+	entered := make(chan struct{})
+	prevReq := browserRequirements
+	browserRequirements = func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { browserRequirements = prevReq })
+	// Pipes, as stdio: the client's end closing is the server's EOF.
+	toServer, fromClient := io.Pipe()
+	toClient, fromServer := io.Pipe()
+	st := &mcpsdk.IOTransport{Reader: toServer, Writer: fromServer}
+	ct := &mcpsdk.IOTransport{Reader: toClient, Writer: fromClient}
+	t.Cleanup(func() { _ = toClient.Close(); _ = fromServer.Close() })
+	done := make(chan error, 1)
+	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, cwd, st, &bytes.Buffer{}) }()
+	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	require.NoError(t, err)
+	callCtx, cancelCall := context.WithCancel(context.Background())
+	t.Cleanup(cancelCall)
+	go func() {
+		_, _ = cs.CallTool(callCtx, &mcpsdk.CallToolParams{Name: "browser_open",
+			Arguments: map[string]any{"domains": []string{"example.com"}, "reason": "docs"}})
+	}()
+	<-entered
+	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), fsutil.BrowserOutDirPrefix+"*"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+
+	require.NoError(t, fromClient.Close()) // the client is gone: EOF
+	<-done
+	_, err = os.Stat(dirs[0])
+	assert.True(t, os.IsNotExist(err), "the server closed and its output dir went")
+}
+
 func TestBrowserMCPServeNonObjectArgumentsAreAnError(t *testing.T) {
-	database, _, _, getenv := browserServerFixture(t)
+	database, _, _, getenv, cwd := browserServerFixture(t)
 	st, ct := mcpsdk.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, st, &bytes.Buffer{}) }()
+	go func() { done <- serveMCPBrowser(context.Background(), database, getenv, cwd, st, &bytes.Buffer{}) }()
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
 	require.NoError(t, err)
 	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "browser_close", Arguments: []string{"x"}})

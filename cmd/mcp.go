@@ -698,7 +698,10 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		if err := database.SetBusyTimeout(ownerWriteBusyTimeout); err != nil {
 			return err
 		}
-		return serveMCPBrowser(cmd.Context(), database, os.Getenv, &mcpsdk.StdioTransport{}, mcpStderr)
+		// The session is trusted only for the folder the server runs in;
+		// an unreadable cwd is none.
+		cwd, _ := os.Getwd()
+		return serveMCPBrowser(cmd.Context(), database, os.Getenv, cwd, &mcpsdk.StdioTransport{}, mcpStderr)
 	}
 
 	opts := []internalmcp.ServerOption{

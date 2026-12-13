@@ -89,6 +89,12 @@ var (
 // observe and fail it.
 var workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error { return nil }
 
+// workbenchRemoveDeletedBrowser is the browser step of a workbench delete
+// for one of its folders (removeWorkbenchBrowser with wholeWorkbench), the
+// sibling of workbenchRemoveInstall: integrate.go's init points it at the
+// real one; a package var so tests stand in for it.
+var workbenchRemoveDeletedBrowser = func(context.Context, *config.Config, *db.Workbench) error { return nil }
+
 func init() {
 	workbenchCreateCmd.Flags().StringVar(&workbenchCreateFlagFolder, "folder", "", "workbench folder (required; symlinks are resolved)")
 	workbenchCreateCmd.Flags().StringVar(&workbenchCreateFlagName, "name", "", "workbench name (default: the folder's base name)")

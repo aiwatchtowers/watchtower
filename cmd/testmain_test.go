@@ -70,6 +70,10 @@ func TestMain(m *testing.M) {
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.
 	aiconsenttest.AllowByDefault()
+	// No cmd test runs the real claude or codex through the workbench
+	// install/removal runner: a test that needs them sets its own fake;
+	// one that forgets gets this error instead of the machine's CLI.
+	workbenchCommandRunner = refuseAgentCLIRunner
 	// The `ai session --listen` stand-in (sync stop's chat tests).
 	if os.Getenv(listenstub.Env) == "1" {
 		listenstub.Main()
@@ -308,4 +312,13 @@ func removeTestHome(home string) error {
 		names = append(names, e.Name())
 	}
 	return fmt.Errorf("%s still holds %v (%v)", home, names, err)
+}
+
+// refuseAgentCLIRunner is the package's default workbenchCommandRunner under
+// test: claude and codex are refused, anything else (git) runs.
+func refuseAgentCLIRunner(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if base := filepath.Base(name); base == "claude" || base == "codex" {
+		return nil, fmt.Errorf("a cmd test ran the real %s %v: set a fake workbenchCommandRunner", base, args)
+	}
+	return execCommandRunner(ctx, dir, name, args...)
 }

@@ -231,6 +231,10 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	var res *mcp.CallToolResult
 	var askID int64
 	switch {
+	case s.cfg.SessionID == 0:
+		// No trusted session: every tool refuses, browser_close too (no
+		// grant can exist without one).
+		res = toolError(noSessionText)
 	case noteErr && name != toolLogin && name != toolClose:
 		// A sign-in that failed (its login not saved, the browser not
 		// reloaded) fails this call, before its action: the agent learns
@@ -267,6 +271,10 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	return res
 }
 
+// noSessionText is every tool's result without a trusted terminal session.
+const noSessionText = "no terminal session for this folder: the browser runs only inside a Watchtower workbench session, " +
+	"in one of that workbench's folders"
+
 // shuttingDown is a call's result once Close ran, audited as failed.
 func (s *Server) shuttingDown(tool string, args map[string]any) *mcp.CallToolResult {
 	res := toolError("the browser server is shutting down")
@@ -282,9 +290,6 @@ func (s *Server) open(ctx context.Context, args map[string]any) (*mcp.CallToolRe
 	}
 	if err := s.requirements(ctx); err != nil {
 		return toolError("the browser cannot run on this Mac: " + err.Error()), 0
-	}
-	if s.cfg.SessionID == 0 {
-		return toolError("no terminal session to ask the owner from; the browser runs only inside a Watchtower session"), 0
 	}
 	g, ok, err := s.pendingGrant(ctx)
 	if err != nil {

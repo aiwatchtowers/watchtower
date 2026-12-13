@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -248,6 +249,7 @@ func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 		place, on, err := devpack.BrowserRegistered(cmd.Context(), o)
 		switch {
 		case err != nil:
+			fmt.Fprintf(out, "%s: unknown (%v)\n", cmp.Or(place, o.Folder), err)
 			errs = append(errs, fmt.Errorf("%s: %w", o.Folder, err))
 		case on:
 			fmt.Fprintf(out, "%s: registered\n", place)

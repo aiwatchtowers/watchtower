@@ -51,7 +51,8 @@ Worktrees of one repository share one browser registration. Turning it on for on
 - **The agent has no browser tools.** Run `watchtower browser status --workbench N`. A folder that says "not registered" needs `enable`. A session started before `enable` needs a restart.
 - **"need Node.js 20 or newer" or "need Google Chrome".** Install what the error names; `status` lists every missing one.
 - **`enable` refuses under an AI agent.** Only you turn the browser on: run the command from a plain Terminal, not from an agent session.
-- **The browser went off for a workbench nobody disabled.** Another workbench in the same repository ran `disable`. Run `enable` again.
+- **The browser went off for a workbench nobody disabled.** Another workbench in the same repository ran `disable`, or removed its folder in another workspace. Run `enable` again.
+- **Every browser tool says "no terminal session for this folder".** The agent runs outside the workbench's folders, or in another workspace than the session's. Start the session from the workbench, in one of its folders.
 - **`enable` says the `claude` command is missing.** It prints the command to run yourself in that folder.
 - **The agent says it waits for an ask.** Answer the ask on the Mac or the phone.
 - **A site shows a login page after a cookie import.** Some sites reject copied cookies. Let the agent open the sign-in window and sign in there.

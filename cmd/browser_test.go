@@ -24,15 +24,18 @@ import (
 // browserClaude is a claude CLI fake keeping local-scope servers per folder
 // (a linked worktree's under its main checkout, like the real CLI).
 type browserClaude struct {
-	mu      sync.Mutex
-	servers map[string]map[string][]string
-	missing bool
-	failAdd string // a folder whose add fails
+	mu        sync.Mutex
+	servers   map[string]map[string][]string
+	missing   bool
+	getBroken bool   // `mcp get` of an absent server fails with other text
+	failAdd   string // a folder whose add fails
+	runs      int
 }
 
 func (f *browserClaude) run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.runs++
 	if f.missing {
 		return nil, fmt.Errorf("exec: %q: %w", name, exec.ErrNotFound)
 	}
@@ -51,7 +54,10 @@ func (f *browserClaude) run(_ context.Context, dir, name string, args ...string)
 		if _, ok := in[args[2]]; ok {
 			return nil, nil
 		}
-		return nil, devpack.ErrCommandExit
+		if f.getBroken {
+			return []byte("Error: config file is not valid JSON"), devpack.ErrCommandExit
+		}
+		return []byte(`No MCP server named "` + args[2] + `".`), devpack.ErrCommandExit
 	case "add":
 		if dir == f.failAdd {
 			return []byte("disk full"), devpack.ErrCommandExit
@@ -193,6 +199,26 @@ func TestBrowserStatusNamesMissingRequirements(t *testing.T) {
 	assert.Contains(t, out, folder+": not registered")
 	assert.Contains(t, out, "need Node.js 20 or newer")
 	assert.Contains(t, out, "need Google Chrome")
+}
+
+// A failed `mcp get` that is not the CLI's not-found answer is no
+// "not registered": status says unknown with the error and fails, disable
+// and the uninstall path fail (fix round 3, item 3).
+func TestBrowserUnreadableRegistrationIsAnError(t *testing.T) {
+	database, wb, folder, f := browserCLIFixture(t)
+	f.getBroken = true
+	id := strconv.FormatInt(wb, 10)
+	out, err := runBrowserCmd(t, "status", "--workbench", id)
+	require.Error(t, err)
+	assert.Contains(t, out, folder+": unknown")
+	assert.NotContains(t, out, "not registered")
+	_, err = runBrowserCmd(t, "disable", "--workbench", id)
+	require.ErrorContains(t, err, "not valid JSON")
+	w, err := database.GetWorkbench(wb)
+	require.NoError(t, err)
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	require.ErrorContains(t, removeWorkbenchBrowser(context.Background(), cfg, w, false), "not valid JSON")
 }
 
 func TestBrowserLogPrintsAuditRowsOnly(t *testing.T) {

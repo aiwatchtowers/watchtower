@@ -181,7 +181,7 @@ func removeDeletedWorkbenchBrowser(ctx context.Context, stderr io.Writer, cfg *c
 	for _, path := range paths {
 		in := *p
 		in.FolderPath = path
-		if err := removeWorkbenchBrowser(ctx, cfg, &in, true); err != nil {
+		if err := workbenchRemoveDeletedBrowser(ctx, cfg, &in); err != nil {
 			fmt.Fprintf(stderr, "warning: removing the agent browser's registration for %s failed: %v (the delete continues)\n", path, err)
 			errs = append(errs, err)
 		}

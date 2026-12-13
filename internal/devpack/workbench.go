@@ -688,7 +688,9 @@ func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, serve
 }
 
 // mcpRegistered asks `claude mcp get` in the folder: exit 0 means
-// registered, a non-zero exit means not registered. `mcp get` health-checks
+// registered; a non-zero exit with the CLI's not-found text
+// (mcpNotFoundTexts) means not registered, any other failure is an error,
+// never "absent". `mcp get` health-checks
 // the server, so it loads settings: --setting-sources project,local skips the
 // user-level ones (the TCC isolation of every claude run of ours) and still
 // sees the local-scope registration; "" would hide it.
@@ -699,11 +701,25 @@ func mcpRegistered(ctx context.Context, o WorkbenchInstallOptions, server string
 		return true, nil
 	case errors.Is(err, exec.ErrNotFound):
 		return false, ErrClaudeNotFound
-	case errors.Is(err, ErrCommandExit):
+	case errors.Is(err, ErrCommandExit) && mcpNotFound(out):
 		return false, nil
 	default:
 		return false, fmt.Errorf("claude mcp get %s: %w: %s", server, err, bytes.TrimSpace(out))
 	}
+}
+
+// mcpNotFoundTexts are what `claude mcp get` prints for a server it does
+// not have: today's CLI ("No MCP server named \"x\""), and the older
+// wording.
+var mcpNotFoundTexts = []string{"No MCP server named ", "No MCP server found with name"}
+
+func mcpNotFound(out []byte) bool {
+	for _, t := range mcpNotFoundTexts {
+		if bytes.Contains(out, []byte(t)) {
+			return true
+		}
+	}
+	return false
 }
 
 // goneExcludeLines are those of lines whose path no longer exists. A

@@ -182,6 +182,43 @@ func TestBrowserMCP_DisableWhenAbsentIsNoOp(t *testing.T) {
 	}
 }
 
+// Only the CLI's not-found text is "absent": any other failed `mcp get`
+// (a broken config, a crash) is an error that status and uninstall report,
+// never a silent "not registered" (fix round 3, item 3).
+func TestBrowserMCP_OnlyNotFoundIsAbsent(t *testing.T) {
+	folder := t.TempDir()
+	for _, tc := range []struct {
+		out    string
+		absent bool
+	}{
+		{`No MCP server named "watchtower-browser". Configured servers: none`, true},
+		{"No MCP server found with name: watchtower-browser", true},
+		{"Error: config file is not valid JSON", false},
+		{"", false},
+	} {
+		var calls [][]string
+		o := BrowserOptions{WorkbenchInstallOptions: WorkbenchInstallOptions{WorkbenchID: 1, Folder: folder, Bin: "/tmp/acme/watchtower",
+			Run: func(_ context.Context, _, _ string, args ...string) ([]byte, error) {
+				calls = append(calls, args)
+				return []byte(tc.out), ErrCommandExit
+			}}}
+		_, on, err := BrowserRegistered(context.Background(), o)
+		_, removed, uerr := UnregisterBrowserMCP(context.Background(), o)
+		assert.False(t, on, tc.out)
+		assert.False(t, removed, tc.out)
+		if tc.absent {
+			assert.NoError(t, err, tc.out)
+			assert.NoError(t, uerr, tc.out)
+		} else {
+			assert.ErrorIs(t, err, ErrCommandExit, tc.out)
+			assert.ErrorIs(t, uerr, ErrCommandExit, tc.out)
+		}
+		for _, c := range calls {
+			assert.NotContains(t, c, "remove", tc.out)
+		}
+	}
+}
+
 func TestBrowserMCP_ClaudeMissingNamesTheManualCommand(t *testing.T) {
 	folder := t.TempDir()
 	f := newServerClaude(t)

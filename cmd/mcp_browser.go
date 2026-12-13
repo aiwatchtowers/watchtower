@@ -8,16 +8,19 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"watchtower/internal/agentbrowser"
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 )
 
@@ -57,9 +60,15 @@ func checkMCPBrowserFlags(changed []string) error {
 }
 
 // browserSession is the terminal session the environment names and its
-// workbench; unset, garbage, a gone row, a session with no workbench or
-// whose workbench is gone is 0, 0 with no error. A failed read is the error.
-func browserSession(d *db.DB, getenv func(string) string) (sessionID, workbenchID int64, err error) {
+// workbench, trusted only when cwd (the server's working directory) lies
+// inside one of that workbench's live folders, or at the same place
+// (devpack.BrowserPlace: a linked worktree's main checkout). The session id
+// is an environment variable: a workspace switched after registration, two
+// workspaces at one checkout, or a nested claude started in another
+// workbench's checkout would otherwise act for the wrong session. Unset,
+// garbage, a gone row, a session with no workbench, a gone workbench or a
+// cwd elsewhere is 0, 0 with no error. A failed read is the error.
+func browserSession(ctx context.Context, d *db.DB, getenv func(string) string, cwd string) (sessionID, workbenchID int64, err error) {
 	id, perr := strconv.ParseInt(strings.TrimSpace(getenv(terminalSessionEnv)), 10, 64)
 	if perr != nil || id <= 0 {
 		return 0, 0, nil //nolint:nilerr // garbage in the environment names no session
@@ -74,12 +83,42 @@ func browserSession(d *db.DB, getenv func(string) string) (sessionID, workbenchI
 	if !s.WorkbenchID.Valid || s.WorkbenchID.Int64 <= 0 {
 		return 0, 0, nil
 	}
-	if _, err := d.GetWorkbench(s.WorkbenchID.Int64); errors.Is(err, db.ErrWorkbenchNotFound) {
+	w, err := d.GetWorkbench(s.WorkbenchID.Int64)
+	if errors.Is(err, db.ErrWorkbenchNotFound) {
 		return 0, 0, nil
 	} else if err != nil {
 		return 0, 0, err
 	}
-	return id, s.WorkbenchID.Int64, nil
+	rows, err := d.WorkbenchFolders(ctx, w.ID, false)
+	if err != nil {
+		return 0, 0, err
+	}
+	folders := []string{w.FolderPath}
+	if len(rows) > 0 {
+		folders = folders[:0]
+		for _, r := range rows {
+			folders = append(folders, r.FolderPath)
+		}
+	}
+	if cwd == "" {
+		return 0, 0, nil
+	}
+	cwdKey, placeKey := folderKey(cwd), folderKey(devpack.BrowserPlace(cwd))
+	for _, f := range folders {
+		if pathWithin(cwdKey, folderKey(f)) || pathWithin(placeKey, folderKey(devpack.BrowserPlace(f))) {
+			return id, w.ID, nil
+		}
+	}
+	return 0, 0, nil
+}
+
+// folderKey is a path for a containment check: symlinks resolved, case
+// folded (folder paths compare case-insensitively, as the folder rows do).
+func folderKey(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return strings.ToLower(filepath.Clean(p))
 }
 
 // mcpBrowserShutdown is the serve context's signal hook: SIGINT/SIGTERM
@@ -98,17 +137,17 @@ var mcpBrowserShutdown = func(ctx context.Context) (context.Context, context.Can
 // killed server's is swept at the next process start. The browser server
 // is closed (grant ended, browser stopped, sign-in ask withdrawn) before
 // this returns, so the caller closes the database only after it.
-func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) string, t mcpsdk.Transport, stderr io.Writer) error {
+func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) string, cwd string, t mcpsdk.Transport, stderr io.Writer) error {
 	ctx, stop := mcpBrowserShutdown(ctx)
 	defer stop()
-	// No session: the server still starts; browser_open refuses without one.
-	sessionID, workbenchID, err := browserSession(database, getenv)
+	// No session: the server still starts; every tool refuses without one.
+	sessionID, workbenchID, err := browserSession(ctx, database, getenv, cwd)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "watchtower: reading terminal session %s: %v; the browser will not open\n",
 			strings.TrimSpace(getenv(terminalSessionEnv)), err)
 	case sessionID == 0:
-		fmt.Fprintf(stderr, "watchtower: no live workbench session in %s; the browser will not open\n", terminalSessionEnv)
+		fmt.Fprintf(stderr, "watchtower: no live workbench session for this folder in %s; the browser will not open\n", terminalSessionEnv)
 	}
 	dir, err := os.MkdirTemp("", fsutil.BrowserOutDirPrefix+"*")
 	if err != nil {
@@ -136,8 +175,11 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 	// The SDK detaches a handler's ctx from Run's (jsonrpc2 notDone) and its
 	// Close waits for in-flight handlers, so a call blocked in the browser
 	// would keep Run, and srv.Close below, from ever running after a
-	// shutdown: each handler's ctx also ends with the serve ctx.
-	serveCtx := ctx
+	// shutdown or the client leaving: each handler's ctx also ends with
+	// callsCtx, which ends with the serve ctx and on the transport's first
+	// read error (the client gone).
+	callsCtx, endCalls := context.WithCancel(ctx)
+	defer endCalls()
 	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower-browser", Title: "Watchtower agent browser", Version: Version}, nil)
 	for _, tool := range agentbrowser.ServerTools() {
 		name := tool.Name
@@ -150,12 +192,40 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 			}
 			hctx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			stopAfter := context.AfterFunc(serveCtx, cancel)
+			stopAfter := context.AfterFunc(callsCtx, cancel)
 			defer stopAfter()
 			return srv.Call(hctx, name, args), nil
 		})
 	}
-	return s.Run(ctx, t)
+	return s.Run(ctx, readEndTransport{Transport: t, end: endCalls})
+}
+
+// readEndTransport calls end on its connection's first read error: the
+// client closed the stream (EOF) or it broke.
+type readEndTransport struct {
+	mcpsdk.Transport
+	end context.CancelFunc
+}
+
+func (t readEndTransport) Connect(ctx context.Context) (mcpsdk.Connection, error) {
+	c, err := t.Transport.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return readEndConn{Connection: c, end: t.end}, nil
+}
+
+type readEndConn struct {
+	mcpsdk.Connection
+	end context.CancelFunc
+}
+
+func (c readEndConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	m, err := c.Connection.Read(ctx)
+	if err != nil {
+		c.end()
+	}
+	return m, err
 }
 
 // browserToolArgs reads a tool call's arguments as a JSON object; absent
