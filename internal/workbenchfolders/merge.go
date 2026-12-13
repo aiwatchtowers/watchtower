@@ -129,6 +129,10 @@ var mergeTables = []mergeTable{
 	// the surviving bench first (stricterWatchmanSettings), so its row stays;
 	// a lone review left to Watchman is gone by now.
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
+	// Worktree cleanup cache folders (00233): B's rows move; on a path both
+	// store (without case) the surviving bench's row stays. The stricter
+	// cleanup mode was written onto it first (stricterWorktreeCleanup).
+	{table: "workbench_cache_folders", column: "workbench_id", op: opDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
 	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
@@ -236,6 +240,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 		if err := stricterWatchmanSettings(ctx, tx, from, into); err != nil {
 			return fmt.Errorf("merging the Watchman settings of workbench %d: %w", from, err)
 		}
+		if err := stricterWorktreeCleanup(ctx, tx, from, into); err != nil {
+			return fmt.Errorf("merging the worktree cleanup mode of workbench %d: %w", from, err)
+		}
 		for _, t := range mergeTables {
 			if mergeStepHook != nil {
 				if err := mergeStepHook(t.table); err != nil {
@@ -337,6 +344,20 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 		}
 	}
 	return nil
+}
+
+// stricterWorktreeCleanup writes from's worktree cleanup mode onto into when
+// it removes less (leave > caches_only > remove_merged, NULL read as
+// remove_merged): a merge never lets the cleanup remove more than either
+// bench allowed. A merge is not a save, so updated_at stays.
+func stricterWorktreeCleanup(ctx context.Context, tx *sql.Tx, from, into int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE projects
+		SET worktree_cleanup = (SELECT f.worktree_cleanup FROM projects f WHERE f.id = ?1)
+		WHERE id = ?2
+			AND (SELECT CASE f.worktree_cleanup WHEN 'leave' THEN 2 WHEN 'caches_only' THEN 1 ELSE 0 END
+				FROM projects f WHERE f.id = ?1)
+			> CASE worktree_cleanup WHEN 'leave' THEN 2 WHEN 'caches_only' THEN 1 ELSE 0 END`, from, into)
+	return err //nolint:wrapcheck // Merge names the step
 }
 
 // run applies t to the merged bench's rows.

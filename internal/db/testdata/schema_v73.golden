@@ -4134,7 +4134,7 @@ table	workbench_cache_folders
 CREATE TABLE workbench_cache_folders (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
 workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-path TEXT NOT NULL, -- added: relative path; off: a cacheKinds name
+path TEXT NOT NULL COLLATE NOCASE, -- added: relative path; off: a cacheKinds name (NOCASE: APFS)
 state TEXT NOT NULL CHECK (state IN ('added','off')),
 added_by TEXT NOT NULL CHECK (added_by IN ('owner','agent')),
 session_label TEXT NULL, -- agent rows: the session's title when it was added

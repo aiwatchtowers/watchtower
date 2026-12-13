@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -114,9 +115,105 @@ func TestWorktreeCleanup_FailedWriteLeavesTheOldValue(t *testing.T) {
 	require.Error(t, d.SetCacheKindOff(cancelled, wb, "node_modules", false))
 	require.Error(t, d.SetCacheKindOff(cancelled, wb, "target", true))
 
+	// Failures inside the add's transaction, after BEGIN: the CHECK on
+	// added_by, and the FK of an unknown workbench.
+	_, _, err = d.AddCacheFolder(ctx, wb, CacheFolderRow{Path: ".bad", State: CacheFolderAdded, AddedBy: "maybe"})
+	require.Error(t, err, "the CHECK refuses an unknown writer")
+	_, _, err = d.AddCacheFolder(ctx, wb+100, CacheFolderRow{Path: ".bad", State: CacheFolderAdded, AddedBy: CacheAddedByOwner})
+	require.Error(t, err, "the FK refuses an unknown workbench")
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM workbench_cache_folders WHERE path = '.bad'`).Scan(&n))
+	assert.Zero(t, n, "a failed add leaves no row")
+
 	after, err := d.WorktreeCleanup(ctx, wb)
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "failed writes leave the mode and the rows as they were")
+}
+
+func TestCacheFolders_PathIgnoresCase(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb := newCleanupWorkbench(t, d)
+	_, _, err := d.AddCacheFolder(ctx, wb, CacheFolderRow{Path: ".cache", State: CacheFolderAdded, AddedBy: CacheAddedByAgent})
+	require.NoError(t, err)
+
+	stored, existed, err := d.AddCacheFolder(ctx, wb, CacheFolderRow{Path: ".Cache", State: CacheFolderAdded, AddedBy: CacheAddedByOwner})
+	require.NoError(t, err)
+	assert.True(t, existed, ".Cache is the same folder as .cache on APFS")
+	assert.Equal(t, ".cache", stored.Path)
+	assert.Equal(t, CacheAddedByAgent, stored.AddedBy)
+
+	removed, err := d.RemoveCacheFolder(ctx, wb, ".CACHE", true)
+	require.NoError(t, err)
+	assert.True(t, removed, "remove matches without case too")
+}
+
+func TestCacheFolders_AddRefusesAnOffRow(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb := newCleanupWorkbench(t, d)
+	for _, state := range []string{CacheFolderOff, "", "maybe"} {
+		_, _, err := d.AddCacheFolder(ctx, wb, CacheFolderRow{Path: "node_modules", State: state, AddedBy: CacheAddedByAgent})
+		require.Error(t, err, "state %q", state)
+	}
+	s, err := d.WorktreeCleanup(ctx, wb)
+	require.NoError(t, err)
+	assert.Empty(t, s.Rows, "the add path never switches a kind off")
+}
+
+// TestWorktreeCleanup_ReadIsOneSnapshot: a second handle (another process)
+// flips the mode and a row together in one transaction while this handle
+// reads; every read sees both halves of a flip or neither.
+func TestWorktreeCleanup_ReadIsOneSnapshot(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "snapshot.db")
+	reader, err := Open(path)
+	require.NoError(t, err)
+	defer reader.Close()
+	writer, err := Open(path)
+	require.NoError(t, err)
+	defer writer.Close()
+	ctx := context.Background()
+	wb := newCleanupWorkbench(t, writer)
+
+	done := make(chan error, 1)
+	go func() {
+		for i := range 100 {
+			err := writer.WithTx(func(tx *sql.Tx) error {
+				if i%2 == 0 {
+					if _, err := tx.Exec(`UPDATE projects SET worktree_cleanup = 'leave' WHERE id = ?`, wb); err != nil {
+						return err
+					}
+					_, err := tx.Exec(`INSERT INTO workbench_cache_folders (workbench_id, path, state, added_by)
+						VALUES (?, '.flip', 'added', 'owner')`, wb)
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE projects SET worktree_cleanup = NULL WHERE id = ?`, wb); err != nil {
+					return err
+				}
+				_, err := tx.Exec(`DELETE FROM workbench_cache_folders WHERE workbench_id = ?`, wb)
+				return err
+			})
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			return
+		default:
+		}
+		s, err := reader.WorktreeCleanup(ctx, wb)
+		require.NoError(t, err)
+		assert.Equal(t, s.Mode == CleanupLeave, len(s.Rows) == 1, "mode and rows come from one snapshot")
+	}
 }
 
 func TestCacheFolders_AddKeepsTheFirstWriter(t *testing.T) {

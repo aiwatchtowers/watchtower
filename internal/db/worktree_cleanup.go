@@ -62,11 +62,28 @@ type WorktreeCleanupSettings struct {
 }
 
 // WorktreeCleanup reads workbench wbID's cleanup mode (NULL read as
-// CleanupRemoveMerged) and its cache folder rows, oldest first.
-// ErrWorkbenchNotFound when the workbench does not exist.
+// CleanupRemoveMerged) and its cache folder rows, oldest first, in one
+// read-only snapshot, so a write committing meanwhile is seen whole or not at
+// all. ErrWorkbenchNotFound when the workbench does not exist.
 func (db *DB) WorktreeCleanup(ctx context.Context, wbID int64) (WorktreeCleanupSettings, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return WorktreeCleanupSettings{}, fmt.Errorf("reading workbench %d worktree cleanup: %w", wbID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	out, err := readWorktreeCleanup(ctx, tx, wbID)
+	if err != nil {
+		return WorktreeCleanupSettings{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return WorktreeCleanupSettings{}, fmt.Errorf("reading workbench %d worktree cleanup: %w", wbID, err)
+	}
+	return out, nil
+}
+
+func readWorktreeCleanup(ctx context.Context, tx *sql.Tx, wbID int64) (WorktreeCleanupSettings, error) {
 	var mode sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT worktree_cleanup FROM projects WHERE id = ?`, wbID).Scan(&mode)
+	err := tx.QueryRowContext(ctx, `SELECT worktree_cleanup FROM projects WHERE id = ?`, wbID).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorktreeCleanupSettings{}, fmt.Errorf("workbench %d: %w", wbID, ErrWorkbenchNotFound)
 	}
@@ -77,7 +94,7 @@ func (db *DB) WorktreeCleanup(ctx context.Context, wbID int64) (WorktreeCleanupS
 	if !mode.Valid {
 		out.Mode = CleanupRemoveMerged
 	}
-	rows, err := db.QueryContext(ctx, `SELECT path, state, added_by, session_label, created_at
+	rows, err := tx.QueryContext(ctx, `SELECT path, state, added_by, session_label, created_at
 		FROM workbench_cache_folders WHERE workbench_id = ? ORDER BY created_at, id`, wbID)
 	if err != nil {
 		return WorktreeCleanupSettings{}, fmt.Errorf("reading workbench %d cache folders: %w", wbID, err)
@@ -117,7 +134,13 @@ func (db *DB) SetWorktreeCleanupMode(ctx context.Context, wbID int64, m Worktree
 // row.CreatedAt takes the column default (now). The insert and its read back
 // share one short write transaction, so a concurrent remove of the same path
 // cannot fall between them. The caller validates the path first, outside it.
+// Only an added row goes in here: a kind is switched off by SetCacheKindOff.
+// Paths compare without case (APFS), so ".Cache" finds ".cache".
 func (db *DB) AddCacheFolder(ctx context.Context, wbID int64, row CacheFolderRow) (stored CacheFolderRow, existed bool, err error) {
+	if row.State != CacheFolderAdded {
+		return CacheFolderRow{}, false, fmt.Errorf("adding cache folder %q: state %q, want %q (SetCacheKindOff switches a kind off)",
+			row.Path, row.State, CacheFolderAdded)
+	}
 	var created sql.NullString
 	if !row.CreatedAt.IsZero() {
 		created = sql.NullString{String: row.CreatedAt.UTC().Format(cacheFolderStampLayout), Valid: true}
