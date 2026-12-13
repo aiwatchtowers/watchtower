@@ -79,6 +79,7 @@ var cliExcludedCommands = map[string]string{
 	"targets note list":            "the owner's own notes",
 	"tools call":                   "reads through the registry gate, which budgets and logs each call",
 	"chat-rules list":              "the owner's own Allow always rules (settings), not synced content",
+	"workbench claim list":         "the session agents' own coordination keys, notes and titles, no synced company data",
 	"browser log":                  "the agent browser's own audit rows (tool, host, bytes, ok), no synced content",
 }
 
@@ -498,6 +499,8 @@ var cliNoContentCommands = map[string]bool{
 	"workbench list":                   true,
 	"workbench merge":                  true, // folder paths and names, counts
 	"workbench message dismiss":        true, // prints an id only
+	"workbench claim release":          true, // prints the agent-chosen key and a state only
+	"workbench claim take":             true, // prints the agent-chosen key and a state only
 	"workbench message send":           true, // prints an id and a state only
 	"workbench methodology":            true,
 	"workbench outside-touch":          true, // hook: prints a repository root of the owner's, never content
