@@ -70,7 +70,7 @@ func (s *Server) login(ctx context.Context, args map[string]any) (*mcp.CallToolR
 		b.Stop()
 		return toolError(msg + "; the window was closed and no ask was filed"), g.askID
 	}
-	if ctx.Err() != nil { // Close ran: no ask after it
+	if s.life.Err() != nil || ctx.Err() != nil { // Close ran (or the call ended): no ask after it
 		b.Stop()
 		return toolError("the browser server is shutting down"), g.askID
 	}
@@ -132,7 +132,7 @@ func (s *Server) openSigninPage(ctx context.Context, b browser, domain string, g
 		}
 	}
 	if current < 0 || !grantPage(urls[current], g.domains) {
-		return "the sign-in window shows no page of " + domain + " (nothing loaded)"
+		return "the sign-in window shows no page inside the granted domains (nothing loaded)"
 	}
 	return ""
 }

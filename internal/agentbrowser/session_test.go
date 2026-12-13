@@ -1215,6 +1215,7 @@ func TestSigninAskOnlyForALoadedPage(t *testing.T) {
 	res := ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
 	require.True(t, res.IsError)
 	assert.Contains(t, resultText(res), "no ask was filed")
+	assert.Contains(t, resultText(res), "shows no page inside the granted domains")
 	assert.Equal(t, 1, ts.count(t, "owner_asks"))
 	assert.True(t, (*launches)[1].stopped.Load())
 	assert.Nil(t, ts.signin)
@@ -1302,6 +1303,27 @@ func TestLoginAtCloseLeavesNoOpenAsk(t *testing.T) {
 		assert.Equal(t, 1, ts.count(t, "owner_asks"), "no sign-in ask filed")
 		assert.True(t, (*launches)[1].stopped.Load())
 	})
+	t.Run("lifetime ended, call context still alive", func(t *testing.T) {
+		// The call's own ctx follows the lifetime only through an
+		// asynchronous AfterFunc: login reads the lifetime itself, so no
+		// ask can be filed in that gap.
+		ts := newTestServer(t, nil)
+		launches := fakeLaunches(t, ts, func(n int, fb *fakeBrowser) {
+			if n == 1 {
+				fb.onCall = func(tool string) {
+					if tool == "browser_tabs" {
+						ts.stopLife()
+					}
+				}
+			}
+		})
+		ts.grant(t, optNone, "example.com")
+		res, _ := ts.login(context.Background(), map[string]any{"domain": "example.com"})
+		require.True(t, res.IsError)
+		assert.Contains(t, resultText(res), "shutting down")
+		assert.Equal(t, 1, ts.count(t, "owner_asks"), "no sign-in ask filed")
+		assert.True(t, (*launches)[1].stopped.Load())
+	})
 	t.Run("during the ask", func(t *testing.T) {
 		ts := newTestServer(t, nil)
 		launches := fakeLaunches(t, ts)
@@ -1318,4 +1340,33 @@ func TestLoginAtCloseLeavesNoOpenAsk(t *testing.T) {
 		assert.True(t, (*launches)[1].stopped.Load())
 		assert.Nil(t, ts.signin)
 	})
+}
+
+// Round 3, item 1: browser_close after a failed sign-in is not refused:
+// the teardown runs and its result carries the failure, once.
+func TestCloseAfterSigninFailureStillCloses(t *testing.T) {
+	ts := newTestServer(t, nil)
+	launches := fakeLaunches(t, ts)
+	id := ts.grant(t, optNone, "example.com")
+	ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
+	ts.answer(t, ts.lastAsk(t), signinDone)
+	_, err := ts.d.Exec(`CREATE TRIGGER no_logins BEFORE INSERT ON browser_logins BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+	res := ts.call(t, toolClose, map[string]any{"save_logins": false})
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "not saved")
+	assert.NotContains(t, resultText(res), "not run")
+	assert.True(t, ts.ended(t, id), "the grant was not ended")
+	assert.Nil(t, ts.current())
+	for _, fb := range *launches {
+		assert.True(t, fb.stopped.Load())
+	}
+	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
+	require.NoError(t, err)
+	last := rows[len(rows)-1]
+	assert.Equal(t, toolClose, last.Tool)
+	assert.False(t, last.OK)
+
+	res = ts.call(t, toolClose, nil)
+	assert.NotContains(t, resultText(res), "not saved", "reported once")
 }

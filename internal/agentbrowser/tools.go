@@ -235,8 +235,9 @@ func newTool(name, desc string, properties props, required []string, h handler) 
 					return off, nil
 				}
 			}
-			if refused {
-				// A refusal (a dialog cut the call short, a page error)
+			if refused || (res != nil && res.IsError) {
+				// A refusal (a dialog cut the call short, a page error, a
+				// stale ref the handler turned into an error result)
 				// leaves nothing either: no file, no baseline.
 				l.discard(before)
 			}

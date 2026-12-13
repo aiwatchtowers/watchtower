@@ -1436,6 +1436,30 @@ func TestRefusedChangesKeepsNoBaseline(t *testing.T) {
 		unwrapped(t, resText(t, res)))
 }
 
+// Round 3, item 2: an error result rolls the call back too. A snapshot
+// with a stale scope_ref is refused as a result (no Go error); the
+// snapshot it read is no baseline, so browser_changes compares against
+// the last good one.
+func TestErrorResultKeepsNoBaseline(t *testing.T) {
+	before := readFixture(t, "snapshots", "page.yml")
+	after := readFixture(t, "snapshots", "page-after.yml")
+	require.NotEqual(t, snapshotChanges(before, after), snapshotChanges(after, after))
+	f := &fakeChild{live: true, snapshots: []string{before, after, after},
+		tabs: []fakeTab{{title: "Docs", url: "https://example.com/docs", current: true}}}
+	l, _ := newTestLayer(t, f)
+	l.allowed = func(raw string) bool { return urlAllowed(raw, []string{"example.com"}) }
+	res := callTool(t, l, "browser_changes", nil)
+	require.False(t, res.IsError, resultText(res))
+
+	res = callTool(t, l, "browser_snapshot", map[string]any{"scope_ref": "e999"})
+	require.True(t, res.IsError)
+	assert.Contains(t, resultText(res), "e999")
+
+	res = callTool(t, l, "browser_changes", nil)
+	require.False(t, res.IsError, resultText(res))
+	assert.Equal(t, snapshotChanges(before, after), unwrapped(t, resText(t, res)))
+}
+
 // Grants cover the default ports only, as --allowed-origins does.
 func TestURLAllowedDefaultPortsOnly(t *testing.T) {
 	granted := []string{"example.com"}

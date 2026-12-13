@@ -224,10 +224,11 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	var res *mcp.CallToolResult
 	var askID int64
 	switch {
-	case noteErr && name != toolLogin:
+	case noteErr && name != toolLogin && name != toolClose:
 		// A sign-in that failed (its login not saved, the browser not
 		// reloaded) fails this call, before its action: the agent learns
-		// of it once, here, and calls again.
+		// of it once, here, and calls again. browser_close is never
+		// refused: it runs, and its result carries the failure.
 		res, note = textResult(note+"\nThis call was not run: call it again.", true), ""
 		if g := s.current(); g != nil {
 			askID = g.askID
@@ -251,6 +252,9 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	}
 	if note != "" {
 		res.Content = append([]mcp.Content{&mcp.TextContent{Text: note}}, res.Content...)
+	}
+	if noteErr && name == toolClose {
+		res.IsError = true
 	}
 	s.audit(tool, args, askID, res)
 	return res
