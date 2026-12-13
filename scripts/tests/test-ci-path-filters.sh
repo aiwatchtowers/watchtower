@@ -12,10 +12,11 @@
 #      literal components), or a Swift-tree path a shell test names (`make
 #      test-scripts` runs in Go Test), must match a `go_input` glob — except
 #      docs/guide, whose importers Guide Check must test;
-#   3. the Swift tests that run a Go toolchain are the two the filter maps
-#      (CodeNavRealCLITests, SQLCipherInteropTests), and the Go packages
-#      they build stay inside the `swift` globs (when a Go toolchain that
-#      can load the module is on PATH).
+#   3. the Swift test files that run a Go toolchain are the two the filter
+#      maps (CodeNavRealCLITests, and GoInteropHelper, which builds the
+#      interop helper for SQLCipherInteropTests and DatabaseManagerKeyedTests),
+#      and the Go packages they build stay inside the `swift` globs (when a
+#      Go toolchain that can load the module is on PATH).
 # Other directory literals in Swift tests are labels or fake folders; a bare
 # top-level Swift directory on the Go side is a skip list, not a read.
 set -euo pipefail
@@ -191,7 +192,7 @@ mutant() { # mutant <glob-to-drop> <filter> <reads-file> <label>
     filter_regexes "$WORK_DIR/mutant.yml" "$2" > "$WORK_DIR/mutant.re"
     if [ -n "$(uncovered "$WORK_DIR/mutant.re" < "$3")" ]; then echo "ok: dropping '$1' is caught"; else note_fail "dropping '$1' from $2 went unnoticed ($4)"; fi
 }
-mutant 'internal/db/schema.sql' swift "$WORK_DIR/swift.reads" "Swift reads schema.sql"
+mutant 'docs/mdm/site.json' swift "$WORK_DIR/swift.reads" "Swift reads the MDM site table"
 mutant 'WatchtowerKit/Tests/Fixtures/**' go_input "$WORK_DIR/go.reads" "Go reads the Kit fixtures"
 mutant 'docs/inventory/**' go_input "$WORK_DIR/go.reads" "the inventory guard reads docs/inventory"
 
@@ -216,7 +217,7 @@ mutant 'WatchtowerMobile/**/*.swift' go_input "$WORK_DIR/guard.reads" "the paylo
 
 # 3. Swift tests that build Go code. Each one's packages are mapped by hand.
 builders="$({ git grep -lE '"/go"|env go|"go", *"(build|run|test|list|vet|generate)"' -- "${SWIFT_TESTS[@]}" || true; } | sed 's#.*/##' | sort | tr '\n' ' ')"
-if [ "$builders" = "CodeNavRealCLITests.swift SQLCipherInteropTests.swift " ]; then
+if [ "$builders" = "CodeNavRealCLITests.swift GoInteropHelper.swift " ]; then
     echo "ok: the Swift tests that build Go code are the two the swift filter maps"
 else
     note_fail "Swift tests that run a Go toolchain changed (got: $builders) — map what the new one builds into scope.swift and update this list"
