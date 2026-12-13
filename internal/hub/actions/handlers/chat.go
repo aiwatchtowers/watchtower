@@ -81,6 +81,7 @@ type ChatEngine interface {
 	SelectBranch(ctx context.Context, messageID int64) error
 	MarkRead(ctx context.Context, conv, messageID int64) error
 	ConversationExists(ctx context.Context, conv int64) (bool, error)
+	ConversationAttachable(ctx context.Context, conv int64) (bool, error)
 	AttachBytes(ctx context.Context, conv int64, name string, data []byte) (int64, error)
 	EntitySearch(ctx context.Context, q string, kinds []string) ([]chatengine.EntityHit, error)
 	SkillsList(ctx context.Context) ([]chatengine.SkillSummary, error)

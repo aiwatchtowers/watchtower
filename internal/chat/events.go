@@ -97,6 +97,10 @@ const (
 	// conversation (another device's turn landed meanwhile), or the lookup
 	// failed; nothing was written.
 	ReasonStaleRetry = "stale_retry"
+	// ReasonAttachmentMissing: a file the owner's message names
+	// (--attachment) is no pending file of the chat (removed, already sent,
+	// another chat's); nothing was written.
+	ReasonAttachmentMissing = "attachment_missing"
 )
 
 // Commands read from stdin.

@@ -63,12 +63,12 @@ type imageQuerier interface{ SetImages(paths []string) }
 // directory (fsutil.StaleTempPatterns sweeps one a killed turn left).
 const turnImagePattern = "wt-chat-image-*"
 
-// writeTurnImages writes each image's checked bytes to its own 0600 temp
+// WriteTurnImages writes each image's checked bytes to its own 0600 temp
 // file, held from the stale-temp sweep while the turn runs (CHAT-04: the
 // provider gets a path, never the content on argv, and never the owner's
 // own path, which could change after the check). release removes them.
 // Errors carry the errno only, never a path (FILES-01).
-func writeTurnImages(images []TurnImage) (paths []string, release func(), err error) {
+func WriteTurnImages(images []TurnImage) (paths []string, release func(), err error) {
 	if strings.Contains(os.TempDir(), ",") {
 		return nil, nil, errors.New("the temp folder's path (TMPDIR) has a comma, which codex cannot take for an image; set TMPDIR to a path without one")
 	}
@@ -136,7 +136,7 @@ func (b *turnBackend) Turn(ctx context.Context, c Command, emit func(Event)) err
 		return err
 	}
 	if len(images) > 0 {
-		paths, release, err := writeTurnImages(images)
+		paths, release, err := WriteTurnImages(images)
 		if err != nil {
 			return err
 		}

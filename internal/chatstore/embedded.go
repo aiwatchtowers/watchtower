@@ -32,6 +32,10 @@ type EmbeddedTurn struct {
 	// (TuningChatSurface.setTitleIfEmpty's rule; the Mac panel titled after
 	// every turn).
 	TitleIfEmpty bool
+	// Attachments are the files the turn sends (a Watchman goal chat only,
+	// #3001): the owner's new files, linked to OwnerID in the start
+	// transaction, or on a Retry the newest owner message's files.
+	Attachments []chat.Attachment
 
 	text      strings.Builder
 	steps     []string // tool ids in start order: a step's seq is its place
@@ -47,7 +51,21 @@ type EmbeddedTurn struct {
 // main chat, ErrConsoleNeedsCompose when it is a project console chat (its
 // turns start through BeginOrchestratorTurn only).
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil)
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, nil)
+}
+
+// BeginEmbeddedWithFiles is BeginEmbedded for a Watchman goal chat turn that
+// sends the owner's pending files (`ai query --attachment`, #3001): in the
+// start transaction each id must be a pending file of conv
+// (ErrAttachmentMissing otherwise, nothing written) and is linked to the
+// owner row. Files need a new owner message (ErrInvalid on a Retry) and a
+// chat that takes them (ErrNotAttachable). et.Attachments carries them.
+func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	attachmentIDs []int64) (*EmbeddedTurn, error) {
+	if len(attachmentIDs) > 0 && ownerText == nil {
+		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
+	}
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, attachmentIDs)
 }
 
 // BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
@@ -60,7 +78,7 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 // and its tools do not mount.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply})
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, nil)
 }
 
 // consoleTurn is a console chat turn's key material: the access of a new
@@ -84,11 +102,15 @@ func (s *Store) orchestratorTurnTime() time.Time {
 // would be replayed as the owner's words.
 var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
 
+// ErrNotAttachable refuses files for a turn of a chat that takes none: only
+// a Watchman goal chat's turns send files (#3001).
+var ErrNotAttachable = errors.New("this chat takes no files")
+
 // ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
 var ErrNotConsole = errors.New("not a project console chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	ct *consoleTurn) (*EmbeddedTurn, error) {
+	ct *consoleTurn, attachmentIDs []int64) (*EmbeddedTurn, error) {
 	now := seconds(s.now())
 	et := &EmbeddedTurn{s: s, conv: conv, turnID: turnID}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -101,7 +123,15 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := requireEmbeddedTx(tx, conv); err != nil {
 		return nil, err
 	}
-	console, err := isConsoleTx(tx, conv)
+	contextType, err := contextTypeTx(tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	console, goal := contextType == db.OrchestratorContextType, contextType == db.WatchmanGoalContextType
+	if len(attachmentIDs) > 0 && !goal {
+		return nil, ErrNotAttachable
+	}
+	files, err := pendingAttachmentsTx(tx, conv, attachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +150,19 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
 			return nil, err
 		}
+		if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
+			return nil, err
+		}
+		et.Attachments = files
 		if console {
 			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
 			}
+		}
+	} else if goal {
+		// A Retry resends the newest owner message's files.
+		if et.Attachments, err = newestOwnerAttachmentsTx(tx, conv); err != nil {
+			return nil, err
 		}
 	} else if console {
 		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
@@ -144,13 +183,27 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	return et, nil
 }
 
-// isConsoleTx reports whether conv is a project console chat.
-func isConsoleTx(tx *sql.Tx, conv int64) (bool, error) {
+// contextTypeTx is conv's context_type ("" for a main chat).
+func contextTypeTx(tx *sql.Tx, conv int64) (string, error) {
 	var contextType sql.NullString
 	if err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, conv).Scan(&contextType); err != nil {
-		return false, fmt.Errorf("reading chat conversation %d: %w", conv, err)
+		return "", fmt.Errorf("reading chat conversation %d: %w", conv, err)
 	}
-	return contextType.String == db.OrchestratorContextType, nil
+	return contextType.String, nil
+}
+
+// newestOwnerAttachmentsTx is the files of conv's newest owner message
+// (none when it has no owner message).
+func newestOwnerAttachmentsTx(tx *sql.Tx, conv int64) ([]chat.Attachment, error) {
+	var owner int64
+	err := tx.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`, conv).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the newest owner message: %w", err)
+	}
+	return messageAttachmentsTx(tx, owner)
 }
 
 // copyRetriedTurnTx records a console Retry's turn key. A Retry that names

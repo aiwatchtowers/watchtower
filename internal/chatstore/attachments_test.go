@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 type limitFixture struct {
@@ -206,4 +208,23 @@ func TestConversationOps_MainChatsOnly(t *testing.T) {
 	var n int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ?`, conv).Scan(&n))
 	assert.Zero(t, n)
+}
+
+// TestSaveAttachment_WatchmanGoalChat: the Watchman goal chat takes files the
+// way a main chat does (#3001); any other embedded chat stays refused
+// (TestConversationOps_MainChatsOnly).
+func TestSaveAttachment_WatchmanGoalChat(t *testing.T) {
+	d, _, _ := newStore(t)
+	ctx := context.Background()
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('Goal', ?, '7', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	conv, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	id, err := SaveAttachment(ctx, d, t.TempDir(), conv, "shot.png", AttachmentKind{"image", "image/png"}, []byte("png"), 1)
+	require.NoError(t, err)
+	var owner int64
+	require.NoError(t, d.QueryRow(`SELECT conversation_id FROM chat_attachments WHERE id = ? AND message_id IS NULL`, id).Scan(&owner))
+	assert.Equal(t, conv, owner)
 }

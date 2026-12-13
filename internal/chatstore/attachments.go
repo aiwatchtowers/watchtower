@@ -237,6 +237,12 @@ func PathExtension(name string) string {
 	return ext
 }
 
+// attachableConversation is the chat_conversations condition of a chat that
+// takes files: a main chat, or the Watchman goal chat, which behaves as one
+// (#3001). Every other embedded chat (a meeting, a Discuss chat, a project
+// console) stays refused.
+const attachableConversation = `(context_type IS NULL OR context_type = '` + db.WatchmanGoalContextType + `')`
+
 // ConversationDir is ChatAttachmentOwner.conversation(id).directoryName.
 func ConversationDir(conv int64) string {
 	return "conversations/" + strconv.FormatInt(conv, 10)
@@ -273,11 +279,12 @@ func RemoveProjectFiles(root string, project int64) error {
 // pending chat_attachments row (message_id NULL) is inserted. A new file is
 // written to a temporary name and renamed into place; it is removed when the
 // row cannot be written. ErrConversationGone when the conversation does not
-// exist or is not a main chat (spec §1).
+// exist or takes no files: a main chat or a Watchman goal chat only
+// (attachableConversation; spec §1, #3001).
 func SaveAttachment(ctx context.Context, d *db.DB, root string, conv int64, name string, kind AttachmentKind, data []byte, now float64) (int64, error) {
 	return saveAttachment(ctx, d, root, attachmentOwner{dir: ConversationDir(conv), column: "conversation_id", id: conv,
 		insert: `INSERT INTO chat_attachments (conversation_id, project_id, name, mime, size, path, sha256, created_at)
-		SELECT id, NULL, ?, ?, ?, ?, ?, ? FROM chat_conversations WHERE id = ? AND context_type IS NULL`,
+		SELECT id, NULL, ?, ?, ?, ?, ?, ? FROM chat_conversations WHERE id = ? AND ` + attachableConversation,
 		gone: ErrConversationGone}, name, kind, data, now)
 }
 

@@ -1,0 +1,118 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/ai"
+	"watchtower/internal/chat"
+)
+
+// onePixelPNG is a valid 1×1 PNG.
+var onePixelPNG = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+	0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82}
+
+// turnFile writes name with data into a temp dir and returns it as a
+// turn's attachment.
+func turnFile(t *testing.T, name, mime string, data []byte) chat.Attachment {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return chat.Attachment{Path: path, Mime: mime, Name: name}
+}
+
+// plainLeaf is a provider with no file input at all (runtime B).
+type plainLeaf struct{}
+
+func (plainLeaf) Query(context.Context, string, string, string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	return failedStream(nil)
+}
+func (plainLeaf) QuerySync(context.Context, string, string, string) (string, *ai.Usage, error) {
+	return "", nil, nil
+}
+
+// blocksLeaf takes content blocks (claude).
+type blocksLeaf struct {
+	plainLeaf
+	blocks []json.RawMessage
+}
+
+func (b *blocksLeaf) SetUserBlocks(blocks []json.RawMessage) { b.blocks = blocks }
+
+// imagesLeaf takes images by file (codex --image).
+type imagesLeaf struct {
+	plainLeaf
+	paths []string
+}
+
+func (i *imagesLeaf) SetImages(paths []string) { i.paths = paths }
+
+func TestHandTurnFiles_ClaudeGetsBlocksAndTheMessageUnchanged(t *testing.T) {
+	leaf := &blocksLeaf{}
+	img := turnFile(t, "shot.png", "image/png", onePixelPNG)
+	msg, release, err := handTurnFiles(sandboxlessQuerier{leaf}, "look", []chat.Attachment{img})
+	require.NoError(t, err)
+	defer release()
+	assert.Equal(t, "look", msg, "the text block is the message itself")
+	require.Len(t, leaf.blocks, 1)
+	assert.Contains(t, string(leaf.blocks[0]), `"type":"image"`)
+	assert.NotContains(t, msg, img.Path, "no path reaches the prompt")
+}
+
+func TestHandTurnFiles_CodexGetsTempImagesThatAreReleased(t *testing.T) {
+	leaf := &imagesLeaf{}
+	img := turnFile(t, "shot.png", "image/png", onePixelPNG)
+	txt := turnFile(t, "notes.txt", "text/plain", []byte("hello notes"))
+	msg, release, err := handTurnFiles(toolsDroppedLeaf{leaf}, "look", []chat.Attachment{img, txt})
+	require.NoError(t, err)
+	require.Len(t, leaf.paths, 1)
+	assert.NotEqual(t, img.Path, leaf.paths[0], "a temp copy, not the stored file")
+	info, err := os.Stat(leaf.paths[0])
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	assert.Contains(t, msg, "hello notes", "a text file is inlined ahead of the message")
+	release()
+	_, err = os.Stat(leaf.paths[0])
+	assert.ErrorIs(t, err, os.ErrNotExist, "the temp copy is removed after the turn")
+	_, err = os.Stat(img.Path)
+	assert.NoError(t, err, "the stored file stays")
+}
+
+// TestToolRoute_LeafWithoutImagesRefusesTheTurn: a routed attempt whose
+// leaf has no image input refuses the turn with the reason, never drops the
+// file, and the refusal is attachment_unsupported (not retried as is).
+func TestToolRoute_LeafWithoutImagesRefusesTheTurn(t *testing.T) {
+	img := turnFile(t, "shot.png", "image/png", onePixelPNG)
+	_, release, err := handTurnFiles(plainLeaf{}, "look", []chat.Attachment{img})
+	release()
+	var refused *chat.AttachmentError
+	require.ErrorAs(t, err, &refused)
+	code, _, retry := queryErrorClass(err)
+	assert.Equal(t, chat.CodeAttachmentUnsupported, code)
+	assert.False(t, retry)
+
+	// A routed provider keeps the files for its attempts' leaves.
+	route := &toolRouteProvider{}
+	msg, release, err := handTurnFiles(route, "look", []chat.Attachment{img})
+	require.NoError(t, err)
+	release()
+	assert.Equal(t, "look", msg)
+	assert.Equal(t, []chat.Attachment{img}, route.files)
+}
+
+func TestHandTurnFiles_NoFilesLeavesTheProviderAlone(t *testing.T) {
+	leaf := &blocksLeaf{}
+	msg, release, err := handTurnFiles(leaf, "plain", nil)
+	require.NoError(t, err)
+	release()
+	assert.Equal(t, "plain", msg)
+	assert.Nil(t, leaf.blocks)
+}
