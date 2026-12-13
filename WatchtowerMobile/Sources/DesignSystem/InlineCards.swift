@@ -81,6 +81,9 @@ struct InlineAskCard: View {
     let title: String
     var options: [InlineAskOption] = []
     var isAnswering = false
+    /// Why the last answer did not land (the Mac refused it, or it never got
+    /// there); a new pick sends again.
+    var failure: String?
     let onPick: (InlineAskOption) -> Void
     let onOpen: () -> Void
 
@@ -98,6 +101,9 @@ struct InlineAskCard: View {
             Text(title)
                 .font(TypeScale.rowEmphasis)
                 .textSelection(.enabled)
+            if let failure {
+                Text(failure).font(TypeScale.meta).foregroundStyle(PhoneTone.red.color).textSelection(.enabled)
+            }
             if options.isEmpty {
                 Button("Open", action: onOpen).buttonStyle(SecondaryActionStyle())
             } else {
