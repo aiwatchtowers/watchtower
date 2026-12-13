@@ -23,6 +23,7 @@ In a chat with tools, almost every Bash command the model writes gets a card wit
 - D6. `git log/show/diff/status/blame/grep` are on the read-only list of D4. A Read rule on a folder means the owner also trusts that repository's `.git/config`, which git may run (`core.fsmonitor`, diff and textconv drivers). The screenshot's `cd ~/IdeaProjects/nightwatch && git log …` then runs under the rules (ask #2423).
 - D7. A migration deletes the stored whole-program Bash rules the narrowing makes dead (`rm mv cp chmod ln rmdir tar zip unzip curl wget`) (ask #2425).
 - D8. A part that can change files plus a path in another part → card, no Allow always (ask #2442).
+- D9. In a partial clone a Read-ruled `git show`/`git diff`/`git log -p` may lazily fetch a missing object from the promisor remote (network, a write to `.git/objects`): left as a listed limit, not blocked (ask #2479).
 
 ## Design
 
@@ -130,7 +131,7 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
 - `connectorpolicy.Decision` gains `AlwaysKeys []string`. `AlwaysKey` stays and is `AlwaysKeys[0]`, so every non-Bash caller is unchanged.
 - The gate (`internal/chat/gate.go`, `cmd/ai_session_gate.go`) copies `AlwaysKeys` into the proposal.
 - `StoredBuiltinCall` gains `always_keys`. `alwaysRulesOf` (was `alwaysRuleOf`) returns every key: `always_keys` when present, else `always_key`. `always_key` stays written (the first key) for older readers.
-- `db.ApproveAgentActionWithRule` takes `[]ChatToolRule` and writes them all inside one savepoint. If any insert fails, none is kept, the approve stands alone, and `rule_error` goes on the row, as today. The approve, the rules and the outcome stay one transaction.
+- `db.ApproveAgentActionWithRule` takes `[]ChatToolRule` and writes them all inside one savepoint. If any insert fails, none is kept, the approve stands alone, and `rule_error` goes on the row, as today; a savepoint that cannot be opened, rolled back to or released rolls the whole approve back instead. The approve, the rules and the outcome stay one transaction.
 - An older binary reading a new row sees only `always_key` and saves only the first rule. The next run of the line then cards again, offering the missing keys. That is degraded, not unsafe.
 - Swift: no new code. The label comes from Go, and `isCompound` is already false when a label is present. The phone gets the label through the hub unchanged.
 
@@ -139,7 +140,8 @@ ugrep, which Claude Code's shell may run as `grep`, loads options from a file wi
 | Event | Result |
 |---|---|
 | Host crash, kill or power loss during the approve transaction | SQLite rolls it back. The row stays `pending`, no rule is saved, and the next gate start's orphan sweep expires it (existing `TestBuiltinCall_OrphanExpiredAtStart`). |
-| One of several rule inserts fails part-way (a CHECK, a busy savepoint) | All of this press's rules roll back to the savepoint; the call is approved once; `rule_error` on the row; the card shows "Allowed once — the rule was not saved". Test: T4 `TestApproveWithRules_OneFailsNoneKept`. |
+| One of several rule inserts fails part-way (an insert that fails, e.g. a CHECK) | All of this press's rules roll back to the savepoint; the call is approved once; `rule_error` on the row; the card shows "Allowed once — the rule was not saved". Test: T4 `TestApproveWithRules_OneFailsNoneKept`. |
+| The savepoint cannot be opened, rolled back to or released | A hard error: the whole approve rolls back, no rule is kept and the card stays pending. Tests: `TestApproveWithRules_SavepointLostRollsBackTheApprove` (rollback), `TestAddChatToolRulesTx_SavepointFailuresAreHard` (open, release). |
 | Daemon or chat restart after the rules are saved | Rules are in `chat_tool_rules`; the next decision loads them (`LoadRules` per decision). Nothing in memory to lose. |
 | The folder a `cd` names is replaced by a symlink between the decision and the run | Time-of-check gap, the same as today's path checks (feature note limits). The sandbox still denies its list. |
 | The model sends a line the reader splits differently from the shell | The split is the conservative `SplitCommands`; any `$(`, backtick, subshell or group is `Hidden` and refused. Test: T1 `TestBashRules_HiddenPartsRefused`. |
@@ -198,6 +200,7 @@ Writers:
 | curl `--follow`, `--expand-…`, a word with `@` → no rule | T3 | `TestBashRules_CurlFollowExpandAndAtRefused` |
 | curl/wget never write a sensitive name; curl/wget never choose the name or folder | T3 | `TestBashRules_HostOutputNotSensitive` |
 | A curlrc / wgetrc found → no rule unless `-q` / `--no-config` | T3 | `TestBashRules_HostConfigFiles` |
+| No home (HOME unset; curl and wget read the password database's) → no rule unless `-q` / `--no-config` | review | `TestBashRules_HostConfigWithoutHome` |
 | curl/wget words besides the URL stay path-checked | T3 | `TestBashRules_HostWordsPathChecked` |
 | curl `@` check skips the URL by index: a value spelled as the URL is checked | T3 | `TestBashRules_CurlAtValueSpelledAsURL` |
 | A proxy variable or `SSLKEYLOGFILE` in the gate's env, or `SYSTEM_WGETRC` without `--no-config` → no rule | T3 | `TestBashRules_HostProxyEnv`, `TestMain_NeutralGateEnv` |
@@ -273,5 +276,6 @@ What a pipe adds is data flow between ruled programs, for example `curl <ruled h
 - Claude Code's shell snapshot re-exports the interactive shell's PATH and variables (from `.zshrc`) before each Bash call. The gate's check of the raw rich PATH (before `AbsolutePATH` filters it) is deliberate: it approximates the PATH that snapshot brings back, so it refuses a `cd` even though the child's own PATH is filtered. A relative PATH entry, a `GREP_OPTIONS`, a `MAGIC`, a `POSIXLY_CORRECT` or a `GIT_OPTIONAL_LOCKS` set there is invisible to the gate: the owner's own shell config, a residual risk for lines with or without a `cd`.
 - A repository's own config may set `submodule.recurse`, `submodule.*`, `status.submoduleSummary` or `diff.submodule` (git then reads submodules' repositories with no option on the line), as it may set `core.worktree`: trusted with the Read rule (D6).
 - `git status` (and other git read subcommands) no longer refresh `.git/index` in a Read-ruled repository from the gated child (`GIT_OPTIONAL_LOCKS=0`); an alias or wrapper the shell snapshot brings back may still set it otherwise.
+- A partial clone (`--filter=blob:none` and the like) lets a Read-ruled git read subcommand fetch a missing object from the promisor remote: a network call and a write to `.git/objects` with no card. `GIT_OPTIONAL_LOCKS=0` does not stop it; `GIT_NO_LAZY_FETCH=1` would, and was not set (D9, ask #2479).
 - git in a Read-ruled repository honours that repository's own config: `core.worktree` can point the work tree elsewhere and `objects/info/alternates` can add another object store. The gate does not read the config; a Read rule trusts the repository's config with D6.
 - The `unplainChars` belt stays on every part, quotes or not. A curl/wget URL with `?`, `&` or `#`, or any part with a quoted `|`, `;` or `$` (`grep "a|b"`), still gets a card every time. The guide says so.
