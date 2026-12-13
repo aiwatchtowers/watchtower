@@ -14,9 +14,9 @@ import (
 	"sync"
 	"testing"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 )
 
 // fakeWorkbenchClaude keeps the local-scope registrations per cwd and server

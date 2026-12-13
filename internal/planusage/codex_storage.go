@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 )
 
 // CodexStore is the publication/history slice used by the adapter. Network and

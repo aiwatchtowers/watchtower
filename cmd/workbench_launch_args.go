@@ -7,9 +7,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/providers"
 )
 

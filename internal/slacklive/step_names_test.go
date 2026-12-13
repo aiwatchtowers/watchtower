@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
-	"watchtower/internal/codex"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/slackconnector"
 )
 

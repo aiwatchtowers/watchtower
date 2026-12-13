@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
+	"watchtower/internal/harness/codex"
 )
 
 const codexTestBin = "/Users/example/Library/Application Support/Watchtower/bin/watchtower"

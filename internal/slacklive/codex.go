@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"watchtower/internal/codex"
+	"watchtower/internal/harness/codex"
 )
 
 const codexListTool = "slack_list_workspaces"

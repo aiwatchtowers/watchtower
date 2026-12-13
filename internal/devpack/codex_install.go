@@ -17,8 +17,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 )
 

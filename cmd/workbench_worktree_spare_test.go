@@ -20,10 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"

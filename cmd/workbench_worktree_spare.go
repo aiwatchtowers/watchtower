@@ -16,11 +16,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"

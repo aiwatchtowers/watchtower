@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
+	"watchtower/internal/harness/codex"
 )
 
 var updateCodexGolden = flag.Bool("update", false, "rewrite testdata/codex_launch_args.golden")

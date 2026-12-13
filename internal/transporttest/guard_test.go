@@ -28,8 +28,8 @@ const modulePath = "watchtower"
 var adapterDirs = []string{
 	"internal/agentloop",
 	"internal/ai",
-	"internal/codex",
 	"internal/digest",
+	"internal/harness",
 	"internal/ollama",
 	"internal/providers",
 	"internal/sessionagent",
@@ -104,7 +104,7 @@ import (
 	"slices"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
+	"watchtower/internal/harness/codex"
 	kind "watchtower/internal/digest"
 )
 

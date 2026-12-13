@@ -17,7 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"watchtower/internal/codex/codextest"
+	"watchtower/internal/harness/codex/codextest"
 	"watchtower/internal/llmusage"
 )
 

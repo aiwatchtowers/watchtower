@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"watchtower/internal/claude"
-	"watchtower/internal/codex"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/codex"
 )
 
 // OperationError is safe to expose: source payloads and filesystem paths never

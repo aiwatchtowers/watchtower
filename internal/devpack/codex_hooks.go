@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 )
 

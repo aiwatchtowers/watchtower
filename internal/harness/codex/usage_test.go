@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"watchtower/internal/codex/codextest"
+	"watchtower/internal/harness/codex/codextest"
 )
 
 const usageFixture = `{"accountId":"SECRET_ACCOUNT","ordinaryUsageAllowed":false,"rateLimits":{"primary":{"usedPercent":1}},"rateLimitsByLimitId":{"future:bucket":{"limitName":"Future","primary":{"usedPercent":120,"windowDurationMins":10080,"resetsAt":1900000000},"secondary":{"usedPercent":-2,"windowDurationMins":300}},"codex":{"primary":null,"secondary":{"usedPercent":42}}}}`

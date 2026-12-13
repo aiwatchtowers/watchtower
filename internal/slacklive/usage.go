@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"watchtower/internal/codex"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/llmusage"
 )
 

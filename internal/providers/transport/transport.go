@@ -14,9 +14,9 @@ import (
 	"slices"
 
 	"watchtower/internal/ai"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )

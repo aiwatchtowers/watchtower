@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"watchtower/internal/claude"
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"watchtower/internal/ai"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/ollama"
 )
 

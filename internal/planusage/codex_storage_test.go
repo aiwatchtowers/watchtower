@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codex"
-	"watchtower/internal/codex/codextest"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/codex/codextest"
 )
 
 // readFakeCodexUsage runs the real reader (codex.ReadUsageFrom) against an

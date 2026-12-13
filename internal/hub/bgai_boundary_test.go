@@ -18,7 +18,7 @@ var bgaiModelLeaves = map[string]bool{
 	"watchtower/internal/agentloop":           true,
 	"watchtower/internal/providers/transport": true,
 	"watchtower/internal/claude":              true,
-	"watchtower/internal/codex":               true,
+	"watchtower/internal/harness/codex":       true,
 }
 
 // bgaiHarnessModules is the prefix of every harness module and its helpers

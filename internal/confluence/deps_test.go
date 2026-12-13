@@ -53,7 +53,7 @@ func TestConfluence_DoesNotImportMediaPipeline(t *testing.T) {
 		t.Fatalf("module root not found at %s: %v", root, err)
 	}
 	forbidden := []string{
-		"watchtower/internal/digest", "watchtower/internal/codex",
+		"watchtower/internal/digest", "watchtower/internal/harness/codex",
 		"watchtower/internal/kb",
 	}
 	seen := map[string]string{"watchtower/internal/confluence": ""}

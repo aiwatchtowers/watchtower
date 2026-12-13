@@ -19,12 +19,12 @@ import (
 	"watchtower/internal/auditlog"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
 )
