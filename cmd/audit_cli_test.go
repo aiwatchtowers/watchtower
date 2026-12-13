@@ -79,6 +79,7 @@ var cliExcludedCommands = map[string]string{
 	"targets note list":            "the owner's own notes",
 	"tools call":                   "reads through the registry gate, which budgets and logs each call",
 	"chat-rules list":              "the owner's own Allow always rules (settings), not synced content",
+	"browser log":                  "the agent browser's own audit rows (tool, host, bytes, ok), no synced content",
 }
 
 func TestCLIAudit_ExcludedCommandsAreDecided(t *testing.T) {
@@ -188,6 +189,9 @@ var cliNoContentCommands = map[string]bool{
 	"automations validate":            true,
 	"automations wake":                true,
 	"backfill status":                 true,
+	"browser disable":                 true,
+	"browser enable":                  true,
+	"browser status":                  true,
 	"caldav add":                      true,
 	"caldav add-ics":                  true,
 	"caldav list":                     true,
