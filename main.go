@@ -4,7 +4,7 @@ import (
 	"os"
 
 	"watchtower/cmd"
-	_ "watchtower/internal/harness/all"
+	_ "watchtower/internal/harness/all" // every harness module this build ships
 	"watchtower/internal/policy"
 	"watchtower/internal/powerstate"
 	"watchtower/internal/sessionagent"

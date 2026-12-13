@@ -87,7 +87,7 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 	}
 
 	// A 200 response can still carry an inline error object with zero choices
-	// (the same shape internal/ollama/client.go's streamSSE guards against,
+	// (the same shape client.go's streamSSE guards against,
 	// either error envelope) — report it directly instead of the generic
 	// "no choices" below, which would otherwise hide the real reason.
 	if errObj := result.asError(); errObj != nil {

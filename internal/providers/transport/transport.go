@@ -17,7 +17,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/providers"
 )
 

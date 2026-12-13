@@ -11,7 +11,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/ollama"
 )
 
 // TestLLMTRANSPORT01_ConstructorsCoverRegistry: the one factory builds

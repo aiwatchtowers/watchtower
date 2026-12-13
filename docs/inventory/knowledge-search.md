@@ -104,7 +104,7 @@ directly, and every source adapter (`source_slack.go`, `source_mail.go`,
 handling — no prompt is rendered, no generator is constructed, no
 subprocess is shelled out to. A `go/parser` import scan enforces this
 structurally: no non-test `.go` file under `internal/kb/` may import
-`internal/digest`, `internal/ai`, `internal/harness/codex`, `internal/ollama`, or
+`internal/digest`, `internal/ai`, `internal/harness/codex`, `internal/harness/ollama`, or
 `internal/providers` (or any subpackage of them).
 
 **Guard:** `TestKB02_NoGeneratorImports` (`internal/kb/contracts_test.go`) —

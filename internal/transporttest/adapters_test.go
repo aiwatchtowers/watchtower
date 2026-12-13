@@ -25,8 +25,8 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
