@@ -393,8 +393,8 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projects := t.TempDir()
-	dir := filepath.Join(projects, agentlog.Slug(folder))
+	claudeHome := t.TempDir()
+	dir := filepath.Join(claudeHome, "projects", agentlog.Slug(folder))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	read := NewFeedReader(context.Background(), f.d, feedEnv(filepath.Dir(projects), t.TempDir()))
+	read := NewFeedReader(context.Background(), f.d, feedEnv(claudeHome, t.TempDir()))
 	entries, err := read(db.RecentWorkbenchSession{ID: id, WorkbenchID: wb, Kind: "claude", FolderPath: folder, AgentSessionID: "conv-1"})
 	if err != nil {
 		t.Fatal(err)
