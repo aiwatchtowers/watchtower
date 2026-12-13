@@ -258,7 +258,8 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // childEnviron is the child's environment: os.Environ() plus the rich PATH,
 // or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
 // rich PATH; a gated chat run (chatGated) also keeps its shell in the start
-// folder (claude.KeepStartFolderEnv).
+// folder (claude.KeepStartFolderEnv) and runs with CDPATH emptied, so a
+// leading `cd` lands where the Bash gate placed it, never in a CDPATH folder.
 func (c *Client) childEnviron() []string {
 	base := os.Environ()
 	if c.childEnvSet {
@@ -271,7 +272,7 @@ func (c *Client) childEnviron() []string {
 	}
 	env := append(base, "PATH="+claude.RichPATH())
 	if c.chatGated() {
-		env = append(env, claude.KeepStartFolderEnv)
+		env = append(env, claude.KeepStartFolderEnv, "CDPATH=")
 	}
 	return env
 }

@@ -474,7 +474,22 @@ func newCdHome(t *testing.T) cdHome {
 			t.Fatal(err)
 		}
 	}
+	mkGitRepo(t, filepath.Join(c.r, ".git"))
 	return c
+}
+
+// mkGitRepo makes dir look like a repository to git (and to gitPastRule):
+// HEAD, objects, refs.
+func mkGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	for _, d := range []string{filepath.Join(dir, "objects"), filepath.Join(dir, "refs")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (c cdHome) cdPolicy(extra ...db.ChatToolRule) Policy {
@@ -745,7 +760,8 @@ func TestBashRules_CdReadRuledGitNeedsRepoRoot(t *testing.T) {
 	big := filepath.Join(c.home, "Projects", "big")
 	docs := filepath.Join(big, "docs")
 	wt := filepath.Join(c.home, "Projects", "wt")
-	for _, d := range []string{filepath.Join(big, ".git"), docs, wt} {
+	mkGitRepo(t, filepath.Join(big, ".git"))
+	for _, d := range []string{docs, wt} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -779,6 +795,175 @@ func TestBashRules_CdSecretBeforeShapeRefusal(t *testing.T) {
 		d := p.Decide(bash(line))
 		if d.Verdict != Ask || !d.TouchesCredentials || d.AlwaysKeys != nil {
 			t.Errorf("%q = %+v; want a credentials card with no keys", line, d)
+		}
+	}
+}
+
+// Review round 2, fix 1: diff given a folder compares that folder's
+// children (a symlinked child followed) even without -r, and "diff file R"
+// compares with R/<name>. Where a Read rule placed it, every operand must
+// be a regular file.
+func TestBashRules_ReadRuledDiffNeedsRegularFiles(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.WriteFile(filepath.Join(c.home, ".ssh", "id_rsa"), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(c.home, ".ssh", "id_rsa"), filepath.Join(c.r, "idlink")); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(c.w, "empty"), filepath.Join(c.r, "inner")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(c.r, "b.txt"), []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "diff"))
+	r, empty := c.r, filepath.Join(c.w, "empty")
+	for _, line := range []string{
+		"diff -N " + r + " empty",
+		"diff " + r + " empty",
+		"cd " + r + " && diff -N . " + empty,
+		"cd " + r + " && diff -N inner " + empty,
+		"diff a.txt " + r,
+		"diff " + filepath.Join(r, "a.txt") + " empty",
+		"diff --from-file=" + r + " a.txt",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	for _, line := range []string{
+		"diff " + filepath.Join(r, "a.txt") + " a.txt",
+		"cd " + r + " && diff -u a.txt b.txt",
+		"diff empty sub", // in the chat's folders: as today
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 2, fix 3: a short option may glue its value after any of
+// its letters (grep -if<file>), so every tail of a short-option cluster is
+// a path candidate.
+func TestBashRules_GluedValueAfterAnyLetter(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.Symlink(filepath.Join(c.home, "Documents"), filepath.Join(c.r, "pats")); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "grep"))
+	for _, line := range []string{
+		"cd " + c.r + " && grep -ifpats/x a.txt",
+		"cd " + c.r + " && grep -rfpats/x a.txt",
+		"cd " + c.r + " && grep -efx -ifpats a.txt",
+		"grep -iffoo/../../../../Documents/x a.txt",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	if got := pathCandidates("-ifx"); !slices.Contains(got, "x") {
+		t.Errorf("pathCandidates(-ifx) = %q; want the tail after f", got)
+	}
+	for _, line := range []string{"grep -in x a.txt", "cd " + c.r + " && grep -in x a.txt"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+}
+
+// Review round 2, fix 4: git takes a repository from GIT_DIR/GIT_WORK_TREE,
+// skips an invalid ".git", finds a bare repository in a folder itself, and
+// outside any repository runs "git diff" as --no-index. Where a Read rule
+// placed a git part the nearest ".git" must be a valid repository inside
+// the scope or a Read rule, no folder up to it may look bare, --no-index is
+// refused, and no repository at all refuses too.
+func TestBashRules_ReadRuledGitRepositoryChecks(t *testing.T) {
+	c := newCdHome(t)
+	mkdir := func(d string) {
+		t.Helper()
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects := filepath.Join(c.home, "Projects")
+	good := filepath.Join(projects, "good")
+	mkGitRepo(t, filepath.Join(good, ".git"))
+	invalid := filepath.Join(projects, "invalid") // ".git" that git skips
+	mkdir(filepath.Join(invalid, ".git"))
+	bare := filepath.Join(projects, "bare.git") // a bare repository, a subfolder ruled
+	mkGitRepo(t, bare)
+	mkdir(filepath.Join(bare, "info"))
+	common := filepath.Join(projects, "linked") // ".git" whose objects live elsewhere
+	mkGitRepo(t, filepath.Join(common, ".git"))
+	if err := os.WriteFile(filepath.Join(common, ".git", "commondir"), []byte("/elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	none := filepath.Join(projects, "plain") // no repository up to "/"
+	mkdir(none)
+	rules := func(read string) Policy {
+		return c.policy(c.w, rule("Bash", "git log"), rule("Bash", "git diff"), rule("Bash", "git status"),
+			rule("Read", read))
+	}
+	allow := "cd " + good + " && git log"
+	if d := rules(good).Decide(bash(allow)); d.Verdict != Allow {
+		t.Fatalf("%q = %+v; want Allow", allow, d)
+	}
+	for read, line := range map[string]string{
+		invalid:                      "cd " + invalid + " && git log",
+		filepath.Join(bare, "info"):  "cd " + filepath.Join(bare, "info") + " && git log",
+		common:                       "cd " + common + " && git log",
+		none:                         "cd " + none + " && git diff a b",
+		good + "/":                   "cd " + good + " && git diff --no-index a.txt b.txt",
+		filepath.Join(good, "a.txt"): "git diff --no-index " + filepath.Join(good, "a.txt") + " a.txt",
+	} {
+		wantNoKeys(t, line, rules(read).Decide(bash(line)))
+	}
+	for _, env := range []string{"GIT_DIR", "GIT_WORK_TREE"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, filepath.Join(c.home, "elsewhere"))
+			wantNoKeys(t, allow, rules(good).Decide(bash(allow)))
+		})
+	}
+}
+
+// Review round 2, fix 5: the null redirects a leading cd may carry do not
+// hide the cd from the placed-secret check.
+func TestBashRules_CdWithRedirectStillPlacesSecrets(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	p.Builtin.Secrets = append(p.Builtin.Secrets, chatsandbox.SecretPath{Path: filepath.Join(c.home, "src", "vault")})
+	for _, line := range []string{"cd sub >/dev/null && cat ../../vault", "cd sub 2>/dev/null && cat ../../vault; ls"} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || !d.TouchesCredentials || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a credentials card with no keys", line, d)
+		}
+	}
+}
+
+// Review round 2, fix 6: ugrep (Claude Code's grep) walks with -1 … -N
+// (in any cluster) and --depth; head and tail counts stay counts.
+func TestBashRules_ReadRuledGrepDepthOptions(t *testing.T) {
+	c := newCdHome(t)
+	if err := os.MkdirAll(filepath.Join(c.r, "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := c.cdPolicy(rule("Bash", "grep"), rule("Bash", "head"), rule("Bash", "tail"))
+	r := c.r
+	for _, line := range []string{
+		"grep -2 PRIVATE " + r,
+		"grep -i3 PRIVATE " + r,
+		"grep --depth=3 PRIVATE " + r,
+		"grep --dep 3 PRIVATE " + r,
+		"cd " + r + " && grep -3 PRIVATE inner",
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	for _, line := range []string{
+		"head -5 " + filepath.Join(r, "a.txt"),
+		"tail -20 " + filepath.Join(r, "a.txt"),
+		"grep -2 x sub", // in the chat's folders: as today
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
 		}
 	}
 }

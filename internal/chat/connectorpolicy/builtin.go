@@ -868,7 +868,8 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 		if !inside {
 			return Decision{Verdict: Ask, Reason: "names a path outside the chat's folders: each run needs the owner's OK"}
 		}
-		if viaRead && (slices.ContainsFunc(p.words[1:], func(w string) bool { return walkOption(p.words[0], w) }) || b.gitPastRule(p)) {
+		if viaRead && (slices.ContainsFunc(p.words[1:], func(w string) bool { return walkOption(p.words[0], w) }) ||
+			b.diffNotFiles(p) || b.gitPastRule(p)) {
 			return Decision{Verdict: Ask, Reason: "may read past the folder an owner Read rule covers: each run needs the owner's OK"}
 		}
 	}
@@ -956,19 +957,13 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 		if dir != "" && sp.Sep != "&&" && sp.Sep != "|" {
 			return nil, false
 		}
-		raw, tilde := checkedPartWords(sp.Text, filepath.IsAbs(b.home()))
-		text := strings.Join(raw, " ")
-		if strings.ContainsAny(text, unplainChars) {
+		words, ok := b.plainWords(sp.Text)
+		if !ok {
 			return nil, false
 		}
-		cmd, ok := shellread.Simple(text)
-		if !ok || len(cmd.Words) == 0 || len(cmd.Words) != len(raw) {
-			return nil, false // the reader saw other words than the check
-		}
-		if sp.Sep == "|" && !pipeFilters[cmd.Words[0]] {
+		if sp.Sep == "|" && !pipeFilters[words[0]] {
 			return nil, false
 		}
-		words := b.withHome(cmd.Words, tilde)
 		if words[0] == "cd" {
 			if i != 0 || len(split) < 2 || split[1].Sep != "&&" {
 				return nil, false
@@ -989,6 +984,24 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 		parts = append(parts, part)
 	}
 	return parts, true
+}
+
+// plainWords is one part's words as the rule checks read them: the
+// nullRedirects dropped and a leading "~" cut (checkedPartWords), the
+// unplainChars belt, shellread.Simple reading the same words the check saw,
+// then the chat's home put back (withHome). ok is false for a part that
+// fails any of these.
+func (b *BuiltinContext) plainWords(text string) ([]string, bool) {
+	raw, tilde := checkedPartWords(text, filepath.IsAbs(b.home()))
+	checked := strings.Join(raw, " ")
+	if strings.ContainsAny(checked, unplainChars) {
+		return nil, false
+	}
+	cmd, ok := shellread.Simple(checked)
+	if !ok || len(cmd.Words) == 0 || len(cmd.Words) != len(raw) {
+		return nil, false // the reader saw other words than the check
+	}
+	return b.withHome(cmd.Words, tilde), true
 }
 
 // cdFolder places the operand of a leading "cd <dir> &&" (D2): exactly one
@@ -1043,7 +1056,9 @@ func (b *BuiltinContext) locateIn(raw, dir string) spot {
 	return b.locate(strings.TrimSuffix(dir, "/") + "/" + raw)
 }
 
-// cdPlacedSecret reports a line led by a cd cdFolder accepts whose later
+// cdPlacedSecret reports a line led by a cd cdFolder accepts (its words
+// read by plainWords, as bashRules reads them, so a null redirect hides
+// nothing) whose later
 // words (every part, whatever its shape or separator), placed against the
 // cd folder, are a secret or a folder holding one. A word the shell would
 // expand ("$…") is left to bashTouchesSecrets' name check.
@@ -1052,8 +1067,8 @@ func (b *BuiltinContext) cdPlacedSecret(line string) bool {
 	if len(split) < 2 {
 		return false
 	}
-	first, ok := shellread.SplitWords(split[0].Text)
-	if !ok || len(first) == 0 || first[0] != "cd" {
+	first, ok := b.plainWords(split[0].Text)
+	if !ok || first[0] != "cd" {
 		return false
 	}
 	dir, _, ok := b.cdFolder(first)
@@ -1082,9 +1097,11 @@ func (b *BuiltinContext) cdPlacedSecret(line string) bool {
 // walkOption reports an option by which a read-only program walks a folder
 // tree or follows a symlink, so it may read past the folder a Read rule
 // names (R/keys -> ~/.ssh). It is refused only where a Read rule is what
-// placed the part (bashPathsInScope's viaRead): grep's -r -R -S -O -d (BSD
-// grep, GNU grep, and ugrep, which Claude Code's shell may run as grep)
-// and --recursive, --dereference-recursive, --dereference, --directories;
+// placed the part (bashPathsInScope's viaRead): grep's -r -R -S -O -d, a
+// digit in a short cluster (ugrep's -1 … -N depth; GNU grep's -NUM context
+// is refused with it) (BSD grep, GNU grep, and ugrep, which Claude Code's
+// shell may run as grep) and --recursive, --dereference-recursive,
+// --dereference, --directories, --depth;
 // diff -r / --recursive; ls -R -L -H and --recursive, --dereference,
 // --dereference-command-line…; du -L -H -D and --dereference,
 // --dereference-args; file and stat -L / --dereference. Short options
@@ -1094,7 +1111,12 @@ func walkOption(prog, w string) bool {
 	short, long := "", []string(nil)
 	switch prog {
 	case "grep":
-		short, long = "rRSOd", []string{"--recursive", "--dereference-recursive", "--dereference", "--directories"}
+		// ugrep reads -1 … -N (in any cluster) as a depth to walk to.
+		if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.ContainsAny(w, "0123456789") {
+			return true
+		}
+		short, long = "rRSOd", []string{"--recursive", "--dereference-recursive", "--dereference", "--directories",
+			"--depth"}
 	case "diff":
 		short, long = "r", []string{"--recursive"}
 	case "ls":
@@ -1113,28 +1135,100 @@ func walkOption(prog, w string) bool {
 	return slices.ContainsFunc(long, func(opt string) bool { return longOptionPrefix(w, opt) })
 }
 
-// gitPastRule reports a git part run in a folder only a Read rule reaches
-// whose repository reaches past that rule: git reads the whole repository
-// from its root, the nearest folder up holding ".git". The root must be in
-// the chat's folders or under a Read rule. A ".git" file names a
-// repository elsewhere, and a ".git" that cannot be checked is taken as
-// one: both refuse. No ".git" up to "/" means git finds no repository.
+// gitRepoEnv are the variables by which git takes its repository, work
+// tree or objects from elsewhere than the folder it runs in.
+var gitRepoEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE"}
+
+// gitPastRule reports a git part a Read rule placed (bashPathsInScope's
+// viaRead) that may read past that rule. --no-index diffs what it is given
+// as given, folders included, so it refuses. Run in a folder only a Read
+// rule reaches, git reads the whole repository from its root: the nearest
+// folder up holding ".git", which must be a plain repository (HEAD,
+// objects, refs, no commondir) in the chat's folders or under a Read rule.
+// A ".git" file names a repository elsewhere, an invalid ".git" is one git
+// skips for one higher up, and a ".git" that cannot be checked is taken as
+// either: all refuse. A folder on the way up that looks like a bare
+// repository (HEAD, objects, refs) is one git would take: refuse. No
+// repository up to "/" refuses too (git diff there runs as --no-index),
+// and so does a gitRepoEnv variable set in the environment the chat's CLI
+// inherits. core.worktree and alternates in a repository's config stay a
+// limit.
 func (b *BuiltinContext) gitPastRule(p bashPart) bool {
-	if p.words[0] != "git" || p.dir == "" || b.inScope(p.dir) {
+	if p.words[0] != "git" {
 		return false
 	}
+	if slices.ContainsFunc(p.words[1:], func(w string) bool { return longOptionPrefix(w, "--no-index") }) {
+		return true
+	}
+	if p.dir == "" || b.inScope(p.dir) {
+		return false
+	}
+	if slices.ContainsFunc(gitRepoEnv, func(v string) bool { return os.Getenv(v) != "" }) {
+		return true
+	}
 	for d := p.dir; ; d = filepath.Dir(d) {
-		info, err := os.Lstat(filepath.Join(d, ".git"))
+		if gitRepoDir(d) {
+			return true // a bare repository
+		}
+		gitDir := filepath.Join(d, ".git")
+		info, err := os.Lstat(gitDir)
 		switch {
 		case err == nil && info.IsDir():
-			return !b.inScope(d) && !b.ruleCovers("Read", d)
+			return !gitRepoDir(gitDir) || exists(filepath.Join(gitDir, "commondir")) ||
+				!b.inScope(d) && !b.ruleCovers("Read", d)
 		case err == nil || !errors.Is(err, fs.ErrNotExist):
 			return true
 		}
 		if d == filepath.Dir(d) {
-			return false
+			return true
 		}
 	}
+}
+
+// gitRepoDir reports a folder git would take as a repository: it holds
+// HEAD, objects and refs. One that cannot be checked counts as one.
+func gitRepoDir(d string) bool {
+	return exists(filepath.Join(d, "HEAD")) && exists(filepath.Join(d, "objects")) && exists(filepath.Join(d, "refs"))
+}
+
+// exists reports a path that is there or cannot be checked.
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// diffNotFiles reports a diff part one of whose operands is not a regular
+// file: given a folder, diff compares the folder's children (following a
+// symlinked one) even without -r, and "diff file R" compares with
+// R/<name>, so where a Read rule placed it (viaRead) diff reads past the
+// rule. Every word that is not a flag cluster (a long option's "=" value
+// too, --from-file=R) must stat as a regular file; an option's separate
+// value (-x pat) fails that and costs a card.
+func (b *BuiltinContext) diffNotFiles(p bashPart) bool {
+	if p.words[0] != "diff" {
+		return false
+	}
+	for _, w := range p.words[1:] {
+		if w == "--" || w == "-" {
+			continue
+		}
+		if strings.HasPrefix(w, "-") {
+			_, v, ok := strings.Cut(w, "=")
+			if !ok || !strings.HasPrefix(w, "--") {
+				continue // a flag cluster: bashPathsInScope placed its glued tails
+			}
+			w = v
+		}
+		s := b.locateIn(w, p.dir)
+		if s.err != nil {
+			return true
+		}
+		if info, err := os.Stat(s.resolved); err != nil || !info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 // Tilde marks of a raw word (checkedPartWords): none, a word "~/…", the
@@ -1261,15 +1355,21 @@ func bashPartRule(words []string) (pattern, label string, ok bool) {
 
 // pathCandidates are the spellings of a path one shell word can carry: the
 // word; for a word with "=" (--output=x, VAR=x) the value; for a short
-// option with no "=" glued to its operand (-C/x, -ofile, -xzf/x.tar) the
-// text after its letter and the tail from its first "/".
+// option cluster glued to its operand (-C/x, -ofile, -xzf/x.tar,
+// grep -if<file>) every tail after one of its letters and the tail from its
+// first "/".
 func pathCandidates(w string) []string {
 	out := []string{w}
 	// A short option may glue its value whatever that value holds, an "="
-	// included (-o/abs/evil=.plist), so it always gives its glued value and
-	// the tail from its first slash (R-H).
+	// included (-o/abs/evil=.plist), so it gives its glued value and the
+	// tail from its first slash (R-H). The value may follow any letter of
+	// a cluster (-if<file> is -i -f <file>), and which letters take one
+	// differs per program and version, so every tail counts: a false
+	// candidate only costs a card.
 	if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 2 {
-		out = append(out, w[2:])
+		for i := 2; i < len(w); i++ {
+			out = append(out, w[i:])
+		}
 		if i := strings.Index(w, "/"); i > 2 {
 			out = append(out, w[i:])
 		}

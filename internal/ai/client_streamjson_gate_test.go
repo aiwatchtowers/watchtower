@@ -333,3 +333,31 @@ func TestChildEnviron_GatedChatKeepsTheStartFolder(t *testing.T) {
 		assert.Contains(t, c.childEnviron(), claude.KeepStartFolderEnv, "SetChildEnv=%v", set)
 	}
 }
+
+// TestChildEnviron_GatedChatDropsCDPATH (#2874 T2 round 2): the Bash gate
+// places the folder after a leading `cd` itself, so a gated run's shell must
+// not search an inherited CDPATH for it; a run without the gate keeps it.
+func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	t.Setenv("CDPATH", t.TempDir())
+	lastCDPATH := func(env []string) string {
+		got := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, "CDPATH=") {
+				got = e
+			}
+		}
+		return got
+	}
+	plain := NewClient("m", "", "claude")
+	assert.NotEqual(t, "CDPATH=", lastCDPATH(plain.childEnviron()))
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1", "CDPATH=" + t.TempDir()})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		assert.Equal(t, "CDPATH=", lastCDPATH(c.childEnviron()), "SetChildEnv=%v", set)
+	}
+}
