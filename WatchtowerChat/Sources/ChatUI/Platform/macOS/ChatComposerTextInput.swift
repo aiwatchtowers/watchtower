@@ -5,8 +5,8 @@ import WatchtowerChatText
 import WatchtowerDesign
 
 /// The Mac's text view in the shared composer field (unified chat spec §6.1, D10): Enter sends, Shift+Enter a new
-/// line, Esc and ↑ in an empty field go to their closures, ⌘V of an image, a PDF, Finder files or a long text is
-/// offered as an attachment, and the `@`/`/` picker gets its keys first. It grows with its text up to `maxHeight`.
+/// line, Esc and ↑ in an empty field go to their closures, ⌘V of an image, a PDF or Finder files is attached, and the
+/// `@`/`/` picker gets its keys first. It grows with its text up to `maxHeight`.
 struct ChatComposerTextInput: View {
     @Binding var text: String
     @Binding var height: CGFloat
@@ -16,7 +16,6 @@ struct ChatComposerTextInput: View {
     var onArrowUpWhenEmpty: (() -> Void)?
     var onPasteData: ((Data, String) async -> Bool)?
     var onAttachFiles: (([URL]) -> Void)?
-    var onLongTextPaste: ((LongPaste) -> Void)?
     var onInlinePaste: ((InlinePaste) async -> String?)?
     var onInlinePasteDropped: ((String) -> Void)?
     var livePastes: [Int: PasteKind] = [:]
@@ -49,7 +48,6 @@ struct ChatComposerTextInput: View {
                 onArrowUpWhenEmpty: onArrowUpWhenEmpty,
                 onPasteData: onPasteData,
                 onAttachFiles: onAttachFiles,
-                onLongTextPaste: onLongTextPaste,
                 onInlinePaste: onInlinePaste,
                 onInlinePasteDropped: onInlinePasteDropped,
                 livePastes: livePastes,
@@ -82,8 +80,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
     var onPasteData: ((Data, String) async -> Bool)?
     /// Files copied in Finder (the drop/paperclip path).
     var onAttachFiles: (([URL]) -> Void)?
-    /// A long text paste, after it was inserted: the inserted text.
-    var onLongTextPaste: ((LongPaste) -> Void)?
     /// Set: a pasted image or long text goes in as the token it returns (#2065 §6, `ComposerPasteRoute`).
     var onInlinePaste: ((InlinePaste) async -> String?)?
     var onInlinePasteDropped: ((String) -> Void)?
@@ -113,7 +109,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
         onArrowUpWhenEmpty: (() -> Void)? = nil,
         onPasteData: ((Data, String) async -> Bool)? = nil,
         onAttachFiles: (([URL]) -> Void)? = nil,
-        onLongTextPaste: ((LongPaste) -> Void)? = nil,
         onInlinePaste: ((InlinePaste) async -> String?)? = nil,
         onInlinePasteDropped: ((String) -> Void)? = nil,
         livePastes: [Int: PasteKind] = [:],
@@ -132,7 +127,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
         self.onArrowUpWhenEmpty = onArrowUpWhenEmpty
         self.onPasteData = onPasteData
         self.onAttachFiles = onAttachFiles
-        self.onLongTextPaste = onLongTextPaste
         self.onInlinePaste = onInlinePaste
         self.onInlinePasteDropped = onInlinePasteDropped
         self.livePastes = livePastes
@@ -168,7 +162,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.drawsBackground = false
         textView.onPasteData = onPasteData
         textView.onAttachFiles = onAttachFiles
-        textView.onLongTextPaste = onLongTextPaste
         textView.onInlinePaste = onInlinePaste
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
@@ -207,7 +200,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
         guard let textView = scrollView.documentView as? PastingTextView else { return }
         textView.onPasteData = onPasteData
         textView.onAttachFiles = onAttachFiles
-        textView.onLongTextPaste = onLongTextPaste
         textView.onInlinePaste = onInlinePaste
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes

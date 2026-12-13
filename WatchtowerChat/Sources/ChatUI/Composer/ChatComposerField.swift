@@ -28,8 +28,8 @@ public struct ChatComposerFieldConfig {
     /// message behind the running turn (`ChatComposerModel.queued`). false: Stop while streaming (the embedded chats).
     public var sendWhileStreaming = false
     /// A pasted image or long text goes into the field as a token (`[Image #1]`, `[Pasted text #2 +42 lines]`,
-    /// `ComposerPasteRoute`) through `onInlinePaste`: the Workchat. false: a chip and the "Attach as file" offer
-    /// (the AI chat). A dropped or picked file is a chip either way.
+    /// `ComposerPasteRoute`) through `onInlinePaste`: the Workchat. false: an image is an attachment chip and a long
+    /// text a field chip (the AI chat). A dropped or picked file is an attachment chip either way.
     public var inlinePastes = false
     /// The kind of each token number that has a payload (`inlinePastes`): one Backspace removes such a token of that
     /// kind whole.
@@ -40,6 +40,15 @@ public struct ChatComposerFieldConfig {
     /// The round button is Stop only while this client may stop the running reply; otherwise Send, off while it runs
     /// (the phone's Tune sheet: each device stops only its own turn).
     public var stopOnlyWhenActive = false
+    /// Where the field keeps its chips across a rebuild (`ComposerChipsCache`, #2833 D8); nil: `dictationTargetID`.
+    /// No two live fields may share one.
+    public var chipsKey: String?
+    /// The Workchat only: the text behind each of its own live `[Pasted text #N …]` tokens, so they open the same
+    /// popover as a field chip (#2833 §4.6).
+    public var livePasteTexts: [Int: String] = [:]
+
+    /// The key the field's chips live under: `chipsKey`, else the dictation target; nil keeps none.
+    var effectiveChipsKey: String? { chipsKey ?? dictationTargetID }
 
     public init(
         placeholder: String,
@@ -54,7 +63,9 @@ public struct ChatComposerFieldConfig {
         sendWhileStreaming: Bool = false,
         inlinePastes: Bool = false,
         livePastes: [Int: PasteKind] = [:],
-        pasteMenu: Bool = false
+        pasteMenu: Bool = false,
+        chipsKey: String? = nil,
+        livePasteTexts: [Int: String] = [:]
     ) {
         self.placeholder = placeholder
         self.maxHeight = maxHeight
@@ -69,6 +80,8 @@ public struct ChatComposerFieldConfig {
         self.inlinePastes = inlinePastes
         self.livePastes = livePastes
         self.pasteMenu = pasteMenu
+        self.chipsKey = chipsKey
+        self.livePasteTexts = livePasteTexts
     }
 }
 
@@ -107,9 +120,11 @@ public struct ChatComposerField: View {
     @Environment(\.chatUIStyle) private var style
     @Environment(\.chatComposerServices) private var services
     @State private var inputHeight: CGFloat = 22
-    /// The text of a long paste the field offers to attach as a file instead; nil once acted on, or once the field
-    /// no longer holds it.
-    @State private var longPaste: LongPaste?
+    /// The field's chips over `text` (#2833 §4.2): the text view shows its `display`, the binding gets the
+    /// expanded text.
+    @State private var fieldState: ComposerFieldState
+    /// The over-limit attach is on its way: its link hides, so a second click sends no second file.
+    @State private var attachingOverLimit = false
     /// The U1 reason after a refused drop or paste; cleared on the next accepted one.
     @State private var refusedNotice: String?
     /// Set by the paperclip's "Paste …" item: the field pastes the clipboard.
@@ -157,6 +172,9 @@ public struct ChatComposerField: View {
         self.onInlinePaste = onInlinePaste
         self.onInlinePasteDropped = onInlinePasteDropped
         self.onOptionArrowDown = onOptionArrowDown
+        // Read here, not on appear: the first frame already shows the cached chips (no raw-text flash).
+        _fieldState = State(initialValue: .initial(bound: text.wrappedValue, key: config.effectiveChipsKey,
+                                                   cache: .shared))
     }
 
     /// The same field with the shell's own attach button left of it (the phone's +).
@@ -191,14 +209,30 @@ public struct ChatComposerField: View {
                                     progress: attachmentProgress)
                     .padding(.horizontal, ComposerMetrics.chipsInset)
             }
-            if let longPaste, onPasteData != nil {
-                LongPasteOffer(characterCount: longPaste.text.count, onAttach: attachLongPaste) { self.longPaste = nil }
-                    .padding(.horizontal, ComposerMetrics.inset)
+            if let chip = fieldState.overLimitChip, let pastableData, !attachingOverLimit {
+                Button("Attach Pasted text #\(chip) as a file") {
+                    attachingOverLimit = true
+                    Task {
+                        await Self.attachOverLimit(state: $fieldState, bound: $text, using: pastableData)
+                        attachingOverLimit = false
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .padding(.horizontal, ComposerMetrics.inset)
             }
             row
         }
-        .onChange(of: text) {
-            if let longPaste, !longPaste.isIntact() { self.longPaste = nil }
+        .onChange(of: text) { _, bound in
+            // The input reads `display` back; T3/T4 apply an `.append` undoably instead.
+            _ = fieldState.external(bound: bound)
+        }
+        .onChange(of: config.effectiveChipsKey) { _, key in
+            fieldState.follow(key: key, bound: text, cache: .shared)
+        }
+        .onChange(of: fieldState.cacheEntry) { _, entry in
+            // One snapshot of key and chips: a draft's chips never land under another draft's key.
+            ComposerChipsCache.shared.save(entry)
         }
         .composerFileDrop(enabled: onAttachFiles != nil, accept: acceptDropped)
     }
@@ -234,7 +268,7 @@ public struct ChatComposerField: View {
 
     private var input: some View {
         ChatComposerTextInput(
-            text: $text,
+            text: displayText,
             height: $inputHeight,
             placeholder: config.placeholder,
             maxHeight: config.maxHeight,
@@ -242,18 +276,78 @@ public struct ChatComposerField: View {
             onArrowUpWhenEmpty: onArrowUpWhenEmpty,
             onPasteData: pastableData,
             onAttachFiles: attachableFiles,
-            onLongTextPaste: { longPaste = $0 },
             onInlinePaste: config.inlinePastes ? onInlinePaste : nil,
             onInlinePasteDropped: onInlinePasteDropped,
             livePastes: config.livePastes,
-            onCursorChange: onCursorChange,
-            onPickerKey: onPickerKey,
+            onCursorChange: boundCursorChange,
+            onPickerKey: boundPickerKey,
             onOptionArrowDown: onOptionArrowDown,
             autoFocus: config.autoFocus,
             focusRequest: config.focusRequest,
             pasteRequest: pasteRequest,
             onSubmit: submit
         )
+    }
+
+    /// The text view's text: the display; an edit writes the expanded text into the binding.
+    private var displayText: Binding<String> {
+        Binding(get: { fieldState.display }, set: { text = fieldState.edited(display: $0) })
+    }
+
+    /// `onCursorChange` with the expanded text (chip payloads masked, so no picker trigger opens inside one) and
+    /// the bound caret: no surface sees a chip label.
+    private var boundCursorChange: ((String, Int) -> Void)? {
+        guard let onCursorChange else { return nil }
+        return { display, offset in
+            var probe = fieldState
+            probe.display = display
+            let cursor = probe.boundOffset(forDisplay: offset)
+            onCursorChange(probe.pickerText(cursor: cursor), cursor)
+        }
+    }
+
+    /// `onPickerKey` in bound coordinates: its edit is written into the binding, the display re-derived from it,
+    /// and handed to the text view in display coordinates.
+    private var boundPickerKey: ((ComposerPickerKey, String, Int) -> ComposerKeyResult)? {
+        guard let onPickerKey else { return nil }
+        return { key, display, offset in
+            var probe = fieldState
+            probe.display = display
+            let cursor = probe.boundOffset(forDisplay: offset)
+            guard !probe.pickerBlocked(cursor: cursor) else { return ComposerKeyResult(consumed: false, edit: nil) }
+            let result = onPickerKey(key, probe.expandedText(), cursor)
+            guard let edit = result.edit else { return result }
+            text = edit.text
+            _ = fieldState.external(bound: edit.text)
+            let mapped = ComposerEdit(text: fieldState.display, cursor: fieldState.displayOffset(forBound: edit.cursor))
+            return ComposerKeyResult(consumed: result.consumed, edit: mapped)
+        }
+    }
+
+    /// G4's attach link: the over-limit chip's text goes to `onPasteData` as a file; its label leaves the field
+    /// through the field's own write only once the file was taken and the label is still live with the same text.
+    /// After the await the state first takes in whatever the binding got meanwhile, so an outside write survives and
+    /// an edit that removed the label wins; when the field moved to another draft's key meanwhile, the field is left
+    /// alone (the file is attached, the text stays). The payload stays stored, so ⌘Z brings the chip back (D11).
+    static func attachOverLimit(
+        state: Binding<ComposerFieldState>,
+        bound: Binding<String>,
+        using onPasteData: (Data, String) async -> Bool
+    ) async {
+        guard let number = state.wrappedValue.overLimitChip,
+              let payload = state.wrappedValue.chipText(number) else { return }
+        let key = state.wrappedValue.key
+        guard await onPasteData(Data(payload.utf8), PasteClassifier.pastedTextName),
+              state.wrappedValue.key == key else { return }
+        var current = state.wrappedValue
+        _ = current.external(bound: bound.wrappedValue)
+        guard current.chipText(number) == payload, let range = current.liveRange(of: number) else {
+            state.wrappedValue = current
+            return
+        }
+        let display = (current.display as NSString).replacingCharacters(in: range, with: "")
+        bound.wrappedValue = current.edited(display: display)
+        state.wrappedValue = current
     }
 
     /// Enter: sends only what Send would.
@@ -315,12 +409,6 @@ public struct ChatComposerField: View {
             refusedNotice = nil
             return await onPasteData(data, name)
         }
-    }
-
-    private func attachLongPaste() {
-        defer { longPaste = nil }
-        guard let longPaste, let onPasteData else { return }
-        Task { await longPaste.attach(using: onPasteData) }
     }
 
     /// A message may carry only attachments, or only pending content (no text).

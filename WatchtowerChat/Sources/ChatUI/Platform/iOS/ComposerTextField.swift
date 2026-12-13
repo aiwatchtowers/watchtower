@@ -15,7 +15,6 @@ struct ChatComposerTextInput: View {
     var onArrowUpWhenEmpty: (() -> Void)?
     var onPasteData: ((Data, String) async -> Bool)?
     var onAttachFiles: (([URL]) -> Void)?
-    var onLongTextPaste: ((LongPaste) -> Void)?
     /// The Mac's inline paste tokens (#2065 §6); the phone has none.
     var onInlinePaste: ((InlinePaste) async -> String?)?
     var onInlinePasteDropped: ((String) -> Void)?
