@@ -405,20 +405,19 @@ func TestChannel_SinceZeroReplaysWithoutMovingTheCursor(t *testing.T) {
 
 // A post's created_at comes from the database clock inside the INSERT, not
 // from a Go time taken before the write lock: Post has no time argument, and
-// the stored value is the database's now (a Go clock cannot be moved back
-// here, so this asserts the source, not a replayed skew).
+// the stored value sits between SQLite's now read before and after the post
+// (a Go clock cannot be moved back here, so this asserts the source).
 func TestChannel_PostTimestampIsTheDatabaseClock(t *testing.T) {
 	b := newBench(t)
+	const nowSQL = `SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+	var before, after, got, later string
+	require.NoError(t, b.d.QueryRow(nowSQL).Scan(&before))
 	id := b.post(t, 0, "bench", "x")
-	var got, dbNow string
-	require.NoError(t, b.d.QueryRow(`SELECT created_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM channel_posts WHERE id = ?`, id).Scan(&got, &dbNow))
-	gt, err := time.Parse(timeLayout, got)
-	require.NoError(t, err)
-	nt, err := time.Parse(timeLayout, dbNow)
-	require.NoError(t, err)
-	assert.LessOrEqual(t, nt.Sub(gt), 2*time.Second)
+	require.NoError(t, b.d.QueryRow(nowSQL).Scan(&after))
+	require.NoError(t, b.d.QueryRow(`SELECT created_at FROM channel_posts WHERE id = ?`, id).Scan(&got))
+	assert.LessOrEqual(t, before, got)
+	assert.LessOrEqual(t, got, after)
 	second := b.post(t, 0, "bench", "y")
-	var later string
 	require.NoError(t, b.d.QueryRow(`SELECT created_at FROM channel_posts WHERE id = ?`, second).Scan(&later))
 	assert.GreaterOrEqual(t, later, got, "timestamp order follows id order")
 }

@@ -109,14 +109,34 @@ func TestBrief_MaximalBriefWithHintFits(t *testing.T) {
 }
 
 func TestBrief_CodexHintFollowsTheSource(t *testing.T) {
-	database, pid, _ := codexRowFixture(t, "")
-	briefPost(t, database, pid, "bench", "x")
 	const sid = "0190a4e2-1111-7222-8333-444455556666"
 	payload := func(source string) string {
 		return `{"session_id":"` + sid + `","hook_event_name":"SessionStart","source":"` + source + `","cwd":"/tmp"}`
 	}
-	for source, printed := range map[string]bool{"startup": true, "resume": true, "compact": true, "clear": false, "fork": false} {
-		out, _ := runCodexHook(t, payload(source), "brief", "--agent", "codex")
-		assert.Equal(t, printed, strings.Contains(out, "Unread in channels: bench 1"), source)
+	noSource := `{"session_id":"` + sid + `","hook_event_name":"SessionStart","cwd":"/tmp"}`
+	cases := []struct {
+		name    string
+		payload string
+		hint    bool
+	}{
+		{"startup", payload("startup"), true},
+		{"resume", payload("resume"), true},
+		{"compact", payload("compact"), true},
+		{"clear", payload("clear"), false},
+		{"fork", payload("fork"), false},
+		{"empty", payload(""), false},
+		{"omitted", noSource, false},
+		{"bogus", payload("bogus"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			database, pid, row := codexRowFixture(t, "")
+			briefPost(t, database, pid, "bench", "x")
+			out, _ := runCodexHook(t, tc.payload, "brief", "--agent", "codex")
+			assert.Equal(t, tc.hint, strings.Contains(out, "Unread in channels: bench 1"), tc.name)
+			if tc.name != "clear" && tc.name != "fork" {
+				assert.Equal(t, sid, storedClaudeSessionID(t, database, row), "the session is still recorded")
+			}
+		})
 	}
 }

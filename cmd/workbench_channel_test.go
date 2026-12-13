@@ -96,15 +96,30 @@ func TestChannelCLI_SinceZeroAndWrappedJSON(t *testing.T) {
 	wb, err := database.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
 	a := insertCodexSession(t, database, wb)
+	reader := insertCodexSession(t, database, wb)
 	w := strconv.FormatInt(wb, 10)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(a, 10))
 	_, err = runChannel(t, "note", "post", "--workbench", w, "--channel", "bench", "--text-stdin")
 	require.NoError(t, err)
-	noSessionEnv(t)
-	out, err := runChannel(t, "", "read", "--workbench", w, "--channel", "bench", "--since-id", "0", "--json")
-	require.NoError(t, err)
-	var res agentbus.ReadResult
-	require.NoError(t, json.Unmarshal([]byte(out), &res))
-	require.Len(t, res.Posts, 1, "an explicit --since-id 0 replays")
-	assert.Contains(t, res.Posts[0].Text, "another agent of this workbench, not the owner]\nnote")
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(reader, 10))
+	read := func(extra ...string) agentbus.ReadResult {
+		out, err := runChannel(t, "", append([]string{"read", "--workbench", w, "--channel", "bench", "--json"}, extra...)...)
+		require.NoError(t, err)
+		var res agentbus.ReadResult
+		require.NoError(t, json.Unmarshal([]byte(out), &res))
+		return res
+	}
+	cursor := func() int64 {
+		var c int64
+		require.NoError(t, database.QueryRow(`SELECT last_id FROM channel_cursors WHERE session_id = ? AND channel = 'bench'`, reader).Scan(&c))
+		return c
+	}
+	first := read()
+	require.Len(t, first.Posts, 1)
+	assert.Contains(t, first.Posts[0].Text, "another agent of this workbench, not the owner]\nnote", "--json carries the wrapped text")
+	moved := cursor()
+	assert.Positive(t, moved)
+	assert.Empty(t, read().Posts, "a plain second read is empty")
+	assert.Len(t, read("--since-id", "0").Posts, 1, "an explicit --since-id 0 replays")
+	assert.Equal(t, moved, cursor(), "the replay leaves the cursor unchanged")
 }
