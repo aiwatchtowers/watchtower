@@ -355,7 +355,7 @@ const (
 type listSessionsArgs struct {
 	IncludeStopped bool   `json:"include_stopped,omitempty" jsonschema:"also list stopped sessions of the last 30 days, newest first"`
 	Query          string `json:"query,omitempty" jsonschema:"keep sessions whose title, target text, branch, summary or claim keys contain this text (case-insensitive)"`
-	Limit          int    `json:"limit,omitempty" jsonschema:"most rows to return; default 50, at most 200"`
+	Limit          int    `json:"limit,omitempty" jsonschema:"with include_stopped, the most rows to return; default 50, at most 200"`
 }
 
 // NewListSessions is the workbench's session directory (spec 2026-12-13 §4.1):
@@ -415,20 +415,23 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 	case limit > listSessionsMaxLimit:
 		limit = listSessionsMaxLimit
 	}
-	// The live-only default keeps its id order and has no window; the stopped
-	// view is newest activity first within the window.
+	// The live-only default keeps its id order, window and limit never apply;
+	// the stopped view is newest activity first. Times compare as julian days:
+	// created_at has whole seconds, agent_state_at milliseconds. A target is
+	// shown only when it is on this workbench's board.
 	order := "id"
 	if a.IncludeStopped {
-		order = "COALESCE(agent_state_at, created_at) DESC, id DESC"
+		order = "julianday(COALESCE(agent_state_at, created_at)) DESC, id DESC"
 	}
 	rows, err := d.QueryContext(ctx, `SELECT id, title, workbench_folder_id, COALESCE(agent_state, ''), parent_session_id, `+
-		startingSQL+`, target_id, COALESCE((SELECT t.text FROM targets t WHERE t.id = target_id), ''),
-		COALESCE(worktree_branch, ''), finish_summary, COALESCE(agent_state_at, created_at)
+		startingSQL+`, (SELECT t.id FROM targets t WHERE t.id = target_id AND t.project_id = ?),
+		COALESCE((SELECT t.text FROM targets t WHERE t.id = target_id AND t.project_id = ?), ''),
+		COALESCE(worktree_branch, ''), finish_summary, COALESCE(agent_state_at, created_at),
+		julianday(COALESCE(agent_state_at, created_at)), julianday('now', ?)
 		FROM terminal_sessions
 		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+`
-		AND (? = 0 OR COALESCE(agent_state_at, created_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))
 		ORDER BY `+order,
-		wb, a.IncludeStopped, fmt.Sprintf("-%d days", listSessionsWindowDays))
+		wb, wb, fmt.Sprintf("-%d days", listSessionsWindowDays), wb)
 	if err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 	}
@@ -440,12 +443,13 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 		var folder, parent, target sql.NullInt64
 		var starting bool
 		var summary string
+		var activity, cutoff float64
 		if err := rows.Scan(&v.SessionID, &v.Title, &folder, &v.State, &parent, &starting, &target, &v.TargetText,
-			&v.Branch, &summary, &v.LastActiveAt); err != nil {
+			&v.Branch, &summary, &v.LastActiveAt, &activity, &cutoff); err != nil {
 			return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 		}
 		v.Live = runs[v.SessionID]
-		if !a.IncludeStopped && !v.Live && !starting {
+		if !v.Live && !starting && (!a.IncludeStopped || activity < cutoff) {
 			continue
 		}
 		if v.State == "" && (v.Live || starting) {
@@ -474,7 +478,7 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 	}
-	if len(out) > limit {
+	if a.IncludeStopped && len(out) > limit {
 		out = out[:limit]
 	}
 	for i := range out {

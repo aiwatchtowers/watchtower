@@ -417,7 +417,7 @@ func TestListSessions_IncludeStoppedCarriesTargetBranchSummary(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
 	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
-	res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end) VALUES ('Ship the bus', '2026-12-01', '2026-12-31')`)
+	res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Ship the bus', '2026-12-01', '2026-12-31', ?)`, fx.a)
 	require.NoError(t, err)
 	tid, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -454,16 +454,17 @@ func TestListSessions_QueryMatchesSummaryAndClaims(t *testing.T) {
 	assert.Equal(t, []int64{holder}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"migration:0023"}`)))
 	assert.Equal(t, []int64{writer}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"PARSER BUG"}`)))
 	assert.Empty(t, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"nothing here"}`)))
-	_ = other
+	assert.NotContains(t, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"migration"}`)), other)
 }
 
 func TestListSessions_QueryMatchesCurrentTargetText(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
 	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
-	res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end) VALUES ('Old name', '2026-12-01', '2026-12-31')`)
+	res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Old name', '2026-12-01', '2026-12-31', ?)`, fx.a)
 	require.NoError(t, err)
-	tid, _ := res.LastInsertId()
+	tid, err := res.LastInsertId()
+	require.NoError(t, err)
 	_, err = fx.d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, tid, id)
 	require.NoError(t, err)
 	_, err = fx.d.Exec(`UPDATE targets SET text = 'Renamed Goal' WHERE id = ?`, tid)
@@ -496,4 +497,72 @@ func TestListSessions_Limit(t *testing.T) {
 	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true,"limit":0}`), 50)
 	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true,"limit":500}`), 200)
 	assert.Len(t, listDir(t, reg, fx.a, `{"include_stopped":true,"limit":3}`), 3)
+}
+
+func TestListSessions_LiveRowsStayWhateverTheirAge(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	live := stoppedAt(t, fx.d, fx.a, recentTS(t, 31*24*time.Hour))
+	w.runs[live] = true
+	ancient := stoppedAt(t, fx.d, fx.a, recentTS(t, 31*24*time.Hour))
+	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+	assert.NotContains(t, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)), ancient)
+}
+
+func TestListSessions_DefaultIsNotCapped(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	w := newStartWorld()
+	reg := startRegistry(t, fx.d, 0, w.deps())
+	for i := 0; i < 55; i++ {
+		w.runs[childOf(t, fx.d, fx.a, 0)] = true
+	}
+	assert.Len(t, listDir(t, reg, fx.a, `{}`), 55)
+}
+
+func TestListSessions_ForeignAndPersonalTargetsStayEmpty(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	foreign := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	personal := stoppedAt(t, fx.d, fx.a, recentTS(t, 2*time.Hour))
+	for sess, proj := range map[int64]any{foreign: fx.b, personal: nil} {
+		res, err := fx.d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('secret', '2026-12-01', '2026-12-31', ?)`, proj)
+		require.NoError(t, err)
+		tid, err := res.LastInsertId()
+		require.NoError(t, err)
+		_, err = fx.d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, tid, sess)
+		require.NoError(t, err)
+	}
+	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		assert.Nil(t, r.TargetID)
+		assert.Empty(t, r.TargetText)
+	}
+}
+
+func TestListSessions_MixedTimestampPrecisionOrders(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	day := time.Now().UTC().Add(-48 * time.Hour).Format("2006-01-02")
+	createdOnly := childOf(t, fx.d, fx.a, 0)
+	withState := childOf(t, fx.d, fx.a, 0)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = ?, agent_state_at = NULL WHERE id = ?`, day+"T12:00:00Z", createdOnly)
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, day+"T12:00:00.750Z", withState)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{withState, createdOnly}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
+}
+
+func TestListSessions_QueryMatchesBranchAndDeletingStaysOut(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	br := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	del := stoppedAt(t, fx.d, fx.a, recentTS(t, 2*time.Hour))
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET worktree_branch = 'wt/Needle' WHERE id = ?`, br)
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-18T00:00:00Z' WHERE id = ?`, del)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{br}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"query":"needle"}`)))
+	assert.Equal(t, []int64{br}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true}`)))
 }
