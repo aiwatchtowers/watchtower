@@ -830,7 +830,8 @@ func runSync(cmd *cobra.Command, args []string) error {
 // automation-wake signals are caught and dropped until daemon.Run installs
 // its own handlers: their default action would end the process. daemon.Run
 // writes the same file again and removes it when it returns; the returned
-// func removes it on every exit path (a no-op once Run has).
+// func removes it on every exit path while it still names this process (a
+// no-op once Run has, and never a successor's file).
 func publishWaitingDaemon(pidPath string) (unpublish func(), err error) {
 	sink := make(chan os.Signal, 1)
 	signal.Notify(sink, daemon.TriggerSignal, daemon.AutomationWakeSignal)
@@ -839,7 +840,7 @@ func publishWaitingDaemon(pidPath string) (unpublish func(), err error) {
 		return nil, fmt.Errorf("writing pid file: %w", err)
 	}
 	return func() {
-		daemon.RemovePID(pidPath)
+		daemon.RemoveOwnPID(pidPath)
 		signal.Stop(sink)
 	}, nil
 }

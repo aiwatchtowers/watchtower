@@ -484,6 +484,18 @@ func PeekProcess(path string) (pid int, state PeekState, err error) {
 	}
 }
 
+// RemoveOwnPID removes the PID file only while it still names this process
+// (os.Getpid()): a successor daemon that has since claimed the file keeps it.
+// A missing or unreadable file is left as it is. While this process runs its
+// pid cannot be reused, so the pid alone identifies it.
+func RemoveOwnPID(path string) {
+	pid, _, _, err := readPIDWithStart(path)
+	if err != nil || pid != os.Getpid() {
+		return
+	}
+	RemovePID(path)
+}
+
 // RemovePID removes the PID file. It is a no-op if the file does not exist.
 //
 // The warnings here and in resolveProcess write to stderr directly rather
