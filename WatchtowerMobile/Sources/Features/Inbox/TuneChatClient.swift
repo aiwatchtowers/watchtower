@@ -83,6 +83,11 @@ final class TuneChatClient: ChatClient {
     /// The provisional bubble's stage: a Tune send waits in the same outbox (`ChatsCenter.stage(clientKey:)`).
     func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
 
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
+
     /// The record of `conversation` the hub published last.
     func tuneFeed(_ conversation: Int64) -> TuneFeed? { snapshot.tuneFeeds[conversation] }
 

@@ -22,11 +22,19 @@ public protocol ChatClient: Sendable {
     /// Where the composer's own send (by its client key) stands while its echo is awaited: the provisional owner
     /// bubble's caption. A client whose echo comes at once (chat.sock) keeps the default, `.sending`.
     @MainActor func sendStage(clientKey: String) -> ChatSendStage
+    /// The caption of a send at `.waitingForHost`, in the shell's words (the phone's "Waiting for your Mac…"): ChatUI
+    /// names no machine. Nil keeps "Sending…".
+    @MainActor var waitingForHostLine: String? { get }
+    /// How long after Send the provisional bubble shows: a client whose echo comes almost at once (the Mac's
+    /// chat.sock) waits 300 ms, so the bubble never flickers; the phone's relay shows it at once (`.zero`).
+    @MainActor var provisionalDrawDelay: Duration { get }
 }
 
 extension ChatClient {
     public var createsConversationOnTurn: Bool { false }
     @MainActor public func sendStage(clientKey: String) -> ChatSendStage { .sending }
+    @MainActor public var waitingForHostLine: String? { nil }
+    @MainActor public var provisionalDrawDelay: Duration { .milliseconds(300) }
 }
 
 /// Where a send stands before its echo is applied (spec 2026-12-13-phone-live-feedback §5).

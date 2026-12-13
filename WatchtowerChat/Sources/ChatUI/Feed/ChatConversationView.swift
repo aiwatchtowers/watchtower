@@ -99,11 +99,13 @@ extension ChatConversationModel {
         )
         context.conversationID = conversation.conversationID
         context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
-        if let turn = composer.provisional, !ChatProvisionalTurn.isMatched(turn, in: conversation.messages) {
-            // A send that waits for its host is the shell's hold, which names the host in the shell's words.
-            let stage = conversation.client.sendStage(clientKey: turn.clientKey)
-            context.provisional = ChatFeedProvisional(turn: turn,
-                                                      caption: ChatProvisionalTurn.caption(stage, waitingLine: composer.hold))
+        if let turn = composer.provisional, composer.provisionalIsDue,
+           !ChatProvisionalTurn.isMatched(turn, in: conversation.messages) {
+            // The client names its host: a first send's chat has no id yet, so no hold says it then.
+            let client = conversation.client
+            let caption = ChatProvisionalTurn.caption(client.sendStage(clientKey: turn.clientKey),
+                                                      waitingLine: client.waitingForHostLine)
+            context.provisional = ChatFeedProvisional(turn: turn, caption: caption)
         }
         return context
     }

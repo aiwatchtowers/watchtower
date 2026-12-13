@@ -245,7 +245,8 @@ actor ChatUploadLedger: ChatAttachmentAcking {
 @MainActor
 @Observable
 final class ChatSendCoordinator {
-    /// A send on its way, shown as the owner's pending bubble.
+    /// A send on its way: it holds Send (`ChatsCenter.hold`) and gives the provisional bubble its stage
+    /// (`ChatsCenter.stage(clientKey:)`).
     struct PendingTurn: Equatable {
         let conversationID: Int64
         let mode: ChatTurnMode

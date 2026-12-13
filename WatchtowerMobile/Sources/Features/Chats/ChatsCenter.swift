@@ -506,13 +506,16 @@ final class ChatsCenter {
         return ChatText.waitingForHub(host)
     }
 
-    /// Where the composer's send of `clientKey` stands (the provisional bubble's line): waiting for the host while
-    /// its turn is stalled or kept from a previous run, received once the hub's `received` echo is on its queued
-    /// turn, else sending.
+    /// Where the composer's send of `clientKey` stands (the provisional bubble's line); it never goes back:
+    /// - received once its turn is applied (the outbox row is gone, the feed may still be behind), or once the hub's
+    ///   `received` echo is on its queued turn;
+    /// - waiting for the host while its turn (a first send's included: conversation 0) is stalled or kept from a
+    ///   previous run;
+    /// - else sending.
     func stage(clientKey: String) -> ChatSendStage {
-        if let turn = sending.pending.values.first(where: { $0.clientKey == clientKey }), !turn.isApplied,
-           turn.isStalled || turn.isRecovered {
-            return .waitingForHost
+        if let turn = sending.pending.values.first(where: { $0.clientKey == clientKey }) {
+            if turn.isApplied { return .received }
+            if turn.isStalled || turn.isRecovered { return .waitingForHost }
         }
         let received = snapshot.queued.values.contains { action in
             guard action.echoStatus == .received else { return false }

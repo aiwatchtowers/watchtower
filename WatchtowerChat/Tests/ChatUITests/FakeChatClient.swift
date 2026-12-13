@@ -26,6 +26,10 @@ final class FakeChatClient: ChatClient, @unchecked Sendable {
     /// Answers `createsConversationOnTurn` (the phone's relay: a new chat is created by its first turn).
     var createsOnTurn = false
     var createsConversationOnTurn: Bool { createsOnTurn }
+    /// Answers `provisionalDrawDelay`: none by default, so the bubble's delay puts no sleep on a test's clock
+    /// (a test that fires the clock for a send's retry would end it instead); the bubble's own tests set the Mac's.
+    var drawDelay: Duration = .zero
+    var provisionalDrawDelay: Duration { drawDelay }
 
     init() {
         (opStream, opContinuation) = AsyncStream.makeStream(of: ChatOperation.self)

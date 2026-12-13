@@ -64,7 +64,7 @@ public final class ChatConversationModel {
     /// A send waiting for a lost answer: it is shown as "Reconnecting…".
     public private(set) var isReconnecting = false
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
-    @ObservationIgnored private let clock: any ChatUIClock
+    @ObservationIgnored let clock: any ChatUIClock
     @ObservationIgnored private var running = false
     /// What the composer's queue hears (`ChatComposerModel` sets it): every feed change, the owner's Stop, and the
     /// chat's reachability.

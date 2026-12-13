@@ -4,8 +4,8 @@ import WatchtowerChatText
 import WatchtowerDesign
 
 /// The composer's own send before the feed has its message (spec 2026-12-13-phone-live-feedback §5): the owner's
-/// bubble, dimmed as pending, with the send's stage under it. It shows once the style's delay has passed since Send
-/// (the Mac's 300 ms, so a quick echo never flickers; the phone's at once).
+/// bubble, dimmed as pending, with the send's stage under it. The context carries it only once due
+/// (`ChatClient.provisionalDrawDelay`), so a bubble not yet due takes no row.
 struct ChatProvisionalBubble: View {
     static let rowID = "provisional"
     /// How faint the pending bubble is.
@@ -14,25 +14,8 @@ struct ChatProvisionalBubble: View {
     let provisional: ChatFeedProvisional
     let context: ChatPartContext
     @Environment(\.chatUIStyle) private var style
-    /// The delay passed for this send (its client key).
-    @State private var dueKey: String?
 
-    var body: some View {
-        let turn = provisional.turn
-        let delay = style.provisionalDrawDelay
-        ZStack {
-            if dueKey == turn.clientKey || ChatProvisionalTurn.isDrawn(turn, now: Date(), delay: delay) {
-                bubble
-            }
-        }
-        .task(id: turn.clientKey) {
-            let wait = ChatProvisionalTurn.dueDate(turn, delay: delay).timeIntervalSinceNow
-            if wait > 0 {
-                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-            }
-            dueKey = turn.clientKey
-        }
-    }
+    var body: some View { bubble }
 
     private var bubble: some View {
         let body = ChatOwnerText.displayParts(provisional.turn.text).body

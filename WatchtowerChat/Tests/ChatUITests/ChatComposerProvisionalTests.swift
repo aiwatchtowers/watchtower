@@ -1,4 +1,5 @@
 import ChatWire
+import WatchtowerChatText
 import XCTest
 @testable import ChatUI
 
@@ -9,10 +10,13 @@ final class ChatComposerProvisionalTests: XCTestCase {
     private var client: FakeChatClient!
     private var conversation: ChatConversationModel!
     private var composer: ChatComposerModel!
+    private var clock: ManualClock!
 
     override func setUp() async throws {
         client = FakeChatClient()
-        conversation = ChatConversationModel(client: client, conversationID: 7, clock: ManualClock())
+        clock = ManualClock()
+        conversation = ChatConversationModel(client: client, conversationID: 7, clock: clock)
+        client.drawDelay = .milliseconds(300) // the Mac's default (`ChatClient.provisionalDrawDelay`)
         composer = ChatComposerModel(conversation: conversation)
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
             ChatUIFixtures.message(1, role: "user", text: "Earlier"),
@@ -27,6 +31,31 @@ final class ChatComposerProvisionalTests: XCTestCase {
     nonisolated private static let started = ChatEcho.applied(.turn(
         ChatTurnStarted(userMessageID: 3, assistantMessageID: 4, turnID: "t4")
     ))
+
+    /// Lets the main actor run the composer's tasks until `condition` holds.
+    private func until(_ condition: @autoclosure () -> Bool, _ message: String) async {
+        for _ in 0..<1_000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition(), message)
+    }
+
+    /// The draw delay passes (the Mac client's 300 ms, on the test clock).
+    private func drawDelayPasses() async {
+        await until(clock.pendingSleeps > 0, "the bubble waits for its delay")
+        clock.fire()
+        await until(composer.provisionalIsDue, "the delay passed")
+    }
+
+    /// A send in flight whose echo waits for `gate`, answered with `echo`.
+    private func sendHeld(_ text: String, gate: Gate, echo: ChatEcho = started) async -> Task<Bool, Never> {
+        client.respond { _ in
+            await gate.wait()
+            return echo
+        }
+        composer.draft = text
+        let send = Task { await composer.send() }
+        _ = await client.nextOp()
+        return send
+    }
 
     private static func turn(
         text: String = "Hello",
@@ -129,14 +158,18 @@ final class ChatComposerProvisionalTests: XCTestCase {
         XCTAssertTrue(ChatProvisionalTurn.isMatched(applied, in: [ChatUIFixtures.message(9, role: "user", text: "other")]))
     }
 
-    func testMacDrawsAfter300ms() {
-        let start = Date(timeIntervalSince1970: 1_000)
-        let turn = Self.turn(startedAt: start)
-        let mac = PlainChatUIStyle().provisionalDrawDelay
-        XCTAssertEqual(mac, .milliseconds(300))
-        XCTAssertFalse(ChatProvisionalTurn.isDrawn(turn, now: start.addingTimeInterval(0.299), delay: mac))
-        XCTAssertTrue(ChatProvisionalTurn.isDrawn(turn, now: start.addingTimeInterval(0.300), delay: mac))
-        XCTAssertTrue(ChatProvisionalTurn.isDrawn(turn, now: start, delay: .zero), "the phone draws it at once")
+    func testMacDrawsAfter300ms() async {
+        let gate = Gate()
+        let send = await sendHeld("Hello", gate: gate)
+        XCTAssertNotNil(composer.provisional)
+        XCTAssertFalse(composer.provisionalIsDue)
+        XCTAssertNil(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional,
+                     "not due: no bubble and no row")
+        await drawDelayPasses()
+        XCTAssertEqual(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional?.turn.text,
+                       "Hello")
+        await gate.release()
+        _ = await send.value
     }
 
     func testCaptionPerStage() {
@@ -149,20 +182,84 @@ final class ChatComposerProvisionalTests: XCTestCase {
 
     func testFeedContextCarriesTheBubbleUntilMatched() async {
         let gate = Gate()
-        client.respond { _ in
-            await gate.wait()
-            return Self.started
-        }
-        composer.draft = "Hello"
-        let send = Task { await composer.send() }
-        _ = await client.nextOp()
+        let send = await sendHeld("Hello", gate: gate)
+        await drawDelayPasses()
         let context = conversation.feedContext(composer: composer, partActions: ChatPartActions())
         XCTAssertEqual(context.provisional?.turn.text, "Hello")
         XCTAssertEqual(context.provisional?.caption, "Sending…", "a client with no stages says Sending…")
         XCTAssertNil(context.lastMessageID, "the bubble is not the newest message for Thinking")
         await gate.release()
-        await send.value
+        _ = await send.value
         conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: "Hello")))
         XCTAssertNil(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional)
+    }
+
+    /// The same text sent again after the first was applied but before its row is in the feed: the second floor is
+    /// past the first's message, so the first's row never takes the second bubble.
+    func testSameTextTwiceBeforeTheFirstRowLands() async {
+        client.respond { _ in Self.started }
+        composer.draft = "Hello"
+        await composer.send()
+        XCTAssertEqual(composer.provisional?.userMessageID, 3, "applied; its row is not in the feed yet")
+        let gate = Gate()
+        let second = await sendHeld("Hello", gate: gate,
+                                    echo: .applied(.turn(ChatTurnStarted(userMessageID: 5, assistantMessageID: 6, turnID: "t6"))))
+        XCTAssertEqual(composer.provisional?.ownerMessageFloor, 3, "past the first send's message")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: "Hello")))
+        XCTAssertNotNil(composer.provisional, "the first send's row does not take the second bubble")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(5, role: "user", text: "Hello")))
+        XCTAssertNil(composer.provisional, "its own row does")
+        await gate.release()
+        _ = await second.value
+    }
+
+    /// A Send can never start while another is in flight (`canSend` is off while `isSending`): two sends overlap
+    /// only as above, one applied and the next going.
+    func testNoSecondSendWhileOneIsInFlight() async {
+        let gate = Gate()
+        let send = await sendHeld("Hello", gate: gate)
+        XCTAssertFalse(composer.canSend)
+        await gate.release()
+        _ = await send.value
+    }
+
+    /// A skill's (and a mention's) message is stored composed: the row that lands before the echo still matches by
+    /// the words the bubble shows, so the bubble never doubles it.
+    func testComposedRowBeforeAppliedNoDuplicate() async {
+        let gate = Gate()
+        let send = await sendHeld("Hello", gate: gate)
+        let stored = "Use skill review: load it with load_skill first.\n\nHello\n\nREFERENCED: person:U1 \"Anna\""
+        XCTAssertEqual(ChatOwnerText.displayParts(stored).body, "Hello", "the row shows the owner's words")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(3, role: "user", text: stored)))
+        XCTAssertNil(composer.provisional, "the composed row is this send's")
+        await gate.release()
+        _ = await send.value
+    }
+
+    /// A queued message, once its turn goes, gets the bubble a Send gets.
+    func testQueuedHeadGetsTheBubbleWhenItGoes() async {
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(
+            messages: [ChatUIFixtures.message(1, role: "user", text: "Earlier"),
+                       ChatUIFixtures.message(2, status: ChatMessageStatus.partial)],
+            lease: ChatFeed.Lease(owner: "desktop", turnID: "t2")
+        )))
+        composer.draft = "And then?"
+        let queued = await composer.send()
+        XCTAssertFalse(queued)
+        XCTAssertNil(composer.provisional, "queued: the queue shows it, not a bubble")
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started
+        }
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(1, role: "user", text: "Earlier"),
+            ChatUIFixtures.message(2, text: "Done.")
+        ])))
+        _ = await client.nextOp()
+        XCTAssertEqual(composer.provisional?.text, "And then?")
+        XCTAssertEqual(composer.provisional?.clientKey, composer.inFlightKey)
+        await gate.release()
+        await until(composer.provisional?.userMessageID == 3, "applied, it waits for its row")
     }
 }
