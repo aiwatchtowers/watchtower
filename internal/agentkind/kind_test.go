@@ -118,3 +118,28 @@ func TestAgentKind_UnsupportedNamesTheValue(t *testing.T) {
 		t.Errorf("ParseOrRefuse(codex) = %q, %v", k, err)
 	}
 }
+
+// The harness registry's view replaces a table row by kind and adds a new
+// kind after the table; an empty or unset view leaves the table.
+func TestSetView_OverlaysAndAppends(t *testing.T) {
+	t.Cleanup(func() { SetView(nil) })
+	SetView(func() []Descriptor { return nil })
+	if got := Names(); len(got) != 2 {
+		t.Fatalf("empty view: Names() = %v, want the table", got)
+	}
+	SetView(func() []Descriptor {
+		return []Descriptor{
+			{Kind: "newagent", Label: "new-cli", DisplayName: "New"},
+			{Kind: Codex, Label: "codex-module", DisplayName: "Codex (module)"},
+		}
+	})
+	if got := strings.Join(Names(), ","); got != "claude,codex,newagent" {
+		t.Fatalf("Names() = %s, want claude,codex,newagent", got)
+	}
+	if Codex.Label() != "codex-module" || Claude.Label() != "claude-code" {
+		t.Fatalf("labels = %q, %q; want the module's for codex, the table's for claude", Codex.Label(), Claude.Label())
+	}
+	if !IsAgent("newagent") || SQLKinds() != "('claude','codex','newagent')" {
+		t.Fatalf("IsAgent(newagent) = %v, SQLKinds = %s", IsAgent("newagent"), SQLKinds())
+	}
+}

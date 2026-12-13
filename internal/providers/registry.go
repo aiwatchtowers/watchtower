@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"watchtower/internal/config"
 	"watchtower/internal/providers/caps"
@@ -129,10 +130,42 @@ func init() {
 	}
 }
 
+// capsView is the harness registry's transport rows, installed by
+// internal/harness at init (this package sits below harness, so the
+// registry hands its view down instead of being imported). Nil, or false
+// for an id, leaves that provider's row from the caps table.
+var capsView atomic.Pointer[func(id string) (Capabilities, bool)]
+
+// SetCapsView installs the harness registry's view of the transport rows:
+// a provider whose module is registered with the LLM facet takes its Caps
+// from the module. internal/harness calls it once, from its init.
+func SetCapsView(f func(id string) (Capabilities, bool)) { capsView.Store(&f) }
+
+// rows is every provider, in display order, with the registered modules'
+// caps over the table's.
+func rows() []Provider {
+	out := make([]Provider, len(registry))
+	copy(out, registry)
+	f := capsView.Load()
+	if f == nil || *f == nil {
+		return out
+	}
+	for i := range out {
+		if c, ok := (*f)(out[i].ID); ok {
+			// ReservePeer stays the table's, as Pairs reads it: it leaves
+			// the rows for the routing config's fallback list.
+			c.ReservePeer = out[i].Caps.ReservePeer
+			out[i].Caps = c
+		}
+	}
+	return out
+}
+
 // IDs is every registered provider id, in display order.
 func IDs() []string {
-	out := make([]string, len(registry))
-	for i, p := range registry {
+	reg := rows()
+	out := make([]string, len(reg))
+	for i, p := range reg {
 		out[i] = p.ID
 	}
 	return out
@@ -165,15 +198,14 @@ func CheckRegistryRows(table string, rows []string) error {
 
 // All returns the registry in display order.
 func All() []Provider {
-	out := make([]Provider, len(registry))
-	copy(out, registry)
+	out := rows()
 	return out
 }
 
 // Lookup returns the provider registered under id exactly; ok is false for
 // an unknown or empty id (ByID would fall back to claude).
 func Lookup(id string) (p Provider, ok bool) {
-	for _, r := range registry {
+	for _, r := range rows() {
 		if r.ID == id {
 			return r, true
 		}
@@ -184,12 +216,13 @@ func Lookup(id string) (p Provider, ok bool) {
 // ByID looks a provider up by id. An unknown or empty id resolves to claude,
 // mirroring the historical "anything but codex is claude" wiring.
 func ByID(id string) Provider {
-	for _, p := range registry {
+	reg := rows()
+	for _, p := range reg {
 		if p.ID == id {
 			return p
 		}
 	}
-	return registry[0]
+	return reg[0]
 }
 
 // ResolveModelsFor returns the concrete light/strong models the given

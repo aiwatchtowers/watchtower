@@ -1,0 +1,46 @@
+# Behavior Inventory — Harness modules
+
+> Each item below is a **behavioral contract** that must be preserved.
+> Modifying or weakening the protecting test requires explicit approval
+> from @Vadym.
+>
+> AI assistant: before changing how a harness module registers, is looked
+> up or is resolved from a stored id, read this file first. Any proposed
+> change that would break a guard test must be raised as a question before
+> touching code.
+
+**Module:** `internal/harness/` (the core: interface, facets, registry) and every module under it. Spec: `docs/superpowers/specs/2026-12-13-harness-modules-design.md`.
+**Last full audit:** 2026-12-13
+
+## HARNESS-01 — A bad module fails at registration, never in use
+
+**Status:** Enforced
+
+**Observable:** `harness.Register` panics — so the binary fails at start and the module's own unit test fails — when the id is already registered, when the id is outside `^[a-z][a-z0-9-]{1,31}$` or reserved (`shell`, the plain terminal kind), or when the module's `Caps` and its facets disagree: `Caps.LLM` set without the `LLM` facet or the facet with a zero row, `Caps.Session` set without the `SessionAgent` facet or the facet with a zero row, `Caps.Quota` without `LLM`, `Caps.LaunchViaCLI` without `SessionAgent`, `Caps.Quota` unequal to `Caps.LLM.Quota`. `All` and `With[T]` list modules in registration order (the display order).
+
+**Why locked:** A consumer reads the caps and then asks for the facet; a cap without its facet would be a silent no-op or a nil call deep in a session, and a duplicate id would make one harness shadow another.
+
+**Test guards:**
+- `internal/harness/registry_test.go::TestHARNESS01_RegisterRejectsDuplicate`
+- `internal/harness/registry_test.go::TestHARNESS01_RegisterRejectsBadID`
+- `internal/harness/registry_test.go::TestHARNESS01_RegisterRejectsCapsFacetMismatch`
+- `internal/harness/registry_test.go::TestHARNESS01_AllKeepsOrder`
+- `internal/harness/registry_test.go::TestHARNESS01_WithAndAsFindFacets`
+
+## HARNESS-02 — An unknown id never falls back to another harness
+
+**Status:** Enforced
+
+**Observable:** `harness.Lookup` and `harness.Resolve` return `ErrUnknown` (its message names the id) for any non-empty id no module of this build registers — a row written by a newer build or a removed module is shown as "unknown agent <id>" and never run on Claude or the first module. Only the empty legacy id resolves: to the config's `workbench.default_agent`, or to `claude` for a config that names none.
+
+**Why locked:** Running a session or an LLM call on a harness the owner did not pick spends the wrong subscription and writes into the wrong agent's home (spec P1).
+
+**Test guards:**
+- `internal/harness/registry_test.go::TestHARNESS02_UnknownIDNeverFallsBack`
+- `internal/harness/registry_test.go::TestHARNESS02_EmptyIDWithoutConfiguredDefault`
+
+**Locked since:** 2026-12-13
+
+## Changelog
+
+- 2026-12-13 — HARNESS-01, HARNESS-02 created with the harness core (plan 2026-12-13-harness-modules-phase0, Task 1).
