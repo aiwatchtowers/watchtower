@@ -37,7 +37,15 @@ Claude's system notifications warn once per limit and window: when the 5-hour or
 Follow a service restriction message even when a quota's forecast stays below its limit.
 
 ## Using it
-<!-- learn: none -->
+<!-- learn
+id: iphone-usage
+title: Plan limits and AI spend on your phone
+text: Open **Usage** in **Apps** to see your Claude and Codex plan limits and AI spend, read-only.
+area: iphone
+level: next
+kind: feature
+since: next
+-->
 
 1. Open **Usage → Plans**. The cards show each subscription separately.
 2. Pick **Weekly** or **5 hours** to inspect that window. A source without the selected window explains the absence.
