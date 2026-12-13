@@ -15,6 +15,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +84,12 @@ type Options struct {
 	// Logger gets the session's own events (ids and sizes only); nil
 	// discards them.
 	Logger *log.Logger
+
+	// headed shows the browser window (the owner's sign-in window);
+	// noRestart closes the session when the browser goes (the owner
+	// closed that window) instead of starting a fresh one.
+	headed    bool
+	noRestart bool
 
 	now     func() time.Time                     // test clock; time.Now when nil
 	after   func(time.Duration) <-chan time.Time // stop grace timer; time.After when nil
@@ -288,6 +295,9 @@ func childEnv(env []string) []string {
 func launchArgs(opts Options, statePath string) []string {
 	args := []string{"--yes", playwrightMCPPackage, "--browser", "chrome", "--headless", "--isolated",
 		"--caps", "storage"}
+	if opts.headed {
+		args = slices.Delete(args, 4, 5) // the window is shown
+	}
 	if statePath != "" {
 		args = append(args, "--storage-state", statePath)
 	}
@@ -432,6 +442,12 @@ func (s *Session) recoverCrash(ctx context.Context, crashed *child, tool string)
 	if s.closed {
 		s.mu.Unlock()
 		return fmt.Errorf("%w: during %s", ErrClosed, tool)
+	}
+	if s.opts.noRestart {
+		s.mu.Unlock()
+		s.close()
+		s.logf("browser went during %s: session closed (no restart)", tool)
+		return fmt.Errorf("%w: the browser window was closed", ErrClosed)
 	}
 	now := s.opts.now()
 	if !s.lastCrash.IsZero() && now.Sub(s.lastCrash) < crashWindow {

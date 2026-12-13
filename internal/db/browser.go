@@ -104,18 +104,41 @@ type BrowserLogin struct {
 // newer UpdatedAt wins: a write older than the stored row changes nothing
 // (no merge of the two states). The domain is stored as browserDomain.
 func (db *DB) UpsertBrowserLogin(ctx context.Context, l BrowserLogin) error {
-	domain, err := browserDomain(l.Domain)
-	if err != nil {
-		return fmt.Errorf("saving browser login: %w", err)
+	return db.UpsertBrowserLogins(ctx, []BrowserLogin{l})
+}
+
+// UpsertBrowserLogins writes several saved logins, each as
+// UpsertBrowserLogin does, in one transaction: all of them or none. Every
+// domain is checked before the transaction opens.
+func (db *DB) UpsertBrowserLogins(ctx context.Context, ls []BrowserLogin) error {
+	domains := make([]string, len(ls))
+	for i, l := range ls {
+		d, err := browserDomain(l.Domain)
+		if err != nil {
+			return fmt.Errorf("saving browser login: %w", err)
+		}
+		domains[i] = d
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO browser_logins (domain, storage_state, source, updated_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(domain) DO UPDATE SET storage_state = excluded.storage_state, source = excluded.source,
-			updated_at = excluded.updated_at
-		WHERE excluded.updated_at >= browser_logins.updated_at`,
-		domain, l.StorageState, l.Source, browserStamp(l.UpdatedAt))
+	if len(ls) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("saving browser login: %w", err)
+		return fmt.Errorf("saving browser logins: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, l := range ls {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO browser_logins (domain, storage_state, source, updated_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(domain) DO UPDATE SET storage_state = excluded.storage_state, source = excluded.source,
+				updated_at = excluded.updated_at
+			WHERE excluded.updated_at >= browser_logins.updated_at`,
+			domains[i], l.StorageState, l.Source, browserStamp(l.UpdatedAt)); err != nil {
+			return fmt.Errorf("saving browser login: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("saving browser logins: %w", err)
 	}
 	return nil
 }
@@ -258,6 +281,29 @@ func (db *DB) IsBrowserGrantAsk(ctx context.Context, askID int64) (bool, error) 
 		return false, fmt.Errorf("checking ask #%d for a browser grant: %w", askID, err)
 	}
 	return true, nil
+}
+
+// BrowserDomain is d keyed the way browser_logins and browser_grants store
+// it (browserDomain): the agent browser matches hosts against a grant in
+// the same form.
+func BrowserDomain(d string) (string, error) { return browserDomain(d) }
+
+// AskAnsweredByWatchman reports whether Watchman, not the owner, wrote ask
+// askID's answer: the project's Watchman chat answered it
+// (orchestrator_answers), or the twin did (its journal's authorship rule,
+// wmTwinAnswered, or a done item that answered it). The agent browser
+// honours a grant only from the owner's own answer (BROWSER-04), so a
+// caller treats an error as "Watchman's" too.
+func (db *DB) AskAnsweredByWatchman(ctx context.Context, askID int64) (bool, error) {
+	var yes bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_asks q WHERE q.id = ? AND (`+
+		wmOrchestratorAnswered("q")+` OR `+wmTwinAnswered("q")+` OR EXISTS (SELECT 1 FROM watchman_items w
+			WHERE w.ref_kind = 'ask' AND w.ref_id = q.id AND w.kind != 'handover' AND w.state = 'done' AND w.outcome = 'answered')))`,
+		askID).Scan(&yes)
+	if err != nil {
+		return false, fmt.Errorf("reading who answered ask #%d: %w", askID, err)
+	}
+	return yes, nil
 }
 
 // BrowserAuditRow is one agent browser tool call: ids and sizes only, never
