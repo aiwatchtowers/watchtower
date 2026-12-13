@@ -1,0 +1,223 @@
+package agentbus
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/workbenchfolders"
+)
+
+var t0 = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+type world struct {
+	d  *db.DB
+	wb int64
+}
+
+func newWorld(t *testing.T) world {
+	t.Helper()
+	d := db.OpenTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	return world{d: d, wb: wb}
+}
+
+func (w world) session(t *testing.T, title string) int64 {
+	t.Helper()
+	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'codex', ?, '/tmp/x')`, w.wb, title)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+func (w world) setState(t *testing.T, session int64, at time.Time) {
+	t.Helper()
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(at), session)
+	require.NoError(t, err)
+}
+
+func (w world) keys(t *testing.T) map[int64][]string {
+	t.Helper()
+	m, err := HeldBy(context.Background(), w.d, w.wb)
+	require.NoError(t, err)
+	return m
+}
+
+func code(t *testing.T, err error) string {
+	t.Helper()
+	var r *workbenchfolders.Refusal
+	require.ErrorAs(t, err, &r)
+	return r.Code
+}
+
+func TestClaim_SecondTakeRefusedHeldBy(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "API lane"), w.session(t, "UI lane")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "migration:00232", "adding the table", t0))
+
+	err := Take(ctx, w.d, w.wb, b, "migration:00232", "", t0)
+	require.Error(t, err)
+	assert.Equal(t, CodeHeldBy, code(t, err))
+	assert.Contains(t, err.Error(), "held_by: #")
+	assert.Contains(t, err.Error(), "“API lane” since 2026-12-13T12:00:00Z — adding the table")
+	assert.Equal(t, map[int64][]string{a: {"migration:00232"}}, w.keys(t))
+}
+
+func TestClaim_KeyCaseAndSpaceFolded(t *testing.T) {
+	k, err := NormalizeKey("  File:CMD/Actions.go ")
+	require.NoError(t, err)
+	assert.Equal(t, "file:cmd/actions.go", k)
+	for _, bad := range []string{"", "   ", strings.Repeat("x", 121)} {
+		_, err := NormalizeKey(bad)
+		require.Error(t, err)
+		assert.Equal(t, CodeInvalidKey, code(t, err))
+	}
+	_, err = NormalizeKey(strings.Repeat("ж", 120))
+	require.NoError(t, err, "120 runes, not bytes")
+}
+
+func TestClaim_RetakeByHolderIsNoop(t *testing.T) {
+	w := newWorld(t)
+	a := w.session(t, "a")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "first", t0))
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "second", t0.Add(time.Hour)))
+	cs, err := List(ctx, w.d, w.wb)
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	assert.Equal(t, "first", cs[0].Note, "a retake changes nothing")
+	assert.Equal(t, "2026-12-13T12:00:00Z", cs[0].Since)
+}
+
+func TestClaim_ReleaseNotYours(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "a"), w.session(t, "b")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, a, "k", "", t0))
+
+	err := Release(ctx, w.d, w.wb, b, "k")
+	require.Error(t, err)
+	assert.Equal(t, CodeNotYours, code(t, err))
+	assert.Equal(t, map[int64][]string{a: {"k"}}, w.keys(t), "refused release keeps the claim")
+
+	require.NoError(t, Release(ctx, w.d, w.wb, a, "k"))
+	assert.Empty(t, w.keys(t))
+	require.NoError(t, Release(ctx, w.d, w.wb, a, "k"), "releasing a free key is a no-op")
+	require.NoError(t, Take(ctx, w.d, w.wb, b, "k", "", t0), "free again")
+}
+
+func TestClaim_ReleaseAllAndDeleteCascade(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "a"), w.session(t, "b")
+	ctx := context.Background()
+	for _, k := range []string{"x", "y"} {
+		require.NoError(t, Take(ctx, w.d, w.wb, a, k, "", t0))
+	}
+	require.NoError(t, Take(ctx, w.d, w.wb, b, "z", "", t0))
+	require.NoError(t, ReleaseAll(ctx, w.d, a))
+	assert.Equal(t, map[int64][]string{b: {"z"}}, w.keys(t))
+	_, err := w.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, b)
+	require.NoError(t, err)
+	assert.Empty(t, w.keys(t), "a deleted session releases its claims")
+}
+
+func TestClaim_StaleSweepSparesRetake(t *testing.T) {
+	w := newWorld(t)
+	s1, s2 := w.session(t, "s1"), w.session(t, "s2")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s1, t0)
+	w.setState(t, s2, now) // s2 is active
+	require.NoError(t, Take(ctx, w.d, w.wb, s1, "x", "", t0))
+
+	// The sweep reads (x, s1, created_at) as stale; before it deletes, s1
+	// releases and s2 retakes the key (same second). Its delete must spare it.
+	afterSweepRead = func() {
+		require.NoError(t, Release(ctx, w.d, w.wb, s1, "x"))
+		require.NoError(t, Take(ctx, w.d, w.wb, s2, "x", "", t0))
+	}
+	t.Cleanup(func() { afterSweepRead = nil })
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released, "the retaken claim is spared")
+	assert.Equal(t, map[int64][]string{s2: {"x"}}, w.keys(t))
+}
+
+func TestClaim_StaleSweepSparesAHolderThatJustBecameActive(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s, t0)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", t0))
+	afterSweepRead = func() { w.setState(t, s, now) } // a hook fires between read and delete
+	t.Cleanup(func() { afterSweepRead = nil })
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+	assert.Equal(t, map[int64][]string{s: {"x"}}, w.keys(t))
+}
+
+func TestClaim_StaleIgnoresResumeBump(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s, now.Add(-25*time.Hour))
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, now.Format(claimTimeLayout), s)
+	require.NoError(t, err)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", now.Add(-time.Minute)))
+
+	released, err := SweepStaleClaims(ctx, w.d, map[int64]bool{s: true}, now)
+	require.NoError(t, err)
+	assert.Zero(t, released, "a live run keeps its claims")
+
+	released, err = SweepStaleClaims(ctx, w.d, map[int64]bool{}, now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, released)
+	assert.Empty(t, w.keys(t))
+}
+
+func TestClaim_LongClaimOfActiveSessionStays(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(30 * 24 * time.Hour)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", t0)) // 30 days old
+	w.setState(t, s, now.Add(-time.Hour))
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+	assert.Equal(t, map[int64][]string{s: {"x"}}, w.keys(t))
+}
+
+func TestClaim_NeverReportedFallsBackToCreation(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", t0))
+	released, err := SweepStaleClaims(ctx, w.d, nil, time.Now().Add(48*time.Hour))
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, released)
+}
+
+func TestClaim_HeldByGroupsKeysPerSession(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.session(t, "a"), w.session(t, "b")
+	ctx := context.Background()
+	for _, k := range []string{"y", "x"} {
+		require.NoError(t, Take(ctx, w.d, w.wb, a, k, "", t0))
+	}
+	require.NoError(t, Take(ctx, w.d, w.wb, b, "z", "", t0))
+	assert.Equal(t, map[int64][]string{a: {"x", "y"}, b: {"z"}}, w.keys(t))
+}
