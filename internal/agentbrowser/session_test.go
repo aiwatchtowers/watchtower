@@ -217,6 +217,23 @@ func TestOpenFilesOneAskBoundToTheSession(t *testing.T) {
 	assert.Zero(t, other.count(t, "owner_asks"))
 }
 
+// Without a trusted session every tool refuses, browser_close included:
+// no requirement probe, no ask, no browser (fix round 3, item 4).
+func TestEveryToolRefusesWithoutASession(t *testing.T) {
+	ts := newTestServer(t, nil)
+	ts.cfg.SessionID = 0
+	probes := 0
+	ts.requirements = func(context.Context) error { probes++; return nil }
+	for _, tool := range ServerTools() {
+		res := ts.call(t, tool.Name, openArgs("example.com"))
+		require.True(t, res.IsError, tool.Name)
+		assert.Contains(t, resultText(res), "no terminal session", tool.Name)
+	}
+	assert.Zero(t, probes)
+	assert.Zero(t, ts.count(t, "owner_asks"))
+	assert.Empty(t, ts.st.starts(t))
+}
+
 func TestOpenRefusesBadDomains(t *testing.T) {
 	ts := newTestServer(t, nil)
 	for _, domains := range [][]string{{}, {"com"}, {"co.uk"}, {"localhost"}, {"2.3.4"}, {"1.2.3.4"}, {"example.com", "10.0.0.1"}} {
@@ -1369,4 +1386,23 @@ func TestCloseAfterSigninFailureStillCloses(t *testing.T) {
 
 	res = ts.call(t, toolClose, nil)
 	assert.NotContains(t, resultText(res), "not saved", "reported once")
+}
+
+// A *Session from the launch seam gets NewLayer, so its scratch hold
+// reaches the session (the stop sweep spares the file a read is in); a
+// fake child gets a plain layer (fix round 5, item 2).
+func TestLayerForKeepsTheScratchHold(t *testing.T) {
+	opts := Options{OutputDir: t.TempDir()}
+	s := &Session{opts: opts}
+	l := layerFor(s, opts)
+	l.holdScratch("held.html")
+	s.mu.Lock()
+	got := s.scratch
+	s.mu.Unlock()
+	assert.Equal(t, "held.html", got)
+
+	f := &fakeBrowser{fakeChild: &fakeChild{}}
+	fl := layerFor(f, opts)
+	require.NotNil(t, fl.holdScratch)
+	fl.holdScratch("x") // no session to tell: a no-op
 }

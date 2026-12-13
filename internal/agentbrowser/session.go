@@ -39,6 +39,14 @@ type Config struct {
 	Home string
 	// Logger gets ids and sizes only; nil discards.
 	Logger *log.Logger
+	// Requirements checks Node and Chrome before a browser opens; nil is
+	// CheckRequirements (a login shell, `node --version`, the Chrome
+	// probe). Hosts' tests pass a fake.
+	Requirements func(ctx context.Context) error
+	// Launch starts a grant's browser; nil is Start. Hosts' tests pass a
+	// fake child (no Node, no Chrome). A *Session it returns gets the same
+	// layer as Start's (NewLayer: scratch files held).
+	Launch func(ctx context.Context, opts Options) (Child, error)
 }
 
 // keychainDeadline bounds a cookie import: the Keychain prompt waits for
@@ -46,12 +54,15 @@ type Config struct {
 // like a refusal.
 const keychainDeadline = 60 * time.Second
 
-// browser is a running child as the server drives it: *Session.
-type browser interface {
+// Child is a running browser as the server drives it: *Session, or a
+// host test's fake (Config.Launch).
+type Child interface {
 	caller
 	ExportState(ctx context.Context) ([]byte, error)
 	Stop()
 }
+
+type browser = Child
 
 // Server is one browser MCP server: at most one grant and one headless
 // browser at a time, plus the owner's sign-in window while one is open.
@@ -125,8 +136,11 @@ func NewServer(cfg Config) (*Server, error) {
 	life, stopLife := context.WithCancel(context.Background())
 	s := &Server{
 		cfg: cfg, instance: hex.EncodeToString(id[:]), logger: logger,
-		now: time.Now, requirements: CheckRequirements, keychain: SecurityKeychain(),
+		now: time.Now, requirements: cfg.Requirements, keychain: SecurityKeychain(),
 		life: life, stopLife: stopLife, ended: map[int64]bool{},
+	}
+	if s.requirements == nil {
+		s.requirements = CheckRequirements
 	}
 	s.importChrome = func(ctx context.Context, kc Keychain, domains []string) (StorageState, error) {
 		return ImportChrome(ctx, ChromeDir(cfg.Home), kc, domains)
@@ -134,14 +148,28 @@ func NewServer(cfg Config) (*Server, error) {
 	s.importFirefox = func(ctx context.Context, domains []string) (StorageState, error) {
 		return ImportFirefox(ctx, FirefoxDir(cfg.Home), domains)
 	}
+	start := cfg.Launch
+	if start == nil {
+		start = func(ctx context.Context, opts Options) (Child, error) { return Start(ctx, opts) }
+	}
 	s.launch = func(ctx context.Context, opts Options) (browser, *Layer, error) {
-		b, err := Start(ctx, opts)
+		c, err := start(ctx, opts)
 		if err != nil {
 			return nil, nil, err
 		}
-		return b, NewLayer(b), nil
+		return c, layerFor(c, opts), nil
 	}
 	return s, nil
+}
+
+// layerFor is c's tool layer. A *Session (Start's, or one a Launch
+// returns) gets NewLayer, which keeps its scratch files held; any other
+// child (a test fake) has no scratch to hold.
+func layerFor(c Child, opts Options) *Layer {
+	if b, ok := c.(*Session); ok {
+		return NewLayer(b)
+	}
+	return newLayer(c, opts.OutputDir, opts.Logger)
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -224,6 +252,10 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	var res *mcp.CallToolResult
 	var askID int64
 	switch {
+	case s.cfg.SessionID == 0:
+		// No trusted session: every tool refuses, browser_close too (no
+		// grant can exist without one).
+		res = toolError(noSessionText)
 	case noteErr && name != toolLogin && name != toolClose:
 		// A sign-in that failed (its login not saved, the browser not
 		// reloaded) fails this call, before its action: the agent learns
@@ -260,6 +292,10 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) *mc
 	return res
 }
 
+// noSessionText is every tool's result without a trusted terminal session.
+const noSessionText = "no terminal session for this folder: the browser runs only inside a Watchtower workbench session, " +
+	"in one of that workbench's folders"
+
 // shuttingDown is a call's result once Close ran, audited as failed.
 func (s *Server) shuttingDown(tool string, args map[string]any) *mcp.CallToolResult {
 	res := toolError("the browser server is shutting down")
@@ -275,9 +311,6 @@ func (s *Server) open(ctx context.Context, args map[string]any) (*mcp.CallToolRe
 	}
 	if err := s.requirements(ctx); err != nil {
 		return toolError("the browser cannot run on this Mac: " + err.Error()), 0
-	}
-	if s.cfg.SessionID == 0 {
-		return toolError("no terminal session to ask the owner from; the browser runs only inside a Watchtower session"), 0
 	}
 	g, ok, err := s.pendingGrant(ctx)
 	if err != nil {

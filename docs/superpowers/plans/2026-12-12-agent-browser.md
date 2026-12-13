@@ -42,7 +42,7 @@ Every task: TDD (failing test first), inner loop only for what it touched (`go t
 1. Tests first:
    - launch args contain `--isolated --headless --browser chrome --allowed-origins <joined> --output-dir <dir> --image-responses omit` and the pinned package version;
    - `CheckRequirements`: Node missing, Node 18 (fake `node --version`) refused as < 20, Node 20 accepted, Chrome missing — each named in the error;
-   - storage state reaches the child through `/dev/fd/N` (stub reads it); when the stub refuses a pipe, a 0600 held temp file is used and released on `Stop`;
+   - storage state reaches the child through a 0600 held `wt-browser-state-*` temp file (as built: no pipe), released and removed on `Stop`;
    - the stub exits mid-call → one restart with the last exported state, navigate to the last URL, the call returns "browser restarted, page state lost";
    - a second crash inside 60 s (injected clock) closes the session, no third start;
    - `Stop` kills the whole process group (no stub PID survives);

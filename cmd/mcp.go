@@ -49,6 +49,10 @@ only, and nothing else becomes writable. 'watchtower integrate claude-code
 --workbench N' registers this mode in the workbench folder; never register it
 by hand for an unrelated client.
 
+With --browser --workbench N the server is the agent browser: only the
+browser tools, for the terminal session it runs in; 'watchtower browser
+enable --workbench N' registers it.
+
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
 started.`,
@@ -71,6 +75,13 @@ func mcpPreRun(cmd *cobra.Command, args []string) error {
 		// The connect mode opens no database and reads no config: no
 		// schema hook either.
 		return checkMCPConnectFlags(cmd)
+	}
+	if mcpFlagBrowser {
+		// Before the schema hook: a refused flag set never opens or
+		// migrates the database.
+		if err := checkMCPBrowserCmd(cmd); err != nil {
+			return err
+		}
 	}
 	return ensureSchemaFormat(cmd, args)
 }
@@ -162,6 +173,7 @@ func init() {
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
+	mcpCmd.Flags().BoolVar(&mcpFlagBrowser, "browser", false, "agent browser mode: only the browser tools, for the terminal session of workbench N (needs --workbench; registered by 'watchtower browser enable')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
 
@@ -678,6 +690,18 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
+
+	if mcpFlagBrowser {
+		// The browser server writes audit rows and grant rows; it is closed
+		// inside serveMCPBrowser, before the deferred database.Close.
+		if err := database.SetBusyTimeout(ownerWriteBusyTimeout); err != nil {
+			return err
+		}
+		// The session is trusted only for the folder the server runs in;
+		// an unreadable cwd is none.
+		cwd, _ := os.Getwd()
+		return serveMCPBrowser(cmd.Context(), database, os.Getenv, cwd, os.Stdin, stdoutCloser{os.Stdout}, mcpStderr)
+	}
 
 	opts := []internalmcp.ServerOption{
 		internalmcp.WithSkillsDir(skills.Dir(cfg.WorkspaceDir())),
