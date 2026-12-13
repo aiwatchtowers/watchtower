@@ -22,8 +22,9 @@ import (
 // internal/db, which names them too).
 var mainDatabaseFiles = []string{"watchtower.db", "agentlog.db"}
 
-// setAsidePrefixes name the set-aside sidecars whose keys Status marks.
-var setAsidePrefixes = []string{SidecarFile + ".unreadable-", SidecarFile + ".stale-"}
+// setAsidePrefixes name the set-aside sidecars whose keys Status marks
+// (Start fresh sets a pending sidecar aside too).
+var setAsidePrefixes = []string{SidecarFile + ".unreadable-", SidecarFile + ".stale-", PendingFile + ".unreadable-"}
 
 // SetAsideStampLayout is the UTC stamp on a set-aside file
 // (dbkey.json.stale-<stamp>; Start fresh's <name>.unreadable-<stamp> uses it

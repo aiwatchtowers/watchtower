@@ -86,7 +86,7 @@ type Status struct {
 // OtherKey is a wrapped key in the access group that is not this workspace's.
 type OtherKey struct {
 	KeyID string
-	// SetAside: a dbkey.json.unreadable-* or dbkey.json.stale-* file in the
-	// workspace names it, so it is kept on purpose.
+	// SetAside: a dbkey.json.unreadable-*, dbkey.json.stale-* or
+	// dbkey.json.pending.unreadable-* file in the workspace names it, so it is kept on purpose.
 	SetAside bool
 }
