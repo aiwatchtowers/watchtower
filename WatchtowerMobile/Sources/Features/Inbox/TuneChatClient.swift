@@ -19,7 +19,9 @@ import WatchtowerSync
 /// - every other operation answers `unsupported` without sending (no regenerate, edit, branches, pages, pickers,
 ///   attachments, routing or row actions).
 /// A session's Watchman chat runs on the same client: it opens with `watchman_chat_start` for the session and its target
-/// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'.
+/// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'. It also takes files, as the
+/// main chat does: the draft's pills upload before the turn and go as its `attachment_ids`; a turn refused
+/// `attachment_missing` drops every pill (the text comes back), any other refusal keeps them.
 /// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
 /// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
 @MainActor
@@ -256,6 +258,9 @@ final class TuneChatClient: ChatClient {
         case let .turn(request) where request.mode == .send:
             guard isConnected else { return offlineRefusal }
             return try await turn(request)
+        case let .attach(conversationID, .sealedUpload(upload)) where watchman != nil:
+            guard isConnected else { return offlineRefusal }
+            return await sender.attach(upload, conversationID: conversationID)
         case let .cancel(conversationID, turnID):
             guard tuneFeed(conversationID)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
             guard isConnected else { return offlineRefusal }
@@ -298,17 +303,46 @@ final class TuneChatClient: ChatClient {
         // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it; nor is it by a queued
         // message, whose text left the field when it was queued.
         let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quoteDrafts) }
+        // Only the Watchman chat takes files: the composer's own send carries the staged pills (a queued message only
+        // the files frozen with it), as the main chat's `RelayChatClient.turn` picks them.
+        let frozenKey = watchman == nil ? nil : request.draft?.frozenFilesKey
+        let files: [ComposerAttachment] = if let frozenKey {
+            center?.drafts.frozenFiles(frozenKey) ?? []
+        } else if watchman != nil, request.draft != nil {
+            center?.drafts.draft(request.conversationID).attachments ?? []
+        } else {
+            []
+        }
+        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
+            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
+        }
         let send = ChatSendCoordinator.Request(
-            conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true,
+            conversationID: request.conversationID, text: request.text, attachments: files, draft: draft,
+            attachmentIDs: watchman == nil ? [] : request.attachmentIDs, restoresDraft: false, tune: true,
             queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):
+            if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
             guard case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
+        case .refused(.attachmentMissing, _):
+            dropFiles(request.conversationID, frozenKey: frozenKey)
+            return .refused(code: "attachment_missing", message: Self.filesExpiredLine)
         case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
+    }
+
+    static let filesExpiredLine = "Attached files expired — attach them again"
+
+    /// `attachment_missing`: a file of the turn is gone on the tower (swept or discarded elsewhere). The refusal names
+    /// no ids, so every pill of the draft goes, with the frozen files of a queued message; the text stays.
+    private func dropFiles(_ conversation: Int64, frozenKey: String?) {
+        guard let drafts = center?.drafts else { return }
+        drafts.draft(conversation).attachments.forEach { ChatAttachmentPrep.discard($0.file) }
+        drafts.clearAttachments(conversation: conversation)
+        if let frozenKey { drafts.discardFrozenFiles(frozenKey) }
     }
 
     private func answer<P: ActionParams>(

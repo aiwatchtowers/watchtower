@@ -1,0 +1,195 @@
+import ChatUI
+import ChatWire
+import SwiftUI
+import WatchtowerKit
+@testable import WatchtowerSync
+import XCTest
+@testable import WatchtowerMobile
+
+/// Files in the Watchman chat on the iPhone (Watchman chat attachments spec, P1): the draft's pills upload before the
+/// `tune_turn` and go as its `attachment_ids`; `attachment_missing` drops every pill and keeps the text, any other
+/// refusal keeps both; a sealed upload from `ChatUI` goes the main chat's way. The Inbox Tune sheet takes no files.
+@MainActor
+final class TuneChatClientAttachTests: XCTestCase {
+    private var sleeper: TickSleeper!
+    private var recorder: RecordingChatSender!
+    private var uploaded: [ChatAttachmentUploadPayload] = []
+    private static let phone = "PHONE-0000-4000-8000-000000000001"
+    private static let chat: Int64 = 9
+
+    override func setUp() async throws {
+        sleeper = TickSleeper()
+        recorder = RecordingChatSender()
+        uploaded = []
+    }
+
+    override func tearDown() async throws {
+        sleeper.cancelAll()
+    }
+
+    private func center() -> ChatsCenter {
+        ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { [weak self] payload, _ in self?.uploaded.append(payload) })
+    }
+
+    private func applied(_ index: Int, _ kind: ActionKind, _ result: [String: JSONValue]) -> ActionRequestPayload {
+        var echo = ActionRequestPayload(id: RecordingChatSender.actionID(index), kind: kind, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        echo.result = result
+        return echo
+    }
+
+    private func refuse(_ center: ChatsCenter, _ index: Int, _ reason: ActionReason?, _ message: String) {
+        var snapshot = center.snapshot
+        snapshot.failures[RecordingChatSender.actionID(index)] = ChatActionFailure(reason: reason, message: message)
+        center.apply(snapshot)
+    }
+
+    private static func inputs() -> ChatsGateInputs {
+        ChatFixture.inputs(heartbeat: nil, grant: ChatFixture.grant(chat: true, device: phone), mac: .online)
+    }
+
+    /// A session's Watchman chat on screen, its `watchman_chat_start` answered with chat 9.
+    private func openedWatchman(_ center: ChatsCenter) async throws -> InboxTuneSession {
+        let made = center.watchmanChat(sessionID: 412, targetID: 318, deviceID: Self.phone)
+        made.setVisible(true)
+        made.follow(Self.inputs())
+        addTeardownBlock { @MainActor in made.setVisible(false) }
+        let started = { self.recorder.sent.firstIndex { $0.kind == .watchmanChatStart } }
+        try await pollBounded({ started() != nil }, "watchman_chat_start sent")
+        center.receiveApplied(applied(try XCTUnwrap(started()) + 1, .watchmanChatStart, ["conversation_id": .integer(Self.chat)]))
+        try await pollBounded({ made.conversation.conversationID == Self.chat && made.conversation.reachability == .connected }, "on chat 9")
+        return made
+    }
+
+    /// A file staged in the chat's draft, then the composer's Send; returns once the upload is on its way.
+    private func sendWithAFile(_ center: ChatsCenter, _ made: InboxTuneSession, _ text: String) async throws -> Task<Bool, Never> {
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
+        made.composer.hasShellAttachments = true
+        made.composer.draft = text
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ self.uploaded.count == 1 }, "upload sent")
+        XCTAssertEqual(uploaded.first?.conversationID, Self.chat)
+        XCTAssertTrue(try recorder.params(TuneTurnParams.self).isEmpty, "the turn waits for the upload")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "tune_turn sent")
+        return send
+    }
+
+    private func turnIndex() throws -> Int {
+        try XCTUnwrap(recorder.sent.firstIndex { $0.kind == .tuneTurn }) + 1
+    }
+
+    private func finished(_ task: Task<Bool, Never>) async throws -> Bool {
+        let box = SentBox()
+        Task { @MainActor in
+            box.sent = await task.value
+            box.done = true
+        }
+        try await pollBounded({ box.done }, "the send finished")
+        return box.sent
+    }
+
+    func testStagedFilesUploadThenGoAsTheTurnsIDs() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        let turn = try XCTUnwrap(try recorder.params(TuneTurnParams.self).first)
+        XCTAssertEqual(turn.attachmentIDs, [501])
+        XCTAssertEqual(turn.conversationID, Self.chat)
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["owner_message_id": .integer(40)]))
+        let sent = try await finished(send)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(made.composer.draft, "")
+        XCTAssertTrue(center.drafts.draft(Self.chat).attachments.isEmpty, "the sent pills leave the draft")
+    }
+
+    func testATurnWithoutFilesCarriesNoIDs() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        made.composer.draft = "Hi"
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "tune_turn sent")
+        let turn = try XCTUnwrap(recorder.sent.first { $0.kind == .tuneTurn })
+        XCTAssertNil(turn.params["attachment_ids"])
+        XCTAssertTrue(uploaded.isEmpty)
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["owner_message_id": .integer(40)]))
+        _ = try await finished(send)
+    }
+
+    func testMissingFilesDropPillsKeepText() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        refuse(center, try turnIndex(), .attachmentMissing, "An attached file is gone")
+        let sent = try await finished(send)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.draft, "Read this", "the text comes back")
+        XCTAssertTrue(center.drafts.draft(Self.chat).attachments.isEmpty, "every pill goes")
+        XCTAssertEqual(made.composer.line, TuneChatClient.filesExpiredLine)
+        XCTAssertEqual(TuneChatClient.filesExpiredLine, "Attached files expired — attach them again")
+    }
+
+    func testRefusedTurnKeepsDraftAndPills() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        refuse(center, try turnIndex(), .writeFailed, "Your Mac couldn't start this reply")
+        let sent = try await finished(send)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.draft, "Read this")
+        XCTAssertEqual(made.composer.line, "Your Mac couldn't start this reply")
+        let pills = center.drafts.draft(Self.chat).attachments
+        XCTAssertEqual(pills.map(\.name), ["notes.md"], "the pills stay")
+        XCTAssertEqual(pills.first?.state, .uploaded(501), "a resend reuses the uploaded file")
+    }
+
+    /// `ChatUI`'s own attach (`.attach(.sealedUpload)`) goes through the coordinator's sealed upload, the main chat's.
+    func testSealedUploadAttachesThroughTheRelay() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let upload = ChatSealedUpload(uploadID: "u-1", name: "a.txt", mime: "text/plain", size: 1, file: URL(fileURLWithPath: "/dev/null"))
+        let answer = Task { try await made.client.send(.attach(conversationID: Self.chat, source: .sealedUpload(upload))) }
+        try await pollBounded({ self.uploaded.count == 1 }, "upload sent")
+        XCTAssertEqual(uploaded.first?.uploadID, "u-1")
+        XCTAssertEqual(uploaded.first?.conversationID, Self.chat)
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 77
+        center.sending.receiveUpload(echo)
+        let echoed = try await answer.value
+        XCTAssertEqual(echoed, .applied(.attachment(id: 77)))
+    }
+}
+
+/// The Tune chat pane: only the Watchman chat's takes files.
+@MainActor
+final class TuneChatPaneTests: XCTestCase {
+    func testInboxTuneTakesNoFiles() async throws {
+        let recorder = RecordingChatSender()
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        var uploaded = 0
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { _, _ in uploaded += 1 })
+        let session = center.tuneSession(folderID: 7, deviceID: "phone-1")
+        let pane = TuneChatPane(session: session, chats: center, inbox: InboxCenter(transport: FakeInboxHub().transport), shot: nil)
+        XCTAssertFalse(pane.takesFiles, "the Inbox Tune sheet draws no paperclip")
+        XCTAssertNil(session.composer.shellFileHooks, "nor freezes pills with a queued message")
+        let upload = ChatSealedUpload(uploadID: "u", name: "a.txt", mime: "text/plain", size: 1, file: URL(fileURLWithPath: "/dev/null"))
+        let answer = try await session.client.send(.attach(conversationID: 3, source: .sealedUpload(upload)))
+        guard case let .refused(code, _) = answer else { return XCTFail("an Inbox Tune attach is refused: \(answer)") }
+        XCTAssertEqual(code, "unsupported")
+        XCTAssertEqual(uploaded, 0, "nothing is uploaded")
+
+        let watchman = center.watchmanChat(sessionID: 412, targetID: 318, deviceID: "phone-1")
+        XCTAssertNotNil(watchman.composer.shellFileHooks, "the Watchman chat's composer freezes its pills")
+    }
+}
+
+@MainActor
+private final class SentBox {
+    var done = false
+    var sent = false
+}
