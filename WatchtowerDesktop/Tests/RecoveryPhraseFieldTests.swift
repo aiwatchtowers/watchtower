@@ -17,27 +17,50 @@ final class RecoveryPhraseFieldTests: XCTestCase {
 
     func testTheFieldEditorIsQuiet() {
         let editor = NSTextView()
-        editor.isContinuousSpellCheckingEnabled = true
-        editor.isAutomaticSpellingCorrectionEnabled = true
-        editor.isAutomaticTextReplacementEnabled = true
-        editor.allowsUndo = true
+        dirty(editor)
         RecoveryPhraseTextField.quiet(editor)
         assertQuiet(editor)
     }
 
-    /// Editing in a window (never shown): the window's own field editor is
-    /// the one configured.
+    /// Editing in a window (never shown): the window's own field editor,
+    /// with every service switched on beforehand, is quieted when the field
+    /// takes focus, and again on the next focus.
     func testEditingQuietsTheWindowsFieldEditor() throws {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 60), styleMask: [.titled], backing: .buffered, defer: true
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 90), styleMask: [.titled], backing: .buffered, defer: true
         )
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let field = RecoveryPhraseTextField(frame: NSRect(x: 10, y: 10, width: 300, height: 24))
+        let other = NSTextField(frame: NSRect(x: 10, y: 50, width: 300, height: 24))
         window.contentView?.addSubview(field)
-        XCTAssertTrue(window.makeFirstResponder(field))
-        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
-        assertQuiet(editor)
+        window.contentView?.addSubview(other)
+        let shared = try XCTUnwrap(window.fieldEditor(true, for: field) as? NSTextView)
+
+        for round in 1...2 {
+            XCTAssertTrue(window.makeFirstResponder(other), "round \(round)")
+            dirty(shared)
+            XCTAssertTrue(window.makeFirstResponder(field), "round \(round)")
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            XCTAssertTrue(editor === shared, "the window's shared field editor")
+            assertQuiet(editor)
+        }
+    }
+
+    /// Every service the field turns off, switched on.
+    private func dirty(_ editor: NSTextView) {
+        editor.isContinuousSpellCheckingEnabled = true
+        editor.isGrammarCheckingEnabled = true
+        editor.isAutomaticSpellingCorrectionEnabled = true
+        editor.isAutomaticQuoteSubstitutionEnabled = true
+        editor.isAutomaticDashSubstitutionEnabled = true
+        editor.isAutomaticTextReplacementEnabled = true
+        editor.isAutomaticDataDetectionEnabled = true
+        editor.isAutomaticLinkDetectionEnabled = true
+        editor.isAutomaticTextCompletionEnabled = true
+        editor.inlinePredictionType = .yes
+        editor.allowsUndo = true
+        if #available(macOS 15.0, *) { editor.writingToolsBehavior = .complete }
     }
 
     /// Only Return submits: Tab away with a valid phrase, or the field
