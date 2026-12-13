@@ -384,7 +384,12 @@ final class SessionLineDelivery {
     /// before `removeHeldLine` clears it, so a hold that did not change is
     /// not logged again.
     private func deliver(
-        _ line: String, key: LineKey, sessionID: Int64, gate: Gate?, freshCheck: FreshCheck? = nil, copying: Bool = true,
+        _ line: String,
+        key: LineKey,
+        sessionID: Int64,
+        gate: Gate?,
+        freshCheck: FreshCheck? = nil,
+        copying: Bool = true,
         previousCause: HoldCause? = nil
     ) async -> Delivery {
         holdCauses[key] = nil
