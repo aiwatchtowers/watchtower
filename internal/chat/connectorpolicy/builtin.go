@@ -853,11 +853,16 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	if !ok {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: each run needs the owner's OK"}
 	}
+	// bashTouchesSecrets placed relative words in the chat's folder; a part
+	// after a leading cd reads them from the cd folder.
+	if slices.ContainsFunc(parts, b.placedSecret) {
+		return credentialsReason("the command")
+	}
 	if writerBesidePath(parts) {
 		return Decision{Verdict: Ask, Reason: "not one plain command a rule may cover: an earlier part may change what a later path points to, so each run needs the owner's OK"}
 	}
 	for _, p := range parts {
-		if !b.bashPathsInScope(p.words, p.dir, false) {
+		if !b.bashPathsInScope(p.words, p.dir, readsOnly(p)) {
 			return Decision{Verdict: Ask, Reason: "names a path outside the chat's folders: each run needs the owner's OK"}
 		}
 	}
@@ -922,7 +927,10 @@ type bashPart struct {
 // nullRedirects are dropped and a leading "~" cut for the check (D3; kept,
 // so the belt refuses it, when the home is not an absolute path), the
 // unplainChars belt (which refuses a separator inside quotes too),
-// shellread.Simple and bashPartRule.
+// shellread.Simple and bashPartRule. A leading cd is consumed instead
+// (cdFolder, D2): it is no part and no rule key, the later parts carry its
+// folder as their dir, and when only a Read rule covers that folder every
+// later part must be readsOnly. Any other cd is refused.
 func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 	if strings.ContainsRune(line, '#') {
 		return nil, false
@@ -931,7 +939,8 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 	if len(split) > maxBashParts {
 		return nil, false
 	}
-	for _, sp := range split {
+	dir, outside := "", false
+	for i, sp := range split {
 		if sp.Sep == "\n" || strings.TrimSpace(sp.Text) == "" {
 			return nil, false
 		}
@@ -948,13 +957,88 @@ func (b *BuiltinContext) bashRules(line string) (parts []bashPart, ok bool) {
 			return nil, false
 		}
 		words := b.withHome(cmd.Words, tilde)
+		if words[0] == "cd" {
+			if i != 0 || len(split) < 2 || split[1].Sep != "&&" {
+				return nil, false
+			}
+			if dir, outside, ok = b.cdFolder(words); !ok {
+				return nil, false
+			}
+			continue
+		}
 		pattern, label, ok := bashPartRule(words)
 		if !ok {
 			return nil, false
 		}
-		parts = append(parts, bashPart{pattern: pattern, label: label, words: words})
+		part := bashPart{pattern: pattern, label: label, words: words, dir: dir}
+		if outside && !readsOnly(part) {
+			return nil, false
+		}
+		parts = append(parts, part)
 	}
 	return parts, true
+}
+
+// cdFolder places the operand of a leading "cd <dir> &&" (D2): exactly one
+// word, no option and not "-", placed against the chat's folder and walked
+// through its symlinks. ok is false unless the folder is inside the chat's
+// folders or under an owner Read rule (readRuleCovers: never through a
+// ".."); outside is true for the latter. dir is the walked folder, as the
+// shell's later parts open relative paths from it. The cd part writes
+// nothing and runs before every later part, so no part of the line can
+// change what its operand names before it runs: it is no writer and its
+// operand no argument for D8 (writerBesidePath never sees it).
+func (b *BuiltinContext) cdFolder(words []string) (dir string, outside, ok bool) {
+	if len(words) != 2 || strings.HasPrefix(words[1], "-") {
+		return "", false, false
+	}
+	s := b.locate(words[1])
+	switch {
+	case s.err != nil:
+		return "", false, false
+	case b.inScope(s.resolved):
+		return s.resolved, false, true
+	case b.readRuleCovers(words[1], s):
+		return s.resolved, true, true
+	}
+	return "", false, false
+}
+
+// readsOnly reports a part Read rules reach (D4): a read-only program
+// given no option that writes a file or runs one (canWrite). A git log
+// --output part loses the reach for all its words.
+func readsOnly(p bashPart) bool { return isReadOnly(p.pattern) && !canWrite(p) }
+
+// readRuleCovers reports a placed path an owner Read rule holds, as
+// decideRead allows one: no ".." in its spelling and not a file with
+// several names (another may be a secret the lists cannot see).
+func (b *BuiltinContext) readRuleCovers(raw string, s spot) bool {
+	return s.err == nil && !hasDotDot(raw) && !hardLinked(s.resolved) && b.ruleCovers("Read", s.resolved)
+}
+
+// locateIn is locate with a relative word placed against dir (a leading
+// cd's walked folder) instead of the chat's folder; "" places as locate.
+func (b *BuiltinContext) locateIn(raw, dir string) spot {
+	if dir == "" || raw == "" || filepath.IsAbs(raw) || strings.HasPrefix(raw, "~") {
+		return b.locate(raw)
+	}
+	return b.locate(strings.TrimSuffix(dir, "/") + "/" + raw)
+}
+
+// placedSecret reports a part after a leading cd whose path candidates,
+// placed against the cd folder, are a secret or a folder holding one.
+func (b *BuiltinContext) placedSecret(p bashPart) bool {
+	if p.dir == "" {
+		return false
+	}
+	for _, w := range p.words[1:] {
+		for _, cand := range pathCandidates(w) {
+			if s := b.locateIn(cand, p.dir); b.isSecret(s) || b.holdsSecret(s) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Tilde marks of a raw word (checkedPartWords): none, a word "~/…", the
@@ -1106,17 +1190,18 @@ func pathCandidates(w string) []string {
 // folder, so a symlink there pointing out counts too) and must land there.
 // A word that cannot be placed — a relative one with no chat folder
 // included (R-E) — fails. A rule's label names a program, never a reach
-// beyond those folders. dir (the folder a leading cd moves the part to)
-// and readOnly (a read-only program, which Read rules also cover) are not
-// read yet: every caller passes "", false (#2874 T2 fills them in).
-func (b *BuiltinContext) bashPathsInScope(words []string, dir string, readOnly bool) bool { //nolint:unparam // dir and readOnly land in #2874 T2
+// beyond those folders. A relative word is placed against dir when set
+// (the folder a leading cd moved the part to). For a readOnly part
+// (readsOnly) a path under an owner Read rule counts too (D4), as
+// decideRead allows it (readRuleCovers).
+func (b *BuiltinContext) bashPathsInScope(words []string, dir string, readOnly bool) bool {
 	for _, w := range words[1:] {
 		for _, cand := range pathCandidates(w) {
-			s := b.locate(cand)
+			s := b.locateIn(cand, dir)
 			if s.err != nil {
 				return false
 			}
-			if !b.inScope(s.resolved) {
+			if !b.inScope(s.resolved) && (!readOnly || !b.readRuleCovers(cand, s)) {
 				return false
 			}
 		}

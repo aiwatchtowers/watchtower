@@ -453,3 +453,189 @@ func TestBashRules_FileFilesFromRefused(t *testing.T) {
 		t.Errorf("file -b a.txt = %+v; want Allow", d)
 	}
 }
+
+// cdHome is the T2 fixture: the chat's folder W (h.repo) holding sub/a.txt
+// and a.txt, a sibling folder R (no chat folder) holding a.txt under an owner
+// Read rule, and the Bash rules git log, ls, cat and make build.
+type cdHome struct {
+	builtinHome
+	w, r string
+}
+
+func newCdHome(t *testing.T) cdHome {
+	t.Helper()
+	h := newBuiltinHome(t)
+	c := cdHome{builtinHome: h, w: h.repo, r: filepath.Join(h.home, "Projects", "other")}
+	if err := os.MkdirAll(filepath.Join(c.w, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(c.w, "sub", "a.txt"), filepath.Join(c.w, "a.txt"), filepath.Join(c.r, "a.txt")} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+func (c cdHome) cdPolicy(extra ...db.ChatToolRule) Policy {
+	rules := append([]db.ChatToolRule{rule("Read", c.r), rule("Bash", "git log"), rule("Bash", "ls"),
+		rule("Bash", "cat"), rule("Bash", "make build")}, extra...)
+	return c.policy(c.w, rules...)
+}
+
+func wantNoKeys(t *testing.T, line string, d Decision) {
+	t.Helper()
+	if d.Verdict != Ask || d.AlwaysKeys != nil || d.AlwaysKey != "" || d.AlwaysLabel != "" {
+		t.Errorf("%q = %+v; want Ask with no Allow always", line, d)
+	}
+}
+
+// D2: a leading "cd <dir> &&" places the later parts' relative words
+// against that folder; cd itself is no rule key.
+func TestBashRules_CdPlacesFollowingParts(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	for _, line := range []string{
+		"cd sub && cat a.txt",
+		"cd sub && ls",
+		"cd sub && cat ../a.txt", // W/a.txt: in scope only when placed against sub
+		"cd ../acme/sub && ls",   // a ".." inside the chat's folders is placed as today
+		"cd " + c.w + "/sub && cat a.txt",
+		"cd ~/src/acme/sub && cat a.txt 2>/dev/null",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+	for _, line := range []string{
+		"cd sub && cat ../../outside",
+		"cd sub && cat ../../src/acme/a.txt", // in scope from W, not from sub
+	} {
+		d := p.Decide(bash(line))
+		wantNoKeys(t, line, d)
+		if !strings.HasPrefix(d.Reason, "names a path outside") {
+			t.Errorf("%q reason = %q; want the outside reason", line, d.Reason)
+		}
+	}
+	// A missing rule after cd is offered; cd never is.
+	d := p.Decide(bash("cd sub && wc -l a.txt"))
+	if d.Verdict != Ask || !slices.Equal(d.AlwaysKeys, []string{AlwaysKey("Bash", "wc")}) {
+		t.Errorf("cd sub && wc = %+v; want the wc key only", d)
+	}
+}
+
+// D2 + D4: cd into a folder only a Read rule covers lets read-only
+// programs run there and nothing else.
+func TestBashRules_CdOutsideOnlyReadOnly(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	d := p.Decide(bash("cd " + c.r + " && git log --oneline | head"))
+	if d.Verdict != Ask || !slices.Equal(d.AlwaysKeys, []string{AlwaysKey("Bash", "head")}) {
+		t.Errorf("cd R && git log | head = %+v; want the head key only", d)
+	}
+	for _, line := range []string{"cd " + c.r + " && ls", "cd " + c.r + " && cat a.txt", "cd " + c.r + " && git log --oneline"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+	for _, line := range []string{
+		"cd " + c.r + " && make build",
+		"cd " + c.r + " && rm a",
+		"cd " + c.r + " && git push",
+		"cd " + c.r + " && echo hi",
+		"cd " + c.r + " && git log --output=x",
+		"cd " + c.r + " && cat ../other/a.txt", // a ".." never rides a Read rule
+		"cd ../../Projects/other && ls",        // nor reaches the cd folder through one
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	// With no Read rule on R, cd there gets no rule at all.
+	line := "cd " + c.r + " && ls"
+	wantNoKeys(t, line, c.policy(c.w, rule("Bash", "ls")).Decide(bash(line)))
+}
+
+// D2: only one cd, first, followed by &&, with one plain operand.
+func TestBashRules_CdShapesRefused(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	for _, line := range []string{
+		"cd", "cd sub", "cd && ls", "cd - && ls", "cd -P sub && ls", "cd a b && ls",
+		"cd " + c.w + " && cd sub && ls", "ls && cd sub", "ls && cd sub && ls",
+		"cd sub; ls", "cd sub || ls", "cd sub | ls", "cd /etc && ls", "cd ~other && ls",
+	} {
+		d := p.Decide(bash(line))
+		wantNoKeys(t, line, d)
+	}
+}
+
+// D4: a Read rule covers a path for read-only programs only, and never
+// through a ".." or a hard link.
+func TestBashRules_ReadRuleForReadOnly(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "wc"), rule("Bash", "sort"))
+	ra := filepath.Join(c.r, "a.txt")
+	for _, line := range []string{"cat " + ra, "wc -l " + ra, "git log -- " + c.r} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+	link := filepath.Join(c.r, "hl.txt")
+	if err := os.Link(ra, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"sort " + ra, // outside, not read-only
+		"git log --output=" + filepath.Join(c.r, "x"),    // writes a file: no Read-rule reach
+		"cat " + c.r + "/../other/a.txt",                 // a ".." never rides a Read rule
+		"cat " + link,                                    // another name may be a secret
+		"cat " + filepath.Join(c.home, "Documents", "x"), // no Read rule there
+	} {
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
+	// Without the Read rule the same read cards with no key, as today (R7).
+	line := "cat " + ra
+	wantNoKeys(t, line, c.policy(c.w, rule("Bash", "cat")).Decide(bash(line)))
+}
+
+// Review Focus 3: a cd to a folder holding a secret, or a later word that
+// lands on a secret only once placed against the cd folder, is a
+// credentials card.
+func TestBashRules_CdIntoSecretFolderCards(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy()
+	vault := filepath.Join(c.home, "src", "vault")
+	p.Builtin.Secrets = append(p.Builtin.Secrets, chatsandbox.SecretPath{Path: vault})
+	for _, line := range []string{
+		"cd ~/.ssh && ls",
+		"cd " + c.home + " && ls",
+		"cd ~ && ls",
+		"cd sub && cat ../../vault", // src/vault from sub; home/vault from W
+		"cd sub && ls ../..",        // src holds the vault
+	} {
+		d := p.Decide(bash(line))
+		if d.Verdict != Ask || !d.TouchesCredentials || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want a credentials card with no keys", line, d)
+		}
+	}
+}
+
+// D8 and cd: a consumed leading cd writes nothing and runs before every
+// later part, so no later writer can change the folder it names: its
+// operand is no argument for D8. A writer after it still cards beside
+// another part's argument.
+func TestBashRules_CdOperandNotAnArgumentForD8(t *testing.T) {
+	c := newCdHome(t)
+	p := c.cdPolicy(rule("Bash", "git status"))
+	for _, line := range []string{"cd sub && make build", "cd sub && make build && git status"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow", line, d)
+		}
+	}
+	for _, line := range []string{"cd sub && make build && cat a.txt", "cd sub && cat a.txt && make build"} {
+		d := p.Decide(bash(line))
+		wantNoKeys(t, line, d)
+		if !strings.Contains(d.Reason, "an earlier part may change what a later path points to") {
+			t.Errorf("%q reason = %q; want the D8 reason", line, d.Reason)
+		}
+	}
+}
