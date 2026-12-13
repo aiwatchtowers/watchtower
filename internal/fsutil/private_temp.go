@@ -136,12 +136,19 @@ func SweepStaleTemp(olderThan time.Duration, now time.Time) (int, error) {
 	return n + homes, errors.Join(err, homesErr)
 }
 
-// StaleTempHomePatterns are the private temp CODEX_HOMEs of one codex run
-// (the automation agent()'s and the spec reviewer's): each holds the run's
-// rollout — prompts, tool results, answers — and its owner removes it after
-// the run. A live run holds the home (HoldTempHome), so SweepStaleTemp
-// removes only a killed process's leftovers.
-var StaleTempHomePatterns = []string{"wt-agent-codex-home-*", "wt-review-codex-home-*"}
+// BrowserCookieCopyPrefix names the private temp directory the agent
+// browser copies a browser's cookie database into before reading it.
+const BrowserCookieCopyPrefix = "wt-browser-cookies-"
+
+// StaleTempHomePatterns are the private temp directories of one run: a
+// codex run's CODEX_HOME (the automation agent()'s and the spec
+// reviewer's), which holds the run's rollout — prompts, tool results,
+// answers — and the agent browser's copy of a browser cookie database
+// (BrowserCookieCopyPrefix, agentbrowser's cookie import). Each owner removes
+// its own after the run. A live codex run holds its home (HoldTempHome); a
+// cookie import takes milliseconds and holds nothing, so the age threshold
+// alone keeps it. SweepStaleTemp removes only a killed process's leftovers.
+var StaleTempHomePatterns = []string{"wt-agent-codex-home-*", "wt-review-codex-home-*", BrowserCookieCopyPrefix + "*"}
 
 // tempHomeHold is the file inside a temp home its live run holds.
 const tempHomeHold = ".wt-hold"

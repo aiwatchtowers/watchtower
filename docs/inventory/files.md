@@ -35,3 +35,4 @@
 ## Changelog
 
 - 2026-10-25: file created with FILES-01 (Enforced) and FILES-02 (Planned), introduced by board #604 Stage A (owner approval in asks #571 and #577).
+- 2026-12-12: no contract change — the stale-temp sweep in `internal/fsutil/private_temp.go` also removes `wt-browser-cookies-*` dirs (the agent browser's cookie-import copies, `fsutil.BrowserCookieCopyPrefix`) older than 10 minutes; agent browser Task 5.
