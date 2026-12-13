@@ -44,11 +44,20 @@ struct RecoveryPhraseField: NSViewRepresentable {
             (notification.object as? RecoveryPhraseTextField)?.quietFieldEditor()
         }
 
+        /// The model regroups the text; the field shows it at once, with the
+        /// caret after the same number of characters (separators aside) as
+        /// before, so a typo fixed mid-phrase keeps its place.
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
-            parent.text = field.stringValue
-            // The model regroups; show its text at once, caret at the end.
-            if field.stringValue != parent.text { field.stringValue = parent.text }
+            let raw = field.stringValue
+            let caret = (field.currentEditor() as? NSTextView)?.selectedRange().location ?? raw.utf16.count
+            let before = RecoveryPhrase.significantCount(in: raw, before: caret)
+            parent.text = raw
+            let grouped = parent.text
+            guard raw != grouped else { return }
+            field.stringValue = grouped
+            let place = RecoveryPhrase.offset(in: grouped, afterSignificant: before)
+            (field.currentEditor() as? NSTextView)?.setSelectedRange(NSRange(location: place, length: 0))
         }
 
         /// Return submits; every other command (Tab, Escape, arrows) takes

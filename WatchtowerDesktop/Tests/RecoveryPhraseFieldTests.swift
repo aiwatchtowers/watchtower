@@ -1,4 +1,6 @@
 import AppKit
+import SwiftUI
+@testable import WatchtowerCore
 @testable import WatchtowerDesktop
 import XCTest
 
@@ -105,6 +107,28 @@ final class RecoveryPhraseFieldTests: XCTestCase {
         XCTAssertEqual(editor.string, "")
     }
 
+    /// A letter typed mid-phrase regroups the text and leaves the caret just
+    /// after that letter, not at the end.
+    func testAMidPhraseEditKeepsTheCaret() throws {
+        let (window, field) = focusedField()
+        defer { window.close() }
+        let box = TextBox("AUHV-H5QP-4E3D")
+        let coordinator = RecoveryPhraseField.Coordinator(parent: RecoveryPhraseField(
+            text: Binding(get: { box.text }, set: { box.text = RecoveryPhrase.grouped($0) }),
+            isEnabled: true, onSubmit: {}
+        ))
+        field.delegate = coordinator
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.string = box.text
+        editor.setSelectedRange(NSRange(location: 7, length: 0))   // after "AUHV-H5"
+
+        editor.insertText("X", replacementRange: editor.selectedRange())
+
+        XCTAssertEqual(box.text, "AUHV-H5XQ-P4E3-D")
+        XCTAssertEqual(field.stringValue, "AUHV-H5XQ-P4E3-D")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 8, length: 0), "just after the X")
+    }
+
     /// A window that is never ordered in, with the field focused in it.
     private func focusedField() -> (NSWindow, RecoveryPhraseTextField) {
         let window = NSWindow(
@@ -133,4 +157,11 @@ final class RecoveryPhraseFieldTests: XCTestCase {
             XCTAssertEqual(editor.writingToolsBehavior, .none, file: file, line: line)
         }
     }
+}
+
+/// The binding's storage in the caret test.
+@MainActor
+private final class TextBox {
+    var text: String
+    init(_ text: String) { self.text = text }
 }

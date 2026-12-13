@@ -61,4 +61,20 @@ final class RecoveryPhraseTests: XCTestCase {
             XCTAssertEqual(RecoveryPhrase.normalize(RecoveryPhrase.grouped(input)), Self.canon)
         }
     }
+
+    /// The caret's place survives a regroup: the same number of characters,
+    /// separators aside, before it.
+    func testCaretPlaceAcrossARegroup() {
+        let raw = "AUHV-H5XQP-4E3D"            // X typed after "H5": caret at 8
+        XCTAssertEqual(RecoveryPhrase.significantCount(in: raw, before: 8), 7)
+        let grouped = RecoveryPhrase.grouped(raw)
+        XCTAssertEqual(grouped, "AUHV-H5XQ-P4E3-D")
+        XCTAssertEqual(RecoveryPhrase.offset(in: grouped, afterSignificant: 7), 8)
+
+        XCTAssertEqual(RecoveryPhrase.offset(in: grouped, afterSignificant: 0), 0)
+        XCTAssertEqual(RecoveryPhrase.offset(in: grouped, afterSignificant: 4), 4, "before the dash")
+        XCTAssertEqual(RecoveryPhrase.offset(in: grouped, afterSignificant: 99), grouped.utf16.count)
+        XCTAssertEqual(RecoveryPhrase.significantCount(in: grouped, before: 0), 0)
+        XCTAssertEqual(RecoveryPhrase.significantCount(in: grouped, before: 999), 13)
+    }
 }

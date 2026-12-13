@@ -161,4 +161,28 @@ package enum RecoveryPhrase {
         if !current.isEmpty { groups.append(current) }
         return groups.joined(separator: "-")
     }
+
+    // MARK: - The caret across a regroup
+
+    /// How many characters other than space, tab and dash come before the
+    /// UTF-16 `offset` in `text`: the caret's place that survives `grouped`.
+    package static func significantCount(in text: String, before offset: Int) -> Int {
+        text.utf16.prefix(max(0, offset)).filter { !isSeparator($0) }.count
+    }
+
+    /// The UTF-16 offset just after the `count`-th character other than a
+    /// separator in `text` (0 for 0; the end when there are fewer).
+    package static func offset(in text: String, afterSignificant count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        var seen = 0
+        for (index, unit) in text.utf16.enumerated() where !isSeparator(unit) {
+            seen += 1
+            if seen == count { return index + 1 }
+        }
+        return text.utf16.count
+    }
+
+    private static func isSeparator(_ unit: UTF16.CodeUnit) -> Bool {
+        unit == UInt16(UInt8(ascii: " ")) || unit == UInt16(UInt8(ascii: "\t")) || unit == UInt16(UInt8(ascii: "-"))
+    }
 }
