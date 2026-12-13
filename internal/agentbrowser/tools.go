@@ -358,7 +358,7 @@ func (l *Layer) probeURL(ctx context.Context) error {
 
 // tabLine is the head of one line of the child's tab list (its
 // renderTabsMarkdown): "- N:", " (current)" when it is, then " [".
-var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
+var tabLine = regexp.MustCompile(`^- (\d+):( \(current\))? \[`)
 
 // parseTabs reads the child's tab list: the reply must open with its
 // Result section, whose "- N: [title](url)" lines are the tabs. The title
@@ -367,6 +367,8 @@ var tabLine = regexp.MustCompile(`^- \d+:( \(current\))? \[`)
 // "](" exactly once (a title or URL with its own makes it ambiguous);
 // the URL must be absolute. urls has one entry per tab, "" when unknown;
 // current is the one current tab's URL, "" unless exactly one is marked.
+// A list that cannot be shown complete is no list (nil): see
+// parseTabList.
 func parseTabs(text string) (current string, urls []string) {
 	i, urls := parseTabList(text)
 	if i >= 0 {
@@ -376,32 +378,81 @@ func parseTabs(text string) (current string, urls []string) {
 }
 
 // parseTabList is parseTabs with the current tab's index (its position in
-// urls, -1 unless exactly one is marked).
+// urls, -1 unless exactly one is marked). The list fails closed (-1, nil:
+// the grant check then treats the browser as off the grant) unless it can
+// be shown complete, since a title could carry a line break that pushes
+// a tab out of the Result section:
+//   - every line of the Result section is a tab line, numbered 0, 1, ...
+//     in order (blank lines only at its end);
+//   - after it, a tab line or a "](" (the tail of a split tab line) only
+//     in one "Open tabs" section listing the same URLs; no second Result
+//     or Error section.
 func parseTabList(text string) (current int, urls []string) {
 	body, ok := strings.CutPrefix(text, "### Result\n")
 	if !ok {
 		return -1, nil
 	}
+	rest := ""
 	if i := strings.Index(body, "\n### "); i >= 0 {
-		body = body[:i]
+		body, rest = body[:i], body[i+1:]
 	}
+	current, urls, ok = strictTabs(body)
+	if !ok || !tailConsistent(rest, urls) {
+		return -1, nil
+	}
+	return current, urls
+}
+
+// strictTabs reads a tab section: ok only when every line is a tab line
+// numbered in order (trailing blank lines aside) and there is one at least.
+func strictTabs(body string) (current int, urls []string, ok bool) {
 	current = -1
 	currents := 0
-	for _, line := range strings.Split(body, "\n") {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	for i, line := range lines {
 		m := tabLine.FindStringSubmatch(line)
-		if m == nil {
-			continue
+		if m == nil || m[1] != strconv.Itoa(i) {
+			return -1, nil, false
 		}
 		urls = append(urls, tabURL(strings.TrimSuffix(line, " [crashed]")))
-		if m[1] != "" {
+		if m[2] != "" {
 			currents++
-			current = len(urls) - 1
+			current = i
 		}
 	}
 	if currents != 1 {
 		current = -1
 	}
-	return current, urls
+	return current, urls, true
+}
+
+// tailConsistent reports whether the sections after the Result section
+// show no sign of a tab the Result section missed: see parseTabList.
+func tailConsistent(rest string, urls []string) bool {
+	if rest == "" {
+		return true
+	}
+	openTabs := 0
+	for _, sec := range strings.Split("\n"+rest, "\n### ")[1:] {
+		title, content, _ := strings.Cut(sec, "\n")
+		switch title {
+		case "Result", "Error":
+			return false
+		case "Open tabs":
+			openTabs++
+			_, listed, ok := strictTabs(content)
+			if openTabs > 1 || !ok || !slices.Equal(listed, urls) {
+				return false
+			}
+			continue
+		}
+		for _, line := range strings.Split(content, "\n") {
+			if tabLine.MatchString(line) || strings.Contains(line, "](") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // tabURL is the URL of one tab line, "" when the line is ambiguous or the
