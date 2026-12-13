@@ -52,8 +52,9 @@ public final class PastingTextView: NSTextView {
     /// The chat's style and URL opener, from the SwiftUI environment: the popover's look and a link chip's Open.
     var chipStyle: any ChatUIStyle = PlainChatUIStyle()
     var openURL: OpenURLAction?
-    /// Shows a chip's popover at a rect of this view; nil: `chipPopover`. Tests record here (no popover window).
-    var presentChipPopover: ((ComposerChipPopoverContent, NSRect) -> Void)?
+    /// Shows a chip's popover at a rect of this view and tells whether it is up; nil: `chipPopover`. Tests record
+    /// here (no popover window).
+    var presentChipPopover: ((ComposerChipPopoverContent, NSRect) -> Bool)?
     /// Closes the chip popover; nil: `chipPopover`. Tests record here.
     var dismissChipPopover: (() -> Void)?
     let chipPopover = ComposerChipPopoverHost()
@@ -165,6 +166,8 @@ public final class PastingTextView: NSTextView {
         let inside = (sender.draggingSource as? NSView) === self
         let mask = sender.draggingSourceOperationMask
         if inside, mask.contains(.move) || mask.contains(.generic) {  // ⌥ leaves only .copy: a copy, expanded
+            // AppKit's move of several ranges drops at the raw point (inside a pill too): refused instead.
+            guard selectedRanges.count == 1 else { return false }
             return moveSelection(to: index) || super.performDragOperation(sender)
         }
         let saved = selectedRange()
@@ -185,7 +188,7 @@ public final class PastingTextView: NSTextView {
     }
 
     /// Moves the selection, as shown, to `index` as one undoable edit; false when there is nothing to move (no
-    /// selection, or a drop inside it) or the selection has several ranges (AppKit's own move takes those).
+    /// selection, or a drop inside it) or the selection has several ranges (`performDragOperation` refuses those).
     func moveSelection(to index: Int) -> Bool {
         guard selectedRanges.count == 1 else { return false }
         let source = selectedRange()

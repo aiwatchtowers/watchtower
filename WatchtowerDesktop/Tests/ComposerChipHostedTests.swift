@@ -169,7 +169,7 @@ final class ComposerChipHostedTests: XCTestCase {
         spin()
         pasteLong(into: textView)
         var popovers: [ComposerChipPopoverContent] = []
-        textView.presentChipPopover = { content, _ in popovers.append(content) }
+        textView.presentChipPopover = { content, _ in popovers.append(content); return true }
         textView.showPopover(for: try XCTUnwrap(textView.chipHits().first))
         try XCTUnwrap(popovers.first).remove()
         spin()
@@ -219,7 +219,7 @@ final class ComposerChipHostedTests: XCTestCase {
         textView.paste(nil)
         spin()
         var popovers: [ComposerChipPopoverContent] = []
-        textView.presentChipPopover = { content, _ in popovers.append(content) }
+        textView.presentChipPopover = { content, _ in popovers.append(content); return true }
         textView.showPopover(for: try XCTUnwrap(textView.chipHits().first))
         let attach = try XCTUnwrap(popovers.first?.attach)
         attach()
@@ -288,7 +288,7 @@ final class ComposerChipHostedTests: XCTestCase {
         textView.paste(nil)
         spin()
         var popovers: [ComposerChipPopoverContent] = []
-        textView.presentChipPopover = { content, _ in popovers.append(content) }
+        textView.presentChipPopover = { content, _ in popovers.append(content); return true }
         textView.showPopover(for: try XCTUnwrap(textView.chipHits().first))
         try XCTUnwrap(popovers.first?.attach)()
         let removed = await eventually {

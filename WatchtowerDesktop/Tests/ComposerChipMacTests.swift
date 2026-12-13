@@ -60,7 +60,7 @@ final class ComposerChipMacTests: XCTestCase {
         view.delegate = delegate
         view.pasteboard = pasteboard
         view.fieldState = Binding(get: { self.box.state }, set: { self.box.state = $0 })
-        view.presentChipPopover = { content, _ in self.popovers.append(content) }
+        view.presentChipPopover = { content, _ in self.popovers.append(content); return true }
         // In a window that is never put on screen, so points convert the way a real click's do.
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -443,6 +443,71 @@ final class ComposerChipMacTests: XCTestCase {
         view.closeChipPopover()
         view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
         XCTAssertEqual(popovers.count, 2, "once it is closed, hover works again")
+    }
+
+    /// Fix round 3 item 1: a drag of a multi-range selection within the field is refused, so no drop point (a
+    /// chip's middle included) splits a label or loses a chip's text.
+    func testMultiRangeSelfDropIsRefused() throws {
+        let view = makeView()
+        view.string = "ab cd "
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        paste(Self.longText, into: view)
+        let before = view.string
+        view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)),
+                               NSValue(range: NSRange(location: 3, length: 1))]
+        let into = try center(of: view.tokenRanges[0], in: view)
+        let move = FakeDrop(pasteboard: dropBoard("a\nc"), location: view.convert(into, to: nil), source: view,
+                            mask: [.copy, .move])
+        var accepted = true
+        grouped { accepted = view.performDragOperation(move) }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(view.string, before)
+        XCTAssertEqual(box.state.chips.expand(view.string), "ab cd " + Self.longText)
+    }
+
+    /// Fix round 3 item 2: a click whose popover does not show (it was refused) leaves hover working.
+    func testClickWhosePopoverDoesNotShowKeepsHover() throws {
+        let view = makeView()
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.link, into: view)
+        view.presentChipPopover = { content, _ in self.popovers.append(content); return false }
+        let point = try center(of: view.tokenRanges[0], in: view)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: point, in: view))
+        XCTAssertFalse(view.popoverFromClick, "nothing shown: nothing to protect from hover")
+        view.presentChipPopover = { content, _ in self.popovers.append(content); return true }
+        view.mouseMoved(with: try mouse(.mouseMoved, at: point, in: view))
+        XCTAssertEqual(popovers.count, 2, "hover still opens the link's popover")
+        XCTAssertNotNil(popovers.last?.pointerLeft)
+    }
+
+    /// Fix round 3 item 2: the popover anchors to the chip's visible part; a chip scrolled out of view opens none
+    /// and leaves hover working.
+    func testChipOutOfViewOpensNoPopover() throws {
+        let view = makeView()
+        var rects: [NSRect] = []
+        view.presentChipPopover = { content, rect in self.popovers.append(content); rects.append(rect); return true }
+        view.string = "ab "
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        paste(Self.link, into: view)
+        let pill = try XCTUnwrap(view.pillRects(for: view.tokenRanges[0]).first)
+        // The field sits in a clip that shows only the part left of the chip's middle.
+        let clip = NSView(frame: NSRect(x: 0, y: 0, width: pill.midX, height: 200))
+        clip.clipsToBounds = true
+        let window = try XCTUnwrap(view.window)
+        view.removeFromSuperview()
+        clip.addSubview(view)
+        window.contentView = clip
+        clip.setFrameSize(NSSize(width: pill.midX, height: 200))  // the window sized it to its content
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        XCTAssertEqual(popovers.count, 1)
+        let anchor = try XCTUnwrap(rects.first)
+        XCTAssertEqual(anchor.maxX, pill.midX, accuracy: 0.5, "anchored to the visible part")
+        view.closeChipPopover()
+        clip.setFrameSize(NSSize(width: pill.minX - 1, height: 200))
+        view.showPopover(for: try XCTUnwrap(view.chipHits().first))
+        XCTAssertEqual(popovers.count, 1, "no visible part: no popover")
+        XCTAssertFalse(view.popoverFromClick, "and nothing for hover to wait on")
     }
 
     /// Fix round 1 item 9: any close of the real popover clears the hovered chip, so it opens again.

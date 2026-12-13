@@ -70,18 +70,24 @@ extension PastingTextView {
                 if chipHit(at: point)?.number != hovered { closeChipPopover() }
             }
         }
-        let rect = pillRects(for: hit.range).first ?? .zero
+        // Anchored to the pill's visible part: AppKit shows no popover for a rect out of view.
+        let visible = visibleRect
+        guard let rect = pillRects(for: hit.range).lazy.map({ $0.intersection(visible) })
+            .first(where: { !$0.isEmpty }) else { return }
         hoveredLink = nil
-        popoverFromClick = !hovered
+        let shown: Bool
         if let presentChipPopover {
-            presentChipPopover(content, rect)
+            shown = presentChipPopover(content, rect)
         } else {
             chipPopover.onClose = { [weak self] in
                 self?.hoveredLink = nil
                 self?.popoverFromClick = false
             }
             chipPopover.show(content, at: rect, of: self, style: chipStyle)
+            shown = chipPopover.isShown
         }
+        // Only a popover that is up holds hover off: one that never showed sends no close to clear the flag.
+        popoverFromClick = !hovered && shown
     }
 
     /// Closes the chip popover, however it opened; a hovered link opens again when the pointer comes back.
