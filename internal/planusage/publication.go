@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// A private publication-integrity receipt, not an authentication credential.
+// PublicationDigest is a private publication-integrity receipt, not an authentication credential.
 // Framing uses UTF-8 byte lengths; exact stored JSON is the publication unit.
-func publicationDigest(limits, plot string) string {
+func PublicationDigest(limits, plot string) string {
 	h := sha256.New()
 	h.Write([]byte("watchtower.planusage.publication.v1\x00"))
 	for _, text := range []string{limits, plot} {
@@ -21,12 +21,13 @@ func publicationDigest(limits, plot string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Only the Go-owned semantic plot builder mints a receipt for a publication.
+// BuildPublication is the plot and receipt of a publication: only this
+// Go-owned semantic plot builder mints a receipt for a publication.
 // DB upserts carry it explicitly and never sign arbitrary stored candidates.
-func buildPublication(fetched time.Time, limits []WindowLimit, encoded string, known bool, current map[string]bool) (string, string, error) {
+func BuildPublication(fetched time.Time, limits []WindowLimit, encoded string, known bool, current map[string]bool) (string, string, error) {
 	plot, err := BuildPlot(fetched, limits, known, current)
 	if err != nil {
 		return "", "", err
 	}
-	return plot, publicationDigest(encoded, plot), nil
+	return plot, PublicationDigest(encoded, plot), nil
 }

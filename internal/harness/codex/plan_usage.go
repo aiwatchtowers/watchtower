@@ -1,7 +1,6 @@
-package planusage
+package codex
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/planusage"
 )
 
 // CodexStore is the publication/history slice used by the adapter. Network and
@@ -21,16 +20,16 @@ type CodexStore interface {
 	CodexPlanUsageHistoryContext(context.Context, string, string, time.Time, time.Time, time.Time) ([]db.PlanUsageSample, error)
 }
 
-func codexLimits(snapshot codex.UsageSnapshot) ([]WindowLimit, error) {
-	limits := make([]WindowLimit, 0, len(snapshot.Quotas))
+func codexLimits(snapshot UsageSnapshot) ([]planusage.WindowLimit, error) {
+	limits := make([]planusage.WindowLimit, 0, len(snapshot.Quotas))
 	seen := map[string]bool{}
 	for _, q := range snapshot.Quotas {
-		if q.Key == "" || seen[q.Key] || !percentValid(q.UsedPercent) {
+		if q.Key == "" || seen[q.Key] || !planusage.PercentValid(q.UsedPercent) {
 			return nil, errors.New("codex plan usage: invalid normalized quota")
 		}
 		seen[q.Key] = true
-		l := WindowLimit{Key: q.Key, Percent: q.UsedPercent, WindowDurationMinutes: q.DurationMinutes,
-			Group: "window", Projection: Projection{State: "idle"}}
+		l := planusage.WindowLimit{Key: q.Key, Percent: q.UsedPercent, WindowDurationMinutes: q.DurationMinutes,
+			Group: "window", Projection: planusage.Projection{State: "idle"}}
 		if q.DurationMinutes != nil && *q.DurationMinutes > 0 {
 			switch *q.DurationMinutes {
 			case 300:
@@ -62,11 +61,11 @@ func codexLimits(snapshot codex.UsageSnapshot) ([]WindowLimit, error) {
 // StoreCodexUsage consumes a successful normalized response. Projection reads
 // happen before the single atomic status+samples publication. The caller holds
 // the provider lock across the fetch and this function.
-func StoreCodexUsage(store CodexStore, now time.Time, snapshot codex.UsageSnapshot) error {
+func StoreCodexUsage(store CodexStore, now time.Time, snapshot UsageSnapshot) error {
 	return StoreCodexUsageContext(context.Background(), store, now, snapshot)
 }
 
-func StoreCodexUsageContext(ctx context.Context, store CodexStore, now time.Time, snapshot codex.UsageSnapshot) error {
+func StoreCodexUsageContext(ctx context.Context, store CodexStore, now time.Time, snapshot UsageSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -86,7 +85,7 @@ func StoreCodexUsageContext(ctx context.Context, store CodexStore, now time.Time
 			s := db.PlanUsageSample{LimitKey: l.Key, TakenAt: now, Percent: l.Percent}
 			if l.ResetsAt != nil {
 				s.ResetsAt = *l.ResetsAt
-				history, err = store.CodexPlanUsageHistoryContext(ctx, snapshot.Scope, l.Key, now.Add(-lookback(l.Group)), now, *l.ResetsAt)
+				history, err = store.CodexPlanUsageHistoryContext(ctx, snapshot.Scope, l.Key, now.Add(-planusage.Lookback(l.Group)), now, *l.ResetsAt)
 				if err != nil {
 					return fmt.Errorf("codex plan usage: load projection history: %w", err)
 				}
@@ -101,15 +100,15 @@ func StoreCodexUsageContext(ctx context.Context, store CodexStore, now time.Time
 			}
 			history = append(filtered, s)
 			samples = append(samples, db.CodexPlanUsageSample{PlanUsageSample: s, Scope: snapshot.Scope})
-			current[l.Key] = len(CurrentWindowSamples(history, l, now)) > 0
+			current[l.Key] = len(planusage.CurrentWindowSamples(history, l, now)) > 0
 		}
-		limits[i].Projection = ProjectWindow(now, l, history)
+		limits[i].Projection = planusage.ProjectWindow(now, l, history)
 	}
 	encoded, err := json.Marshal(limits)
 	if err != nil {
 		return fmt.Errorf("codex plan usage: encode limits: %w", err)
 	}
-	plot, proof, err := buildPublication(now, limits, string(encoded), snapshot.IdentityKnown, current)
+	plot, proof, err := planusage.BuildPublication(now, limits, string(encoded), snapshot.IdentityKnown, current)
 	if err != nil {
 		return err
 	}
@@ -125,11 +124,11 @@ func StoreCodexUsageContext(ctx context.Context, store CodexStore, now time.Time
 // StoreCodexFailure stores only closed safe source codes, never transport text.
 // A response that did not confirm the last scope invalidates identity proof.
 // Last-good plot/fetchedAt survive for diagnostics but are ineligible to draw.
-func StoreCodexFailure(store CodexStore, now time.Time, snapshot codex.UsageSnapshot, code string) error {
+func StoreCodexFailure(store CodexStore, now time.Time, snapshot UsageSnapshot, code string) error {
 	return StoreCodexFailureContext(context.Background(), store, now, snapshot, code)
 }
 
-func StoreCodexFailureContext(ctx context.Context, store CodexStore, now time.Time, snapshot codex.UsageSnapshot, code string) error {
+func StoreCodexFailureContext(ctx context.Context, store CodexStore, now time.Time, snapshot UsageSnapshot, code string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -166,42 +165,61 @@ func StoreCodexFailureContext(ctx context.Context, store CodexStore, now time.Ti
 	return store.UpsertCodexPlanUsageStatusContext(ctx, st)
 }
 
-// DecodeWindowLimits validates stored quota/projection values without inventing
-// absent windows. Rate sanitization belongs to public eligibility, not storage.
-func DecodeWindowLimits(text string) ([]WindowLimit, error) {
-	limits := []WindowLimit{}
-	if err := json.Unmarshal([]byte(text), &limits); err != nil || limits == nil {
-		return nil, errors.New("plan usage: malformed stored limits")
-	}
-	var raw []map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, errors.New("plan usage: malformed stored limits")
-	}
-	seen := map[string]bool{}
-	for i, l := range limits {
-		if value, ok := raw[i]["percent"]; !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return nil, errors.New("plan usage: missing stored percent")
-		}
-		var projection map[string]json.RawMessage
-		if err := json.Unmarshal(raw[i]["projection"], &projection); err != nil {
-			return nil, errors.New("plan usage: malformed stored projection")
-		}
-		if value, ok := projection["rate_per_hour"]; !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return nil, errors.New("plan usage: missing stored rate")
-		}
-		if l.Key == "" || seen[l.Key] || !percentValid(l.Percent) || !validProjectionState(l.Projection.State) {
-			return nil, errors.New("plan usage: invalid stored limit")
-		}
-		seen[l.Key] = true
-	}
-	return limits, nil
-}
-
 // VisibleCodexLimits prevents a retained scoped row from proving the current
 // account. A successful unknown-ID response still exposes its own current values.
-func VisibleCodexLimits(st db.CodexPlanUsageStatus) ([]WindowLimit, error) {
+func VisibleCodexLimits(st db.CodexPlanUsageStatus) ([]planusage.WindowLimit, error) {
 	if !st.IdentityKnown && st.State != "ok" {
-		return []WindowLimit{}, nil
+		return []planusage.WindowLimit{}, nil
 	}
-	return DecodeWindowLimits(st.LimitsJSON)
+	return planusage.DecodeWindowLimits(st.LimitsJSON)
+}
+
+// CodexPoller stores only safe source codes; parent cancellation never publishes
+// a source failure. Its backoff state is independent of Claude's poller.
+type CodexPoller struct {
+	Store    CodexStore
+	Read     func(context.Context) (UsageSnapshot, error)
+	Now      func() time.Time
+	failures int
+}
+
+// PollOnce reads the Codex usage and publishes it, or stores the failure's
+// safe code, and returns the delay before the next poll.
+func (p *CodexPoller) PollOnce(ctx context.Context) (time.Duration, error) {
+	previousFailures := p.failures
+	defer func() {
+		if ctx.Err() != nil {
+			p.failures = previousFailures
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return planusage.PollInterval, err
+	}
+	if _, err := p.Store.GetCodexPlanUsageStatusContext(ctx); err != nil {
+		return planusage.PollInterval, &planusage.OperationError{Code: "storage", Cause: err}
+	}
+	snapshot, err := p.Read(ctx)
+	if ctx.Err() != nil {
+		return planusage.PollInterval, ctx.Err()
+	}
+	if err == nil {
+		if err := StoreCodexUsageContext(ctx, p.Store, p.Now(), snapshot); err != nil {
+			return planusage.PollInterval, &planusage.OperationError{Code: "storage", Cause: err}
+		}
+		p.failures = 0
+		return planusage.PollInterval, nil
+	}
+	code := planusage.ErrorCode(err)
+	delay := planusage.PollInterval
+	switch {
+	case planusage.CLICodes[code] || planusage.AccountCodes[code]:
+		p.failures = 0
+	default:
+		p.failures++
+		delay = planusage.Backoff(p.failures)
+	}
+	if err := StoreCodexFailureContext(ctx, p.Store, p.Now(), snapshot, code); err != nil {
+		return delay, &planusage.OperationError{Code: "storage", Cause: err}
+	}
+	return delay, &planusage.OperationError{Code: code}
 }

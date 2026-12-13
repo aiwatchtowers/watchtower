@@ -1,8 +1,9 @@
-package planusage
+package codex
 
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,11 +11,15 @@ import (
 	"time"
 
 	"watchtower/internal/db"
-	"watchtower/internal/harness/codex"
+	"watchtower/internal/planusage"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// updatePlansGoldens rewrites the plan-usage goldens these tests share with
+// the Desktop (internal/planusage/testdata).
+var updatePlansGoldens = flag.Bool("update-plans", false, "update the shared plan-usage goldens")
 
 // This bundle is test-only: unlike the public envelope, its DB fixture has a
 // synthetic hashed scope so Swift can exercise the real scoped query path.
@@ -27,7 +32,7 @@ type pipelineSample struct {
 }
 
 func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "codex_pipeline_response.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "planusage", "codex_pipeline_response.json"))
 	require.NoError(t, err)
 	var source struct {
 		Before json.RawMessage `json:"before"`
@@ -40,7 +45,7 @@ func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
 	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	// Exact half-hours prevent architecture-dependent rounding in the real
 	// publication bytes and their proof; the strict golden stays unchanged.
-	var snapshot codex.UsageSnapshot
+	var snapshot UsageSnapshot
 	for i, response := range []json.RawMessage{source.Before, source.After} {
 		snapshot = readFakeCodexUsage(t, response, "pipeline-fixture-home")
 		require.NoError(t, StoreCodexUsage(database, start.Add(time.Duration(i)*30*time.Minute), snapshot))
@@ -65,7 +70,7 @@ func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
 			sample.Scope, sample.Key, sample.TakenAt, sample.Percent, sample.ResetsAt)
 		require.NoError(t, err)
 	}
-	public, err := ReadStatus(database, "codex", true, now)
+	public, err := planusage.ReadStatus(database, "codex", true, now)
 	require.NoError(t, err)
 	require.NotNil(t, public)
 	require.Len(t, public.Limits, 2)
@@ -78,10 +83,10 @@ func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, history, 2)
 	}
-	envelope := Collect(context.Background(), "codex", false, true, func(provider string) (*PublicStatus, error) {
-		return ReadStatus(database, provider, true, now)
+	envelope := planusage.Collect(context.Background(), "codex", false, true, func(provider string) (*planusage.PublicStatus, error) {
+		return planusage.ReadStatus(database, provider, true, now)
 	}, nil)
-	assert.Equal(t, 0, ExitCode(envelope, 0))
+	assert.Equal(t, 0, planusage.ExitCode(envelope, 0))
 	var samples []pipelineSample
 	rows, err := database.Query(`SELECT scope, limit_key, taken_at, percent, resets_at FROM codex_plan_usage_samples ORDER BY scope, limit_key, taken_at`)
 	require.NoError(t, err)
@@ -110,7 +115,9 @@ func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
 	publicJSON, err := json.Marshal(envelope)
 	require.NoError(t, err)
 	assert.NotContains(t, string(publicJSON), snapshot.Scope)
-	path := filepath.Join("testdata", "codex_pipeline_v1.json")
+	// The golden stays in the plan-usage package's testdata: the Desktop's
+	// PlansPipelineFixture reads it from there.
+	path := filepath.Join("..", "..", "planusage", "testdata", "codex_pipeline_v1.json")
 	if *updatePlansGoldens {
 		require.NoError(t, os.WriteFile(path, append(encoded, '\n'), 0o644))
 	}

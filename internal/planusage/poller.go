@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	pollInterval   = 5 * time.Minute
+	// PollInterval is the steady delay between two polls of a source.
+	PollInterval   = 5 * time.Minute
 	maxBackoff     = 30 * time.Minute
 	firstPollDelay = 10 * time.Second
 	retention      = 8 * 24 * time.Hour
@@ -50,12 +51,12 @@ func (p *Poller) PollOnce(ctx context.Context) (time.Duration, error) {
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return pollInterval, err
+		return PollInterval, err
 	}
 	now := p.Now().UTC().Truncate(time.Second)
 	prev, err := p.Store.GetPlanUsageStatusContext(ctx)
 	if err != nil {
-		return pollInterval, err
+		return PollInterval, err
 	}
 	st := db.PlanUsageStatus{LimitsJSON: "[]", BreakdownJSON: "[]"}
 	if prev != nil {
@@ -65,25 +66,25 @@ func (p *Poller) PollOnce(ctx context.Context) (time.Duration, error) {
 
 	snap, err := p.Read(ctx)
 	if ctx.Err() != nil {
-		return pollInterval, ctx.Err()
+		return PollInterval, ctx.Err()
 	}
 	code := CodeParse
 	if err == nil {
 		u, perr := usageFromSnapshot(snap)
 		if perr == nil {
 			st.Plan = snap.Plan
-			return pollInterval, p.storeUsage(ctx, now, st, u)
+			return PollInterval, p.storeUsage(ctx, now, st, u)
 		}
 	} else {
 		code = ErrorCode(err)
 	}
-	delay := pollInterval
+	delay := PollInterval
 	switch {
-	case cliCodes[code]:
+	case CLICodes[code]:
 		// Nothing is known about the account: its data stays, hidden by the state.
 		p.failures = 0
 		st.State = "unavailable"
-	case accountCodes[code]:
+	case AccountCodes[code]:
 		// Account-level: no plan limits apply, so the old account's label and
 		// numbers must not survive into a later state. Samples stay.
 		p.failures = 0
@@ -91,7 +92,7 @@ func (p *Poller) PollOnce(ctx context.Context) (time.Duration, error) {
 		st.Plan, st.LimitsJSON, st.BreakdownJSON, st.PlotJSON, st.PublicationProof = "", "[]", "[]", "{}", ""
 	default:
 		p.failures++
-		delay = backoff(p.failures)
+		delay = Backoff(p.failures)
 		st.State = "error"
 	}
 	// last_error names the stored reason, so the two never disagree (a config
@@ -104,8 +105,10 @@ func (p *Poller) PollOnce(ctx context.Context) (time.Duration, error) {
 	return delay, &OperationError{Code: code, Cause: err}
 }
 
-func backoff(failures int) time.Duration {
-	d := pollInterval << (failures - 1)
+// Backoff is the delay after the failures-th consecutive transient failure:
+// PollInterval doubled per failure, capped at maxBackoff.
+func Backoff(failures int) time.Duration {
+	d := PollInterval << (failures - 1)
 	if d > maxBackoff || d <= 0 {
 		return maxBackoff
 	}
@@ -125,7 +128,7 @@ func (p *Poller) storeUsage(ctx context.Context, now time.Time, st db.PlanUsageS
 		return err
 	}
 	for i, l := range u.Limits {
-		hist, err := p.Store.PlanUsageSamplesSinceContext(ctx, l.Key, now.Add(-lookback(l.Group)))
+		hist, err := p.Store.PlanUsageSamplesSinceContext(ctx, l.Key, now.Add(-Lookback(l.Group)))
 		if err != nil {
 			return err
 		}
@@ -142,7 +145,7 @@ func (p *Poller) storeUsage(ctx context.Context, now time.Time, st db.PlanUsageS
 	if err != nil {
 		return fmt.Errorf("planusage: encode limits: %w", err)
 	}
-	plot, proof, err := buildPublication(now, windows, string(limits), true, current)
+	plot, proof, err := BuildPublication(now, windows, string(limits), true, current)
 	if err != nil {
 		return fmt.Errorf("planusage: build plot: %w", err)
 	}

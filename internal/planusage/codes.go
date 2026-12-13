@@ -29,11 +29,11 @@ func codeSet(codes ...string) map[string]bool {
 }
 
 var (
-	// cliCodes say nothing about the account: the row keeps its data.
-	cliCodes = codeSet(CodeCLIMissing, CodeUnsupportedCLI)
-	// accountCodes mean no plan limits apply to the account: the row's
+	// CLICodes say nothing about the account: the row keeps its data.
+	CLICodes = codeSet(CodeCLIMissing, CodeUnsupportedCLI)
+	// AccountCodes mean no plan limits apply to the account: the row's
 	// plan label and numbers are cleared.
-	accountCodes = codeSet(CodeNoCredentials, CodeUnsupportedAuth, CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry)
+	AccountCodes = codeSet(CodeNoCredentials, CodeUnsupportedAuth, CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry)
 	// quietCodes are steady states that persist until the user changes
 	// something; Provider.Run logs each once per change.
 	quietCodes = codeSet(CodeCLIMissing, CodeUnsupportedCLI, CodeNoCredentials, CodeUnsupportedAuth,

@@ -54,7 +54,7 @@ func newPlanUsagePoller(database *db.DB, logger *log.Logger) *planusage.Poller {
 
 func newPlanProviders(database *db.DB, cfg *config.Config, logger *log.Logger) planusage.Providers {
 	claudePoller := newPlanUsagePoller(database, logger)
-	codexPoller := &planusage.CodexPoller{Store: database, Now: time.Now, Read: func(ctx context.Context) (codex.UsageSnapshot, error) {
+	codexPoller := &codex.CodexPoller{Store: database, Now: time.Now, Read: func(ctx context.Context) (codex.UsageSnapshot, error) {
 		latest, err := config.Load(flagConfig)
 		if err != nil {
 			return codex.UsageSnapshot{}, &planusage.OperationError{Code: "storage", Cause: err}

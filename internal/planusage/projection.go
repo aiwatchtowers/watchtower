@@ -13,9 +13,9 @@ const (
 	sameWindowTol = 60 * time.Second
 )
 
-// lookback is how far back the rate is fitted: the 5-hour window reacts
+// Lookback is how far back the rate is fitted: the 5-hour window reacts
 // within the hour, the weekly one is smoothed over a day.
-func lookback(group string) time.Duration {
+func Lookback(group string) time.Duration {
 	if group == "session" {
 		return time.Hour
 	}
@@ -31,7 +31,7 @@ func project(now time.Time, l Limit, samples []db.PlanUsageSample) Projection {
 	if l.ResetsAt == nil {
 		return Projection{State: "idle"}
 	}
-	from := now.Add(-lookback(l.Group))
+	from := now.Add(-Lookback(l.Group))
 	var window []db.PlanUsageSample
 	for _, s := range samples {
 		if s.TakenAt.Before(from) || s.TakenAt.After(now) || s.ResetsAt.IsZero() {

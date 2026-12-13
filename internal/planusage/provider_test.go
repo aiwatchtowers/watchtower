@@ -19,54 +19,11 @@ import (
 	"time"
 
 	"watchtower/internal/claude"
-	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/harness/codex"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestProvider_SchedulerBackoffResetAndBusy(t *testing.T) {
-	d, err := db.Open(":memory:")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = d.Close() })
-	now := at(10, 0)
-	poller := &CodexPoller{Store: d, Now: func() time.Time { return now }}
-	failures := 0
-	poller.Read = func(context.Context) (codex.UsageSnapshot, error) {
-		failures++
-		if failures <= 5 {
-			return codex.UsageSnapshot{}, &codex.UsageError{Code: "network"}
-		}
-		return testCodexSnapshot(strings.Repeat("a", 64), now.Add(time.Hour), 10), nil
-	}
-	requested := make(chan time.Duration, 10)
-	ticks := make(chan time.Time)
-	p := &Provider{Name: "codex", Workspace: t.TempDir(), Poll: poller.PollOnce, After: func(d time.Duration) <-chan time.Time { requested <- d; return ticks }}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { defer close(done); _ = p.Run(ctx) }()
-	require.Equal(t, 10*time.Second, <-requested)
-	require.Zero(t, failures, "no call before the first timer")
-	expected := []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute, 5 * time.Minute}
-	for _, want := range expected {
-		ticks <- now
-		require.Equal(t, want, <-requested)
-	}
-	require.Zero(t, poller.failures)
-	// A held daemon lock skips without invoking the source or changing count.
-	unlock, err := fsutil.LockFile(context.Background(), p.lockPath())
-	require.NoError(t, err)
-	ticks <- now
-	require.Equal(t, 5*time.Minute, <-requested)
-	unlock()
-	require.Equal(t, 6, failures)
-	require.Zero(t, poller.failures)
-	cancel()
-	<-done
-}
 
 func TestProviders_ClocksAndFailuresAreIndependent(t *testing.T) {
 	workspace := t.TempDir()
@@ -113,7 +70,7 @@ func TestProvider_LockBudgetsDisableAndStableInode(t *testing.T) {
 func testProviderLockBudgets(t *testing.T) {
 	var calls, disabled atomic.Int32
 	p := &Provider{Name: "codex", Workspace: t.TempDir(), LockWait: 35 * time.Millisecond, Budget: 10 * time.Second,
-		Poll:         func(context.Context) (time.Duration, error) { calls.Add(1); return pollInterval, nil },
+		Poll:         func(context.Context) (time.Duration, error) { calls.Add(1); return PollInterval, nil },
 		MarkDisabled: func(context.Context) error { disabled.Add(1); return nil }}
 	unlock, err := fsutil.LockFile(context.Background(), p.lockPath())
 	require.NoError(t, err)
@@ -142,39 +99,6 @@ func testProviderLockBudgets(t *testing.T) {
 	require.True(t, os.SameFile(first, last), "unlock/disable do not replace the inode")
 }
 
-func TestCodexPoller_CancelAndDeadlineDoNotPublish(t *testing.T) {
-	for _, deadline := range []bool{false, true} {
-		t.Run(fmt.Sprint(deadline), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				d, err := db.Open(":memory:")
-				require.NoError(t, err)
-				defer d.Close()
-				var ctx context.Context
-				var cancel context.CancelFunc
-				if deadline {
-					ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond)
-				} else {
-					ctx, cancel = context.WithCancel(context.Background())
-				}
-				defer cancel()
-				p := &CodexPoller{Store: d, Now: time.Now, Read: func(ctx context.Context) (codex.UsageSnapshot, error) {
-					if !deadline {
-						cancel()
-					}
-					<-ctx.Done()
-					return codex.UsageSnapshot{}, ctx.Err()
-				}}
-				_, err = p.PollOnce(ctx)
-				require.Error(t, err)
-				st, err := d.GetCodexPlanUsageStatus()
-				require.NoError(t, err)
-				require.Nil(t, st)
-				require.Zero(t, p.failures)
-			})
-		})
-	}
-}
-
 // noBudget leaves a cross-process lock test without a budget or lock wait:
 // the processes wait only for each other, and a hang is go test -timeout's.
 const noBudget = time.Duration(math.MaxInt64)
@@ -196,7 +120,7 @@ func runPlanLockHelper() {
 		case <-time.After(50 * time.Millisecond):
 		}
 		fmt.Fprintln(f, "end "+name)
-		return pollInterval, nil
+		return PollInterval, nil
 	}}
 	if mode == "hold" {
 		unlock, err := fsutil.LockFile(context.Background(), p.lockPath())
@@ -263,7 +187,7 @@ func TestProvider_ProcessSerializationAndCrashRelease(t *testing.T) {
 	// A killed holder cannot wedge future CLI requests; the inode remains.
 	holder, ready := planLockProcess(t, dir, "holder", "hold")
 	require.True(t, ready.Scan())
-	p := &Provider{Name: "codex", Workspace: dir, LockWait: 30 * time.Millisecond, Poll: func(context.Context) (time.Duration, error) { return pollInterval, nil }}
+	p := &Provider{Name: "codex", Workspace: dir, LockWait: 30 * time.Millisecond, Poll: func(context.Context) (time.Duration, error) { return PollInterval, nil }}
 	before, err := os.Stat(p.lockPath())
 	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) { // the lock wait runs out in the bubble's time

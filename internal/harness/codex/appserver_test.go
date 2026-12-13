@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/harness/codex/codextest"
 	"watchtower/internal/llmusage"
 )
@@ -55,6 +57,13 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("CODEX_HOME", home)
 	systemConfigDir = home + "/no-system-config"
 	llmusage.SetSink(discardSink{}) // codex_llmusage_test.go
+	// plan_usage_test.go opens databases: the schema template saves each
+	// db.Open(":memory:") the whole migration run.
+	if err := db.InitTestTemplate(); err != nil {
+		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+		_ = os.RemoveAll(home)
+		os.Exit(1)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)

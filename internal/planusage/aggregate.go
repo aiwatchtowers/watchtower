@@ -129,7 +129,7 @@ func ReadStatus(store ReadStore, provider string, enabled bool, now time.Time) (
 		return nil, errors.New("plan usage: invalid stored breakdown")
 	}
 	for i, b := range out.Breakdown {
-		if value, ok := breakdownFields[i]["percent"]; !ok || string(value) == "null" || !percentValid(b.Percent) {
+		if value, ok := breakdownFields[i]["percent"]; !ok || string(value) == "null" || !PercentValid(b.Percent) {
 			return nil, errors.New("plan usage: invalid stored breakdown percent")
 		}
 	}
@@ -149,7 +149,7 @@ func ReadStatus(store ReadStore, provider string, enabled bool, now time.Time) (
 		}
 		projection, err := EvaluateProjection(ProjectionContext{Now: now, FeatureEnabled: enabled, State: st.State, FetchedAt: st.FetchedAt,
 			IdentityRequired: source.identityRequired, IdentityKnown: known, HasCurrentSample: hasSample,
-			InvalidPublication: st.PublicationProof == "" || st.PublicationProof != publicationDigest(st.LimitsJSON, st.PlotJSON)}, l, plot.Limits[l.Key])
+			InvalidPublication: st.PublicationProof == "" || st.PublicationProof != PublicationDigest(st.LimitsJSON, st.PlotJSON)}, l, plot.Limits[l.Key])
 		if err != nil {
 			return nil, err
 		}

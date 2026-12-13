@@ -20,6 +20,9 @@ type UsageError struct{ Code string }
 
 func (e *UsageError) Error() string { return "codex usage: " + e.Code }
 
+// UsageCode is the error's closed reason code (planusage.SourceError).
+func (e *UsageError) UsageCode() string { return e.Code }
+
 // UsageSnapshot contains current limits. Scope is a one-way account/home namespace
 // hash, never the source account identifier. Unknown identity forbids history reuse.
 type UsageSnapshot struct {
