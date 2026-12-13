@@ -21,6 +21,10 @@ final class AskViewModel {
     /// Why the last Send could not be queued at all (not linked, a save
     /// error); cleared by the next Send.
     private(set) var sendError: String?
+    /// Set once an answer went into the outbox: the screen closes back to
+    /// where it was opened. A later refusal shows on the ask's card and on
+    /// the form opened again.
+    private(set) var answerQueued = false
     /// Set once the screen moved to a newer round.
     private(set) var carriedNotice: String?
     /// The ask's session chat when the phone already has its record (#1786):
@@ -217,7 +221,7 @@ final class AskViewModel {
     func send(_ ask: OwnerAsk) async {
         sendError = nil
         do {
-            try await answerer.send(ask)
+            answerQueued = try await answerer.send(ask)
         } catch {
             sendError = BoardWriteText.sendError(error)
         }

@@ -14,6 +14,7 @@ struct AskRoute: Hashable {
 /// says to open it on the Mac.
 struct AskView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var close
     let replica: WorkbenchReplicaModel
     @State private var model: AskViewModel
 
@@ -56,6 +57,8 @@ struct AskView: View {
             model.stopObservingChat()
         }
         .onChange(of: chatSessionID) { model.observeChat(sessionID: chatSessionID, store: env.store) }
+        // Sent: back to the chat, Now or the list it was opened from.
+        .onChange(of: model.answerQueued) { if model.answerQueued { close() } }
     }
 
     /// The session whose chat may carry the agent's message before the ask.

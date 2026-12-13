@@ -527,6 +527,30 @@ final class AskFormTests: XCTestCase {
         ], "the blank comment is dropped, the other anchored as Core anchors it")
     }
 
+    /// The form closes once the answer is in the outbox; an answer the
+    /// outbox did not take, or one the draft cannot make, keeps it open.
+    func testTheFormClosesOnlyOnceTheAnswerIsQueued() async throws {
+        let fixture = try await makeFixture()
+        let ask = try makeAsk(130, Self.review)
+
+        let failing = AskAnswerer(
+            drafts: fixture.drafts, enqueue: { _, _, _ in throw QueueFailure() }, remove: { _ in })
+        let refused = AskViewModel(askID: 130, drafts: fixture.drafts, answerer: failing)
+        await refused.send(ask)
+        XCTAssertFalse(refused.answerQueued, "a review with no verdict is not an answer yet")
+        await refused.review(.approved, ask)
+        XCTAssertFalse(refused.answerQueued, "the outbox threw: the form stays with its error")
+        XCTAssertNotNil(refused.sendError)
+
+        let model = AskViewModel(askID: 130, drafts: fixture.drafts, answerer: fixture.answerer)
+        XCTAssertFalse(model.answerQueued)
+        await model.review(.approved, ask)
+        XCTAssertTrue(model.answerQueued, "queued: back to where the form was opened")
+        XCTAssertNil(model.sendError)
+    }
+
+    private struct QueueFailure: Error {}
+
     // MARK: - A review with questions, no verdict (#1260)
 
     /// A review the hub marks verdict-optional: a document plus two
