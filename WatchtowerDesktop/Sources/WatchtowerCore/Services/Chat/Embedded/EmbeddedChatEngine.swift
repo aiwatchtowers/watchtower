@@ -105,6 +105,9 @@ package final class EmbeddedChatEngine {
     }
 
     @ObservationIgnored package var onTurnFinished: ((TurnOutcome) -> Void)?
+    /// The draft's files, when the surface takes them (`ChatSurfaceSpec.attachments`;
+    /// the app sets it once, right after making the engine).
+    @ObservationIgnored package var attachmentTray: (any EmbeddedAttachmentTray)?
     /// A turn will not come: a queued turn was withdrawn before it started
     /// (Stop, the quit, a shutdown), or the center let the engine go. No
     /// `onTurnFinished` follows for it; a waiter for the next outcome ends here.
@@ -220,6 +223,9 @@ package final class EmbeddedChatEngine {
         /// be the newest when the turn starts (it may wait for a slot); the
         /// child checks it again under the turn lock (`--expect-reply`).
         var retriesReplyID: Int64?
+        /// The draft's files an owner turn carries (`--attachment`), taken
+        /// from the tray at Send; its chips go once the turn started.
+        var attachmentIDs: [Int64] = []
 
         var promptText: String {
             let carried = carriedFollowUps.joined(separator: "\n")
@@ -305,10 +311,15 @@ package final class EmbeddedChatEngine {
     @discardableResult
     package func send(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isBusy, historyLoaded(), spec.willSend(trimmed) else { return false }
+        // A file still attaching or being removed would be missed or sent
+        // discarded: the send waits for the tray.
+        guard !trimmed.isEmpty, !isBusy, attachmentTray?.isBusy != true, historyLoaded(),
+              spec.willSend(trimmed) else { return false }
         let previous = messages.last { $0.message.isUser }?.message.createdDate
-        start(TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
-                          previousOwnerMessageAt: previous))
+        var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
+                                  previousOwnerMessageAt: previous)
+        request.attachmentIDs = attachmentTray?.sendableIDs ?? []
+        start(request)
         return true
     }
 
@@ -544,7 +555,13 @@ package final class EmbeddedChatEngine {
     /// The footer line for a provider without the chat gate (#2595 Task 9), read
     /// for the provider the next turn runs on (the surface's pick, else the configured one).
     package var builtinsNeedClaudeLine: String? {
-        spec.builtinsNeedClaudeLine(provider: routedProvider ?? spec.proposedProvider() ?? currentProvider() ?? "")
+        spec.builtinsNeedClaudeLine(provider: nextTurnProvider)
+    }
+
+    /// The provider the next turn runs on: the route's, else the surface's
+    /// pick, else the configured one ("" when none is known).
+    package var nextTurnProvider: String {
+        routedProvider ?? spec.proposedProvider() ?? currentProvider() ?? ""
     }
 
     /// The surface asked for its engine again (see `spec`).
@@ -643,7 +660,8 @@ package final class EmbeddedChatEngine {
                 let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
                                                ownerText: request.ownerText, compose: spec.compose,
                                                expectReply: request.retriesReplyID,
-                                               composeArgs: spec.composeArgs)
+                                               composeArgs: spec.composeArgs,
+                                               attachmentIDs: request.attachmentIDs)
                 let opened = makeStream(request, turnID: turnID, options: options, persist: persist)
                 ids = try await opened.started()
                 cursor = opened
@@ -668,6 +686,16 @@ package final class EmbeddedChatEngine {
                 dropStaleRetry()
                 return
             }
+            if EmbeddedChatErrorClassifier.isAttachmentMissing(error) {
+                // A file of the draft was swept or discarded elsewhere:
+                // nothing was written, the text is back, every chip goes and
+                // the tray's line asks to attach them again (#3001).
+                log("send refused: \(EmbeddedChatErrorClassifier.attachmentMissingReason)")
+                attachmentTray?.filesExpired()
+                bannerError = nil
+                onTurnFinished?(.notStarted(message: (error as? ChatSessionError)?.message ?? ""))
+                return
+            }
             if EmbeddedChatErrorClassifier.isBusy(error) {
                 // Another device's turn holds the conversation (the Tune
                 // chat's turn lock): nothing was written, the text is back.
@@ -686,6 +714,7 @@ package final class EmbeddedChatEngine {
         isStarting = false
         pendingOwnerText = nil  // the stored row replaces it in this same pass
         if request.ownerText != nil { draftMirror?.clear(for: spec.key) }
+        if !request.attachmentIDs.isEmpty { attachmentTray?.turnStarted(request.attachmentIDs) }
         if let text = request.ownerText, let ownerID = ids.ownerID, spec.showsRememberMarks,
            case .database(let conversationID) = spec.persistence {
             onOwnerMessageStored?(text, conversationID, ownerID)
