@@ -102,6 +102,9 @@ type optionSet struct {
 	short  string
 	long   []string
 	abbrev bool
+	// families are refused long-name prefixes: every option named so
+	// (curl --proxy-header, --socks5-gssapi, --dns-interface …).
+	families []string
 }
 
 // refusedOptions keep a part off a rule (D5, #2874 T3), keyed by program
@@ -114,13 +117,16 @@ type optionSet struct {
 // resolver or socket), or let curl / wget pick the name or folder they
 // write (curl -O / -J / --output-dir, wget -x / -P / --content-disposition
 // …), so every file they write is a word the gate places (T3 review
-// round 1).
+// round 1). curl's proxy, socks, haproxy, preproxy, dns-, doh- and
+// expand- families, --interface and --request-target are refused whole
+// (T3 review round 2).
 var refusedOptions = map[string]optionSet{
 	"curl": {short: "KLx:OJ", long: []string{"config", "location", "location-trusted", "follow", "proxy", "preproxy",
 		"proxy1.0", "socks4", "socks4a", "socks5", "socks5-hostname", "resolve", "connect-to", "doh-url",
 		"dns-servers", "unix-socket", "abstract-unix-socket", "alt-svc", "url", "next", "remote-name",
-		"remote-name-all", "remote-header-name", "output-dir"}, abbrev: true},
-	"wget": {short: "ieBrmHpxP", long: []string{"input-file", "execute", "config", "base", "recursive", "mirror",
+		"remote-name-all", "remote-header-name", "output-dir", "interface", "request-target"}, abbrev: true,
+		families: []string{"proxy", "socks", "haproxy", "preproxy", "dns-", "doh-", "expand-"}},
+	"wget": {short: "ieBrmHpxPb", long: []string{"background", "input-file", "execute", "config", "base", "recursive", "mirror",
 		"span-hosts", "use-askpass", "page-requisites", "input-metalink", "metalink-over-http", "force-directories",
 		"protocol-directories", "directory-prefix", "content-disposition", "trust-server-names"}, abbrev: true},
 	"fd":       {short: "xX", long: []string{"exec", "exec-batch"}},
@@ -137,7 +143,8 @@ var refusedOptions = map[string]optionSet{
 // -euse_askpass=sh), or a --name[=value] word whose name is a refused long
 // option or, where the program takes abbreviations, a prefix of one that
 // is not itself a known option of the program (curl --output is no
-// abbreviation of --output-dir). Every word is scanned, "--" included: it
+// abbreviation of --output-dir), or that starts with one of its families
+// (or, with abbreviations, spells a prefix of one). Every word is scanned, "--" included: it
 // may be an option's value, and getopt and git go on parsing options after
 // it. A false hit costs a card.
 func refusesOption(key string, words []string) bool {
@@ -149,9 +156,11 @@ func refusesOption(key string, words []string) bool {
 	for _, w := range words[1:] {
 		if name, long := strings.CutPrefix(w, "--"); long {
 			name, _, _ = strings.Cut(name, "=")
-			if name != "" && slices.ContainsFunc(set.long, func(opt string) bool {
-				return name == opt || (set.abbrev && strings.HasPrefix(opt, name) && !slices.Contains(known, name))
-			}) {
+			abbrev := func(opt string) bool {
+				return set.abbrev && strings.HasPrefix(opt, name) && !slices.Contains(known, name)
+			}
+			if name != "" && (slices.ContainsFunc(set.long, func(opt string) bool { return name == opt || abbrev(opt) }) ||
+				slices.ContainsFunc(set.families, func(f string) bool { return strings.HasPrefix(name, f) || abbrev(f) })) {
 				return true
 			}
 			continue
@@ -180,10 +189,26 @@ var valueOptions = map[string]optionSet{
 		"referer", "load-cookies", "save-cookies"}},
 }
 
+// proxyEnv are the variables in the gate's own environment that send curl
+// or wget past the one host their rule names (a proxy), or make curl write
+// a file no word of the line shows (SSLKEYLOGFILE): with any set, no curl /
+// wget part gets a key (T3 review round 2). The chat's child keeps them.
+var proxyEnv = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",
+	"SSLKEYLOGFILE"}
+
+// hostEnv are every variable of the gate's own environment hostPartSafe
+// reads: the config file places, then proxyEnv.
+var hostEnv = append([]string{"CURL_HOME", "XDG_CONFIG_HOME", "WGETRC", "SYSTEM_WGETRC"}, proxyEnv...)
+
 // wgetLead are the words a wget part may open with, in any order, before
 // any other word: in that place each is wget's own option, never another
 // option's value (T3 review round 1).
 var wgetLead = []string{"--max-redirect=0", "--no-config"}
+
+// hostHeader matches a word that may set the Host or HTTP/2 :authority
+// header (-H 'Host: x', --header=HOST : x), in any case. Loose on purpose:
+// a false hit costs a card.
+var hostHeader = regexp.MustCompile(`(?i)(host|authority)\s*:`)
 
 // hostRule is the host a curl or wget command's rule names and the index
 // of its URL word (D5, D5a). Both read every word that is neither an
@@ -199,17 +224,25 @@ var wgetLead = []string{"--max-redirect=0", "--no-config"}
 //     or with any other word spelling --max-redirect (the last one wins);
 //   - curl --expand-<option> (curl 8.3: every option under another name);
 //   - a curl word besides the URL holding "@": name@file, --variable,
-//     --url-query, -F f=@file read a file into the request.
-func hostRule(prog string, words []string) (host string, at int, ok bool) {
+//     --url-query, -F f=@file read a file into the request; the URL word
+//     is skipped by its index, never by its text (T3 review round 2);
+//   - a word besides the URL naming a Host or :authority header
+//     (hostHeader), which sends the request to another site's name.
+//
+// named reports a wget part naming its output file: -O (alone or ending a
+// cluster's options) or --output-document, read where the loop reads an
+// option, never in another option's value. An abbreviation of it is
+// missed, which costs a card (hostPartSafe then checks the default name).
+func hostRule(prog string, words []string) (host string, at int, named, ok bool) {
 	if slices.Contains(words[1:], "--") {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	lead := 1
 	for prog == "wget" && lead < len(words) && slices.Contains(wgetLead, words[lead]) {
 		lead++
 	}
 	if prog == "wget" && !slices.Contains(words[1:lead], "--max-redirect=0") {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	vals := valueOptions[prog]
 	for i := lead; i < len(words); i++ {
@@ -219,60 +252,76 @@ func hostRule(prog string, words []string) (host string, at int, ok bool) {
 			name, _, glued := strings.Cut(w[2:], "=")
 			if prog == "curl" && strings.HasPrefix(name, "expand-") ||
 				prog == "wget" && name != "" && strings.HasPrefix("max-redirect", name) {
-				return "", 0, false
+				return "", 0, false, false
 			}
+			named = named || prog == "wget" && name == "output-document"
 			if !glued && slices.Contains(vals.long, name) {
 				i++
 			}
 		case len(w) > 1 && w[0] == '-':
 			// The first value letter of a cluster takes the rest of the
 			// word, or the next word when it is the last letter.
-			if j := strings.IndexAny(w[1:], vals.short); j >= 0 && j == len(w)-2 {
+			j := strings.IndexAny(w[1:], vals.short)
+			named = named || prog == "wget" && j >= 0 && w[1+j] == 'O'
+			if j >= 0 && j == len(w)-2 {
 				i++
 			}
 		default:
 			if at != 0 {
-				return "", 0, false
+				return "", 0, false, false
 			}
 			at = i
 		}
 	}
 	if at == 0 {
-		return "", 0, false
+		return "", 0, false, false
 	}
-	if prog == "curl" && slices.ContainsFunc(words[1:], func(w string) bool { return w != words[at] && strings.Contains(w, "@") }) {
-		return "", 0, false
+	for i, w := range words[1:] {
+		if i+1 != at && (prog == "curl" && strings.Contains(w, "@") || hostHeader.MatchString(w)) {
+			return "", 0, false, false
+		}
 	}
 	u, err := url.Parse(words[at])
 	if err != nil {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	if host, ok = ruledHost(u); !ok {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	for _, seg := range strings.Split(u.Path, "/") {
 		if slices.ContainsFunc(sensitiveNames, func(name string) bool { return strings.EqualFold(seg, name) }) {
-			return "", 0, false
+			return "", 0, false, false
 		}
 	}
-	return host, at, true
+	return host, at, named, true
 }
 
 // hostPartSafe reports a curl or wget part the gate may offer its host
 // rule for, past hostRule (T3 review round 1):
+//   - no proxyEnv variable is set in the gate's own environment (T3
+//     review round 2);
 //   - no word besides the URL names a place an edit would card
 //     (sensitive: .git, .claude, .mcp.json … in any spelling, through
-//     links), nor does the file wget saves when -O is not given (the URL's
-//     last segment, or index.html, in the part's folder; checked with -O
-//     too, where a false hit costs a card);
+//     links);
+//   - a wget part without -O (named) saves the URL's last segment, or
+//     index.html, in the part's folder: that name is placed as an -O word
+//     is (locate, through links, protected-aware), must land in the chat's
+//     folders (inScope), be no sensitive name, and be absent. A name
+//     already there gets the card: wget would write name.1 (a name no word
+//     shows) or, with -c / -N, write through the old file (T3 review
+//     round 2);
 //   - curl carries -q / --disable as its first word or finds no curlrc
 //     ($CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc, ~/.config/curlrc,
 //     ~/.curlrc); wget carries --no-config among its leading words or
-//     WGETRC is unset and ~/.wgetrc absent. Such a file can turn on
+//     WGETRC and SYSTEM_WGETRC are unset and ~/.wgetrc absent. Each
+//     candidate is looked up through the protected-aware walk (mayExist). Such a file can turn on
 //     redirects, recursion or a proxy no word of the line shows. The gate
 //     reads its own environment: a variable the chat's shell sets apart
 //     from it is a limit, as for GREP_OPTIONS.
 func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
+	if slices.ContainsFunc(proxyEnv, func(v string) bool { return os.Getenv(v) != "" }) {
+		return false
+	}
 	for i, w := range p.words[1:] {
 		if i+1 == p.url {
 			continue
@@ -305,13 +354,15 @@ func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
 		}
 		return !slices.ContainsFunc(files, b.mayExist)
 	case "wget":
-		// The file wget saves without -O; with -O a false hit costs a card.
-		name := "index.html"
-		if u, err := url.Parse(p.words[p.url]); err == nil && u.Path != "" && !strings.HasSuffix(u.Path, "/") {
-			name = u.Path[strings.LastIndex(u.Path, "/")+1:]
-		}
-		if b.sensitive(b.locateIn(name, p.dir)) {
-			return false
+		if !p.named {
+			name := "index.html"
+			if u, err := url.Parse(p.words[p.url]); err == nil && u.Path != "" && !strings.HasSuffix(u.Path, "/") {
+				name = u.Path[strings.LastIndex(u.Path, "/")+1:]
+			}
+			s := b.locateIn(name, p.dir)
+			if s.err != nil || !b.inScope(s.resolved) || b.sensitive(s) || b.mayExist(s.lexical) {
+				return false
+			}
 		}
 		lead := p.words[1:]
 		for i, w := range lead {
@@ -323,19 +374,31 @@ func (b *BuiltinContext) hostPartSafe(p bashPart) bool {
 		if slices.Contains(lead, "--no-config") {
 			return true
 		}
-		if _, set := os.LookupEnv("WGETRC"); set {
-			return false
+		for _, v := range []string{"WGETRC", "SYSTEM_WGETRC"} {
+			if _, set := os.LookupEnv(v); set {
+				return false
+			}
 		}
 		return home == "" || !b.mayExist(filepath.Join(home, ".wgetrc"))
 	}
 	return true
 }
 
-// mayExist reports a path the gate cannot show absent: it exists, or its
-// lookup failed for any reason but absence, a protected place included
-// (probe). A false hit costs a card.
+// mayExist reports a path the gate cannot show absent: a relative one (it
+// would be read from a folder the gate does not know), one the
+// protected-aware walk refuses (locate: a protected folder, through a
+// link too, is never touched; a dangling link), or one whose walked
+// spelling exists or cannot be looked up for any reason but absence. A
+// false hit costs a card (T3 review round 2).
 func (b *BuiltinContext) mayExist(p string) bool {
-	_, err := b.probe(p)
+	if !filepath.IsAbs(p) {
+		return true
+	}
+	s := b.locate(p)
+	if s.err != nil {
+		return true
+	}
+	_, err := os.Lstat(s.resolved)
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
@@ -1246,6 +1309,9 @@ type bashPart struct {
 	words          []string
 	dir            string
 	url            int
+	// named: a wget part names its output file (-O), so it never writes
+	// the URL's default name (hostRule).
+	named bool
 }
 
 // bashRules reads a line as commands joined by && || ; | (D1), each of
@@ -1864,12 +1930,13 @@ func bashPartRule(words []string) (part bashPart, ok bool) {
 		return bashPart{pattern: prog, label: "Allow any “" + prog + "” command always", words: words}, true
 	}
 	if hostPrograms[prog] {
-		host, at, ok := hostRule(prog, words)
+		host, at, named, ok := hostRule(prog, words)
 		if !ok {
 			return bashPart{}, false
 		}
 		pattern := prog + " " + host
-		return bashPart{pattern: pattern, label: "Allow “" + prog + "” to " + host + " always", words: words, url: at}, true
+		return bashPart{pattern: pattern, label: "Allow “" + prog + "” to " + host + " always", words: words, url: at,
+			named: named}, true
 	}
 	if !subcommandPrograms[prog] {
 		return bashPart{}, false

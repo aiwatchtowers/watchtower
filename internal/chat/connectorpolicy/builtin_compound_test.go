@@ -1397,7 +1397,7 @@ func TestMain_NeutralGateEnv(t *testing.T) {
 	if got := os.Getenv("PATH"); got != "/usr/bin:/bin" {
 		t.Errorf("PATH = %q", got)
 	}
-	for _, v := range append([]string{"GREP_OPTIONS", "MAGIC", "CDPATH", "POSIXLY_CORRECT", "CURL_HOME", "XDG_CONFIG_HOME", "WGETRC"}, gitRepoEnv...) {
+	for _, v := range slices.Concat([]string{"GREP_OPTIONS", "MAGIC", "CDPATH", "POSIXLY_CORRECT"}, hostEnv, gitRepoEnv) {
 		if _, set := os.LookupEnv(v); set {
 			t.Errorf("%s is set", v)
 		}
@@ -1872,4 +1872,137 @@ func TestBashRules_HostWordsPathChecked(t *testing.T) {
 		"wget --max-redirect=0 --post-file="+other+"/f https://example.com/a",
 		"wget --max-redirect=0 -o "+other+"/log https://example.com/a",
 	)
+}
+
+// T3 review round 2, fix 1: the "@" check skips the URL word by its index,
+// so a value word spelled exactly as the URL is still checked.
+func TestBashRules_CurlAtValueSpelledAsURL(t *testing.T) {
+	h := newBuiltinHome(t)
+	hostRuleRefused(t, hostRulesPolicy(h),
+		"curl --data-urlencode https://example.com/@/abs/file https://example.com/@/abs/file",
+		"curl -d https://example.com/@a.txt https://example.com/@a.txt",
+	)
+}
+
+// T3 review round 2, fix 2: a proxy variable (or a key log file) in the
+// gate's own environment sends curl / wget past the ruled host (or writes
+// a file the line does not show), so their parts get no key.
+func TestBashRules_HostProxyEnv(t *testing.T) {
+	for _, v := range proxyEnv {
+		t.Run(v, func(t *testing.T) {
+			h := newBuiltinHome(t)
+			t.Setenv(v, "http://proxy.example.org:3128")
+			hostRuleRefused(t, hostRulesPolicy(h),
+				"curl -q https://example.com/a",
+				"wget --no-config --max-redirect=0 https://example.com/a",
+			)
+		})
+	}
+	h := newBuiltinHome(t)
+	t.Setenv("SYSTEM_WGETRC", filepath.Join(t.TempDir(), "rc"))
+	hostRuleRefused(t, hostRulesPolicy(h), "wget --max-redirect=0 https://example.com/a")
+	if d := h.policy(h.repo).Decide(bash("wget --no-config --max-redirect=0 https://example.com/a")); d.AlwaysKey != AlwaysKey("Bash", "wget example.com") {
+		t.Errorf("wget --no-config under SYSTEM_WGETRC = %+v; want its key", d)
+	}
+}
+
+// T3 review round 2, fix 3: the file wget saves without -O is placed and
+// scope-checked like an -O word: a link by that name pointing outside the
+// chat's folders, or a name already there (wget would write name.1 or,
+// with -c / -N, through the old file), gets no key; so does -b, which
+// writes wget-log in the folder. An -O inside another option's value
+// (-U -O) names nothing.
+func TestBashRules_WgetDefaultSaveScoped(t *testing.T) {
+	h := newBuiltinHome(t)
+	other := filepath.Join(h.home, "Projects/other")
+	if err := os.Symlink(filepath.Join(other, "x"), filepath.Join(h.repo, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.repo, "b"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(h.repo, "out")); err != nil {
+		t.Fatal(err)
+	}
+	p := hostRulesPolicy(h)
+	hostRuleRefused(t, p,
+		"wget --max-redirect=0 https://example.com/a",
+		"wget --max-redirect=0 -c https://example.com/a",
+		"wget --max-redirect=0 -N https://example.com/a",
+		"wget --max-redirect=0 https://example.com/b",
+		"wget --max-redirect=0 --continue https://example.com/b",
+		"wget --max-redirect=0 --timestamping https://example.com/b",
+		"wget --max-redirect=0 -b https://example.com/fresh",
+		"wget --max-redirect=0 --background https://example.com/fresh",
+		"wget --max-redirect=0 -U -O https://example.com/a",
+	)
+	if err := os.MkdirAll(filepath.Join(h.repo, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "y"), filepath.Join(h.repo, "sub", "c")); err != nil {
+		t.Fatal(err)
+	}
+	hostRuleRefused(t, p, "cd sub && wget --max-redirect=0 https://example.com/c")
+	// With -O the default name is never written.
+	for _, line := range []string{
+		"wget --max-redirect=0 -O new.html https://example.com/a",
+		"wget --max-redirect=0 -qO new.html https://example.com/b",
+		"wget --max-redirect=0 --output-document=new.html https://example.com/b",
+		"wget --max-redirect=0 https://example.com/fresh",
+	} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow {
+			t.Errorf("%q = %+v; want Allow under its rule", line, d)
+		}
+	}
+}
+
+// T3 review round 2, fix 4: a Host (or :authority) header, another
+// resolver, interface, socket, proxy or request target sends curl / wget
+// past the ruled host.
+func TestBashRules_HostHeaderAndRoutingRefused(t *testing.T) {
+	h := newBuiltinHome(t)
+	hostRuleRefused(t, hostRulesPolicy(h),
+		"curl -H 'Host: other.example.org' https://example.com/a",
+		"curl -H host:other.example.org https://example.com/a",
+		"curl -HHost:x https://example.com/a",
+		"curl '--header=HOST : x' https://example.com/a",
+		"curl -H ':authority: x' https://example.com/a",
+		"curl --proxy-header x https://example.com/a",
+		"curl --proxy-user u:p https://example.com/a",
+		"curl --socks5-gssapi https://example.com/a",
+		"curl --haproxy-protocol https://example.com/a",
+		"curl --haproxy-clientip 1.2.3.4 https://example.com/a",
+		"curl --preproxy-x https://example.com/a",
+		"curl --dns-interface en0 https://example.com/a",
+		"curl --dns-ipv4-addr 1.2.3.4 https://example.com/a",
+		"curl --doh-insecure https://example.com/a",
+		"curl --interface en0 https://example.com/a",
+		"curl --request-target x https://example.com/a",
+		"curl --resolve example.com:443:1.2.3.4 https://example.com/a",
+		"curl --connect-to example.com:443:other.example.org:443 https://example.com/a",
+		"curl --unix-socket s https://example.com/a",
+		"curl --abstract-unix-socket s https://example.com/a",
+		"curl 'https://{example.com,other.example.org}/a'",
+		"wget --max-redirect=0 '--header=Host: x' https://example.com/a",
+		"wget --max-redirect=0 --header 'host:x' https://example.com/a",
+	)
+}
+
+// T3 review round 2, fix 5: a config file candidate is looked up through
+// the protected-aware walk: a CURL_HOME linking into a protected folder,
+// or a relative one, gets the card and the folder is never touched.
+func TestBashRules_HostConfigWalkProtected(t *testing.T) {
+	h := newBuiltinHome(t)
+	link := filepath.Join(t.TempDir(), "curlhome")
+	if err := os.Symlink(filepath.Join(h.home, "Documents"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CURL_HOME", link)
+	hostRuleRefused(t, hostRulesPolicy(h), "curl https://example.com/a")
+	t.Setenv("CURL_HOME", "rel")
+	hostRuleRefused(t, hostRulesPolicy(h), "curl https://example.com/a")
+	t.Setenv("CURL_HOME", t.TempDir())
+	if d := h.policy(h.repo).Decide(bash("curl https://example.com/a")); d.AlwaysKey != AlwaysKey("Bash", "curl example.com") {
+		t.Errorf("curl under an empty CURL_HOME = %+v; want its key", d)
+	}
 }
