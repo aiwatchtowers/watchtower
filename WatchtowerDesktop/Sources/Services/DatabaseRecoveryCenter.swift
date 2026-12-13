@@ -63,8 +63,10 @@ final class DatabaseRecoveryCenter: ObservableObject {
     }
 
     /// Create (or Replace) Recovery Phrase: runs `db key recovery create`.
+    /// Refused while a forget runs: the two never overlap, whatever the UI
+    /// lets through (the Home card opens the sheet from outside Settings).
     func create() {
-        guard state.start() else { return }
+        guard !isForgetting, state.start() else { return }
         creating = Task { [cli] in
             let result: Result<RecoveryCreateAnswer, RecoveryCLIError>
             do {
@@ -87,8 +89,9 @@ final class DatabaseRecoveryCenter: ObservableObject {
 
     /// The Forget confirm's Forget: runs `forget()` in a task the center
     /// owns, so its progress and refusal outlive the Settings view.
+    /// Refused while a create runs (the sheet's working state).
     func startForget() {
-        guard !isForgetting else { return }
+        guard !isForgetting, state != .working else { return }
         isForgetting = true
         forgetError = nil
         forgetting = Task {
