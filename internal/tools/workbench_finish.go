@@ -220,7 +220,23 @@ func finishSession(ctx context.Context, d *db.DB, b Binding, a finishSessionArgs
 	}
 	out["open_asks"] = len(open)
 	reportDecisions(ctx, d, sessionID, out)
+	reportChannelHint(ctx, d, b.WorkbenchID, sessionID, out)
 	return out, nil
+}
+
+// reportChannelHint adds channels_hint — the unread-channels line, counts
+// only (spec 2026-12-13 §4.2) — when the session has unread posts in its home
+// channels. The finish is already stored, so a failed count only drops the
+// key (logged), never fails the call.
+func reportChannelHint(ctx context.Context, d *db.DB, workbenchID, sessionID int64, out map[string]any) {
+	line, err := agentbus.HintLine(ctx, d, workbenchID, sessionID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "watchtower: counting session %d's unread channels: %v\n", sessionID, err)
+		return
+	}
+	if line != "" {
+		out["channels_hint"] = line
+	}
 }
 
 // reportDecisions adds the session's decision counts and, when there are

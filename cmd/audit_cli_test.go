@@ -76,6 +76,7 @@ var cliExcludedCommands = map[string]string{
 	"code search":                  "the workbench folder's own files, not synced company data",
 	"ai query":                     "its tool reads pass the registry gate in its MCP child",
 	"workbench session-feed":       "the owner's own agent session dialog",
+	"workbench channel read":       "posts of the workbench's own agents, not source data",
 	"targets note list":            "the owner's own notes",
 	"tools call":                   "reads through the registry gate, which budgets and logs each call",
 	"chat-rules list":              "the owner's own Allow always rules (settings), not synced content",
@@ -499,6 +500,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench list":                   true,
 	"workbench merge":                  true, // folder paths and names, counts
 	"workbench message dismiss":        true, // prints an id only
+	"workbench channel post":           true, // prints an id only
 	"workbench claim release":          true, // prints the agent-chosen key and a state only
 	"workbench claim take":             true, // prints the agent-chosen key and a state only
 	"workbench message send":           true, // prints an id and a state only

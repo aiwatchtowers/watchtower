@@ -50,7 +50,7 @@ func (w world) keys(t *testing.T) map[int64][]string {
 	return m
 }
 
-func code(t *testing.T, err error) string {
+func claimCode(t *testing.T, err error) string {
 	t.Helper()
 	var r *workbenchfolders.Refusal
 	require.ErrorAs(t, err, &r)
@@ -65,7 +65,7 @@ func TestClaim_SecondTakeRefusedHeldBy(t *testing.T) {
 
 	err := Take(ctx, w.d, w.wb, b, "migration:00232", "", t0)
 	require.Error(t, err)
-	assert.Equal(t, CodeHeldBy, code(t, err))
+	assert.Equal(t, CodeHeldBy, claimCode(t, err))
 	assert.Contains(t, err.Error(), "held_by: #")
 	assert.Contains(t, err.Error(), "“API lane” since 2026-12-13T12:00:00Z — adding the table")
 	assert.Equal(t, map[int64][]string{a: {"migration:00232"}}, w.keys(t))
@@ -88,7 +88,7 @@ func TestClaim_KeyCaseAndSpaceFolded(t *testing.T) {
 	for _, bad := range []string{"", "   ", strings.Repeat("x", 121)} {
 		_, err := NormalizeKey(bad)
 		require.Error(t, err)
-		assert.Equal(t, CodeInvalidKey, code(t, err))
+		assert.Equal(t, CodeInvalidKey, claimCode(t, err))
 	}
 	_, err = NormalizeKey(strings.Repeat("ж", 120))
 	require.NoError(t, err, "120 runes, not bytes")
@@ -115,7 +115,7 @@ func TestClaim_ReleaseNotYours(t *testing.T) {
 
 	err := Release(ctx, w.d, w.wb, b, "k")
 	require.Error(t, err)
-	assert.Equal(t, CodeNotYours, code(t, err))
+	assert.Equal(t, CodeNotYours, claimCode(t, err))
 	assert.Equal(t, map[int64][]string{a: {"k"}}, w.keys(t), "refused release keeps the claim")
 
 	require.NoError(t, Release(ctx, w.d, w.wb, a, "k"))
@@ -242,13 +242,13 @@ func TestClaim_DeletingHolderStillRefuses(t *testing.T) {
 
 	err = Take(ctx, w.d, w.wb, b, "k", "", t0)
 	require.Error(t, err)
-	assert.Equal(t, CodeHeldBy, code(t, err))
+	assert.Equal(t, CodeHeldBy, claimCode(t, err))
 	assert.Contains(t, err.Error(), "“going away”")
 	cs, err := List(ctx, w.d, w.wb)
 	require.NoError(t, err)
 	require.Len(t, cs, 1)
 	assert.Equal(t, a, cs[0].SessionID)
-	assert.Equal(t, CodeNotYours, code(t, Release(ctx, w.d, w.wb, b, "k")))
+	assert.Equal(t, CodeNotYours, claimCode(t, Release(ctx, w.d, w.wb, b, "k")))
 }
 
 func TestClaim_TakeRetriesWhenTheHolderVanishes(t *testing.T) {
@@ -293,7 +293,7 @@ func TestClaim_BadNoteHasItsOwnCode(t *testing.T) {
 	a := w.session(t, "a")
 	err := Take(context.Background(), w.d, w.wb, a, "k", strings.Repeat("n", MaxNoteRunes+1), t0)
 	require.Error(t, err)
-	assert.Equal(t, CodeInvalidNote, code(t, err))
+	assert.Equal(t, CodeInvalidNote, claimCode(t, err))
 }
 
 func TestClaim_InvalidUTF8IsRefusedAndNothingStored(t *testing.T) {
@@ -302,11 +302,11 @@ func TestClaim_InvalidUTF8IsRefusedAndNothingStored(t *testing.T) {
 	ctx := context.Background()
 	_, err := NormalizeKey("k\xff")
 	require.Error(t, err)
-	assert.Equal(t, CodeInvalidKey, code(t, err))
+	assert.Equal(t, CodeInvalidKey, claimCode(t, err))
 
 	// The tool and the CLI normalise before Take and Release; a bad note is Take's own refusal.
 	err = Take(ctx, w.d, w.wb, a, "k", "bad\xc3(", t0)
 	require.Error(t, err)
-	assert.Equal(t, CodeInvalidNote, code(t, err))
+	assert.Equal(t, CodeInvalidNote, claimCode(t, err))
 	assert.Empty(t, w.keys(t), "nothing stored")
 }
