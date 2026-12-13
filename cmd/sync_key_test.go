@@ -6,7 +6,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,9 +83,9 @@ func TestSyncDaemon_LockedRetriesThenRuns(t *testing.T) {
 	assert.Equal(t, db.CacheDaemon, database.CacheBudget(), "the daemon ran on the encrypted handle")
 }
 
-// TestSyncDaemon_LockedStopsWhileWaiting: a stop while the key stays locked
-// ends the wait cleanly.
-func TestSyncDaemon_LockedStopsWhileWaiting(t *testing.T) {
+// TestOpenDaemonDatabase_LockedWaitEndsWithContext: openDaemonDatabase
+// retries a locked key, logging once, until its context ends.
+func TestOpenDaemonDatabase_LockedWaitEndsWithContext(t *testing.T) {
 	w := newKeyWorkspace(t)
 	kc := w.macWorkspace(t)
 	withTestKeyStore(t, dbkey.NewStore(kc))
@@ -97,6 +100,87 @@ func TestSyncDaemon_LockedStopsWhileWaiting(t *testing.T) {
 	assert.Nil(t, database)
 	assert.Greater(t, keychainCalls(kc, "GetWrapped"), 1, "retried")
 	assert.Equal(t, 1, strings.Count(logBuf.String(), "\n"), "still one log line: %q", logBuf.String())
+}
+
+// lockedKeychainEnv makes a runCLIEnv subprocess's Keychain stay locked
+// (TestMain).
+const lockedKeychainEnv = "WATCHTOWER_TEST_LOCKED_KEYCHAIN"
+
+// TestSyncDaemon_WaitingDaemonIsVisibleAndStops: a daemon that waits for a
+// locked key has published daemon.pid, ignores the sync-trigger signal, and
+// `sync stop`'s SIGTERM ends it cleanly without the database ever opening;
+// its pid file is gone afterwards.
+func TestSyncDaemon_WaitingDaemonIsVisibleAndStops(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.macWorkspace(t)
+	before := dirContents(t, w.dir)
+	cfg, err := config.Load(w.cfgPath)
+	require.NoError(t, err)
+	pidPath := pidFilePath(cfg)
+
+	c := exec.Command(os.Args[0], "sync", "--daemon", "--config", w.cfgPath)
+	c.Env = append(os.Environ(), runCLIEnv+"=1", lockedKeychainEnv+"=1", "HOME="+w.home, "GORACE=atexit_sleep_ms=0")
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stderr bytes.Buffer
+	c.Stdout, c.Stderr = io.Discard, &stderr
+	require.NoError(t, c.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- c.Wait() }()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) // the whole group; ESRCH once it exited
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+		}
+	})
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		pid, err := daemon.ReadPID(pidPath)
+		require.NoError(t, err)
+		if pid == c.Process.Pid {
+			break
+		}
+		select {
+		case err := <-exited:
+			t.Fatalf("daemon exited before publishing its pid: %v, stderr %q", err, stderr.String())
+		case <-time.After(20 * time.Millisecond):
+		}
+		require.True(t, time.Now().Before(deadline), "daemon.pid never named the waiting daemon")
+	}
+
+	// A sync trigger while it waits does not end it.
+	require.NoError(t, syscall.Kill(c.Process.Pid, daemon.TriggerSignal))
+	select {
+	case err := <-exited:
+		t.Fatalf("the trigger signal ended the waiting daemon: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// The test binary's name does not say watchtower: confirm the child by
+	// the start time its pid file recorded.
+	raw, err := os.ReadFile(pidPath)
+	require.NoError(t, err)
+	fields := strings.Fields(string(raw))
+	require.GreaterOrEqual(t, len(fields), 2)
+	started, err := strconv.ParseInt(fields[1], 10, 64)
+	require.NoError(t, err)
+	t.Cleanup(daemon.SetIdentityReaderForTest(func(int) (daemon.ProcessIdentity, error) {
+		return daemon.ProcessIdentity{StartTime: time.Unix(started, 0), Comm: "watchtower"}, nil
+	}))
+	stopOut := captureStdout(t, func() { require.NoError(t, runSyncStopOpts(cfg, false, true)) })
+	assert.Contains(t, stopOut, "Daemon stopped.")
+	select {
+	case err := <-exited:
+		require.NoError(t, err, "a clean exit; stderr %q", stderr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("the waiting daemon did not exit")
+	}
+	assert.NoFileExists(t, pidPath)
+	after := dirContents(t, w.dir)
+	for _, name := range []string{"watchtower.db", "watchtower.db-wal", "watchtower.db-shm"} {
+		assert.Equal(t, before[name], after[name], "%s untouched: the database never opened", name)
+	}
 }
 
 // runDaemonCLI runs `sync --daemon` as the detached child (stderr is

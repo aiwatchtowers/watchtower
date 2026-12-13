@@ -143,6 +143,14 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		// The waiting-daemon test's CLI: a Keychain that stays locked
+		// (test binary only).
+		if os.Getenv(lockedKeychainEnv) == "1" {
+			kc := newFakeKeychain()
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			s := dbkey.NewStore(kc)
+			keyStore = func() *dbkey.Store { return s }
+		}
 		os.Exit(Execute())
 	}
 	// The test binary as a stdio MCP server, a Quick Connection's command

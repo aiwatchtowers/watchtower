@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -701,6 +702,11 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	var database *db.DB
 	if syncFlagDaemon {
+		var unpublish func()
+		if unpublish, err = publishWaitingDaemon(pidFilePath(cfg)); err != nil {
+			return err
+		}
+		defer unpublish()
 		database, err = openDaemonDatabase(ctx, cfg.DBPath(), logger)
 		if errors.Is(err, errStoppedWaitingForKey) {
 			return nil
@@ -811,6 +817,26 @@ func runSync(cmd *cobra.Command, args []string) error {
 		runPostSyncPipelines(ctx, database, cfg, logger)
 	}
 	return nil
+}
+
+// publishWaitingDaemon writes daemon.pid before the daemon opens its
+// database, so `sync stop`, `db start-fresh` and the app see a daemon that
+// waits for a locked key and can stop it. From here on the sync-trigger and
+// automation-wake signals are caught and dropped until daemon.Run installs
+// its own handlers: their default action would end the process. daemon.Run
+// writes the same file again and removes it when it returns; the returned
+// func removes it on every exit path (a no-op once Run has).
+func publishWaitingDaemon(pidPath string) (unpublish func(), err error) {
+	sink := make(chan os.Signal, 1)
+	signal.Notify(sink, daemon.TriggerSignal, daemon.AutomationWakeSignal)
+	if err := daemon.WritePID(pidPath); err != nil {
+		signal.Stop(sink)
+		return nil, fmt.Errorf("writing pid file: %w", err)
+	}
+	return func() {
+		daemon.RemovePID(pidPath)
+		signal.Stop(sink)
+	}, nil
 }
 
 // daemonKeyRetry is how long the daemon waits before it opens its database
