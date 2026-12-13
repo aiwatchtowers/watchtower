@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -298,15 +299,17 @@ func recordSubagentToolRun(database *db.DB, rowID, workbenchID int64, in hookEve
 	return recordBackgroundReport(database, rowID, workbenchID, in.SessionID, at, nil, nil, lock)
 }
 
-// codexStateEvents are the Codex events `session-state --agent codex`
-// records (spec 2026-10-12 §6.3). Codex has no Notification or StopFailure,
-// so a payload naming one records nothing (a hook never sets a codex row's
-// agent_failed_at: `workbench session-probe` reads a failed turn from the
-// rollout, board #959), and its Stop is the drift check's. Interrupt (the
-// owner's Esc) ends the turn as a Stop does, with no drift check.
-var codexStateEvents = map[string]bool{
-	"UserPromptSubmit": true, "PermissionRequest": true, "PostToolUse": true,
-	"SubagentStart": true, "SubagentStop": true, "Interrupt": true,
+// launchStateEvent says the session-state hook of launch-hook module h
+// records event: one of the module's declared StateEvents (spec 2026-10-12
+// §6.3) other than SessionStart and Stop, which its brief and its drift
+// check serve. For Codex that is UserPromptSubmit, PermissionRequest,
+// PostToolUse, SubagentStart, SubagentStop and Interrupt (the owner's Esc,
+// ending the turn as a Stop does, with no drift check); Codex has no
+// Notification or StopFailure, so a payload naming one records nothing (a
+// hook never sets a codex row's agent_failed_at: `workbench session-probe`
+// reads a failed turn from the rollout, board #959).
+func launchStateEvent(h harness.Harness, event string) bool {
+	return event != "SessionStart" && event != "Stop" && slices.Contains(h.Caps().Session.StateEvents, event)
 }
 
 // runCodexSessionStateHook is the session-state hook of a launch-hook
@@ -325,7 +328,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if !ok {
 		return
 	}
-	if codexStateEvents[in.Event] {
+	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
 	reportStateHookError(stderr, recordCodexHookState(h, stderr, row, in, at))
@@ -341,7 +344,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 // state write comes the session's worktree ledger, as for Claude Code. Every
 // event clears the row's watch issue (spec 2026-11-05 §3.5).
 func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
-	if !codexStateEvents[in.Event] || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
+	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
 		(in.AgentTurnEvent() && in.AgentID == "") {
 		return nil
 	}

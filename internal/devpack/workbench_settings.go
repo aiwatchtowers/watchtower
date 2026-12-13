@@ -742,17 +742,32 @@ func looksLikeLegacyHook(cmd string, spec hookSpec, workbenchID int64) bool {
 }
 
 // EndsInOurCommand reports whether hook command cmd ends in suffix, one of
-// our command tails, run by any watchtower binary.
+// our command tails, run by any watchtower binary. What precedes the suffix
+// must be the binary alone: exactly as ShellQuote writes it (bare when
+// safe, else single-quoted — the only quoting every installer has used),
+// or a bare path without quotes or shell operators. So an owner's wrapper
+// (`echo ready && ./bin/watchtower …`, `cd x; watchtower …`, `a | watchtower
+// …`) is never ours, and repair or removal never touch it (PROJ-04).
 func EndsInOurCommand(cmd, suffix string) bool {
 	if suffix == "" {
 		return false
 	}
-	bin, ok := strings.CutSuffix(cmd, suffix)
-	if !ok || bin == "" {
+	token, ok := strings.CutSuffix(cmd, suffix)
+	if !ok || token == "" {
 		return false
 	}
-	return filepath.Base(unquoteShellSingle(bin)) == "watchtower"
+	bin := unquoteShellSingle(token)
+	if filepath.Base(bin) != "watchtower" {
+		return false
+	}
+	// The bare form keeps an unquoted path with a space ours, as PROJ-04's
+	// fixtures write it.
+	return ShellQuote(bin) == token || !strings.ContainsAny(token, shellOperatorRunes)
 }
+
+// shellOperatorRunes are the characters that join commands or open a
+// substitution, a redirect, a quote or a comment in a shell line.
+const shellOperatorRunes = "&;|`$<>()'\"\\#\n\r"
 
 // unquoteShellSingle reverses ShellQuote's single-quoting ('a b' -> a b,
 // '\” unescaped back to '). A token ShellQuote left bare, because it held

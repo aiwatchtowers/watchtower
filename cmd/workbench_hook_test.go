@@ -313,3 +313,25 @@ func TestHookLegacyFormsResolve(t *testing.T) {
 		}
 	}
 }
+
+// codexStateEvents are the Codex events `session-state --agent codex`
+// records (spec 2026-10-12 §6.3), as the hook gated on before the gate read
+// the module's declared StateEvents (launchStateEvent).
+var codexStateEvents = map[string]bool{
+	"UserPromptSubmit": true, "PermissionRequest": true, "PostToolUse": true,
+	"SubagentStart": true, "SubagentStop": true, "Interrupt": true,
+}
+
+// The launch-hook state gate reads the module's StateEvents and records
+// exactly the events the Codex list did.
+func TestLaunchStateEventKeepsTheCodexSet(t *testing.T) {
+	h := hookModule(t, "codex")
+	events := []string{"Notification", "StopFailure", "SessionEnd", "PreToolUse", "PostToolUseFailure", ""}
+	events = append(events, h.Caps().Session.StateEvents...)
+	for ev := range codexStateEvents {
+		events = append(events, ev)
+	}
+	for _, ev := range events {
+		assert.Equal(t, codexStateEvents[ev], launchStateEvent(h, ev), "event %q", ev)
+	}
+}

@@ -492,17 +492,19 @@ func TestStateHooksRecogniseTheGenericForm(t *testing.T) {
 	}
 	m := decodeSettings(t, dir)
 	for _, spec := range installedStateSpecs {
-		n := 0
+		var ours []string
 		for _, g := range eventGroups(t, m, spec.event) {
 			_, hs, _ := GroupHooks(g)
 			for _, h := range hs {
 				if isOurHook(h, spec, 7) {
-					n++
+					cmd, _ := HookCommand(h)
+					ours = append(ours, cmd)
 				}
 			}
 		}
-		if n != 1 {
-			t.Errorf("%s (%s): %d entries of ours after the repair", spec.event, spec.subcommand, n)
+		if want := []string{"watchtower" + spec.suffix(7)}; !slices.Equal(ours, want) {
+			t.Errorf("%s (%s): our entries after the repair = %q, want the per-verb line %q",
+				spec.event, spec.subcommand, ours, want)
 		}
 	}
 
@@ -528,5 +530,52 @@ func TestOwnedHookSuffixesListTheGenericForm(t *testing.T) {
 	}
 	if !slices.Contains(got, " workbench hook --agent claude ask-guard-stop --workbench 3") {
 		t.Errorf("OwnedHookSuffixes lacks the ask guard's generic line: %q", got)
+	}
+}
+
+// Only the binary may precede our command tail — written the way ShellQuote
+// writes it, or bare with no quote or shell operator: an owner's wrapper
+// around our command is the owner's (PROJ-04) — a repair adds ours beside
+// it and a removal leaves it.
+func TestHookRecognitionNeedsOneBinaryToken(t *testing.T) {
+	spec := coreStateHookSpecs[0]
+	for _, c := range []struct {
+		cmd  string
+		ours bool
+	}{
+		{"watchtower" + spec.suffix(7), true},
+		{"/usr/local/bin/watchtower" + spec.suffix(7), true},
+		{"'/tmp/Application Support/watchtower'" + spec.suffix(7), true},
+		{`'/tmp/it'\''s/watchtower'` + spec.suffix(7), true},
+		{"./bin/watchtower" + spec.genericSuffix(7), true},
+		{"/tmp/acme bin/watchtower" + spec.suffix(7), true}, // PROJ-04's fixtures' bare form
+		{"echo ready && ./bin/watchtower" + spec.suffix(7), false},
+		{"echo ready && ./bin/watchtower" + spec.genericSuffix(7), false},
+		{"cd /tmp; watchtower" + spec.suffix(7), false},
+		{"true | watchtower" + spec.suffix(7), false},
+		{"'/tmp/a b/watchtower' && 'x/watchtower'" + spec.suffix(7), false},
+		{"'/usr/local/bin/watchtower'" + spec.suffix(7), false}, // never written: safe paths go bare
+	} {
+		if got := looksLikeOurHook(c.cmd, spec, 7); got != c.ours {
+			t.Errorf("looksLikeOurHook(%q) = %v, want %v", c.cmd, got, c.ours)
+		}
+	}
+
+	dir := t.TempDir()
+	wrapper := "echo ready && ./bin/watchtower" + spec.genericSuffix(7)
+	writeTestFile(t, settingsFile(dir), `{"hooks":{"`+spec.event+`":[{"hooks":[{"type":"command","command":"`+wrapper+`"}]}]}}`)
+	if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	groups := eventGroups(t, decodeSettings(t, dir), spec.event)
+	if countCommand(groups, wrapper) != 1 || countCommand(groups, "watchtower"+spec.suffix(7)) != 1 {
+		t.Fatalf("the repair must keep the wrapper and add ours beside it: %#v", groups)
+	}
+	if _, err := RemoveStateHooks(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	groups = eventGroups(t, decodeSettings(t, dir), spec.event)
+	if countCommand(groups, wrapper) != 1 || countCommand(groups, "watchtower"+spec.suffix(7)) != 0 {
+		t.Fatalf("the removal must take ours and leave the wrapper: %#v", groups)
 	}
 }
