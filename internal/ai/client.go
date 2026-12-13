@@ -89,7 +89,7 @@ func (r resultUsage) tokens() llmusage.Tokens {
 // cliResponse is the JSON structure returned by `claude --output-format json`.
 type cliResponse struct {
 	Error      json.RawMessage `json:"error"`
-	limit      *providers.ClaudeRateLimitInfo
+	limit      *claude.RateLimitInfo
 	Type       string `json:"type"`
 	Subtype    string `json:"subtype"`
 	Result     string `json:"result"`
@@ -110,7 +110,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var resp cliResponse
 		if err := json.Unmarshal(trimmed, &resp); err == nil {
-			resp.limit = providers.ClaudeResultLimit(output)
+			resp.limit = claude.ResultLimit(output)
 			return &resp, nil
 		}
 	}
@@ -123,7 +123,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 		}
 		for i := len(events) - 1; i >= 0; i-- {
 			if events[i].Type == "result" {
-				events[i].limit = providers.ClaudeResultLimit(output)
+				events[i].limit = claude.ResultLimit(output)
 				return &events[i], nil
 			}
 		}
@@ -1131,7 +1131,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		// is empty in this case; see internal/digest/generator.go's
 		// errorEnvelopeMessage for the same pattern on the batch path).
 
-		var limits providers.ClaudeLimitTracker
+		var limits claude.LimitTracker
 		chatEvents := newChatEventState()
 		for {
 			line, readErr := lines.Next()
@@ -1236,7 +1236,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		// its own message is always more actionable than a bare exit code or
 		// empty stderr, so it takes priority over classifyError below.
 		if lastResult != nil && lastResult.IsError {
-			fail(providers.ContextFailure("claude", ctx, providers.ClaudeResultFailure(lastResult.Type, lastResult.Subtype, lastResult.IsError, lastResult.Error, lastResult.Result, lastResult.limit, withCause(logredact.Errorf("claude returned error (subtype=%s): %s", lastResult.Subtype, envelopeMessage(lastResult.Result)), waitErr))))
+			fail(providers.ContextFailure("claude", ctx, claude.ResultFailure(lastResult.Type, lastResult.Subtype, lastResult.IsError, lastResult.Error, lastResult.Result, lastResult.limit, withCause(logredact.Errorf("claude returned error (subtype=%s): %s", lastResult.Subtype, envelopeMessage(lastResult.Result)), waitErr))))
 			return
 		}
 
@@ -1344,7 +1344,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 		if errors.As(err, &exitErr) {
 			if resp, perr := parseCLIOutput(output); perr == nil && resp.IsError {
 				envelope = &resp.resultUsage
-				return "", nil, providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, withCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s): %s",
+				return "", nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, withCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s): %s",
 					exitErr.ExitCode(), resp.Subtype, envelopeMessage(resp.Result)), exitErr))
 			}
 		}
@@ -1366,7 +1366,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 	envelope = &resp.resultUsage
 
 	if resp.IsError {
-		return "", nil, providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, envelopeMessage(resp.Result)))
+		return "", nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, envelopeMessage(resp.Result)))
 	}
 
 	usage := &Usage{Tokens: resp.tokens()}
@@ -1377,7 +1377,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 // streamEvent represents a JSON event from Claude Code CLI stream-json output.
 type streamEvent struct {
 	Error     json.RawMessage `json:"error"`
-	limit     *providers.ClaudeRateLimitInfo
+	limit     *claude.RateLimitInfo
 	Type      string         `json:"type"`
 	Subtype   string         `json:"subtype"`
 	SessionID string         `json:"session_id"`

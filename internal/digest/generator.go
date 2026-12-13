@@ -151,7 +151,7 @@ func (g *ClaudeGenerator) ValidateModel() (err error) {
 		resp, _ = parseCLIOutput(output)
 		cause := fmt.Errorf("model validation failed for %q: %w", g.modelStrong, err)
 		if resp != nil && resp.IsError {
-			return providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, cause)
+			return claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, cause)
 		}
 		return cause
 	}
@@ -161,7 +161,7 @@ func (g *ClaudeGenerator) ValidateModel() (err error) {
 		return fmt.Errorf("model validation: unexpected response for %q: %w", g.modelStrong, err)
 	}
 	if resp.IsError {
-		return providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("model %q is not available: %s", g.modelStrong, logredact.Text(resp.Result)))
+		return claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("model %q is not available: %s", g.modelStrong, logredact.Text(resp.Result)))
 	}
 	return nil
 }
@@ -187,7 +187,7 @@ func (u cliUsage) tokens() llmusage.Tokens {
 
 // cliResponse is the JSON structure returned by `claude --output-format json`.
 type cliResponse struct {
-	limit      *providers.ClaudeRateLimitInfo
+	limit      *claude.RateLimitInfo
 	Type       string          `json:"type"`
 	Result     string          `json:"result"`
 	CostUSD    float64         `json:"total_cost_usd"`
@@ -238,7 +238,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var resp cliResponse
 		if err := json.Unmarshal(trimmed, &resp); err == nil {
-			resp.limit = providers.ClaudeResultLimit(output)
+			resp.limit = claude.ResultLimit(output)
 			return &resp, nil
 		}
 	}
@@ -251,7 +251,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 		}
 		for i := len(events) - 1; i >= 0; i-- {
 			if events[i].Type == "result" {
-				events[i].limit = providers.ClaudeResultLimit(output)
+				events[i].limit = claude.ResultLimit(output)
 				return &events[i], nil
 			}
 		}
@@ -388,7 +388,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 			// behind kilobytes of usage telemetry. Parse it so the error
 			// carries that message instead of the whole blob.
 			if resp := envelope; resp != nil && resp.IsError {
-				return nil, providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, WithCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s, stop_reason=%s): %s",
+				return nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, WithCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s, stop_reason=%s): %s",
 					exitErr.ExitCode(), resp.Subtype, resp.StopReason, errorEnvelopeMessage(resp)), exitErr))
 			}
 			stderrMsg := strings.TrimSpace(stderrBuf.String())
@@ -417,7 +417,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 	if resp.IsError {
 		// Same envelope, same empty-result trap as the non-zero-exit branch
 		// above — the CLI can flag is_error and still exit 0.
-		return nil, providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, errorEnvelopeMessage(resp)))
+		return nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, errorEnvelopeMessage(resp)))
 	}
 
 	if strings.TrimSpace(resp.Result) == "" {

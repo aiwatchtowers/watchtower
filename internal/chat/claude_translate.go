@@ -14,15 +14,15 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
-	"watchtower/internal/providers"
 )
 
 // claudeLine is the union of the stream-json line shapes the translator reads.
 type claudeLine struct {
 	Error     json.RawMessage `json:"error"`
-	limit     *providers.ClaudeRateLimitInfo
+	limit     *claude.RateLimitInfo
 	Type      string       `json:"type"`
 	Subtype   string       `json:"subtype"`
 	SessionID string       `json:"session_id"`
@@ -149,7 +149,7 @@ type pendingBlock struct {
 // subagent events are dropped. Safe for concurrent use: the backend feeds it
 // from its reader goroutine and marks interrupts from Cancel.
 type ClaudeTranslator struct {
-	limits        providers.ClaudeLimitTracker
+	limits        claude.LimitTracker
 	turnID        func() string
 	recordContext context.Context
 
@@ -514,7 +514,7 @@ func (t *ClaudeTranslator) result(l claudeLine, tokens llmusage.Tokens) []Event 
 		if msg == "" {
 			msg = "claude turn failed: " + l.Subtype
 		}
-		cause := providers.ClaudeResultFailure(l.Type, l.Subtype, l.IsError, l.Error, msg, l.limit, logredact.Errorf("claude turn failed: %s", logredact.Text(msg)))
+		cause := claude.ResultFailure(l.Type, l.Subtype, l.IsError, l.Error, msg, l.limit, logredact.Errorf("claude turn failed: %s", logredact.Text(msg)))
 		code, retry := ClassifyClaudeError(msg)
 		event := errorEvent(turnID, code, msg, retry)
 		event.Cause = cause
