@@ -11,12 +11,10 @@ import (
 	"watchtower/internal/harness"
 )
 
-// Rollouts is the Codex rollout dialect the feed reads a Conversation.Codex
-// with. It lives in the Codex harness module (internal/harness/codex), which
-// imports this package, so the feed finds it through the harness registry
-// instead of importing it. Task 3 of plan 2026-12-13-harness-modules-phase0
-// replaces Conversation.Codex with the harness id and this with the module's
-// Feed.
+// Rollouts is a harness module's rollout dialect: how the feed reads a
+// Conversation whose Harness is not Claude Code. It lives in the module
+// (Codex's in internal/harness/codex), which imports this package, so the
+// feed finds it through the harness registry instead of importing it.
 type Rollouts interface {
 	// ParseRollout reads complete lines of a rollout from r (positioned at
 	// startOffset) into chat entries, as Parse does for a Claude transcript.
@@ -31,37 +29,61 @@ type Rollouts interface {
 // unreadable rollout fails, never guessing the dialect.
 var ErrNoCodexModule = errors.New("sessionfeed: the codex harness module is not registered")
 
-// codexRollouts is the registered Codex module's dialect.
-func codexRollouts() (Rollouts, error) {
-	h, err := harness.Lookup(harness.ID(agentkind.Codex))
+// ErrNoDialect is a rollout of another harness whose module is not
+// registered or has no Rollouts dialect: the read fails, as for Codex.
+var ErrNoDialect = errors.New("sessionfeed: the harness has no transcript dialect")
+
+var (
+	claudeID = harness.ID(agentkind.Claude)
+	codexID  = harness.ID(agentkind.Codex)
+)
+
+// rolloutsOf is harness id's registered rollout dialect.
+func rolloutsOf(id harness.ID) (Rollouts, error) {
+	missing := ErrNoDialect
+	if id == codexID {
+		missing = ErrNoCodexModule
+	}
+	h, err := harness.Lookup(id)
 	if err != nil {
-		return nil, ErrNoCodexModule
+		return nil, missing
 	}
 	r, ok := harness.As[Rollouts](h)
 	if !ok {
-		return nil, ErrNoCodexModule
+		return nil, missing
 	}
 	return r, nil
 }
 
-// ParseCodex reads a Codex rollout through the registered Codex module
-// (Rollouts.ParseRollout); ErrNoCodexModule without one.
-func ParseCodex(r io.Reader, startOffset int64, conv string) (*Result, error) {
-	d, err := codexRollouts()
+// parseRollout reads a rollout of harness id with its module's dialect.
+func parseRollout(id harness.ID, r io.Reader, startOffset int64, conv string) (*Result, error) {
+	d, err := rolloutsOf(id)
 	if err != nil {
 		return nil, err
 	}
 	return d.ParseRollout(r, startOffset, conv)
 }
 
-// LocateCodex finds a Codex session's rollout through the registered Codex
-// module (Rollouts.LocateRollout); none without one.
-func LocateCodex(codexHome, sessionID, storedPath string) (string, bool) {
-	d, err := codexRollouts()
+// locateRollout finds a session's rollout of harness id; none without its
+// dialect.
+func locateRollout(id harness.ID, home, sessionID, storedPath string) (string, bool) {
+	d, err := rolloutsOf(id)
 	if err != nil {
 		return "", false
 	}
-	return d.LocateRollout(codexHome, sessionID, storedPath)
+	return d.LocateRollout(home, sessionID, storedPath)
+}
+
+// ParseCodex reads a Codex rollout through the registered Codex module
+// (Rollouts.ParseRollout); ErrNoCodexModule without one.
+func ParseCodex(r io.Reader, startOffset int64, conv string) (*Result, error) {
+	return parseRollout(codexID, r, startOffset, conv)
+}
+
+// LocateCodex finds a Codex session's rollout through the registered Codex
+// module (Rollouts.LocateRollout); none without one.
+func LocateCodex(codexHome, sessionID, storedPath string) (string, bool) {
+	return locateRollout(codexID, codexHome, sessionID, storedPath)
 }
 
 var codexIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

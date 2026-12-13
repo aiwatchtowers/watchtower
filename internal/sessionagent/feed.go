@@ -5,15 +5,16 @@ import (
 	"fmt"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
 // ReadSession is the entries of `workbench session-feed --session S --json`
 // read whole (no cursor), or with toolUseID set those of `--subagent T`: the
 // one reader the CLI and the hub's session_chat slice share. The session's
-// conversations come from its agent's adapter. A missing session wraps
+// conversations come from its agent's adapter, under its home in e. A missing session wraps
 // db.ErrTerminalSessionNotFound; a shell session is refused.
-func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, dirs sessionfeed.Dirs) ([]sessionfeed.Entry, error) {
+func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, e harness.Env) ([]sessionfeed.Entry, error) {
 	sess, err := LoadSession(d, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("session %d: %w", sessionID, err)
@@ -22,7 +23,7 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sessionID)
 	}
-	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, dirs)
+	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
 	if err != nil {
 		return nil, err
 	}

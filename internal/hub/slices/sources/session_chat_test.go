@@ -18,8 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/sessionfeed"
@@ -362,7 +364,7 @@ func TestSessionChatNeverWritesTheSidecarOrDB(t *testing.T) {
 	fx := newFeedFixture(t)
 	before := rowCounts(t, fx.d)
 	r := newChatRig(t)
-	s := SessionChat(r.watches, fx.d, SessionChatOptions{Dirs: fx.dirs, Now: r.clock.Now})
+	s := SessionChat(r.watches, fx.d, SessionChatOptions{Env: fx.env, Now: r.clock.Now})
 	r.watch(fx.session, "", "")
 	s.RunDue(context.Background())
 	got := chatItems(t, s)
@@ -528,7 +530,7 @@ func TestSessionChatIsUrgentAfterTheAskKinds(t *testing.T) {
 // an owner line and an agent line.
 type feedFixture struct {
 	d       *db.DB
-	dirs    sessionfeed.Dirs
+	env     harness.Env
 	session int64
 }
 
@@ -562,7 +564,7 @@ func newFeedFixture(t *testing.T) feedFixture {
 	if err := os.WriteFile(filepath.Join(dir, conv+".jsonl"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return feedFixture{d: d, dirs: sessionfeed.Dirs{ClaudeProjects: filepath.Join(claude, "projects"), CodexHome: t.TempDir()}, session: session}
+	return feedFixture{d: d, env: feedEnv(claude, t.TempDir()), session: session}
 }
 
 // rowCounts is every table's row count.
@@ -1093,4 +1095,12 @@ func TestSessionChatOpenLogsAWatchThatEndedBeforeAnyPass(t *testing.T) {
 	if len(got) != 1 || got[0] != "hub slices: session chat open: request_age_ms=1000 read=none saved=none" {
 		t.Fatalf("lines %v", got)
 	}
+}
+
+// feedEnv points the Claude and Codex modules at the fixture's homes.
+func feedEnv(claudeHome, codexHome string) harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {Home: func() string { return claudeHome }},
+		harness.ID(agentkind.Codex):  {Home: func() string { return codexHome }},
+	}}
 }

@@ -275,8 +275,8 @@ func TestOwnerTurns_HarnessContentNeverEvidence(t *testing.T) {
 	legacy := writeTranscript(t, dir, "rollout-l.jsonl", legacyLine("start the legacy one")+legacyLine(indented)+legacyLine("legacy owner words here"))
 	turns, missing, err := OwnerTurns([]Conversation{
 		{AgentSessionID: "c1", Path: claude},
-		{AgentSessionID: "p", Path: paginated, Codex: true},
-		{AgentSessionID: "l", Path: legacy, Codex: true},
+		{AgentSessionID: "p", Path: paginated, Harness: codexID},
+		{AgentSessionID: "l", Path: legacy, Harness: codexID},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
@@ -306,7 +306,7 @@ func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
 		`{"timestamp": "2026-10-12T12:00:06.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": "after the clear in codex"}}`+"\n")
 	turns, missing, err := OwnerTurns([]Conversation{
 		{AgentSessionID: "c1", Path: claude},
-		{AgentSessionID: "x", Path: codex, Codex: true},
+		{AgentSessionID: "x", Path: codex, Harness: codexID},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
@@ -347,7 +347,8 @@ func TestOwnerTurns_DoesNotReadSubagents(t *testing.T) {
 func TestSessionConversationsAll_KeepsUnresolvedIDs(t *testing.T) {
 	d := db.OpenTestDB(t)
 	folder := t.TempDir()
-	projects := t.TempDir()
+	home := t.TempDir()
+	projects := filepath.Join(home, "projects")
 	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, claude_session_id)
 		VALUES ('claude', 'New session', ?, 'gone-id')`, folder)
 	require.NoError(t, err)
@@ -360,14 +361,14 @@ func TestSessionConversationsAll_KeepsUnresolvedIDs(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	live := writeTranscript(t, dir, "live-id.jsonl", userStr("u1", "hi"))
 
-	all, err := SessionConversationsAll(context.Background(), d, id, false, folder, "", Dirs{ClaudeProjects: projects})
+	all, err := SessionConversationsAll(context.Background(), d, id, claudeID, folder, "", home)
 	require.NoError(t, err)
 	require.Len(t, all, 2)
-	assert.Equal(t, Conversation{AgentSessionID: "gone-id"}, all[0])
+	assert.Equal(t, Conversation{AgentSessionID: "gone-id", Harness: claudeID}, all[0])
 	assert.Equal(t, "live-id", all[1].AgentSessionID)
 	assert.Equal(t, filepath.Base(live), filepath.Base(all[1].Path))
 
-	found, err := SessionConversations(context.Background(), d, id, false, folder, "", Dirs{ClaudeProjects: projects})
+	found, err := SessionConversations(context.Background(), d, id, claudeID, folder, "", home)
 	require.NoError(t, err)
 	assert.Len(t, found, 1, "the feed's lister still drops the unresolved id")
 }

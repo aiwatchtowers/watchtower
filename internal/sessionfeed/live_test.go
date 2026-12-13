@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/harness"
 )
 
 var liveNow = time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
@@ -18,7 +20,7 @@ func liveFile(t *testing.T, codex bool, lines ...string) Conversation {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "main.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600))
-	return Conversation{Path: path, AgentSessionID: "main", Codex: codex}
+	return Conversation{Path: path, AgentSessionID: "main", Harness: harnessOf(codex)}
 }
 func liveRec(kind string, p any) string {
 	raw, _ := json.Marshal(map[string]any{"timestamp": "2026-11-02T12:00:00Z", "type": kind, "payload": p})
@@ -75,7 +77,7 @@ func codexLiveFixture(t *testing.T, lines ...string) Conversation {
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	path := filepath.Join(dir, "rollout-2026-11-02-"+liveParent+".jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600))
-	return Conversation{Path: path, AgentSessionID: liveParent, Codex: true}
+	return Conversation{Path: path, AgentSessionID: liveParent, Harness: codexID}
 }
 func addLiveChild(t *testing.T, c Conversation, parent string) string {
 	t.Helper()
@@ -172,4 +174,12 @@ func TestLiveCodexChildOwnCompletionAndResumeTimestamp(t *testing.T) {
 	live, err = LiveOf(c, false, liveNow)
 	require.NoError(t, err)
 	assert.False(t, live.Agents[0].CanOpen)
+}
+
+// harnessOf is the conversation harness of a test's codex flag.
+func harnessOf(codex bool) harness.ID {
+	if codex {
+		return codexID
+	}
+	return claudeID
 }

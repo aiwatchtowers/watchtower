@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/streamline"

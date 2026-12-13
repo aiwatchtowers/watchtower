@@ -13,10 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/workbenchmethod"
 )

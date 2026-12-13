@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/policy/policytest"
 )
 

@@ -14,9 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -166,7 +168,7 @@ func TestSessionFeed_TranscriptDirsPerConversation(t *testing.T) {
 	got := transcriptDirs([]sessionfeed.Conversation{
 		{AgentSessionID: "c1", Path: "/p/-repo/c1.jsonl"},
 		{AgentSessionID: "c2", Path: "/p/-repo-wt/c2.jsonl"},
-		{AgentSessionID: "x1", Path: "/codex/rollout-x1.jsonl", Codex: true},
+		{AgentSessionID: "x1", Path: "/codex/rollout-x1.jsonl", Harness: harness.ID(agentkind.Codex)},
 	})
 	assert.Equal(t, map[string]string{"c1": "/p/-repo", "c2": "/p/-repo-wt"}, got)
 	assert.Nil(t, transcriptDirs(nil))

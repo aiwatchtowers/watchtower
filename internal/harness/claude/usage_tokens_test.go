@@ -1,4 +1,4 @@
-package llmusage
+package claude
 
 import (
 	"encoding/json"

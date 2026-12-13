@@ -17,8 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/planusage"

@@ -19,7 +19,7 @@ import (
 // whose types move with them (the Codex module serves sessionagent.Adapter
 // through SessionAdapter, and the hosts' own Codex seams — sessionfeed,
 // agentlog, coach and slacklive — through interfaces those hosts declare),
-// with Env replacing Finders and Homes. The one
+// with Env in place of the old Finders and Homes. The one
 // method each of Feed, PlanUsage, Analytics, Coach, WorkbenchSetup and
 // SlackLive declares is provisional: a facet with no method would match
 // every module, so each names the reader it stands for, and the task that
@@ -50,7 +50,7 @@ type SessionAgent interface {
 // Feed reads the agent's transcripts into the Workchat feed.
 type Feed interface {
 	// TranscriptDir is the root the agent's session transcripts live under
-	// (today's sessionfeed.Dirs entry of the agent).
+	// (the agent's home; Claude Code keeps them under its projects/).
 	TranscriptDir(e Env) string
 }
 

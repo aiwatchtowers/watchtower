@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 )
 
 // OperationError is safe to expose: source payloads and filesystem paths never

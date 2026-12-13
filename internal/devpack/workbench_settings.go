@@ -16,9 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"watchtower/internal/agentkind"
 	"watchtower/internal/gitdir"
-	"watchtower/internal/sessionagent"
+	"watchtower/internal/harness/claude"
 )
 
 // ErrMalformedSettings means .claude/settings.local.json exists but is not
@@ -222,10 +221,12 @@ func OwnedHookSuffixes(workbenchID int64) []string {
 	return out
 }
 
-// claudeHookSpec is the claude session adapter's install row of event with
-// subcommand; a row the adapter does not have is a programming error.
+// claudeHookSpec is the Claude module's install row of event with
+// subcommand; a row the module does not have is a programming error. It
+// reads the module's table directly, not through the registry: the specs
+// are package-level vars, built before a registry lookup could be trusted.
 func claudeHookSpec(event, subcommand string) hookSpec {
-	for _, h := range sessionagent.MustFor(agentkind.Claude).HookSpecs() {
+	for _, h := range claude.HookSpecs() {
 		if h.Event == event && h.Subcommand == subcommand {
 			return hookSpec{event: h.Event, subcommand: h.Subcommand, legacySubcommand: h.LegacySubcommand,
 				flags: h.Flags, timeoutSec: h.TimeoutSec, async: h.Async, matcher: h.Matcher,

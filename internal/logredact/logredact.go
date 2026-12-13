@@ -11,7 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 )
 
 // ExcerptRunes is the most runes Excerpt keeps.

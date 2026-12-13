@@ -113,7 +113,7 @@ func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64)
 	}
 	// All, not only those with a transcript: until the current conversation
 	// has one, an older one's last call is not what the agent does.
-	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedEnv())
 	if err != nil {
 		return nil, err
 	}

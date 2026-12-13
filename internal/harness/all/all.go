@@ -16,6 +16,7 @@ package all
 import (
 	"watchtower/internal/harness"
 
+	_ "watchtower/internal/harness/claude"
 	_ "watchtower/internal/harness/codex"
 	_ "watchtower/internal/harness/ollama"
 )

@@ -11,10 +11,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/claude"
 )
 
 // claudeFindBinary resolves the claude CLI the way every other spawn does

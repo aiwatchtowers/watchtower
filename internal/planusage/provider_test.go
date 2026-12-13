@@ -18,8 +18,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

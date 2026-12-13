@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessionfeed"
@@ -391,8 +393,8 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projects := t.TempDir()
-	dir := filepath.Join(projects, agentlog.Slug(folder))
+	claudeHome := t.TempDir()
+	dir := filepath.Join(claudeHome, "projects", agentlog.Slug(folder))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +403,7 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	read := NewFeedReader(context.Background(), f.d, sessionfeed.Dirs{ClaudeProjects: projects, CodexHome: t.TempDir()})
+	read := NewFeedReader(context.Background(), f.d, feedEnv(claudeHome, t.TempDir()))
 	entries, err := read(db.RecentWorkbenchSession{ID: id, WorkbenchID: wb, Kind: "claude", FolderPath: folder, AgentSessionID: "conv-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -542,4 +544,12 @@ func TestCollectOwnerLines_SameAsMiner(t *testing.T) {
 			t.Errorf("miner stdin lacks %q", l.Text)
 		}
 	}
+}
+
+// feedEnv points the Claude and Codex modules at the test's homes.
+func feedEnv(claudeHome, codexHome string) harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {Home: func() string { return claudeHome }},
+		harness.ID(agentkind.Codex):  {Home: func() string { return codexHome }},
+	}}
 }

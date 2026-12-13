@@ -43,7 +43,7 @@ func TestTestOutput_RunnersOnlyInTimeOrder(t *testing.T) {
 {"timestamp":"2026-12-10T10:32:00Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"2","arguments":"{\"cmd\":\"ls\"}"}}
 {"timestamp":"2026-12-10T10:33:00Z","type":"response_item","payload":{"type":"function_call_output","call_id":"2","output":"listing"}}
 `), 0o600))
-	convs := []Conversation{{Path: codex, Codex: true}, {Path: path}, {Path: filepath.Join(dir, "gone.jsonl")}}
+	convs := []Conversation{{Path: codex, Harness: codexID}, {Path: path}, {Path: filepath.Join(dir, "gone.jsonl")}}
 
 	out := readTests(t, convs, 1<<20)
 	var got []string
@@ -69,7 +69,7 @@ func oneTranscript(t *testing.T, codex bool, lines string) []Conversation {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "c.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(lines), 0o600))
-	return []Conversation{{Path: path, Codex: codex}}
+	return []Conversation{{Path: path, Harness: harnessOf(codex)}}
 }
 
 func stamps(edits []TreeEdit) []string {

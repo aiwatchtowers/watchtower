@@ -14,9 +14,9 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/providers"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"

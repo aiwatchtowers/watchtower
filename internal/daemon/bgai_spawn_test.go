@@ -463,7 +463,7 @@ var modelCallMarkers = []string{"Generat", "QuerySync"}
 
 var modelLeafImports = []string{
 	"watchtower/internal/ai", "watchtower/internal/digest", "watchtower/internal/agentloop",
-	"watchtower/internal/providers/transport", "watchtower/internal/claude", "watchtower/internal/harness/codex",
+	"watchtower/internal/providers/transport", "watchtower/internal/harness/claude", "watchtower/internal/harness/codex",
 }
 
 // checkHostedCallbacks finds the func literals given to a field of a hosted

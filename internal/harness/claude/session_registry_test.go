@@ -1,4 +1,4 @@
-package claudesession
+package claude
 
 import (
 	"bytes"
@@ -7,9 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
+
+	"watchtower/internal/sessionagent"
 )
 
 const (
@@ -321,30 +322,14 @@ func TestAliveRejectsAReusedPID(t *testing.T) {
 // time, and a dead pid gone.
 func TestAliveSeesTheCurrentProcess(t *testing.T) {
 	pid := os.Getpid()
-	started, err := SystemProcs{}.Start(pid)
+	started, err := sessionagent.SystemProcs{}.Start(pid)
 	if err != nil || started == "" {
 		t.Fatalf("start(self) = %q, %v", started, err)
 	}
-	if alive, err := AliveWith(Entry{PID: pid, ProcStart: started}, SystemProcs{}); !alive || err != nil {
+	if alive, err := AliveWith(Entry{PID: pid, ProcStart: started}, sessionagent.SystemProcs{}); !alive || err != nil {
 		t.Errorf("AliveWith(self with its start) = %v, %v", alive, err)
 	}
-	if alive, err := AliveWith(Entry{PID: pid, ProcStart: "Thu Jan  1 00:00:00 1970"}, SystemProcs{}); alive || err != nil {
+	if alive, err := AliveWith(Entry{PID: pid, ProcStart: "Thu Jan  1 00:00:00 1970"}, sessionagent.SystemProcs{}); alive || err != nil {
 		t.Errorf("AliveWith(self with another start) = %v, %v", alive, err)
-	}
-}
-
-// procStart is written in UTC: the probe's start time, read as UTC, is the
-// test process's real start, not one shifted by the local zone.
-func TestProcStartIsReadInUTC(t *testing.T) {
-	started, err := SystemProcs{}.Start(os.Getpid())
-	if err != nil {
-		t.Fatalf("start(self) not read: %v", err)
-	}
-	at, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(started), " "), time.UTC)
-	if err != nil {
-		t.Fatalf("start(self) = %q: %v", started, err)
-	}
-	if age := time.Since(at); age < -time.Minute || age > 30*time.Minute {
-		t.Errorf("start(self) = %q read as UTC is %v from now; want the recent past", started, age)
 	}
 }

@@ -1078,7 +1078,7 @@ func runAIWhich(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	path, bare := sessionagent.MustFor(kind).Binary(cfg, sessionagent.Finders{Claude: claudeFindBinary, Env: agentSeamsEnv(cfg)})
+	path, bare := sessionagent.MustFor(kind).Binary(agentSeamsEnv(cfg))
 	if path == bare || !isExecutableFile(path) {
 		path = ""
 	}

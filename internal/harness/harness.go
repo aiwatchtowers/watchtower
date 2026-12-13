@@ -106,3 +106,20 @@ const (
 	AuthSignedOut    AuthState = "signed_out"
 	AuthNotInstalled AuthState = "not_installed"
 )
+
+// LaunchRecipe is a session agent's argv with placeholders the launcher
+// fills (plan 2026-12-13-harness-modules-phase0, Task 3): Binary is the
+// command name, Args its arguments in order.
+type LaunchRecipe struct {
+	Binary string
+	Args   []string
+}
+
+// LaunchRecipe placeholders.
+const (
+	PlaceholderSessionID = "{session_id}"
+	PlaceholderBriefFile = "{brief_file}"
+	PlaceholderModel     = "{model}"
+	PlaceholderResumeID  = "{resume_id}"
+	PlaceholderMCPConfig = "{mcp_config}"
+)

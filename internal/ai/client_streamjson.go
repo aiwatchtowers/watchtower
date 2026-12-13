@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/logredact"
-	"watchtower/internal/providers"
 	"watchtower/internal/streamline"
 )
 
@@ -390,7 +390,7 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 		// A result handled before the loss stands; none after it is read.
 		return "", nil, errOversizedProtocolLine
 	case result != nil && result.IsError:
-		return "", nil, providers.ClaudeResultFailure(result.Type, result.Subtype, result.IsError, result.Error, result.Result, result.limit,
+		return "", nil, claude.ResultFailure(result.Type, result.Subtype, result.IsError, result.Error, result.Result, result.limit,
 			withCause(logredact.Errorf("claude returned error (subtype=%s): %s", result.Subtype, envelopeMessage(result.Result)), waitErr))
 	case waitErr != nil && result == nil:
 		return "", nil, classifyError(waitErr, stderrBuf.String())
@@ -442,7 +442,7 @@ func (c *Client) handleStreamLine(line string, names map[string]string, write fu
 		if json.Unmarshal([]byte(line), &resp) != nil {
 			return nil
 		}
-		resp.limit = providers.ClaudeResultLimit([]byte(line))
+		resp.limit = claude.ResultLimit([]byte(line))
 		return &resp
 	}
 	return nil
