@@ -33,10 +33,20 @@ struct TuneTurnParams: ActionParams {
     /// At most `ChatLimits.maxTextScalars` Unicode scalars, as the hub counts.
     let text: String
     let clientKey: String
+    /// The Watchman chat's uploaded files (`chat_attachment` ids); nil, and the key absent, when none.
+    let attachmentIDs: [Int64]?
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"
         case text, clientKey
+        case attachmentIDs = "attachmentIds"
+    }
+
+    init(conversationID: Int64, text: String, clientKey: String, attachmentIDs: [Int64] = []) {
+        self.conversationID = conversationID
+        self.text = text
+        self.clientKey = clientKey
+        self.attachmentIDs = attachmentIDs.isEmpty ? nil : attachmentIDs
     }
 }
 

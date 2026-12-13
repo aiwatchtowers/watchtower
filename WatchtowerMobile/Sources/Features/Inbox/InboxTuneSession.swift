@@ -59,6 +59,17 @@ final class InboxTuneSession: Identifiable {
             guard let id = conversation?.conversationID else { return }
             center?.dropLateApplied(sent, conversation: id, from: composer, openFollowsKeptDraft: true)
         }
+        // The Watchman chat takes files (the main chat's shell pills): a queued message freezes the pills staged with
+        // it. The Inbox Tune sheet takes none.
+        if client.watchman != nil {
+            composer.shellFileHooks = ChatShellFileHooks(
+                freeze: { [weak center, weak conversation] in
+                    center?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)
+                },
+                restore: { [weak center] key in center?.drafts.restoreFrozenFiles(key) },
+                discard: { [weak center] key in center?.drafts.discardFrozenFiles(key) }
+            )
+        }
     }
 
     /// The chat's id is known: the composer takes its kept draft (what was typed, or a send a relaunch gave back

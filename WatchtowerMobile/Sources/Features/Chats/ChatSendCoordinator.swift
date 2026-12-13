@@ -423,7 +423,10 @@ final class ChatSendCoordinator {
         }
         let echo: Echo
         if request.tune {
-            echo = await run(TuneTurnParams(conversationID: conversation, text: request.text, clientKey: clientKey), record: &record, \.turnActionID)
+            let turn = TuneTurnParams(
+                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded
+            )
+            echo = await run(turn, record: &record, \.turnActionID)
         } else {
             let turn = ChatTurnParams(
                 conversationID: conversation, mode: request.mode, messageID: request.messageID, text: request.text,
@@ -492,6 +495,19 @@ final class ChatSendCoordinator {
         let echo = await waitForUpload(payload.uploadID)
         if echo?.status == .applied { ChatAttachmentPrep.discard(file) }
         return echo
+    }
+
+    /// One sealed file from `ChatUI`'s composer (`.attach(.sealedUpload)`) as a chat answers it: the main chat's and
+    /// the Watchman chat's client both send it here.
+    func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
+        let payload = ChatAttachmentUploadPayload(
+            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
+        )
+        guard let echo = await self.upload(payload, file: upload.file) else {
+            return .refused(code: "unreachable", message: Self.couldNotSend)
+        }
+        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
+        return .refused(code: "invalid", message: echo.errorMessage ?? Self.couldNotSend)
     }
 
     /// An applied echo of a chat action. Only the kinds a send waits for are kept for a waiter still on its way.
