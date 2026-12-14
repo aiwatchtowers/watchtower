@@ -29,8 +29,8 @@ const (
 	reasonConversationBusy  = "conversation_busy"
 	reasonAttachmentMissing = "attachment_missing"
 	// reasonAttachmentUnsupported: a file the turn's provider cannot take
-	// (a Watchman chat's tune_turn); the Kit has no case of its own, so the
-	// phone takes it as any other refusal (text back, pills kept).
+	// (a Watchman chat's tune_turn): the Kit's ActionReason
+	// .attachmentUnsupported, a definitive refusal (text back, pills kept).
 	reasonAttachmentUnsupported = "attachment_unsupported"
 	reasonChanged               = "changed"
 )

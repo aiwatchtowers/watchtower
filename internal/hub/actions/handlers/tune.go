@@ -370,6 +370,10 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
 		case !okFiles:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
+		case byContext && len(files) > 0:
+			// A by-context turn starts a console chat, which takes no files:
+			// refused before that chat is created.
+			return failed(reasonInvalidParams, tuneNoFilesMessage)
 		}
 		var chatContext api.ChatContext
 		if byContext {

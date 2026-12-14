@@ -593,7 +593,8 @@ final class RelayChatClient: ChatClient {
         // The hub's own busy message is shown (ChatUI shows its generic line for "busy").
         case .conversationBusy?: "conversation_busy"
         case .notFound?: "not_found"
-        case .invalidParams?, .attachmentMissing?, .changed?: "invalid"
+        // A file the provider cannot take is a definitive refusal: the text and the pills come back (#3001).
+        case .invalidParams?, .attachmentMissing?, .attachmentUnsupported?, .changed?: "invalid"
         case .deviceNotAllowed?: "forbidden"
         case .notSupported?: "unsupported"
         case nil: "unreachable"

@@ -13,8 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
 )
 
 // `ai query --persist --compose watchman_goal --attachment <id>` through the
@@ -128,6 +130,38 @@ func TestAIQuery_UnsupportedFileRefusedBeforeTheTurn(t *testing.T) {
 	args = e.goalArgs("hub-k2", "--context-type", "watchman_goal", "--context-id", target, "--attachment", fmt.Sprint(pdf+100))
 	ev = refusedBeforeStart(t, e, runQuery(t, query(t, text, ptr(text), ""), args...))
 	assert.Equal(t, chat.ReasonAttachmentMissing, ev.Reason)
+}
+
+// noFilesProvider takes neither content blocks nor images: a turn's image
+// is a file it cannot take.
+type noFilesProvider struct{ ai.Provider }
+
+// TestPrecheckQueryFiles_DiscardedDuringTheCheckIsMissing: the owner
+// discards the file between the precheck's read and its check (the row and
+// the file go): the refusal is attachment_missing, not
+// attachment_unsupported. While the row stays, the same file is
+// attachment_unsupported.
+func TestPrecheckQueryFiles_DiscardedDuringTheCheckIsMissing(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	img, imgPath := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	saved, savedFiles := aiFlagConversation, aiFlagAttachments
+	read := pendingQueryFiles
+	t.Cleanup(func() { aiFlagConversation, aiFlagAttachments, pendingQueryFiles = saved, savedFiles, read })
+	aiFlagConversation, aiFlagAttachments = e.conv, []int64{img}
+
+	var refusal *composeRefusal
+	require.ErrorAs(t, precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{}), &refusal)
+	assert.Equal(t, chat.ReasonAttachmentUnsupported, refusal.event.Reason)
+
+	pendingQueryFiles = func(ctx context.Context, d *db.DB, conv int64, ids []int64) ([]chat.Attachment, error) {
+		files, err := read(ctx, d, conv, ids)
+		_, delErr := e.d.Exec(`DELETE FROM chat_attachments WHERE id = ?`, img)
+		require.NoError(t, delErr)
+		require.NoError(t, os.Remove(imgPath))
+		return files, err
+	}
+	require.ErrorAs(t, precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{}), &refusal)
+	assert.Equal(t, chat.ReasonAttachmentMissing, refusal.event.Reason)
 }
 
 // TestAIQuery_ClaudeAttachmentBlocksAndArgv: claude gets the owner's image

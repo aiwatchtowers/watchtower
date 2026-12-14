@@ -62,7 +62,7 @@ final class KitFixtureTests: XCTestCase {
                 "expired", "cancelled", "outcome_unknown",
                 "unsupported_in_poc", "wrong_hub", "write_failed", "not_pending", "not_working",
                 "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed",
-                "upload_pending"
+                "upload_pending", "attachment_unsupported"
             ]
         )
     }

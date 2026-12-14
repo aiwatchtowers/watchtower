@@ -196,6 +196,41 @@ final class TuneChatClientAttachTests: XCTestCase {
         XCTAssertEqual(pills.first?.state, .uploaded(501), "a resend reuses the uploaded file")
     }
 
+    /// A file the provider cannot take is refused before the turn (`attachment_unsupported`): a definitive refusal,
+    /// never "unreachable", so the text and the pills come back instead of the send being retried.
+    func testUnsupportedFileRefusalKeepsDraftAndPills() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        refuse(center, try turnIndex(), .attachmentUnsupported, "PDFs need a provider that reads them")
+        let sent = try await finished(send)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.draft, "Read this")
+        XCTAssertEqual(made.composer.line, "PDFs need a provider that reads them")
+        XCTAssertEqual(center.drafts.draft(Self.chat).attachments.map(\.name), ["notes.md"], "the pills stay")
+    }
+
+    /// The same refusal of a queued message answers a definitive code, so the queue gives the message back.
+    func testUnsupportedFileRefusalOfAQueuedMessageIsDefinitive() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
+        let frozen = try XCTUnwrap(center.drafts.freezeStagedFiles(conversation: Self.chat))
+        let request = ChatTurnRequest(
+            conversationID: Self.chat, mode: .send, text: "Read this", clientKey: "queued-2",
+            draft: ChatTurnDraft(text: "Read this", frozenFilesKey: frozen.key, queued: true))
+        let answer = Task { try await made.client.send(.turn(request)) }
+        try await pollBounded({ self.uploaded.count == 1 }, "the frozen file uploads")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 503
+        center.sending.receiveUpload(echo)
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "tune_turn sent")
+        refuse(center, try turnIndex(), .attachmentUnsupported, "PDFs need a provider that reads them")
+        let echoed = try await answer.value
+        XCTAssertEqual(echoed, .refused(code: "invalid", message: "PDFs need a provider that reads them"))
+    }
+
     /// `ChatUI`'s own attach (`.attach(.sealedUpload)`) goes through the coordinator's sealed upload, the main chat's.
     func testSealedUploadAttachesThroughTheRelay() async throws {
         let center = center()

@@ -75,6 +75,10 @@ func checkTurnFiles(q ai.Provider, files []chat.Attachment) error {
 	return err
 }
 
+// pendingQueryFiles is precheckQueryFiles' read of the pending rows; a test
+// discards a file right after it.
+var pendingQueryFiles = chatstore.PendingAttachments
+
 // precheckQueryFiles reads the --attachment ids' pending rows read-only and
 // checks them against q, before the turn is written: a file that is no
 // pending file of the chat is the attachment_missing refusal, a file q
@@ -88,11 +92,16 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		return fmt.Errorf("--attachment: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
-	files, err := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments)
+	files, err := pendingQueryFiles(ctx, database, aiFlagConversation, aiFlagAttachments)
 	if err != nil {
 		return composeNotFound(err)
 	}
 	if err := checkTurnFiles(q, files); err != nil {
+		// A discard between the read and the check removes the row and its
+		// file: the file is then gone, not unsupported.
+		if _, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments); errors.Is(again, chatstore.ErrAttachmentMissing) {
+			return composeNotFound(again)
+		}
 		var refused *chat.AttachmentError
 		if errors.As(err, &refused) {
 			return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeAttachmentUnsupported,
