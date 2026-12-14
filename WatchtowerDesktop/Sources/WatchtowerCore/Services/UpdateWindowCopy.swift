@@ -33,6 +33,25 @@ package enum UpdateWindowCopy {
     package static let later = "Later"
     package static let updateNow = "Update Now"
     package static let downloading = "Downloading..."
+
+    /// "Downloading... 12.3 / 120.3 MB" once bytes arrive (received only when
+    /// the size is unknown); plain `downloading` before the first byte.
+    package static func downloading(received: Int64, expected: Int64) -> String {
+        guard let bytes = UpdateDownloadProgress.byteLabel(received: received, expected: expected) else {
+            return downloading
+        }
+        return "\(downloading) \(bytes)"
+    }
+
+    /// The error a download that stopped moving ends in
+    /// (`UpdateDownloadProgress.stallLimit`).
+    package static let downloadStalled =
+        "The download stalled: no data arrived for a minute. Check your internet connection, then press Retry."
+
+    /// The error a download the server refused ends in (a non-2xx status).
+    package static func downloadRefused(status: Int) -> String {
+        "The update server answered \(status). Press Retry, or download the release from GitHub."
+    }
     package static let readyToInstall = "Ready to install"
     package static let installAndRestart = "Install & Restart"
     package static let installing = "Installing update..."

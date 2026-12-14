@@ -37,7 +37,7 @@ const FileName = "hubstate.db"
 type Store struct {
 	db *sql.DB
 	// noNotificationsOff is set by OpenReadOnly over a sidecar the hub has not
-	// migrated to 00021 yet: reads select a literal 0 for the column.
+	// migrated to 00022 yet: reads select a literal 0 for the column.
 	noNotificationsOff bool
 }
 

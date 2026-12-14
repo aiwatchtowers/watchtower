@@ -1,4 +1,5 @@
 import AppKit
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 import WebKit
@@ -130,7 +131,7 @@ struct StandaloneTerminalView: View {
 /// One session's terminal with its state around it: the error line, the
 /// clipboard hint, the disconnected bar (Reconnect), the exit bar (Restart /
 /// Start fresh), or `notStarted` when the center runs nothing for it.
-private struct TerminalSessionPane<NotStarted: View>: View {
+struct TerminalSessionPane<NotStarted: View>: View {
     let session: TerminalSession?
     let error: String?
     /// Covered by an expanded ask drawer: the terminal never takes focus.
@@ -154,29 +155,7 @@ private struct TerminalSessionPane<NotStarted: View>: View {
             }
             switch state {
             case .running?:
-                if let session, let hint = center.answerHints[session.id] {
-                    AnswerReturnHint(hint: hint, shared: center.sharedPrompts.contains(session.id), agent: session.kind.agent) {
-                        // A held answer's Dismiss cancels its typing: the brief lists it.
-                        if hint.isHeld, let workbenches = vm {
-                            workbenches.asks.cancelHeldAnswers(sessionID: session.id)
-                        } else {
-                            center.dismissClipboardHint(sessionID: session.id)
-                        }
-                    }
-                    Divider()
-                } else if let session, center.clipboardHints.contains(session.id) || center.pasteHints.contains(session.id) {
-                    let copied = center.clipboardHints.contains(session.id)
-                    HStack {
-                        Label(pasteNote(copied: copied, shared: center.sharedPrompts.contains(session.id), agent: session.kind.agent),
-                              systemImage: copied ? "doc.on.clipboard" : "checkmark")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Dismiss") { center.dismissClipboardHint(sessionID: session.id) }
-                            .controlSize(.small)
-                    }
-                    .padding(8)
-                    Divider()
-                }
+                if let session { SessionLineHint(center: center, session: session, asks: vm?.asks) }
                 host(center)
                 if let session, let link = center.hostLinks[session.id] {
                     Divider()
@@ -208,11 +187,6 @@ private struct TerminalSessionPane<NotStarted: View>: View {
                 OtherHostRunBar { await center.stopLiveHostRuns(of: session.id) }
             }
         }
-    }
-
-    private func pasteNote(copied: Bool, shared: Bool, agent: AgentKind?) -> String {
-        if copied { return OwnerAsksViewModel.copiedNote }
-        return shared ? OwnerAsksViewModel.sentBesideTextNote(into: agent) : OwnerAsksViewModel.sentNote(into: agent)
     }
 
     @ViewBuilder
@@ -295,6 +269,58 @@ private struct OtherHostRunBar: View {
     }
 }
 
+/// The bar over a session's terminal for a line not sent yet: an ask's
+/// answer (`answerHints`), else a pasted or copied line (`pasteHints`,
+/// `clipboardHints`); nothing without one. Over the Watchman view
+/// (`heldBy`) a line the owner must send says what to take back first.
+struct SessionLineHint: View {
+    let center: TerminalCenter
+    let session: TerminalSession
+    let asks: OwnerAsksViewModel?
+    /// How Watchman has the session; nil over its terminal.
+    var heldBy: WatchmanArmedState?
+
+    var body: some View {
+        let shared = center.sharedPrompts.contains(session.id)
+        let copied = center.clipboardHints.contains(session.id)
+        if center.states[session.id] != .running {
+            EmptyView()
+        } else if let hint = center.answerHints[session.id] {
+            AnswerReturnHint(hint: hint, shared: shared, agent: session.kind.agent, heldBy: heldBy) {
+                // A held answer's Dismiss cancels its typing: the brief lists it.
+                if hint.isHeld, let asks {
+                    asks.cancelHeldAnswers(sessionID: session.id)
+                } else {
+                    center.dismissClipboardHint(sessionID: session.id)
+                }
+            }
+            Divider()
+        } else if copied || center.pasteHints.contains(session.id) {
+            HStack {
+                Label(pasteNote(copied: copied, shared: shared), systemImage: copied ? "doc.on.clipboard" : "checkmark")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Dismiss") { center.dismissClipboardHint(sessionID: session.id) }
+                    .controlSize(.small)
+            }
+            .padding(Spacing.regular)
+            Divider()
+        }
+    }
+
+    private func pasteNote(copied: Bool, shared: Bool) -> String {
+        let agent = session.kind.agent
+        let note = if copied {
+            OwnerAsksViewModel.copiedNote
+        } else if shared {
+            OwnerAsksViewModel.sentBesideTextNote(into: agent)
+        } else {
+            OwnerAsksViewModel.sentNote(into: agent)
+        }
+        return heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
+    }
+}
+
 /// Over a terminal holding an ask's answer not sent yet (boards #364,
 /// #379): typed (press Return — a permission prompt appeared before
 /// Watchtower's own Return), copied (paste, then Return), held behind a
@@ -309,6 +335,7 @@ private struct AnswerReturnHint: View {
     let shared: Bool
     /// The session's agent, named in the held text.
     let agent: AgentKind?
+    let heldBy: WatchmanArmedState?
     let dismiss: () -> Void
 
     var body: some View {
@@ -339,6 +366,13 @@ private struct AnswerReturnHint: View {
     }
 
     private var text: String {
+        switch hint {
+        case .typed, .copied: heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
+        case .held, .stillHeld, .queued: note
+        }
+    }
+
+    private var note: String {
         switch hint {
         case .typed: shared ? OwnerAsksViewModel.answerTypedBesideTextNote : OwnerAsksViewModel.answerTypedNote
         case .copied: OwnerAsksViewModel.answerCopiedNote
@@ -437,7 +471,11 @@ enum TerminalHostAttachment {
         others.forEach { $0.removeFromSuperview() }
         if terminal.superview !== container {
             terminal.removeFromSuperview()
-            terminal.frame = contentFrame(in: container.bounds)
+            // A new host's container is still 0×0 here: an empty frame would
+            // hide every Metal redraw until the next resize (#2554).
+            // `TerminalContainerView.resizeSubviews` sizes it once laid out.
+            let frame = contentFrame(in: container.bounds)
+            if !frame.isEmpty { terminal.frame = frame }
             container.addSubview(terminal)
         }
         return true
@@ -579,16 +617,41 @@ final class TerminalContainerView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
+        setUpLayer()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        wantsLayer = true
+        setUpLayer()
     }
 
+    /// Clips: a container collapsed below its margins keeps the terminal's
+    /// earlier, larger frame (`resizeSubviews`), which must not paint over
+    /// the workbench around it (`clipsToBounds` is off by default since
+    /// macOS 14).
+    private func setUpLayer() {
+        wantsLayer = true
+        clipsToBounds = true
+    }
+
+    /// A container with no room inside its margins (emptied by SwiftUI for
+    /// a moment on a quick switch) leaves the terminal's frame as it was
+    /// (#2554). Once it has room again, the terminal is asked for a frame
+    /// even at an unchanged size: one that already had the size its host
+    /// now gives it drew its last frame while the host was still 0×0, and a
+    /// stopped session sends no output to draw another.
     override func resizeSubviews(withOldSize oldSize: NSSize) {
-        subviews.forEach { $0.frame = TerminalHostAttachment.contentFrame(in: bounds) }
+        let frame = TerminalHostAttachment.contentFrame(in: bounds)
+        guard !frame.isEmpty else { return }
+        let hadRoom = !TerminalHostAttachment.contentFrame(in: NSRect(origin: .zero, size: oldSize)).isEmpty
+        for subview in subviews {
+            let sizeBefore = subview.frame.size
+            subview.frame = frame
+            // A size change asks for its own frame (`setFrameSize`).
+            if !hadRoom, sizeBefore == frame.size, let terminal = subview as? PalettedTerminalView {
+                terminal.requestMetalFrame()
+            }
+        }
     }
 
     /// Moves the keyboard into `terminal` on the next main-queue turn

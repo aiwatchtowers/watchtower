@@ -69,8 +69,7 @@ struct DecisionsListView: View {
     // MARK: - Empty State
 
     /// Three cases, in priority order: the ledger has rows but the current
-    /// search/unread filter hides them all (the `ProjectMapView`
-    /// `emptyState(isFiltered:)` precedent); the ledger is empty and the
+    /// search/unread filter hides them all; the ledger is empty and the
     /// registry that fills it is switched off; the ledger is simply empty
     /// and waiting for the miner.
     @ViewBuilder

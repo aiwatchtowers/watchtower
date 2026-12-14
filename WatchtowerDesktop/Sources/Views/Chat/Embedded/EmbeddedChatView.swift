@@ -3,6 +3,7 @@ import ChatUI
 import ChatWire
 import SwiftUI
 import WatchtowerChatText
+import WatchtowerDesign
 import WatchtowerCore
 
 /// How roomy a chat is: tab-sized embedded chats use `.regular`; docks, the setup side panel, popovers and collapsible
@@ -61,6 +62,7 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: engine.actionFeed)
     }
 }
 
@@ -95,6 +97,7 @@ struct EmbeddedChatRows<Accessory: View>: View {
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: engine.actionFeed)
     }
 }
 
@@ -140,12 +143,12 @@ struct EmbeddedChatFeed<Accessory: View> {
     /// The newest reply while another process still writes it.
     private var runningElsewhereID: Int64? {
         guard engine.turnHeldElsewhere else { return nil }
-        return engine.messages.last { $0.message.isAssistant }?.id
+        return engine.newestReply?.id
     }
 
     func context(follows: Bool) -> ChatFeedContext {
         let items = Dictionary(engine.messages.map { ($0.id, $0) }) { _, last in last }
-        let lastAssistantID = engine.messages.last { $0.message.isAssistant }?.id
+        let lastAssistantID = engine.newestReply?.id
         var context = ChatFeedContext(
             // A reply another process still writes is running too (no
             // answerable question card); the composer's Stop stays the
@@ -238,6 +241,10 @@ struct EmbeddedChatFeed<Accessory: View> {
                 .foregroundStyle(Tone.warning)
         }
         accessory(item)
+        if item.message.isAssistant, let feed = engine.actionFeed {
+            EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
+                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages)
+        }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)
         }
@@ -309,6 +316,9 @@ struct EmbeddedChatComposer: View {
     @Bindable var engine: EmbeddedChatEngine
     let placeholder: String
     var dictationTargetID: String?
+    /// Where the field keeps its pasted-text chips across a rebuild (#2833 D8); nil: the dictation target, else
+    /// this engine.
+    var chipsKey: String?
     var density: ChatDensity = .regular
     var onEscape: (() -> Void)?
     var autoFocus = false
@@ -316,9 +326,26 @@ struct EmbeddedChatComposer: View {
     /// (the "Not clear?" chat's first turn that never started): the status
     /// line leaves it out, so it shows once.
     var hidesError = false
+    /// A pasted file that could not be written to a temp file (a surface that takes files).
+    @State private var pasteError: String?
 
     var body: some View {
-        ChatComposerBar(
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            composerBar
+            if let line = engine.builtinsNeedClaudeLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.medium)
+                    .accessibilityIdentifier("chat.composer.builtinsNeedClaude")
+            }
+        }
+    }
+
+    private var composerBar: some View {
+        let tray = engine.chatAttachmentTray
+        let caps = tray == nil ? nil : Self.capabilities(for: engine)
+        return ChatComposerBar(
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
@@ -328,15 +355,57 @@ struct EmbeddedChatComposer: View {
                     placeholder: placeholder,
                     maxHeight: density.composerMaxHeight,
                     dictationTargetID: dictationTargetID,
-                    autoFocus: autoFocus
+                    attachUnavailableReason: caps?.attachUnavailableReason,
+                    pdfUnavailableReason: caps?.pdfUnavailableReason,
+                    // The engine's turn is the owner's words: files alone are no message here (#3001).
+                    filesNeedText: true,
+                    autoFocus: autoFocus,
+                    // A file attaching or being removed holds Send (the engine refuses it meanwhile).
+                    sendBlocked: tray?.isBusy ?? false,
+                    chipsKey: chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
                 // Nothing stops a turn whose rows or end are being written.
                 onStop: engine.isFinishing ? nil : { engine.stop() },
-                onEscape: escape
+                onEscape: escape,
+                attachments: tray?.attachments ?? [],
+                attachmentProgress: tray.map {
+                    AttachmentProgress(importing: $0.importing, removing: $0.removing,
+                                       sendWaits: $0.isWaitingForAttachments)
+                } ?? AttachmentProgress(),
+                attachmentError: tray == nil ? nil : pasteError,
+                onAttachFiles: tray.map { tray in { urls in Self.attach(urls, to: tray) } },
+                onPasteData: tray.map { tray in { data, name in await attachPasted(data, name: name, to: tray) } },
+                onRemoveAttachment: tray.map { tray in { id in Task { await tray.removeAttachment(id) } } }
             )
         )
         .macComposerStyle()
+    }
+
+    /// What the next turn's provider takes, once `ai models` was read (nil before: every file is offered, the
+    /// turn's own refusal names what it cannot take, as the main chat does).
+    private static func capabilities(for engine: EmbeddedChatEngine) -> ProviderCapabilities? {
+        let catalog = AIModelCatalog.shared
+        guard catalog.isLoaded else { return nil }
+        return catalog.capabilities(for: engine.nextTurnProvider)
+    }
+
+    private static func attach(_ urls: [URL], to tray: ChatAttachmentTray) {
+        Task {
+            for url in urls { await tray.attach(.path(url.path)) }
+        }
+    }
+
+    /// A pasted image or long text becomes a file, as in the main chat (`ChatAttachmentTray.attachPasted`).
+    private func attachPasted(_ data: Data, name: String, to tray: ChatAttachmentTray) async -> Bool {
+        do {
+            let taken = try await tray.attachPasted(data, name: name)
+            pasteError = nil
+            return taken
+        } catch {
+            pasteError = ChatAttachmentTray.pasteFailedLine(error)
+            return false
+        }
     }
 
     /// Esc: the surface's own (close the ⌘/ panel), else Stop.
@@ -348,7 +417,8 @@ struct EmbeddedChatComposer: View {
         if engine.isQueued { return .queued }
         if engine.isApplyingChanges { return .finishing }
         if hidesError { return nil }
-        return engine.bannerError.map { .error($0) }
+        // The tray's line (a refused file, files that expired) when no failure of the chat itself shows.
+        return (engine.bannerError ?? engine.chatAttachmentTray?.notice).map { .error($0) }
     }
 }
 
@@ -392,5 +462,44 @@ extension View {
                 center.markHidden(old)
                 center.markShown(new)
             }
+    }
+}
+
+/// The approval cards of one reply in a chat whose feed draws them (`ChatSurfaceSpec.feedDrawsActionCards`): the
+/// shared card on the conversation's action feed, as the target chat draws its own (decisions through `watchtower
+/// actions …`, Allow always included). The newest reply also takes a card whose turn names no reply here (a turn
+/// whose reply is not written yet).
+struct EmbeddedChatActionCards: View {
+    let feed: AgentActionFeed
+    let turnID: String
+    let takesUnattached: Bool
+    let messages: [ChatThreadItem]
+    /// Every card of the chat, settled ones too, in their order: a surface whose rows carry no turn to hang a card
+    /// under (the spec review thread) still shows past decisions and their rule lines on reopen.
+    var takesAll = false
+
+    var body: some View {
+        let unattached = takesUnattached
+            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
+            : []
+        let cards = takesAll ? feed.rows : (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
+        ForEach(cards) { action in
+            MacAgentActionCard.targetChat(action, feed: feed)
+        }
+    }
+}
+
+extension View {
+    /// The panel draws `feed`'s cards while it is on screen: a feed that polls only while shown polls then
+    /// (`AgentActionFeed.viewerAppeared`); nil (a chat that draws no cards) changes nothing. Keyed on the feed, so a
+    /// feed that arrives after the panel appeared (a thread still opening) is counted too.
+    func showsActionCards(of feed: AgentActionFeed?) -> some View {
+        task(id: feed.map(ObjectIdentifier.init)) { @MainActor in
+            guard let feed else { return }
+            feed.viewerAppeared()
+            // Parked until the view goes or the feed changes (SwiftUI cancels the task then).
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            feed.viewerDisappeared()
+        }
     }
 }

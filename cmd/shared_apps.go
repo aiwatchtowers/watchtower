@@ -121,7 +121,7 @@ type jiraAccountJSON struct {
 // development env client of another id is the developer's own app, and a
 // flavoured build's baked client is its company's app.
 func jiraOnSharedApp(workspaceDir string, a db.JiraAccount) bool {
-	if BuildFlavor != "" || a.AuthKind == "api_token" || a.CompanySlug != "" || accountGone(a.Status) {
+	if !publicBuild() || a.AuthKind == "api_token" || a.CompanySlug != "" || accountGone(a.Status) {
 		return false
 	}
 	cfg, _, err := resolveJiraOAuthConfigForAccount(workspaceDir, a)

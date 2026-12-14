@@ -191,7 +191,7 @@ package enum LLMUsagePresentation {
     package static let homeAISpendTooltip = "Watchtower, your automations and chats — workbenches are on Usage → Watchtower"
     package static let homeAISpendUnavailable = "AI spend unavailable"
 
-    /// Home's "AI spend today": the report's `page_total` with the tab's
+    /// Home's Numbers "AI spend" (today or the week): the report's `page_total` with the tab's
     /// marks, or "—" with "AI spend unavailable" while the first read runs and
     /// whenever the latest read failed (never $0, never a stale number).
     package static func homeAISpend(report: LLMUsageReport?, error: LLMUsageLoadError?) -> HomeAISpend {

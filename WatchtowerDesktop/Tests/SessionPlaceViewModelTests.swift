@@ -328,6 +328,26 @@ final class SessionPlaceViewModelTests: XCTestCase {
         vm.stopGitWatching(projectID: project.id)
     }
 
+    /// The target index is built when the board is read, not per render: a
+    /// new board read moves the row to the new branch, an empty board drops it.
+    func testANewBoardReadMovesTheRowsTargetBranch() async throws {
+        try await storeWork()
+        let onDisk = LockedValue<Set<String>>([folder, worktreeA, laneA])
+        let vm = await placedVM(onDisk: onDisk)
+        await vm.loadSessions(projectID: project.id)
+        XCTAssertEqual(try rowText(vm), "⎇ feature/codex-parity · 1 lane")
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE targets SET branch = 'feature/renamed' WHERE id = 1")
+        }
+        await vm.loadSessionTargetRoots(projectID: project.id)
+        XCTAssertEqual(try rowText(vm), "⎇ feature/renamed · 1 lane")
+        XCTAssertEqual(vm.sessionTargetIndex[project.id]?[2]?.parentID, 1)
+        vm.sessionTargetRoots[project.id] = []
+        XCTAssertEqual(vm.sessionTargetIndex[project.id], [:])
+        XCTAssertEqual(try rowText(vm), "⑂ mobile-a · feature/x · 1 lane")
+        vm.stopGitWatching(projectID: project.id)
+    }
+
     /// The page's 30 s poll reloads the list and with it the lanes: a lane
     /// removed while the sessions sit idle drops out, a new one shows.
     func testThePollRereadsTheLanes() async throws {

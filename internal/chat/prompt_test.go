@@ -136,7 +136,7 @@ func TestBuildSystemPrompt_GatesAndSurfaces(t *testing.T) {
 	o.Surface = "target"
 	got, err = BuildSystemPrompt(context.Background(), d, cfg, o)
 	require.NoError(t, err)
-	assert.Contains(t, got, "Never create other Watchtower tasks from here")
+	assert.Contains(t, got, "Anything else the owner asks for — another task")
 	assert.Contains(t, got, `sources ["guide"]`)
 	assert.NotContains(t, got, "watchtower-nav://", "screen links render on the main surface only")
 
@@ -348,7 +348,7 @@ func TestActionsContract(t *testing.T) {
 	}
 	target := ActionsContract("target")
 	assert.Contains(t, target, "create_jira_issue")
-	assert.NotContains(t, target, "create_target —", "the target chat may not create other targets")
+	assert.Contains(t, target, "- create_target — ", "the target chat proposes other tasks through a card (ask #2094)")
 	assert.Equal(t, "", ActionsContract("meeting"), "a draft-only surface has no actions contract (AGENT-04)")
 }
 

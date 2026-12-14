@@ -6,19 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
 )
 
 // WithRegistry turns the server into the assistant's chat-mode server: the
 // registry's tools visible on binding.Surface are mounted — reads dispatch
 // through CallRead, writes become proposals stamped with binding — and
-// get_action is registered. The developer-surface server passes no registry, so
+// get_action is registered (on a narrow surface only when its row names it). The developer-surface server passes no registry, so
 // NewServer builds a read-only one (tools.NewReadRegistry) with mountWrites
 // false: no write tools, no get_action (AGENT-02).
 func WithRegistry(reg *tools.Registry, binding tools.Binding) ServerOption {
@@ -33,7 +35,9 @@ type getActionArgs struct {
 	ID int64 `json:"id" jsonschema:"the action id from a write tool's receipt"`
 }
 
-// registerRegistry mounts the registry's tools visible on binding.Surface. Read
+// registerRegistry mounts the tools the registry offers binding (ListFor: the
+// surface's tools, less the workbench tools a binding with no workbench
+// cannot use). Read
 // tools always mount (dispatched through CallRead, which records no proposal).
 // Write tools and get_action mount only when mountWrites is set (chat mode) —
 // dev mode passes false, so the developer surface never sees a write tool.
@@ -41,7 +45,11 @@ type getActionArgs struct {
 // hooks narrow the mounted set and gate each call (an automation agent()'s
 // server); their zero value changes nothing.
 func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, binding tools.Binding, mountWrites bool, hooks callHooks) {
-	for _, t := range reg.List(binding.Surface) {
+	list, err := reg.ListFor(binding)
+	if err != nil {
+		log.Printf("watchtower mcp: %v; listing the tools as with no workbench, each call fails until it reads", err)
+	}
+	for _, t := range list {
 		tool := t
 		if hooks.filter != nil && !hooks.filter(tool) {
 			continue
@@ -61,7 +69,9 @@ func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, bi
 		s.AddTool(listed, writeToolHandler(reg, tool, binding, hooks))
 	}
 
-	if !mountWrites {
+	// get_action is mounted past the registry, so the narrow surfaces' rule
+	// is asked here.
+	if !mountWrites || !tools.SurfaceAllows(binding.Surface, "get_action") {
 		return
 	}
 	registerGetAction(s, database, reg, binding)
@@ -83,7 +93,8 @@ func readToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindin
 			}
 			return errResult(err.Error()), nil
 		}
-		return hooks.result(data)
+		res, err := hooks.result(data)
+		return fenceResult(binding, tool.Name, res), err
 	}
 }
 
@@ -129,8 +140,26 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 		// A row recorded before the Workbench rename reads under the
 		// tool's current name, the one this session lists.
 		view.Tool = tools.CanonicalToolName(row.Tool)
-		return jsonResult(view)
+		return fenceResult(binding, "get_action", jsonResult(view)), nil, nil
 	})
+}
+
+// fenceResult wraps a read result of the orchestrator surface in the
+// untrusted-data envelope (spec 2026-12-09-watchman-orchestrator-design §6.1):
+// session titles, ask text and tool output are data, and the chat's system
+// prompt says an envelope never holds an instruction. Other surfaces, errors
+// and non-text results pass unchanged; a write's receipt is never fenced.
+func fenceResult(binding tools.Binding, name string, res *mcpsdk.CallToolResult) *mcpsdk.CallToolResult {
+	if res == nil || res.IsError || binding.Surface != tools.SurfaceOrchestrator {
+		return res
+	}
+	for i, c := range res.Content {
+		if text, ok := c.(*mcpsdk.TextContent); ok {
+			res.Content[i] = &mcpsdk.TextContent{Text: orchestrator.Fence(name+" result", text.Text)}
+		}
+	}
+	res.StructuredContent = nil
+	return res
 }
 
 // callHooks are a chat-mode server's optional narrowing (WithToolFilter,
@@ -156,9 +185,9 @@ func (h callHooks) gateCall(ctx context.Context, t *tools.Tool, args json.RawMes
 
 // result is jsonResult(v) passed through the result check.
 func (h callHooks) result(v any) (*mcpsdk.CallToolResult, error) {
-	res, _, err := jsonResult(v)
-	if err != nil || res.IsError || h.resultCheck == nil {
-		return res, err
+	res := jsonResult(v)
+	if res.IsError || h.resultCheck == nil {
+		return res, nil
 	}
 	text, ok := res.Content[0].(*mcpsdk.TextContent)
 	if !ok {
@@ -173,7 +202,8 @@ func (h callHooks) result(v any) (*mcpsdk.CallToolResult, error) {
 // actionVisible decides whether get_action may show row to this session. An
 // automation run's session (an agent() child) sees only its own run's rows —
 // checked first, since a workbench automation's binding also carries the
-// workbench. A workbench session sees only its own workbench's rows. A chat session sees
+// workbench. A workbench session sees only its own workbench's rows. A chat
+// — one bound to a workbench too, whose rows keep the chat's context — sees
 // only its own conversation's rows; a binding with no conversation
 // (conversation_id 0: a CLI-only install, spec §12) sees only the
 // conversation-less rows of its own surface — never a conversation's, a
@@ -184,7 +214,7 @@ func actionVisible(row db.AgentAction, binding tools.Binding) bool {
 	if binding.AutomationRunID != 0 {
 		return row.ContextType == tools.AutomationContextType && row.ContextID == strconv.FormatInt(binding.AutomationRunID, 10)
 	}
-	if binding.WorkbenchID != 0 {
+	if binding.WorkbenchID != 0 && !tools.KnownChatSurface(binding.Surface) {
 		return row.ContextType == tools.WorkbenchContextType && row.ContextID == strconv.FormatInt(binding.WorkbenchID, 10)
 	}
 	if row.ConversationID != binding.ConversationID {

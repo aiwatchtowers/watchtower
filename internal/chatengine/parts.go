@@ -442,12 +442,17 @@ func ErrorText(code, provider string) string {
 		return "An attachment isn't supported by this provider."
 	case "workdir_unsafe":
 		return "Watchtower's chat folder isn't private. Delete it, then send your message again."
+	case "workbench_folder_unavailable":
+		return "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again."
+	case "tools_unverified":
+		return "The assistant may already have made changes, and Watchtower couldn't check them. Check the item it was working on, and Inbox › Needs approval for anything still waiting, before asking again."
 	}
 	return "Something went wrong while answering."
 }
 
 func errorRetryable(code string) bool {
-	return code != "quota_exhausted" && code != "auth" && code != "attachment_unsupported" && code != "workdir_unsafe"
+	return code != "quota_exhausted" && code != "auth" && code != "attachment_unsupported" && code != "workdir_unsafe" &&
+		code != "tools_unverified"
 }
 
 // signInHint: a CLI provider signs in with `<id> login` (an empty provider is

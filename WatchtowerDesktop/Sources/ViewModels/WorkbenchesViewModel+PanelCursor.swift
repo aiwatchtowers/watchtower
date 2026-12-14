@@ -22,7 +22,7 @@ extension WorkbenchesViewModel {
 
     /// Whether `session` is deleted with one ✕ or ⌘⌫, without a dialog.
     func isQuickDelete(_ session: TerminalSession) -> Bool {
-        SessionDeletePolicy.isQuick(sessionState(session), isWorkbenchSession: session.projectID != nil)
+        SessionDeletePolicy.isQuick(sessionControlState(session), isWorkbenchSession: session.projectID != nil)
     }
 
     /// Hands the keyboard to the sessions panel (a click on its empty

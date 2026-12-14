@@ -650,7 +650,7 @@ struct SidebarView: View {
 }
 
 extension Text {
-    /// The sidebar's section labels (FOCUS, EXECUTION, TOOLS), also used by
+    /// The sidebar's section labels (FOCUS, INSIGHTS, TOOLS), also used by
     /// the Workbench panel's SESSIONS label so the two never drift.
     /// `highlighted` draws it in the accent colour instead.
     func sidebarSectionLabel(highlighted: Bool = false) -> some View {

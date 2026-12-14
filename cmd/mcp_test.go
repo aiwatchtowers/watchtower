@@ -3,11 +3,15 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -50,11 +54,13 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
+	chatWorkbench := mcpFlagChatWorkbench
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
+		mcpFlagChatWorkbench = chatWorkbench
 	})
-	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = false, 0, 0, ""
+	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
 }
 
@@ -294,7 +300,7 @@ func resetMCPChatBindingFlags(t *testing.T) {
 
 // The "change it in words" chat (spec 2026-10-14 §14.5) starts the chat
 // server on automation_editor, bound to one automation, and mounts the
-// authoring pair there.
+// authoring pair there, beside main's whole set (spec 2026-12-03 §1).
 func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
@@ -306,7 +312,7 @@ func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 	names, _ := localToolNames(t, database, opts)
 	assert.True(t, names["draft_automation"])
 	assert.True(t, names["save_automation"])
-	assert.False(t, names["create_target"], "no other write tool on automation_editor")
+	assert.True(t, names["create_target"], "main's write tools are on automation_editor too")
 }
 
 // Any surface value other than main, target, automation (the P6 agent()
@@ -321,7 +327,7 @@ func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman, orchestrator (or automation for an automation run's agent)", surface)
 	}
 }
 
@@ -335,6 +341,12 @@ func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
 		if surface == tools.SurfaceInboxTuning {
 			// The inbox Tune chat must name its conversation and context type.
 			mcpFlagConversation, mcpFlagContextType = 7, inboxtune.ContextType
+		}
+		if surface == tools.SurfaceWatchman {
+			mcpFlagConversation, mcpFlagContextType = 7, db.WatchmanGoalContextType
+		}
+		if surface == tools.SurfaceOrchestrator {
+			mcpFlagConversation, mcpFlagContextType = 7, db.OrchestratorContextType
 		}
 		b, err := mcpChatBinding("t1", nil)
 		require.NoError(t, err, surface)
@@ -544,4 +556,188 @@ func TestMCPWorkbenchOptions_TerminalSessionID(t *testing.T) {
 	require.NoError(t, err, "a failed terminal session read never stops the server start")
 	assert.NotEmpty(t, opts)
 	assert.Contains(t, stderr.String(), "proposals will not cite the session")
+}
+
+// seedMCPWorkbenchTarget creates a workbench and one target on its board.
+func seedMCPWorkbenchTarget(t *testing.T, database *db.DB) (wb, target int64) {
+	t.Helper()
+	folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+	require.NoError(t, err)
+	wb, err = database.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	return wb, db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Acme feature")
+}
+
+// Spec 2026-12-03 §1 (asks #2068, #2069, #2078): `mcp --chat` binds a chat to
+// its context's workbench — a target chat to its target's — re-read on every
+// call. Bound, the workbench tools need no workbench_id and file proposals;
+// once the workbench is deleted they need one again and the chat's other
+// tools keep working. The session tools are never mounted on a chat.
+func TestMCPChatMode_BindsTheChatsWorkbench(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	wb, target := seedMCPWorkbenchTarget(t, database)
+
+	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, "target", 7
+	mcpFlagContextType, mcpFlagContextID = "target", strconv.FormatInt(target, 10)
+	opts, err := mcpModeOptions(cfg, database, "t1", nil)
+	require.NoError(t, err)
+	names, ls := localToolNames(t, database, opts)
+	for _, name := range []string{"workbench_board", "update_target", "ask_owner", "list_workbenches"} {
+		assert.True(t, names[name], "%s is mounted on a chat", name)
+	}
+	for _, name := range []string{"finish_session", "start_session", "send_to_session"} {
+		assert.False(t, names[name], "%s acts for a terminal session", name)
+	}
+
+	text, isErr, err := ls.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	require.False(t, isErr, text)
+	text, isErr, err = ls.Call(context.Background(), "update_target", map[string]any{
+		"target_id": target, "status": "in_progress", "reason": "started"})
+	require.NoError(t, err)
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"status": "pending"`, "a chat's workbench write is a proposal")
+	got, err := database.GetTargetByID(int(target))
+	require.NoError(t, err)
+	assert.Equal(t, "todo", got.Status)
+
+	require.NoError(t, database.DeleteWorkbench(wb))
+	text, isErr, err = ls.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	assert.True(t, isErr)
+	assert.Contains(t, text, "name the workbench: call list_workbenches")
+	text, isErr, err = ls.Call(context.Background(), "list_targets", map[string]any{})
+	require.NoError(t, err)
+	assert.False(t, isErr, "the chat's other tools keep working: %s", text)
+}
+
+// --chat-workbench N binds a chat with no context (the New automation chat)
+// to workbench N while it exists; it needs --chat and a workbench id.
+func TestMCPChatMode_ChatWorkbenchHint(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	wb, _ := seedMCPWorkbenchTarget(t, database)
+
+	mcpFlagChatWorkbench = wb
+	_, err := mcpModeOptions(cfg, database, "", nil)
+	assert.ErrorContains(t, err, "--chat-workbench requires --chat")
+	mcpFlagChat, mcpFlagChatWorkbench = true, -1
+	_, err = mcpModeOptions(cfg, database, "t1", nil)
+	assert.ErrorContains(t, err, "must be a workbench id")
+
+	mcpFlagSurface, mcpFlagConversation, mcpFlagChatWorkbench = tools.AutomationEditorSurface, 7, wb
+	opts, err := mcpModeOptions(cfg, database, "t1", nil)
+	require.NoError(t, err)
+	_, ls := localToolNames(t, database, opts)
+	text, isErr, err := ls.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	assert.False(t, isErr, text)
+}
+
+// `ai query` and `ai session` pass --chat-workbench on to the MCP server; the
+// in-process loop's binding resolves the same workbench.
+func TestChatWorkbench_PassedToMCPAndRuntimeB(t *testing.T) {
+	aiFlagChatWorkbench = 3
+	t.Cleanup(func() { aiFlagChatWorkbench = 0 })
+	args := chatMCPArgs()
+	i := slices.Index(args, "--chat-workbench")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "3", args[i+1])
+	aiFlagChatWorkbench = 0
+	assert.NotContains(t, chatMCPArgs(), "--chat-workbench")
+
+	// `ai session` hands its hint to its MCP child too.
+	conv := &db.ChatConversation{ID: 5}
+	assert.NotContains(t, sessionMCPArgs("main", conv, "/tmp/turn", 0), "--chat-workbench")
+	aiSessionFlagChatWorkbench = 4
+	t.Cleanup(func() { aiSessionFlagChatWorkbench = 0 })
+	args = sessionMCPArgs("main", conv, "/tmp/turn", 0)
+	i = slices.Index(args, "--chat-workbench")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "4", args[i+1])
+
+	database := openMCPTestDB(t)
+	wb, target := seedMCPWorkbenchTarget(t, database)
+	w := sessionWiring{database: database, conv: &db.ChatConversation{ID: 5, ContextType: "target",
+		ContextID: strconv.FormatInt(target, 10)}}
+	b := sessionToolBinding(w)
+	require.NotNil(t, b.WorkbenchIDFunc)
+	got, err := b.WorkbenchIDFunc()
+	require.NoError(t, err)
+	assert.Equal(t, wb, got)
+	assert.False(t, b.DirectApply)
+}
+
+// No tool of a workbench session may change the owner's Watchman settings or
+// limits, or answer a merge for him (spec 2026-12-08-watchman-settings-design
+// §6): an agent would loosen its own guard. Tools carry no table metadata, so
+// this pins two things: no mounted tool names those tables, and only the owner's
+// paths call their writers. The orchestrator chat's tool (#2731) adds its own
+// file here and must stay off the workbench surface.
+func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
+	resetMCPFlags(t)
+	database := openMCPTestDB(t)
+	wb, err := database.CreateWorkbench("acme-web", t.TempDir())
+	require.NoError(t, err)
+	mcpFlagWorkbench = wb
+	opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "", nil)
+	require.NoError(t, err)
+	_, ls := localToolNames(t, database, opts)
+	mounted, err := ls.Tools(context.Background())
+	require.NoError(t, err)
+	require.NotEmpty(t, mounted)
+	settings := regexp.MustCompile(`(?i)watchman_(project_settings|extra_limits|settings|limits?|merged)|auto_merge|owner_merge|review_(design|spec|plan)`)
+	for _, tool := range mounted {
+		raw, err := json.Marshal(tool)
+		require.NoError(t, err)
+		assert.NotRegexp(t, settings, string(raw), tool.Name)
+	}
+
+	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|StoreWatchmanReviews|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge|watchmangoal\.HandOver)\(` +
+		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?(\\?["'\[\x60])?watchman_(project_settings|extra_limits)\b)` +
+		// A table name on its own is SQL put together from a variable.
+		`|["\x60]watchman_(project_settings|extra_limits)["\x60]`)
+	for _, form := range []string{"INSERT INTO", "INSERT OR REPLACE INTO", "REPLACE INTO", "UPDATE", "UPDATE OR IGNORE", "DELETE FROM", "insert or ignore\n\tinto"} {
+		assert.Regexp(t, writers, form+" watchman_extra_limits")
+	}
+	for _, src := range []string{"DELETE FROM main.watchman_extra_limits", `"DELETE FROM \"watchman_extra_limits\""`,
+		"DELETE FROM 'watchman_extra_limits'", "DELETE FROM `watchman_extra_limits`", `"DELETE FROM " + "watchman_extra_limits"`} {
+		assert.Regexp(t, writers, src)
+	}
+	got := map[string]bool{}
+	for _, dir := range []string{".", "../internal"} {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(path) //nolint:gosec // G122: a read-only scan of the repository's own sources
+			if err == nil && writers.Match(src) {
+				got[filepath.ToSlash(path)] = true
+			}
+			return err
+		}))
+	}
+	assert.Equal(t, map[string]bool{
+		"watchman_arming.go":                           true, // owner verbs, refused under an agent
+		"watchman_limits.go":                           true,
+		"watchman_settings.go":                         true,
+		"../internal/db/watchman_items.go":             true, // the writers themselves
+		"../internal/db/watchman_owner_merge.go":       true,
+		"../internal/db/watchman_project_settings.go":  true,
+		"../internal/hub/actions/handlers/watchman.go": true, // the owner's iPhone hands over, behind the permissions grant (ask #2337)
+		"../internal/hub/slices/sources/registry.go":   true, // reads only: the change map (ask #2343)
+		"../internal/orchestrator/commands.go":         true, // reads only: the change tables (ask #2357)
+		"../internal/orchestrator/tools_handover.go":   true, // the chat's hand_over, after D22 found the choices saved; only in an owner's turn
+		"../internal/orchestrator/tools_setup.go":      true, // the chat's setting and limit edits: toward less control only on the owner's Confirm
+		"../internal/orchestrator/undo.go":             true, // the undo of the chat's own edit, compare-and-set; a loosening one on the owner's Confirm
+		"../internal/watchmanact/owner_limits.go":      true,
+		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
+		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge and review choices, only those the project lacks
+		"../internal/workbenchfolders/merge.go":        true, // the owner's workbench merge keeps the stricter value
+	}, got)
 }

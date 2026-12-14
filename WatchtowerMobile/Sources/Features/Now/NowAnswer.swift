@@ -97,6 +97,16 @@ enum NowAnswer: Equatable {
         }
     }
 
+    /// Why the newest answer did not land, for a card that offers no Retry or Dismiss (the Workchat's inline ask:
+    /// a new pick sends again and clears the failed row); nil while nothing failed.
+    var failureText: String? {
+        switch self {
+        case let .refused(text, _, _): text
+        case .notDelivered: Self.notDeliveredText
+        case .none, .chips, .openForm, .sending, .waitingToSend: nil
+        }
+    }
+
     /// The refused row **Dismiss** removes (the ask form's Dismiss) when a resend cannot help; nil otherwise.
     var dismissRowID: String? {
         if case let .refused(_, rowID, false) = self { return rowID }

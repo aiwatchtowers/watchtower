@@ -287,10 +287,14 @@ final class HubCenterTests: XCTestCase {
         await waitUntil("the first read") { center.status?.phones == 1 }
         var reads = cli.invocations.count
         client.emit(.pair(kind: "linked", deviceID: "AABB"))
-        await waitUntil("re-read after a link") { cli.invocations.count > reads }
+        // Wait on the link count too: a heartbeat read also bumps the CLI
+        // invocations, so they alone could pass before the event is handled.
+        await waitUntil("re-read after a link") { center.linksChanged == 1 && cli.invocations.count > reads }
         reads = cli.invocations.count
         client.emit(.devicesChanged)
-        await waitUntil("re-read after a devices change") { cli.invocations.count > reads }
+        await waitUntil("re-read after a devices change") {
+            center.linksChanged == 2 && cli.invocations.count > reads
+        }
         XCTAssertEqual(center.linksChanged, 2)
     }
 
@@ -555,6 +559,52 @@ final class HubCenterTests: XCTestCase {
         await waitUntil("the state is the watch's") { center.status?.state == "paused" }
         XCTAssertEqual(center.status?.reason, "locked")
         XCTAssertEqual(center.status?.recordings, "on")
+    }
+
+    /// Phone session close: the closed session reaches the app, and a second
+    /// snapshot after a drop (not the first) says the watch came back.
+    func testSessionClosedAndReconnectReachTheApp() async {
+        let center = makeCenter()
+        var closed: [[Int64]] = []
+        var reconnected = 0
+        center.onSessionClosed = { closed.append([$0, $1]) }
+        center.onWatchReconnected = { reconnected += 1 }
+        center.start()
+        await waitUntil("the stream is open") { client.watches == 1 }
+        client.emit(.snapshot(HubCenter.Status(state: "running")))
+        client.emit(.sessionClosed(workbenchID: 3, sessionID: 9))
+        await waitUntil("the closed session") { closed.count == 1 }
+        XCTAssertEqual(closed, [[3, 9]])
+        XCTAssertEqual(reconnected, 0, "the first snapshot is no reconnect")
+
+        client.endStream()
+        await waitUntil("a reconnect after 1 s") { sleeper.parkedCount(HubCenter.firstBackoff) == 1 }
+        sleeper.release(HubCenter.firstBackoff)
+        await waitUntil("the stream is open again") { client.watches == 2 }
+        client.emit(.snapshot(HubCenter.Status(state: "running")))
+        await waitUntil("the reconnect") { reconnected == 1 }
+        client.emit(.status(HubCenter.Status(state: "paused", reason: "locked")))
+        await waitUntil("only a snapshot reconnects") { center.status?.state == "paused" }
+        XCTAssertEqual(reconnected, 1)
+    }
+
+    /// A fresh `start()` forgets the earlier watch: its first snapshot is no
+    /// reconnect.
+    func testStartResetsTheReconnectMemory() async {
+        let center = makeCenter()
+        var reconnected = 0
+        center.onWatchReconnected = { reconnected += 1 }
+        center.start()
+        await waitUntil("the stream is open") { client.watches == 1 }
+        client.emit(.snapshot(HubCenter.Status(state: "running")))
+        await waitUntil("the snapshot") { center.status == HubCenter.Status(state: "running") }
+        center.stop()
+
+        center.start()
+        await waitUntil("the second stream is open") { client.watches == 2 }
+        client.emit(.snapshot(HubCenter.Status(state: "paused", reason: "locked")))
+        await waitUntil("the second snapshot") { center.status?.state == "paused" }
+        XCTAssertEqual(reconnected, 0)
     }
 
     func testStopEndsHeartbeatAndWatch() async throws {

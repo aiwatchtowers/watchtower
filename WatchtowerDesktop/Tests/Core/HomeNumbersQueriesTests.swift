@@ -3,8 +3,8 @@ import GRDB
 import WatchtowerTestSupport
 @testable import WatchtowerCore
 
-/// The reads behind Home's "Today in numbers": messages to and from the
-/// owner, meetings, plan state and the workbench's day.
+/// The reads behind Home's Numbers: messages to and from the owner,
+/// meetings and the workbench's day, for today or the week.
 final class HomeNumbersQueriesTests: XCTestCase {
     private var db: DatabaseQueue!
     private let calendar = Calendar.current
@@ -113,30 +113,29 @@ final class HomeNumbersQueriesTests: XCTestCase {
         XCTAssertEqual(n.meetingHours, 1.5, "90 minutes")
     }
 
-    func testPlanLeftOutUnlessOK() throws {
-        func setPlan(_ state: String) throws {
-            try db.write { d in
-                try d.execute(sql: "DELETE FROM plan_usage_status")
-                try d.execute(sql: """
-                    INSERT INTO plan_usage_status (id, state, plan, limits_json, updated_at)
-                    VALUES (1, ?, 'max', '[
-                     {"key":"session","label":"5-hour","group":"session","percent":42.4,"resets_at":"2026-10-15T10:59:59Z","severity":"normal",
-                      "projection":{"state":"safe","rate_per_hour":1}},
-                     {"key":"weekly_all","label":"Weekly","group":"weekly","percent":17,"resets_at":"2026-10-15T10:59:59Z","severity":"normal",
-                      "projection":{"state":"safe","rate_per_hour":1}}]',
-                     '2026-10-15T08:00:00Z')
-                    """, arguments: [state])
+    /// Week is Monday 00:00 → next Monday 00:00 local (C2): a message at
+    /// this week's Monday 09:00 counts, one at the Sunday 23:00 before it
+    /// does not; Today counts only today's. Seeded from now, so it holds on
+    /// every weekday, Monday and Sunday included.
+    func testWeekRange() throws {
+        let monday = HomeDayBuilder.weekStart(containing: now, calendar: calendar)
+        let mondayNine = try XCTUnwrap(calendar.date(byAdding: .hour, value: 9, to: monday))
+        let sundayLate = try XCTUnwrap(calendar.date(byAdding: .hour, value: -1, to: monday))
+        let justNow = now.addingTimeInterval(-60)
+        try db.write { d in
+            _ = try TestDatabase.insertSlackAccount(d, currentUserID: "1:UME")
+            try TestDatabase.insertChannel(d, id: "1:D1", name: "dm", type: "dm")
+            for (index, when) in [mondayNine, sundayLate, justNow].enumerated() {
+                try TestDatabase.insertMessage(
+                    d, channelID: "1:D1", ts: "\(Int(when.timeIntervalSince1970)).00000\(index)", userID: "1:U9")
             }
         }
-        XCTAssertNil(try read().plan5h, "no row")
-        try setPlan("stale")
-        var n = try read()
-        XCTAssertNil(n.plan5h)
-        XCTAssertNil(n.planWeek)
-        try setPlan("ok")
-        n = try read()
-        XCTAssertEqual(n.plan5h, 42)
-        XCTAssertEqual(n.planWeek, 17)
+        let week = try db.read { HomeNumbersQueries.read($0, now: now, calendar: calendar, range: .week) }
+        XCTAssertEqual(week.messagesToMe, 2, "Monday 09:00 and today; never the Sunday before")
+        // On a Monday, Monday 09:00 is today too (now is noon).
+        let mondayIsToday = calendar.isDate(mondayNine, inSameDayAs: now)
+        XCTAssertEqual(try read().messagesToMe, mondayIsToday ? 2 : 1, "today counts only today's")
+        XCTAssertTrue(week.failed.isEmpty)
     }
 
     func testWorkbenchCreatedAndDone() throws {

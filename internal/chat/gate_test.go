@@ -44,6 +44,7 @@ type fakeSink struct {
 
 type fakeRow struct {
 	call     ConnectorCall
+	builtin  *BuiltinCall // a builtin_tool_call row; nil for a connector call
 	status   string
 	input    json.RawMessage
 	result   string
@@ -65,6 +66,20 @@ func (s *fakeSink) ProposeConnectorCall(_ context.Context, c ConnectorCall) (int
 	}
 	s.next++
 	s.rows[s.next] = &fakeRow{call: c, status: "pending", input: append(json.RawMessage(nil), c.Input...)}
+	return s.next, nil
+}
+
+func (s *fakeSink) ProposeBuiltinCall(_ context.Context, c BuiltinCall) (int64, error) {
+	if s.beforePropose != nil {
+		s.beforePropose()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proposeErr != nil {
+		return 0, s.proposeErr
+	}
+	s.next++
+	s.rows[s.next] = &fakeRow{builtin: &c, status: "pending", input: append(json.RawMessage(nil), c.Input...)}
 	return s.next, nil
 }
 

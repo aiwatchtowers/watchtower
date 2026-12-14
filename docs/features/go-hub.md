@@ -74,13 +74,13 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 | Verb | `--json` keys (pinned) |
 |---|---|
 | `hub status` | `state` (`off`, `starting`, `running`, `paused`), `reason` (`disabled`, `policy_off`, `locked`, `not_test_workspace`, `sidecar_unreadable`, `not_admitted`, `relay_unreachable`, `start_failed`; phase 2: `desktop_host`, `no_relay_origin`, `run_dir_unusable`, `needs_relay`, `not_vouched`, `vouch_revoked`; phase 3: `no_icloud` with `paused` on a CloudKit desktop host), `hub_id`, `relay_device_id`, `transport`, `impl`, `dir`, `phones`, `host` (`desktop`/`headless`), `mode` (`test`/`live`, empty = off), `recordings` (`on`/`off`); phase 3: `adoption` (`none`, `in_progress`, `failed`, `done`), `bridge` (`running`, `restarting`, `unavailable`; "" off a desktop host), `identity` (`keychain`/`file`, "" = not known), `switched_at` (RFC 3339, "" = never), `switched_by` (a device id or `entitlement_expired`), `off_delete` {`state` (`ok`/`pending`/`failed` while the owner's switch is off, "" while on: the owner's off deletes the records the hub published, as POLICY-03's wipe, through the running transports before the hub stops, then retried while off from 1 min doubling to 1 h while records stay; it removes the staged assets (`<hub dir>/assets` and the `slice_assets` descriptors an adoption brought, also on an iCloud account change; a plain stop keeps them); and it unlinks every phone, as the Swift hub's off did (owner, ask #956): `supervisor.unlinkForOff` runs `hub unlink`'s offline path for each linked phone (row and grants gone, keybox read revoked, epoch rotated) and refuses each waiting one, at every reconcile while the switch is written off (`0`; read again under the lock `hub enable` also takes; one phone failing does not stop the rest), so turning on again needs a fresh pairing; the hub's identity key stays, as the Swift hub's Keychain identity did. The policy's off never unlinks), `at` (last try, RFC 3339)}, `transcriber` (a Desktop heartbeat ever arrived: recordings can go on), `cloudkit` {`account` (bridge account state, "" = not read), `throttled_since` (RFC 3339, "" = not throttled), `signed` (a desktop host's build has the bridge and its entitlement)}, `kept_recordings` (absent at 0), `name` (the name phones show: `hub name`'s value, else the short host name; Settings → Mobile's Mac name row); phase 4: `relay` (below), `paying_phones`, `mailbox_full_phones`, `apns_failures` (#2837: device id to {`reason`, `at`}, only phones APNs refuses; `{}` off the relay, null = unknown, like `paying_phones`; dropped by `ReadStatus` when the writing process is dead) |
-| `hub phones` | `device_id`, `name`, `scope`, `linked_at`, `typing_allowed`, `typing_requested`, `permissions_allowed`, `permissions_requested`, `start_sessions_allowed`, `start_sessions_granted`, `ordered`, `last_applied_action_seq`, `transport`; phase 4: `paying` (true, false, or null unless the hub runs on the relay and knows the account state), `undelivered` (this Mac's side: held actions plus 1 for an open gap), `mailbox_full`, `alerts` ("" or the last outcome class of 7 days); #2837: `apns_failure` and `apns_failure_at` ("" = none, also when `apns_failures` is unknown; null only when the status file read failed), `notifications_off` (the phone's iOS permission is denied; a plain bool, never null, false when unknown) — `undelivered`, `mailbox_full`, `alerts`, `apns_failure` and `apns_failure_at` are null when the read behind them failed (a stderr warning; the phones are still listed) |
+| `hub phones` | `device_id`, `name`, `scope`, `linked_at`, `typing_allowed`, `typing_requested`, `permissions_allowed`, `permissions_requested`, `start_sessions_allowed`, `start_sessions_granted`, `ordered`, `last_applied_action_seq`, `transport`, `model`, `app_version`, `last_contact_at` (RFC 3339; each omitted when unknown) and `work_alerts_off` (always present) (#2865); phase 4: `paying` (true, false, or null unless the hub runs on the relay and knows the account state), `undelivered` (this Mac's side: held actions plus 1 for an open gap), `mailbox_full`, `alerts` ("" or the last outcome class of 7 days); #2837: `apns_failure` and `apns_failure_at` ("" = none, also when `apns_failures` is unknown; null only when the status file read failed), `notifications_off` (the phone's iOS permission is denied; a plain bool, never null, false when unknown) — `undelivered`, `mailbox_full`, `alerts`, `apns_failure` and `apns_failure_at` are null when the read behind them failed (a stderr warning; the phones are still listed) |
 | `hub diagnostics [--days 1..7]` (phase 4, `cmd/hub_diagnostics.go`; reads the sidecar through `state.OpenReadOnly`, no hub needed; no sidecar = no rows) | `window_days`, `rows` [{`step` (`read_applied`, `applied_saved`, `read_saved`, `event_read`, `nudge_saved`), `transport` (`cloudkit`, `relay`), `kind` (additive, #1992: '' = the all-kinds row, listed first for each step and transport, then one row per action kind), `p50_ms`, `p90_ms`, `samples`}] (nearest rank), `push_overflow_expired` |
 | `hub unlink <device>` | `device_id`, `unlinked` |
 | `hub allow <device> typing\|permissions\|start_sessions [--revoke]` | `device_id`, `grant`, `allowed` |
 | `hub name <name>` | `name` |
 | `hub enable` / `hub disable` | `enabled` |
-| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request}` (#2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
+| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request, typing_requested}` (#2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
 | `hub desktop heartbeat` (darwin only) | `desktop_at` (the socket op's answer also carries `phone_contact_at`, RFC 3339, when a hub runs and a phone was ever in touch: this run's last admitted phone contact (an action past the gates, or a linked phone's device record at its `seen_at`, never later than now; a refused action or an unlink is none), else `hub_meta.phone_contact_at` stored each daemon cycle — Desktop's keep-awake input, Task 23) |
 | `hub recordings on\|off` (owner; `on` refused "this host has no transcriber" before any Desktop heartbeat — with `--json` the refusal is exit 0 with `stored: false` and `error: no_transcriber`) | `recordings`, `stored`, `error` (refusals only) |
 | `hub recording claim --upload <id>` (a failed job claims again for the owner's Retry; `done` and `hub_moved` never) | `upload_id`, `audio_path`, `status` |
@@ -156,10 +156,15 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00020_running_actions` (#2572) — `running_actions(record_name, linked_at, device_id, action_id, kind, entity_id,
   action_seq, created_at)`, primary key (record name, link): a phone action running past its handler's deadline,
   its identity only (no params, no result), until its late echo is written.
-- `00021_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
+- `00021_device_facts` (#2865) — `devices.model`, `devices.app_version`, `devices.last_contact_at` (REAL, NULL = never) and
+  `pending_devices.app_version`. Model and version are written at link (the pending row carries the hello's) and
+  refreshed by the phone's device record (an empty value keeps the stored one); `Store.SavePhoneContacts(hubWide,
+  devices)` writes each phone's `last_contact_at` (never moving it back) with `hub_meta`'s hub-wide contact each daemon
+  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants.
+- `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
 
-New columns hold ids, counters, timestamps and error classes only; envelopes stay sealed. The only plaintext the
+New columns hold ids, counters, timestamps and error classes only, except 00021's `devices.model`, `devices.app_version` and `pending_devices.app_version`: unsealed TEXT device labels the phone's hello and record carry (payload content stays sealed). The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
 baseline's own columns, checked by the canary test.
 
@@ -845,9 +850,9 @@ re-checked in its Task 0; the plan's Global Constraints, Decisions and Known lim
   kind 7) and the runtime re-reads the account state. `relayhealth.go` `apnsFailures` builds `status.json`'s
   `apns_failures` from that read (the time rounded down to the minute); a change fires the Desktop `status` watch event.
   `accepted` in `alert_pushes` still means only that the relay took the push. An older relay sends no such control and
-  no field: the map stays empty and nothing is shown. `devices.notifications_off` (hubstate migration 00021) is written
+  no field: the map stays empty and nothing is shown. `devices.notifications_off` (hubstate migration 00022) is written
   only from the phone's `device` record (`link/device_record.go`); a flip fires the same watch event. A hub that has not
-  migrated to 00021 reads it as 0.
+  migrated to 00022 reads it as 0.
   `apns_failure_at` can be "" while `apns_failure` is set (the relay sent no time: `push_failure_at` 0); the Desktop then
   drops " since …". A refusal clears when Apple accepts the next alert push for that phone: the relay stores an empty
   failure and sends `PUSH_HEALTH_CHANGED`, and the hub rebuilds `apns_failures` on each account-state read, dropping
@@ -1010,6 +1015,29 @@ The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features
 - **Exactly once.** `actions.KindOptions.NonIdempotentFor` decides per action from its params: `inbox_act` claims approve, retry, every press and Run Now begun before the handler (`inboxfeed.ActIdempotent`), so a hub stopped mid-apply answers `outcome_unknown` and never runs them again; a guarded verb is dispatched again after a restart and the tower's ledger answers its stored result. The table is pinned in `hub_contract_cases.json` (`inbox_act_idempotency`, read by Go and the Kit).
 - **Background applies.** A phone approve answers `applying` after the decision; the tool runs on the daemon's `towerBackground` (`ActDeps.Background`), which the daemon waits for, at most 30 s, after the hub and the socket stopped and before the database closes.
 
+## Watchman from the phone: `watchman_act` (2026-12-10, #2730)
+
+One action kind carries Watchman's tower commands (`handlers/watchman_act.go`): params `{command, params}`, `params` being
+the command's generated request. `watchmanCommands` is a closed table command → grant (`permissions` or `chat`) and
+idempotency; `watchman.settings_set` and `watchman.merged` are in it, both `permissions` and idempotent, and a new command
+is one more row. The handler reads the device row at each call and passes the grants it holds in `tower.Origin.Grants`.
+The console chat's taps (#2811, orchestrator spec §6.6) are four more rows: `orchestrator.undo` and `orchestrator.confirm`
+need `permissions`, `orchestrator.clear` and `orchestrator.now_refresh` need `chat`; only `clear` is idempotent, so a hub
+stopped before the outcome of `undo`, `confirm` or `now_refresh` answers `outcome_unknown` instead of running it again.
+
+- **Refusals**, nothing written: a missing grant `device_not_allowed`; an unreadable device row `write_failed`; a command
+  outside the table, no tower or `MobileSync` `off` `not_supported`; unreadable params `invalid_params`. The tower's own
+  refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind for the `watchman.*`
+  rows; any policy but `allowed` refuses an `orchestrator.*` row `not_supported` (the chat on the phone is off).
+- **No result when applied.** The processor repeats a stored outcome without asking the handler, so after a revoke it would
+  still hand out what the result held (`prev`, the old goal).
+- **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`
+  instead of overriding a newer choice made on the Mac. The phone stops waiting after the same time
+  (`WatchmanSettingsModel.answerWindow`; change both together) and withdraws the action from its outbox if it can. A Retry
+  is a new action dated at its tap. The age is counted from the phone's clock, which may run `MaxClockSkew` (300 s) ahead:
+  a save that could not be withdrawn (already sent, or sent without ordered actions) can still be applied up to that long
+  after the phone gave up.
+
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 
 - **The log names the reason.** A failed publish cycle, a kind's source read, a phone's mailbox read and the relay readers sync log a
@@ -1035,6 +1063,22 @@ The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
+- **Heartbeat copy** (board #2771). The data zone's `heartbeat` is saved last in a long log, so a phone coming back
+  after a night reads it at the tail of its pull. After each saved restamp (`kind == heartbeat`, payload changed) the
+  publisher's `OnSaved` (composed in `runtime.go`, `onSavedWith`; the session chat's callback still runs first) calls
+  `HeartbeatCopier.Notify(stamp)` with `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`. `Notify` never
+  blocks (it runs under the publisher's cycle lock; a pending notify absorbs the next and the newest stamp wins).
+  `HeartbeatCopier.Run`, one goroutine on the hub's context, calls `Processor.CopyHeartbeat`: for every linked relay
+  phone it seals one record, plain name `heartbeat`, kind `heartbeat`, payload `wire.HeartbeatStamp`
+  (`{"updated_at": …}`), hub → phone in the epoch the phone is known to open (`Config.HeldEpoch`), and saves it into
+  that phone's mailbox as an upsert (`ExpectNone`: one live record per mailbox), one bounded save per phone
+  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped, and so is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the relay route: a paused or
+  standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy. The copy is never the truth: a failed
+  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free) and does not stop the
+  other phones: the written ones stand, and only the failed ones wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
+  copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
+  [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
+  `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
 
 ## Live link (2026-11-18, #1992)
 
@@ -1091,17 +1135,166 @@ report milestones of `session_timeline` — still follow the state change's `sig
 
 The phone's Tune sheet runs on the Mac panel's embedded path, not on the chat engine: each turn is one composed `watchtower ai query --events v2 --persist --compose inbox_tuning` child ([tuning-chat.md](tuning-chat.md) "Turns compose in Go"), which takes the conversation's turn lock and writes every row of its turn. The hub only spawns it, reads its start from its events and can stop it; it is no engine session, so CHAT-03 does not count it.
 
-- **Kinds** (`internal/hub/actions/handlers/tune.go`, `tuneKinds`, kept apart from `chatKinds`: `relay_ops.json` and the engine's op lists do not cover them), each behind `chatGate` (chat on, the device's chat grant), and acting only on an `inbox_tuning` conversation (any other is `not_found`):
+- **Kinds** (`internal/hub/actions/handlers/tune.go`, `tuneKinds`, kept apart from `chatKinds`: `relay_ops.json` and the engine's op lists do not cover them), each behind `chatGate` (chat on, the device's chat grant), and acting only on an `inbox_tuning` or, but for `tune_start`, a `watchman_goal` conversation (`chatstore.ComposedContextTypes`; any other is `not_found`; the second is in "Watchman from the phone" below):
   - `tune_start {folder_id, new, client_key}`: with `new` false the newest Tune chat of any folder (the Mac panel's rule), else (or with none) a new one in `folder_id` through the tower's `chat.new` as the hub. A repeated `client_key` answers the first id: a reuse answer is kept in the hub's memory (`tuneStarts`) until the hub restarts, and only a creation goes through the tower, whose ledger keeps the `chat.new` answer by request id. Result `{conversation_id}`.
   - `tune_turn {conversation_id, text, client_key}`: turn id `hub-<client_key>` (a UUID-like token of at most 64 bytes). The answer waits for the child's start, judged by its events, never its exit status: `started` is the turn; without it the turn id is looked up first (a child can die after its start commit), so a row there is the turn (`already: true` when the child said `turn_exists` or busy); only with no row does the reason decide (`conversation_busy`, `not_found`, else `write_failed`). A resend while the same turn's child still runs never starts a second one (`ErrTuneTurnRunning`: `already: true`, else `outcome_unknown` "still starting"). Result `{conversation_id, turn_id, owner_message_id, already}`.
   - `tune_cancel {conversation_id, turn_id}`: SIGTERM to the hub's own child of that turn, only from the phone that sent it (its reply ends partial). A reply the Mac runs is "This reply runs on the Mac — stop it there", another phone's "This reply was started from another phone — stop it there" (both `not_permitted`); a turn no longer holding the conversation is `already: true`. A Stop that lands while the child is still forking is held and sent right after the fork: `already: false` when delivered, `already: true` when the child had already ended (or never forked), `outcome_unknown` when the signal failed. A child is signalled at most once, whoever stops it (the phone, the hub's stop, a stop during the fork).
   - `tune_feed_request {conversation_id, purpose open|prefetch}`: watches the chat's `tune_feed` record as `chat_feed_request` watches a chat (its own `TuneWatches`).
 - **Runner** (`internal/hub/tune_runner.go`, `hub.Options.Tune`, set by `cmd/sync.go` with the daemon's own binary, `--config` and resolved workspace; the database is the hub's). `TuneArgv` passes the text on stdin only (CHAT-04, `TestChat04_TuneTurnArgvCarriesNoContent`), `--owner-instructions`, `--purpose inbox_tune.chat`, and mounts the Tune tools (`--tools chat --surface inbox_tuning --context-type inbox_tuning --context-id <folder>`) only on a provider the registry runs as a CLI child (`providers.RunsChild`), else the turn is draft-only (AGENT-04, `TestTuneTurn_DraftOnlyOnARuntimeBProvider`, `TestTuneRunner_ToolTurnPassesTheRealBindingCheck`). The child is an owner call (BGAI-02, `TestBGAI02_TuneChildIsOwner`) in its own process group (a hub crash leaves it running to its end). At most 2 children run (`maxTuneChildren`: "Your Mac is answering two Tune chats — try again in a moment"); children are keyed by (conversation, turn). The hub's stop sends SIGTERM to every child and waits for their readers; a stopping hub starts none ("Your Mac is stopping Inbox Tune right now — try again in a moment"). A hub with chat but no runner answers `not_supported` ("Inbox Tune can't run on your Mac right now"). LLMUSAGE-01: `hub.(*tuneRunner).command` is in `knownNonLLMExec`.
-- **`tune_feed-<conversation>` record** (`internal/hub/slices/sources/tune_feed.go`): `{feed, running, stoppable, turn_id, started_by, proposals, notice, more}` — the feed in `chat_feed`'s shape with full parts, `running` while the turn lock is held by any process, `stoppable`/`turn_id`/`started_by` while a turn of the hub's own runs (only that phone shows Stop; a phone reopening mid-reply can stop it), the conversation's proposals (at most 50), the hub child's last `save_error` line (at most 2 000 bytes) and `more`. Capped at `MaxChatFeedBytes`. It is a database kind through `agent_actions` (every commit of another process republishes it: a Mac turn's rows, a decision), nudged on the child's events at most once a second and always on its exit; it is dropped with the chat kinds; the chat timer follows Tune watches and lock states (a `kill -9`'d child frees the lock with no commit). Published only while chat is on and a phone holds the chat grant (`AnyChatPhone`); a gone or non-Tune conversation is never published. A data kind of the sealer (`secure/record.go` `dataKinds`), sealed with the one data key every phone shares.
+- **`tune_feed-<conversation>` record** (`internal/hub/slices/sources/tune_feed.go`): `{feed, running, stoppable, turn_id, started_by, proposals, notice, more}` — the feed in `chat_feed`'s shape with full parts, `running` while the turn lock is held by any process, `stoppable`/`turn_id`/`started_by` while a turn of the hub's own runs (only that phone shows Stop; a phone reopening mid-reply can stop it), the conversation's proposals (at most 50; the newest 10 pending carry their Needs approval `card`), the hub child's last `save_error` line (at most 2 000 bytes) and `more`. Capped at `MaxChatFeedBytes`. It is a database kind through `agent_actions` (every commit of another process republishes it: a Mac turn's rows, a decision), nudged on the child's events at most once a second and always on its exit; it is dropped with the chat kinds; the chat timer follows Tune watches and lock states (a `kill -9`'d child frees the lock with no commit). Published only while chat is on and a phone holds the chat grant (`AnyChatPhone`); a gone or non-Tune conversation is never published. A data kind of the sealer (`secure/record.go` `dataKinds`), sealed with the one data key every phone shares.
 - **Heartbeat** `capabilities.inbox_tune`: `on` from a hub that serves the Tune kinds while chat is on; absent otherwise and from an older hub, which answers the kinds as unknown. The phone shows Tune only with it.
 - **LIVE-01.** The hub's Tune readers (`tuneChatFolder`, `newestTuneChat`, `tuneTurnOwner`, `chatengine` `tuneWindowTx`/`tuneProposalsTx`) join `displayOnlyReadersAt` beside the composed turn's (Tune chats carry no Slack connector).
 - **v1 limits.** Each device stops only its own turns; no push for a reply that ends after the sheet closed; per-device revoke as in the main chat (one data key, records publish while any phone holds `chat`, actions gated per device). See [tuning-chat.md](tuning-chat.md) "v1 limits".
 - Fixtures: `WatchtowerKit/Tests/Fixtures/chat/tune.json`, read by the hub's `TestTuneKinds_MatchTheKitFixture` / `TestTuneFeed_PayloadMatchesTheKitFixture` and the phone's `TuneWireTests`.
+
+## Watchman from the phone (2026-12-10, #2732)
+
+The phone hands a session to Watchman, takes it back and writes its goal. The writes are `internal/watchmangoal`'s, the
+ones the CLI and the Mac use, with origin `owner_phone` (`armed_by` `phone`); the sidecar, the git hooks and the
+daemon's wake-up follow the commit through `watchmanact.SyncArming`. `cmd/sync.go` (`phoneWatchmanDeps`) gives the hub
+its `Options.Watchman`; without it every kind is `not_supported`.
+
+- **`watchman_session-<session>` record** (`internal/hub/slices/sources/watchman_session.go`), one per unfinished
+  session of the `terminal_session` window, handed over or not: `{session_id, target_id, armed, since, armed_by,
+  armed_target_id, instruction, goal{target_id, text, revision, reached_at, criteria[{id, text, verdict, why,
+  evidence, history[{at, verdict, why, by, drafted_from}]}], drafted_from, decisions[{item_id, message_id, session_id,
+  kind, outcome, question, choice, decided_at, feedback, feedback_text, judgeable}]}, merging{value, source},
+  reviews{design, spec, plan}, reviews_hint, progress, journal}`. Each `reviews`
+  entry is `{value, source, pre_fill}` (`value` `me` or `watchman`, `source` `project` or `default`, `pre_fill` what the
+  sheet starts from while the project has no row); `reviews_hint` says where the pre-fill comes from, `""` when the
+  project stored all three. `target_id` (0 = none) and the goal's `revision` (0 = no goal) go back
+  in the actions. `armed_target_id` is set when the session is armed only through a target, which the phone cannot take
+  back. `instruction` is the session's own text, absent when empty. `reached_at` is set once every criterion was met and
+  goes away with the next goal edit (`TestWatchmanSessionSlice_PublishesOnInstructionChange`, `_GoalReached`).
+- **The goal's detail** (#2732 Task 10b, `watchmangoal.HistoryTx`, `DecisionsTx`; nothing new is stored). A criterion's
+  `history` is its `watchman_criterion_events`, oldest first, the first and the newest 19 kept. `drafted_from` (on the
+  goal and on an `owner_edit` history row) is the target the hand-over's draft came from, written as that event's
+  evidence `{kind: "target", label: "drafted"}` only for a new goal (`SetRequest.DraftedFrom`, the hand-over's
+  `drafted_from` param); 0 or absent = typed, or an older tower. `decisions` are the newest 40 decision lines of the
+  goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement, `correction_sent_at` (a correction that reached a session) and `correction_problem`
+  (why the Mac's courier did not send it, absent once sent or from an older Mac); `judgeable` is
+  the Desktop's own predicate (`db.WatchmanTwinDecisionSQL`). A line whose item is gone is left out. An older tower
+  sends none of them; the phone then shows no History, tag or buttons.
+- **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
+  not armed): `{target_id, met, total, merged, tasks, running, rounds_today, decisions, corrections, items[{target_id,
+  title, stage, blocked, snoozed_until, now, changed_at, session_id, rounds[{start, end, sent_back}], serves,
+  changes{pr, pr_state, branch, additions, deletions, commits}}], timeline[{at, kind, text, ref}]}`. `serves` is the
+  criteria (ids, goal order) whose judge evidence names the task, its review rounds or their head commits, in the
+  current verdict or a past judge event; `changes` is the PR cache (`workbench_pr_states`) and the newest 5 round
+  heads. File and test counts are not stored, so the phone does not show them (`progress_changes.go`). It holds times and no spans, so time alone republishes nothing. At most 60 `items` (merged ones
+  leave first; `tasks` is the whole count), the newest 10 rounds of each and 50 events.
+  A guard denial in the timeline is its limit and the tool's name, never the command.
+- **`progress` reads are bounded** because they run under the publish cycle's lock. A build reads once per (workbench,
+  target), whatever number of sessions is on it; a session with no target has its own read. A target with an armed
+  session is read on every build, so its change goes out at once; any other at most once in 30 s, so there `progress`
+  can be older than the record's `goal`, and with no commit it stays so until the next cycle
+  (`TestWatchmanSessionSlice_ReadsProgressOncePerTarget`, `_BoundsTheReadsOfUnarmedProgress`). A failed read leaves
+  `progress` out of that target's records only, and is logged once until a read succeeds.
+- **`now` is bounded** because one read is a `git worktree list` and a transcript's tail, and almost every commit builds
+  the slice. Only a build reads, only for a task whose agent works and while a phone is linked: each agent at most once
+  in 30 s (at once after a move to another target), at most 10 in a build and none started after 1 s; between reads the
+  last answer stands (`TestWatchmanSessionSlice_BoundsTheActivityReads`). With no commit `now` stays as it was until the
+  next cycle. The phone gets what the Watchman chat's prompt gets (`ActivityFunc.Redacted`): the call's redacted detail
+  or the tool's name, never a shell command. An unreadable transcript is an empty `now`, and the record goes out.
+- **Kinds** (`internal/hub/actions/handlers/watchman.go`):
+
+  | Kind | Entity, params | Grant | Result |
+  |---|---|---|---|
+  | `watchman_hand_over` | session; `target_id`, `goal`, `criteria`, `revision`, optional `instruction`, `auto_merge`, `reviews` (`{design, spec, plan}` of `me`/`watchman`, the choices the project lacks), `only_armed`, `drafted_from`, `drafted_criteria` (string list: the criteria the draft wrote; absent or null marks every new criterion drafted, a non-list is `invalid_params`) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_goal_edit` | session; `target_id`, `goal`, `criteria`, `revision`, optional `auto_merge`, optional `drafted_from` (as on a hand-over: a legacy session's first goal drafted from its target), optional `drafted_criteria` (as on a hand-over) | `permissions` | `target_id`, `target_created`, `revision`, `warning` |
+  | `watchman_instruction_edit` | session; `instruction` (empty clears it) | `permissions` | none |
+  | `watchman_take_back` | session | none | `taken_at`, `warning` |
+  | `watchman_undo_take_back` | session; `taken_at` | `permissions` | `warning` |
+  | `watchman_goal_set` | target; `goal`, `criteria`, `revision` | `typing` | `revision` |
+  | `watchman_goal_draft` | session | none | `target_id`, `goal`, `criteria`; writes nothing |
+  | `watchman_chat_start` | session; `target_id` | `chat` | `conversation_id` |
+  | `watchman_feedback` | `watchman_item-<id>`; `verdict` (`ok`/`corrected`), `text` (the correction) | `permissions` | `feedback`, `feedback_text` |
+
+- **`watchman_feedback`** (Task 10b) is the phone's **OK** / **Correct…** on a decision line: `db.WatchmanItemFeedback`,
+  the compare-and-set the Desktop's `WatchmanFeedbackQueries` runs (same predicate, `TestWatchmanItemFeedback_SamePredicateAsTheDesktop`),
+  so the first judgement wins wherever it was made. The same judgement again is `applied` (a replay after a lost echo);
+  another one stored is `conflict` / `judged` ("You already judged this decision"); an item that is not a finished
+  twin decision is `conflict` / `not_judgeable`; a gone item `not_found`; a blank correction `invalid_params`. It nudges
+  `watchman_session`, is idempotent (not claimed begun) and waits queued while the Mac sleeps. A correction from the
+  phone is only stored here, with the sending device in `feedback_device` (00229; '' for the Mac's journal). The Mac
+  app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
+  phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
+  (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or
+  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."); with neither the phone says only
+  "Saved. Your tower sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
+  and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
+
+- **`only_armed`** is an edit of a session Watchman has (its instruction, or the first goal of one armed without it): a
+  session taken back meanwhile is `conflict` / `taken_back` and nothing is written, so an edit never hands over again
+  (`TestHubWatchmanHandOver_OnlyArmed`). An edit of an existing goal is `watchman_goal_set`, which arms nothing.
+  The phone no longer sends it: a tower that predates the flag would read it as a hand-over and arm the session
+  again. It sends **`watchman_goal_edit`** (the first goal of a session armed without one; `HandOver` with
+  `OnlyArmed`, an `instruction` param is `invalid_params`, `TestHubWatchmanGoalEdit_NeverArms`) and
+  **`watchman_instruction_edit`** (`watchmangoal.SetSessionInstruction`: the session's instruction row only, under the
+  session's own arming in the same transaction; the goal, its revision, `reached_at` and `judge_due_at` stay,
+  `TestHubWatchmanInstructionEdit_LeavesTheGoal`). An older tower refuses both as unknown kinds, so nothing arms.
+  The instruction is last-writer-wins; the goal edit is refused `stale` on an old revision. Both edits are claimed
+  begun (`NonIdempotentKinds`): one cut off mid-apply is `outcome_unknown`, never replayed over a newer edit from the
+  Mac or the terminal (`TestWatchmanActions_Replay`).
+- **Draft** is one model call the owner asked for (at most 90 s; past the 30 s deadline it is `held`). It fails with
+  "Couldn't draft — write them yourself"; a process stop in the middle is `outcome_unknown`, and the phone asks again.
+- **The Watchman chat** is the `watchman_goal` conversation of the goal the record shows
+  (`watchmangoal.ShownGoalTarget`: the session's target, or the armed ancestor whose goal covers it, or the nearest goal once reached), the Mac's own.
+  `watchman_chat_start` opens it (`conflict` / `stale` when the shown goal is another target's by now,
+  `TestHubWatchmanChat_StartsTheShownGoalsChat`); the record's `progress` is that goal's too; from there it is
+  the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs
+  `--compose watchman_goal --tools chat --surface watchman` bound to the target, so it has the surface's three tools and
+  nothing else, and no `--purpose` (`composedChats` in `tune_runner.go`, `TestTuneRunner_WatchmanTurnArgv`,
+  `TestTuneRunner_WatchmanTurnMountsItsSurface`). A resend with the
+  same `client_key` is the same turn, after a hub restart too (`TestHubWatchmanChat_RetrySameClientKeyOneTurn`).
+- **The chat's cards.** `tune_feed` lists the conversation's proposals, and the card itself is the Inbox's
+  (`a<action id>`). Each of the newest 10 pending proposals also carries that card (`card`, the Go `inbox.Card` JSON
+  as a string, `folder_id` 0; `inboxfeed.ProposalCards`), so the phone can answer it before its `inbox_card` record
+  arrives: `tune_feed` publishes ahead of the Inbox kinds (#2985). Only a row Needs approval shows
+  (`db.AwaitingOwnerClause`), clipped as the phone's Inbox clips it. Past the budget the cards are dropped first, oldest
+  first, before any of the chat (`TestTuneFeed_PendingProposalCarriesItsCard`, `_CardsDropBeforeTheChat`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
+  the digest of the args the owner saw, and for `watchman_agent_line` the daemon that can type it. While its Watchman
+  worker does not run, the approve is refused with that sentence and the card stays
+  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatApproveNeedsItsOwnDigest`,
+  `TestInboxAct_WatchmanLineNeedsDelivery`).
+- **Grants** are read when the action is applied, not when it was sent, and again right before the write, after the
+  slow preparation (the learning estimate, the worktree lookups): a grant taken away, or a phone unlinked or linked
+  anew, in between refuses it `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`,
+  `TestWatchmanActGrant`, `TestHubWatchman_GrantReadAgainBeforeWrite`). An ordinary hub
+  restart keeps the sidecar open (the supervisor owns it), so a held hand-over may still finish, after the same second
+  read. Once the supervisor has stopped the grant cannot be read, and the action is `write_failed`.
+- **Refusals.** `conflict` names its cause in `result.code`: `stale` (the goal or the session's target changed since
+  the phone read them, or the undo names an older Take back), `finished`, `not_agent`, `too_late`, `already_armed`,
+  `through_target`, `taken_back` (below), `merge_unset` (a new hand-over while the project has not chosen who
+  merges and the request brings no `auto_merge`), `reviews_unset` (a new hand-over while the project has not chosen who
+  approves the design, the spec and the plan, and `reviews` does not bring the missing ones), `reviews_changed` (a
+  choice sent differs from one stored since the phone read it: read again; WATCHMAN-09). A refused hand-over
+  writes nothing, the first-time turn-on of Watchman included.
+- **After the commit.** A sidecar or git hook failure does not undo a hand-over: the echo is `applied` with a
+  `warning` sentence, and the daemon's upkeep repairs both at its next cycle, as it does when the hub stops between
+  the commit and the effects (`TestHubWatchmanHandOver_WarnsWhenEffectsFail`). The effects cover every armed session;
+  the hook warnings are only those of the session acted on (`SyncResult.Hooks`,
+  `TestHubWatchmanHandOver_WarnsOnlyAboutItsOwnHooks`). A folder outside any git repository needs no hooks; one whose
+  checkout git cannot inspect counts as failed. Work that outlives the 30 s deadline is `held`, then echoed late.
+- **Undo names its Take back.** `taken_at` in the Take back's result goes back in the undo as it is; a newer Take back
+  (the Mac's) is `stale` and stays. A Take back that found nothing to take back has no `taken_at`, so no undo.
+- **A Take back supersedes what the hub accepted before it.** A hand-over or an undo still preparing (past its deadline
+  too) does not arm a session taken back since: it ends `conflict` / `taken_back` and writes nothing, also when that
+  Take back found nothing armed. `Running.takeBacks` counts the Take backs per session; a hand-over remembers the count
+  it was accepted at and compares it inside its `BEGIN IMMEDIATE` transaction. A Take back counts itself before it asks
+  for the write lock, so either the check sees it, or it waits for the hand-over's commit and removes the row. The
+  count is per process, as the late work is: it outlives a hub restarted in the process, and after a process stop
+  nothing held is left to arm (`TestHubWatchmanTakeBack_Supersedes*`, `TestHubWatchmanTakeBack_RacesHandOver`). A Take back on
+  the Mac or in the CLI does not raise the count: there `HandOver` compares the arming it read when it began with the
+  one in its transaction, so a session armed then and taken back since is `taken_back` too
+  (`TestHubWatchmanHandOver_TakenBackElsewhere`). One made before that first read is not seen.
+- **Replay** (`TestWatchmanActions_Replay`). A second delivery gets the stored echo. A hub that stopped before the
+  outcome was stored answers a hand-over, an undo and a goal `outcome_unknown` and never runs them again; it runs a
+  Take back again, which ends in the same state and keeps the first undo copy. A hand-over and an undo older than 24 h
+  expire (`sessionRequestKinds`); a Take back and a goal live the usual 7 days.
+- **Races.** The Mac, the CLI and the phone write the same rows in `BEGIN IMMEDIATE` transactions. For a goal the first
+  writer wins and the later one is `stale`; for arming the last one wins, and a Take back is never refused as stale.
+
 ## Every failed echo carries a sentence (2026-12-02, #2570)
 
 A failed or expired echo always carries a message the phone can show as it is: a handler's empty message becomes
@@ -1144,7 +1337,7 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
 - **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through
   `withLateOutcome`: when their work outlasts the handlers' 30 s `DefaultTimeout` (a start placing a worktree and
   waiting for its launch check, a write waiting on the database lock) the phone is answered `held` with no reason
-  (the Kit leaves the row as it was: a start stays on "Mac picked it up"), the work runs on, and its own outcome —
+  (the Kit leaves the row as it was: a start stays on "Starting <agent>"), the work runs on, and its own outcome —
   `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
   replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
   Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a

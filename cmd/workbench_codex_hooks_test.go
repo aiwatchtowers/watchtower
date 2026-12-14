@@ -80,7 +80,8 @@ func runCodexState(t *testing.T, stdin string) {
 
 func runCodexStop(t *testing.T, stdin string) (stdout, stderr string) {
 	t.Helper()
-	return runCodexHook(t, stdin, "check", "--agent", "codex", "--stop-hook")
+	useAskGuardGen(t, &stubAskGuardGen{reply: verdictJSON("none")})
+	return runCodexAskStop(t, stdin)
 }
 
 func runCodexBriefHook(t *testing.T, stdin string) string {
@@ -672,6 +673,62 @@ func runCodexAskStop(t *testing.T, stdin string) (stdout, stderr string) {
 func runCodexAskTool(t *testing.T, stdin string) (stdout, stderr string) {
 	t.Helper()
 	return runCodexHook(t, stdin, "ask-guard", "--agent", "codex", "--pre-tool-use")
+}
+
+// A block continues this same Codex turn: UserPromptSubmit does not fire
+// again, and the next model step may produce no tool event at all.
+func TestCodexInstalledStopHooksKeepAnAskGuardContinuationWorking(t *testing.T) {
+	database, _, row := codexRowFixture(t, codexTUISession)
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+	stepClock(t)
+	runCodexState(t, string(codexHookFixture(t, "user_prompt_submit")))
+	stop := codexPayload(t, "stop", map[string]any{"last_assistant_message": e1Message})
+	// A run launched before the update can still invoke the retired check
+	// immediately before or after the combined handler.
+	legacy := func() {
+		out, errOut := runCodexHook(t, stop, "check", "--agent", "codex", "--stop-hook")
+		require.Empty(t, out)
+		require.Empty(t, errOut)
+		assert.Equal(t, agentStateWorking, storedAgentState(t, database, row))
+	}
+	legacy()
+	var blocked bool
+	for _, hook := range sessionagent.MustFor(agentkind.Codex).HookSpecs() {
+		if hook.Event != "Stop" {
+			continue
+		}
+		args := strings.Fields(strings.TrimPrefix(hook.Subcommand, "workbench "))
+		out, errOut := runCodexHook(t, stop, args...)
+		require.Empty(t, errOut)
+		if out != "" {
+			assert.Equal(t, guardBlock(t, askGuardReasonAway), out)
+			blocked = true
+		}
+	}
+	require.True(t, blocked)
+	assert.Equal(t, agentStateWorking, storedAgentState(t, database, row))
+	legacy()
+
+	// Codex retries Stop with this flag, still without submitting a prompt.
+	out, errOut := runCodexHook(t, codexPayload(t, "stop", map[string]any{"stop_hook_active": true}),
+		"ask-guard", "--agent", "codex", "--stop")
+	require.Empty(t, errOut)
+	assert.Empty(t, out)
+	assert.Equal(t, agentStateWaiting, storedAgentState(t, database, row))
+}
+
+func TestCodexCombinedStopKeepsDriftBlockWhenClassifierFails(t *testing.T) {
+	database := writeActionsConfig(t)
+	pid, _ := driftWorkbench(t, database, driftRepo(t), "merged")
+	row := codexRowIn(t, database, pid, codexTUISession)
+	runCodexState(t, string(codexHookFixture(t, "user_prompt_submit")))
+	useAskGuardGen(t, &stubAskGuardGen{boom: true})
+
+	out, errOut := runCodexHook(t, string(codexHookFixture(t, "stop")),
+		"ask-guard", "--agent", "codex", "--stop")
+	assert.Contains(t, out, `"decision":"block"`)
+	assert.Contains(t, errOut, "ask guard skipped: boom")
+	assert.Equal(t, agentStateWorking, storedAgentState(t, database, row))
 }
 
 func TestProj13_CodexAskGuardStopUsesLastAssistantMessage(t *testing.T) {

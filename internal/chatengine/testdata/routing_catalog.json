@@ -7,7 +7,8 @@
       "images": true,
       "pdfs": true,
       "read_folder": true,
-      "claude_ai_tools": true
+      "claude_ai_tools": true,
+      "chat_gate": true
     },
     {
       "id": "codex",
@@ -16,7 +17,8 @@
       "images": true,
       "pdfs": false,
       "read_folder": true,
-      "claude_ai_tools": false
+      "claude_ai_tools": false,
+      "chat_gate": false
     }
   ],
   "status": {

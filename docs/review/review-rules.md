@@ -125,13 +125,12 @@ the user guide (`docs/guide/`) may use for it ("secretary" survives only in stab
 used to be encoded as two personas is now encoded as per-surface capability contracts, and those
 contracts did NOT move:
 
-- **Draft-only surfaces** (the meeting Discuss chat, memory surfaces; the track and idea Discuss
-  chats sit here too until someone deliberately builds them an action path): the assistant
-  discusses and drafts but never acts on the world. On the meeting chat the intent-draft contract
-  applies — the owner states WHAT to say, the assistant renders it in the owner's voice, adds
-  nothing unstated, never posts anywhere (Copy only); track/idea chats are plain discussion with
-  the same no-actions rule. The only writes are learning side-effects (belief evidence, learned
-  rules), never actions.
+- **Draft-only surfaces** (the Setup assistant and other memory surfaces; since the chat
+  workbench parity spec, 2026-12-03 D2, the meeting, track, idea, "Not clear?", spec review
+  thread, reviewer and code question chats are action surfaces on `main`, AGENT-04 — a folder turn
+  of theirs on a provider without the chat gate, codex, stays tool-free): the assistant
+  discusses and drafts but never acts on the world. The only writes are learning side-effects
+  (belief evidence, learned rules), never actions.
 - **Action surfaces** (target/task chat, setup panels): the assistant acts on local state, but
   ONLY through the proposal→Approve gate — nothing is written until the owner approves
   (execute-mode directives ride the same single-writer executor, per TGT-BRIEF-03), or through
@@ -143,6 +142,14 @@ inherit one by copying a sibling VM. A change that gives a draft-only surface an
 capability must route it through the proposal/approval mechanism, not grant direct writes —
 flag it for owner review. A draft-only surface that mutates data, or new UI text calling the
 assistant a "secretary", is the tell. [5/6]
+
+### Scrolling
+
+- A scroll view that opens at its bottom (a chat, a feed, a log) uses `.bottomAnchoredScroll()` from ChatUI, never
+  `.defaultScrollAnchor(.bottom)`: the plain anchor's initial-offset role stays live after the open and makes each
+  scroll step of a lazy stack about four times dearer (`ChatFeedScrollCostTests`). A `ForEach` in a lazy stack yields
+  one view per element: an element that yields a varying number of views (an `if` beside the row) makes the stack
+  build rows off screen on every step. (#2997) [4]
 
 ### Tests
 

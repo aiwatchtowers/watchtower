@@ -23,7 +23,6 @@ extension CompanySetupWizardModel {
         switch step {
         case .services: "Services"
         case let .vendor(v): CompanyVendorGuide.name(v)
-        case .denyList: "Link deny list"
         case .publish: "Publish"
         }
     }
@@ -278,9 +277,9 @@ extension CompanySetupWizardModel {
         }
     }
 
-    /// A refusal of Watchtower's own after the sign-in (Google's `account_gone`,
-    /// not a vendor verdict): the account was not connected; the reason is the
-    /// CLI's message.
+    /// A refusal of Watchtower's own after the sign-in
+    /// (`CompanyCheckResult.isWatchtowerRefusal`, not a vendor verdict): the
+    /// account was not connected; the reason is the CLI's message.
     static func notRecordedLine(_ message: String) -> String {
         "The sign-in was not saved to your account: \(message)."
     }
@@ -334,15 +333,6 @@ extension CompanySetupWizardModel {
     static func forcedLine(_ company: String) -> String {
         "Your organization sets \(company)'s apps on this Mac; what you set up here is used once the profile is removed."
     }
-
-    // MARK: Deny list (§2.9)
-
-    package static let denyBody = "Watchtower never opens links to these hosts — your intranet and internal tools. "
-        + "Colleagues cannot remove them; their own settings can only add more."
-    package static let addHostLabel = "Add a host"
-    package static let addTitle = "Add"
-    package static let removeTitle = "Remove"
-    package static let denyInvalid = "That is not a host name. Enter it like intranet.example.com, without https:// or a path."
 
     // MARK: Publish (§2.10)
 
@@ -407,14 +397,11 @@ extension CompanySetupWizardModel {
         return "Colleagues see “Connect \(name)?”." + source
     }
 
-    /// One line per supported service, then the deny list (§2.10).
+    /// One line per supported service (§2.10).
     package var publishSummary: [String] {
-        var lines = CompanyVendor.allCases.map { v in
+        CompanyVendor.allCases.map { v in
             isActive(v) ? summaryLine(v) : CompanyVendorGuide.notUsedLine(v, skipped: ticked.contains(v))
         }
-        let hosts = draft.denyHosts.count
-        lines.append("Link deny list · " + (hosts == 0 ? "none" : hosts == 1 ? "1 host" : "\(hosts) hosts"))
-        return lines
     }
 
     private func summaryLine(_ v: CompanyVendor) -> String {

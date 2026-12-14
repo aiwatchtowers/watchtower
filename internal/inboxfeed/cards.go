@@ -257,10 +257,11 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		ID: OutputCardID(o.ID), FolderID: folder, CardKind: api.CardArtifact,
 		Title: cardTitle(o), SourceLine: sourceLine(o), Preview: Preview(o.Body),
 		Stamp: formatStamp(stamp), Living: o.Living, Unread: unread, Priority: priority(o.Priority),
-		Waiting:    waiting,
-		Pinned:     s.waitingForMe.automationID != 0 && o.AutomationID == s.waitingForMe.automationID && waiting > 0,
-		Automation: &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
-		Blocks:     o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
+		Waiting:      waiting,
+		WaitingOlder: olderRows(refs, s.refState.waits, s.refState.older),
+		Pinned:       s.waitingForMe.automationID != 0 && o.AutomationID == s.waitingForMe.automationID && waiting > 0,
+		Automation:   &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
+		Blocks:       o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
 		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs, texts),
 	}
 	if len(c.Blocks) > MaxBlocksBytes {

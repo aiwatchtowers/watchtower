@@ -26,12 +26,14 @@ func refCardSeed(refs ...string) []string {
 }
 
 // refFacts are the facts of the one card the root lists, without the rows'
-// words (the tests below compare the other facts; the words have their own).
+// words and the records' stamps (the tests below compare the other facts;
+// the words and the stamps have their own).
 func refFacts(t *testing.T, seed []string) []api.RefFacts {
 	t.Helper()
 	facts := rowFacts(t, seed)
 	for i := range facts {
 		facts[i].Title, facts[i].Subtitle = "", ""
+		facts[i].Stamp, facts[i].Older = "", false
 	}
 	return facts
 }
@@ -156,6 +158,9 @@ func TestRefFacts_ClosedRowsStayInTheDocument(t *testing.T) {
 	want := fmt.Sprint([]api.RefFacts{{Kind: api.RefTrack, ID: 2, Title: "Row 0"},
 		{Kind: api.RefTrack, ID: 1, Open: true, Waits: true, Title: "Row 1"},
 		{Kind: api.RefReminder, ID: 1, Link: "https://slack.com/archives/C1/p1700000000000100", Title: "Row 3"}})
+	for i := range card.RefFacts {
+		card.RefFacts[i].Stamp, card.RefFacts[i].Older = "", false // pinned by TestFeed_RefFactsStampIsTheRecordsTime
+	}
 	if got := fmt.Sprint(card.RefFacts); got != want {
 		t.Errorf("facts %s, want %s", got, want)
 	}

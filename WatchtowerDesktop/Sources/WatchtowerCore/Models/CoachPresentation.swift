@@ -21,10 +21,23 @@ package enum CoachTrend: Equatable, Sendable {
         } else if previous == 0 {
             label = "\(arrow) · was 0"
         } else {
-            label = "\(arrow) \(Int((relative * 100).rounded()))% · was \(String(format: "%.1f", previous))"
+            label = "\(arrow) \(Int((relative * 100).rounded()))% · was \(previousText(previous))"
         }
         return delta < 0 ? .better(label) : .worse(label)
     }
+
+    /// One decimal, unless that rounds a non-zero value to "0.0" (a rate
+    /// such as 0.03): then two significant digits.
+    private static func previousText(_ previous: Double) -> String {
+        let oneDecimal = String(format: "%.1f", previous)
+        return oneDecimal == "0.0" ? String(format: "%.2g", previous) : oneDecimal
+    }
+}
+
+/// The Accepted edits row's dot. `notMeasured` has its own look (a hollow
+/// ring) so an edit the coach cannot count never reads as one with no effect.
+package enum CoachVerdictDot: Equatable, Sendable {
+    case works, noEffect, notMeasured, pending
 }
 
 package enum CoachDiffLine: Equatable, Sendable {
@@ -49,6 +62,15 @@ extension CoachProposal {
         return (open, accepted)
     }
 
+    /// The open proposal card's first chip: what the edit is judged on. A v2
+    /// row names its signal (`none`: "not measured"); a row filed before v2
+    /// keeps its workbench-wide metric.
+    package var movesChip: String {
+        if signal.isEmpty { return "moves: \(Self.metricLabel(metric))" }
+        if signal == "none" { return "not measured" }
+        return "moves: \(signalLabel)"
+    }
+
     /// The Accepted edits row's state. A repository file (§4.3a) is measured
     /// from its commit (`measure_from`): until then it waits for the commit,
     /// and 30 days without one end it unmeasured. `writtenPath` is the
@@ -69,13 +91,15 @@ extension CoachProposal {
         if repoPath != nil, status == "accepted", measureFrom == nil {
             return verdict == "too_little_data" ? TuningChatTexts.notCommitted : TuningChatTexts.awaitingCommit
         }
+        let numbers = "\(baseline.map(Self.number) ?? "?") → \(verdictValue.map(Self.number) ?? "?")"
         switch verdict {
         case "works":
-            let base = baseline.map(Self.number) ?? "?"
-            let value = verdictValue.map(Self.number) ?? "?"
-            return "works · \(metric) \(base) → \(value) since this edit"
+            return "works · \(signal.isEmpty ? Self.metricLabel(metric) : signalLabel) \(numbers) since this edit"
         case "no_effect":
-            return "no effect" + (hasCut ? " · a cut is proposed" : "")
+            let measured = signal.isEmpty ? "" : " · \(signalLabel) \(numbers)"
+            return "no effect" + measured + (hasCut ? " · a cut is proposed" : "")
+        case "not_measured":
+            return "not measured · the coach cannot count this edit"
         case "too_little_data":
             return "too little data"
         default:
@@ -86,6 +110,33 @@ extension CoachProposal {
             f.dateFormat = "MMM d"
             return "measuring · verdict on \(f.string(from: due))"
         }
+    }
+
+    /// The dot of the Accepted edits row: rolled back and no effect share
+    /// the grey dot; measuring, waiting and too little data the yellow one.
+    package var verdictDot: CoachVerdictDot {
+        if status == "rolled_back" { return .noEffect }
+        switch verdict {
+        case "works": return .works
+        case "no_effect": return .noEffect
+        case "not_measured": return .notMeasured
+        default: return .pending
+        }
+    }
+
+    /// The workbench-wide metric beside a v2 row's signal; nil until either
+    /// end of it is recorded (and always before v2).
+    package var contextLine: String? {
+        guard contextBaseline != nil || contextValue != nil else { return nil }
+        let base = contextBaseline.map(Self.number) ?? "?"
+        let value = contextValue.map(Self.number) ?? "?"
+        return "context: \(Self.metricLabel(metric)) \(base) → \(value)"
+    }
+
+    /// A row decided before v2 says what it was judged on.
+    package var preV2Label: String? {
+        guard signal.isEmpty, verdict == "works" || verdict == "no_effect" else { return nil }
+        return "judged by the workbench-wide metric (before v2)"
     }
 
     /// "PR #12" for the pull request Accept opened.
@@ -169,8 +220,27 @@ extension CoachProposal {
         return "\(before.unicodeScalars.count) → \(after.unicodeScalars.count) of \(budget)"
     }
 
+    /// A whole number plainly; below 1 two significant digits, so a low
+    /// rate that decided the verdict stays visible (0.04 → 0.02, not
+    /// 0.0 → 0.0); otherwise one decimal.
     private static func number(_ d: Double) -> String {
-        d == d.rounded() ? String(Int(d)) : String(format: "%.1f", d)
+        if d == d.rounded() { return String(Int(d)) }
+        return abs(d) < 1 ? String(format: "%.2g", d) : String(format: "%.1f", d)
+    }
+
+    /// A metric id in the owner's words (a pre-v2 proposal card's "moves:"
+    /// chip, the Accepted edits lines). The `coach_proposals.metric` ids and the
+    /// status keys both read; an unknown id reads as itself.
+    package static func metricLabel(_ metric: String) -> String {
+        switch metric {
+        case "corrections": "corrections"
+        case "task_hours": "time per task"
+        case "task_cost", "task_cost_usd": "cost per task"
+        case "owner_loop": "you in the loop"
+        case "spec_findings", "review_findings": "review findings"
+        case "review_comments": "review comments"
+        default: metric
+        }
     }
 
     private static func parseDate(_ s: String) -> Date? {

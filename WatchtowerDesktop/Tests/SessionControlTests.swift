@@ -66,18 +66,19 @@ final class SessionControlTests: XCTestCase {
         )
     }
 
-    private func liveSession(subfolder: String? = nil) async throws -> Int64 {
+    private func liveSession(subfolder: String? = nil, kind: TerminalSession.Kind = .claude) async throws -> Int64 {
         let acme = subfolder.map { folder.appendingPathComponent($0).path } ?? folder.path
         try FileManager.default.createDirectory(atPath: acme, withIntermediateDirectories: true)
         let session = try await pool.write { db -> TerminalSession in
             let project = try TestDatabase.insertWorkbench(db, folder: acme)
             return try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .claude, title: "Ship it", folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                projectID: project, kind: kind, title: "Ship it", folderPath: acme,
+                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
         workbenchID = try XCTUnwrap(session.projectID)
-        center.start(session, fresh: true)
+        center.start(session, fresh: true,
+                     codex: kind == .codex ? CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) : nil)
         XCTAssertTrue(center.liveIDs.contains(session.id))
         return session.id
     }
@@ -292,6 +293,153 @@ final class SessionControlTests: XCTestCase {
         setState(session, .working)
 
         XCTAssertEqual(try makeControl().lineCheck(session), .hold(.agentBusy))
+    }
+
+    // MARK: - The Watchman courier's line (#2732 fix round 4, PROJ-16 (2))
+
+    /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
+    private func courierLine(
+        _ session: Int64, control: SessionControl, mayType: @escaping @MainActor () async -> Bool = { true }
+    ) async -> WatchmanJournalViewModel.CourierOutcome {
+        await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
+                                   control: control, center: center, mayType: mayType)
+    }
+
+    /// #2732 fix round R1: a permission prompt shown during the grant read (a CLI call of up to 15 s) is seen — the
+    /// state is read again after the grant read, so the window left before the paste is that re-read (PROJ-12).
+    func testAPromptShownDuringTheGrantReadHoldsTheCourierLine() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let control = try makeControl()
+        var promptShown = false
+        var order: [String] = []
+        delivery.refreshStates = { [weak self] in
+            order.append("read")
+            if promptShown { self?.setState(session, .needsApproval) }
+            return true
+        }
+
+        let sent = await courierLine(session, control: control) {
+            order.append("grant")
+            promptShown = true
+            return true
+        }
+
+        XCTAssertEqual(sent, .delivered(.held))
+        XCTAssertEqual(order, ["read", "grant", "read"])
+        XCTAssertTrue(typed.isEmpty, "nothing typed over a prompt shown during the grant read")
+    }
+
+    /// #2732 S2: a courier line cut off mid-way (the host's `.mayBeTyped`) is `.cutOff`, never a typed one.
+    func testTheCourierLineCutOffMidWayIsNotDelivered() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        processes[0].host.forced = .interrupted
+
+        let sent = await courierLine(session, control: try makeControl())
+
+        XCTAssertEqual(sent, .cutOff)
+        processes[0].host.forced = nil
+        let next = await courierLine(session, control: try makeControl())
+        XCTAssertNotEqual(next, .cutOff, "the mark is the last try's only")
+    }
+
+    /// #2811 (P1): the phone's grant is revoked while the delivery awaits the session's state: the grant is read
+    /// again after that await, right before the paste, so nothing is typed and the line leaves the queue.
+    func testTheCourierLineIsNotTypedWhenTheGrantIsRevokedDuringTheStateRead() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        var granted = true
+        var grantReads = 0
+        delivery.refreshStates = {
+            granted = false
+            return true
+        }
+
+        let sent = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return granted
+        }
+
+        XCTAssertEqual(sent, .delivered(.noSession))
+        XCTAssertEqual(grantReads, 1, "read after the state read")
+        XCTAssertTrue(typed.isEmpty, "nothing typed once the grant is gone")
+        XCTAssertTrue(delivery.heldKeys(sessionID: session).isEmpty)
+    }
+
+    /// #2811 review: a line the free synchronous checks refuse (a busy agent's gate, a permission prompt) never
+    /// reads the grant — the fresh check is a CLI call, made only for a line that would otherwise go.
+    func testALineTheSynchronousChecksRefuseNeverReadsTheGrant() async throws {
+        let session = try await liveSession(kind: .codex)
+        setState(session, .working)
+        var grantReads = 0
+
+        let busy = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return true
+        }
+        setState(session, .needsApproval)
+        let prompted = await courierLine(session, control: try makeControl()) {
+            grantReads += 1
+            return true
+        }
+
+        XCTAssertEqual(busy, .delivered(.held))
+        XCTAssertEqual(prompted, .delivered(.held))
+        XCTAssertEqual(grantReads, 0, "no grant read for a line that cannot go")
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// The grant still held after the state read: the line goes as before.
+    func testTheCourierLineGoesWhileTheGrantHolds() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+
+        let sent = await courierLine(session, control: try makeControl()) { true }
+
+        XCTAssertEqual(sent, .delivered(.submitted))
+        XCTAssertFalse(typed.isEmpty)
+    }
+
+    /// A Codex session that works holds the courier's line, as it holds a phone's (`lineCheck`): nothing typed.
+    func testTheCourierHoldsItsLineForABusyAgent() async throws {
+        let session = try await liveSession(kind: .codex)
+        setState(session, .working)
+        let control = try makeControl()
+
+        let sent = await courierLine(session, control: control)
+
+        XCTAssertEqual(sent, .delivered(.held))
+        XCTAssertTrue(typed.isEmpty, "nothing typed into a working Codex session")
+        XCTAssertNil(delivery.submittedAt(session))
+    }
+
+    /// A line the app submitted a moment ago, and no hook since: the courier's next line waits, for Claude Code too.
+    func testTheCourierHoldsItsLineJustAfterASubmit() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let control = try makeControl()
+        let first = await delivery.deliverLine("First", key: .input("action-1"), sessionID: session) { _ in }
+        XCTAssertEqual(first, .submitted)
+        let typedBefore = typed
+
+        let sent = await courierLine(session, control: control)
+
+        XCTAssertEqual(sent, .delivered(.held))
+        XCTAssertEqual(typed, typedBefore, "nothing more typed")
+    }
+
+    /// Claude Code takes a line while it works (`takesLineWhileWorking`), so the courier's goes, as a phone's does.
+    /// Fix round 5 (Q1): the agent comes from the terminal center's row, so a session reattached at launch whose
+    /// workbench was never opened (an empty workbench cache) still gets the Workchat check.
+    func testTheCourierLineGoesIntoAWorkingClaudeSession() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+
+        let sent = await courierLine(session, control: try makeControl())
+
+        XCTAssertEqual(sent, .delivered(.submitted))
+        XCTAssertFalse(typed.isEmpty)
     }
 
     func testLineCheckSessionGoneWithoutStatus() async throws {

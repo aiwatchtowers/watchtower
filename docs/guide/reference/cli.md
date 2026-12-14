@@ -89,6 +89,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | Command | What it does |
 |---|---|
 | `watchtower workbench` | [Workbenches](../features/workbench/README.md): board, comments, sessions, asks, review, cleanup |
+| `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
 | `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
@@ -125,6 +126,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | Command | What it does |
 |---|---|
 | `watchtower ai models` | Models per provider and tier |
+| `watchtower chat-rules list [--json]`, `chat-rules remove <id>` | The **Allow always** rules of [Commands and files in Chats](../features/ai-chat-permissions.md); after `remove`, a chat asks again from its next call |
 | `watchtower ai background status [--json]` | Whether [background AI](../concepts/features-on-and-off.md#paused-is-not-off-background-ai) may run and who decided: you, nobody yet, or your organization (`effective`, `reason`, `answer`, `policy`) |
 | `watchtower ai background allow [--yes]` | Let Watchtower run AI on its own. On a terminal it shows what runs and asks **Allow background AI? [y/N]**; without a terminal it needs `--yes`. Refused when your organization turned background AI off. Wakes the running daemon |
 | `watchtower ai background pause` | Pause it; sync and everything you start yourself keep running |
@@ -132,7 +134,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words\|probe` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Claude in Chrome in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
 | `watchtower usage plan` | Claude plan limits (5-hour, weekly) |
 | `watchtower usage plans --json [--now] [--provider all\|claude\|codex]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
-| `watchtower usage llm [--since today\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
+| `watchtower usage llm [--since today\|week\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
 | `--provider claude\|codex\|ollama` | Per-command provider override |
 

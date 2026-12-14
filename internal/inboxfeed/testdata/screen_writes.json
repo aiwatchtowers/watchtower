@@ -3215,6 +3215,94 @@
     "race": "both"
   },
   {
+    "name": "watchman_undo_relevance_rolls_up_parents",
+    "seed": [
+      "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme-board')",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id) VALUES (1, 'Plan', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1)",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id, parent_id) VALUES (2, 'Phase', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1, 1)",
+      "INSERT INTO targets (id, text, level, custom_label, period_start, period_end, source_type, project_id, parent_id) VALUES (3, 'Task', 'custom', 'project', '2026-11-16', '2026-11-16', 'chat', 1, 2)",
+      "UPDATE targets SET status = 'in_progress', status_actor = 'agent', progress = 0.5 WHERE id IN (1, 2, 3)",
+      "UPDATE targets SET status = 'done', status_actor = 'system', progress = 1.0 WHERE id = 3",
+      "INSERT INTO watchman_relevance (target_id, main_head, verdict, closed_status, closed_history_id, checked_at) VALUES (3, 'abc', 'done_already', 'done', (SELECT MAX(id) FROM target_status_history WHERE target_id = 3), '2026-11-16T02:00:00Z')",
+      "INSERT INTO watchman_items (id, workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at) VALUES (1, 1, 3, 'relevance', 'target', 3, 'done', 'answered', 'Task closed', 'done', '2026-11-16T02:14:00Z')"
+    ],
+    "now": "2026-11-16T10:00:00Z",
+    "command": "watchman.undo_relevance",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000088",
+      "id": 1
+    },
+    "expect": {
+      "status": "ok",
+      "result": {
+        "applied": true,
+        "rolled_up": [
+          1,
+          2
+        ]
+      },
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "status": "in_progress"
+          },
+          {
+            "id": 2,
+            "status": "in_progress"
+          },
+          {
+            "id": 3,
+            "status": "in_progress"
+          }
+        ],
+        "target_status_history WHERE target_id IN (1, 2)": [
+          {
+            "target_id": 1,
+            "to_status": "todo",
+            "actor": "owner"
+          },
+          {
+            "target_id": 2,
+            "to_status": "todo",
+            "actor": "owner"
+          },
+          {
+            "target_id": 1,
+            "to_status": "in_progress",
+            "actor": "agent"
+          },
+          {
+            "target_id": 2,
+            "to_status": "in_progress",
+            "actor": "agent"
+          },
+          {
+            "target_id": 1,
+            "to_status": "done",
+            "actor": "system"
+          },
+          {
+            "target_id": 2,
+            "to_status": "done",
+            "actor": "system"
+          },
+          {
+            "target_id": 1,
+            "to_status": "in_progress",
+            "actor": "system"
+          },
+          {
+            "target_id": 2,
+            "to_status": "in_progress",
+            "actor": "system"
+          }
+        ]
+      }
+    },
+    "race": "both"
+  },
+  {
     "name": "catchup_acknowledge",
     "seed": [
       "INSERT INTO catchup_recaps (id, period_from, period_to, status) VALUES (1, 1794816000, 1794823200, 'ready')",

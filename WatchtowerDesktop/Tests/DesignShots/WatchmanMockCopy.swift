@@ -89,7 +89,7 @@ enum WatchmanMockCopy {
     static let emptyTitle = "No night yet"
     static let emptyBody = "When you hand a session to Watchman and leave, the decisions it takes for you "
         + "land here: what was asked, what it chose, why, and how sure it was."
-    static let emptyHint = "Use Hand to Watchman on a session strip, or Hand all running sessions to Watchman "
+    static let emptyHint = "Use Watchman on a session strip, or Hand all running sessions to Watchman "
         + "in the menu bar."
     static let loading = "Reading the journal…"
     static let readFailed = "Couldn't read the journal. The decisions are stored; nothing was lost."
@@ -112,7 +112,8 @@ enum WatchmanMockCopy {
 
     // MARK: Home
 
-    static let homeRow = "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you"
+    /// Superseded by the Home switches spec §5 (2026-12-06).
+    static let homeRow = "Night: 14 decisions · 2 unsure"
 
     // MARK: Arming
 
@@ -122,7 +123,7 @@ enum WatchmanMockCopy {
     /// No mode word since the tuning spec's D8.
     static let armedChip = "Watchman · since 01:40"
     static let takeBack = "Take back"
-    static let handTo = "Hand to Watchman"
+    static let handTo = "Watchman"
     static let workchat = "Workchat"
     static let report = "Report"
 

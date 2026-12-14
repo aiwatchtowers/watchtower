@@ -37,13 +37,12 @@ type Protection struct {
 // a required approving review, or with enforce_admins off, warns the same; gh missing or any other
 // failure warns that the protection could not be read.
 func CheckProtection(ctx context.Context, run func(ctx context.Context, dir, name string, args ...string) ([]byte, error), folder string) Protection {
-	out, err := run(ctx, folder, "gh", "api", "repos/{owner}/{repo}", "--jq", ".default_branch")
-	branch := strings.TrimSpace(string(out))
-	if err != nil || branch == "" || strings.ContainsAny(branch, " \n") {
+	branch, err := DefaultBranch(ctx, run, folder)
+	if err != nil {
 		return Protection{Warning: ProtectionWarningUnreadable}
 	}
 	p := Protection{DefaultBranch: branch}
-	out, err = run(ctx, folder, "gh", "api", "repos/{owner}/{repo}/branches/"+url.PathEscape(branch)+"/protection")
+	out, err := run(ctx, folder, "gh", "api", "repos/{owner}/{repo}/branches/"+url.PathEscape(branch)+"/protection")
 	var body struct {
 		Status  json.RawMessage `json:"status"`
 		Message string          `json:"message"`

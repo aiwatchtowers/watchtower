@@ -8,7 +8,8 @@ public struct ChatConversationView: View {
     let conversation: ChatConversationModel
     let composer: ChatComposerModel
     let partActions: ChatPartActions
-    var onAttach: (() -> Void)?
+    var attachButton: AnyView?
+    var onPasteData: ((Data, String) async -> Bool)?
     var composerFiles: ChatComposerShellFiles?
     var focusMessageID: Int64?
     var routing: ChatRoutingModel?
@@ -16,22 +17,22 @@ public struct ChatConversationView: View {
     public init(
         conversation: ChatConversationModel,
         composer: ChatComposerModel,
-        partActions: ChatPartActions,
-        onAttach: (() -> Void)? = nil
+        partActions: ChatPartActions
     ) {
         self.conversation = conversation
         self.composer = composer
         self.partActions = partActions
-        self.onAttach = onAttach
     }
 
-    /// With the shell's own files in the composer's chips (`ChatComposerView.shellFiles`), a message to show first
-    /// (a search hit: the feed pages back to it and scrolls to it) and the routing pill.
+    /// With the shell's attach button and pasted files (the phone's + and pasted images), the shell's own files in the
+    /// composer's chips (`ChatComposerView.shellFiles`), a message to show first (a search hit: the feed pages back to
+    /// it and scrolls to it) and the routing pill.
     public init(
         conversation: ChatConversationModel,
         composer: ChatComposerModel,
         partActions: ChatPartActions,
-        onAttach: (() -> Void)?,
+        attachButton: AnyView?,
+        onPasteData: ((Data, String) async -> Bool)?,
         composerFiles: ChatComposerShellFiles?,
         focusMessageID: Int64?,
         routing: ChatRoutingModel? = nil
@@ -39,17 +40,23 @@ public struct ChatConversationView: View {
         self.conversation = conversation
         self.composer = composer
         self.partActions = partActions
-        self.onAttach = onAttach
+        self.attachButton = attachButton
+        self.onPasteData = onPasteData
         self.composerFiles = composerFiles
         self.focusMessageID = focusMessageID
         self.routing = routing
     }
 
+    /// Where the phone's chat field keeps its chips across a rebuild (#2833 D8).
+    static let chipsKey = "phone.chats"
+
     public var body: some View {
         VStack(spacing: 0) {
             ChatFeedView(messages: conversation.messages, context: feedContext)
-            ChatComposerView(model: composer, field: ChatComposerFieldConfig(placeholder: composer.placeholder),
-                             onAttach: onAttach, routing: routing, shellFiles: composerFiles)
+            ChatComposerView(model: composer,
+                             field: ChatComposerFieldConfig(placeholder: composer.placeholder, chipsKey: Self.chipsKey),
+                             attachButton: attachButton, routing: routing, onPasteData: onPasteData,
+                             shellFiles: composerFiles)
         }
         .onAppear {
             if let focusMessageID { conversation.focusMessageID = focusMessageID }
@@ -57,7 +64,7 @@ public struct ChatConversationView: View {
         }
         .task(id: conversation.messages.first?.id) { await conversation.followFocus() }
         .onDisappear { conversation.stop() }
-        .task(id: conversation.messages.last?.id) { await conversation.markRead() }
+        .task(id: conversation.readKey) { await conversation.markRead() }
     }
 
     private var feedContext: ChatFeedContext {
@@ -95,6 +102,19 @@ extension ChatConversationModel {
             runningTurnID: conversation.runningTurnID
         )
         context.conversationID = conversation.conversationID
+        context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
+        context.provisional = provisional(of: composer)
         return context
+    }
+
+    /// The composer's provisional bubble as the feed draws it: once due, until the feed has its message. Applied, it
+    /// reads "picked up" whatever the client says (the phone forgets its pending send as the echo lands, a frame
+    /// before the feed has the row); else the client's stage, the host named in the client's own words (a first
+    /// send's chat has no id yet, so no hold says it then).
+    public func provisional(of composer: ChatComposerModel) -> ChatFeedProvisional? {
+        guard let turn = composer.provisional, composer.provisionalIsDue,
+              !ChatProvisionalTurn.isMatched(turn, in: messages) else { return nil }
+        let stage = turn.isApplied ? .received : client.sendStage(clientKey: turn.clientKey)
+        return ChatFeedProvisional(turn: turn, caption: ChatProvisionalTurn.caption(stage, waitingLine: client.waitingForHostLine))
     }
 }

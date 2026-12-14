@@ -1,3 +1,5 @@
+import ChatUI
+import ChatWire
 import Foundation
 import GRDB
 import WatchtowerCore
@@ -32,6 +34,13 @@ final class EmbeddedChatEngineFactory {
             draftMirror.writes = newValue
         }
     }
+    /// The engine's client (`chat.sock`), read when an engine is made: a
+    /// surface that takes files (`ChatSurfaceSpec.attachments`) attaches them
+    /// through it. Nil (or a nil answer) leaves that engine without a tray.
+    var chatClient: (@MainActor () -> (any ChatClient)?)? {
+        get { pool.client }
+        set { pool.client = newValue }
+    }
     /// Remember in place for every chat that carries the owner's
     /// instructions (the main chat is wired in `AppState+Remember`); nil
     /// until the database opens.
@@ -57,6 +66,10 @@ final class EmbeddedChatEngineFactory {
         }
     }
 
+    /// A chat that draws its own cards reads them this often besides each step and turn end: a built-in call the
+    /// gate holds is proposed a moment after its step starts, and the turn waits on it.
+    static let actionFeedPoll: Duration = .seconds(5)
+
     private static func makeEngine(
         spec: ChatSurfaceSpec,
         gate: EmbeddedStreamGate,
@@ -79,10 +92,16 @@ final class EmbeddedChatEngineFactory {
         }
         let engine = EmbeddedChatEngine(spec: spec, store: store, aiService: WatchtowerAIService(), gate: gate,
                                         draftMirror: spec.persistence == .memory ? nil : draftMirror,
-                                        provider: Constants.aiProviderID())
+                                        currentProvider: Constants.aiProviderID)
         engine.onOwnerMessageStored = ownerMessageHandler(
             spec: spec, remember: { [weak remember] in remember?.center },
             knowledge: { [weak remember] in remember?.knowledge })
+        if spec.feedDrawsActionCards, case .database = spec.persistence, let dbPool = pool.value {
+            engine.attach(actionFeed: AgentActionFeed(dbPool: dbPool, pollInterval: actionFeedPoll, pollsOnlyWhileShown: true))
+        }
+        if spec.attachments, case .database(let conversationID) = spec.persistence, let client = pool.client?() {
+            engine.attachmentTray = ChatAttachmentTray(client: client, conversationID: conversationID)
+        }
         return engine
     }
 
@@ -120,14 +139,18 @@ final class EmbeddedChatEngineFactory {
     /// surface: a workbench code question (spec 2026-10-02 §9.4), a spec
     /// review Discuss thread (spec 2026-11-08 §3), Branch review's reviewer
     /// thread, which quotes the folder's code (board #1025), the Inbox's Tune
-    /// chat (spec 2026-11-28 §4) and the ask explain chat, which holds the
-    /// ask's and the folder's text (spec 2026-11-24). The Go readers filter
-    /// the same context types (`ListChatTurnsForIdeas`, the kb chat-artifact
+    /// chat (spec 2026-11-28 §4), the ask explain chat, which holds the
+    /// ask's and the folder's text (spec 2026-11-24), a session decision's
+    /// Discuss chat (board #2640), and a target's Watchman chat, which
+    /// repeats its sessions' text (board #2732), and the project console's
+    /// chat, which repeats the project's sessions and setup (board #2731).
+    /// The Go readers filter the same context types (`ListChatTurnsForIdeas`, the kb chat-artifact
     /// source, `get_chat_history`). Remember still applies, as in every chat
     /// with the owner's instructions.
     static func savesKnowledge(contextType: String) -> Bool {
         ![CodeQuestionList.contextType, SpecReviewThreadKey.contextType, ReviewerSurface.contextType,
-          InboxTuningChatSurface.contextType, AskExplainKey.contextType].contains(contextType)
+          InboxTuningChatSurface.contextType, AskExplainKey.contextType,
+          SessionDecisionDiscussKey.contextType, "watchman_goal", OrchestratorChatSurface.contextType].contains(contextType)
     }
 
     @MainActor
@@ -141,6 +164,7 @@ final class EmbeddedChatEngineFactory {
     private final class PoolBox {
         var value: DatabasePool?
         var writes: ChatWrites?
+        var client: (@MainActor () -> (any ChatClient)?)?
     }
 }
 
@@ -261,4 +285,14 @@ private final class UnavailableEmbeddedChatStore: EmbeddedChatStore {
         throw DatabaseNotOpenError()
     }
     func append(role: String, text: String) async throws -> Int64 { throw DatabaseNotOpenError() }
+}
+
+/// The main chat's tray is the embedded engine's (#3001 M1): Core sees it only through this protocol.
+extension ChatAttachmentTray: EmbeddedAttachmentTray {
+    package var sendableIDs: [Int64] { sendable.map(\.id) }
+}
+
+extension EmbeddedChatEngine {
+    /// The draft's files as the composer shows them; nil on a surface that takes none.
+    var chatAttachmentTray: ChatAttachmentTray? { attachmentTray as? ChatAttachmentTray }
 }

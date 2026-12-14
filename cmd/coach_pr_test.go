@@ -115,7 +115,7 @@ func prWorkbench(t *testing.T, d *db.DB) int64 {
 func acceptedPRRow(t *testing.T, d *db.DB, wb int64, fp, prURL string, at time.Time) int64 {
 	t.Helper()
 	id := insertRepoProposal(t, d, wb, fp)
-	require.NoError(t, d.MarkCoachAccepted(id, "Run tests.\n", "coach/proposal-"+strconv.FormatInt(id, 10), prURL, nil, 0, at))
+	require.NoError(t, d.MarkCoachAccepted(id, "Run tests.\n", "coach/proposal-"+strconv.FormatInt(id, 10), prURL, db.CoachBaseline{}, at))
 	return id
 }
 

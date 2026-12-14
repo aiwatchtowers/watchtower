@@ -193,7 +193,7 @@ func waitForAnswer(env *Env, d *db.DB, wb, id int64) (*db.OwnerAsk, error) {
 func deliverAnswer(d *db.DB, step *Step, row *db.OwnerAsk, payload asks.Payload) (any, error) {
 	answer, err := asks.ParseAnswer([]byte(row.Answer))
 	if err == nil {
-		err = asks.ValidateAnswer(row.Kind, payload, answer)
+		err = asks.ValidateAnswer(row.Kind, row.DocType, payload, answer)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ask #%d: stored answer: %w", row.ID, err)

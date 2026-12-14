@@ -172,3 +172,18 @@ func TestFoldEarlier_BuildFoldsBeforeTheLimit(t *testing.T) {
 		assert.Empty(t, m.Group, "Limit's entries after them")
 	}
 }
+
+// TestLimit_MoreCarriesWaitingOlder: the cut carries the left-out cards'
+// WaitingOlder beside their Waiting, so the kept cards' part plus it is
+// the folder's.
+func TestLimit_MoreCarriesWaitingOlder(t *testing.T) {
+	cards := []api.Card{
+		limitCard("new", 30, api.GroupWaiting, 1),
+		limitCard("old", 20, api.GroupWaiting, 1),
+		limitCard("mixed", 10, api.GroupWaiting, 2),
+	}
+	cards[1].WaitingOlder, cards[2].WaitingOlder = 1, 1
+	kept, more := Limit(cards, 1)
+	assert.Equal(t, []string{"new"}, cardIDs(kept))
+	assert.Equal(t, []api.FolderMore{{FolderID: limitRoot, Count: 2, Waiting: 3, WaitingOlder: 2}}, more)
+}

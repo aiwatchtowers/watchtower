@@ -147,5 +147,6 @@ func TestSearchKnowledge_ChatProjectsAreIsolated(t *testing.T) {
 	// A chat project grants no workbench's folder files (PROJ-08).
 	_, err = searchInChatProject(t, reg, a, `{"queries":["x"],"sources":["project_doc"]}`)
 	require.ErrorAs(t, err, &ve)
-	assert.Contains(t, ve.Msg, "only from that workbench's own session")
+	assert.Contains(t, ve.Msg, "only by a caller tied to that workbench")
+	assert.Contains(t, ve.Msg, "this chat is bound to no workbench", "a chat-project chat is a chat")
 }

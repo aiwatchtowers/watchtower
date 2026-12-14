@@ -60,6 +60,16 @@ enum ActionSummary {
     static let inputLimit = 60
     static let fallback = "An action from this iPhone"
 
+    /// The verb of an action on a session: "Stop", "Finish", "Interrupt", "Close".
+    private static func sessionVerb(_ kind: ActionKind) -> String {
+        switch kind {
+        case .sessionFinishRequest: "Finish"
+        case .sessionInterrupt: "Interrupt"
+        case .sessionClose: "Close"
+        default: "Stop"
+        }
+    }
+
     static func text(for item: OutboxItem, snapshot: WorkbenchReplicaSnapshot) -> String {
         let entity = entityID(item.entityRecordName)
         switch item.kind {
@@ -83,12 +93,8 @@ enum ActionSummary {
         case .sessionInput:
             let text = (try? SessionInputParams(wireParams: item.params)).map { clipped(oneLine($0.text)) }
             return "Send \(quoted(text, or: "a message"))"
-        case .sessionStop:
-            return "Stop \(session(entity, snapshot))"
-        case .sessionFinishRequest:
-            return "Finish \(session(entity, snapshot))"
-        case .sessionInterrupt:
-            return "Interrupt \(session(entity, snapshot))"
+        case .sessionStop, .sessionFinishRequest, .sessionInterrupt, .sessionClose:
+            return "\(sessionVerb(item.kind)) \(session(entity, snapshot))"
         case .permissionAnswer:
             let allow = (try? PermissionAnswerParams(wireParams: item.params))?.behavior == .allow
             return "\(allow ? "Allow" : "Deny") a permission request"
@@ -99,8 +105,53 @@ enum ActionSummary {
             return "Run \(quoted(name, or: "an automation"))"
         case .inboxAct:
             return InboxPhoneText.verb(of: item.params).map(InboxPhoneText.inInbox) ?? InboxPhoneText.inboxAction
+        case .watchmanAct, .tuneTurn:
+            return item.kind == .tuneTurn ? orchestratorTurn(item.params) ?? fallback : watchman(item.params, snapshot: snapshot)
         default:
-            return fallback
+            return watchmanMode(item, entity: entity, snapshot: snapshot) ?? fallback
+        }
+    }
+
+    /// The Watchman mode's kinds (hand-over, its edits, take back, its undo, the goal, a decision's judgement); nil for any other kind.
+    private static func watchmanMode(_ item: OutboxItem, entity: Int64?, snapshot: WorkbenchReplicaSnapshot) -> String? {
+        switch item.kind {
+        case .watchmanHandOver:
+            return "Hand \(session(entity, snapshot)) to Watchman"
+        case .watchmanGoalEdit:
+            return "Change Watchman's goal on \(session(entity, snapshot))"
+        case .watchmanInstructionEdit:
+            return "Change Watchman's instruction on \(session(entity, snapshot))"
+        case .watchmanTakeBack:
+            return "Take back \(session(entity, snapshot))"
+        case .watchmanUndoTakeBack:
+            return "Hand \(session(entity, snapshot)) back to Watchman"
+        case .watchmanGoalSet:
+            return "Set the goal of \(target(entity, snapshot))"
+        case .watchmanFeedback:
+            return item.params["verdict"] == .string("corrected") ? "Correct a Watchman decision" : "OK a Watchman decision"
+        default:
+            return nil
+        }
+    }
+
+    /// An orchestrator turn reads as the message it carries; another tune turn keeps the fallback.
+    private static func orchestratorTurn(_ params: [String: JSONValue]) -> String? {
+        guard let turn = try? OrchestratorTurnParams(wireParams: params),
+              turn.contextType == OrchestratorTurnParams.contextTypeName else { return nil }
+        return "Send \(quoted(clipped(oneLine(turn.text)), or: "a message")) to the Watchman"
+    }
+
+    private static func watchman(_ params: [String: JSONValue], snapshot: WorkbenchReplicaSnapshot) -> String {
+        if let save = try? WatchmanSettingsSetParams(wireParams: params), save.command == WatchmanSettingsSetParams.commandName {
+            return "Save Watchman settings for \(quoted(snapshot.workbench(save.params.workbenchID)?.name, or: "a workbench"))"
+        }
+        switch params["command"] {
+        case .string(OrchestratorActParams.Command.merged.rawValue): return "Tell Watchman a merge is done"
+        case .string(OrchestratorActParams.Command.undo.rawValue): return "Undo a Watchman action"
+        case .string(OrchestratorActParams.Command.confirm.rawValue): return "Answer a Watchman confirmation"
+        case .string(OrchestratorActParams.Command.clear.rawValue): return "Clear the Watchman chat"
+        case .string(OrchestratorActParams.Command.nowRefresh.rawValue): return "Refresh the Watchman's Now"
+        default: return "A Watchman action"
         }
     }
 
@@ -171,13 +222,27 @@ struct NotDeliveredModel {
             NotDeliveredRow(
                 id: item.id, summary: ActionSummary.text(for: item, snapshot: snapshot),
                 detail: Self.detail(item, mac: mac, sentenceMac: TowerText.sentenceName(macName), format: format),
-                isRetrying: retrying.contains(item.id), error: errors[item.id])
+                isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item.kind))
         }
     }
 
+    /// The line under a close, which has no Retry.
+    static let closeAgain = "Close it again from the session"
+
+    /// Whether Retry may send the action again as it was. Not a close: sent again unseen it could stop an agent
+    /// that started working since, so the owner closes again through the confirmation (phone session close).
+    static func retries(_ kind: ActionKind) -> Bool {
+        kind != .sessionClose
+    }
+
     /// A row's sub line: its time, plus why for a withdrawn one; for one the hub's move to Relay left behind (R32),
-    /// only that.
+    /// only that. A close says to close it again.
     private static func detail(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
+        let line = reasonLine(item, mac: mac, sentenceMac: sentenceMac, format: format)
+        return retries(item.kind) ? line : "\(line) · \(closeAgain)"
+    }
+
+    private static func reasonLine(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
         switch item.reason {
         case .hubOnRelay: "\(sentenceMac) runs over Relay now"
         case .noAnswer: "\(format.when(item.createdAt)) · No answer from \(mac) for 24 hours"
@@ -200,7 +265,9 @@ struct NotDeliveredModel {
 
     var toneUses: [ToneUse] {
         rows.flatMap { row in
-            [ToneUse(element: "not delivered \(row.id) retry", tone: row.isRetrying ? .secondary : .accent, role: .info)]
+            (row.canRetry
+                ? [ToneUse(element: "not delivered \(row.id) retry", tone: row.isRetrying ? .secondary : .accent, role: .info)]
+                : [])
                 + (row.error.map { _ in [ToneUse(element: "not delivered \(row.id) error", tone: .secondary, role: .info)] } ?? [])
         } + [ToneUse(element: "dismiss all", tone: .red, role: .status)]
     }
@@ -215,4 +282,6 @@ struct NotDeliveredRow: Equatable, Identifiable {
     let detail: String
     let isRetrying: Bool
     let error: String?
+    /// false for a close (`NotDeliveredModel.retries`): no Retry on the row.
+    let canRetry: Bool
 }

@@ -10,6 +10,8 @@ struct WorkchatAskDrawerHost<Content: View>: View {
     let vm: WorkbenchesViewModel
     let projectID: Int64
     let sessionID: Int64
+    /// The pane this hosts: the Workchat (nil), or the session's Watchman view.
+    var pane: WorkspacePane?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -26,6 +28,6 @@ struct WorkchatAskDrawerHost<Content: View>: View {
                 guard !vm.layout(projectID: projectID).visiblePanes.contains(.session(sessionID)) else { return }
                 vm.sessionPaneMeasured(sessionID, projectID: projectID, fits: fits)
             })
-            .onDisappear { vm.sessionPaneLeft(.sessionChat(sessionID), projectID: projectID) }
+            .onDisappear { vm.sessionPaneLeft(pane ?? .sessionChat(sessionID), projectID: projectID) }
     }
 }

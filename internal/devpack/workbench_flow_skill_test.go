@@ -34,7 +34,7 @@ func TestFlowSkillShipsWithMarkerAndName(t *testing.T) {
 	content := string(body)
 	assert.Equal(t, "watchtower-flow", name)
 	assert.True(t, HasMarker(content), "the preset carries %s (DEV-04)", MarkerKey)
-	assert.Contains(t, content, "\n"+MarkerKey+": v14\n")
+	assert.Contains(t, content, "\n"+MarkerKey+": v16\n")
 	assert.Contains(t, content, "\nname: watchtower-flow\n")
 	assert.Contains(t, content, "\ndescription: Use in a folder bound to a Watchtower workbench")
 	s := flowSkill()
@@ -110,12 +110,13 @@ func mustFlow() []byte { _, b := FlowSkill(); return b }
 // has something to compare them with.
 func TestFlowSkill_SpecReviewRules(t *testing.T) {
 	features := skillSection(t, string(mustFlow()), "Features, specs and plans")
-	for _, want := range []string{"doc_type", "## Decisions", "docs/design/mockups/", "**Spec:**"} {
+	for _, want := range []string{"doc_type", "## Decisions", "docs/design/mockups/", "**Spec:**",
+		"with `doc_type: design`: a Markdown file that links it", "The order is design, spec, plan"} {
 		assert.Contains(t, features, want)
 	}
 	_, body := WorkbenchSkill()
 	ask := skillSection(t, string(body), "Asking the owner")
-	for _, want := range []string{"doc_type: spec | plan | other", "refused", "independent reviewer", "reviewer's findings"} {
+	for _, want := range []string{"doc_type: design | spec | plan | other", "refused", "independent reviewer", "reviewer's findings"} {
 		assert.Contains(t, ask, want)
 	}
 }
@@ -133,4 +134,12 @@ func TestFlowSkill_ApprovedReviewRoundFinishesTheBranch(t *testing.T) {
 func TestWorkbenchFlowSkill_WatchmanMergeRule(t *testing.T) {
 	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
 	assert.Contains(t, skillSection(t, string(mustFlow()), "What `in_review` means"), rule)
+}
+
+func TestWorkbenchSkillV25_NamesRecordDecisionRule(t *testing.T) {
+	_, body := WorkbenchSkill()
+	for _, want := range []string{"record_decision", "ask_id", "owner_quote", "Not for routine steps"} {
+		assert.Contains(t, string(body), want)
+	}
+	assert.Contains(t, string(mustFlow()), "record_decision")
 }

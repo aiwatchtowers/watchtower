@@ -22,8 +22,8 @@ struct WizardScene {
     var resume = false
     let blocks: [MockBlock]
 
-    /// A vendor, deny-list or Publish step with every service ticked: `step` and
-    /// `rail` count from Slack (0) to Publish (6); the done Services step is put
+    /// A vendor or Publish step with every service ticked: `step` and
+    /// `rail` count from Slack (0) to Publish (5); the done Services step is put
     /// in front of them.
     init(_ name: String, step: Int, rail: [RailState]? = nil, resume: Bool = false, _ blocks: [MockBlock]) {
         self.name = name
@@ -36,12 +36,12 @@ struct WizardScene {
     }
 
     /// The Services step: the rail lists Services, the ticked services, then
-    /// the deny list and Publish.
+    /// Publish.
     init(services name: String, ticked: [String], done: [RailState] = [], _ blocks: [MockBlock]) {
         self.name = name
         self.step = 0
-        self.labels = [Copy.railSteps[0]] + ticked + Array(Copy.railSteps.suffix(2))
-        self.rail = [.current] + done + Array(repeating: .todo, count: ticked.count + 2 - done.count)
+        self.labels = [Copy.railSteps[0]] + ticked + Array(Copy.railSteps.suffix(1))
+        self.rail = [.current] + done + Array(repeating: .todo, count: ticked.count + 1 - done.count)
         self.blocks = blocks
     }
 }
@@ -92,8 +92,8 @@ enum CompanyWizardScenes {
         MockField(label: Copy.clientSecret, value: "sample-secret", secure: true)
     ], error: nil)
 
-    private static let publishRail: [RailState] = [.reused, .done, .done, .skipped, .waiting, .done, .current]
-    private static let allDone: [RailState] = [.reused, .done, .done, .skipped, .waiting, .done, .done]
+    private static let publishRail: [RailState] = [.reused, .done, .done, .skipped, .waiting, .current]
+    private static let allDone: [RailState] = [.reused, .done, .done, .skipped, .waiting, .done]
 
     private static var publishSummary: MockBlock {
         .steps(Copy.publishSummary.enumerated().map { index, line in
@@ -188,7 +188,7 @@ enum CompanyWizardScenes {
     }
 
     private static var googleScenes: [WizardScene] {
-        let rail: [RailState] = [.reused, .current, .todo, .todo, .todo, .todo, .todo]
+        let rail: [RailState] = [.reused, .current, .todo, .todo, .todo, .todo]
         return [
             WizardScene("google-notFound", step: 1, rail: rail, notFound(Copy.notFoundGoogle, hint: Copy.notSureGoogle)),
             WizardScene("google-found", step: 1, rail: rail, [
@@ -223,7 +223,7 @@ enum CompanyWizardScenes {
     }
 
     private static var laterScenes: [WizardScene] {
-        let atlassianRail: [RailState] = [.reused, .done, .current, .todo, .todo, .todo, .todo]
+        let atlassianRail: [RailState] = [.reused, .done, .current, .todo, .todo, .todo]
         return [
             WizardScene("atlassian-create", step: 2, rail: atlassianRail, [atlassianGuide, atlassianFields,
                                                                            footer(Copy.checkBySignin)]),
@@ -241,42 +241,31 @@ enum CompanyWizardScenes {
                 }),
                 footer(disabled: true)
             ]),
-            WizardScene("resume", step: 2, rail: [.reused, .skipped, .current, .todo, .todo, .todo, .todo], resume: true,
+            WizardScene("resume", step: 2, rail: [.reused, .skipped, .current, .todo, .todo, .todo], resume: true,
                         [atlassianGuide, atlassianFields, footer()]),
-            WizardScene("linear-create", step: 3, rail: [.reused, .done, .done, .current, .todo, .todo, .todo], [
+            WizardScene("linear-create", step: 3, rail: [.reused, .done, .done, .current, .todo, .todo], [
                 .guide(Copy.linearGuide, extras: [1: Copy.copyCallback]),
                 .fields([MockField(label: Copy.clientID, value: "")], error: nil),
                 .caption(Copy.linearNote),
                 footer(disabled: true)
             ]),
-            WizardScene("microsoft-create", step: 4, rail: [.reused, .done, .done, .skipped, .current, .todo, .todo], [
+            WizardScene("microsoft-create", step: 4, rail: [.reused, .done, .done, .skipped, .current, .todo], [
                 .guide(Copy.microsoftGuide, extras: [2: Copy.copyPermissions]),
                 .fields([MockField(label: Copy.microsoftClientID, value: "4b1e0c9d-0000-4f00-a000-00000000077a"),
                          MockField(label: Copy.microsoftTenantID, value: "0000-acme")], error: nil),
                 .caption(Copy.microsoftNote),
                 footer()
             ]),
-            WizardScene("microsoft-adminConsent", step: 4, rail: [.reused, .done, .done, .skipped, .current, .todo, .todo], [
+            WizardScene("microsoft-adminConsent", step: 4, rail: [.reused, .done, .done, .skipped, .current, .todo], [
                 .notice(MockNotice(icon: "hourglass", tone: Tone.warning, title: Copy.consentTitle, body: Copy.consentBody)),
                 .values([MockValue(label: Copy.consentLinkLabel, value: Copy.consentLinkValue, button: Copy.copy)]),
                 footer(extra: MockButton(title: Copy.checkAgain))
             ]),
-            WizardScene("microsoft-checkFailed", step: 4, rail: [.reused, .done, .done, .skipped, .current, .todo, .todo], [
+            WizardScene("microsoft-checkFailed", step: 4, rail: [.reused, .done, .done, .skipped, .current, .todo], [
                 .fields([MockField(label: Copy.microsoftClientID, value: "4b1e0c9d-0000-4f00-a000-00000000077a"),
                          MockField(label: Copy.microsoftTenantID, value: "0000-acme")], error: nil),
                 .problem(Copy.microsoftRejected, MockButton(title: Copy.tryAgain)),
                 footer(disabled: true)
-            ]),
-            WizardScene("denyList", step: 5, rail: [.reused, .done, .done, .skipped, .done, .current, .todo], [
-                .caption(Copy.denyBody),
-                .fields([MockField(label: Copy.addHost, value: "")], error: nil),
-                .values(Copy.denyHosts.map { MockValue(label: "", value: $0, button: "Remove") }),
-                footer()
-            ]),
-            WizardScene("denyList-invalid", step: 5, rail: [.reused, .done, .done, .skipped, .done, .current, .todo], [
-                .caption(Copy.denyBody),
-                .fields([MockField(label: Copy.addHost, value: "https://intranet.example.com/home")], error: Copy.denyInvalid),
-                footer()
             ])
         ]
     }
@@ -284,28 +273,28 @@ enum CompanyWizardScenes {
     private static var publishScenes: [WizardScene] {
         let token = MockField(label: Copy.tokenPlaceholder, value: "xoxe.xoxp-1-fresh-token", secure: true)
         return [
-            WizardScene("publish-ready", step: 6, rail: publishRail, [
+            WizardScene("publish-ready", step: 5, rail: publishRail, [
                 .fields([MockField(label: Copy.companyName, value: "Acme")], error: nil),
                 .caption(Copy.companyNameHelp),
                 publishSummary,
                 .caption(Copy.publishCaption),
                 footer(Copy.publish, skip: false)
             ]),
-            WizardScene("publish-busy", step: 6, rail: publishRail, [
+            WizardScene("publish-busy", step: 5, rail: publishRail, [
                 .steps([MockStep(title: Copy.publishSteps[0], mark: .done),
                         MockStep(title: Copy.publishSteps[1], mark: .running)], caption: nil),
                 footer(Copy.publish, disabled: true, skip: false)
             ]),
-            WizardScene("publish-done", step: 6, rail: allDone, publishedBlocks(Copy.publishedBody)),
-            WizardScene("publish-done-noSlack", step: 6, rail: [.skipped, .done, .done, .skipped, .done, .done, .done],
+            WizardScene("publish-done", step: 5, rail: allDone, publishedBlocks(Copy.publishedBody)),
+            WizardScene("publish-done-noSlack", step: 5, rail: [.skipped, .done, .done, .skipped, .done, .done],
                         publishedBlocks(Copy.publishedNoSlack)),
-            WizardScene("publish-tokenExpired", step: 6, rail: publishRail, [
+            WizardScene("publish-tokenExpired", step: 5, rail: publishRail, [
                 .problem(Copy.publishTokenExpired, nil),
                 .buttons(leading: [MockButton(title: Copy.openTokenPage)], trailing: []),
                 .fields([token], error: nil),
                 footer(Copy.tryAgain, skip: false)
             ]),
-            WizardScene("publish-failed", step: 6, rail: publishRail, [
+            WizardScene("publish-failed", step: 5, rail: publishRail, [
                 publishSummary, .problem(Copy.publishFailed, nil), footer(Copy.tryAgain, skip: false)
             ])
         ]

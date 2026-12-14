@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
@@ -192,6 +193,8 @@ type reply struct {
 		Find        string   `json:"find"`
 		Replace     string   `json:"replace"`
 		Metric      string   `json:"metric"`
+		Signal      string   `json:"signal"`
+		SignalArg   string   `json:"signal_arg"`
 		Evidence    []string `json:"evidence"`
 	} `json:"proposals"`
 }
@@ -234,9 +237,11 @@ func weeklyOpen(open []db.CoachProposal) int {
 // Validate checks a model reply against the inputs and returns the proposals
 // that survive, at most the free slots (maxOpen - weeklyOpen(in.Open)), in the
 // model's order. Per proposal: the destination names a text in in.Texts;
-// title, why, kind and metric are valid; evidence keeps only refs of
-// in.Signals and must rest on minDistinctSources distinct sources (recounted
-// here, never taken from the model); find is "" (append) or occurs exactly
+// title, why, kind and metric are valid; the signal and its arg are valid
+// (agentreport.ValidSignal: a reply with no signal writes nothing); evidence
+// keeps only refs of in.Signals and must rest on minDistinctSources distinct
+// sources (recounted here, never taken from the model) and fits the signal
+// (signalFits); find is "" (append) or occurs exactly
 // once; the resulting text passes ValidateAfter; its fingerprint is not one of
 // in's proposals or an earlier one of this reply; and no other open or kept
 // proposal edits the same text (accepting one would supersede the other).
@@ -257,9 +262,28 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 	if slots <= 0 {
 		return nil, nil
 	}
-	refs := map[string]bool{}
+	// shown is every hint of the inputs by its key (<id>@wb<n>) with its
+	// counter ("" when it stayed at 0); fired is the ID of each hint whose
+	// counter fired on any workbench. A cited hint shown this period is
+	// judged by its own counter; any other citation (no usable workbench, a
+	// workbench never shown that hint) by fired.
+	refs, shown, fired := map[string]bool{}, map[string]string{}, map[string]string{}
 	for _, s := range in.Signals {
 		refs[s.Ref] = true
+		if id, key, _ := hintID(s.Ref); s.Kind == KindHint && id != "" {
+			if key != id {
+				shown[key] = s.counter
+			}
+			if s.counter != "" {
+				fired[id] = s.counter
+			}
+		}
+	}
+	measured := func(key, id string) string {
+		if sig, ok := shown[key]; ok {
+			return sig
+		}
+		return fired[id]
 	}
 	texts := map[textKey]CurrentText{}
 	for _, t := range in.Texts {
@@ -285,7 +309,7 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 		why := strings.TrimSpace(m.Why)
 		if title == "" || why == "" || utf8.RuneCountInString(title) > maxTitleRunes ||
 			utf8.RuneCountInString(why) > maxWhyRunes || !proposalKinds[m.Kind] || !metrics[m.Metric] ||
-			!textDestinations[m.Destination] {
+			!textDestinations[m.Destination] || !agentreport.ValidSignal(m.Signal, m.SignalArg) {
 			continue
 		}
 		key := keyOf(m.Destination, m.WorkbenchID, m.PromptID, "")
@@ -294,7 +318,7 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 			continue
 		}
 		evidence, sources := citedEvidence(m.Evidence, refs)
-		if sources < minDistinctSources {
+		if sources < minDistinctSources || !signalFits(m.Signal, m.Evidence, measured) {
 			continue
 		}
 		after, ok := applyEdit(t, m.Find, m.Replace)
@@ -309,9 +333,60 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 		busy[key] = true
 		out = append(out, db.CoachProposal{Fingerprint: fp, Kind: m.Kind, Destination: key.dest,
 			WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill, Title: title, Why: why, Metric: m.Metric,
-			BeforeText: t.Text, AfterText: after, Evidence: evidence, Sources: sources})
+			Signal: m.Signal, SignalArg: m.SignalArg, BeforeText: t.Text, AfterText: after, Evidence: evidence, Sources: sources})
 	}
 	return out, nil
+}
+
+// signalFits is false for an edit named none (no counter can measure it)
+// that cites a hint measured by a signal, or a hint ref that names no hint.
+// measured gives a cited hint's signal ("" for none) from its key and ID
+// (hintID). Every cited ref is checked, before the evidence cap. Any other
+// signal fits any evidence.
+func signalFits(signal string, cited []string, measured func(key, id string) string) bool {
+	if signal != agentreport.SignalNone {
+		return true
+	}
+	ref, _, _ := noneConflict(cited, measured)
+	return ref == ""
+}
+
+// noneConflict is the first cited hint ref that cannot back an edit named
+// none, with its hint ID and that hint's signal: one measured by a signal,
+// or one whose ID is empty (id ""). ref "" means none fits.
+func noneConflict(cited []string, measured func(key, id string) string) (ref, id, signal string) {
+	for _, r := range cited {
+		r = strings.TrimSpace(r)
+		id, key, ok := hintID(r)
+		if !ok {
+			continue
+		}
+		if id == "" {
+			return r, "", ""
+		}
+		if sig := measured(key, id); sig != "" {
+			return r, id, sig
+		}
+	}
+	return "", "", ""
+}
+
+// hintID splits a ref starting "hint:": id is the part before any "@",
+// trimmed ("" when there is none); key is "<id>@wb<n>" when the ref ends in
+// a usable "@wb<n>", else id alone. ok is false for any other ref.
+func hintID(ref string) (id, key string, ok bool) {
+	rest, ok := strings.CutPrefix(ref, "hint:")
+	if !ok {
+		return "", "", false
+	}
+	id, wb, _ := strings.Cut(rest, "@")
+	id = strings.TrimSpace(id)
+	if n, isWB := strings.CutPrefix(wb, "wb"); isWB {
+		if v, err := strconv.ParseInt(n, 10, 64); err == nil && id != "" {
+			return id, fmt.Sprintf("%s@wb%d", id, v), true
+		}
+	}
+	return id, id, true
 }
 
 // fingerprint identifies an edit by its text and what it changes: the part of

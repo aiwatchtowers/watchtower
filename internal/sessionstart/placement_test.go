@@ -160,7 +160,7 @@ func TestPrepareInTheFolder(t *testing.T) {
 	o := workbenchgit.Options{Folder: dir}
 	got := Prepare(context.Background(), o, Placement{Note: "Started in the folder: git is not available."},
 		"s", "", nil, 0)
-	assert.Equal(t, Prepared{Dir: dir, Notice: "Started in the folder: git is not available."}, got)
+	assert.Equal(t, Prepared{Dir: dir, Notice: "Started in the folder: git is not available.", Unplaced: "git is not available."}, got)
 
 	unborn := Prepare(context.Background(), o, Placement{Worktree: true}, "s", "", noneHeld, 0)
 	assert.Nil(t, unborn.Worktree)

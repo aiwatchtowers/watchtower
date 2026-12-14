@@ -196,7 +196,7 @@ func reserveConnectionsCapable(cfg *config.Config, database *db.DB, provider str
 	if err != nil {
 		return false, fmt.Errorf("listing reserve Quick Connections: %w", err)
 	}
-	return len(codexEnvSkips(cfg, conns, env)) == 0, nil
+	return len(codexEnvSkips(cfg, dropUnmountable(database, conns), env)) == 0, nil
 }
 
 // sessionAttachmentCapability reports whether a transport with caps takes

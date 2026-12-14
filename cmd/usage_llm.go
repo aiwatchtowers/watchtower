@@ -42,7 +42,7 @@ var (
 const usageLLMBusy = 2 * time.Second
 
 func init() {
-	usageLLMCmd.Flags().StringVar(&flagUsageLLMSince, "since", "7d", "period: today, 7d or 30d")
+	usageLLMCmd.Flags().StringVar(&flagUsageLLMSince, "since", "7d", "period: today, week, 7d or 30d")
 	usageLLMCmd.Flags().BoolVar(&flagUsageLLMJSON, "json", false, "print JSON")
 	usageCmd.AddCommand(usageLLMCmd)
 }
@@ -189,12 +189,18 @@ func usageLLMSince(period string, now time.Time) (time.Time, error) {
 	case "today":
 		y, m, d := now.Local().Date()
 		return time.Date(y, m, d, 0, 0, 0, 0, time.Local), nil
+	case "week":
+		// Monday 00:00 local, whatever the locale's first weekday (Home's
+		// Numbers Week); time.Date normalises a day before the 1st.
+		y, m, d := now.Local().Date()
+		back := (int(now.Local().Weekday()) + 6) % 7
+		return time.Date(y, m, d-back, 0, 0, 0, 0, time.Local), nil
 	case "7d":
 		return now.Add(-7 * 24 * time.Hour), nil
 	case "30d":
 		return now.Add(-30 * 24 * time.Hour), nil
 	}
-	return time.Time{}, fmt.Errorf("--since must be today, 7d or 30d, not %q", period)
+	return time.Time{}, fmt.Errorf("--since must be today, week, 7d or 30d, not %q", period)
 }
 
 func runUsageLLM(cmd *cobra.Command, _ []string) error {
@@ -206,7 +212,7 @@ func runUsageLLM(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	rep, err := buildUsageLLMReport(cfg, flagUsageLLMSince, since)
+	rep, err := buildUsageLLMReport(cmd.Context(), cfg, flagUsageLLMSince, since)
 	if err != nil {
 		return err
 	}
@@ -233,7 +239,7 @@ type usageLLMSources struct {
 // read-only (a missing file or a missing llm_calls table is an empty ledger),
 // the workspace spool parsed in place, agentlog.db opened read-only. The
 // setup spool is never merged: the daemon's first cycle claims it.
-func buildUsageLLMReport(cfg *config.Config, period string, since time.Time) (usageLLMReport, error) {
+func buildUsageLLMReport(ctx context.Context, cfg *config.Config, period string, since time.Time) (usageLLMReport, error) {
 	src := usageLLMSources{runs: map[int64]map[int64]bool{}}
 	spool, err := readUsageSpool(llmusage.SpoolPath(cfg.WorkspaceDir()))
 	if err != nil {
@@ -245,7 +251,7 @@ func buildUsageLLMReport(cfg *config.Config, period string, since time.Time) (us
 	}
 	if database != nil {
 		defer database.Close()
-		if spool, err = readUsageLedger(database, since, spool, &src); err != nil {
+		if spool, err = readUsageLedger(ctx, database, since, spool, &src); err != nil {
 			return usageLLMReport{}, err
 		}
 		if err := readUsageWorkbenches(database, agentlogdb.PathFor(cfg.DBPath()), since, &src); err != nil {
@@ -304,7 +310,7 @@ func readUsageSpool(path string) ([]llmusage.Call, error) {
 
 // readUsageLedger fills src from llm_calls and returns the spool calls the
 // table does not have yet; a database without the table leaves src empty.
-func readUsageLedger(d *db.DB, since time.Time, spool []llmusage.Call, src *usageLLMSources) ([]llmusage.Call, error) {
+func readUsageLedger(ctx context.Context, d *db.DB, since time.Time, spool []llmusage.Call, src *usageLLMSources) ([]llmusage.Call, error) {
 	ok, err := d.HasTable("llm_calls")
 	if err != nil || !ok {
 		return spool, err
@@ -315,7 +321,7 @@ func readUsageLedger(d *db.DB, since time.Time, spool []llmusage.Call, src *usag
 	}
 	// One read snapshot: an import committing between separate reads would
 	// count its calls twice or not at all.
-	snap, err := d.ReadLLMUsage(context.Background(), since, ids)
+	snap, err := d.ReadLLMUsage(ctx, since, ids)
 	if err != nil {
 		return nil, err
 	}

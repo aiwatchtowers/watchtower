@@ -64,13 +64,15 @@ final class FakeInboxHub: @unchecked Sendable {
     /// the feed's order (`card_ids`), the cards order-free.
     static func records(_ feed: Feed) throws -> InboxRecords {
         let encoder = JSONEncoder()
-        // As the hub writes a folder record: its More entries summed, with the waiting ones they cut.
+        // As the hub writes a folder record: its More entries summed, with the waiting ones they cut and their older part.
         let more = Dictionary((feed.more ?? []).map { ($0.folderID, $0.count) }, uniquingKeysWith: +)
         let moreWaiting = Dictionary((feed.more ?? []).map { ($0.folderID, $0.waiting) }, uniquingKeysWith: +)
+        let moreWaitingOlder = Dictionary((feed.more ?? []).map { ($0.folderID, $0.waitingOlder) }, uniquingKeysWith: +)
         let folders = try feed.folders.map { folder -> Data in
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: try encoder.encode(folder)) as? [String: Any])
             if let count = more[folder.id] { object["more"] = count }
             if let waiting = moreWaiting[folder.id], waiting > 0 { object["more_waiting"] = waiting }
+            if let older = moreWaitingOlder[folder.id], older > 0 { object["more_waiting_older"] = older }
             object["card_ids"] = feed.cards.filter { $0.folderID == folder.id }.map(\.id)
             return try JSONSerialization.data(withJSONObject: object)
         }

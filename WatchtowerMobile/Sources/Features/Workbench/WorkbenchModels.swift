@@ -42,7 +42,7 @@ struct SessionRowModel: Equatable, Identifiable {
     /// session.
     let fromParent: String?
 
-    /// `asOf`: the Mac's last contact while it is asleep; a live session's
+    /// `asOf`: the Mac's data's time while it is asleep; a live session's
     /// time then reads "as of …" instead of counting on.
     init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil) {
         let since = session.live ? session.stateAt : session.lastActiveAt
@@ -315,7 +315,7 @@ struct WorkbenchMenuModel {
     /// "No sessions yet" when the workbench has none.
     let sessionsEmptyText: String?
 
-    /// `asOf`: the Mac's last contact while it is asleep
+    /// `asOf`: the Mac's data's time while it is asleep
     /// (`MacReachability.asOf`), so live rows stop counting. `typing`:
     /// whether this phone may type into the hub's sessions, which makes a
     /// live failed session wait for Continue.

@@ -15,12 +15,13 @@ struct InboxApprovalCard: View {
     var hubAway = false
     var hubName = ""
     var host: TowerHost = .mac
+    var builtinAlways = false
     var timeZone: TimeZone = .current
 
     /// The card as the tab draws it: the hub away (Waiting to send), its name and kind from the tab's inputs.
     init(center: InboxCenter, card: InboxCardModel, inputs: InboxInputs) {
         self.init(center: center, card: card, grants: inputs.grants, now: inputs.now, hubAway: inputs.macAway != nil,
-                  hubName: inputs.hubName, host: inputs.host)
+                  hubName: inputs.hubName, host: inputs.host, builtinAlways: inputs.builtinAlways)
     }
 
     init(
@@ -31,8 +32,10 @@ struct InboxApprovalCard: View {
         hubAway: Bool = false,
         hubName: String = "",
         host: TowerHost = .mac,
+        builtinAlways: Bool = false,
         timeZone: TimeZone = .current
     ) {
+        self.builtinAlways = builtinAlways
         self.center = center
         self.card = card
         self.grants = grants
@@ -51,7 +54,7 @@ struct InboxApprovalCard: View {
                 AgentActionCard(
                     action: ChatAgentAction(inboxCard: card.card),
                     services: Self.services(center: center, card: card.card, grants: grants, hubAway: hubAway, hubName: hubName,
-                                            now: now, host: host),
+                                            now: now, host: host, builtinAlways: builtinAlways),
                     contextLabel: card.sourceLine.isEmpty ? nil : card.sourceLine,
                     offersRetry: card.card.approval?.superseded != true
                 )
@@ -89,14 +92,22 @@ struct InboxApprovalCard: View {
     /// re-sends the same outbox action. Approve, Retry and Dismiss need `permissions`; without it the card shows the
     /// notes (`InboxApprovalState`) and these send nothing. Edit… stays on the Mac (no edits here).
     static func services(
-        center: InboxCenter, card: InboxCard, grants: Grants, hubAway: Bool, hubName: String, now: Date, host: TowerHost = .mac
+        center: InboxCenter,
+        card: InboxCard,
+        grants: Grants,
+        hubAway: Bool,
+        hubName: String,
+        now: Date,
+        host: TowerHost = .mac,
+        builtinAlways: Bool = false
     ) -> ChatApprovalServices {
         let model = InboxApprovalModel(card: card, platform: .phone, grants: grants, now: now)
-        let press: (ApprovalVerb) -> Void = { verb in
+        let send: (ApprovalVerb, Bool) -> Void = { verb, always in
             // A recipe's card from an older tower names no proposal: the tower would refuse it.
-            guard let probe = model.request(verb, requestID: "") else { return }
+            guard let probe = model.request(verb, requestID: "", always: always) else { return }
             Task { await center.press { ActRequest(requestID: $0, target: probe.target, verb: probe.verb, params: probe.params) } }
         }
+        let press: (ApprovalVerb) -> Void = { send($0, false) }
         let row = pressRow(card)
         let targetRow = model.targetRow
         // Without a proposal to name nothing is offered as live: no Retry, Dismiss or Try again (the state's note
@@ -115,6 +126,9 @@ struct InboxApprovalCard: View {
                 InboxApprovalState.make(card: card, rowState: center.rowState(row), grants: grants, hubAway: hubAway,
                                         hubName: hubName, now: now, host: host)
             },
+            // A chat's built-in call: Allow always is `inbox.act` approve with `always` (#2595), only to a hub that takes it.
+            approveAlways: builtinAlways && card.approval?.tool == BuiltinCallProposal.tool
+                ? { _ in if model.canApprove { send(.approve, true) } } : nil,
             retry: decidable ? { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } } : nil,
             dismiss: decidable ? { _ in if grants.permissions { press(.dismiss) } } : nil,
             sessionHoldsCall: InboxApprovalState.sessionHolds,

@@ -16,28 +16,43 @@ type Dirs struct{ ClaudeProjects, CodexHome string }
 // storedPath the transcript path its hook reported; otherwise Claude Code
 // transcripts are searched under folder and its git worktrees.
 func SessionConversations(ctx context.Context, d *db.DB, id int64, codex bool, folder, storedPath string, dirs Dirs) ([]Conversation, error) {
+	return sessionConversations(ctx, d, id, codex, folder, storedPath, dirs, false)
+}
+
+// SessionConversationsAll is SessionConversations that keeps every ledger id:
+// one whose transcript is not found comes back with an empty Path, so a
+// caller can name what it could not read (record_decision's quote check).
+func SessionConversationsAll(ctx context.Context, d *db.DB, id int64, codex bool, folder, storedPath string, dirs Dirs) ([]Conversation, error) {
+	return sessionConversations(ctx, d, id, codex, folder, storedPath, dirs, true)
+}
+
+func sessionConversations(ctx context.Context, d *db.DB, id int64, codex bool, folder, storedPath string, dirs Dirs, keepUnresolved bool) ([]Conversation, error) {
 	ledger, err := d.ListTerminalAgentSessions(id)
 	if err != nil {
 		return nil, err
 	}
-	var convs []Conversation
+	var locate func(agentSessionID string) (string, bool)
 	if codex {
-		for _, l := range ledger {
-			if p, ok := LocateCodex(dirs.CodexHome, l.AgentSessionID, storedPath); ok {
-				convs = append(convs, Conversation{AgentSessionID: l.AgentSessionID, Path: p, Codex: true})
-			}
+		locate = func(agentSessionID string) (string, bool) {
+			return LocateCodex(dirs.CodexHome, agentSessionID, storedPath)
 		}
-		return convs, nil
+	} else {
+		roots := append([]string{folder}, agentfiles.WorktreeRoots(ctx, folder)...)
+		ids := make([]string, 0, len(ledger))
+		for _, l := range ledger {
+			ids = append(ids, l.AgentSessionID)
+		}
+		located := LocateAll(dirs.ClaudeProjects, roots, ids)
+		locate = func(agentSessionID string) (string, bool) {
+			p, ok := located[agentSessionID]
+			return p, ok
+		}
 	}
-	roots := append([]string{folder}, agentfiles.WorktreeRoots(ctx, folder)...)
-	ids := make([]string, 0, len(ledger))
+	var convs []Conversation
 	for _, l := range ledger {
-		ids = append(ids, l.AgentSessionID)
-	}
-	located := LocateAll(dirs.ClaudeProjects, roots, ids)
-	for _, l := range ledger {
-		if p, ok := located[l.AgentSessionID]; ok {
-			convs = append(convs, Conversation{AgentSessionID: l.AgentSessionID, Path: p})
+		p, ok := locate(l.AgentSessionID)
+		if ok || keepUnresolved {
+			convs = append(convs, Conversation{AgentSessionID: l.AgentSessionID, Path: p, Codex: codex})
 		}
 	}
 	return convs, nil

@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// TestReadOnlyOpenOverAV20SidecarReadsNotificationsOffAsFalse: the CLI's
+// TestReadOnlyOpenOverAV21SidecarReadsNotificationsOffAsFalse: the CLI's
 // read-only handle cannot migrate, so beside a hub that has not restarted on
-// the build with 00021 the column is absent and reads as false.
-func TestReadOnlyOpenOverAV20SidecarReadsNotificationsOffAsFalse(t *testing.T) {
+// the build with 00022 the column is absent and reads as false.
+func TestReadOnlyOpenOverAV21SidecarReadsNotificationsOffAsFalse(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "hub")
 	s, err := Open(dir)
 	if err != nil {
@@ -19,11 +19,11 @@ func TestReadOnlyOpenOverAV20SidecarReadsNotificationsOffAsFalse(t *testing.T) {
 		VALUES ('0B0B0B0B-0B0B-0B0B-0B0B-0B0B0B0B0B0B', 'phone', 'private', '', 1700000000, x'01', x'02', 'nonce1')`); err != nil {
 		t.Fatal(err)
 	}
-	// Put the file back to v20: no column, no 00021 row.
+	// Put the file back to v21: no column, no 00022 row.
 	if _, err := s.db.Exec(`ALTER TABLE devices DROP COLUMN notifications_off`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`DELETE FROM goose_db_version WHERE version_id = 21`); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM goose_db_version WHERE version_id = 22`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

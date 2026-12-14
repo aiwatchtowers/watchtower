@@ -35,18 +35,19 @@ func TestLoad_ExplicitJiraFeatureValueBeatsDefault(t *testing.T) {
 		"jira:\n" +
 		"  features:\n" +
 		"    my_issues_in_briefing: false\n" +
-		"    team_workload: true\n"
+		"    iteration_progress: true\n"
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
 
 	cfg, err := Load(p)
 	require.NoError(t, err)
 	assert.False(t, cfg.Jira.Features.MyIssuesInBriefing, "an explicit false must survive an on-by-default key")
-	assert.True(t, cfg.Jira.Features.TeamWorkload, "an explicit true must survive an off-by-default key")
+	assert.True(t, cfg.Jira.Features.IterationProgress, "an explicit true must survive an off-by-default key")
 	assert.True(t, cfg.Jira.Features.AwaitingMyInput, "an untouched key still takes the default")
 }
 
 // TestLoad_RetiredJiraFeatureKeysAreInert pins that an install still
-// carrying the removed who_ping / write_back_suggestions toggles (written by
+// carrying the removed who_ping / write_back_suggestions / team_workload /
+// blocker_map / release_dashboard toggles (written by
 // `jira features reset` or an explicit enable before they were retired)
 // loads cleanly: the stale keys decode into nothing and leave every live
 // toggle at its default. No migration strips them — this is why none is
@@ -59,7 +60,13 @@ func TestLoad_RetiredJiraFeatureKeysAreInert(t *testing.T) {
 		"    who_ping: true\n" +
 		"    write_back_suggestions: true\n" +
 		"    whoping: true\n" +
-		"    writebacksuggestions: true\n"
+		"    writebacksuggestions: true\n" +
+		"    team_workload: true\n" +
+		"    blocker_map: true\n" +
+		"    release_dashboard: true\n" +
+		"    teamworkload: true\n" +
+		"    blockermap: true\n" +
+		"    releasedashboard: true\n"
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
 
 	cfg, err := Load(p)
@@ -84,7 +91,7 @@ func TestLoad_MigratedInstallTakesDefaultsForDroppedArtifacts(t *testing.T) {
 		"jira:\n" +
 		"  features:\n" +
 		"    myissuesinbriefing: false\n" +
-		"    teamworkload: true\n"
+		"    iterationprogress: true\n"
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
 
 	repaired, err := MigrateJiraFeatureKeys(p)
@@ -93,7 +100,7 @@ func TestLoad_MigratedInstallTakesDefaultsForDroppedArtifacts(t *testing.T) {
 
 	cfg, err := Load(p)
 	require.NoError(t, err)
-	assert.True(t, cfg.Jira.Features.TeamWorkload, "the migrated enable stands")
+	assert.True(t, cfg.Jira.Features.IterationProgress, "the migrated enable stands")
 	assert.True(t, cfg.Jira.Features.MyIssuesInBriefing,
 		"a dropped artifact false must fall through to the on-by-default role baseline")
 	assert.True(t, cfg.Jira.Features.AwaitingMyInput,

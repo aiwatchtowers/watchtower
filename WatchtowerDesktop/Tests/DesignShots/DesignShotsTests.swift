@@ -72,9 +72,24 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxListShotFixtures.shots)
     }
 
+    /// The project console's feed alone (#2731 Task 12).
+    func testOrchestratorConsoleShotsRender() throws {
+        try renderShots(OrchestratorConsoleShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)
+    }
+
+    /// Chat action cards as compact rows alone (spec 2026-12-06-chat-compact-action-cards).
+    func testCompactActionCardsShotsRender() throws {
+        try renderShots(CompactActionCardsShotFixtures.shots)
+    }
+
+    /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
+    func testWatchmanGoalSheetShotsRender() throws {
+        try renderShots(WatchmanGoalSheetShotFixtures.shots)
     }
 
     func testReviewerShotsRender() throws {
@@ -106,16 +121,22 @@ final class DesignShotsTests: XCTestCase {
     }
 
     /// The journal's autofinish cards: a merge, a task check with Undo, a
-    /// target's start-cap park.
+    /// target's start-cap park, an Undo that found nothing to undo.
     func testWatchmanAutofinishShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
-            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park"].contains($0.name)
+            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park",
+             "watchman-journal-undo-nothing"].contains($0.name)
         })
     }
 
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
     func testCoachRepoPRsShotsRender() throws {
         try renderShots(CoachRepoPRsShotFixtures.shots)
+    }
+
+    /// The coach v2 Accepted edits rows (#2594).
+    func testCoachSignalsShotsRender() throws {
+        try renderShots(CoachSignalsShotFixtures.shots)
     }
 
     /// The Workchat agents list and live steps spec's mockups (#2065).
@@ -193,6 +214,11 @@ final class DesignShotsTests: XCTestCase {
 
     func testClosedAsksShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("closed-asks-") })
+    }
+
+    /// A review with questions: Send answer in Approve's place (#1260, mockups M1/M2).
+    func testReviewQuestionsShotsRender() throws {
+        try renderShots(ReviewQuestionsShotFixtures.shots)
     }
 
     func testReportProblemShotsRender() throws {
@@ -347,6 +373,16 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(AskExplainItemsMockShotFixtures.shots)
     }
 
+    /// The session decisions journal, design only (#2640).
+    func testSessionDecisionsShotsRender() throws {
+        try renderShots(SessionDecisionsMockShotFixtures.shots)
+    }
+
+    /// The same list as built (#2640 T6), on the mockups' rows.
+    func testSessionDecisionsBuiltShotsRender() throws {
+        try renderShots(SessionDecisionsBuiltShotFixtures.shots)
+    }
+
     /// The same states from the built views (#2412): an entry on each
     /// question and step, each item's chat with its card, plus the question
     /// view scrolled to question 3, that question's chat opened and closed
@@ -382,6 +418,11 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// The session's Watchman view (#2732): chat, Progress, goal reached.
+    func testWatchmanSessionShotsRender() throws {
+        try renderShots(WatchmanSessionShotFixtures.shots)
     }
 
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.

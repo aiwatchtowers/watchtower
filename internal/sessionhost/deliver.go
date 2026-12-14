@@ -49,6 +49,14 @@ const HeldDialog = "held_dialog"
 // the paste, the line may have reached the agent.
 const LostAfterPaste = "lost_after_paste"
 
+// ReturnLost is OutcomeNoSession's reason when the line was pasted and the
+// pause allowed its Return, but the PTY refused the Return's write: the
+// paste is in, so the line may have reached the agent. Kept apart from
+// LostAfterPaste so session-message delivery still treats it as a plain
+// no_session; a caller that must never type a line twice (Watchman's fix
+// request, askanswer.DeliverLineUnsure) reads it as unsure.
+const ReturnLost = "return_lost"
+
 // Why a line was left typed (DeliveredMsg.Reason with OutcomeTyped), for the
 // caller's log: codes only, never text.
 const (
@@ -306,11 +314,20 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	}
 	sess.prompt.appSubmitted()
 	sess.mu.Unlock()
-	if _, err := sess.ptmx.Write(sess.profile.Submit); err != nil {
-		return DeliveredMsg{Outcome: OutcomeNoSession}
+	if err := s.writeSubmit(sess); err != nil {
+		return DeliveredMsg{Outcome: OutcomeNoSession, Reason: ReturnLost}
 	}
 	sess.event(EventSubmitted, false)
 	return DeliveredMsg{Outcome: OutcomeSubmitted}
+}
+
+// writeSubmit writes the line's Return (a test's submitWrite instead).
+func (s *Server) writeSubmit(sess *session) error {
+	if s.opts.submitWrite != nil {
+		return s.opts.submitWrite()
+	}
+	_, err := sess.ptmx.Write(sess.profile.Submit)
+	return err
 }
 
 // endPauseLocked ends a pause on an exit path that writes no Return.

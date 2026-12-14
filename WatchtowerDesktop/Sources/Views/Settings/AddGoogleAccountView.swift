@@ -28,7 +28,7 @@ struct AddGoogleAccountView: View {
     init(
         daemonPolicy: DaemonRestartPolicy = .restart,
         offersGmail: Bool = CompanyConnectionsPresentation.sharedGoogleOffersGmail(
-            buildFlavor: UpdateService.bundleFlavor)
+            buildFlavor: BuildFlavor.bundle)
     ) {
         self.daemonPolicy = daemonPolicy
         self.offersGmail = offersGmail

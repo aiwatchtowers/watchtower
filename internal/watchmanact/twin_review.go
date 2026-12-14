@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,16 +24,20 @@ import (
 	"watchtower/internal/specreview"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // Twin reviews (spec 2026-11-16-watchman-design §3, §5, D46): a spec or
 // plan review ask (review_doc) gets a verdict with the twin's marks on the
 // reviewer's findings, written in the answer's transaction; a session's
 // diff (review_code, queued by finish_session) gets a review round — one
-// design comment sent as changes, or an Approve. Before any Approve Go
-// parks a change to a behavior contract or a guard test (ProtectedDoc,
-// ProtectedChange), a PR base it cannot read and a round with no head; an
-// Approve queues the merge step (merge.go) in its own transaction.
+// design comment sent as changes, or an Approve. A change to a behavior
+// contract or a guard test (ProtectedDoc, ProtectedChange) is the twin's to
+// decide: the item carries the contract fact line (Fact, which the model
+// reads first) and its options the owner choice (spec 2026-12-08-watchman-reaches-the-goal §1). Before any
+// Approve Go parks a diff too large to check, a PR base it cannot read and a
+// round with no head; an Approve queues the merge step (merge.go) in its own
+// transaction.
 //
 // Writers and races: review_rounds and review_comments of a session are
 // written by the owner (Desktop, `workbench review send|approve`) and by
@@ -81,7 +86,14 @@ const (
 	reasonFindingsUnread   = "the spec review's findings could not be read"
 	reasonReviewHandedBack = "the twin says this review needs the owner"
 	reasonKeptMoving       = "the changes kept moving while Watchman reviewed — the owner reviews them"
-	changesCommentFallback = "Watchman asks for changes before this can be approved"
+	reasonReviewNotQueued  = "the document's review was never queued — the owner reviews it"
+	// reasonDocContextUnread parks a verdict-optional review: its context is
+	// in the document, which the twin's question decide does not read.
+	reasonDocContextUnread = "the decision's context is in a document the twin does not read"
+	// reasonReviewQuestionsOwners parks a spec or plan review with questions:
+	// the twin writes a verdict only, which leaves the questions unanswered.
+	reasonReviewQuestionsOwners = "the review's questions are the owner's"
+	changesCommentFallback      = "Watchman asks for changes before this can be approved"
 	// reviewSituationLimit caps the diff review's situation, in runes.
 	reviewSituationLimit = 16000
 )
@@ -117,15 +129,9 @@ type ReviewPlace struct {
 }
 
 // protectedPlace is the park of an Approve on place, with what was found
-// (both "" when none): a change to a behavior contract or a guard test, or
-// a diff too large to check (fail closed).
+// (both "" when none): a diff too large to check (fail closed — it cannot
+// be read, so neither can its contract fact).
 func protectedPlace(place ReviewPlace) (park, why string) {
-	if why, ok := ProtectedChange(place.Paths, place.Diff); ok {
-		return ProtectedReason, why
-	}
-	if place.GuardEdit != "" {
-		return ProtectedReason, place.GuardEdit
-	}
 	if place.Unchecked != "" {
 		return reasonDiffUnchecked, place.Unchecked
 	}
@@ -143,12 +149,13 @@ func (j *job) deferItem() { j.putBack(false) }
 const MaxMoves = 3
 
 // deferMoved gives back an item whose diff moved after its decision, the
-// attempt unspent and the move counted.
-func (j *job) deferMoved() {
+// attempt unspent and the move counted; the MaxMoves-th move parks it, the
+// session told (finishParked).
+func (j *job) deferMoved(ctx context.Context) {
 	if j.it.Moves+1 >= MaxMoves {
 		o := j.outcome(OutcomeParked)
 		o.ParkReason = reasonKeptMoving
-		j.finishAlone(o)
+		j.finishParked(ctx, o)
 		return
 	}
 	j.putBack(true)
@@ -157,7 +164,7 @@ func (j *job) deferMoved() {
 // putBack defers the item for reviewWait with this attempt's cost.
 func (j *job) putBack(moved bool) {
 	notBefore := j.now().Add(reviewWait)
-	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, j.outcome("").CostUSD, moved); err != nil {
+	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, j.outcome("").CostUSD, moved, false, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}
@@ -166,13 +173,30 @@ func (j *job) putBack(moved bool) {
 
 // --- review_doc --------------------------------------------------------
 
-// decideReviewDoc is a spec or plan review ask: it waits while the review
-// runs or its author loop is open, then decides approve or changes over the
-// review's findings, parks an approve of a document that may change a
-// contract, and answers the verdict with the twin's marks (AnswerMarks) in
-// one transaction.
+// decideReviewDoc is a design, spec or plan review ask: it waits while the
+// review runs or its author loop is open, parks one the project leaves to the
+// owner with no model call (reviewIsTwins, WATCHMAN-09), then decides
+// approve or changes (or owner, when the document may change a contract: its
+// fact line is the item's Fact) over the review's findings, and answers the
+// verdict with the twin's marks (AnswerMarks) in one transaction. A review
+// with questions parks first, before the spec review is read for its
+// findings (a verdict-optional one has none, and a failed read must not turn
+// the park into a retry): verdict-optional, its context is in the document
+// (reasonDocContextUnread); a design, spec or plan review, its questions are
+// the owner's (reasonReviewQuestionsOwners). park itself re-reads the spec
+// review (loopReopened), so a review with questions whose review or author
+// loop is running is released every ReleaseBackoff while the loop runs, and
+// parked once it ends.
 func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
-	row, err := j.t.d.DB.GetSpecReview(j.ask.ID)
+	if asks.VerdictOptional(asks.KindReview, j.ask.DocType, p) {
+		j.park(ctx, reasonDocContextUnread)
+		return
+	}
+	if len(p.Questions) > 0 {
+		j.park(ctx, reasonReviewQuestionsOwners)
+		return
+	}
+	row, err := readSpecReview(j.t.d.DB, j.ask.ID)
 	switch {
 	case errors.Is(err, db.ErrSpecReviewNotFound):
 		row = nil
@@ -180,8 +204,22 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		j.fail(ctx, err)
 		return
 	}
-	if row != nil && (row.Status == "queued" || row.Status == "running" || row.Loop == "author") {
+	if reviewBusy(row) {
 		j.deferItem()
+		return
+	}
+	if !j.reviewIsTwins(ctx) {
+		return
+	}
+	if row == nil && j.reviewExpected() {
+		// ask_owner commits the ask before it queues the review: a scan in
+		// that gap waits, and an ask whose review never got queued (a crash
+		// between the two, a failed queue write) goes to the owner unreviewed.
+		if j.askAge() < reviewQueueGrace {
+			j.deferItem()
+		} else {
+			j.park(ctx, reasonReviewNotQueued)
+		}
 		return
 	}
 	result, loop, err := reviewFindings(row)
@@ -195,26 +233,21 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		// Redacted like the situation; the key stays as it is (marks name it).
 		findings = append(findings, watchman.Finding{Key: f.Key, Text: watchman.Redact(f.Text)})
 	}
-	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryReviewDoc, Options: ReviewOptions, Findings: findings}) {
+	dir, err := j.t.inventoryDir(ctx, j.it.WorkbenchID, j.ask.DocFolderID)
+	unresolved := errors.Is(err, errDocFolderUnresolved)
+	if unresolved {
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	} else if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	fact := docFact(dir, !unresolved, j.ask.DocSnapshot)
+	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryReviewDoc, Options: withOwner(ReviewOptions, fact), Findings: findings,
+		Situation: watchman.Redact(j.t.goalNotMet(ctx, j.it.TargetID))}, fact) {
 		return
 	}
 	verdict, outcome := asks.VerdictChanges, OutcomeChanges
 	if j.dec.Choice == ReviewApprove {
-		dir, err := j.t.inventoryDir(ctx, j.it.WorkbenchID, j.ask.DocFolderID)
-		if errors.Is(err, errDocFolderUnresolved) {
-			log.Printf("watchman twin: item %d: %v", j.it.ID, err)
-			j.park(ctx, ProtectedReason)
-			return
-		}
-		if err != nil {
-			j.fail(ctx, err)
-			return
-		}
-		if why, protected := ProtectedDoc(dir, j.ask.DocSnapshot); protected {
-			log.Printf("watchman twin: item %d: %s", j.it.ID, why)
-			j.park(ctx, ProtectedReason)
-			return
-		}
 		verdict, outcome = asks.VerdictApproved, OutcomeApproved
 	}
 	twin := make([]specreview.TwinMark, 0, len(j.dec.Marks))
@@ -228,6 +261,52 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		ans.Comments = base.Comments
 	}
 	j.answer(ctx, &askanswer.AnswerRequest{Answer: ans, Marks: marks}, j.outcome(outcome))
+}
+
+// reviewQueueGrace is how long a spec or plan ask with no spec review row is
+// taken to be between its commit and its review's queue write.
+const reviewQueueGrace = 2 * time.Minute
+
+// reviewExpected: does ask_owner queue an independent review for this ask's
+// document (a spec or a plan, as it classifies them)?
+func (j *job) reviewExpected() bool {
+	kind := specreview.ClassifyDoc(j.ask.DocType, j.ask.DocPath)
+	return kind == specreview.Spec || kind == specreview.Plan
+}
+
+// askAge is how long ago the ask was filed; an unreadable stamp reads as
+// old (the ask is parked, never decided on a guess).
+func (j *job) askAge() time.Duration {
+	at, err := time.Parse(time.RFC3339, j.ask.CreatedAt)
+	if err != nil {
+		return reviewQueueGrace
+	}
+	return j.now().Sub(at)
+}
+
+// readSpecReview reads an ask's spec review (a seam: tests make a later read
+// fail).
+var readSpecReview = (*db.DB).GetSpecReview
+
+// reviewBusy reports a spec review the twin waits for: queued, running or
+// in its author loop (nil: no review, nothing to wait for).
+func reviewBusy(row *db.SpecReview) bool {
+	return row != nil && (row.Status == "queued" || row.Status == "running" || row.Loop == "author")
+}
+
+// loopReopened re-reads, right before a document review's park, whether its
+// spec review is busy again (spec 2026-12-08-watchman-held-handover §4): a
+// park would leave a card for a review the loop hides. A failed read says
+// no, so the park goes (fail closed).
+func (j *job) loopReopened() bool {
+	row, err := readSpecReview(j.t.d.DB, j.it.RefID)
+	if err != nil {
+		if !errors.Is(err, db.ErrSpecReviewNotFound) {
+			log.Printf("watchman twin: item %d: re-reading the spec review before the park: %v", j.it.ID, err)
+		}
+		return false
+	}
+	return reviewBusy(row)
 }
 
 // reviewFindings decodes a finished review's result and, when its author
@@ -277,7 +356,7 @@ func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sq
 		return "", err
 	}
 	// A moved or unmounted folder still has its row: its missing inventory
-	// would read as "no contracts", so a folder not on disk parks too. A
+	// would read as "no contracts", so a folder not on disk is unresolved too. A
 	// missing inventory inside a present folder is harmless (no contracts).
 	if st, err := os.Stat(f.FolderPath); err != nil || !st.IsDir() {
 		return "", fmt.Errorf("%w: folder %d (%s) is not on disk", errDocFolderUnresolved, f.ID, f.FolderPath)
@@ -285,8 +364,30 @@ func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sq
 	return filepath.Join(f.FolderPath, filepath.FromSlash(inventoryName)), nil
 }
 
+// sessionInventoryDir is the behavior inventory of the folder the item's
+// session was started for (db.SessionFolderPath; the home folder for an
+// item with no session); errDocFolderUnresolved when the session is gone,
+// its folder left the bench or is not on disk.
+func (t *Twin) sessionInventoryDir(ctx context.Context, it db.WatchmanItem) (string, error) {
+	if it.SessionID == 0 {
+		return t.inventoryDir(ctx, it.WorkbenchID, sql.NullInt64{})
+	}
+	path, removed, err := t.d.DB.SessionFolderPath(ctx, it.SessionID)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return "", fmt.Errorf("%w: session %d", errDocFolderUnresolved, it.SessionID)
+	}
+	if err != nil {
+		return "", err
+	}
+	if st, err := os.Stat(path); removed || err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, it.SessionID, path)
+	}
+	return filepath.Join(path, filepath.FromSlash(inventoryName)), nil
+}
+
 // errDocFolderUnresolved: the ask's recorded document folder is gone, not on
-// disk or not of its workbench, so its inventory cannot be read — the approve parks.
+// disk or not of its workbench, so its inventory cannot be read — the review
+// gets the "inventory unreadable" fact line.
 var errDocFolderUnresolved = errors.New("the document's folder cannot be resolved")
 
 // --- review_code -------------------------------------------------------
@@ -297,7 +398,7 @@ var errDocFolderUnresolved = errors.New("the document's folder cannot be resolve
 // (finish_session queues a new one when there are changes again).
 func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	j := &job{t: t, parent: parent, it: it, lease: *it.LeaseUntil}
-	ctx, cancel := context.WithDeadline(parent, j.lease)
+	ctx, cancel := context.WithTimeout(parent, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Attempts > MaxAttempts {
 		j.park(ctx, failedReason(it.Error))
@@ -339,9 +440,13 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 		j.park(ctx, reasonOwnerRoundOpen)
 		return
 	}
+	// The fact is redacted like the situation it used to sit in; the model
+	// reads it, the label call and the precedent search never do.
+	fact := watchman.Redact(contractFact(place))
 	dec, err := t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode, Options: ReviewOptions,
-		Situation: watchman.Redact(reviewSituation(it.Question, place)), DecidedBefore: j.now(),
+		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
+		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
+		Situation: watchman.Redact(reviewSituation(it.Question, t.goalNotMet(ctx, it.TargetID), place)), DecidedBefore: j.now(),
 	})
 	if err != nil {
 		j.decideFailed(ctx, err)
@@ -349,6 +454,8 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	}
 	j.dec = &dec
 	switch {
+	case fact != "" && isOwner(dec.Choice):
+		j.parkReview(ctx, round, place, reasonGoalLeavesToOwner)
 	case dec.Handoff == watchman.HandoffOwnerOnly:
 		reason := reasonReviewHandedBack
 		if r := strings.TrimSpace(dec.Rationale); r != "" {
@@ -379,7 +486,7 @@ func (j *job) placeStill(ctx context.Context, round *db.ReviewRound, checked Rev
 	}
 	if fresh.Empty || !sameRoundPlace(&fresh.Round, round) || fresh.Branch != checked.Branch {
 		log.Printf("watchman twin: item %d: the session's changes moved while it was reviewed; reviewed again", j.it.ID)
-		j.deferMoved()
+		j.deferMoved(ctx)
 		return false
 	}
 	return true
@@ -415,10 +522,16 @@ func (j *job) reviewRefCurrent() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return j.refIs(last), nil
+}
+
+// refIs reports whether the item's ref is the key last (the session's last
+// sent round, nil before any) gives.
+func (j *job) refIs(last *db.ReviewRound) bool {
 	if j.it.RefKind == "round" {
-		return last != nil && last.ID == j.it.RefID, nil
+		return last != nil && last.ID == j.it.RefID
 	}
-	return last == nil, nil
+	return last == nil
 }
 
 // roundFor is the open round the twin reviews on place: the session's open
@@ -462,10 +575,51 @@ func (j *job) roundFor(place ReviewPlace) (*db.ReviewRound, error) {
 	return &r, nil
 }
 
+// goalNotMet lists the criteria of the goal over targetID the judge marked
+// not met, each with its reason, for a review of that work; "" without a
+// goal or such a criterion. A read that fails is logged: the review goes on
+// without it.
+func (t *Twin) goalNotMet(ctx context.Context, targetID int64) string {
+	if targetID == 0 {
+		return ""
+	}
+	goalTarget, err := db.WatchmanGoalFor(ctx, t.d.DB, targetID)
+	if err != nil || goalTarget == 0 {
+		if err != nil {
+			log.Printf("watchman twin: reading the goal over target %d: %v", targetID, err)
+		}
+		return ""
+	}
+	goal, err := watchmangoal.Get(ctx, t.d.DB, goalTarget)
+	if err != nil {
+		log.Printf("watchman twin: reading the goal over target %d: %v", targetID, err)
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range goal.Criteria {
+		if c.Verdict != "not_met" {
+			continue
+		}
+		b.WriteString("\n- " + oneLine(c.Text, judgeTextMax))
+		if c.Why != "" {
+			b.WriteString(": " + oneLine(c.Why, judgeTextMax))
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "The goal's criteria that were not met when last judged:" + b.String()
+}
+
 // reviewSituation is what the model reviews: the session's summary, the
-// reviewer's AI overview and the diff stat.
-func reviewSituation(summary string, place ReviewPlace) string {
+// reviewer's AI overview and the diff stat. The contract fact line is the
+// item's Fact, which the model reads first and the clip never reaches.
+// notMet (goalNotMet) stands before the long parts, so the clip leaves it.
+func reviewSituation(summary, notMet string, place ReviewPlace) string {
 	parts := []string{"A coding session finished and asks for a review of its changes."}
+	if notMet != "" {
+		parts = append(parts, notMet)
+	}
 	if s := strings.TrimSpace(summary); s != "" {
 		parts = append(parts, "The session's summary:\n"+s)
 	}
@@ -480,15 +634,14 @@ func reviewSituation(summary string, place ReviewPlace) string {
 	return watchman.Clip(strings.Join(parts, "\n\n"), reviewSituationLimit)
 }
 
-// approveRound approves the round unless Go parks it: a change to a
-// behavior contract or a guard test, a diff too large to check, a PR whose
-// base is unknown, a round with no head (nothing to merge against), or a
-// head whose tree is not the reviewed one (uncommitted changes). Every
-// park and the Approve itself wait until the place is checked again
-// (placeStill): a tree that moved is reviewed again, never parked on what it
-// no longer is. The Approve queues the round's merge item in its own
-// transaction (spec 2026-12-01-watchman-autofinish §1): a crash leaves both
-// or neither.
+// approveRound approves the round unless Go parks it: a diff too large to
+// check, a PR whose base is unknown, a round with no head (nothing to merge
+// against), or a head whose tree is not the reviewed one (uncommitted
+// changes). Every park and the Approve itself wait until the place is
+// checked again (placeStill): a tree that moved is reviewed again, never
+// parked on what it no longer is. The Approve queues the round's merge item
+// in its own transaction (spec 2026-12-01-watchman-autofinish §1): a crash
+// leaves both or neither.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -558,7 +711,10 @@ func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, erro
 // checked only: the place is read again first (placeStill), and the park is
 // finished in a transaction that re-reads the round (checkRoundTx) — a tree,
 // place or branch that moved, or a round repointed meanwhile, waits
-// reviewWait (deferMoved) instead of parking on a stale diff.
+// reviewWait (deferMoved) instead of parking on a stale diff; a round the
+// owner sent or approved meanwhile is his (roundClosed: owner_first, the
+// session told nothing — the finish gate keys off his round now;
+// parkStillOwnTx).
 func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place ReviewPlace, reason string) {
 	if !j.placeStill(ctx, round, place) {
 		return
@@ -570,17 +726,66 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 		if err := j.checkRoundTx(tx, round); err != nil {
 			return err
 		}
+		if err := j.parkStillOwnTx(tx); err != nil {
+			return err
+		}
 		return j.finishTx(tx, o)
 	})
 	switch {
 	case errors.Is(err, errLeaseLost):
 		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
-	case errors.Is(err, errKindChanged):
-		j.release()
 	case errors.Is(err, errRoundMoved):
-		j.deferMoved()
-	case err != nil:
+		j.deferMoved(ctx)
+	case err == nil || errors.Is(err, errReviewKeyMoved) || errors.Is(err, errKindChanged):
+		j.parkSettled(ctx, err, o)
+	default:
 		j.fail(ctx, err)
+	}
+}
+
+// deliveryFinished is a park line's delivery when the session had already
+// finished (finish_session) and was not told.
+const deliveryFinished = "finished"
+
+// tellReviewPark tells the session of a review the twin just finished
+// parked, for any reason, that it waits for the owner (spec 2026-12-08 §3):
+// a code review that finish_session passes now, a document review to work
+// around. Other kinds tell nothing here. The line goes once
+// (DeliverLineOnce: one the session cannot take now is dropped, never typed
+// later when it may be stale); the result is recorded on the item and logged
+// when the line did not reach the session — a stopped session is pinged by
+// the stall watch, whose ping asks for finish_session, unless an open ask of
+// the owner's holds it. A session whose agent already called finish_session
+// (finished_at set) is told nothing: deliveryFinished is recorded instead.
+func (j *job) tellReviewPark(ctx context.Context, reason string) {
+	var line string
+	switch j.it.Kind {
+	case "review_code":
+		line = "Watchman: the review of your changes waits for the owner (" + reason +
+			"). finish_session passes now — call it unless you already did, with handover_ask_id for anything left."
+	case "review_doc":
+		line = fmt.Sprintf("Watchman: the review of ask #%d waits for the owner (%s). Keep working on what does not depend on it.",
+			j.it.RefID, reason)
+	default:
+		return
+	}
+	if j.it.SessionID == 0 {
+		return
+	}
+	delivery := deliveryFinished
+	finished, err := j.t.d.DB.TerminalSessionFinished(j.it.SessionID)
+	if err != nil {
+		// Unknown: tell it (a line too many beats a silent wait).
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	}
+	if !finished {
+		delivery = j.t.d.Answerer.DeliverLineOnce(ctx, j.it.SessionID, line)
+	}
+	if err := j.t.d.DB.NoteWatchmanItemDelivery(j.it.ID, delivery); err != nil {
+		log.Printf("watchman twin: %v", err)
+	}
+	if delivery != askanswer.DeliverySubmitted && delivery != askanswer.DeliveryTyped {
+		log.Printf("watchman twin: item %d: the park line did not reach session %d (%s)", j.it.ID, j.it.SessionID, delivery)
 	}
 }
 
@@ -660,7 +865,7 @@ func (j *job) roundWritten(ctx context.Context, err error, roundID int64, line s
 	case errors.Is(err, errKindChanged):
 		j.release()
 	case errors.Is(err, errRoundMoved):
-		j.deferMoved()
+		j.deferMoved(ctx)
 	case errors.Is(err, errRoundClosed):
 		j.roundClosed(ctx, roundID)
 	case err != nil:
@@ -787,10 +992,10 @@ func isTestFile(path string) bool {
 var guardDeclNameRe = regexp.MustCompile(`\bfunc\s+([Tt]est[A-Za-z]+[0-9]{2}_\w*)`)
 
 // guardEdits names the first changed test file that declares a guard test
-// on either side — at tree or at base — "" when none: an Approve of any
-// edit to such a file is the owner's (fail closed; where in the file the
-// edit lands is not judged). read reads a file at a tree; a test file it
-// cannot read as text (too large, binary) parks too.
+// on either side — at tree or at base — "" when none: any edit to such a
+// file gives the review the contract fact line (where in the file the edit
+// lands is not judged). read reads a file at a tree; a test file it cannot
+// read as text (too large, binary) is named too.
 func guardEdits(read func(tree, path string) (reviewdiff.Side, error), base, tree string, d reviewdiff.Diff) (string, error) {
 	for _, f := range d.Files {
 		if !isTestFile(f.Path) && !isTestFile(f.OldPath) {
@@ -890,7 +1095,9 @@ func ExecRun(ctx context.Context, dir, name string, args ...string) ([]byte, err
 // gitbin.Locate found with gitbin.ReadArgs (no fsmonitor command, no hook,
 // no signature program, whatever the checkout's config says) under
 // gitbin.Exec's non-interactive environment; any other command runs as
-// ExecRun does. A failed git keeps exec's error (its exit code) and adds
+// ExecRun does. merge-tree reads blobs, which git would fetch from origin in a
+// partial clone: there it fails instead (GIT_NO_LAZY_FETCH, and no allowed
+// protocol for a git older than that variable). A failed git keeps exec's error (its exit code) and adds
 // git's stderr.
 func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	if name != "git" {
@@ -900,7 +1107,11 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	if !ok {
 		return nil, gitbin.ErrUnavailable
 	}
-	out, stderr, err := gitbin.Exec(ctx, dir, nil, bin, gitbin.ReadArgs(args...)...)
+	var env []string
+	if slices.Contains(args, "merge-tree") {
+		env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	}
+	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {
 		if msg := strings.TrimSpace(string(stderr)); msg != "" {
 			return out, fmt.Errorf("%w: %s", err, msg)

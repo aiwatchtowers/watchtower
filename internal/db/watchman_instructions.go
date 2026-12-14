@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,20 +10,44 @@ import (
 )
 
 // Watchman instructions (00211, tuning spec §2): the owner's own words for a
-// handed session or target, kept apart from watchman_arming so Take back
-// keeps them (D7). Written only by `watchman arm --instructions-file` and
-// `watchman instruct`; the last write wins. The twin reads them only for an
+// handed session or target, and since 00221 the project goal of a
+// workbench (scope 'workbench', ref_id = projects.id). Kept apart from
+// watchman_arming so Take back keeps them (D7). Written by `watchman
+// arm --instructions-file` and `watchman instruct` (the last write wins),
+// a workbench goal also by a workbench merge (workbenchfolders) and the
+// Desktop's Goal Save (a compare-and-set on the text it loaded). The twin reads them only for an
 // armed scope (WATCHMAN-04), and they never lift a hard limit (WATCHMAN-01).
 
 // WatchmanInstructionMaxRunes caps a stored instruction (after the trim).
 const WatchmanInstructionMaxRunes = 2000
 
+// WatchmanInstructionMaxBytes bounds the text the owner gives
+// (ValidWatchmanInstruction); within it the stored text is clipped to
+// WatchmanInstructionMaxRunes.
+const WatchmanInstructionMaxBytes = 64 << 10
+
 // WatchmanInstruction is one stored instruction.
 type WatchmanInstruction struct {
-	Scope     string // session | target
+	Scope     string // session | target | workbench
 	RefID     int64
 	Text      string
 	UpdatedAt string // RFC 3339 UTC
+}
+
+// ValidWatchmanInstruction refuses a text as the owner gave it, before the
+// trim and the clip. One over the bound is refused, not cut: a cut could leave
+// only blanks, which would clear. A NUL is refused because the Desktop reads
+// text up to its first one, so it would show (and re-save) a cut text. The
+// Desktop Goal Save refuses the same input
+// (`WatchmanInstructionQueries.saveWorkbenchText`, #2727).
+func ValidWatchmanInstruction(text string) error {
+	if len(text) > WatchmanInstructionMaxBytes {
+		return fmt.Errorf("the instruction is over %d KiB; Watchman keeps at most %d characters", WatchmanInstructionMaxBytes>>10, WatchmanInstructionMaxRunes)
+	}
+	if strings.ContainsRune(text, 0) {
+		return errors.New("the instruction contains a NUL character")
+	}
+	return nil
 }
 
 // ClipWatchmanInstruction trims text and clips it to
@@ -42,10 +67,22 @@ func (db *DB) SetWatchmanInstruction(scope string, refID int64, text string) err
 }
 
 // SetWatchmanInstructionTx is SetWatchmanInstruction inside tx (`watchman
-// arm` writes it with the arming row).
+// arm` writes it with the arming row). A workbench goal of a bench that is
+// not there (merged or deleted) is refused with ErrWorkbenchNotFound and
+// nothing written: the check runs in tx, so a merge that committed before
+// it is seen (spec #2727 §2). The last write wins.
 func SetWatchmanInstructionTx(tx *sql.Tx, scope string, refID int64, text string) error {
 	text = ClipWatchmanInstruction(text)
 	var err error
+	if scope == "workbench" {
+		var exists bool
+		if err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, refID).Scan(&exists); err != nil {
+			return fmt.Errorf("reading workbench %d: %w", refID, err)
+		}
+		if !exists {
+			return fmt.Errorf("workbench %d: %w", refID, ErrWorkbenchNotFound)
+		}
+	}
 	if text == "" {
 		_, err = tx.Exec(`DELETE FROM watchman_instructions WHERE scope = ? AND ref_id = ?`, scope, refID)
 	} else {
@@ -61,8 +98,14 @@ func SetWatchmanInstructionTx(tx *sql.Tx, scope string, refID int64, text string
 
 // WatchmanInstruction is the scope's stored text; "" when there is none.
 func (db *DB) WatchmanInstruction(scope string, refID int64) (string, error) {
+	return WatchmanInstructionText(db, scope, refID)
+}
+
+// WatchmanInstructionText is WatchmanInstruction through q (a *DB or a
+// caller's transaction).
+func WatchmanInstructionText(q Querier, scope string, refID int64) (string, error) {
 	var text string
-	err := db.QueryRow(`SELECT text FROM watchman_instructions WHERE scope = ? AND ref_id = ?`, scope, refID).Scan(&text)
+	err := q.QueryRowContext(context.Background(), `SELECT text FROM watchman_instructions WHERE scope = ? AND ref_id = ?`, scope, refID).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -121,14 +164,37 @@ func (db *DB) WatchmanSessionInstructions(sessionID int64) (target, session stri
 	return target, session, nil
 }
 
-// PruneWatchmanInstructions removes the instructions whose session or
-// target is gone (a session being deleted counts as gone); n is how many
-// went. A finished session keeps its text until its row goes.
+// WatchmanProjectInstruction is the project goal of sessionID: the
+// workbench text of the workbench its folder belongs to, else (a session
+// with no folder) of the session row's project; "" when there is none, and
+// for a session being deleted (PROJ-17). A read apart from
+// WatchmanSessionInstructions, so its failure never loses the target and
+// session texts.
+func (db *DB) WatchmanProjectInstruction(sessionID int64) (string, error) {
+	var text string
+	err := db.QueryRow(`
+		SELECT i.text FROM terminal_sessions ts
+		LEFT JOIN workbench_folders wf ON wf.id = ts.workbench_folder_id
+		JOIN watchman_instructions i ON i.scope = 'workbench' AND i.ref_id = COALESCE(wf.workbench_id, ts.project_id)
+		WHERE ts.id = ? AND ts.`+NotDeletingSQL, sessionID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the watchman project goal of session %d: %w", sessionID, err)
+	}
+	return text, nil
+}
+
+// PruneWatchmanInstructions removes the instructions whose session, target
+// or workbench is gone (a session being deleted counts as gone); n is how
+// many went. A finished session keeps its text until its row goes.
 func (db *DB) PruneWatchmanInstructions() (n int64, err error) {
 	res, err := db.Exec(`DELETE FROM watchman_instructions WHERE
 		(scope = 'session' AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts
 			WHERE ts.id = watchman_instructions.ref_id AND ts.` + NotDeletingSQL + `))
-		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_instructions.ref_id))`)
+		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_instructions.ref_id))
+		OR (scope = 'workbench' AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = watchman_instructions.ref_id))`)
 	if err != nil {
 		return 0, fmt.Errorf("pruning watchman instructions: %w", err)
 	}
@@ -143,44 +209,61 @@ func (db *DB) PruneWatchmanInstructions() (n int64, err error) {
 // Take back and a re-arm before the daemon's prune starts its stall count
 // afresh. inserted reports whether any row was new.
 func (db *DB) ArmWatchmanSet(rows []WatchmanArming, text *string) (inserted bool, err error) {
-	err = db.WithTx(func(tx *sql.Tx) error {
-		before, err := armedSessionIDs(tx)
-		if err != nil {
-			return err
-		}
-		for _, a := range rows {
-			ins, err := armWatchman(tx, a)
-			if err != nil {
-				return err
-			}
-			inserted = inserted || ins
-			if text != nil {
-				if err := SetWatchmanInstructionTx(tx, a.Scope, a.RefID, *text); err != nil {
-					return err
-				}
-			}
-		}
-		if !inserted {
-			return nil
-		}
-		after, err := armedSessionIDs(tx)
-		if err != nil {
-			return err
-		}
-		for id := range after {
-			if before[id] {
-				continue
-			}
-			if _, err := tx.Exec(`DELETE FROM watchman_stalls WHERE session_id = ?`, id); err != nil {
-				return fmt.Errorf("clearing the watchman stall of session %d: %w", id, err)
-			}
-		}
-		return nil
+	err = db.WithTx(func(tx *sql.Tx) (err error) {
+		inserted, err = ArmWatchmanSetTx(tx, rows, text)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 	return inserted, nil
+}
+
+// ArmWatchmanSetTx is ArmWatchmanSet inside tx. A session armed by it, by
+// its own row or through a target, loses the Undo copy of an earlier Take
+// back.
+func ArmWatchmanSetTx(tx *sql.Tx, rows []WatchmanArming, text *string) (inserted bool, err error) {
+	before, err := armedSessionIDs(tx)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range rows {
+		ins, err := armWatchman(tx, a)
+		if err != nil {
+			return false, err
+		}
+		inserted = inserted || ins
+		// Its own row: the session may be armed through a target already.
+		if a.Scope == "session" {
+			if _, err := TakeWatchmanTakebackTx(tx, a.RefID); err != nil {
+				return false, err
+			}
+		}
+		if text != nil {
+			if err := SetWatchmanInstructionTx(tx, a.Scope, a.RefID, *text); err != nil {
+				return false, err
+			}
+		}
+	}
+	if !inserted {
+		return false, nil
+	}
+	after, err := armedSessionIDs(tx)
+	if err != nil {
+		return false, err
+	}
+	for id := range after {
+		if before[id] {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM watchman_stalls WHERE session_id = ?`, id); err != nil {
+			return false, fmt.Errorf("clearing the watchman stall of session %d: %w", id, err)
+		}
+		if _, err := TakeWatchmanTakebackTx(tx, id); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // armedSessionIDs is the set of sessions the twin acts for now (the arming

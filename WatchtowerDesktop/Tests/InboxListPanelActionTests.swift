@@ -398,10 +398,13 @@ final class InboxListPanelActionTests: XCTestCase {
         await vm.open(folder: nil, select: .card(.output(1)))
         XCTAssertEqual(vm.selectedEntryID, "o1")
         XCTAssertTrue(vm.showsEarlier)
+        // Every waiting row of this case is older than 7 days: the Older fold
+        // open, its first row is the first waiting row drawn.
+        vm.toggleOlderFold()
         let reads = tower.acts.filter { $0.verb == .read }.count
         vm.setOnScreen(false)
         XCTAssertFalse(vm.showsEarlier)
-        let waiting = try XCTUnwrap(vm.listModel?.groups.first { $0.group == .waiting }?.entries.first)
+        let waiting = try XCTUnwrap(vm.waitingGroup?.olderFold?.entries.first)
         XCTAssertEqual(vm.selectedEntryID, waiting.id)
         XCTAssertEqual(tower.acts.filter { $0.verb == .read }.count, reads, "no read mark")
     }

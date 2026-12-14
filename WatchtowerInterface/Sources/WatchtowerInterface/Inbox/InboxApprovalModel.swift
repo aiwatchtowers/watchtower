@@ -53,7 +53,11 @@ public struct InboxApprovalModel: Equatable, Sendable {
         } else {
             approveNote = grants.permissions ? nil : TowerText.approveOnTheMac
         }
-        canReject = pending && decidable
+        // A failed row that waits on a Retry closes with Reject too (board #1237, Go `Registry.Reject`); Reject
+        // needs no grant.
+        let tool = card.approval?.tool ?? ""
+        let failureRejectable = failed && !Self.noRetryTools.contains(tool) && !Self.sessionAppliedTools.contains(tool)
+        canReject = (pending || failureRejectable) && decidable
         canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
             && !Self.noRetryTools.contains(card.approval?.tool ?? "")
         let editable = card.approval?.editOnMac == true && pending
@@ -64,8 +68,20 @@ public struct InboxApprovalModel: Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`; ChatWire's `ChatAgentAction.noRetryTools`):
     /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
-    /// propose it again." (propose_inbox_route, FOLDER-02).
-    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+    /// propose it again." (propose_inbox_route, FOLDER-02). builtin_tool_call (a chat's built-in call, #2595) is
+    /// never re-run either: the chat that held it is gone.
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the project Watchman chat's
+    /// writes (`internal/orchestrator`) are asked again in that chat.
+    public static let noRetryTools: Set<String> = [
+        "add_hard_limit", "answer_ask", "builtin_tool_call", "hand_over", "message_session", "move_target",
+        "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
+        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
+    ]
+
+    /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's
+    /// `ChatAgentAction.sessionAppliedTools`): a failed call is its session's or Dismiss's, never Reject's.
+    public static let sessionAppliedTools: Set<String> = ["claude_ai_connector_call", "builtin_tool_call"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {
@@ -79,14 +95,15 @@ public struct InboxApprovalModel: Equatable, Sendable {
     }
 
     /// An approval verb, pinned to the arguments drawn; nil when no proposal
-    /// is named (`target`), since the tower would refuse it.
-    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest? {
+    /// is named (`target`), since the tower would refuse it. `always`: an
+    /// approve with the built-in call card's Allow always rule (#2595).
+    public func request(_ verb: ApprovalVerb, requestID: String, always: Bool = false) -> ActRequest? {
         target.map { target in
             ActRequest(
                 requestID: requestID,
                 target: target,
                 verb: .approval,
-                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
+                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256, always: always ? true : nil)
             )
         }
     }

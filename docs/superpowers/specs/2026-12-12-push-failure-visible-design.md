@@ -52,7 +52,7 @@ Out of scope: per-push delivery receipts, changing what `accepted` means in `ale
 - **The phone reads `UNUserNotificationCenter.notificationSettings()`** at launch and every time the scene becomes active.
   - `authorizationStatus` `.denied` → `true`. `.authorized`, `.provisional` and `.ephemeral` → `false`. `.notDetermined` → not sent (unknown): the app asks for permission at launch, so this state lasts only until the owner answers the iOS prompt, and a fresh install must not show "off" before that.
   - A value different from the last one written rewrites the device record at once, without waiting for the hourly `touchIfStale`.
-- **The hub** applies the field in `link/device_record.go` to a new `devices.notifications_off` column (hubstate migration 00021, `INTEGER NOT NULL DEFAULT 0` like 00014; absent in the record → 0). `hub phones --json` gains `notifications_off`.
+- **The hub** applies the field in `link/device_record.go` to a new `devices.notifications_off` column (hubstate migration 00022 — renumbered from 00021, which #2865 took — `INTEGER NOT NULL DEFAULT 0` like 00014; absent in the record → 0). `hub phones --json` gains `notifications_off`.
 - **The phone's own line:** Settings shows "Notifications are off for Watchtower in iOS Settings, so alerts can't show." with an "Open Settings" button (`UIApplication.openNotificationSettingsURLString`) while the value is `true`.
 
 ### 4. Desktop: the two lines

@@ -58,10 +58,10 @@ func TestAISession_RuntimeBMountsQuickConnections(t *testing.T) {
 	assert.Equal(t, []string{"create_card"}, servers[0].DenyTools)
 }
 
-// TestAIQuery_RuntimeBMountsQuickConnectionsExceptEditor (L8): `ai query
-// --tools chat` on ollama mounts the connections on main and target, and
-// none on the automation editor (D11), as for claude and codex.
-func TestAIQuery_RuntimeBMountsQuickConnectionsExceptEditor(t *testing.T) {
+// TestAIQuery_RuntimeBMountsQuickConnectionsOnEveryChatSurface (L8): `ai
+// query --tools chat` on ollama mounts the connections on every surface it
+// serves, as for claude and codex (D11 reversed, asks #2068 and #2078).
+func TestAIQuery_RuntimeBMountsQuickConnectionsOnEveryChatSurface(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "ollama"}}
 	dbPath := seedQuickConnection(t, cfg)
@@ -79,9 +79,10 @@ func TestAIQuery_RuntimeBMountsQuickConnectionsExceptEditor(t *testing.T) {
 		return loop.ExternalServersForTest()
 	}
 
-	assert.Empty(t, servers(tools.AutomationEditorSurface), "no external server on automation_editor")
-	main := servers("main")
-	require.Len(t, main, 1)
-	assert.Equal(t, []string{"list_boards"}, main[0].AllowTools)
-	assert.Len(t, servers("target"), 1)
+	// inbox_tuning is refused on runtime B (see inbox_tuning_surface_test.go).
+	for _, surface := range []string{"main", "target", tools.AutomationEditorSurface} {
+		got := servers(surface)
+		require.Len(t, got, 1, surface)
+		assert.Equal(t, []string{"list_boards"}, got[0].AllowTools, surface)
+	}
 }

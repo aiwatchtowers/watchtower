@@ -63,6 +63,22 @@ final class HomeFeedBuilderTests: XCTestCase {
         XCTAssertEqual(feed.due.first?.link, .target(id: 1))
     }
 
+    /// A target due tomorrow is Tomorrow's, never today's due line.
+    func testDueTomorrowIsApart() throws {
+        var data = HomeFeedData()
+        data.targets = [
+            target(1, due: "2026-10-20", text: "Today's"),
+            target(2, due: "2026-10-21", text: "Tomorrow's"),
+            target(3, due: "2026-10-21T18:00", text: "Tomorrow evening's")
+        ]
+        let feed = build(data)
+        XCTAssertEqual(feed.due.map(\.title), ["Today's"])
+        XCTAssertEqual(feed.dueTomorrow, [
+            FeedDue(id: 2, title: "Tomorrow's", overdue: false),
+            FeedDue(id: 3, title: "Tomorrow evening's", overdue: false)
+        ])
+    }
+
     // MARK: - Meetings
 
     func testOngoingMeetingSitsOnNow() throws {

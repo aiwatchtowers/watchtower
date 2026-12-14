@@ -128,6 +128,33 @@ final class HTMLPreviewPolicyTests: XCTestCase {
         XCTAssertFalse(HTMLPreviewPolicy.allowsNavigation(to: nil, isMainFrame: true, page: nil))
     }
 
+    /// #1203: only an http(s) link with a host goes to the browser.
+    /// BEHAVIOR CHAT-05 — see docs/inventory/chat.md
+    func testChat05_OnlyAWebLinkOpensInTheBrowser() {
+        XCTAssertEqual(HTMLPreviewPolicy.browserLink("https://example.com/browse/X-1"), URL(string: "https://example.com/browse/X-1"))
+        XCTAssertEqual(HTMLPreviewPolicy.browserLink("HTTP://example.com/"), URL(string: "HTTP://example.com/"))
+        for raw in ["file:///etc/hosts", "mailto:a@example.com", "javascript:alert(1)", "data:text/html,x", "about:blank",
+                    "wtpreview://0a1b/index.html", "https:///nohost", "x-apple-helpviewer://a", "", "not a url"] {
+            XCTAssertNil(HTMLPreviewPolicy.browserLink(raw), raw)
+        }
+        XCTAssertNil(HTMLPreviewPolicy.browserLink(nil))
+    }
+
+    /// #1203: the sandboxed views turn WebKit's link preconnect off; this
+    /// pins that the WebKit in use still has the feature and the switch holds.
+    /// BEHAVIOR CHAT-05 — see docs/inventory/chat.md
+    @MainActor
+    func testChat05_LinkPreconnectSwitch() {
+        let preferences = WKPreferences()
+        XCTAssertNil(WebKitLinkPreconnect.disable(in: preferences))
+        XCTAssertEqual(WebKitLinkPreconnect.isEnabled(in: preferences), false)
+        XCTAssertNil(WebKitLinkPreconnect.setEnabled(true, in: preferences))
+        XCTAssertEqual(WebKitLinkPreconnect.isEnabled(in: preferences), true)
+        XCTAssertNil(WebKitLinkPreconnect.disable(in: preferences))
+        XCTAssertEqual(WebKitLinkPreconnect.disable(in: preferences, featureKey: "NoSuchFeature"), "WebKit has no NoSuchFeature feature")
+        XCTAssertEqual(WebKitLinkPreconnect.disable(in: NSObject()), "the preferences have no feature selectors")
+    }
+
     func testAFilePreviewAllowsItsPageAndFramesFromItsFolderOnly() {
         let allows = { (raw: String, main: Bool) in
             HTMLPreviewPolicy.allowsNavigation(to: URL(string: raw), isMainFrame: main, page: self.page)

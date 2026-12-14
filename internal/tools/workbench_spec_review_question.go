@@ -36,7 +36,7 @@ func NewAnswerReviewQuestion(sessionEnv func() string) *Tool {
 			"carry on. Applied immediately.",
 		InputSchema: mustSchema[answerReviewQuestionArgs]("answer_review_question"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a answerReviewQuestionArgs
 			if err := decodeStrict(raw, &a); err != nil {

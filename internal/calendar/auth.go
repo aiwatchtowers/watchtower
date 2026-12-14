@@ -17,7 +17,6 @@ import (
 
 	"watchtower/internal/auth"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/oauthpage"
 )
 
 const (
@@ -357,61 +356,31 @@ func Login(ctx context.Context, cfg GoogleOAuthConfig, out io.Writer, opts ...Lo
 	addr := listener.Addr().String()
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%s%s", auth.PortFromAddr(addr), callbackPath)
 
-	state, err := auth.RandomState()
-	if err != nil {
-		return nil, fmt.Errorf("generating state: %w", err)
-	}
-	pkce, err := auth.NewPKCEPair()
-	if err != nil {
-		return nil, err
-	}
-
 	scopes := opt.Scopes
 	if len(scopes) == 0 {
 		scopes = []string{ScopeCalendarReadonly}
 	}
-	authorizeURL := buildAuthURL(cfg, redirectURI, state, scopes, pkce.Challenge)
 
-	successPage := oauthpage.Success("Your Google account", opt.AppReturn)
-	errorPage := func(reason string) string { return oauthpage.Error(reason, opt.AppReturn) }
-
-	mux := http.NewServeMux()
-	callback, resultCh := auth.NewCallbackHandler(state, successPage, errorPage)
-	mux.HandleFunc(callbackPath, callback)
-
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go server.Serve(listener)
-	defer oauthpage.CloseCallbackServer(server)
-
-	if opt.SkipBrowserOpen {
-		fmt.Fprintf(out, "Authorize URL:\n\n  %s\n\n", authorizeURL)
-		fmt.Fprintf(out, "Waiting for authorization callback...\n")
-	} else {
-		fmt.Fprintf(out, "Opening browser for Google authorization...\n")
-		fmt.Fprintf(out, "If the browser doesn't open, visit this URL:\n\n  %s\n\n", authorizeURL)
-		getOpenBrowserFunc()(authorizeURL)
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
-	defer cancel()
-
-	var cb auth.CallbackResult
-	select {
-	case cb = <-resultCh:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w after %s", oauthpage.ErrLoginTimedOut, loginTimeout)
-	}
-
-	if cb.Err != "" {
-		return nil, fmt.Errorf("google authorization denied: %s", cb.Err)
-	}
-	if cb.Code == "" {
-		return nil, fmt.Errorf("no authorization code received")
-	}
-
-	token, err := exchangeCode(ctx, cfg, cb.Code, redirectURI, pkce.Verifier)
+	token, err := auth.RunLoopback(ctx, listener, auth.LoopbackSpec{
+		Out:          out,
+		CallbackPath: callbackPath,
+		AuthorizeURL: func(state, challenge string) string {
+			return buildAuthURL(cfg, redirectURI, state, scopes, challenge)
+		},
+		PageName:        "Your Google account",
+		BrowserName:     "Google",
+		AppReturn:       opt.AppReturn,
+		SkipBrowserOpen: opt.SkipBrowserOpen,
+		OpenBrowser:     getOpenBrowserFunc(),
+		Timeout:         loginTimeout,
+		Denied: func(reason string) error {
+			return fmt.Errorf("google authorization denied: %s", reason)
+		},
+	}, func(ctx context.Context, code, verifier string) (*OAuthToken, error) {
+		return exchangeCode(ctx, cfg, code, redirectURI, verifier)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("exchanging code for token: %w", err)
+		return nil, err
 	}
 	if err := validateGrantedScopes(token, scopes); err != nil {
 		return nil, err

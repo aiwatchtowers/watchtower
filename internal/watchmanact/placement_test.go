@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,7 +53,7 @@ func TestWorktreeOfBranch(t *testing.T) {
 func (e *twinEnv) addFolder(path string) int64 {
 	e.t.Helper()
 	res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
-		VALUES (?, ?, 1, 'owner', 'acme-api')`, e.wb, path)
+		VALUES (?, ?, 1, 'owner', ?)`, e.wb, path, filepath.Base(path))
 	e.must(err)
 	id, _ := res.LastInsertId()
 	return id
@@ -134,6 +135,28 @@ func TestFixPlace_SessionGoneUsesTheTargetsFolder(t *testing.T) {
 	r = StartReq{}
 	require.NoError(t, e.twin.fixPlace(context.Background(), db.WatchmanItem{SessionID: e.session, TargetID: e.target}, p, &r))
 	assert.Equal(t, StartReq{Dir: "/tmp/acme-export"}, r, "the session's NULL folder, an agent kind no start runs")
+}
+
+// A final item (ref target, no session) is fixed for the folder it was
+// queued for, the one its place (Dir) comes from, not the target's current
+// folder (#2568): pinned home → 0, pinned folder → that folder.
+func TestFixPlace_FinalItemUsesItsPinnedFolder(t *testing.T) {
+	e := newFixStartEnv(t)
+	moved := e.addFolder("/tmp/acme-api")
+	pinned := e.addFolder("/tmp/acme-web")
+	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, moved, e.target)
+	e.must(err)
+	e.gh.worktrees = porcelain
+	p := mergePlace{dir: "/tmp/acme", branch: "task/export"}
+	for _, tc := range []struct {
+		name         string
+		pinned, want int64
+	}{{"pinned home", 0, 0}, {"pinned folder", pinned, pinned}} {
+		var r StartReq
+		it := db.WatchmanItem{RefKind: "target", RefID: e.target, TargetID: e.target, WorkbenchFolderID: tc.pinned}
+		require.NoError(t, e.twin.fixPlace(context.Background(), it, p, &r), tc.name)
+		assert.Equal(t, tc.want, r.FolderID, tc.name)
+	}
 }
 
 // The drive's next session is started for the target's workbench folder.

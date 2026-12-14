@@ -225,7 +225,7 @@ func NewAddJiraComment(factory JiraWriteClientFactory) *Tool {
 		Access:      AccessWrite,
 		External:    true,
 		// inbox: a Reply from an Inbox row (ask #445), proposed only.
-		Surfaces: []string{"main", "target", AutomationSurface, InboxSurface},
+		Surfaces: append(AllChatSurfaces(), AutomationSurface, InboxSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a addJiraCommentArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -300,7 +300,7 @@ func NewTransitionJiraIssue(factory JiraWriteClientFactory) *Tool {
 		InputSchema: mustWriteSchema[transitionJiraIssueArgs]("transition_jira_issue"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target", AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), AutomationSurface),
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a transitionJiraIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -485,7 +485,7 @@ func NewAssignJiraIssue(factory JiraWriteClientFactory) *Tool {
 		InputSchema: mustWriteSchema[assignJiraIssueArgs]("assign_jira_issue"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target", AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), AutomationSurface),
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a assignJiraIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -628,7 +628,7 @@ func NewUpdateJiraIssue(factory JiraWriteClientFactory) *Tool {
 		InputSchema: mustWriteSchema[updateJiraIssueArgs]("update_jira_issue"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target", AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), AutomationSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a updateJiraIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {

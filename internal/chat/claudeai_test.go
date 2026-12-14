@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,11 +19,15 @@ func claudeAITestOptions(mode ClaudeAIMode) ClaudeOptions {
 }
 
 // Off, the warm child's argv is byte-identical to the one before claude.ai
-// mode existed (plus #604's --no-session-persistence; no resume since).
+// mode existed (plus #604's --no-session-persistence; no resume since; plus
+// #2595's --permission-prompt-tool stdio: every Claude chat child asks its
+// gate — a session without one denies each request; and #2595 Task 8's
+// --setting-sources "": no chat loads a settings source, so a workbench
+// folder's hooks and agents never run on a chat turn).
 func TestClaudeArgs_OffIsUnchanged(t *testing.T) {
 	head := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--include-partial-messages", "--verbose", "--no-session-persistence",
-		"--setting-sources", "project,local", "--strict-mcp-config",
+		"--setting-sources", "", "--permission-prompt-tool", "stdio", "--strict-mcp-config",
 		"--model", "sonnet", "--mcp-config", "/tmp/m", "--tools", "ToolSearch,WebSearch",
 		"--allowedTools", "mcp__watchtower", "--disallowedTools", "Bash"}
 	o := claudeAITestOptions(ClaudeAIMode{})
@@ -35,8 +40,8 @@ func TestClaudeArgs_OffIsUnchanged(t *testing.T) {
 
 // On, the child loads the account's connectors (no --strict-mcp-config) and
 // asks the host about every call not pre-allowed (--permission-prompt-tool
-// stdio); the TCC guard (--setting-sources project,local) and every other
-// flag stay as they are.
+// stdio); the TCC guard (--setting-sources "", no settings source at all
+// since #2595 Task 8) and every other flag stay as they are.
 func TestClaudeArgs_ClaudeAIModeDropsStrictAndAddsGate(t *testing.T) {
 	for _, connectors := range []bool{true, false} {
 		mode := ClaudeAIMode{On: true, Connectors: connectors}
@@ -49,10 +54,11 @@ func TestClaudeArgs_ClaudeAIModeDropsStrictAndAddsGate(t *testing.T) {
 		assert.Equal(t, i, lastIndexOf(args, "--permission-prompt-tool"), "passed once")
 		j := indexOf(args, "--setting-sources")
 		require.GreaterOrEqual(t, j, 0, "the TCC guard stays")
-		assert.Equal(t, "project,local", args[j+1])
+		assert.Equal(t, "", args[j+1])
 
-		// Apart from the swapped flag, the argv is the off one.
-		assert.Equal(t, without(off, "--strict-mcp-config"), without(args, "--permission-prompt-tool", "stdio"))
+		// Apart from the dropped flag, the argv is the off one (which asks
+		// its gate too, #2595).
+		assert.Equal(t, without(off, "--strict-mcp-config"), args)
 	}
 }
 
@@ -151,4 +157,55 @@ func TestClaudeAIAvailability_PolicyOff(t *testing.T) {
 	on, reason = ClaudeAIAvailability([]string{"HOME=/h"}, "claude", "main")
 	assert.True(t, on)
 	assert.Empty(t, reason)
+}
+
+// TestClaudeEnv_KeepsTheStartFolder (#2595 final review, codex P1-1): every
+// warm chat child keeps its shell in the start folder after each Bash call.
+func TestClaudeEnv_KeepsTheStartFolder(t *testing.T) {
+	assert.Contains(t, claudeEnv(ClaudeOptions{}), claude.KeepStartFolderEnv)
+}
+
+// TestClaudeEnv_DropsCDPATH (#2874 T2 review round 1): the gate places a
+// leading "cd sub" in the chat's folder; an inherited CDPATH would send it
+// elsewhere, so the child gets none at all (round 7: unset, not empty).
+func TestClaudeEnv_DropsCDPATH(t *testing.T) {
+	t.Setenv("CDPATH", "/elsewhere")
+	for _, kv := range claudeEnv(ClaudeOptions{Env: []string{"CDPATH=/elsewhere"}}) {
+		assert.False(t, strings.HasPrefix(kv, "CDPATH="), "child env has %q", kv)
+	}
+}
+
+// #2874 review round 5: the chat child gets only absolute PATH entries (a
+// relative one would run a file in the folder a leading cd moved to) and
+// an empty GREP_OPTIONS (BSD grep prepends it to every grep).
+func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
+	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin::/bin")
+	for _, v := range claude.GatedChildEnvDrop {
+		t.Setenv(v, "x")
+	}
+	last := func(env []string, key string) string {
+		got := ""
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				got = kv
+			}
+		}
+		return got
+	}
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	env := claudeEnv(ClaudeOptions{Env: []string{"MAGIC=magic", "GIT_OPTIONAL_LOCKS=1"}})
+	assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"))
+	// Round 9: git status under a Read rule must not refresh .git/index.
+	var locks []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_OPTIONAL_LOCKS=") {
+			locks = append(locks, kv)
+		}
+	}
+	assert.Equal(t, []string{"GIT_OPTIONAL_LOCKS=0"}, locks)
+	// Round 7: unset, not empty — an empty MAGIC makes file find no magic
+	// at all, and POSIXLY_CORRECT set at all changes GNU option parsing.
+	for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
+		assert.Empty(t, last(env, v), "child env has %s", v)
+	}
 }

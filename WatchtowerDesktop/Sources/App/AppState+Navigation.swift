@@ -135,9 +135,9 @@ extension AppState {
         case .jira:
             openJiraBoards()
         case .linear:
-            // Open the Linear issue itself, else Blockers.
+            // Open the Linear issue itself, else Connections → Linear.
             if !openTrackerIssue(tracker: .linear, key: sid) {
-                selectedDestination = .blockers
+                openConnections(.linear)
             }
         case .focus, .calendar, .manual:
             break

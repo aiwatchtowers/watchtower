@@ -3,18 +3,16 @@
 /// items live on `SidebarDestination` instead.
 enum SidebarSection: String, CaseIterable, Identifiable {
     case today
-    case delivery
     case analytics
 
     var id: String { rawValue }
 
     /// Render order of the sections.
-    static let ordered: [Self] = [.today, .delivery, .analytics]
+    static let ordered: [Self] = [.today, .analytics]
 
     var title: String {
         switch self {
         case .today: "FOCUS"
-        case .delivery: "EXECUTION"
         case .analytics: "INSIGHTS"
         }
     }
@@ -25,7 +23,6 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     var railIcon: String {
         switch self {
         case .today: "sun.horizon"
-        case .delivery: "hammer"
         case .analytics: "chart.line.uptrend.xyaxis"
         }
     }
@@ -33,15 +30,14 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     var items: [SidebarDestination] {
         switch self {
         case .today: [.catchUp]
-        case .delivery: [.projectMap, .releases, .blockers, .workload]
         case .analytics: [.digests, .people, .memory, .statistics]
         }
     }
 
     /// Whether the section starts collapsed on first launch. FOCUS holds the
     /// everyday Catch Up (the Inbox moved to the root, Inbox redesign D1)
-    /// and starts expanded; EXECUTION and INSIGHTS are used less often and
-    /// start collapsed — the owner expands what they need, and their own
+    /// and starts expanded; INSIGHTS is used less often and starts
+    /// collapsed — the owner expands what they need, and their own
     /// choice (persisted in UserDefaults, see `SidebarView.loadCollapsedSections`)
     /// always wins over this default once they've toggled a section.
     var collapsedByDefault: Bool { self != .today }

@@ -143,8 +143,9 @@ func TestApprovalHook_EveryWriterNotifies(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"InsertAgentAction", "TransitionAgentAction", "DismissAgentAction",
-		"ApproveAgentActionWithArgs", "SettleSaveAutomationFromDraft", "InsertInboxButtonProposal", "InsertInboxReplyProposal", "InsertReminder", "MarkReminderDone",
-		"SnoozeReminder"}, writers, "the writers the scan found")
+		"ApproveAgentActionWithArgs", "SettleSaveAutomationFromDraft", "SettleAgentActionsTx", "ClaimSessionAgentAction", "ApproveAgentActionWithRule", "ExpireAgentActionKeepingRule",
+		"InsertInboxButtonProposal", "InsertInboxReplyProposal", "closeOrchestratorActionsTx", "InsertReminder", "MarkReminderDone",
+		"SnoozeReminder", "RejectAgentAction", "closeStale"}, writers, "the writers the scan found")
 }
 
 // nodeWrites reports whether n holds a string literal matching write, or

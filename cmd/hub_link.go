@@ -80,6 +80,13 @@ type hubPhoneJSON struct {
 	// Keys is the key scheme of the phone's relay lane in the current epoch:
 	// "ephemeral" when the epoch holds a relay-key row for it, else "static".
 	Keys string `json:"keys"`
+	// Model and AppVersion are the phone's own (left out when it never said);
+	// LastContactAt (RFC 3339 UTC) its last contact the hub stored (left out
+	// when unknown). WorkAlertsOff is its "When work stops" switch being off.
+	Model         string `json:"model,omitempty"`
+	AppVersion    string `json:"app_version,omitempty"`
+	LastContactAt string `json:"last_contact_at,omitempty"`
+	WorkAlertsOff bool   `json:"work_alerts_off"`
 }
 
 // hubUnlinkJSON is `hub unlink --json` (pinned keys).
@@ -126,6 +133,9 @@ type (
 		// Request names the waiting request (opaque; a replacement has a
 		// new one even when it drew the same code).
 		Request string `json:"request"`
+		// TypingRequested: the phone's hello asks to type into sessions
+		// (always present, #2865).
+		TypingRequested bool `json:"typing_requested"`
 	}
 	hubPairLinked struct {
 		Event    string `json:"event"`
@@ -436,7 +446,16 @@ func hubPhone(d state.Device, active string) hubPhoneJSON {
 		PermissionsAllowed: d.PermissionsAllowed, PermissionsRequested: d.PermissionsRequested,
 		StartSessionsAllowed: d.StartSessionsAllowed, StartSessionsGranted: d.StartSessionsGranted,
 		NotificationsOff: d.NotificationsOff, ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
+		Model: d.Model, AppVersion: d.AppVersion, LastContactAt: rfc3339OrEmpty(d.LastContactAt), WorkAlertsOff: d.WorkAlertsOff,
 	}
+}
+
+// rfc3339OrEmpty is t in RFC 3339 UTC, "" for the zero time.
+func rfc3339OrEmpty(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func runHubUnlink(cmd *cobra.Command, args []string) error {
@@ -728,7 +747,7 @@ func pairStream(cmd *cobra.Command, c *hub.ControlClient) error {
 				continue // another phone while this one waits for the owner
 			}
 			line := hubPairSAS{Event: a.Event, DeviceID: a.DeviceID, Name: a.Name, Code: a.Code, MovesToRelay: a.MovesToRelay,
-				Request: a.Request}
+				Request: a.Request, TypingRequested: a.TypingRequested}
 			if device != "" && line == shown {
 				continue
 			}

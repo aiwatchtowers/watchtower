@@ -51,9 +51,7 @@ operates on account #1 (creating it on first use); to re-consent a specific site
 later, use `jira login --account <id>` with an id from `jira accounts`.
 
 With more than one site connected, add `--account <id>` to the board, sync, and
-fields commands (they default to your single connected site). The cross-site
-dashboards — `workload`, `blockers`, `project-map`, `releases` — aggregate every
-connected site and reject `--account`.
+fields commands (they default to your single connected site).
 
 ## Token Details
 

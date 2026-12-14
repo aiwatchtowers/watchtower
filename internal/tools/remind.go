@@ -49,10 +49,9 @@ func NewRemindMe() *Tool {
 		Description: "Set a reminder that resurfaces in the Inbox at a chosen time, optionally about one Slack message.",
 		InputSchema: schema,
 		Access:      AccessWrite,
-		// The reaction path (REACT-02 binds the reacted message), the main
-		// chat and automations (spec 2026-10-14 §6.1); never the target chat
-		// (TGT-BRIEF-01 axis 3).
-		Surfaces: []string{"reaction", "main", AutomationSurface},
+		// The reaction path (REACT-02 binds the reacted message), every chat
+		// (spec 2026-12-03 §1) and automations (spec 2026-10-14 §6.1).
+		Surfaces: append(AllChatSurfaces(), "reaction", AutomationSurface),
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a remindMeArgs
 			if err := decodeStrict(raw, &a); err != nil {

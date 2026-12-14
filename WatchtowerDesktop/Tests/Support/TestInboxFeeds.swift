@@ -37,7 +37,7 @@ package enum TestInboxFeeds {
                 icon: folder.icon, parentID: folder.parentID, position: folder.position, hidden: folder.hidden,
                 ownHidden: folder.hidden,
                 count: cards.filter { $0.folderID == folder.id && ($0.unread || $0.folderID == approvalsID) }.count,
-                waiting: 0)
+                waiting: 0, waitingOlder: 0)
         }
         return Feed(v: 1, builtAt: "2026-11-16T12:00:00Z", folders: folders, cards: cards)
     }
@@ -45,7 +45,7 @@ package enum TestInboxFeeds {
     /// A ref row's facts: shown, and waiting when `waits`.
     package static func ref(_ kind: RefKind, _ id: Int64, waits: Bool = true, reply: Bool = false) -> RefFacts {
         RefFacts(kind: kind, id: id, open: true, waits: waits, reply: reply, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "", stamp: "", older: false)
     }
 
     private static func card(_ entry: Entry, folder: Int64) -> Card {
@@ -75,7 +75,8 @@ package enum TestInboxFeeds {
 
     private static func plain(_ id: String, _ folder: Int64, _ kind: CardKind, unread: Bool, refs: [RefFacts] = []) -> Card {
         Card(id: id, folderID: folder, cardKind: kind, title: id, sourceLine: "", preview: "",
-             stamp: "2026-11-16T10:00:00Z", living: false, unread: unread, priority: "medium", pinned: false, waiting: 0, group: .today,
+             stamp: "2026-11-16T10:00:00Z", living: false, unread: unread, priority: "medium", pinned: false, waiting: 0,
+             waitingOlder: 0, group: .today,
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }
 

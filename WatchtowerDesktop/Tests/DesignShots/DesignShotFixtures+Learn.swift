@@ -53,6 +53,12 @@ enum LearnShotFixtures {
             goals: [.workCommunication, .meetings], newAfter: LearnVersion(major: 0, minor: 24, patch: 0)))
     }
 
+    /// Every card seen: Home's block hides and the links line carries the link.
+    static func allSeen() -> LearnSelection {
+        let seen = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, LearnSeenHow.gotIt) })
+        return LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: cards), seen: seen))
+    }
+
     static func sheet() -> some View {
         LearnAllSheet(selection: selection(), actions: .none) {}
     }

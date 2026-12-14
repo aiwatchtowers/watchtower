@@ -14,7 +14,12 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     /// Cap on `accounts` (the hub publishes at most this many).
     public static let maxAccounts = 20
 
-    public let updatedAt: Date
+    /// The hub's stamp. Read through `ReplicaStore.heartbeat(from:store:)` it is the newer of the data-zone record's
+    /// own and the hub's copy in this phone's mailbox (#2771).
+    public internal(set) var updatedAt: Date
+    /// The data-zone record's own `updatedAt`, not on the wire: equal to `updatedAt` when decoded, kept apart by the
+    /// merged read. A check that needs proof the data zone itself moved (the removal check) reads this one.
+    public internal(set) var dataUpdatedAt: Date
     public let appVersion: String
     /// One UUID per hub install.
     public let hubID: String
@@ -59,7 +64,7 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     public var isMac: Bool { hubKind == nil || hubKind == .mac }
 
     // convertFromSnakeCase maps "hub_id" -> "hubId" (lowercase d) and "background_ai" -> "backgroundAi", so the
-    // CodingKey stringValues must be those to round-trip.
+    // CodingKey stringValues must be those to round-trip. `dataUpdatedAt` is not on the wire.
     enum CodingKeys: String, CodingKey {
         case updatedAt
         case appVersion
@@ -95,9 +100,11 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         hubKind: HubKind? = nil,
         capabilities: HeartbeatCapabilities? = nil,
         stuckSince: Date? = nil,
-        backgroundAI: BackgroundAIStatus? = nil
+        backgroundAI: BackgroundAIStatus? = nil,
+        dataUpdatedAt: Date? = nil
     ) {
         self.updatedAt = updatedAt
+        self.dataUpdatedAt = dataUpdatedAt ?? updatedAt
         self.appVersion = appVersion
         self.hubID = hubID
         self.macName = macName
@@ -118,6 +125,7 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        dataUpdatedAt = updatedAt
         appVersion = try c.decode(String.self, forKey: .appVersion)
         hubID = try c.decode(String.self, forKey: .hubID)
         macName = try c.decode(String.self, forKey: .macName)
@@ -165,6 +173,12 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// The Inbox Tune chat over the relay: "on" only from a hub that serves the Tune kinds while chat is on; absent
     /// from an older hub, which answers the kinds as unknown.
     public let inboxTune: String?
+    /// Allow always on a chat's built-in call card (#2595): "on" from a hub whose `chat_action_answer` and
+    /// `inbox.act` take `always`; absent from an older hub, whose phone offers only Allow and Deny.
+    public let builtinAlways: String?
+
+    /// The hub takes Allow always.
+    public var builtinAlwaysOn: Bool { builtinAlways == "on" }
 
     /// The hub serves the Inbox Tune chat.
     public var inboxTuneOn: Bool { inboxTune == "on" }
@@ -182,7 +196,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         inbox: String? = nil,
         inboxReason: String? = nil,
         chatActions: String? = nil,
-        inboxTune: String? = nil
+        inboxTune: String? = nil,
+        builtinAlways: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -191,6 +206,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.inboxReason = inboxReason
         self.chatActions = chatActions
         self.inboxTune = inboxTune
+        self.builtinAlways = builtinAlways
     }
 }
 

@@ -1,35 +1,6 @@
 import Foundation
 import GRDB
 
-/// One issue's identity across trackers: a bare key can exist on two
-/// trackers, or on two sites of one tracker.
-package struct TrackerIssueRef: Hashable, Sendable {
-    package let tracker: TrackerIssue.Tracker
-    package let accountID: Int64
-    package let key: String
-
-    package init(tracker: TrackerIssue.Tracker, accountID: Int64, key: String) {
-        self.tracker = tracker
-        self.accountID = accountID
-        self.key = key
-    }
-}
-
-extension TrackerIssue {
-    package var ref: TrackerIssueRef { TrackerIssueRef(tracker: tracker, accountID: accountID, key: key) }
-}
-
-/// A "blocks" edge inside one tracker account: `blocker` blocks `blocked`.
-package struct TrackerBlockLink: Equatable, Sendable {
-    package let blocker: TrackerIssueRef
-    package let blocked: TrackerIssueRef
-
-    package init(blocker: TrackerIssueRef, blocked: TrackerIssueRef) {
-        self.blocker = blocker
-        self.blocked = blocked
-    }
-}
-
 /// Progress of one epic (Jira) or project (Linear) over its child issues.
 package struct ContainerProgressRow: FetchableRecord, Identifiable, Equatable, Sendable {
     package var tracker: TrackerIssue.Tracker
@@ -127,85 +98,9 @@ package struct IterationProgressRow: FetchableRecord, Identifiable, Equatable, S
 
 /// The Desktop's reads over the tracker-neutral views (`tracker_issues`,
 /// `tracker_iterations`), so Jira and Linear issues show side by side
-/// (spec §6, Desktop row). Releases, boards, the project map and workload
-/// stay on the Jira tables.
+/// (spec §6, Desktop row). Boards stay on the Jira tables.
 package enum TrackerQueries {
-    // MARK: - Blocker map
-
-    /// Open issues the tracker reports as blocked: Jira's status-name rule
-    /// or an open Linear `blocks` relation (the view's `is_blocked`).
-    package static func fetchBlockedIssues(_ db: Database) throws -> [TrackerIssue] {
-        try TrackerIssue.fetchAll(db, sql: """
-            SELECT * FROM tracker_issues
-            WHERE is_blocked = 1 AND status_category != 'done' AND is_deleted = 0
-            ORDER BY updated_at DESC
-            """)
-    }
-
-    /// In-progress issues whose status category has not moved for more than
-    /// `staleDays` days.
-    package static func fetchStaleIssues(_ db: Database, staleDays: Int = 7) throws -> [TrackerIssue] {
-        try TrackerIssue.fetchAll(
-            db,
-            sql: """
-                SELECT * FROM tracker_issues
-                WHERE status_category = 'in_progress'
-                  AND status_changed_at != ''
-                  AND julianday('now') - julianday(status_changed_at) > ?
-                  AND is_deleted = 0
-                ORDER BY status_changed_at ASC
-                """,
-            arguments: [staleDays]
-        )
-    }
-
-    /// The "blocks" edges touching `issues`, each inside its own tracker
-    /// account: Jira links whose type names a block (source blocks target),
-    /// and Linear `blocks` relations (issue blocks related issue) by current
-    /// key. A Linear edge counts only while its blocker is open and not
-    /// deleted, the rule of the view's `is_blocked` (migration 00120).
-    package static func fetchBlockLinks(_ db: Database, issues: Set<TrackerIssueRef>) throws -> [TrackerBlockLink] {
-        guard !issues.isEmpty else { return [] }
-        let keys = Array(Set(issues.map(\.key)))
-        let placeholders = keys.map { _ in "?" }.joined(separator: ",")
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-                SELECT 'jira' AS tracker, account_id, source_key AS blocker, target_key AS blocked
-                FROM jira_issue_links
-                WHERE LOWER(link_type) LIKE '%block%'
-                  AND (source_key IN (\(placeholders)) OR target_key IN (\(placeholders)))
-                UNION ALL
-                SELECT 'linear', r.account_id, b.key, d.key FROM linear_relations r
-                JOIN linear_issues b ON b.account_id = r.account_id AND b.id = r.issue_id
-                JOIN linear_issues d ON d.account_id = r.account_id AND d.id = r.related_issue_id
-                WHERE r.type = 'blocks' AND b.is_deleted = 0 AND b.status_category != 'done'
-                  AND (b.key IN (\(placeholders)) OR d.key IN (\(placeholders)))
-                """,
-            arguments: StatementArguments(keys + keys + keys + keys)
-        )
-        return rows.compactMap { row in
-            let tracker = TrackerIssue.Tracker(rawValue: row["tracker"]) ?? .jira
-            let account: Int64 = row["account_id"]
-            let link = TrackerBlockLink(
-                blocker: TrackerIssueRef(tracker: tracker, accountID: account, key: row["blocker"]),
-                blocked: TrackerIssueRef(tracker: tracker, accountID: account, key: row["blocked"]))
-            // The key filter is bare; keep only edges of the asked issues.
-            return issues.contains(link.blocker) || issues.contains(link.blocked) ? link : nil
-        }
-    }
-
-    /// The issues behind `refs`, in one read; a ref with no row is absent.
-    package static func fetchIssues(_ db: Database, refs: Set<TrackerIssueRef>) throws -> [TrackerIssueRef: TrackerIssue] {
-        guard !refs.isEmpty else { return [:] }
-        let keys = Array(Set(refs.map(\.key)))
-        let placeholders = keys.map { _ in "?" }.joined(separator: ",")
-        let issues = try TrackerIssue.fetchAll(
-            db, sql: "SELECT * FROM tracker_issues WHERE key IN (\(placeholders))", arguments: StatementArguments(keys))
-        var result: [TrackerIssueRef: TrackerIssue] = [:]
-        for issue in issues where refs.contains(issue.ref) { result[issue.ref] = issue }
-        return result
-    }
+    // MARK: - Issues
 
     /// One issue by key. A key two trackers share resolves to Jira first,
     /// then the lowest account (the bare-key convention of the Jira reads).

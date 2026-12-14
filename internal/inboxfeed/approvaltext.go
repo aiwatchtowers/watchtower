@@ -13,14 +13,17 @@ import (
 
 // The tools whose approval card the text rules below name.
 const (
-	toolSaveAutomation  = "save_automation"
-	toolSlackSend       = "send_slack_message"
-	toolConnectorCall   = "claude_ai_connector_call"
-	toolConfluenceEdit  = "edit_confluence_page"
-	toolBriefContext    = "brief_context"
-	toolInboxRoute      = "propose_inbox_route"
-	automationRunCtx    = "automation_run"
-	defaultProposalLine = "Assistant proposal"
+	toolSaveAutomation      = "save_automation"
+	toolSlackSend           = "send_slack_message"
+	toolConnectorCall       = "claude_ai_connector_call"
+	toolConfluenceEdit      = "edit_confluence_page"
+	toolBriefContext        = "brief_context"
+	toolInboxRoute          = "propose_inbox_route"
+	toolWatchmanGoal        = "watchman_goal_set"
+	toolWatchmanInstruction = "watchman_instruction_set"
+	toolWatchmanLine        = "watchman_agent_line"
+	automationRunCtx        = "automation_run"
+	defaultProposalLine     = "Assistant proposal"
 )
 
 // toolTitles are the shared human names of the proposable tools
@@ -47,6 +50,9 @@ var toolTitles = map[string]string{
 	"send_slack_message":       "Send to Slack",
 	"claude_ai_connector_call": "Use a claude.ai connector",
 	toolInboxRoute:             "Move to a folder",
+	toolWatchmanGoal:           "Change the goal",
+	toolWatchmanInstruction:    "Change the instruction",
+	toolWatchmanLine:           "Send a line to the agent",
 }
 
 // ToolTitle is a tool's human name (AgentActionCardView.title(for:)).
@@ -64,6 +70,10 @@ type ApprovalText struct {
 	Title     string
 	Summary   []string
 	EditOnMac bool
+	// Recipient is a send_slack_message draft's addressee label
+	// (api.Approval.Recipient): "" for every other tool, for a draft with
+	// no recipient and for one with only workspace candidates.
+	Recipient string
 	// Disclosure, RecipeText and Diff are a save_automation past pending's
 	// recipe disclosure (SaveAutomationCardDetails): its title, a new
 	// recipe's text, an edit's diff (none when unchanged).
@@ -99,7 +109,8 @@ func ApprovalTextOf(tool, argsJSON, resultJSON, status string, workbenchName fun
 		}
 	case toolSlackSend:
 		if s, ok := slackSend(args); ok {
-			return ApprovalText{Title: ToolTitle(tool), Summary: []string{s.recipientLine(), s.text}, EditOnMac: true}
+			return ApprovalText{Title: ToolTitle(tool), Summary: []string{s.recipientLine(), s.text}, EditOnMac: true,
+				Recipient: s.recipient()}
 		}
 	}
 	return ApprovalText{Title: ToolTitle(tool), Summary: summaryLines(tool, args, argsJSON, jsonObject(resultJSON))}
@@ -169,7 +180,37 @@ func summaryLines(tool string, args map[string]any, argsJSON string, result map[
 	if s, ok := slackSend(args); ok && tool == toolSlackSend {
 		return []string{s.recipientLine(), s.text}
 	}
+	if lines, ok := watchmanLines(tool, args, argOr); ok {
+		return lines
+	}
 	return []string{argsJSON}
+}
+
+// watchmanLines are the Watchman chat's proposals (internal/watchmangoal
+// ChatTools) word for word: the goal with every criterion, the instruction
+// with what it is for, the line with its session
+// (ActionSummaryLines.watchmanSummaryLines). The reason is the card's own.
+func watchmanLines(tool string, args map[string]any, argOr func(string, string) string) ([]string, bool) {
+	switch tool {
+	case toolWatchmanGoal:
+		lines := []string{"Goal: " + argOr("goal", "?"), "Done when:"}
+		criteria, _ := args["criteria"].([]any)
+		for _, c := range criteria {
+			if text, ok := stringValue(c); ok {
+				lines = append(lines, "• "+text)
+			}
+		}
+		return lines, true
+	case toolWatchmanInstruction:
+		where := argOr("scope", "?") + " #" + argOr("ref_id", "?")
+		if text := argOr("text", ""); text != "" {
+			return []string{"Instruction for " + where + ":", text}, true
+		}
+		return []string{"Remove the instruction for " + where}, true
+	case toolWatchmanLine:
+		return []string{"To the agent of session #" + argOr("session_id", "?") + ":", argOr("text", "")}, true
+	}
+	return nil, false
 }
 
 // waveTwoLines are connect_jira_board's and the Reaction Commands Wave 2
@@ -351,6 +392,10 @@ type slackProposal struct {
 	candidates []slackRecipient
 }
 
+// unknownLabel is a recipient's label when its args carry none
+// (SlackSendProposal's "?").
+const unknownLabel = "?"
+
 type slackRecipient struct {
 	workspace, label, threadTS, userID, handle, realName string
 	isDM                                                 bool
@@ -388,10 +433,20 @@ func recipientOf(m map[string]any) slackRecipient {
 		}
 		return def
 	}
-	r := slackRecipient{workspace: s("workspace", ""), label: s("label", "?"), threadTS: s("thread_ts", ""),
+	r := slackRecipient{workspace: s("workspace", ""), label: s("label", unknownLabel), threadTS: s("thread_ts", ""),
 		userID: s("user_id", ""), handle: s("handle", ""), realName: s("real_name", "")}
 	r.isDM = r.userID != ""
 	return r
+}
+
+// recipient is the draft's addressee label: its target's ("#release-acme",
+// "Colleague A"), "" with only workspace candidates (the addressee does not
+// resolve to one place) or a target without a label.
+func (p slackProposal) recipient() string {
+	if p.target == nil || p.target.label == unknownLabel {
+		return ""
+	}
+	return p.target.label
 }
 
 // recipientLine is SlackSendProposal.recipientLine.

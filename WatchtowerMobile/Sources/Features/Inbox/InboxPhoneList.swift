@@ -3,8 +3,9 @@ import WatchtowerInterface
 
 /// The phone's Inbox list (Inbox redesign plan Task 13, mockup `final.html` §5): `InboxListModel`'s groups as the
 /// workbench's sessions list draws them — a caps header with its count over one plate of rows, Earlier folded
-/// until opened, a card's "▸ N more threads" after its fifth thread row. Groups, order, counts and words are the
-/// shared model's; this only lays them out for the phone.
+/// until opened, a card's "▸ N more threads" after its fifth thread row, and under All the rows older than 7 days
+/// folded under "▸ Older than 7 days · M" at the end of Waiting for you (Home switches §8). Groups, order, counts
+/// and words are the shared model's; this only lays them out for the phone.
 struct InboxPhoneList: Equatable {
     /// Where the Earlier fold is remembered (`@AppStorage`).
     static let earlierFoldedKey = "inbox.earlierFolded"
@@ -28,11 +29,14 @@ struct InboxPhoneList: Equatable {
     enum Item: Equatable, Identifiable {
         case row(InboxPhoneRow)
         case fold(Fold)
+        /// The Older fold's line, after Waiting for you's own rows; its rows follow it while open.
+        case olderFold(OlderFold)
 
         var id: String {
             switch self {
             case let .row(row): row.id
             case let .fold(fold): "fold-\(fold.cardID)"
+            case .olderFold: "older-fold"
             }
         }
     }
@@ -50,6 +54,19 @@ struct InboxPhoneList: Equatable {
         }
     }
 
+    /// Waiting for you's rows older than 7 days under All (`InboxOlderFold`): closed by default, open only for this
+    /// screen's life (never remembered, spec C18).
+    struct OlderFold: Equatable {
+        /// M: the older rows listed, plus the older part of the cards the hub's limit cut.
+        let count: Int
+        let isOpen: Bool
+
+        /// "▸ Older than 7 days · 234"; ▾ while open.
+        var label: String {
+            InboxPhoneText.olderFold(count, isOpen: isOpen)
+        }
+    }
+
     let filter: InboxListFilter
     /// The filter's name: "All", "Needs approval", a folder's title.
     let title: String
@@ -57,7 +74,8 @@ struct InboxPhoneList: Equatable {
     /// "4 more waiting — open on the Mac": waiting cards the hub's limit cut (`FolderMore.waiting`).
     let waitingMoreLine: String?
 
-    /// `expanding`: the cards whose thread fold is open; `earlierFolded`: the remembered Earlier fold.
+    /// `expanding`: the cards whose thread fold is open; `earlierFolded`: the remembered Earlier fold; `olderOpen`:
+    /// the Older fold opened on this screen (All only; any other filter has none).
     init(
         feed: Feed,
         filter: InboxListFilter,
@@ -65,10 +83,12 @@ struct InboxPhoneList: Equatable {
         now: Date,
         timeZone: TimeZone = .current,
         expanding: Set<String>,
-        earlierFolded: Bool
+        earlierFolded: Bool,
+        olderOpen: Bool
     ) {
         let model = InboxListModel(
-            feed: feed, filter: filter, platform: .phone, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
+            feed: feed, filter: filter, platform: .phone, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding,
+            olderOpen: olderOpen
         )
         self.filter = filter
         title = model.title
@@ -87,7 +107,8 @@ struct InboxPhoneList: Equatable {
     }
 
     /// The rows in order, each card's fold after its last thread row: folded with the count it hides, or open
-    /// (the card in `expanding` with more than five thread rows) with the count it would hide.
+    /// (the card in `expanding` with more than five thread rows) with the count it would hide. The Older fold's line
+    /// comes last, its rows (no thread cap) after it while open.
     private static func items(_ group: InboxListGroup, expanding: Set<String>) -> [Item] {
         var items: [Item] = []
         for (index, entry) in group.entries.enumerated() {
@@ -103,7 +124,16 @@ struct InboxPhoneList: Equatable {
                 }
             }
         }
+        if let older = group.olderFold {
+            items.append(.olderFold(OlderFold(count: older.count, isOpen: older.isOpen)))
+            if older.isOpen { items += older.entries.map { .row(InboxPhoneRow($0)) } }
+        }
         return items
+    }
+
+    /// The list holds an Older fold (under All, while anything older waits).
+    var hasOlderFold: Bool {
+        sections.contains { $0.items.contains { if case .olderFold = $0 { true } else { false } } }
     }
 
     var toneUses: [ToneUse] {
@@ -223,13 +253,14 @@ struct InboxFilterMenu: Equatable {
 
     let items: [Item]
 
-    /// All's number is the tab badge (the shown folders' Go `waiting`, the cards the hub's limit cut included);
+    /// All's number is the tab badge, New only (the shown folders' Go `waiting − waitingOlder`, the cards the hub's
+    /// limit cut included; Home switches D12);
     /// Waiting for me's, the waiting rows it lists. Needs approval stays while its folder holds anything, settled
     /// rows included (APPROVAL-01) and cards the hub's limit cut, with 0 once nothing waits.
     init(feed: Feed, hidden: InboxHiddenRows, now: Date) {
         // The Mac's rows: the phone's root drops Needs approval at count 0, which counts no settled row.
         let root = InboxRootModel(feed: feed, platform: .mac)
-        let all = InboxRootModel(feed: feed, platform: .phone).badge
+        let all = InboxRootModel(feed: feed, platform: .phone).newBadge
         let mine = InboxListModel(feed: feed, filter: .waitingForMe, platform: .phone, hidden: hidden, now: now)
             .groups.first { $0.group == .waiting }?.count ?? 0
         var items = [

@@ -139,7 +139,7 @@ extension MobileSettingsModel {
     /// key is null (not known). The updates line needs a hub on Relay and
     /// `paying` false (never null); a phone without a subscription shows no
     /// "Last alert: …".
-    nonisolated static func withIndicators(_ row: PhoneRow, _ phone: MobileHubCLI.Phone, hubTransport: String?) -> PhoneRow {
+    nonisolated static func withIndicators(_ row: PhoneRow, _ phone: MobileHubCLI.Phone, hubTransport: String?, now: Date) -> PhoneRow {
         var row = row
         let free = phone.paying == false
         row.updatesLine = free && hubTransport == "relay" ? updatesLine(name: phone.name) : nil
@@ -148,13 +148,39 @@ extension MobileSettingsModel {
         row.alertsLine = free ? nil : phone.alerts.flatMap(alertsLine)
         row.notificationsOffLine = phone.notificationsOff == true ? notificationsOffLine : nil
         row.apnsFailureLine = phone.apnsFailure.flatMap { apnsFailureLine(reason: $0, at: phone.apnsFailureAt ?? "") }
+        row.workAlertsLine = phone.workAlertsOff.map(workAlertsLine)
+        row.inTouchLine = inTouchLine(phone, now: now)
         return row
+    }
+
+    /// The phone's own work-alerts switch; it is set on the phone, never here.
+    nonisolated static func workAlertsLine(off: Bool) -> HubLine {
+        HubLine(text: "Work alerts: \(off ? "off" : "on") (set on the phone)", tone: .neutral)
+    }
+
+    /// "In touch <age> ago · <model> · Watchtower <version>", each part left
+    /// out when unknown; nil when all three are.
+    nonisolated static func inTouchLine(_ phone: MobileHubCLI.Phone, now: Date) -> HubLine? {
+        let parts = [
+            phone.lastContactAt.map { "In touch \(ageText(now.timeIntervalSince($0))) ago" },
+            phone.model.flatMap { $0.isEmpty ? nil : $0 },
+            phone.appVersion.flatMap { $0.isEmpty ? nil : "Watchtower \($0)" }
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : HubLine(text: parts.joined(separator: " · "), tone: .neutral)
     }
 }
 
 extension MobileSettingsModel.PhoneRow {
     /// The row's indicator lines in their order, the unknown and absent ones left out.
     var indicatorLines: [MobileSettingsModel.HubLine] {
-        [notificationsOffLine, apnsFailureLine, mailboxLine, updatesLine, undeliveredLine, alertsLine].compactMap { $0 }
+        [notificationsOffLine, apnsFailureLine, mailboxLine, updatesLine, undeliveredLine, alertsLine, workAlertsLine, inTouchLine]
+            .compactMap { $0 }
+    }
+
+    /// The linked pairing step's lines (a fresh phone has no mailbox, updates,
+    /// undelivered state or APNs refusal; its notification permission may
+    /// already be off).
+    var pairingLines: [MobileSettingsModel.HubLine] {
+        [notificationsOffLine, alertsLine, workAlertsLine, inTouchLine].compactMap { $0 }
     }
 }

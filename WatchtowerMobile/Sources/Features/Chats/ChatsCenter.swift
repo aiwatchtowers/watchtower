@@ -22,20 +22,20 @@ struct ChatRoute: Hashable {
 }
 
 /// Sends one chat action through the hub's outbox and returns its action id (the key its echo comes back under).
-/// Chat actions carry no entity (spec §4.5).
+/// Chat actions carry no entity (spec §4.5), except the start of a session's Watchman chat, which names its session.
 struct ChatSender {
-    let send: @MainActor (ActionKind, [String: JSONValue]) async throws -> String
+    let send: @MainActor (ActionKind, String?, [String: JSONValue]) async throws -> String
 
     @MainActor
     @discardableResult
-    func callAsFunction<P: ActionParams>(_ params: P) async throws -> String {
-        try await send(P.actionKind, try params.wireParams())
+    func callAsFunction<P: ActionParams>(_ params: P, entity: String? = nil) async throws -> String {
+        try await send(P.actionKind, entity, try params.wireParams())
     }
 
     @MainActor
     static func through(_ outbox: ActionOutbox) -> Self {
-        Self { kind, params in
-            try await outbox.enqueue(kind: kind, entityRecordName: nil, params: params)
+        Self { kind, entity, params in
+            try await outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
         }
     }
 }
@@ -103,7 +103,7 @@ struct ChatsSnapshot: Equatable {
             .filter { ChatsCenter.chatKinds.contains($0.action.kind) }.map(\.createdAt).max()
         snapshot.failures = Self.failures(in: pending)
         for row in pending where row.state == .pending && ChatsCenter.chatKinds.contains(row.action.kind) {
-            snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params)
+            snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params, echoStatus: row.echoStatus)
         }
         return snapshot
     }
@@ -219,7 +219,9 @@ final class ChatsCenter {
         .chatNew, .chatTurn, .chatCancel, .chatFeedRequest, .chatPage, .chatSearch, .chatRead, .chatBranchSelect,
         .chatManage, .chatActionAnswer, .chatEntitySearch, .chatSkillsList,
         // The Inbox Tune kinds go through the same sender, echoes and refusals (`TuneChatClient`).
-        .tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest
+        .tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest,
+        // A session's Watchman chat opens with its own kind and then runs on the Tune kinds.
+        .watchmanChatStart
     ]
 
     private(set) var snapshot = ChatsSnapshot()
@@ -238,6 +240,7 @@ final class ChatsCenter {
     var listQuery = ""
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
     @ObservationIgnored let recordCache = ChatRecordCache()
+    @ObservationIgnored private var filesClosed = false
     @ObservationIgnored private var cancellable: ResilientObservation?
     /// The replica the observation reads (`start`); the client reads a record from it before the first snapshot.
     @ObservationIgnored private var replica: ReplicaStore?
@@ -249,6 +252,9 @@ final class ChatsCenter {
     @ObservationIgnored private var chatList: ChatListModel?
     /// The open screens' routing pills (held weakly), so every list update reaches their catalog.
     @ObservationIgnored private var routings: [WeakRouting] = []
+    /// The composer each conversation's screen keeps (0 is a new chat), registered when the screen shows
+    /// (`register`): a late-returned queued message goes into it while it lives and has not left.
+    @ObservationIgnored private var composers: [Int64: WeakComposer] = [:]
     @ObservationIgnored private var reachability: (@MainActor () -> Bool)?
     /// The copy's writes, one after another: an older snapshot never overwrites a newer one.
     @ObservationIgnored private var copyWrites: Task<Void, Never>?
@@ -296,7 +302,17 @@ final class ChatsCenter {
     /// shows only for its own turn), and the conversation and composer on it. The conversation is the newest Tune
     /// chat, which the session asks for once the hub answers (`tune_start`, `new` false).
     func tuneSession(folderID: Int64, deviceID: String?) -> InboxTuneSession {
-        let client = TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep)
+        session(TuneChatClient(center: self, folderID: folderID, deviceID: deviceID, sleep: sleep))
+    }
+
+    /// One session's Watchman chat (`watchman_chat_start` for its target), on the same sheet machinery as Tune.
+    func watchmanChat(sessionID: Int64, targetID: Int64, deviceID: String?) -> InboxTuneSession {
+        let chat = TuneChatClient.WatchmanChat(sessionID: sessionID, targetID: targetID)
+        return session(TuneChatClient(center: self, folderID: 0, watchman: chat, deviceID: deviceID, sleep: sleep))
+    }
+
+    private func session(_ client: TuneChatClient) -> InboxTuneSession {
+        let folderID = client.folderID
         let conversation = ChatConversationModel(client: client, conversationID: nil, clock: SleepClock(sleep: sleep))
         let session = InboxTuneSession(center: self, folderID: folderID, client: client, conversation: conversation)
         tuneSessions.removeAll { $0.session == nil }
@@ -328,12 +344,76 @@ final class ChatsCenter {
             composer.newChatChoices = ChatNewChatChoices(projects: list.projects)
         }
         let draft = drafts.draft(route.id)
-        composer.draft = draft.text
-        composer.quotes = draft.quotes
+        composer.absorb(ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey))
         composer.editing = draft.editing
         composer.routing = draft.routing
         composer.projectID = draft.projectID
+        composer.shellFileHooks = ChatShellFileHooks(
+            freeze: { [weak self, weak conversation] in
+                self?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)
+            },
+            restore: { [weak self] key in self?.drafts.restoreFrozenFiles(key) },
+            discard: { [weak self] key in self?.drafts.discardFrozenFiles(key) }
+        )
+        // A queued message on its way when the screen was left comes back unsent: into the chat's open composer, or
+        // its kept draft (with its key).
+        composer.onLateReturn = { [weak self, weak conversation, weak composer] returned in
+            self?.keepLateReturn(returned, conversation: conversation?.conversationID ?? 0, from: composer)
+        }
+        // A Send applied after the screen was left: out of the chat's open composer, or its key out of the kept draft.
+        composer.onLateApplied = { [weak self, weak conversation, weak composer] sent in
+            self?.dropLateApplied(sent, conversation: conversation?.conversationID ?? 0, from: composer)
+        }
         return (conversation, composer)
+    }
+
+    /// The screen shows `composer` (its `onAppear`; a Tune sheet once its chat is open): a late return of the chat goes
+    /// into it. Not at build time: a SwiftUI rebuild of the screen builds models it throws away (only the first
+    /// `@State` value is kept).
+    func register(_ composer: ChatComposerModel, for conversation: Int64) {
+        composers[conversation] = WeakComposer(composer: composer)
+    }
+
+    /// A queued message of `conversation` that came back after its screen was left (`ChatComposerModel.leave()`):
+    /// into the chat's composer when a newer one is open, so its next keepDraft keeps it; else ahead of the kept text
+    /// and quotes, with its key while it is the whole draft, for the composer built when the chat opens again.
+    func keepLateReturn(_ returned: ChatComposerDraft, conversation: Int64, from left: ChatComposerModel?) {
+        if let open = composers[conversation]?.composer, open !== left, !open.hasLeft {
+            open.absorb(returned)
+            return
+        }
+        drafts.update(conversation) { draft in
+            // The returned message's own files are already back ahead of the staged ones (`restore`): the rest were
+            // staged since, and make the draft a new message.
+            let staged = draft.attachments.count > returned.frozenFileCount
+            let kept = ChatComposerDraft(text: draft.text, quotes: draft.quotes, hasShellFiles: staged,
+                                         clientKey: draft.clientKey)
+            let merged = returned.followed(by: kept)
+            draft.text = merged.text
+            draft.quotes = merged.quotes
+            draft.clientKey = merged.clientKey
+        }
+    }
+
+    /// A Send of `conversation` the hub applied after its screen was left (`ChatComposerModel.onLateApplied`): out of the
+    /// chat's open composer when a newer one shows it, else only its key out of the kept draft. The kept text and
+    /// quotes are the coordinator's: it settled them on the same applied echo (its composer was off screen,
+    /// `ChatSendCoordinator.ownsDraft`), so taking the text out here too would cut what was typed after it. A Tune
+    /// sheet's open composer follows the kept draft (`InboxTuneSession.draftChanged`), so the settle already reached
+    /// it (`openFollowsKeptDraft`): only the key leaves it; a main-chat screen's does not, so the sent message does.
+    func dropLateApplied(
+        _ sent: ChatComposerDraft,
+        conversation: Int64,
+        from left: ChatComposerModel?,
+        openFollowsKeptDraft: Bool = false
+    ) {
+        if let open = composers[conversation]?.composer, open !== left, !open.hasLeft {
+            open.dropApplied(openFollowsKeptDraft ? ChatComposerDraft(clientKey: sent.clientKey) : sent)
+            return
+        }
+        drafts.update(conversation) { draft in
+            if let key = sent.clientKey, draft.clientKey == key { draft.clientKey = nil }
+        }
     }
 
     /// The routing pill of a conversation screen's composer (the Mac's pill, ask #1418): its catalog is the list's
@@ -365,22 +445,28 @@ final class ChatsCenter {
         liveComposers.contains { $0.composer?.conversation.conversationID == conversation && $0.composer?.inFlightKey == clientKey }
     }
 
-    /// The composer's text and quotes, kept per conversation while the screen is away; the notice a relaunch left goes
-    /// with the next edit.
-    func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft]) {
+    /// The composer's text and quotes (and the key of an unanswered send they are exactly), kept per conversation while
+    /// the screen is away; the notice a relaunch left goes with the next edit.
+    func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft], clientKey: String? = nil) {
         drafts.update(conversation) { draft in
             if draft.text != text || draft.quotes != quotes { draft.notice = nil }
             draft.text = text
             draft.quotes = quotes
+            draft.clientKey = clientKey
         }
     }
 
     // MARK: - Files waiting to go with the next send (the composer's pills)
 
+    /// The session stopped: a library photo still loading then is refused, so none is written back in plaintext after
+    /// an unlink deleted the hub's files.
+    func closeFiles() { filesClosed = true }
+
     /// A picked file, prepared and staged into the conversation's draft (0 is a new chat); it uploads with the next
     /// send. Refused with the Mac's reason when it breaks a limit or the message's 30 MB: the reason comes back.
     @discardableResult
     func attach(data: Data, fileName: String, conversation: Int64) -> String? {
+        guard !filesClosed else { return ChatSendCoordinator.couldNotSend }
         switch ChatAttachmentPrep.prepare(data: data, fileName: fileName) {
         case let .failure(rejection):
             return rejection.message
@@ -418,6 +504,28 @@ final class ChatsCenter {
         guard let id = conversation, let turn = sending.pending[id], !turn.isApplied else { return nil }
         guard turn.isStalled || turn.isRecovered || !composerSending else { return nil }
         return ChatText.waitingForHub(host)
+    }
+
+    /// Where the composer's send of `clientKey` stands (the provisional bubble's line); it never goes back:
+    /// - received once its turn is applied (the outbox row is gone, the feed may still be behind), or once the hub's
+    ///   `received` echo is on its queued turn;
+    /// - waiting for the host while its turn (a first send's included: conversation 0) is stalled or kept from a
+    ///   previous run;
+    /// - else sending.
+    func stage(clientKey: String) -> ChatSendStage {
+        if let turn = sending.pending.values.first(where: { $0.clientKey == clientKey }) {
+            if turn.isApplied { return .received }
+            if turn.isStalled || turn.isRecovered { return .waitingForHost }
+        }
+        let received = snapshot.queued.values.contains { action in
+            guard action.echoStatus == .received else { return false }
+            switch action.kind {
+            case .chatTurn: return (try? ChatTurnParams(wireParams: action.params))?.clientKey == clientKey
+            case .tuneTurn: return (try? TuneTurnParams(wireParams: action.params))?.clientKey == clientKey
+            default: return false
+            }
+        }
+        return received ? .received : .sending
     }
 
     /// The Chats tab's gate as the screen on top computes it: whether the hub answers, and the copy the chat shows
@@ -559,7 +667,7 @@ private struct SleepClock: ChatUIClock {
     }
 }
 
-/// A composer on screen, held weakly by the center.
+/// A conversation screen's composer (or a Tune sheet's), held weakly by the center.
 private struct WeakComposer {
     weak var composer: ChatComposerModel?
 }

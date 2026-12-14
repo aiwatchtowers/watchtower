@@ -162,3 +162,31 @@ func TestCodexLastTurn_UndecodableTail(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, got.TailUndecodable, "an unterminated last line waits for the next tick")
 }
+
+func TestCodexApprovalFailureNeedsOwnCompleteRollout(t *testing.T) {
+	const sessionID = "01a10000-0000-7000-8000-000000000001"
+	const turnID = "01a10000-0000-7000-8000-000000000003"
+	home := t.TempDir()
+	root := filepath.Join(home, "sessions")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	name := "rollout-date-" + sessionID + ".jsonl"
+	path := filepath.Join(root, name)
+	head := `{"type":"session_meta","payload":{"id":"` + sessionID + `"}}` + "\n"
+	completion := `{"timestamp":"2026-12-05T07:00:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"` + turnID + `","error":{"codex_error_info":"other"}}}` + "\n"
+	assertValid := func(path, contents string, want bool) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		_, ok := CodexApprovalFailure(home, path, sessionID, turnID)
+		require.Equal(t, want, ok)
+	}
+	assertValid(path, head+completion, true)
+	assertValid(path, strings.Replace(head, sessionID, turnID, 1)+completion, false)
+	assertValid(path, head+completion+`{"type":"event_msg"`, false)
+	assertValid(path, head+completion+"corrupt\n"+head, false)
+	outside := filepath.Join(t.TempDir(), name)
+	assertValid(outside, head+completion, false)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(outside, path))
+	_, ok := CodexApprovalFailure(home, path, sessionID, turnID)
+	require.False(t, ok)
+}

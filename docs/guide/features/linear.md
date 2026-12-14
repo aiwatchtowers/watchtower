@@ -1,10 +1,10 @@
 # Linear
 
-Watchtower copies the issues of the Linear teams you pick onto your Mac, next to Jira's. They show in **Blockers** and in the weekly digest's progress, and the assistant can read and change them. It is for a team that lives in Linear, or in both trackers.
+Watchtower copies the issues of the Linear teams you pick onto your Mac, next to Jira's. They feed the briefing and the weekly digest's progress, and the assistant can read and change them. It is for a team that lives in Linear, or in both trackers.
 
 ## Why use it
 
-You see what is blocked or stale in Linear beside your Jira work, without opening Linear. The assistant answers from the same copy and drafts changes that wait for your Approve.
+You see your Linear issues, cycles and projects beside your Jira work and your conversations, without opening Linear. The assistant answers from the same copy and drafts changes that wait for your Approve.
 
 ## How it works
 <!-- learn
@@ -20,7 +20,6 @@ requires: source:linear
 -->
 
 - **Sync:** the background sync pulls the selected teams every 15 minutes (`linear.sync_interval_mins`). The first pass loads every open issue and everything updated in the last 90 days.
-- **Blockers:** a Linear issue counts as *blocked* while another issue that is not done blocks it, and *stale* when it has been in progress for more than 7 days without a status-category change.
 - **Weekly digest:** **Epic & Project Progress** lists Linear projects with 3 or more issues, and **Active Sprints & Cycles** shows the running cycles.
 - **Briefing, day plan and inbox:** your Linear issues feed the briefing (**MY LINEAR ISSUES**, **CYCLE PROGRESS**, stale and overdue, under the same **Jira Features** switches), the day plan, and the inbox (an issue assigned to you, or a comment that mentions you). A target can link a Linear issue.
 - **Search, memory and ideas:** Knowledge search indexes Linear issues with their comments, Ideas and the Catch-Up streams mine them, and Memory builds episodes from them behind the same **Jira source** switch. Meeting prep, people cards, the tracks list and `get_task_context` read them too.
@@ -82,12 +81,11 @@ The pane groups workspaces by the app they signed in through: your company's Lin
 - **A workspace shows no teams.** Its first sync has not finished; the list fills after it.
 - **A workspace row shows Re-login.** Linear revoked the sign-in or rejected the key. Press **Re-login**: a browser workspace signs in again, an API-key workspace asks for a new key.
 - **"Re-login needed — your company changed its app; open the new link".** Your company replaced or rotated its Linear app. Paste the new company code or open the new link; the data stays.
-- **Blockers misses a Linear issue.** It needs an open "blocked by" relation in Linear; a label is not read.
 - **Removing a workspace left the key working.** **Remove** cannot revoke a personal API key; delete it in Linear's settings.
 
 ## Related
 
-- [Jira and Linear](jira-and-linear.md): the Jira tabs and how Blockers reads both trackers.
+- [Jira and Linear](jira-and-linear.md): connecting Jira and what reads both trackers.
 - [An account needs attention](../troubleshooting/account-needs-attention.md): signing in again.
 
 For developers: [docs/features/linear.md](../../features/linear.md)

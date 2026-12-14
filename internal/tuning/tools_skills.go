@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/agentreport"
 	"watchtower/internal/coach"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -96,11 +97,13 @@ func skillTools(deps Deps) []*tools.Tool {
 				"texts, so you never propose an edit that is already open, accepted or declined. Narrow with "+
 				"destination and skill; limit defaults to 50 (at most 100). Pass id for one proposal with its "+
 				"before and after texts. Each row carries the 14-day measure: metric, baseline, verdict (works, "+
-				"no_effect, too_little_data, or empty while measuring), verdict_value, decided_at, measure_from (a repo_* "+
+				"no_effect, too_little_data, not_measured (the coach cannot count that edit), or empty while measuring), verdict_value, decided_at, measure_from (a repo_* "+
 				"edit is measured from the owner's commit; empty = not committed yet) and reverts_id (a cut of that "+
 				"proposal). In Analytics → Accepted edits the dot is grey for a rolled_back proposal whatever its verdict; "+
-				"otherwise green for verdict works, grey for no_effect, and yellow for the rest: still measuring, waiting "+
-				"for the owner's commit, or too_little_data.",
+				"otherwise green for verdict works, grey for no_effect, a hollow ring for not_measured, and yellow for the rest: still "+
+				"measuring, waiting for the owner's commit, or too_little_data. Each row also names the signal the edit "+
+				"is judged on: signal, signal_arg, signal_label (empty on a row filed before coach v2), and the "+
+				"context_baseline and context_value of its context metric.",
 			func(_ context.Context, d *db.DB, _ tools.Binding, a listProposalsArgs) (any, error) {
 				return listCoachProposals(d, a)
 			}),
@@ -485,6 +488,12 @@ type proposalRow struct {
 	Verdict      string   `json:"verdict"`
 	VerdictValue *float64 `json:"verdict_value,omitempty"`
 	VerdictAt    string   `json:"verdict_at,omitempty"`
+	// The signal the edit is judged on ("" on a pre-v2 row) and its context.
+	Signal          string   `json:"signal"`
+	SignalArg       string   `json:"signal_arg"`
+	SignalLabel     string   `json:"signal_label"`
+	ContextBaseline *float64 `json:"context_baseline"`
+	ContextValue    *float64 `json:"context_value"`
 	// The texts come only with id: a listing of skill-sized texts would pass
 	// the read cap (tools.MaxReadResultBytes) after a few proposals.
 	BeforeText *string `json:"before_text,omitempty"`
@@ -543,7 +552,17 @@ func proposalRowOf(p db.CoachProposal) proposalRow {
 	return proposalRow{ID: p.ID, Status: p.Status, Origin: p.Origin, Destination: p.Destination,
 		Skill: p.Skill, PromptID: p.PromptID, WorkbenchID: p.WorkbenchID, Title: p.Title, Why: p.Why,
 		Metric: p.Metric, RevertsID: p.RevertsID, DecidedAt: rfc3339(p.DecidedAt), MeasureFrom: rfc3339(p.MeasureFrom),
-		Baseline: p.Baseline, Verdict: p.Verdict, VerdictValue: p.VerdictValue, VerdictAt: rfc3339(p.VerdictAt)}
+		Baseline: p.Baseline, Verdict: p.Verdict, VerdictValue: p.VerdictValue, VerdictAt: rfc3339(p.VerdictAt),
+		Signal: p.Signal, SignalArg: p.SignalArg, SignalLabel: signalLabel(p.Signal, p.SignalArg),
+		ContextBaseline: p.ContextBaseline, ContextValue: p.ContextValue}
+}
+
+// signalLabel is the display name of a signal, "" on a pre-v2 row.
+func signalLabel(id, arg string) string {
+	if id == "" {
+		return ""
+	}
+	return agentreport.SignalLabel(id, arg)
 }
 
 // rfc3339 is t in UTC, "" for the zero time.

@@ -372,13 +372,59 @@ func TestListCoachProposals_CarriesTheVerdict(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.d.DecideCoachProposal(id, "open", "accepted", testNow))
 	v := 0.25
-	require.NoError(t, f.d.SetCoachVerdict(id, "works", &v, testNow.Add(15*24*time.Hour)))
+	require.NoError(t, f.d.SetCoachVerdict(id, "works", &v, nil, testNow.Add(15*24*time.Hour)))
 
 	rows := f.rows(t, "list_coach_proposals", `{}`)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "works", rows[0]["verdict"])
 	assert.InDelta(t, 0.25, rows[0]["verdict_value"], 1e-9)
 	assert.Equal(t, "2026-11-25T12:00:00Z", rows[0]["verdict_at"])
+}
+
+// The listing names the signal, its label and the context, and the
+// description knows not_measured.
+func TestListCoachProposals_CarriesTheSignal(t *testing.T) {
+	f := newFixture(t)
+	id, err := f.d.InsertCoachProposal(db.CoachProposal{
+		Fingerprint: "fp-sig", Kind: "add", Destination: coach.DestClaudeMDUser, Signal: "repeat_runs",
+		Title: "Run tests once", Why: "w", Metric: "task_cost", AfterText: "Run tests once.\n", Origin: "chat",
+	}, testNow)
+	require.NoError(t, err)
+	ctx := 2.5
+	require.NoError(t, f.d.MarkCoachAccepted(id, "Run tests once.\n", "", "", db.CoachBaseline{N: 4, Context: &ctx}, testNow))
+	require.NoError(t, f.d.SetCoachVerdict(id, "not_measured", nil, nil, testNow.Add(15*24*time.Hour)))
+	oldID, err := f.d.InsertCoachProposal(db.CoachProposal{
+		Fingerprint: "fp-old", Kind: "add", Destination: coach.DestClaudeMDUser,
+		Title: "Be brief", Why: "w", Metric: "corrections", AfterText: "Be brief.\n", Origin: "chat",
+	}, testNow)
+	require.NoError(t, err)
+
+	rows := f.rows(t, "list_coach_proposals", `{}`)
+	require.Len(t, rows, 2)
+	v2 := find(rows, map[string]any{"id": float64(id)})
+	require.NotNil(t, v2)
+	assert.Equal(t, "repeat_runs", v2["signal"])
+	assert.Equal(t, "", v2["signal_arg"])
+	assert.Equal(t, "repeat build/test runs per session", v2["signal_label"])
+	assert.InDelta(t, 2.5, v2["context_baseline"], 1e-9)
+	assert.Nil(t, v2["context_value"])
+	assert.Equal(t, "not_measured", v2["verdict"])
+	old := find(rows, map[string]any{"id": float64(oldID)})
+	require.NotNil(t, old)
+	for _, k := range []string{"signal", "signal_arg", "signal_label"} {
+		v, ok := old[k]
+		assert.True(t, ok, k)
+		assert.Equal(t, "", v, k)
+	}
+	for _, k := range []string{"context_baseline", "context_value"} {
+		v, ok := old[k]
+		assert.True(t, ok, k)
+		assert.Nil(t, v, k)
+	}
+
+	tl, ok := f.reg.Get("list_coach_proposals")
+	require.True(t, ok)
+	assert.Contains(t, tl.Description, "not_measured")
 }
 
 // A history of skill-sized proposals stays under the read cap: the listing

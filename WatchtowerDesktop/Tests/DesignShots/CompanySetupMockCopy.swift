@@ -31,13 +31,13 @@ enum CompanySetupMockCopy {
     static let wizardIntro = "One pass for every service your company uses. Each step can be skipped; Watchtower keeps "
         + "your progress, so you can leave this page and come back."
     /// The rail of a wizard where every service is ticked: Services first, then one step
-    /// per ticked service, then the deny list and Publish.
-    static let railSteps = ["Services", "Slack", "Google", "Atlassian", "Linear", "Microsoft 365", "Link deny list", "Publish"]
+    /// per ticked service, then Publish.
+    static let railSteps = ["Services", "Slack", "Google", "Atlassian", "Linear", "Microsoft 365", "Publish"]
     static let railDone = "Done"
     static let railReused = "Reused"
     static let railSkipped = "Skipped"
     static let railWaiting = "Waiting"
-    static let narrowStepLine = "Step 3 of 8 · Google"
+    static let narrowStepLine = "Step 3 of 7 · Google"
     /// "Step <n> of <count> · <step>", the wizard's one-line rail at narrow width.
     static func stepLine(_ index: Int, of rail: [String] = railSteps) -> String {
         "Step \(index + 1) of \(rail.count) · \(rail[index])"
@@ -47,8 +47,7 @@ enum CompanySetupMockCopy {
     // MARK: Services step (first)
 
     static let servicesTitle = "What does your company use?"
-    static let servicesBody = "Tick what your company has. Each ticked service gets its own step; the link deny list "
-        + "and Publish always follow."
+    static let servicesBody = "Tick what your company has. Each ticked service gets its own step; Publish always follows."
     /// One row per supported service: the name and a one-line description.
     static let services = [
         ("Slack", "Messages, digests and the Inbox"),
@@ -214,16 +213,6 @@ enum CompanySetupMockCopy {
     static let microsoftRejected = "Microsoft does not accept this client in tenant 0000-acme: AADSTS700016. "
         + "Check both ids on the app's Overview page."
 
-    // MARK: Link deny list step
-
-    static let denyTitle = "Link deny list"
-    static let denyBody = "Watchtower never opens links to these hosts — your intranet and internal tools. "
-        + "Colleagues cannot remove them; their own settings can only add more."
-    static let addHost = "Add a host"
-    static let add = "Add"
-    static let denyHosts = ["intranet.example.com", "wiki.corp.example.com"]
-    static let denyInvalid = "That is not a host name. Enter it like intranet.example.com, without https:// or a path."
-
     // MARK: Publish step
 
     static let companyName = "Company name"
@@ -234,8 +223,7 @@ enum CompanySetupMockCopy {
         "Google · acme-watchtower · example.com",
         "Atlassian · client 9f3a…c21 · acme.atlassian.net · Confluence on · checked and connected by your sign-in",
         "Linear · skipped: colleagues use Watchtower's shared Linear app",
-        "Microsoft 365 · client 4b1e…77a · tenant 0000-acme · waiting for admin consent",
-        "Link deny list · 2 hosts"
+        "Microsoft 365 · client 4b1e…77a · tenant 0000-acme · waiting for admin consent"
     ]
     static let publishCaption = "Writes the connect link and code to the About page of Watchtower's app in Slack."
     static let publish = "Publish"
@@ -344,7 +332,7 @@ enum CompanySetupMockCopy {
     static let portBusy = "Company links cannot reach Watchtower: port 18551 is busy. Paste the company code here instead."
     static let companiesLoading = "Reading company setups…"
     static let companiesReadFailed = "Could not read the company setups: acme.json is damaged."
-    static let setupInProgress = "Setup in progress: Acme, at Atlassian (step 4 of 8)."
+    static let setupInProgress = "Setup in progress: Acme, at Atlassian (step 4 of 7)."
     static let continueSetup = "Continue setup"
     static let attentionJira = "Jira · Re-login needed — Acme changed its app"
     static let reconnect = "Reconnect"

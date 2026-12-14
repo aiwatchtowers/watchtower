@@ -31,7 +31,7 @@ struct DiagnosticsView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
         }
-        .navigationTitle(SettingsView.diagnosticsTitle)
+        .pushedTitle(SettingsView.diagnosticsTitle)
         .task {
             if readerOverride == nil, reader == nil {
                 reader = LatencyDiagnosticsReader { env.latencySources() }

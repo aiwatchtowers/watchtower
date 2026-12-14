@@ -295,7 +295,7 @@ final class CodeQuestionCenterTests: XCTestCase {
         XCTAssertEqual(ai.calls[0].prompt, CodeQuestionQuickAction.explain.prompt)
         XCTAssertEqual(ai.calls[0].provider, "codex")
         XCTAssertEqual(ai.calls[0].model, "gpt-5.4")
-        XCTAssertNil(ai.calls[0].toolMode, "draft-only (AGENT-04)")
+        XCTAssertNil(ai.calls[0].toolMode, "codex has no chat gate: no tool mode (spec 2026-12-03 P2)")
 
         await center.ask("And where is config from?", workbenchID: project.id)
         await reply("From the caller.", after: 2, engine: engine)
@@ -788,6 +788,7 @@ final class CodeQuestionCenterTests: XCTestCase {
     /// ⌘↩ with a file open: the question is about the open file at the
     /// cursor (no selection), stored as `<wb>:<path>:<line>`.
     func testOpenQuicklyQuestionNamesTheOpenFileAtTheCursor() async throws {
+        ProviderCatalogFixture.seedShared() // the chat gate is claude's capability row
         let (center, vm, buffer) = makeCenter()
         await vm.openFile(at: OpenQuicklyTarget(path: "Sources/App.swift", line: 2, col: 1), root: root, beside: false)
         _ = await eventually { buffer.state == .loaded }
@@ -799,7 +800,8 @@ final class CodeQuestionCenterTests: XCTestCase {
         let started = ai.calls.count == 1
         XCTAssertTrue(started)
         XCTAssertEqual(ai.calls[0].prompt, "Why load here?")
-        XCTAssertNil(ai.calls[0].toolMode, "draft-only (AGENT-04)")
+        XCTAssertEqual(ai.calls[0].toolMode?.surface, "main", "claude has the chat gate (spec 2026-12-03 §1)")
+        XCTAssertEqual(ai.calls[0].toolMode?.contextID, "\(project.id):Sources/App.swift:2")
         let system = try XCTUnwrap(ai.calls[0].systemPrompt)
         XCTAssertTrue(system.contains("File: Sources/App.swift"), system)
         XCTAssertTrue(system.contains("Cursor line: 2"), system)

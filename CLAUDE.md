@@ -13,6 +13,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 
 - Onboarding v2 — `onboarding-v2.md`
 - First run — `first-run.md`
+- Welcome tour — `welcome-tour.md`
 - Connections tab — `connections-tab.md`
 - Learn Watchtower — `learn.md`
 - History backfill — `history-backfill.md`
@@ -29,7 +30,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Inbox folders — `inbox-folders.md`
 - Source deletions and edits — `source-deletions.md`
 - Revoked access wipes the account's data — `revoke-purge.md`
-- Images and web links become knowledge — `media-knowledge.md`
+- Images become knowledge (links are never opened) — `media-knowledge.md`
 - Corporate policy through managed preferences — `mdm-policy.md`
 - Background AI consent — `background-ai-consent.md`
 - Bulk-read limits + audit log — `bulk-read-limits.md`
@@ -49,6 +50,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Spec review — `spec-review.md`
 - "Not clear?" on each question or step of an ask — a chat that explains that item — `ask-explain-chat.md`
 - Watchman — the owner's twin (phase 1 learns and backtests; phase 2 decides for sessions handed to it) — `watchman.md`
+- Watchman orchestrator — the project console (Watchman tab, its chat, Project setup) — `watchman-orchestrator.md`
 - Session chat feed — `session-chat-feed.md`
 - Diff reviewer / Branch review — `diff-reviewer.md`
 - Mobile companion — `mobile-companion.md`
@@ -95,6 +97,9 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Owner identity — `owner-identity.md`
 - Tower interface — `tower-interface.md`
 - Inbox core — `inbox-core.md`
+- Chats with workbench parity (tools, built-ins behind a card, own folder under a file sandbox) — `chat-workbench-parity.md`
+- Session decisions journal — `session-decisions.md`
+- Agent browser — an isolated Chrome for workbench agents behind an owner grant — `agent-browser.md`
 
 ---
 
@@ -108,6 +113,7 @@ The user-facing guide lives in `docs/guide/` (start at `docs/guide/README.md`). 
 
 **Inner loop (while iterating — this is the default, full runs are NOT):**
 - Go: test only the touched package — `go test ./internal/<pkg>` (add `-run TestName` to narrow further). The Go build/test cache makes this seconds; never add `-count=1` reflexively, it defeats the cache. The first `go test` after a clean cache compiles the SQLCipher amalgamation (~30 s); `CGO_ENABLED=0` no longer builds. Go builds are trimmed (`-trimpath`) by the Makefile's `export GOFLAGS` (keeps a GOFLAGS you set), the tracked `.claude/settings.json` env (Claude Code's env replaces GOFLAGS, so put extra flags plus `-trimpath` in your own `settings.local.json`), the CI workflows' top-level env and the release scripts; a bare `go` elsewhere still works but keeps a second cache copy per worktree. Tests find files through `os.Getwd()`/`testdata`, never `runtime.Caller`. golangci-lint is the exception: run it through `make lint`/`lint-diff`, which drop `-trimpath` (under it, cached cgo files point at another worktree's sources).
+- In a shell without the Claude Code environment, pass `-trimpath` to direct `go build`, `go test` and `go vet` commands. Run Go lint through `make lint`, `make lint-diff` or `bash scripts/lint-go.sh ./internal/<pkg>/...` for a specific package. These lint entry points put checkout-specific build archives in a temporary cache cleared after lint exits. A hard kill or host crash can leave that run's `watchtower-go-lint.*` directory in the temporary folder.
 - Swift: always filter — `make test-swift FILTER=<TestClass>` (a regex alternation such as `FILTER='ClassA|ClassB'` works too — the recipe quotes it) (or `cd WatchtowerDesktop && swift test --filter <TestClass>`). An unfiltered `swift test` re-links the whole ML stack and belongs to the gate only. Core-level code lives in `WatchtowerCore` and its tests in `Tests/Core`, which build without the ML stack — prefer testing there when touching Models/Database/pure Services (measured ~0:12 edit→test vs the ~0:35 pre-split baseline; see `docs/superpowers/specs/2026-08-11-local-build-speed-design.md`'s Phase 2 appendix — the shared test bundle still links ML at run time, so the win is in compile time, not in avoiding the link).
 - Mobile Kit: `make kit-test FILTER=<TestClass>` (`WatchtowerKit/`, no ML stack); an unfiltered `make test-swift` runs the Desktop suite and then the whole Kit suite.
 - Tower interface: `make gen-interface` rewrites the generated Swift (`WatchtowerInterface/…/Generated/`) and `internal/tower/interface_version.go` from the commands `internal/tower/commands` registers — run it after changing any `internal/tower/api` type or registration (never hand-edit a generated file); `make gen-interface-check` (CI's Go job and `make lint-all`) fails on a stale one. `make interface-test FILTER=<TestClass>` runs the Foundation-only `WatchtowerInterface/` package (its generated `GoldenRoundTripTests` read `internal/tower/api/testdata`); an unfiltered `make test-swift` runs it too. See `docs/features/tower-interface.md`.
@@ -119,7 +125,7 @@ The user-facing guide lives in `docs/guide/` (start at `docs/guide/README.md`). 
 - **Outside an umbrella:** the gate runs before the PR.
 - Wherever this file says "before the PR", read it as these gate moments.
 
-**Cache hygiene:** never delete `WatchtowerDesktop/.build`; a cold rebuild of the ML dependencies costs minutes (measured 4:24 cold on a loaded machine) plus ~5 GB of disk per worktree. Don't alternate `-c debug`/`-c release` builds in one worktree without need. A worktree gets a package's `.build` only when its task builds that package, copied as an APFS clone (`cp -cR`, then delete every configuration's `.build/*/*/ModuleCache` — debug and release), never `cp -R`; `du` over-counts clones, `df` is the truth.
+**Cache hygiene:** never delete `WatchtowerDesktop/.build`; a cold rebuild of the ML dependencies costs minutes (measured 4:24 cold on a loaded machine) plus ~5 GB of disk per worktree. Don't alternate `-c debug`/`-c release` builds in one worktree without need. A worktree gets a package's `.build` only when its task builds that package, copied as an APFS clone (`cp -cR`), never `cp -R`; `du` over-counts clones, `df` is the truth. The `.build` is path-bound, and in today's layout (`.build/out/…`, the swift-build backend) the paths sit in `.build/workspace-state.json` and `.build/manifest.pif`, not in a `.build/*/*/ModuleCache`. They can name any earlier checkout, not just the one you cloned from (seen: main's `.build` pointing at a removed session worktree, so the build failed with "There is no XCFramework found at '…/session-…/…/SQLCipher.xcframework'"). After the clone, replace the old checkout root that `workspace-state.json` names with the new one in both files (`sed -i '' 's#<old root>/#<new root>/#g'`); XCBuildData under `out/` is regenerated. An older `.build` with `.build/<triple>/<config>/ModuleCache` still needs that directory left out of the copy.
 
 **Agent-driven runs (subagent-driven development, fan-out reviews, backlog sweeps).** These rules override a generic skill's defaults in this repo — e.g. an implementer prompt's "run the full suite before committing" means the task-scope checks below, not `go test ./...`. Measured on two 2026-09-26 SDD runs: ~80% of subagent wall-clock was model turns (200–500 per task), the full Go suite ran up to 3× inside one task at ~2 min each, and the machine was swap-thrashing under parallel sessions.
 - **Task scope vs phase scope.** An implementer or fix-round subagent runs only the inner loop above for what it touched (`go test ./internal/<pkg>`, `make test-swift FILTER=…`, `make lint-diff`). The full gate (`make test`, `make test-swift`, `make lint-all`, `go test ./cmd/...`) runs once per plan phase by the controller and once before the PR — never per task, never per edit. A task that changes a cross-package contract (a shared type, a migration, `buildToolRegistry`) names the extra packages it must run in its brief.

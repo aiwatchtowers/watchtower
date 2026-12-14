@@ -67,6 +67,7 @@ import (
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/tower"
+	"watchtower/internal/watchmangoal"
 )
 
 // The phase-1 environment.
@@ -202,6 +203,28 @@ type Options struct {
 	// (inbox.feed) and writes (inbox.act, as the hub) go through it. nil =
 	// no Inbox on the phone and no inbox capability in the heartbeat.
 	Tower *tower.Tower
+	// SessionTitle names a session the phone started without a target after
+	// its brief (the daemon's `terminal title` code, #2720): only over the
+	// provisional title, an owner call. nil = the hub names none (the Mac's
+	// title poll does once the session is opened there).
+	SessionTitle func(ctx context.Context, sessionID int64, brief string) error
+	// SessionClose is the daemon's session cleanup for a phone close
+	// (session_close, phone session close spec §4.1): the hub has stopped
+	// the agent and marked the row; this runs the same cleanup as the
+	// Desktop's auto cleanup and returns what it kept. The hub fills Live and
+	// LiveNow from the session host. nil = session_close is not registered
+	// and the phone hides Close.
+	SessionClose func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error)
+	// Watchman is the hand-over to Watchman from the phone: the daemon's
+	// workspace and wake-ups. nil = the watchman_* kinds are refused.
+	Watchman *handlers.WatchmanDeps
+	// Activity reads what a session's agent does at the moment, for the
+	// progress the phone gets; the slice redacts it. nil = no Now.
+	Activity watchmangoal.ActivityFunc
+	// PlanUsageEnabled reads the plan limits setting and UsageSpend builds
+	// the AI spend, for the usage slice (#2819). nil = enabled / no spend.
+	PlanUsageEnabled func() (bool, error)
+	UsageSpend       func(ctx context.Context, now time.Time) (sources.UsageSpend, error)
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)
@@ -755,10 +778,11 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
 	st.Impl, st.HubID, st.Phones = impl, hubID, len(devices)
-	var err error
-	if st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy, err = statusFacts(s.st, s.o.Desktop != nil); err != nil {
+	adoption, ident, sw, err := statusFacts(s.st, s.o.Desktop != nil)
+	if err != nil {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
+	st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy = adoption, ident, sw.switchedAt, sw.switchedBy
 	switch h := s.hub; {
 	case mode == policy.MobileOff:
 		st.Reason = ReasonPolicyOff
@@ -776,7 +800,13 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		if h.isPaused() || h.iCloudPaused() {
 			st.State = StatePaused
 		}
-		kind := h.tr.Kind() // read once: the status never mixes two transports
+		// The transport comes from the switch's snapshot when there is one, so
+		// it matches the attribution; the refusals and paying read the same
+		// kind, so the status never mixes two transports.
+		kind := h.tr.Kind()
+		if h.sw != nil && sw.kind != "" {
+			kind = transport.Kind(sw.kind)
+		}
 		st.RelayDeviceID, st.Transport = h.relayID, string(kind)
 		st.Bridge = h.bridgeState()
 		st.CloudKit = h.cloudKitStatus()

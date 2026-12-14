@@ -48,6 +48,28 @@ func TestCodeQuestionGuard_ChatIngestNeverReadsCodeQuestions(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 
+	// So does a "Discuss" chat on a recorded decision.
+	discuss := seedChatConversation(t, d, "session_decision_discuss", "1:7")
+	seedChatMessage(t, d, discuss, "user", "why did we pick the queue", 1720000005)
+	assert.NotContains(t, widest, "session_decision_discuss")
+	turns, err = d.ListOwnerChatTurns(0, widest)
+	require.NoError(t, err)
+	assert.Empty(t, turns)
+	ok, err = d.OwnerChatTurnExists(discuss, 1720000005, widest)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// So does a target's Watchman chat.
+	watchman := seedChatConversation(t, d, "watchman_goal", "7")
+	seedChatMessage(t, d, watchman, "user", "we decided to drop the cache", 1720000006)
+	assert.NotContains(t, widest, "watchman_goal")
+	turns, err = d.ListOwnerChatTurns(0, widest)
+	require.NoError(t, err)
+	assert.Empty(t, turns)
+	ok, err = d.OwnerChatTurnExists(watchman, 1720000006, widest)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
 	// A tuning chat stays out the same way (the allow-list never names it).
 	tuning := seedChatConversation(t, d, "analytics_tuning", "main")
 	seedChatMessage(t, d, tuning, "user", "we decided to drop the cache", 1720000003)

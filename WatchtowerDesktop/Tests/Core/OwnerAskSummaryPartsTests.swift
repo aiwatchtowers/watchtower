@@ -116,8 +116,8 @@ final class OwnerAskSummaryPartsTests: XCTestCase {
         XCTAssertEqual(result.reason, "Asked in the terminal while you were away.")
     }
 
-    /// A recorded full request (Go: `q.Question + "\n" + reasonLine`, q1 the
-    /// same text): several paragraphs that together are the question are
+    /// A recorded full request raised before #1202 (Go then wrote
+    /// `q.Question + "\n" + reasonLine`, q1 the same text): several paragraphs that together are the question are
     /// shown once, on the card.
     func testFullRequestOfSeveralParagraphsIsNotRepeated() throws {
         let full = "Please decide three things before I go on.\n\n"

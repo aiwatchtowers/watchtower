@@ -53,8 +53,8 @@ func (*canaryPort) Deliver(context.Context, handlers.DeliverRequest) (handlers.D
 	return handlers.DeliverResult{Outcome: handlers.DeliverHeld, Reason: "prompt_has_text"}, nil
 }
 
-func (p *canaryPort) Runs(context.Context) (map[int64]time.Time, error) {
-	return map[int64]time.Time{p.running: p.runAt}, nil
+func (p *canaryPort) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int64]bool, error) {
+	return map[int64]time.Time{p.running: p.runAt}, nil, nil
 }
 
 func (*canaryPort) Interrupt(context.Context, int64, uint64) error { return nil }

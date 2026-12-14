@@ -1,6 +1,6 @@
 # Tune the Inbox
 
-**Tune** is a chat beside your Inbox that changes what lands there. Tell it which cards you don't want, when they should come, or where they should go; it reads your Inbox and proposes the change. Nothing changes until you accept.
+**Tune** is a chat beside your Inbox that changes what lands there. Tell it which cards you don't want, when they should come, or where they should go; it reads your Inbox and proposes the change. A folder move or a recipe edit never happens until you accept.
 
 ## Why use it
 <!-- learn
@@ -19,10 +19,12 @@ Your Inbox fills with a status report you never open. Ask Tune "why do I never r
 ## How it works
 <!-- learn: none -->
 
-Tune reads the cards your Inbox holds, the last 14 days of what you pressed on them, your automations, their runs and your folders. It can propose two changes, and both wait for you:
+Tune reads the cards your Inbox holds, the last 14 days of what you pressed on them, your automations, their runs and your folders. Two changes are its own, and both always wait for you:
 
 - **A folder move**: an automation's new cards, and its open past cards, go to a folder; cards its recipe placed in a folder of their own stay. Moving them to a hidden folder keeps them out of sight.
 - **A recipe edit**: an automation's schedule, filter or look. It never turns an automation off; that is your own switch.
+
+Tune also has every tool of the [AI chat](ai-chat-actions.md): it can propose a task, a Jira issue or a Slack message. Those follow your [Assistant tools](ai-chat-actions.md) settings, as in the AI chat: a tool you let run without approval in **Inbox Tune** runs at once, and anything that writes outside your Mac always waits for **Approve**.
 
 Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude or Codex. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
 
@@ -39,6 +41,7 @@ Tune chats are not listed in **Chats**. The newest one opens each time, whicheve
 3. A proposal shows as a card under the reply that made it:
    - A folder move reads like "Move “Release notes” here, with its 6 past cards". **Accept** moves it; **Decline** closes it.
    - A recipe edit shows the lines that change. **Open Draft** opens the recipe in the automation editor, where you can change it; your save marks the proposal done. **Decline** closes it.
+   - Any other pending proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**. A tool you let run without approval in **Inbox Tune** runs at once, and its card shows what it did.
 4. **New** starts another Tune chat; the picker in the title row reopens an earlier one.
 
 ### On the iPhone

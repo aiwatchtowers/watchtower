@@ -59,6 +59,11 @@ final class ChatViewModel {
     /// The conversation on screen (nil id: the landing or a project page, whose first send creates one).
     private(set) var conversation: ChatConversationModel
     private(set) var composer: ChatComposerModel
+    /// The draft `composer` shows, for the field's chips and undo stack (#2833 I1): a saved chat's id, or the
+    /// landing's own key. It changes only when another draft takes the composer (`show`), never on the landing's first
+    /// keystroke making its chat, so the owner keeps typing in the same draft; a landing after that chat is a new one.
+    private(set) var composerDraftKey = "new.0"
+    @ObservationIgnored private var landingDrafts = 0
     /// The open chat's agent actions (approvals stay on the Mac's `actions approve|reject`, D12).
     let actionFeed: AgentActionFeed
     @ObservationIgnored let artifactWriter: ChatArtifactWriter
@@ -109,8 +114,9 @@ final class ChatViewModel {
     private(set) var fullTexts: [Int64: String] = [:]
     /// The last read of cut replies' whole texts (tests await it).
     @ObservationIgnored private(set) var fullTextLoad: Task<Void, Never>?
-    /// Drafts of the chats left with text in the composer.
-    @ObservationIgnored private var drafts: [Int64: String] = [:]
+    /// The drafts of the chats left with something in the composer, whole (text, quotes, files, mentions, skill;
+    /// memory only): the files stay attached on the engine for the chat's next send.
+    @ObservationIgnored private var drafts: [Int64: ChatComposerDraft] = [:]
     @ObservationIgnored private var landingDraftText = ""
     /// The chat the landing made on its first keystroke (so its session warms up) and has not sent in yet: it is
     /// discarded (deleted only while untouched) when the landing leaves it. Kept per workspace, so one abandoned by
@@ -515,24 +521,14 @@ final class ChatViewModel {
         }
     }
 
-    /// A paste (or an Inbox card) as a file: written to a private temp file the engine copies (`attach` takes a
-    /// path, spec §5.2), then removed. Whether the engine took it.
+    /// A paste (or an Inbox card) as a file (`ChatAttachmentTray.attachPasted`). Whether the engine took it.
     func attachPasted(_ data: Data, name: String) async -> Bool {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-chat-paste-\(UUID().uuidString)")
-        let file = dir.appendingPathComponent(name.isEmpty ? "pasted.txt" : name)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return try await composer.tray.attachPasted(data, name: name)
         } catch {
-            errorMessage = "Couldn't attach the pasted text: \(error.localizedDescription)"
+            errorMessage = ChatAttachmentTray.pasteFailedLine(error)
             return false
         }
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let before = composer.attachments.count
-        await composer.attach(.path(file.path))
-        return composer.attachments.count > before
     }
 
     // MARK: - Projects
@@ -722,19 +718,50 @@ final class ChatViewModel {
 
     // MARK: - Private
 
+    /// A queued message of chat `id` that came back after the chat was left: into its field when it is on screen
+    /// again, else ahead of its kept draft.
+    private func keep(_ returned: ChatComposerDraft, for id: Int64) {
+        if conversationID == id {
+            composer.absorb(returned)
+        } else {
+            drafts[id] = returned.followed(by: drafts[id] ?? ChatComposerDraft())
+        }
+    }
+
+    /// A Send of chat `id` applied after the chat was left: out of its field when it is on screen again, else out of
+    /// its kept draft (its files are the engine's now; what was typed after it stays).
+    private func dropApplied(_ sent: ChatComposerDraft, for id: Int64) {
+        if conversationID == id {
+            composer.dropApplied(sent)
+        } else if let kept = drafts[id] {
+            drafts[id] = kept.removing(sent)
+        }
+    }
+
     /// Puts `id` (nil: the landing) on screen with its own models; the left chat's draft is kept for it.
     private func show(_ id: Int64?) {
+        // Messages queued behind the left chat's running turn go back into its kept draft, never into this chat.
+        composer.leave()
         if let old = conversationID {
-            drafts[old] = composer.draft
+            drafts[old] = composer.keptDraft
+            composer.onLateReturn = { [weak self] returned in self?.keep(returned, for: old) }
+            composer.onLateApplied = { [weak self] sent in self?.dropApplied(sent, for: old) }
         } else {
             landingDraftText = composer.draft
         }
         let routing = composer.routing
+        // The landing's draft became a chat (its first keystroke): the next landing is another draft.
+        if conversationID != nil, composerDraftKey.hasPrefix("new.") { landingDrafts += 1 }
+        composerDraftKey = id.map(String.init) ?? "new.\(landingDrafts)"
         conversation.stop()
         let next = ChatConversationModel(client: client, conversationID: id, clock: uiClock)
         conversation = next
         composer = ChatComposerModel(conversation: next)
-        composer.draft = id.map { drafts[$0] ?? "" } ?? landingDraftText
+        if let id {
+            composer.absorb(drafts[id] ?? ChatComposerDraft())
+        } else {
+            composer.draft = landingDraftText
+        }
         composer.projectID = id == nil ? landingProjectID : nil
         composer.routing = id == nil ? routing : nil
         wire(next)

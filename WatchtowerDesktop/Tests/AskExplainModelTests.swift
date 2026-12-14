@@ -47,7 +47,7 @@ final class AskExplainModelTests: XCTestCase {
         XCTAssertNil(call.persist?.ownerText, "hidden: no owner row")
         XCTAssertEqual(call.purpose, AskExplainKey.purpose)
         XCTAssertEqual(call.readFolder, "/tmp/acme-explain")
-        XCTAssertNil(call.toolMode, "draft-only")
+        XCTAssertNil(call.toolMode, "a folder turn on a provider with no known chat gate sends no tool mode")
         await finishTurn(engine)
 
         fx.vm.closeExplain(ask.id)

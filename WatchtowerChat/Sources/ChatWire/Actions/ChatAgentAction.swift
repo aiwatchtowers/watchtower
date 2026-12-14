@@ -133,15 +133,36 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// `Registry.Apply` accepts `approved` as well as `failed`, so an approve
     /// whose CLI process died before the claim is retriable, not a dead end —
     /// except a session-applied call, which Apply refuses outright (only the
-    /// chat session that proposed it runs it). A failed row of a no-retry tool (`noRetryTools`) is never re-run.
+    /// chat session that proposed it runs it). A failed row of a no-retry tool (`noRetryTools`) is never re-run,
+    /// nor a dismissed failed row: it is settled (Go `TransitionAgentAction` never moves one), e.g. a chat proposal a
+    /// workbench merge closed (`db.SettleAgentActionsTx`).
     public var canRetry: Bool {
         guard !isSessionApplied else { return false }
-        return status == "approved" || (status == "failed" && !Self.noRetryTools.contains(tool))
+        return status == "approved"
+            || (status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool))
+    }
+
+    /// A failed row that waits on the owner's Retry — not dismissed, not a no-retry tool's, not a session call's — is
+    /// also closed by Reject (board #1237, Go `Registry.Reject`: failed → rejected, its error kept), so a failure the
+    /// owner will not retry leaves the Inbox.
+    public var canRejectFailure: Bool {
+        status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool) && !isSessionApplied
     }
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
-    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the project Watchman chat's
+    /// writes (`internal/orchestrator`) are asked again in that chat.
+    public static let noRetryTools: Set<String> = [
+        "add_hard_limit", "answer_ask", "builtin_tool_call", "hand_over", "message_session", "move_target",
+        "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
+        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
+    ]
+
+    /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction or an agent's line is approved
+    /// word for word, so Approve shows only where the whole text does.
+    public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
 
     /// A failed row of a no-retry tool the owner has not dismissed: nothing runs it again, so its card offers Dismiss
     /// (`Registry.DismissFailed`), which takes it off the Inbox badge, beside `askAgainNote`.
@@ -149,13 +170,26 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         status == "failed" && dismissedAt.isEmpty && Self.noRetryTools.contains(tool)
     }
 
-    /// Beside Dismiss on a failed no-retry row.
+    /// Beside Dismiss on a failed no-retry row: the chat that proposes again (Go `inboxfeed.noRetryReason`).
+    public var askAgainNote: String { Self.watchmanTools.contains(tool) ? Self.askWatchmanAgainNote : Self.askAgainNote }
     public static let askAgainNote = "Ask Tune to propose it again."
+    public static let askWatchmanAgainNote = "Ask Watchman to propose it again."
+
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an
     /// unknown outcome, which waits for the owner's Dismiss
     /// (`ConnectorCallProposal.awaitsDismissal`, `AgentActionQueries`).
-    public var isSessionApplied: Bool { tool == ConnectorCallProposal.tool }
+    public var isSessionApplied: Bool { Self.sessionAppliedTools.contains(tool) }
+
+    /// Go's `Tool.AppliedBySession` tools (`internal/tools/testdata/session_applied_tools.json`): a claude.ai
+    /// connector call and a chat's built-in call (`builtin_tool_call`, #2595) — only the chat whose CLI request waits runs them, so they are out of Approve all
+    /// and an approved one waiting for its session offers no Retry. A built-in card still offers its own
+    /// digest-pinned Approve (`AgentActionCard.pendingApproval` is `.plain` for it; only a connector call is
+    /// `.session`).
+    public static let sessionAppliedTools: Set<String> = [ConnectorCallProposal.tool, builtinToolCallTool]
+
+    /// Go's `tools.BuiltinToolCallTool`.
+    public static let builtinToolCallTool = "builtin_tool_call"
 
     /// Decodes `argsJSON` — which for `edit_confluence_page` holds the whole
     /// new page storage (up to 4 MiB) — on every access: never call it from a

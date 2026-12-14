@@ -68,9 +68,12 @@ type InboxFeed func(ctx context.Context, o inboxfeed.Options) (api.Feed, error)
 // folder's.
 type inboxFolderRecord struct {
 	api.Folder
-	More        int      `json:"more,omitempty"`
-	MoreWaiting int      `json:"more_waiting,omitempty"`
-	CardIDs     []string `json:"card_ids"`
+	More        int `json:"more,omitempty"`
+	MoreWaiting int `json:"more_waiting,omitempty"`
+	// MoreWaitingOlder is the older part of MoreWaiting (Feed.More's
+	// FolderMore.WaitingOlder entries for it, summed).
+	MoreWaitingOlder int      `json:"more_waiting_older,omitempty"`
+	CardIDs          []string `json:"card_ids"`
 }
 
 // InboxSource is the phone Inbox (mobile Inbox spec §6): inbox_folder-<id>,
@@ -302,10 +305,11 @@ func rootBriefCard(feed *api.Feed) (api.Card, bool) {
 func folderItems(feed *api.Feed) ([]slices.Item, error) {
 	// A folder may have one More entry per group (the earlier fold's and
 	// Limit's): its record carries their sum.
-	more, waiting := map[int64]int{}, map[int64]int{}
+	more, waiting, older := map[int64]int{}, map[int64]int{}, map[int64]int{}
 	for _, m := range feed.More {
 		more[m.FolderID] += m.Count
 		waiting[m.FolderID] += m.Waiting
+		older[m.FolderID] += m.WaitingOlder
 	}
 	ids := map[int64][]string{}
 	for _, c := range feed.Cards {
@@ -317,7 +321,8 @@ func folderItems(feed *api.Feed) ([]slices.Item, error) {
 		if cardIDs == nil {
 			cardIDs = []string{}
 		}
-		payload, err := wire.Marshal(inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID], CardIDs: cardIDs})
+		payload, err := wire.Marshal(inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID],
+			MoreWaitingOlder: older[f.ID], CardIDs: cardIDs})
 		if err != nil {
 			return nil, err
 		}

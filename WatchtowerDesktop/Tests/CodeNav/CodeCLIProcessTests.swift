@@ -76,6 +76,67 @@ final class CodeCLIProcessTests: XCTestCase {
         }
     }
 
+    /// The `prepare` overload: a slow `prepare` still hands every batch over in order, the `flush` after the last
+    /// chunk, and `onExit` only after the last `onBatch`.
+    func testPreparedBatchesArriveInOrderBeforeTheExit() async throws {
+        struct Numbered: Decodable, Sendable { let n: Int }
+        let process = try shell("for n in 1 2 3 4 5 6; do echo \"{\\\"n\\\":$n}\"; sleep 0.02; done")
+        addTeardownBlock {
+            process.terminateGroup()
+            _ = await process.exitStatus
+        }
+        var events: [String] = []
+        let exited = expectation(description: "exit")
+        process.streamDecodedLines(as: Numbered.self) { lines in
+            try? await Task.sleep(for: .milliseconds(30))
+            return lines.map(\.n)
+        } flush: {
+            [0]
+        } onBatch: { numbers in
+            events += numbers.map(String.init)
+        } onExit: { exit, malformed in
+            XCTAssertTrue(exit.succeeded)
+            XCTAssertEqual(malformed, 0)
+            events.append("exit")
+            exited.fulfill()
+        }
+        await fulfillment(of: [exited], timeout: 10)
+        XCTAssertEqual(events, ["1", "2", "3", "4", "5", "6", "0", "exit"])
+    }
+
+    /// A full index run through a real child, one line per file: the builder coalesces the chunks, every line
+    /// reaches the index, and the last batch is the finished one.
+    func testAFullRunStreamReachesTheIndexWhole() async throws {
+        let script = "for n in $(seq 1 200); do echo \"{\\\"file\\\":\\\"f$n.go\\\",\\\"lang\\\":\\\"go\\\",\\\"symbols\\\":[]}\"; done; "
+            + "echo '{\"done\":true,\"files\":200,\"symbols\":0,\"ms\":1}'"
+        let process = try shell(script)
+        addTeardownBlock {
+            process.terminateGroup()
+            _ = await process.exitStatus
+        }
+        let index = WorkbenchCodeIndex()
+        let builder = index.makeFullRunBuilder()
+        var batches: [(lines: Int, finished: Bool)] = []
+        let exited = expectation(description: "exit")
+        process.streamDecodedLines(as: CodeIndexLine.self) { lines in
+            await builder.apply(lines)
+        } flush: {
+            await builder.flush()
+        } onBatch: { batch in
+            index.publish(batch)
+            batches.append((batch.lineCount, batch.finished))
+        } onExit: { _, malformed in
+            XCTAssertEqual(malformed, 0)
+            exited.fulfill()
+        }
+        await fulfillment(of: [exited], timeout: 10)
+        XCTAssertEqual(batches.map(\.lines).reduce(0, +), 201, "every line applied once")
+        XCTAssertEqual(batches.last?.finished, true)
+        XCTAssertEqual(batches.filter(\.finished).count, 1)
+        XCTAssertEqual(index.files.count, 200)
+        XCTAssertEqual(index.files.first, "f1.go")
+    }
+
     func testTerminateKillsTheWholeGroupAndReaps() async throws {
         let process = try shell("sleep 30 & echo $!; wait")
         // A failure before `terminateGroup` still kills and reaps the group;

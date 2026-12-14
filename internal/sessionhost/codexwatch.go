@@ -19,7 +19,9 @@ import (
 // hosted codex session's rollout while its row reads `working`, and writes
 // the failure (PROJ-11's Error state) or the interrupt (`waiting`) through
 // the hooks' own write path. When it cannot read the rollout it marks the
-// row not watched instead of leaving a silent `working`.
+// row not watched instead of leaving a silent `working`. It also reconciles
+// a denied tool’s approval when the live TUI and its own rollout report the
+// same turn failed (checkFailedApproval).
 
 // CodexWatchEvery is how often a watch stats its rollout.
 const CodexWatchEvery = 2 * time.Second
@@ -46,8 +48,8 @@ const codexStoreGiveUpTicks = int(CodexMissingGiveUp / CodexWatchEvery)
 
 // CodexWatchStore is the database side of a watch: the row it reads each
 // tick and the two writes. RecordTurn writes a failed or aborted turn the
-// way the hooks do (recordAgentState, only over `working`, stamped with the
-// rollout line's time); SetIssue is db.SetAgentWatchIssue over the row as
+// way the hooks do (recordAgentState, stamped with the rollout line's time;
+// over working, or the exact approval snapshot for checkFailedApproval); SetIssue is db.SetAgentWatchIssue over the row as
 // the tick read it (false on a repeat, when a guard held it back or when the
 // row moved since). Close releases the store when the
 // session ends.
@@ -68,6 +70,9 @@ type CodexWatch struct {
 	logf      func(format string, args ...any)
 	locate    func(codexHome, sessionID, storedPath string) (string, bool)
 	read      func(path string) (sessionfeed.CodexTurn, error)
+	// reportedError belongs to this PTY launch; a legacy watch has no such signal.
+	reportedError func() bool
+	launchAt      time.Time
 
 	// seen is the row as this tick read it: a give-up's verdict is about it.
 	seen db.CodexWatchRow
@@ -190,6 +195,11 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 		return true
 	}
 	w.seen = r
+	if r.State == "approval" {
+		w.disarm()
+		w.checkFailedApproval(r, now)
+		return false
+	}
 	if r.State != "working" || r.Finished || r.Failed || r.WatchIssue != "" || r.TranscriptPath == "" || r.SessionID == "" {
 		w.disarm() // not armed: hooks alone drive the row; armed again when it works
 		return false
@@ -221,6 +231,23 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 	}
 	w.readTurn(r, stamp, now)
 	return false
+}
+
+// A TUI error only triggers the check. The turn named by the approval hook
+// must have a later failed completion in this session's own rollout. The
+// update compares the original row snapshot again under the write lock.
+func (w *CodexWatch) checkFailedApproval(r db.CodexWatchRow, now time.Time) {
+	if w.reportedError == nil || w.launchAt.IsZero() || r.StateAt.IsZero() || r.ApprovalTurnID == "" || r.Finished || r.Failed ||
+		r.StateAt.Before(w.launchAt) || !w.reportedError() {
+		return
+	}
+	turn, ok := sessionfeed.CodexApprovalFailure(w.codexHome, r.TranscriptPath, r.SessionID, r.ApprovalTurnID)
+	if !ok || !turn.At.After(r.StateAt) || turn.At.After(now) || !w.reportedError() {
+		return
+	}
+	if err := w.store.RecordTurn(r, turn); err != nil {
+		w.storeError("recording the failed approval turn", err)
+	}
 }
 
 // missing is a tick with no file: one LocateCodex per arm, then the 30 s

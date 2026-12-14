@@ -49,10 +49,10 @@ final class WorkbenchWiringTests: XCTestCase {
     func testTheNowTabBadgeCountsAsksAndPermissionRequests() throws {
         let snapshot = try demoSnapshot(now: now)
         XCTAssertEqual(snapshot.openAskCount, snapshot.openAsks().count + snapshot.pendingPermissions.count)
-        XCTAssertEqual(RootTabView.Tab.now.badge(waitingCount: snapshot.openAskCount), snapshot.openAskCount)
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: snapshot.openAskCount), snapshot.openAskCount)
         XCTAssertEqual(RootTabView.Tab.workbench.badge(waitingCount: 3), 0)
-        XCTAssertEqual(RootTabView.Tab.calendar.badge(waitingCount: 3), 0)
-        XCTAssertEqual(RootTabView.Tab.now.badge(waitingCount: 0), 0)
+        XCTAssertEqual(RootTabView.Tab.apps.badge(waitingCount: 3), 0)
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 0), 0)
     }
 
     func testADetachedHeadReadsAsDetached() throws {

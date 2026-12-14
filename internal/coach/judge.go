@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 )
 
@@ -29,8 +30,10 @@ const (
 	repoCommitWait = 30 * 24 * time.Hour
 )
 
-// Judge gives the accepted proposals a verdict by comparing the metric since
-// the Accept with the baseline taken then. It shows correlation, not
+// Judge gives the accepted proposals a verdict by comparing the edit's
+// signal (a pre-v2 row without one: its metric) since the Accept with the
+// baseline taken then; the metric is stored beside it as context, and a
+// signal of none is not_measured. It shows correlation, not
 // causation: other changes land in the same weeks. A proposal decided at least
 // judgeAfter ago with no verdict, or with too_little_data (until judgeGiveUp),
 // is measured over [decided_at, now) — for a workbench repository file over
@@ -40,9 +43,10 @@ const (
 // SyncPRs, which starts its window at the merge or gives the verdict itself):
 // under judgeMinSessions sessions, no baseline or no value is
 // too_little_data; a value at least judgeImprovement below the baseline is
-// works; anything else is no_effect. A no_effect edit
-// gets one mechanical cut proposal (no model call) when a slot is free. judged
-// counts the works / no_effect verdicts, cuts the proposals written. Nothing
+// works; anything else is no_effect. A no_effect edit with a signal gets one
+// mechanical cut proposal (no model call) when a slot is free; a pre-v2 row
+// is never cut. judged counts the works / no_effect / not_measured verdicts,
+// cuts the proposals written. Nothing
 // is judged until RemeasureMixedBaselines is done (tried again first here), so
 // no verdict compares one agent's value with a baseline of every agent's.
 func Judge(d *db.DB, al *agentlogdb.DB, now time.Time) (judged, cuts int, err error) {
@@ -50,7 +54,7 @@ func Judge(d *db.DB, al *agentlogdb.DB, now time.Time) (judged, cuts int, err er
 		return 0, 0, err
 	}
 	home, _ := os.UserHomeDir() // "": the allow list is not read, no cut for it
-	return judge(d, al, home, now)
+	return judge(d, al, home, now, nil)
 }
 
 // errBaselinesPending skips a judge pass while the per-agent re-measure of
@@ -71,7 +75,9 @@ func judgeReady(d *db.DB, al *agentlogdb.DB) error {
 	return nil
 }
 
-func judge(d *db.DB, al *agentlogdb.DB, home string, now time.Time) (judged, cuts int, err error) {
+// judge is Judge with a hook run between the measurement and the verdict's
+// compare-and-set (tests only: nil in production).
+func judge(d *db.DB, al *agentlogdb.DB, home string, now time.Time, beforeCAS func(db.CoachProposal)) (judged, cuts int, err error) {
 	accepted, err := d.ListCoachProposals("accepted")
 	if err != nil {
 		return 0, 0, err
@@ -87,7 +93,7 @@ func judge(d *db.DB, al *agentlogdb.DB, home string, now time.Time) (judged, cut
 			if p.PRURL != "" || p.Verdict != "" || p.DecidedAt.IsZero() || now.Sub(p.DecidedAt) < repoCommitWait {
 				continue
 			}
-			if err := d.SetCoachVerdict(p.ID, "too_little_data", nil, now); err != nil &&
+			if err := d.SetCoachVerdict(p.ID, "too_little_data", nil, nil, now); err != nil &&
 				!errors.Is(err, db.ErrCoachStateChanged) {
 				errs = append(errs, fmt.Errorf("judging coach proposal %d: %w", p.ID, err))
 			}
@@ -103,12 +109,15 @@ func judge(d *db.DB, al *agentlogdb.DB, home string, now time.Time) (judged, cut
 		if p.Verdict == "too_little_data" && !p.VerdictAt.Before(start.Add(judgeGiveUp)) {
 			continue // final
 		}
-		verdict, value, err := verdictOf(d, al, p, now)
+		verdict, value, context, err := verdictOf(d, al, p, now)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("judging coach proposal %d: %w", p.ID, err))
 			continue
 		}
-		if err := d.SetCoachVerdict(p.ID, verdict, value, now); err != nil {
+		if beforeCAS != nil {
+			beforeCAS(p)
+		}
+		if err := d.SetCoachVerdict(p.ID, verdict, value, context, now); err != nil {
 			if !errors.Is(err, db.ErrCoachStateChanged) { // rolled back meanwhile
 				errs = append(errs, fmt.Errorf("judging coach proposal %d: %w", p.ID, err))
 			}
@@ -118,10 +127,12 @@ func judge(d *db.DB, al *agentlogdb.DB, home string, now time.Time) (judged, cut
 			continue
 		}
 		judged++
-		if verdict != "no_effect" {
+		// A pre-v2 row (no signal) keeps its verdict on the workbench-wide
+		// metric but is never cut; none is never no_effect.
+		if verdict != "no_effect" || p.Signal == "" || p.Signal == agentreport.SignalNone {
 			continue
 		}
-		wrote, err := writeCut(d, al, home, p, now)
+		wrote, err := writeCut(d, al, home, p, *value, now)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("cutting coach proposal %d: %w", p.ID, err))
 		}
@@ -148,27 +159,43 @@ func committedInTime(p db.CoachProposal) bool {
 	return !p.MeasureFrom.IsZero() && p.MeasureFrom.Sub(p.DecidedAt) <= repoCommitWait
 }
 
-// verdictOf measures p's period and names the verdict and the measured value.
-func verdictOf(d *db.DB, al *agentlogdb.DB, p db.CoachProposal, now time.Time) (string, *float64, error) {
+// verdictOf measures p's period and names the verdict, the measured value
+// and the context. A pre-v2 row (no signal) is judged on its metric with no
+// context; a signal of none is not_measured with the metric as context (when
+// known); any other signal is judged on its own value, the metric as context,
+// and needs, besides judgeMinSessions agent sessions in the verdict window,
+// judgeMinSessions of the signal's own observations (its N) on each side: at
+// the Accept (baseline_n) and in the verdict window.
+func verdictOf(d *db.DB, al *agentlogdb.DB, p db.CoachProposal, now time.Time) (verdict string, value, context *float64, err error) {
 	m, err := Measure(d, al, p.WorkbenchID, windowStart(p), now, AgentFor(p.Destination))
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	v := m.Of(p.Metric)
-	if m.Sessions < judgeMinSessions || p.Baseline == nil || *p.Baseline <= 0 || !v.Known {
-		return "too_little_data", nil, nil
+	metric := m.Of(p.Metric)
+	v, enough := metric, m.Sessions >= judgeMinSessions
+	switch p.Signal {
+	case "":
+	case agentreport.SignalNone:
+		return "not_measured", nil, metric.ptr(), nil
+	default:
+		v, context = m.OfSignal(p.Signal, p.SignalArg), metric.ptr()
+		enough = enough && p.BaselineN >= judgeMinSessions && v.N >= judgeMinSessions
+	}
+	if !enough || p.Baseline == nil || *p.Baseline <= 0 || !v.Known {
+		return "too_little_data", nil, context, nil
 	}
 	if v.V <= *p.Baseline*(1-judgeImprovement) {
-		return "works", &v.V, nil
+		return "works", &v.V, context, nil
 	}
-	return "no_effect", &v.V, nil
+	return "no_effect", &v.V, context, nil
 }
 
 // writeCut stores the removal of a no_effect edit as an open proposal: the
 // destination's current text minus exactly what the edit added. Nothing is
 // written when no slot is free, another open proposal edits the same text, the
 // added part is no longer in the text, or the destination cannot be read.
-func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, now time.Time) (bool, error) {
+// after is the signal's value the verdict measured (cutWhy's "after").
+func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, after float64, now time.Time) (bool, error) {
 	// No cut for the allow lists (Claude's and the Codex rules): an Accept may
 	// only grow them, so a cut could never be accepted and would hold a slot.
 	// The owner removes such a rule with Rollback of the original proposal;
@@ -203,26 +230,28 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, now 
 		}
 		return false, err
 	}
-	after, ok := withoutEdit(p, cur.Text)
+	text, ok := withoutEdit(p, cur.Text)
 	if !ok {
 		return false, nil
 	}
 	// Accept runs the same check: a restored replaced part may not fit.
-	if verr := ValidateAfter(cur, after); verr != nil {
+	if verr := ValidateAfter(cur, text); verr != nil {
 		return false, nil //nolint:nilerr // an edit Accept would refuse is not filed
 	}
-	fp, changed := fingerprint(key, cur.Text, after)
+	fp, changed := fingerprint(key, cur.Text, text)
 	if !changed {
 		return false, nil
 	}
 	kind := "cut"
-	if !kindFits("cut", cur.Text, after) { // a replaced part came back: not shorter
+	if !kindFits("cut", cur.Text, text) { // a replaced part came back: not shorter
 		kind = "replace"
 	}
 	id, err := d.InsertCoachProposal(db.CoachProposal{
 		Fingerprint: fp, Kind: kind, Destination: key.dest, WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill,
-		Title: cutTitle(p.Title), Why: cutWhy(p), Metric: p.Metric,
-		BeforeText: cur.Text, AfterText: after, Evidence: p.Evidence, Sources: p.Sources, RevertsID: p.ID,
+		// A cut is a mechanical removal no signal measures: judged
+		// not_measured, never cut in turn.
+		Title: cutTitle(p.Title), Why: cutWhy(p, after), Metric: p.Metric, Signal: agentreport.SignalNone,
+		BeforeText: cur.Text, AfterText: text, Evidence: p.Evidence, Sources: p.Sources, RevertsID: p.ID,
 	}, now)
 	return id != 0, err
 }
@@ -287,8 +316,13 @@ func cutTitle(title string) string {
 	return t
 }
 
-func cutWhy(p db.CoachProposal) string {
-	return fmt.Sprintf("This edit was accepted on %s and the %s measure has not improved enough since "+
+// cutWhy explains a cut of p: its signal's baseline and the value after.
+func cutWhy(p db.CoachProposal, after float64) string {
+	before := 0.0
+	if p.Baseline != nil {
+		before = *p.Baseline
+	}
+	return fmt.Sprintf("This edit was accepted on %s to lower %s: before %.2f, after %.2f "+
 		"(correlation, not proof). Removing it keeps the text shorter.",
-		p.DecidedAt.UTC().Format("2006-01-02"), strings.ReplaceAll(p.Metric, "_", " "))
+		p.DecidedAt.UTC().Format("2006-01-02"), agentreport.SignalLabel(p.Signal, p.SignalArg), before, after)
 }

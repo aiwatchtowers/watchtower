@@ -1,8 +1,9 @@
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// The reviewer beside Branch review (board #1025, tech spec §6): the thread
-/// key, the draft-only spec that reads the round's folder, and the compact
+/// key, the main tool-mode spec that reads the round's folder, and the compact
 /// per-turn branch map.
 @MainActor
 final class ReviewerSurfaceTests: XCTestCase {
@@ -90,11 +91,18 @@ final class ReviewerSurfaceTests: XCTestCase {
         roundID: 7, inWorktree: true
     )
 
-    func testSpecIsDraftOnlyAndReadsTheRoundsFolder() {
+    func testSpecIsMainToolModeAndReadsTheRoundsFolder() {
+        ProviderCatalogFixture.seedShared()
         let spec = ReviewerSurface.spec(context: context, conversationID: 11, reader: { .claudeTools }, map: { .empty })
-        XCTAssertEqual(spec.toolAccess, .draftOnly)
-        XCTAssertNil(spec.toolAccess.toolMode(key: spec.key, turnID: "t"), "no Watchtower tools (AGENT-04)")
+        XCTAssertEqual(spec.toolAccess, .actions(surface: "main"), "the main chat's tools (spec 2026-12-03 §1, D2)")
+        let options = spec.runOptions()
+        XCTAssertEqual(spec.turnToolMode(turnID: "t", options: options, provider: "claude"),
+                       ChatToolMode(surface: "main", conversationID: 11, turnID: "t", contextType: "review_reviewer",
+                                    contextID: "4:feature/registry"))
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "codex"),
+                     "codex reads the round's folder with no tool mode (P2)")
         XCTAssertEqual(spec.persistence, .database(conversationID: 11))
+        XCTAssertTrue(spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(spec.key, EmbeddedChatKey(contextType: "review_reviewer", contextID: "4:feature/registry", conversationID: 11))
         XCTAssertEqual(spec.runOptions(), ChatRunOptions(purpose: "review.reviewer", readFolderRoundID: 7),
                        "the CLI reads the round's folder; never --read-folder (owner, ask #611)")

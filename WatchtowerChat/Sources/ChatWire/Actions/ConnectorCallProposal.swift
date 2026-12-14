@@ -107,9 +107,10 @@ public struct ConnectorCallProposal: Equatable, Sendable {
 
     /// Whether the status label already words this session call's error
     /// (the expiry and cancel reasons, per status); any other error is shown
-    /// on its own line.
+    /// on its own line. Only a connector call's label words them: a chat's
+    /// built-in call takes the generic label, so its reason stays on its line.
     public static func labelCarriesError(_ action: ChatAgentAction) -> Bool {
-        guard action.isSessionApplied else { return false }
+        guard action.tool == tool else { return false }
         switch action.status {
         case "rejected": return [notApprovedInTime, stopped].contains(action.error)
         case "failed": return [sessionEndedBeforeApproval, sessionEndedWhileRunning, stopped].contains(action.error)

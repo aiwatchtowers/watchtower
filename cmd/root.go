@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -221,6 +220,12 @@ func defaultConfigPath() string {
 	if p := os.Getenv("WATCHTOWER_CONFIG_PATH"); p != "" {
 		return p
 	}
+	return builtinConfigPath()
+}
+
+// builtinConfigPath is the config file without the env override:
+// ~/.config/watchtower/config.yaml ("" without a home directory).
+func builtinConfigPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -271,8 +276,6 @@ func runREPL(cmd *cobra.Command, args []string) error {
 		TeamID:     teamID,
 		Workspace:  workspace,
 		AIProvider: replAIProvider(cfg),
-		// The REPL discards sync logs; the daemon logs a damaged company file.
-		DenyHosts: linkDenySource(cfg, log.New(io.Discard, "", 0)),
 	}
 
 	return repl.Run(deps)

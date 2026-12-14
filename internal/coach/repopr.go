@@ -206,7 +206,7 @@ func repoRel(p db.CoachProposal) (string, error) {
 // RepoPublish opens the pull request and the proposal is accepted with its
 // URL. A failure leaves the proposal open: the next Accept pushes the same
 // branch again and finds the same pull request.
-func (a *Applier) acceptPR(p db.CoachProposal, folder, edited string, baseline *float64, n int, now time.Time) (AcceptResult, error) {
+func (a *Applier) acceptPR(p db.CoachProposal, folder, edited string, baseline db.CoachBaseline, now time.Time) (AcceptResult, error) {
 	id := p.ID
 	fail := func(err error) (AcceptResult, error) {
 		return AcceptResult{}, fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, err)
@@ -238,7 +238,7 @@ func (a *Applier) acceptPR(p db.CoachProposal, folder, edited string, baseline *
 	if err != nil {
 		return fail(prError(err, rel))
 	}
-	if err := a.DB.MarkCoachAccepted(id, after, branch, prURL, baseline, n, now); err != nil {
+	if err := a.DB.MarkCoachAccepted(id, after, branch, prURL, baseline, now); err != nil {
 		return AcceptResult{}, fmt.Errorf("accepting coach proposal %d (pull request %s open): %w", id, prURL, err)
 	}
 	return AcceptResult{WrittenBranch: branch, PRURL: prURL}, nil
@@ -400,7 +400,11 @@ func (a *Applier) syncPR(p db.CoachProposal, now time.Time) (bool, error) {
 	default:
 		return false, fmt.Errorf("pull request %s is in an unknown state %q", p.PRURL, state)
 	}
-	return true, a.DB.SetCoachVerdict(p.ID, "too_little_data", nil, now)
+	err = a.DB.SetCoachVerdict(p.ID, "too_little_data", nil, nil, now)
+	if errors.Is(err, db.ErrCoachStateChanged) {
+		return false, nil // the judge decided it meanwhile: nothing changed by this pass
+	}
+	return true, err
 }
 
 func maxTime(a, b time.Time) time.Time {

@@ -23,8 +23,9 @@ import (
 // mode (the owner's Clean Up catches, which judge a worktree without a
 // session), removes those that may go by name, with their branch when it
 // may go too, and prunes the build output of those it keeps for their work
-// (pruneReasons) — each re-checked right before, as every removal is. It
-// signals no process and writes no session row.
+// (pruneReasons) or for a recent owner (#2632) — each re-checked right
+// before, as every removal is. It signals no process and writes no session
+// row.
 const (
 	// sessionApplyBudget and repoPassBudget bound AutoRun's two parts, each
 	// from its own start: the daemon's budget is their sum.
@@ -555,6 +556,14 @@ var errLiveUnreadable = errors.New("who works in the worktrees could not be read
 // other requests (a quiet session's apply reads liveNow for itself only,
 // quietStillStands): nil.
 func (a *applier) liveClear(ctx context.Context, root string) error {
+	return a.liveClearFor(ctx, root, true)
+}
+
+// liveClearFor is liveClear; ownersHold false drops the ledger owners'
+// hold, for a build folder's move (#2632): a live session that recorded
+// root but works elsewhere holds the worktree, not its idle build. Every
+// other hold stays.
+func (a *applier) liveClearFor(ctx context.Context, root string, ownersHold bool) error {
 	if a.req.liveNow == nil || a.req.Quiet {
 		return nil
 	}
@@ -569,9 +578,11 @@ func (a *applier) liveClear(ctx context.Context, root string) error {
 	if po == nil {
 		po = &passOwners{}
 	}
-	owners, err := po.of(ctx, a.deps, root)
-	if err != nil {
-		return fmt.Errorf("%w: the session worktree owners: %w", errLiveUnreadable, err)
+	var owners []int64
+	if ownersHold {
+		if owners, err = po.of(ctx, a.deps, root); err != nil {
+			return fmt.Errorf("%w: the session worktree owners: %w", errLiveUnreadable, err)
+		}
 	}
 	for _, id := range live {
 		if slices.Contains(owners, id) {

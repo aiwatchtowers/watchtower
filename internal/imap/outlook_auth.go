@@ -2,8 +2,6 @@ package imap
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -20,7 +18,6 @@ import (
 
 	"watchtower/internal/auth"
 	"watchtower/internal/oauthclient"
-	"watchtower/internal/oauthpage"
 )
 
 const (
@@ -100,35 +97,6 @@ type MicrosoftOAuthToken struct {
 	IDToken      string `json:"id_token,omitempty"`
 	ExpiresIn    int    `json:"expires_in,omitempty"`
 	Scope        string `json:"scope,omitempty"`
-}
-
-// pkcePair is one code_verifier/code_challenge pair for one login attempt.
-type pkcePair struct {
-	verifier  string
-	challenge string
-}
-
-// pkceVerifierCharset is the RFC 7636 "unreserved" character set allowed in a
-// code_verifier.
-const pkceVerifierCharset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-
-// pkceVerifierLen is comfortably within RFC 7636's required 43-128 chars.
-const pkceVerifierLen = 64
-
-// newPKCEPair generates a fresh RFC 7636 code_verifier (43-128 chars from the
-// unreserved charset) and its S256 code_challenge.
-func newPKCEPair() (pkcePair, error) {
-	buf := make([]byte, pkceVerifierLen)
-	if _, err := rand.Read(buf); err != nil {
-		return pkcePair{}, fmt.Errorf("generating pkce verifier: %w", err)
-	}
-	verifier := make([]byte, pkceVerifierLen)
-	for i, b := range buf {
-		verifier[i] = pkceVerifierCharset[int(b)%len(pkceVerifierCharset)]
-	}
-	sum := sha256.Sum256(verifier)
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	return pkcePair{verifier: string(verifier), challenge: challenge}, nil
 }
 
 // buildMicrosoftAuthURL constructs the Microsoft identity platform
@@ -300,57 +268,26 @@ func LoginOutlook(ctx context.Context, cfg MicrosoftOAuthConfig, out io.Writer, 
 	addr := listener.Addr().String()
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%s%s", auth.PortFromAddr(addr), outlookCallbackPath)
 
-	state, err := auth.RandomState()
-	if err != nil {
-		return nil, "", fmt.Errorf("generating state: %w", err)
-	}
-	pkce, err := newPKCEPair()
+	tok, err := auth.RunLoopback(ctx, listener, auth.LoopbackSpec{
+		Out:          out,
+		CallbackPath: outlookCallbackPath,
+		AuthorizeURL: func(state, challenge string) string {
+			return buildMicrosoftAuthURL(cfg, redirectURI, state, challenge)
+		},
+		PageName:        "Outlook",
+		BrowserName:     "Outlook",
+		AppReturn:       opt.AppReturn,
+		SkipBrowserOpen: opt.SkipBrowserOpen,
+		OpenBrowser:     getOutlookOpenBrowserFunc(),
+		Timeout:         outlookLoginTimeout,
+		Denied: func(reason string) error {
+			return fmt.Errorf("microsoft authorization denied: %s", reason)
+		},
+	}, func(ctx context.Context, code, verifier string) (*MicrosoftOAuthToken, error) {
+		return exchangeMicrosoftCode(ctx, cfg, code, redirectURI, verifier)
+	})
 	if err != nil {
 		return nil, "", err
-	}
-
-	authorizeURL := buildMicrosoftAuthURL(cfg, redirectURI, state, pkce.challenge)
-
-	successPage := oauthpage.Success("Outlook", opt.AppReturn)
-	errorPage := func(reason string) string { return oauthpage.Error(reason, opt.AppReturn) }
-
-	mux := http.NewServeMux()
-	callback, resultCh := auth.NewCallbackHandler(state, successPage, errorPage)
-	mux.HandleFunc(outlookCallbackPath, callback)
-
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go server.Serve(listener)
-	defer oauthpage.CloseCallbackServer(server)
-
-	if opt.SkipBrowserOpen {
-		fmt.Fprintf(out, "Authorize URL:\n\n  %s\n\n", authorizeURL)
-		fmt.Fprintf(out, "Waiting for authorization callback...\n")
-	} else {
-		fmt.Fprintf(out, "Opening browser for Outlook authorization...\n")
-		fmt.Fprintf(out, "If the browser doesn't open, visit this URL:\n\n  %s\n\n", authorizeURL)
-		getOutlookOpenBrowserFunc()(authorizeURL)
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, outlookLoginTimeout)
-	defer cancel()
-
-	var cb auth.CallbackResult
-	select {
-	case cb = <-resultCh:
-	case <-ctx.Done():
-		return nil, "", fmt.Errorf("%w after %s", oauthpage.ErrLoginTimedOut, outlookLoginTimeout)
-	}
-
-	if cb.Err != "" {
-		return nil, "", fmt.Errorf("microsoft authorization denied: %s", cb.Err)
-	}
-	if cb.Code == "" {
-		return nil, "", fmt.Errorf("no authorization code received")
-	}
-
-	tok, err := exchangeMicrosoftCode(ctx, cfg, cb.Code, redirectURI, pkce.verifier)
-	if err != nil {
-		return nil, "", fmt.Errorf("exchanging code for token: %w", err)
 	}
 
 	if tok.IDToken != "" {

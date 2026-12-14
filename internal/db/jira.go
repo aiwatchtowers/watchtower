@@ -405,58 +405,6 @@ func (db *DB) UpsertJiraIssueLink(link JiraIssueLink) error {
 	return nil
 }
 
-// GetJiraIssueLinksByKey returns all issue links where source_key OR target_key matches the given key.
-func (db *DB) GetJiraIssueLinksByKey(key string) ([]JiraIssueLink, error) {
-	rows, err := db.Query(`SELECT id, source_key, target_key, link_type, synced_at
-		FROM jira_issue_links WHERE source_key = ? OR target_key = ? ORDER BY id`, key, key)
-	if err != nil {
-		return nil, fmt.Errorf("querying jira issue links by key %s: %w", key, err)
-	}
-	defer rows.Close()
-
-	var links []JiraIssueLink
-	for rows.Next() {
-		var l JiraIssueLink
-		if err := rows.Scan(&l.ID, &l.SourceKey, &l.TargetKey, &l.LinkType, &l.SyncedAt); err != nil {
-			return nil, fmt.Errorf("scanning jira issue link: %w", err)
-		}
-		links = append(links, l)
-	}
-	return links, rows.Err()
-}
-
-// GetJiraIssueLinksByKeys returns all issue links where source_key OR target_key matches any of the given keys.
-func (db *DB) GetJiraIssueLinksByKeys(keys []string) ([]JiraIssueLink, error) {
-	if len(keys) == 0 {
-		return []JiraIssueLink{}, nil
-	}
-	placeholders := strings.Repeat("?,", len(keys))
-	placeholders = placeholders[:len(placeholders)-1]
-
-	args := make([]any, len(keys)*2)
-	for i, k := range keys {
-		args[i] = k
-		args[len(keys)+i] = k
-	}
-
-	rows, err := db.Query(`SELECT id, source_key, target_key, link_type, synced_at
-		FROM jira_issue_links WHERE source_key IN (`+placeholders+`) OR target_key IN (`+placeholders+`) ORDER BY id`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("querying jira issue links by keys: %w", err)
-	}
-	defer rows.Close()
-
-	var links []JiraIssueLink
-	for rows.Next() {
-		var l JiraIssueLink
-		if err := rows.Scan(&l.ID, &l.SourceKey, &l.TargetKey, &l.LinkType, &l.SyncedAt); err != nil {
-			return nil, fmt.Errorf("scanning jira issue link: %w", err)
-		}
-		links = append(links, l)
-	}
-	return links, rows.Err()
-}
-
 // UpsertJiraUserMap inserts or updates a Jira user mapping.
 func (db *DB) UpsertJiraUserMap(mapping JiraUserMap) error {
 	_, err := db.Exec(`INSERT INTO jira_user_map (jira_account_id, email, slack_user_id, display_name, match_method, match_confidence, resolved_at)

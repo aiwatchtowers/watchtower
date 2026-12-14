@@ -69,6 +69,13 @@ func (d dbs) session(t *testing.T, wb int64, uuid string, targets []int64, inter
 // sessionOf is session for one agent's session ("claude" or "codex").
 func (d dbs) sessionOf(t *testing.T, agent string, wb int64, uuid string, targets []int64, interrupts int, cost float64) {
 	t.Helper()
+	d.sessionParsed(t, agent, wb, uuid, targets, interrupts, cost, 4)
+}
+
+// sessionParsed is sessionOf read by parser version parser (< 2: an
+// old-format session).
+func (d dbs) sessionParsed(t *testing.T, agent string, wb int64, uuid string, targets []int64, interrupts int, cost float64, parser int) {
+	t.Helper()
 	path := "/tmp/x/" + uuid + ".jsonl"
 	at := func(s int) string { return t0.Add(time.Duration(s) * time.Second).Format(tsLayout) }
 	var evs []agentlogdb.AgentLogEvent
@@ -87,7 +94,7 @@ func (d dbs) sessionOf(t *testing.T, agent string, wb int64, uuid string, target
 	}
 	add(agentlogdb.AgentLogEvent{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 10, OutputTokens: 5}, 60)
 	_, err := d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
-		File: agentlogdb.AgentLogFile{Path: path, Agent: agent, ReadOffset: 10, ParserVersion: 4}, ExpectOffset: -1,
+		File: agentlogdb.AgentLogFile{Path: path, Agent: agent, ReadOffset: 10, ParserVersion: parser}, ExpectOffset: -1,
 		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: uuid, Agent: agent, ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
 			SourcePath: path, StartedAt: at(0), EndedAt: at(60), Model: "claude-opus-5-5"}},
 		Events: evs,
@@ -295,4 +302,83 @@ func TestMeasure_AgentFilter(t *testing.T) {
 
 	_, err := Measure(d.DB, d.al, wb, time.Time{}, t0.Add(time.Hour), "gemini")
 	assert.ErrorIs(t, err, agentreport.ErrUnknownAgent)
+}
+
+func TestOfSignal(t *testing.T) {
+	m := Metrics{
+		Sessions: 9, // every session, old-format ones too: not the signals' denominator
+		Signals: agentreport.SignalCounts{Sessions: 4, FactsSessions: 4, RepeatRuns: 6, Denied: 5,
+			DeniedByVerb: map[string]int{"git": 2, "clash": 1},
+			DeniedByTool: map[string]int{"WebFetch": 1, "Bash": 2, "clash": 3}},
+		OwnerLoop:    Value{V: 0.4, N: 4, Known: true},
+		SpecFindings: Value{V: 2, N: 3, Known: true},
+	}
+	assert.Equal(t, Value{V: 1.5, N: 4, Known: true}, m.OfSignal("repeat_runs", ""))
+	assert.Equal(t, Value{V: 5.0 / 4, N: 4, Known: true}, m.OfSignal("denied", ""))
+	assert.Equal(t, Value{V: 2.0 / 4, N: 4, Known: true}, m.OfSignal("denied", "git"))
+	assert.Equal(t, Value{V: 1.0 / 4, N: 4, Known: true}, m.OfSignal("denied", "WebFetch"))
+	assert.Equal(t, Value{V: 1.0 / 4, N: 4, Known: true}, m.OfSignal("denied", "clash"), "a verb wins, never a sum")
+	assert.Equal(t, Value{V: 0, N: 4, Known: true}, m.OfSignal("denied", "curl"), "an arg nobody was denied is zero")
+	assert.Equal(t, m.OwnerLoop, m.OfSignal("owner_wait", ""))
+	assert.Equal(t, m.SpecFindings, m.OfSignal("spec_findings", ""))
+	assert.Equal(t, Value{}, m.OfSignal("none", ""))
+	assert.Equal(t, Value{}, m.OfSignal("nope", ""))
+	assert.Equal(t, Value{}, m.OfSignal("repeat_runs", "x"), "an arg only denied takes")
+
+	m.Signals.Sessions = 0
+	assert.False(t, m.OfSignal("repeat_runs", "").Known)
+}
+
+// TestMeasure_SignalsLeaveOldFormatOut: the signals' denominator is the
+// sessions with events the counters read, so an old-format session in the
+// window changes neither OfSignal nor the hint's Value, and the two agree.
+func TestMeasure_SignalsLeaveOldFormatOut(t *testing.T) {
+	d := openDBs(t)
+	wb, ids := d.workbench(t, "a", 1)
+	d.session(t, wb, "s1", ids, 3, 1.0)
+	until := t0.Add(time.Hour)
+	before, err := Measure(d.DB, d.al, wb, time.Time{}, until, agentreport.AgentAll)
+	require.NoError(t, err)
+	d.sessionParsed(t, "claude", wb, "old", ids, 3, 1.0, 1)
+	m, err := Measure(d.DB, d.al, wb, time.Time{}, until, agentreport.AgentAll)
+	require.NoError(t, err)
+	assert.Equal(t, 2, m.Sessions)
+	assert.Equal(t, 1, m.Signals.Sessions)
+	assert.Equal(t, Value{V: 3, N: 1, Known: true}, m.OfSignal("interrupts", ""))
+	assert.Equal(t, before.OfSignal("interrupts", ""), m.OfSignal("interrupts", ""))
+
+	ov, err := agentreport.BuildOverview(d.DB, d.al, wb, time.Time{}, until, agentreport.English, agentreport.AgentAll)
+	require.NoError(t, err)
+	var t3 *agentreport.Hint
+	for i := range ov.Hints {
+		if ov.Hints[i].ID == "T3" {
+			t3 = &ov.Hints[i]
+		}
+	}
+	require.NotNil(t, t3)
+	assert.Equal(t, agentreport.SignalInterrupts, t3.Signal)
+	assert.InDelta(t, m.OfSignal("interrupts", "").V, t3.Value, 1e-9)
+}
+
+// TestMeasure_DeniedAndInterruptsPerFactsSession: a session read without the
+// v2 facts (parser 2) measures no denials or interrupts, so it is not in
+// their denominator; with only such sessions they are not known.
+func TestMeasure_DeniedAndInterruptsPerFactsSession(t *testing.T) {
+	d := openDBs(t)
+	wb, ids := d.workbench(t, "a", 1)
+	d.sessionParsed(t, "claude", wb, "pre", ids, 3, 1.0, 2)
+	until := t0.Add(time.Hour)
+	m, err := Measure(d.DB, d.al, wb, time.Time{}, until, agentreport.AgentAll)
+	require.NoError(t, err)
+	assert.Equal(t, 1, m.Signals.Sessions)
+	assert.Equal(t, 0, m.Signals.FactsSessions)
+	assert.False(t, m.OfSignal("interrupts", "").Known)
+	assert.False(t, m.OfSignal("denied", "").Known)
+	assert.True(t, m.OfSignal("repeat_runs", "").Known)
+
+	d.session(t, wb, "new", ids, 2, 1.0)
+	m, err = Measure(d.DB, d.al, wb, time.Time{}, until, agentreport.AgentAll)
+	require.NoError(t, err)
+	assert.Equal(t, 2, m.Signals.Sessions)
+	assert.Equal(t, Value{V: 2, N: 1, Known: true}, m.OfSignal("interrupts", ""), "2 interrupts over the one session with the facts")
 }

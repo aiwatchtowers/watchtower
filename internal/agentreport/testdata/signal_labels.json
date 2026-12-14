@@ -1,0 +1,57 @@
+[
+  {
+    "id": "repeat_runs",
+    "arg": "",
+    "label": "repeat build/test runs per session"
+  },
+  {
+    "id": "fail_streaks",
+    "arg": "",
+    "label": "runs in failure streaks per session"
+  },
+  {
+    "id": "serial_subagents",
+    "arg": "",
+    "label": "back-to-back subagents per session"
+  },
+  {
+    "id": "owner_wait",
+    "arg": "",
+    "label": "owner-wait share of active time"
+  },
+  {
+    "id": "compactions",
+    "arg": "",
+    "label": "compactions per session"
+  },
+  {
+    "id": "repeat_reads",
+    "arg": "",
+    "label": "repeat file reads per session"
+  },
+  {
+    "id": "denied",
+    "arg": "",
+    "label": "denied calls per session"
+  },
+  {
+    "id": "denied",
+    "arg": "git",
+    "label": "denied git calls per session"
+  },
+  {
+    "id": "interrupts",
+    "arg": "",
+    "label": "interrupts per session"
+  },
+  {
+    "id": "spec_findings",
+    "arg": "",
+    "label": "findings per first-round spec review"
+  },
+  {
+    "id": "none",
+    "arg": "",
+    "label": "not counted"
+  }
+]

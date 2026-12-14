@@ -413,6 +413,16 @@ type coachProposalJSON struct {
 	// its Rollback opened to undo a merged edit.
 	PRURL       string `json:"pr_url"`
 	RevertPRURL string `json:"revert_pr_url"`
+	// Signal and SignalArg are the per-session signal the edit is judged on
+	// ("" on a row filed before coach v2); SignalLabel its display name
+	// (agentreport.SignalLabel, "" without a signal).
+	Signal      string `json:"signal"`
+	SignalArg   string `json:"signal_arg"`
+	SignalLabel string `json:"signal_label"`
+	// ContextBaseline and ContextValue are the context metric before and
+	// after the edit (null when not recorded).
+	ContextBaseline *float64 `json:"context_baseline"`
+	ContextValue    *float64 `json:"context_value"`
 }
 
 type coachProposalsJSON struct {
@@ -441,7 +451,17 @@ func proposalJSON(p db.CoachProposal) coachProposalJSON {
 		RevertsID: p.RevertsID, Budget: coach.BudgetOf(p.Destination, p.BeforeText),
 		Origin: p.Origin, Skill: p.Skill, ConversationID: p.ConversationID,
 		WrittenBranch: p.WrittenBranch, MeasureFrom: stampPtr(p.MeasureFrom),
-		PRURL: p.PRURL, RevertPRURL: p.RevertPRURL}
+		PRURL: p.PRURL, RevertPRURL: p.RevertPRURL,
+		Signal: p.Signal, SignalArg: p.SignalArg, SignalLabel: signalLabelOf(p.Signal, p.SignalArg),
+		ContextBaseline: p.ContextBaseline, ContextValue: p.ContextValue}
+}
+
+// signalLabelOf is the display name of a proposal's signal, "" on a pre-v2 row.
+func signalLabelOf(id, arg string) string {
+	if id == "" {
+		return ""
+	}
+	return agentreport.SignalLabel(id, arg)
 }
 
 func proposalsOf(ps []db.CoachProposal) coachProposalsJSON {
@@ -884,6 +904,9 @@ func printCoachProposals(w io.Writer, ps []coachProposalJSON) {
 			dest += " on " + *p.FolderBranch
 		}
 		fmt.Fprintf(w, "#%d [%s] %s\n  where: %s\n", p.ID, p.Status, p.Title, dest)
+		if p.SignalLabel != "" { // "" on a row filed before coach v2
+			fmt.Fprintf(w, "  signal: %s\n", p.SignalLabel)
+		}
 		if p.Origin == "chat" {
 			from := "deleted"
 			if p.ConversationID != nil {
@@ -897,6 +920,9 @@ func printCoachProposals(w io.Writer, ps []coachProposalJSON) {
 		}
 		if p.RevertPRURL != "" {
 			fmt.Fprintf(w, "  revert: %s\n", p.RevertPRURL)
+		}
+		if p.Verdict == "not_measured" {
+			fmt.Fprintln(w, "  verdict: not measured · the coach cannot count this edit")
 		}
 		printCoachChange(w, p.Before, p.After)
 	}

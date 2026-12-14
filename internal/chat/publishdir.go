@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"watchtower/internal/chat/connectorpolicy"
 )
 
 // publishDirName is the folder under the chat work dir that holds one
@@ -17,7 +19,7 @@ const publishDirName = "publish"
 
 // ErrOutsidePublishDir is a path that does not name a place inside the
 // session's publish dir; Check decides it from the text alone.
-var ErrOutsidePublishDir = errors.New("outside the publish folder")
+var ErrOutsidePublishDir = connectorpolicy.ErrOutsidePublishDir
 
 // ErrUnsafePublishPath is a path inside the publish dir that crosses
 // something Write must not go through: a symlink, a hard-linked file, a
@@ -29,8 +31,11 @@ var ErrUnsafePublishPath = errors.New("unsafe path in the publish folder")
 // Write — and Artifact's sources and read target — name paths inside it only;
 // Check is that confinement.
 type PublishDir struct {
-	workDir string // the child's cwd: relative paths resolve against it
-	path    string // <workDir>/publish/<conversation id>-<pid>, as created
+	workDir string // the folder publish/ is made in
+	// cwd is the child's cwd, where a relative path resolves (SetCwd);
+	// "" = workDir.
+	cwd  string
+	path string // <workDir>/publish/<conversation id>-<pid>, as created
 	// realPath is path with its ancestors' symlinks resolved (macOS: /var →
 	// /private/var), the spelling the CLI's cwd has; "" when it equals path.
 	realPath string
@@ -95,6 +100,15 @@ func PublishDirName(conversationID int64) string {
 	return strconv.FormatInt(conversationID, 10) + "-" + strconv.Itoa(os.Getpid())
 }
 
+// SetCwd names the child's actual cwd (#2595: the chat's own folder or its
+// workbench's, not the work dir the publish dir sits in), so Check resolves
+// a relative path where the CLI does. Set it before the gate uses d.
+func (d *PublishDir) SetCwd(cwd string) {
+	if filepath.IsAbs(cwd) {
+		d.cwd = filepath.Clean(cwd)
+	}
+}
+
 // Path is the publish dir as created (under the work dir).
 func (d *PublishDir) Path() string { return d.path }
 
@@ -104,8 +118,8 @@ func (d *PublishDir) Path() string { return d.path }
 // does, before it asks the gate (it lists a Write target's folder and
 // inspects an Artifact source); ChildSandbox, not Check, keeps that out of
 // the TCC-guarded folders. A relative p resolves against the work dir
-// (the CLI's cwd), not the publish dir, so "~/…" (which the CLI expands to
-// the home folder) lands outside. Any ".." component is refused outright, so
+// (the CLI's cwd, SetCwd), not the publish dir, so "~/…" (which the CLI
+// expands to the home folder) lands outside. Any ".." component is refused outright, so
 // cleaning can never hide a component the walk below should have seen. Then
 // every existing component from the dir downward is Lstat'ed: a symlink,
 // another user's entry, a special file or a hard-linked file refuses; a
@@ -124,7 +138,11 @@ func (d *PublishDir) Check(p string) error {
 	}
 	abs := p
 	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(d.workDir, abs)
+		cwd := d.workDir
+		if d.cwd != "" {
+			cwd = d.cwd
+		}
+		abs = filepath.Join(cwd, abs)
 	}
 	abs = filepath.Clean(abs)
 	base, rel, ok := d.within(abs)

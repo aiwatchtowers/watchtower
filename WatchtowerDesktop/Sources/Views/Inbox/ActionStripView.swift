@@ -70,6 +70,7 @@ struct ActionStripView: View {
                     artifactMenu: appState.inboxArtifactMenu,
                     onReadWatchmanStatus: { await appState.watchmanCenter?.load() },
                     watchmanJournal: appState.watchmanJournal,
+                    onOpenWatchmanConsole: { Task { await appState.openWatchmanConsole() } },
                     watchmanDaemon: appState.watchmanCenter?.daemon ?? .unknown,
                     watchmanLearning: appState.watchmanCenter?.lastStatus?.learningPercents ?? [:],
                     onOpenAISettings: {
@@ -257,6 +258,9 @@ struct ActionStripActionsView: View {
     var onReadWatchmanStatus: () async -> Void = {}
     /// The Watchman entry's journal (spec 2026-11-16 §10); nil before the database opens.
     var watchmanJournal: WatchmanJournalViewModel?
+    /// The Watchman entry's link to the journal's new home, the project
+    /// console (spec 2026-12-09 §4.4).
+    var onOpenWatchmanConsole: () -> Void = {}
     /// `watchman status`'s `daemon_running`.
     var watchmanDaemon: WatchmanDaemonState = .unknown
     /// `watchman status`'s learning percent of each workbench still learning.
@@ -356,7 +360,9 @@ struct ActionStripActionsView: View {
     private func tunePanel(_ make: @escaping InboxTuningPanelHost.MakeChat) -> some View {
         InboxTuningPanelHost(folderID: vm.folderMenu.selectedFolderID, makeChat: make, vm: vm,
                              onClose: { tuneOpen = false }, onOpenSaveDraft: onOpenSaveDraft,
-                             onOpenSettings: onOpenAISettings)
+                             onOpenSettings: onOpenAISettings,
+                             sharedCardHooks: .init(onOpen: onOpen, onReconnectSlack: onReconnectSlack,
+                                                    reconnectSlackWait: reconnectSlackWait))
             .detailBackground()
     }
 
@@ -566,7 +572,8 @@ struct ActionStripActionsView: View {
         case let .builtinNotice(notice)?: pane(.builtinNotice(notice))
         case .watchman?:
             if let watchmanJournal {
-                WatchmanJournalView(model: watchmanJournal, readStatus: onReadWatchmanStatus)
+                WatchmanWaitingView(model: watchmanJournal, readStatus: onReadWatchmanStatus,
+                                    openConsole: onOpenWatchmanConsole)
                     .onChange(of: watchmanDaemon, initial: true) { _, daemon in
                         watchmanJournal.daemon = daemon
                     }
@@ -845,6 +852,8 @@ struct ActionStripActionsView: View {
             gestureError: vm.actionFeed.rowErrors[action.id],
             onOpen: onOpen,
             onApproveEdited: { patch in Task { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
+            onApproveAlways: { Task { await vm.approveAlways(action.id, shownArgs: action.argsJSON) } },
+            workbenchName: { [names = vm.workbenchNames] in names[$0] },
             onReconnectSlack: onReconnectSlack,
             reconnectSlackWait: reconnectSlackWait,
             contextLabel: vm.actionLabels[action.id],

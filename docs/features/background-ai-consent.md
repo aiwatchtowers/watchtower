@@ -27,7 +27,7 @@ Spec: `docs/superpowers/specs/2026-11-17-background-ai-consent-design.md` (decis
 
 Every model call is `owner` or `background` (D18):
 
-1. **The ctx wins.** `aiconsent.WithOwnerStarted(ctx)` → owner (executor `manual`/`button`/`dry_run`/`reply` runs, the reaction poll, the daemon-hosted chat title). `aiconsent.WithAdmitted(ctx, unit)` → background, admitted (a cycle phase `phase:<name>`, a claimed run, a reviewer relaunch).
+1. **The ctx wins.** `aiconsent.WithOwnerStarted(ctx)` → owner (executor `manual`/`button`/`dry_run`/`reply` runs, the reaction poll, the daemon-hosted chat title, the hub's title of a session the phone started without a target — `daemonSessionTitle`, #2720). `aiconsent.WithAdmitted(ctx, unit)` → background, admitted (a cycle phase `phase:<name>`, a claimed run, a reviewer relaunch).
 2. **Else the process default** (`aiconsent.InitProcess`, `cmd/root.go`): `sync --daemon` → background; `WATCHTOWER_AI_ORIGIN=background` → background (`WATCHTOWER_AI_ADMITTED=<unit>` → admitted); under `WATCHTOWER_AUTOMATION_RUN_ID` → the run's trigger (`aiconsent.BackgroundTrigger`: `schedule`, `catch_up`, `event`, `sync`), read once at start, a failed lookup → background; everything else → owner.
 
 `aiconsent.Check(ctx)` refuses a background, non-admitted call while the state is not `allowed` with `aiconsent.ErrPaused` ("Background AI is paused"). It runs in every process, in the leaves: `policyCheckedGenerator` / `policyCheckedProvider` (`cmd/provider_policy.go`), the tool-route provider, the one-off and REPL clients, the `agentloop` runner and the `agent()` CLI runner. Callers treat `ErrPaused` as a skip: no `error` row, no "Didn't work yet", no spent attempt (`trackedPipelineRun`, the morning brief, Jira board refresh).
@@ -57,7 +57,7 @@ A unit already admitted when the owner pauses finishes within its budget (D12); 
 - **Readiness, Home, empty states:** `Readiness.backgroundAIPaused(managed:)` for `ReadinessFeature.usesBackgroundAI` features; Home's `HomeBackgroundAICard` above Getting ready; see `first-run.md`.
 - **Automations:** `AutomationsBackgroundAINotice` and the row chip **Waiting** (`AutomationRowPresentation.isHeld`: runnable, trigger `schedule|event|sync`, AI); see `automations.md`.
 - **Model launches carry an origin** (plan Decision 11, Task 18). Model commands launch only through `CLIRunnerProtocol.runModel(args:origin:…)` (`CLIOrigin.owner|background`, no default); every generic `CLIRunner` entry refuses a final argv that matches the model-command list, however it was built. `TerminalTitleService` takes the origin from the session: owner, unless an automation run started it. Guards: `DesktopModelLaunchSitesTests` (every Process launch of the CLI listed with a reason, no stale entries, model-argv literals only beside `runModel`), `ModelCommandsTests`.
-- **Phone (D19):** the hub heartbeat's optional `background_ai` key (`allowed|paused|organization`, see `go-hub.md`) drives one line on the phone's Now tab; the phone cannot allow.
+- **Phone (D19):** the hub heartbeat's optional `background_ai` key (`allowed|paused|organization`, see `go-hub.md`) drives one line atop the phone's Inbox; the phone cannot allow.
 
 ## The model-command list
 

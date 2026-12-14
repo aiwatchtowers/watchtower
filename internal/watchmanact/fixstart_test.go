@@ -462,3 +462,100 @@ func TestMerge_EarlierCycleFixStartIsNotThisRequests(t *testing.T) {
 	require.NotNil(t, got.FixRequestedAt)
 	assert.False(t, got.FixRequestedAt.Before(it.CreatedAt), "the wait counts from this cycle's start")
 }
+
+// A fix session whose place cannot be made (the worktree add keeps failing)
+// is refused like any start; past fixWaitMax the park names the place error
+// (spec 2026-12-02 §6b). A refusal that is not a place error keeps the fix
+// reason (TestMerge_FixStartRefusedForeverParksAfter6h).
+func TestMerge_FixPlaceFailureCardNamesPlace(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.gh.makeErr = errors.New("disk full")
+	e.run()
+	assert.Empty(t, e.briefs, "no place, no start")
+	e.wantQueued(e.itemID, StartRetryAfter)
+	card := "Watchman could not make a place for task/export: making a worktree on task/export: disk full"
+	it := e.full(e.itemID)
+	assert.Equal(t, card, it.FixReason, "the refusal's reason is the place error")
+	assert.Zero(t, it.FixRequests)
+
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + card)
+	assert.Empty(t, e.briefs)
+}
+
+// No live session (a confirmed absence, nothing typed): the note is taken
+// back, so the request is a fresh one and the fix session path decides it.
+func TestMerge_FixNoSessionTakesNoteBack(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.live[900] = true // the start is refused for now
+	e.run()
+	assert.Empty(t, e.lines())
+	it := e.full(e.itemID)
+	assert.Equal(t, "queued", it.State)
+	assert.Empty(t, it.FixHead, "not noted")
+	assert.Zero(t, it.FixRequests)
+}
+
+// The note cannot be taken back after nothing was typed: the item stays
+// noted, types nothing and starts nothing, and ends in the fix park.
+func TestMerge_FixUnnoteFailureEndsInPark(t *testing.T) {
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`CREATE TRIGGER unnote_fails BEFORE UPDATE ON watchman_items
+		WHEN NEW.fix_head = '' AND OLD.fix_head <> '' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.run()
+	it := e.full(e.itemID)
+	assert.Equal(t, "deciding", it.State)
+	assert.Equal(t, "h1", it.FixHead, "left noted")
+	assert.Empty(t, e.briefs)
+	_, err = e.db.Exec(`DROP TRIGGER unnote_fails`)
+	e.must(err)
+	e.advance(LeaseFor + time.Second)
+	e.run()
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+	assert.Empty(t, e.briefs)
+	assert.Empty(t, e.lines())
+}
+
+// A fix session's retry on the wait that cannot make its place is kept as
+// the latest refusal: the 6 h park names it, the prompt stays the fix.
+func TestMerge_FixRetryPlaceFailureNamedInPark(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.startErr = errors.New("boom")
+	e.run()
+	require.Len(t, e.briefs, 1)
+	require.Equal(t, "waiting_fix", e.full(e.itemID).State)
+
+	e.startErr = nil
+	e.gh.mu.Lock()
+	e.gh.makeErr = errors.New("disk full")
+	e.gh.mu.Unlock()
+	e.advance(StartRetryAfter)
+	e.run()
+	it := e.full(e.itemID)
+	require.Equal(t, "waiting_fix", it.State)
+	card := "Watchman could not make a place for task/export: making a worktree on task/export: disk full"
+	assert.Equal(t, card, it.Error)
+	assert.Equal(t, conflictLine("main"), it.FixReason, "the prompt is kept")
+
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + card)
+}
+
+// An unmarked item whose session is being deleted parks at once: no PR read
+// or opened, no fix line, no fix session (fix round 2, D3).
+func TestMerge_DeletingSessionUnmarkedParksAtOnce(t *testing.T) {
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?`, e.session)
+	e.must(err)
+	e.run()
+	e.wantParked(reasonSessionDeleted)
+	assert.Empty(t, e.briefs, "no fix session")
+	assert.Empty(t, e.lines(), "no fix line")
+	assert.Zero(t, e.gh.called("gh"), "no PR read or opened")
+}

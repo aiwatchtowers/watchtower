@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -123,12 +124,13 @@ func TestProj13_SoftPassesWhenTheRecordFails(t *testing.T) {
 	}
 }
 
-func TestAskGuardFullTextKeepsTheEnd(t *testing.T) {
+// TestAskGuardFullTextKeepsTheWholeMessage (#1202, ask #1094): a full
+// request is recorded whole, however long; only the outer whitespace goes.
+func TestAskGuardFullTextKeepsTheWholeMessage(t *testing.T) {
 	assert.Equal(t, "short", askGuardFullText("  short \n"))
-	long := strings.Repeat("a", 10) + strings.Repeat("b", askGuardFullQuestionRunes)
-	got := askGuardFullText(long)
-	assert.Equal(t, askGuardFullQuestionRunes, len([]rune(got)))
-	assert.True(t, strings.HasPrefix(got, "…b"))
+	long := "Ты прав, это не регрессия.\n\n" + strings.Repeat("Контекст. ", 2000) + "\n\nДва вопроса: A или B?"
+	require.Greater(t, utf8.RuneCountInString(long), 2000)
+	assert.Equal(t, long, askGuardFullText("\n"+long+"\n"))
 }
 
 // TestProj13_OffWithFinishOffCallsNoModel: with both checks off — set in

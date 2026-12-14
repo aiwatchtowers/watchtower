@@ -63,7 +63,7 @@ func TestListSlackChannels_SortedAndFiltered(t *testing.T) {
 func TestListSlackChannels_NotOnAutomationSurface(t *testing.T) {
 	tool := NewListSlackChannels()
 	assert.Equal(t, AccessRead, tool.Access)
-	assert.ElementsMatch(t, []string{"main", AutomationEditorSurface}, tool.Surfaces)
+	assert.Equal(t, AllChatSurfaces(), tool.Surfaces)
 	assert.NotContains(t, tool.Surfaces, AutomationSurface)
 }
 

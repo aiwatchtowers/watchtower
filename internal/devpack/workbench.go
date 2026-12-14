@@ -297,14 +297,14 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 	legacyFolder := hadLegacyHooks || exists(legacySkillDir)
 	var errs []error
 	var err error
-	if rep.Excluded, err = EnsureGitExclude(o.Folder, workbenchExcludeLines); err != nil {
+	if rep.Excluded, err = EnsureGitExclude(ctx, o.Folder, workbenchExcludeLines); err != nil {
 		errs = append(errs, err)
 	}
 	rep.MCPRegistered, rep.LegacyMCPRemoved, err = registerWorkbenchMCP(ctx, o, legacyFolder || hooksErr != nil)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	errs = append(errs, installWorkbenchFiles(o, &rep, hadLegacyHooks)...)
+	errs = append(errs, installWorkbenchFiles(ctx, o, &rep, hadLegacyHooks)...)
 	return rep, errors.Join(errs...)
 }
 
@@ -312,7 +312,7 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 // skill in, the old one and its exclude line out, the hooks installed (the
 // legacy ones replaced in place), and the allow rules naming the old server
 // counted. Every step runs; the failures come back in order.
-func installWorkbenchFiles(o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
+func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
 	var errs []error
 	var err error
 	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
@@ -325,7 +325,7 @@ func installWorkbenchFiles(o WorkbenchInstallOptions, rep *WorkbenchInstallRepor
 			errs = append(errs, err)
 		}
 	}
-	if err := RemoveGitExclude(o.Folder, goneExcludeLines(o.Folder, []string{legacySkillExcludeLine})); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, []string{legacySkillExcludeLine})); err != nil {
 		errs = append(errs, err)
 	}
 	var hookErr error
@@ -369,7 +369,7 @@ func RemoveWorkbench(ctx context.Context, o WorkbenchInstallOptions) error {
 		removeIfEmpty(filepath.Join(o.Folder, ".claude"))
 	}
 	lines := append(append([]string{}, workbenchExcludeLines...), legacySkillExcludeLine)
-	if err := RemoveGitExclude(o.Folder, goneExcludeLines(o.Folder, lines)); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, lines)); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -634,12 +634,12 @@ func registerWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions, legacy
 		}
 		return false, false, err
 	}
-	legacyRemoved, err = removeMCPRegistration(ctx, o, LegacyMCPServerName)
+	legacyRemoved, err = removeMCPRegistration(ctx, o, LegacyMCPServerName, false)
 	return registered, legacyRemoved, err
 }
 
 func registerCurrentMCP(ctx context.Context, o WorkbenchInstallOptions) (bool, error) {
-	if _, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName); err != nil {
+	if _, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName, false); err != nil {
 		return false, err
 	}
 	if out, err := o.Run(ctx, o.Folder, "claude", o.mcpAddArgs()...); err != nil {
@@ -663,20 +663,20 @@ func UnregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) erro
 // unregisterWorkbenchMCP removes both registrations, the current and the
 // pre-rename one, whichever are there.
 func unregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) error {
-	_, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName)
+	_, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName, false)
 	if errors.Is(err, ErrClaudeNotFound) {
 		return fmt.Errorf("%w — unregister the MCP server yourself with: %s (and, for a folder set up before the Workbench rename: %s)",
 			err, mcpRemoveCommand(o, WorkbenchMCPServerName), mcpRemoveCommand(o, LegacyMCPServerName))
 	}
-	_, legacyErr := removeMCPRegistration(ctx, o, LegacyMCPServerName)
+	_, legacyErr := removeMCPRegistration(ctx, o, LegacyMCPServerName, false)
 	return errors.Join(err, legacyErr)
 }
 
 // removeMCPRegistration removes the local registration named server when
-// `claude mcp get` finds it; removed reports that it did. A failed removal
-// names the command to run by hand.
-func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, server string) (bool, error) {
-	registered, err := mcpRegistered(ctx, o, server)
+// `claude mcp get` finds it (strict as in mcpGet); removed reports that it
+// did. A failed removal names the command to run by hand.
+func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, server string, strict bool) (bool, error) {
+	registered, err := mcpGet(ctx, o, server, strict)
 	if err != nil || !registered {
 		return false, err
 	}
@@ -688,22 +688,59 @@ func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, serve
 }
 
 // mcpRegistered asks `claude mcp get` in the folder: exit 0 means
-// registered, a non-zero exit means not registered. `mcp get` health-checks
+// registered, a non-zero exit means not registered (the workbench server's
+// paths; the browser's are strict, mcpGet). `mcp get` health-checks
 // the server, so it loads settings: --setting-sources project,local skips the
 // user-level ones (the TCC isolation of every claude run of ours) and still
 // sees the local-scope registration; "" would hide it.
 func mcpRegistered(ctx context.Context, o WorkbenchInstallOptions, server string) (bool, error) {
+	return mcpGet(ctx, o, server, false)
+}
+
+// mcpGet is mcpRegistered; strict counts a non-zero exit as "not
+// registered" only when the output is the CLI's not-found line for server
+// (mcpNotFound), and any other failure is an error, never "absent".
+func mcpGet(ctx context.Context, o WorkbenchInstallOptions, server string, strict bool) (bool, error) {
 	out, err := o.Run(ctx, o.Folder, "claude", "--setting-sources", "project,local", "mcp", "get", server)
 	switch {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, exec.ErrNotFound):
 		return false, ErrClaudeNotFound
-	case errors.Is(err, ErrCommandExit):
+	case errors.Is(err, ErrCommandExit) && (!strict || mcpNotFound(out, server)):
 		return false, nil
 	default:
 		return false, fmt.Errorf("claude mcp get %s: %w: %s", server, err, bytes.TrimSpace(out))
 	}
+}
+
+// mcpNotFound reports whether out is `claude mcp get`'s answer for a
+// server it does not have, naming server itself: today's CLI (`No MCP
+// server named "x"`) or the older wording (`No MCP server found with name:
+// x`). Another server's name in the line is no match.
+func mcpNotFound(out []byte, server string) bool {
+	for _, lead := range []string{"No MCP server named ", "No MCP server found with name: ", "No MCP server found with name "} {
+		if bytes.Contains(out, []byte(lead+`"`+server+`"`)) {
+			return true
+		}
+		// Unquoted, the name must end there: "x-old" is another server.
+		for rest := out; ; {
+			i := bytes.Index(rest, []byte(lead+server))
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(lead)+len(server):]
+			if len(rest) == 0 || !mcpNameByte(rest[0]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcpNameByte is a byte a server name may continue with.
+func mcpNameByte(b byte) bool {
+	return b == '-' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 // goneExcludeLines are those of lines whose path no longer exists. A

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -580,7 +581,7 @@ func NewSendSlackMessage(factory SlackSenderFactory) *Tool {
 		InputSchema:             mustSchema[sendSlackMessageArgs]("send_slack_message"),
 		Access:                  AccessWrite,
 		External:                true,
-		Surfaces:                []string{"main", WorkbenchSurface, AutomationSurface, InboxSurface}, // inbox: an Inbox row's Reply (ask #445)
+		Surfaces:                append(AllChatSurfaces(), WorkbenchSurface, AutomationSurface, InboxSurface), // inbox: an Inbox row's Reply (ask #445)
 		ProposeUnderDirectApply: true,
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a sendSlackMessageArgs
@@ -626,6 +627,13 @@ func executeSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory,
 	}
 	notSent := func(err error) error {
 		if mayHaveLanded {
+			// An earlier attempt may have posted: whatever stops this one,
+			// the row stays retryable (never Permanent), so its Retry can
+			// still look for the landed message (board #1237 review).
+			var p permanentError
+			if errors.As(err, &p) {
+				return p.err
+			}
 			return err
 		}
 		return fmt.Errorf("%s%w", SlackNotSentPrefix, err)
@@ -695,11 +703,16 @@ type slackConn struct {
 func prepareSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory, s storedSlackSend) (slackConn, error) {
 	t := s.Target
 	account, err := d.GetSlackAccount(t.AccountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Permanent: the row closes itself (board #1237), as the sweep's
+		// db.CloseStaleAgentActions closes one still pending.
+		return slackConn{}, Permanent(fmt.Errorf("slack workspace #%d is gone; ask for the message again", t.AccountID))
+	}
 	if err != nil {
 		return slackConn{}, err
 	}
-	if !account.Enabled || account.Status == "removed" {
-		return slackConn{}, fmt.Errorf("slack workspace %s is disabled or removed; enable it, or ask for the message again", slackWorkspaceName(account))
+	if !account.Enabled || account.Status == "removed" || account.Status == "purged" {
+		return slackConn{}, Permanent(fmt.Errorf("slack workspace %s is disabled or removed; enable it and ask for the message again", slackWorkspaceName(account)))
 	}
 	text, err := rawSlackMentions(s.Text, account.ID)
 	if err != nil {

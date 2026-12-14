@@ -138,6 +138,14 @@ final class RelayChatClient: ChatClient {
 
     nonisolated var createsConversationOnTurn: Bool { true }
 
+    /// The provisional bubble's stage, from the outbox and the hub's echo (`ChatsCenter.stage(clientKey:)`).
+    func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
+
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
+
     /// A new chat's screen: it adopts the chat its first turn creates.
     func follow(_ model: ChatConversationModel) {
         newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model)]
@@ -364,7 +372,7 @@ final class RelayChatClient: ChatClient {
         case let .manage(conversationID, manage, title, _):
             return await request(op, ChatManageParams(conversationID: conversationID, op: manage, title: title))
         case let .attach(conversationID, .sealedUpload(upload)):
-            return await attach(upload, conversationID: conversationID)
+            return await sender.attach(upload, conversationID: conversationID)
         case let .entitySearch(query, kinds):
             return await request(op, ChatEntitySearchParams(query: query, kinds: kinds))
         case .skillsList:
@@ -417,16 +425,30 @@ final class RelayChatClient: ChatClient {
         // first. Only that turn carries the draft: a fixed reply (a question card's answer, a fallback's `chat_turn`)
         // sends its text alone and leaves the staged files in the draft.
         let takesDraftFiles = request.draft != nil && (mode == .send || mode == .edit)
-        let files = takesDraftFiles ? center?.drafts.draft(request.conversationID).attachments ?? [] : []
+        // A queued message carries only the files frozen with it, never the pills staged since.
+        let frozenKey = request.draft?.frozenFilesKey
+        let files: [ComposerAttachment] = if let frozenKey {
+            center?.drafts.frozenFiles(frozenKey) ?? []
+        } else if takesDraftFiles {
+            center?.drafts.draft(request.conversationID).attachments ?? []
+        } else {
+            []
+        }
+        // A queued message's files restored beside newer pills can pass the cap: refused, the draft kept.
+        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
+            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
+        }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
             attachments: files, projectID: request.projectID, routing: request.routing, draft: draft,
-            attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false
+            attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false,
+            queued: request.draft?.queued ?? false
         )
         let outcome = await sender.sendTurn(send, clientKey: request.clientKey) { [weak self] id in self?.newChatCreated(id) }
         switch outcome {
         case let .applied(conversation, result):
+            if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
             guard case .turn(let started)? = Self.decode(.turn(request), result) else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
@@ -445,17 +467,6 @@ final class RelayChatClient: ChatClient {
         case let .failed(failure): Self.refusal(failure.reason, failure.message)
         case .lost: .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
         }
-    }
-
-    private func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
-        let payload = ChatAttachmentUploadPayload(
-            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
-        )
-        guard let echo = await sender.upload(payload, file: upload.file) else {
-            return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
-        }
-        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
-        return .refused(code: "invalid", message: echo.errorMessage ?? ChatSendCoordinator.couldNotSend)
     }
 
     /// Asks for a record (a page, a search) and waits for it to reach the replica, for the action's refusal, or for
@@ -512,7 +523,8 @@ final class RelayChatClient: ChatClient {
         approvalFailures[action.id] = nil
         defer { answering.remove(action.id) }
         let fingerprint = Self.fingerprint(status: action.status, error: action.error, dismissedAt: action.dismissedAt)
-        let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest)
+        let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest,
+                                            always: decision == .approveAlways ? true : nil)
         switch await sender.request(params) {
         case .applied:
             break
@@ -525,11 +537,15 @@ final class RelayChatClient: ChatClient {
     }
 
     /// Whether `decision` may go for `action`: Approve (with a digest to pin) and Reject on a pending action; Retry and
-    /// Dismiss where the card offers them, to a hub that takes them.
+    /// Dismiss where the card offers them, and Reject on a failed row that waits on a Retry (board #1237), to a hub that
+    /// takes them.
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
         case .approve: action.isPending && action.approveDigest != nil
-        case .reject: action.isPending
+        // Only where the card offers a rule: a built-in call whose args reached this phone readable.
+        case .approveAlways:
+            action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
+        case .reject: action.isPending || (retryDismiss && action.canRejectFailure)
         case .retry: retryDismiss && AgentActionCard.settledOffer(for: action) == .retry
         case .dismiss: retryDismiss && AgentActionCard.settledOffer(for: action) == .dismiss
         }
@@ -537,7 +553,7 @@ final class RelayChatClient: ChatClient {
 
     static func wire(_ decision: ChatApprovalDecision) -> ChatActionDecision {
         switch decision {
-        case .approve: .approve
+        case .approve, .approveAlways: .approve
         case .reject: .reject
         case .retry: .retry
         case .dismiss: .dismiss
@@ -577,7 +593,8 @@ final class RelayChatClient: ChatClient {
         // The hub's own busy message is shown (ChatUI shows its generic line for "busy").
         case .conversationBusy?: "conversation_busy"
         case .notFound?: "not_found"
-        case .invalidParams?, .attachmentMissing?, .changed?: "invalid"
+        // A file the provider cannot take is a definitive refusal: the text and the pills come back (#3001).
+        case .invalidParams?, .attachmentMissing?, .attachmentUnsupported?, .changed?: "invalid"
         case .deviceNotAllowed?: "forbidden"
         case .notSupported?: "unsupported"
         case nil: "unreachable"

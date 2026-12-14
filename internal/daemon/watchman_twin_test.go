@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/watchmanact"
 )
 
 // fakeTwin counts the worker's passes.
@@ -46,9 +47,11 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 		d, database, _ := newBackfillDaemon(t)
 		twin := &fakeTwin{}
 		d.watchmanTwin = twin
+		require.False(t, d.WatchmanTwinRunning(), "wired, not started")
 		stop := d.startWatchmanTwin(context.Background())
 		synctest.Wait()
 		require.Equal(t, int32(1), twin.runs.Load(), "a pass at start")
+		require.True(t, d.WatchmanTwinRunning())
 
 		// An armed session's open ask that no writer queued.
 		wb, err := database.CreateWorkbench("acme", t.TempDir())
@@ -79,12 +82,14 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 
 		stop()
 		require.True(t, twin.waited.Load(), "stop waits for the deciding items")
+		require.False(t, d.WatchmanTwinRunning())
 	})
 }
 
 func TestWatchmanTwinPhase_NotWiredIsOff(t *testing.T) {
 	d, _, _ := newBackfillDaemon(t)
 	stop := d.startWatchmanTwin(context.Background())
+	require.False(t, d.WatchmanTwinRunning())
 	d.nudgeWatchmanTwin() // no channel: a no-op
 	stop()
 }
@@ -151,6 +156,30 @@ func TestWatchmanTwinPhase_TwinWakeRunsAPass(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, int32(2), twin.runs.Load())
 		stop()
+	})
+}
+
+// A paused sync runs no cycle, and nothing wakes the twin when an agent
+// leaves its prompt: the tick tries the held lines again, background AI
+// allowed or not.
+func TestWatchmanTwinPhase_TickRetriesHeldLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, _ := newBackfillDaemon(t)
+		twin := &fakeTwin{}
+		d.watchmanTwin = twin
+		d.SetConsent(newFakeConsent(consentPausedByOwner).read)
+		ctx, cancel := context.WithCancel(context.Background())
+		tick, more := make(chan time.Time), make(chan bool, 1)
+		go func() { more <- d.awaitWatchmanTwinPass(ctx, tick) }()
+		for n := int32(1); n <= 2; n++ {
+			tick <- time.Time{}
+			synctest.Wait()
+			require.Equal(t, n, twin.held.Load())
+			require.Equal(t, n, twin.stalls.Load())
+		}
+		require.Zero(t, twin.runs.Load(), "a tick runs no pass")
+		cancel()
+		require.False(t, <-more)
 	})
 }
 
@@ -263,4 +292,25 @@ func TestWatchmanRelevancePhase_OwnLoop(t *testing.T) {
 		require.Equal(t, int32(3), twin.starts.Load(), "no pass while paused")
 		stop()
 	})
+}
+
+// The twin's wiring carries every seam the drive, the starts and the stall
+// watch call: a nil one would be a nil-function panic on a live install.
+func TestWatchmanTwinDeps_Wired(t *testing.T) {
+	d, _, _ := newBackfillDaemon(t)
+	live := func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil }
+	start := func(context.Context, int64, int64, string) (int64, error) { return 0, nil }
+	stop := func(context.Context, int64, uint64) error { return nil }
+	startIn := func(context.Context, watchmanact.StartPlace) (int64, error) { return 0, nil }
+	feed := func(context.Context, int64, int) ([]string, error) { return nil, nil }
+	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, feed)
+	for name, wired := range map[string]bool{
+		"ReadRun": deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
+		"ReviewPlace": deps.ReviewPlace != nil, "Live": deps.Live != nil, "LiveForTarget": deps.LiveForTarget != nil,
+		"Relevance": deps.Relevance != nil, "WakeRelevance": deps.WakeRelevance != nil, "Wake": deps.Wake != nil,
+		"StartSession": deps.StartSession != nil, "StartSessionIn": deps.StartSessionIn != nil,
+		"StopSession": deps.StopSession != nil, "Feed": deps.Feed != nil, "AIAllowed": deps.AIAllowed != nil,
+	} {
+		require.True(t, wired, name)
+	}
 }

@@ -5,6 +5,11 @@ import XCTest
 /// `internal/sessionagent/agent_capabilities.json` (plan Task A5; WatchtowerCore
 /// stays Kit-free, so it mirrors the rows and this test reads Go's fixture).
 final class AgentSessionCapsTests: XCTestCase {
+    func testTerminalPermissionPromptSupport() {
+        XCTAssertTrue(AgentKind.codex.session.reportsTerminalPermissionPrompt)
+        XCTAssertFalse(AgentKind.claude.session.reportsTerminalPermissionPrompt)
+    }
+
     /// Every row the Desktop decides by equals the Go adapters' fixture, and
     /// the fixture lists every agent kind.
     func testRowsMatchTheGoFixture() throws {

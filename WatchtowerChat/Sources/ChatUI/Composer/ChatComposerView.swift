@@ -27,12 +27,14 @@ public struct ChatComposerShellFiles {
 /// The main chat's composer on the Mac and the phone (unified chat spec §6.1, ask #1409): the state line when the
 /// chat cannot be reached, the `@`/`/` picker over the field, the quote batch, the mention and skill chips, the
 /// routing accessory slot, and the shared field (Enter sends, Esc stops, ↑ in an empty field edits the last message,
-/// attachments, Send or Stop). The text stays until the engine applies the send (CHAT-01).
+/// attachments, Send or Stop). The text stays until the engine applies the send (CHAT-01). While the assistant answers
+/// the round button is Send whenever the field holds something (the message queues, shown right above the field) and
+/// Stop only with an empty field.
 public struct ChatComposerView: View {
     @Bindable var model: ChatComposerModel
     let field: ChatComposerFieldConfig
-    /// Opens the platform's file picker (the phone's attachment menu); nil hides the phone's paperclip.
-    var onAttach: (() -> Void)?
+    /// The shell's attach button left of the field (the phone's + menu); nil: none.
+    var attachButton: AnyView?
     /// The routing pill and its lines (`ChatRoutingAccessory`): under the field on the Mac, over it on the phone, with
     /// the phone's project menu beside the pill. Nil: no routing accessory.
     var routing: ChatRoutingModel?
@@ -53,7 +55,7 @@ public struct ChatComposerView: View {
     public init(
         model: ChatComposerModel,
         field: ChatComposerFieldConfig,
-        onAttach: (() -> Void)? = nil,
+        attachButton: AnyView? = nil,
         routing: ChatRoutingModel? = nil,
         onAttachFiles: (([URL]) -> Void)? = nil,
         onPasteData: ((Data, String) async -> Bool)? = nil,
@@ -63,7 +65,7 @@ public struct ChatComposerView: View {
     ) {
         self.model = model
         self.field = field
-        self.onAttach = onAttach
+        self.attachButton = attachButton
         self.routing = routing
         self.onAttachFiles = onAttachFiles
         self.onPasteData = onPasteData
@@ -106,6 +108,10 @@ public struct ChatComposerView: View {
                 onRemoveMention: { picker.removeMention($0) },
                 onRemoveSkill: { picker.clearSkill() }
             )
+            if !model.visibleQueued.isEmpty {
+                QueuedMessagesView(messages: model.visibleQueued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
+                                   onRemove: { model.removeQueued($0) })
+            }
             ChatComposerBar(status: status, input: input) {
                 if !ComposerMetrics.accessoryAboveField { accessorySlot }
             }
@@ -121,14 +127,24 @@ public struct ChatComposerView: View {
     /// the field; the phone shows its line under.
     private var status: ChatComposerStatus? {
         guard ComposerMetrics.noticeAsStatus else { return nil }
-        if !model.fits { return .error(ChatComposerModel.overLimitLine) }
-        return (model.notice ?? conversation.notice).map(ChatComposerStatus.error)
+        return model.statusNotice.map(ChatComposerStatus.error)
     }
 
-    private var input: ChatComposerField {
+    /// The surface's config with what the composer model adds: its quotes as pending content, its Send verdict,
+    /// its queue, and whether the message Send would carry (quotes and all) is over the limit.
+    static func fieldConfig(_ field: ChatComposerFieldConfig, model: ChatComposerModel) -> ChatComposerFieldConfig {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
         config.sendBlocked = config.sendBlocked || !model.canSend
+        config.filesNeedText = config.filesNeedText || model.filesNeedText
+        // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).
+        config.sendWhileStreaming = true
+        config.overLimit = !model.fits
+        return config
+    }
+
+    private var input: ChatComposerField {
+        let config = Self.fieldConfig(field, model: model)
         let canStop = conversation.canStop
         return ChatComposerField(
             text: $model.draft,
@@ -153,7 +169,7 @@ public struct ChatComposerView: View {
             },
             onPickerKey: { key, text, cursor in picker.handle(key, text: text, cursor: cursor) }
         )
-        .attachMenu(onAttach)
+        .attachButton(attachButton)
     }
 
     private func send() {

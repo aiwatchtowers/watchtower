@@ -100,6 +100,20 @@ type heartbeatSource struct {
 
 func (*heartbeatSource) Kind() Kind { return KindHeartbeat }
 
+// HeartbeatStamper is what HeartbeatSource's source also is: the UpdatedAt of
+// the heartbeat it built last, for the copy in each relay phone's mailbox
+// (#2771).
+type HeartbeatStamper interface {
+	Stamped() time.Time
+}
+
+// Stamped is the UpdatedAt of the payload built last (zero before the first).
+func (h *heartbeatSource) Stamped() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.stamped
+}
+
 func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -123,6 +137,7 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	if h.f.Chat != nil {
 		if on, reason := h.f.Chat(); on {
 			caps.Chat, caps.ChatActions = "on", wire.ChatActionsRetryDismiss
+			caps.BuiltinAlways = wire.BuiltinAlwaysOn
 			if h.f.InboxTune != nil && h.f.InboxTune() {
 				caps.InboxTune = wire.InboxTuneOn
 			}
@@ -132,7 +147,7 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	}
 	if h.f.Inbox != nil {
 		if h.f.Inbox() {
-			caps.Inbox = wire.InboxOn
+			caps.Inbox, caps.BuiltinAlways = wire.InboxOn, wire.BuiltinAlwaysOn
 		} else {
 			caps.Inbox, caps.InboxReason = wire.InboxPolicyOff, wire.InboxOffPolicy
 		}

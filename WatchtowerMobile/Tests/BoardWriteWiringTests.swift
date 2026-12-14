@@ -1,3 +1,4 @@
+import UIKit
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -385,6 +386,189 @@ final class BoardWriteWiringTests: XCTestCase {
         let refused = try await fixture.writer.create(empty)
         XCTAssertFalse(refused)
         XCTAssertEqual(try fixture.store.pendingActions().count, 1)
+    }
+
+    // MARK: - Images on a new target (#2766)
+
+    /// Answers each upload at once: applied, or refused while `refuses` is set.
+    @MainActor
+    private final class FakeUploads: WorkbenchUploading {
+        var refuses = false
+
+        func upload(_ payload: WorkbenchUploadPayload, file: URL) async -> WorkbenchUploadPayload? {
+            var echo = payload
+            echo.status = refuses ? .failed : .applied
+            return echo
+        }
+    }
+
+    private func makeForm(_ writer: BoardWriter, uploads: FakeUploads) -> NewBoardTargetForm {
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: staging) }
+        let images = StagedImages(
+            workbenchID: DemoSeed.acmeID, hubID: "hub", deviceID: { "device-1" }, uploader: uploads, staging: staging)
+        let form = NewBoardTargetForm(writer: writer, images: images, parentID: nil)
+        form.draft.title = "Logo cut off"
+        form.draft.intent = "Must fit"
+        return form
+    }
+
+    private func png() throws -> Data {
+        let size = CGSize(width: 4, height: 4)
+        return try XCTUnwrap(UIGraphicsImageRenderer(size: size).image { $0.fill(CGRect(origin: .zero, size: size)) }.pngData())
+    }
+
+    func testCreateWaitsForEveryUpload() async throws {
+        let fixture = try makeFixture()
+        let uploads = FakeUploads()
+        let form = makeForm(fixture.writer, uploads: uploads)
+        XCTAssertTrue(form.canAdd)
+
+        form.loadingPhotos = true
+        XCTAssertFalse(form.canAdd, "picked photos are not staged yet")
+        await form.add()
+        XCTAssertTrue(try fixture.store.pendingActions().isEmpty)
+        form.loadingPhotos = false
+        XCTAssertTrue(form.canAdd)
+
+        form.images.add(.camera(try png()))
+        XCTAssertFalse(form.canAdd, "still uploading")
+        await form.add()
+        XCTAssertTrue(try fixture.store.pendingActions().isEmpty)
+        await form.images.settled()
+        XCTAssertTrue(form.canAdd)
+
+        uploads.refuses = true
+        form.images.add(.camera(try png()))
+        await form.images.settled()
+        XCTAssertFalse(form.canAdd, "a failed image blocks Add until Retry or Remove")
+        form.images.remove(id: form.images.images[1].id)
+        XCTAssertTrue(form.canAdd)
+    }
+
+    func testCreateParamsCarryUploadIds() async throws {
+        let fixture = try makeFixture()
+        let form = makeForm(fixture.writer, uploads: FakeUploads())
+        form.images.add(.library([try png(), try png()]))
+        await form.images.settled()
+        let ids = form.images.uploadIDs
+        await form.add()
+
+        let row = try XCTUnwrap(fixture.store.pendingActions().first)
+        XCTAssertEqual(
+            try BoardTargetCreateParams(wireParams: row.action.params),
+            BoardTargetCreateParams(
+                workbenchID: DemoSeed.acmeID, text: "Logo cut off", intent: "Must fit", priority: .medium, uploadIDs: ids)
+        )
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertFalse(form.isDone, "the sheet waits for the tower's answer")
+        XCTAssertFalse(form.canAdd, "no second create meanwhile")
+        XCTAssertNil(form.echo(in: try fixture.store.pendingActions()))
+
+        // The outbox drops an applied row; another target's echo is not this one's.
+        var echo = row.action
+        echo.status = .applied
+        fixture.writer.receiveApplied(ActionRequestPayload(
+            id: "another", kind: echo.kind, entityID: nil, params: echo.params, createdAt: echo.createdAt))
+        XCTAssertNil(form.echo(in: []), "a missing row alone is not an answer")
+        fixture.writer.receiveApplied(echo)
+        form.settle(try XCTUnwrap(form.echo(in: [])))
+        XCTAssertTrue(form.isDone)
+        XCTAssertTrue(form.images.images.isEmpty)
+    }
+
+    /// Close while the create waits: the images go from the phone, the queued create still names them.
+    func testClosingAfterAddKeepsTheQueuedUploadIds() async throws {
+        let fixture = try makeFixture()
+        let form = makeForm(fixture.writer, uploads: FakeUploads())
+        form.images.add(.camera(try png()))
+        await form.images.settled()
+        let ids = form.images.uploadIDs
+        await form.add()
+        XCTAssertEqual(
+            form.note(heartbeat: try snapshot(fixture.store, heartbeatAge: 3_600).heartbeat, now: now), "Waiting for your tower")
+        XCTAssertEqual(form.note(heartbeat: try snapshot(fixture.store, heartbeatAge: 10).heartbeat, now: now), "Sending…")
+
+        form.images.clear()
+        let row = try XCTUnwrap(fixture.store.pendingActions().first)
+        XCTAssertEqual(ids.count, 1)
+        XCTAssertEqual(try BoardTargetCreateParams(wireParams: row.action.params).uploadIDs, ids)
+    }
+
+    func testCreateWithoutImagesIsDoneOnceQueuedAndNamesNoUploads() async throws {
+        let fixture = try makeFixture()
+        let form = makeForm(fixture.writer, uploads: FakeUploads())
+        await form.add()
+
+        XCTAssertTrue(form.isDone)
+        XCTAssertNil(try XCTUnwrap(fixture.store.pendingActions().first).action.params["upload_ids"])
+    }
+
+    func testUploadPendingKeepsDraftForResend() async throws {
+        for reason in [ActionReason.uploadPending, .outcomeUnknown] {
+            let fixture = try makeFixture()
+            let form = makeForm(fixture.writer, uploads: FakeUploads())
+            form.images.add(.camera(try png()))
+            await form.images.settled()
+            let ids = form.images.uploadIDs
+            await form.add()
+            let first = try XCTUnwrap(fixture.store.pendingActions().first).id
+            try await fail(fixture, reason: reason, message: "Send it again.")
+            form.settle(try XCTUnwrap(form.echo(in: try fixture.store.pendingActions())))
+
+            XCTAssertEqual(form.sendError, "Send it again.")
+            XCTAssertFalse(form.isDone)
+            XCTAssertEqual(form.draft.title, "Logo cut off")
+            XCTAssertEqual(form.draft.intent, "Must fit")
+            XCTAssertEqual(form.images.uploadIDs, ids)
+            XCTAssertTrue(form.canAdd)
+
+            await form.add()
+            let rows = try fixture.store.pendingActions()
+            XCTAssertEqual(rows.count, 1, "the refused row goes once the resend is queued")
+            let resent = try XCTUnwrap(rows.first)
+            XCTAssertNotEqual(resent.id, first)
+            XCTAssertEqual(try BoardTargetCreateParams(wireParams: resent.action.params).uploadIDs, ids)
+            XCTAssertNil(form.echo(in: rows), "the first answer is not the resend's")
+        }
+    }
+
+    /// A save that throws keeps the draft and its images for the next Add. Once a resend is queued, a refused row that
+    /// cannot be removed is not a failed send: the owner would add the target twice.
+    func testAFailedSaveKeepsTheDraftAndAStuckRowIsNoFailure() async throws {
+        struct SaveFailed: Error {}
+        let fixture = try makeFixture()
+        var saves = false
+        let writer = BoardWriter(
+            enqueue: { kind, entity, params, id in
+                guard saves else { throw SaveFailed() }
+                return try await fixture.outbox.enqueue(kind: kind, entityRecordName: entity, params: params, id: id)
+            },
+            remove: { _ in throw SaveFailed() }
+        )
+        let form = makeForm(writer, uploads: FakeUploads())
+        form.images.add(.camera(try png()))
+        await form.images.settled()
+        let ids = form.images.uploadIDs
+        await form.add()
+
+        XCTAssertNotNil(form.sendError)
+        XCTAssertFalse(form.isDone)
+        XCTAssertTrue(form.canAdd)
+        XCTAssertEqual(form.draft.title, "Logo cut off")
+        XCTAssertEqual(form.images.uploadIDs, ids)
+        XCTAssertTrue(try fixture.store.pendingActions().isEmpty)
+
+        saves = true
+        form.sendError = nil
+        await form.add()
+        try await fail(fixture, reason: .uploadPending, message: "Send it again.")
+        form.settle(try XCTUnwrap(form.echo(in: try fixture.store.pendingActions())))
+        form.sendError = nil
+        await form.add()
+        XCTAssertNil(form.sendError)
+        XCTAssertFalse(form.canAdd, "the resend is queued and waits for its answer")
+        XCTAssertEqual(try fixture.store.pendingActions().count, 2)
     }
 
     // MARK: - Fix round 1

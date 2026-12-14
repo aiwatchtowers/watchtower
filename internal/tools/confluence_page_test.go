@@ -148,10 +148,10 @@ func TestConfluencePageTools_Shape(t *testing.T) {
 
 	assert.Equal(t, AccessRead, get.Access)
 	assert.False(t, get.External)
-	assert.ElementsMatch(t, []string{"main", "target", AutomationEditorSurface}, get.Surfaces)
+	assert.Equal(t, AllChatSurfaces(), get.Surfaces)
 	assert.Equal(t, AccessWrite, edit.Access)
 	assert.True(t, edit.External, "a Confluence write leaves the machine (AGENT-03)")
-	assert.ElementsMatch(t, []string{"main", "target"}, edit.Surfaces)
+	assert.Equal(t, AllChatSurfaces(), edit.Surfaces, "every chat (spec 2026-12-03 §1)")
 	for _, req := range []string{"page_id", "base_version", "edits", "reason"} {
 		assert.Contains(t, edit.InputSchema.Required, req)
 	}

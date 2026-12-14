@@ -26,6 +26,9 @@ struct CommentableDocumentText: View {
     var trackedRects: Binding<[NSRange: CGRect]> = .constant([:])
     var textExtent: Binding<CGRect?> = .constant(nil)
     var highlightRanges: [NSRange] = []
+    /// `DocumentTextView.fitsContent` / `fittedHeight`, passed through.
+    var fitsContent = false
+    var fittedHeight: Binding<CGFloat?>?
     /// Saves a comment on `range`; returns whether it was saved (the composer
     /// then closes and clears). On false the composer stays open with the
     /// text and a generic note; the host's own error line says why. nil
@@ -60,6 +63,8 @@ struct CommentableDocumentText: View {
                 textExtent: textExtent,
                 highlightRanges: highlightRanges,
                 onOpenLink: onOpenLink,
+                fitsContent: fitsContent,
+                fittedHeight: fittedHeight,
                 onClick: onClick
             )
             .overlay(alignment: .topLeading) { commentButton(in: geo.size) }

@@ -25,6 +25,7 @@ type RoutingProvider struct {
 	PDFs        bool   `json:"pdfs"`
 	ReadFolder  bool   `json:"read_folder"`
 	ClaudeAI    bool   `json:"claude_ai_tools"`
+	ChatGate    bool   `json:"chat_gate"`
 }
 
 // RoutingCatalog is the chat_list record's optional `routing`: what the
@@ -51,7 +52,7 @@ func ReadRoutingCatalog(ctx context.Context, cfg *config.Config, r *providerrout
 			continue
 		}
 		row := RoutingProvider{ID: p.ID, DisplayName: p.DisplayName, Images: p.Caps.Images, PDFs: p.Caps.PDFs,
-			ReadFolder: p.Caps.ReadsFolder(), ClaudeAI: p.Caps.ClaudeAITools}
+			ReadFolder: p.Caps.ReadsFolder(), ClaudeAI: p.Caps.ClaudeAITools, ChatGate: p.Caps.ChatGate}
 		if peer := p.Caps.ReservePeer; peer != "" && allowed[peer] && providers.Pairs(p.ID, peer) {
 			row.ReservePeer = peer
 		}

@@ -42,8 +42,8 @@ const (
 	// leaves are all done (the umbrella head, the default branch, its PR),
 	// after a look that wrote nothing.
 	driveLookEvery = mergeDefer
-	// driveMaxFailures is how many failed GitHub reads in a row park the
-	// drive of a target (once per target).
+	// driveMaxFailures is how many failed GitHub reads, or failed umbrella
+	// session places, in a row park the drive of a target (once per target).
 	driveMaxFailures = MaxAttempts
 )
 
@@ -63,9 +63,10 @@ var prNumberRE = regexp.MustCompile(`^PR #(\d+) into (\S+)$`)
 // driveMemo is what the drive step remembers of a target between passes in
 // this process.
 type driveMemo struct {
-	looked time.Time // the last look that read GitHub and wrote nothing
-	fails  int       // GitHub reads that failed in a row
-	def    string    // the repository's default branch as last read ("" = not read yet)
+	looked     time.Time // the last look that read GitHub and wrote nothing
+	fails      int       // GitHub reads that failed in a row
+	placeFails int       // umbrella session places (branchCheckout) that failed in a row
+	def        string    // the repository's default branch as last read ("" = not read yet)
 }
 
 // Drive runs the drive step over every armed target. Failures are logged per
@@ -106,7 +107,7 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		}
 		_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
 			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID})
-		return err
+		return noStaleErr(err)
 	}
 	// A leaf in progress, in review, blocked, snoozed or waiting on an ask is
 	// the agent's or the owner's: the target is not done yet.
@@ -197,7 +198,7 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 		}
 		return nil
 	}
-	return t.finishUmbrella(ctx, a, dir, branch, def, merges)
+	return t.finishUmbrella(ctx, a, dir, tg.WorkbenchFolderID.Int64, branch, def, merges)
 }
 
 // finishUmbrella brings umbrella into def. The subtree's merges are read in
@@ -218,9 +219,11 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 //     decision on it, start an umbrella session to address its changes, or
 //     tell the owner once that it waits for his decision;
 //   - else the final merge on the still-valid Approve of the head GitHub
-//     has, when the newest item may resume; an umbrella session when there
-//     is no such Approve.
-func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string, merges []db.WatchmanItem) error {
+//     has, when the newest item may resume (queued for folderID, the
+//     target's folder these reads were made for: a target moved since gets
+//     nothing queued); an umbrella session when there is no such Approve.
+func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir string, folderID int64, umbrella, def string,
+	merges []db.WatchmanItem) error {
 	var items []db.WatchmanItem
 	for _, m := range merges {
 		if strings.TrimSpace(m.Question) == umbrella {
@@ -288,7 +291,7 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 		return t.startUmbrellaSession(ctx, a, dir, umbrella, def)
 	}
 	id, res, err := t.d.DB.QueueWatchmanFinalMerge(ctx, db.WatchmanItem{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID,
-		Question: umbrella, ApprovedHead: ap.head, RoundID: ap.round}, t.d.Clock(),
+		Question: umbrella, ApprovedHead: ap.head, RoundID: ap.round, WorkbenchFolderID: folderID}, t.d.Clock(),
 		func(cur db.WatchmanItem) bool { return mayResume(cur, ap.head, a.ArmedAt) })
 	if err != nil {
 		return err
@@ -316,11 +319,12 @@ func ownersStop(items []db.WatchmanItem) bool {
 }
 
 // unsettledCall reports a merge item whose merge call's fate is not recorded:
-// marked, not merged, not parked on the PR's close or on a wrong base
-// (db.WatchmanUnsettledMergeCalls' rule).
+// marked, not merged, not parked on the PR's close, on an open retarget or
+// on a merge into another base (db.WatchmanUnsettledMergeCalls' rule).
 func unsettledCall(m db.WatchmanItem) bool {
 	return isMergeMark(m.Error) && m.Outcome != OutcomeMerged && (m.Outcome != OutcomeParked ||
-		(m.ParkReason != reasonPRClosed && !strings.HasPrefix(m.ParkReason, db.WatchmanParkWrongBasePrefix)))
+		(m.ParkReason != reasonPRClosed && !strings.HasPrefix(m.ParkReason, db.WatchmanParkWrongBasePrefix) &&
+			!strings.HasPrefix(m.ParkReason, db.WatchmanParkMergedWrongBasePrefix)))
 }
 
 // umbrellaLanding reads the umbrella's newest landing in def among its items
@@ -374,7 +378,9 @@ func (t *Twin) finishLanded(ctx context.Context, a db.WatchmanArmedTarget, it db
 // repository that has it checked out, else in a worktree made for it
 // (branchCheckout). Never on a fresh branch: its review would not be the
 // umbrella's. A place that cannot be made defers the start to the next
-// look; one the start path would refuse anyway is not made.
+// look, and the driveMaxFailures-th such failure in a row parks the drive
+// for the owner (placeFailed); one the start path would refuse anyway is not
+// made.
 func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string) error {
 	folderID, err := t.targetFolderID(a.TargetID)
 	if err != nil {
@@ -387,10 +393,38 @@ func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarge
 		return err
 	}
 	if r.Dir, err = t.branchCheckout(ctx, dir, umbrella); err != nil {
+		return t.placeFailed(ctx, a, umbrella, err)
+	}
+	t.placeOK(a.TargetID)
+	_, _, err = t.startForTarget(ctx, r)
+	return noStaleErr(err)
+}
+
+// placeFailed settles an umbrella session place that could not be made
+// (spec 2026-12-02 §6b), as readFailed settles a failed read: logged, and on
+// the driveMaxFailures-th failure in a row the drive parks once for the
+// owner with placeCard. The card is written only while the target is armed
+// and once per target, apart from the read-failure card
+// (ParkWatchmanPlaceCard).
+func (t *Twin) placeFailed(ctx context.Context, a db.WatchmanArmedTarget, branch string, placeErr error) error {
+	t.mu.Lock()
+	m := t.driveMemoOf(a.TargetID)
+	m.placeFails++
+	fails := m.placeFails
+	t.mu.Unlock()
+	if fails < driveMaxFailures {
+		return fmt.Errorf("placing the umbrella session (try %d of %d): %w", fails, driveMaxFailures, placeErr)
+	}
+	if _, err := t.d.DB.ParkWatchmanPlaceCard(ctx, a.WorkbenchID, a.TargetID, placeCard(branch, placeErr), t.d.Clock()); err != nil {
 		return err
 	}
-	_, _, err = t.startForTarget(ctx, r)
-	return err
+	return fmt.Errorf("placing the umbrella session: %w", placeErr)
+}
+
+func (t *Twin) placeOK(target int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.driveMemoOf(target).placeFails = 0
 }
 
 // targetFolderID is the workbench folder a drive start on target is made
@@ -521,8 +555,9 @@ func (t *Twin) waitVoidedApproval(ctx context.Context, a db.WatchmanArmedTarget,
 // merge item it (finished without being the last landing), the umbrella now
 // at head: deferred to the end → yes; merged but work landed after it →
 // yes; superseded → when the head moved since, the target was armed again
-// after it ended (a Take back superseded it, not new commits), or it is a
-// final item that failed closed for want of a round; parked → only
+// after it ended (a Take back superseded it, not new commits), it is a
+// final item that failed closed for want of a round, or its target moved to
+// another folder before its merge call; parked → only
 // for a cause a push remedies and once the head moved; anything else → no.
 func mayResume(it db.WatchmanItem, head string, armedAt time.Time) bool {
 	switch it.Outcome {
@@ -532,8 +567,10 @@ func mayResume(it db.WatchmanItem, head string, armedAt time.Time) bool {
 		// A final item with no approving round failed closed: it goes on
 		// once a valid Approve of the head is there (the requeue records
 		// its round; the merge step checks that round again).
+		// One superseded because its target moved to another folder goes on
+		// in the new folder (the requeue reads the folder again).
 		return it.ApprovedHead != head || (it.RefKind == "target" && it.RoundID == 0) ||
-			(it.DecidedAt != nil && armedAt.After(*it.DecidedAt))
+			(it.DecidedAt != nil && armedAt.After(*it.DecidedAt)) || it.Rationale == rationaleFolderMoved
 	case OutcomeParked:
 		return requeueAfterPush(it.ParkReason) && it.ApprovedHead != head
 	}

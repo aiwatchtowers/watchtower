@@ -17,7 +17,6 @@ import (
 
 	"watchtower/internal/auth"
 	"watchtower/internal/oauthclient"
-	"watchtower/internal/oauthpage"
 )
 
 // DefaultLinearClientID is injected at build time:
@@ -126,58 +125,24 @@ func Login(ctx context.Context, cfg OAuthConfig, out io.Writer, opt LoginOptions
 
 	redirectURI := fmt.Sprintf("http://localhost:%s%s", auth.PortFromAddr(listener.Addr().String()), callbackPath)
 
-	state, err := auth.RandomState()
-	if err != nil {
-		return nil, fmt.Errorf("generating state: %w", err)
-	}
-	pkce, err := auth.NewPKCEPair()
-	if err != nil {
-		return nil, err
-	}
-	authURL := authorizeURL(cfg, redirectURI, state, pkce.Challenge)
-
-	successPage := oauthpage.Success("Linear", opt.AppReturn)
-	errorPage := func(reason string) string { return oauthpage.Error(reason, opt.AppReturn) }
-
-	mux := http.NewServeMux()
-	callback, resultCh := auth.NewCallbackHandler(state, successPage, errorPage)
-	mux.HandleFunc(callbackPath, callback)
-
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go server.Serve(listener)
-	defer oauthpage.CloseCallbackServer(server)
-
-	if opt.SkipBrowserOpen {
-		fmt.Fprintf(out, "Authorize URL:\n\n  %s\n\n", authURL)
-		fmt.Fprintf(out, "Waiting for authorization callback...\n")
-	} else {
-		fmt.Fprintf(out, "Opening browser for Linear authorization...\n")
-		fmt.Fprintf(out, "If the browser doesn't open, visit this URL:\n\n  %s\n\n", authURL)
-		getOpenBrowserFunc()(authURL)
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
-	defer cancel()
-
-	var cb auth.CallbackResult
-	select {
-	case cb = <-resultCh:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w after %s", oauthpage.ErrLoginTimedOut, loginTimeout)
-	}
-
-	if cb.Err != "" {
-		return nil, fmt.Errorf("linear authorization denied: %s", cb.Err)
-	}
-	if cb.Code == "" {
-		return nil, fmt.Errorf("no authorization code received")
-	}
-
-	token, err := exchangeCode(ctx, cfg, cb.Code, pkce.Verifier, redirectURI, tokenEndpoint)
-	if err != nil {
-		return nil, fmt.Errorf("exchanging code for token: %w", err)
-	}
-	return token, nil
+	return auth.RunLoopback(ctx, listener, auth.LoopbackSpec{
+		Out:          out,
+		CallbackPath: callbackPath,
+		AuthorizeURL: func(state, challenge string) string {
+			return authorizeURL(cfg, redirectURI, state, challenge)
+		},
+		PageName:        "Linear",
+		BrowserName:     "Linear",
+		AppReturn:       opt.AppReturn,
+		SkipBrowserOpen: opt.SkipBrowserOpen,
+		OpenBrowser:     getOpenBrowserFunc(),
+		Timeout:         loginTimeout,
+		Denied: func(reason string) error {
+			return fmt.Errorf("linear authorization denied: %s", reason)
+		},
+	}, func(ctx context.Context, code, verifier string) (*Token, error) {
+		return exchangeCode(ctx, cfg, code, verifier, redirectURI, tokenEndpoint)
+	})
 }
 
 func postToken(ctx context.Context, endpoint string, form url.Values) (*Token, error) {

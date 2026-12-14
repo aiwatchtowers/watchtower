@@ -73,19 +73,23 @@ var (
 )
 
 func init() {
-	for _, c := range []*cobra.Command{workbenchFolderAddCmd, workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderListCmd} {
+	for _, c := range []*cobra.Command{workbenchFolderAddCmd, workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderListCmd, workbenchFolderAutomationsCmd} {
 		c.Flags().Int64Var(&folderFlagWorkbench, workbenchFlag, 0, "workbench id (required)")
 		c.Flags().BoolVar(&folderFlagJSON, "json", false, "output JSON")
 	}
 	workbenchFolderAddCmd.Flags().StringVar(&folderFlagFolder, "folder", "", "the folder's path (required; symlinks are resolved)")
 	workbenchFolderAddCmd.Flags().StringVar(&folderFlagAddedBy, "added-by", workbenchfolders.AddedByOwner,
 		"who put it on the bench: owner, or agent_suggestion (the owner accepted an agent's suggestion)")
-	for _, c := range []*cobra.Command{workbenchFolderRemoveCmd, workbenchFolderLocateCmd} {
+	for _, c := range []*cobra.Command{workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderAutomationsCmd} {
 		c.Flags().StringVar(&folderFlagFolder, "folder", "", "the folder: its id, name or path (required)")
 	}
 	workbenchFolderLocateCmd.Flags().StringVar(&folderFlagTo, "to", "", "the folder's new path (required)")
 	workbenchFolderListCmd.Flags().BoolVar(&folderFlagWithRemoved, "with-removed", false, "also list the folders taken off the bench")
-	workbenchFolderCmd.AddCommand(workbenchFolderAddCmd, workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderListCmd)
+	workbenchFolderAutomationsCmd.Flags().StringVar(&folderFlagSet, "set", "", "git (recipes go to git) or local (only on this Mac)")
+	workbenchFolderAutomationsCmd.Flags().BoolVar(&folderFlagUntrack, "untrack", false,
+		"stage the removal of the recipes git still tracks (git rm --cached); refused unless git ignores them")
+	workbenchFolderCmd.AddCommand(workbenchFolderAddCmd, workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderListCmd,
+		workbenchFolderAutomationsCmd)
 	workbenchCmd.AddCommand(workbenchFolderCmd)
 }
 

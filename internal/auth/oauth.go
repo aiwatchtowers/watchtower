@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"watchtower/internal/oauthpage"
 	"watchtower/internal/slackmanifest"
 
 	"github.com/slack-go/slack"
@@ -185,65 +184,33 @@ func Login(ctx context.Context, cfg OAuthConfig, out io.Writer, opts ...LoginOpt
 	addr := listener.Addr().String()
 	redirectURI := fmt.Sprintf("https://127.0.0.1:%s%s", PortFromAddr(addr), callbackPath)
 
-	// Generate random state
-	state, err := RandomState()
+	resp, err := RunLoopback(ctx, listener, LoopbackSpec{
+		Out:          out,
+		CallbackPath: callbackPath,
+		AuthorizeURL: func(state, _ string) string {
+			// Build authorize URL with user_scope (not scope) for user tokens
+			params := url.Values{
+				"client_id":    {cfg.ClientID},
+				"user_scope":   {strings.Join(LoginScopes, ",")},
+				"redirect_uri": {redirectURI},
+				"state":        {state},
+			}
+			return slackAuthorizeURL + "?" + params.Encode()
+		},
+		PageName:        "Slack",
+		BrowserName:     "Slack",
+		AppReturn:       opt.AppReturn,
+		SkipBrowserOpen: opt.SkipBrowserOpen,
+		OpenBrowser:     getOpenBrowserFunc(),
+		Timeout:         loginTimeout,
+		Denied: func(reason string) error {
+			return fmt.Errorf("slack authorization denied: %s", reason)
+		},
+	}, func(ctx context.Context, code, _ string) (*slack.OAuthV2Response, error) {
+		return exchangeToken(ctx, cfg.ClientID, cfg.ClientSecret, code, redirectURI)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("generating state: %w", err)
-	}
-
-	// Build authorize URL with user_scope (not scope) for user tokens
-	params := url.Values{
-		"client_id":    {cfg.ClientID},
-		"user_scope":   {strings.Join(LoginScopes, ",")},
-		"redirect_uri": {redirectURI},
-		"state":        {state},
-	}
-	authorizeURL := slackAuthorizeURL + "?" + params.Encode()
-
-	successPage := oauthpage.Success("Slack", opt.AppReturn)
-	errorPage := func(reason string) string { return oauthpage.Error(reason, opt.AppReturn) }
-
-	mux := http.NewServeMux()
-	callback, resultCh := NewCallbackHandler(state, successPage, errorPage)
-	mux.HandleFunc(callbackPath, callback)
-
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go server.Serve(listener)
-	defer oauthpage.CloseCallbackServer(server)
-
-	// Print URL and optionally open browser
-	if opt.SkipBrowserOpen {
-		fmt.Fprintf(out, "Authorize URL:\n\n  %s\n\n", authorizeURL)
-		fmt.Fprintf(out, "Waiting for authorization callback...\n")
-	} else {
-		fmt.Fprintf(out, "Opening browser for Slack authorization...\n")
-		fmt.Fprintf(out, "If the browser doesn't open, visit this URL:\n\n  %s\n\n", authorizeURL)
-		getOpenBrowserFunc()(authorizeURL)
-	}
-
-	// Wait for callback or timeout
-	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
-	defer cancel()
-
-	var cb CallbackResult
-	select {
-	case cb = <-resultCh:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w after %s", oauthpage.ErrLoginTimedOut, loginTimeout)
-	}
-
-	if cb.Err != "" {
-		return nil, fmt.Errorf("slack authorization denied: %s", cb.Err)
-	}
-
-	if cb.Code == "" {
-		return nil, fmt.Errorf("no authorization code received")
-	}
-
-	// Exchange code for token
-	resp, err := exchangeToken(ctx, cfg.ClientID, cfg.ClientSecret, cb.Code, redirectURI)
-	if err != nil {
-		return nil, fmt.Errorf("exchanging code for token: %w", err)
+		return nil, err
 	}
 
 	result := &OAuthResult{

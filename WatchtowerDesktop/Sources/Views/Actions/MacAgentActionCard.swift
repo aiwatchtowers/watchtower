@@ -24,6 +24,11 @@ struct MacAgentActionCard: View {
     /// Approve with the owner's card edits (`actions approve --patch`), for a tool whose card is editable. Nil = the
     /// card offers no edits and Approve runs `onApprove`.
     var onApproveEdited: ((String) -> Void)?
+    /// Allow always on a chat's built-in call (`builtin_tool_call`): approve and save the rule its card offers. Nil
+    /// hides the button.
+    var onApproveAlways: (() -> Void)?
+    /// Names a workbench by id, for a chat's workbench-tool proposal whose args pin `workbench_id`. Nil shows "#<id>".
+    var workbenchName: ((Int64) -> String?)?
     /// Re-consents a Slack account whose token lacks the send grant and returns why it failed, nil on success. Nil
     /// hides the button.
     var onReconnectSlack: ((Int64) async -> SlackReconnectOutcome)?
@@ -63,6 +68,7 @@ struct MacAgentActionCard: View {
         let save = Self.saveModel(action)
         let approve = onApprove
         let approveEdited = onApproveEdited
+        let approveAlways = onApproveAlways
         let reject = onReject
         let retry = onRetry
         let dismiss = onDismiss
@@ -79,6 +85,7 @@ struct MacAgentActionCard: View {
                 }
             },
             state: { _ in state },
+            approveAlways: approveAlways.map { always in { _ in always() } },
             approveEdited: onApproveEdited != nil,
             retry: { _ in retry() },
             dismiss: dismiss.map { dismiss in { _ in dismiss() } },
@@ -90,7 +97,8 @@ struct MacAgentActionCard: View {
             details: { action in
                 Self.details(save, action: action, latestDraftText: latestDraftText, draftSessions: draftSessions)
             },
-            decisionOverride: { _ in Self.targetRowView(row, inFlight: busy, onTryAgain: retry) }
+            decisionOverride: { _ in Self.targetRowView(row, inFlight: busy, onTryAgain: retry) },
+            workbenchName: workbenchName
         )
     }
 
@@ -111,6 +119,7 @@ struct MacAgentActionCard: View {
         ChatApprovalState(
             showsButtons: true, canAnswer: true, line: nil, inFlight: inFlight, gestureError: gestureError?.message,
             approveFailed: gestureError?.isApprove == true,
+            approveFailedAlways: gestureError?.isApproveAlways == true,
             // An applied create_track's failed `tracks start` stays on its card.
             gestureErrorOutlivesRow: gestureError?.verb == AgentActionFeed.startVerb
         )
@@ -190,18 +199,21 @@ extension MacAgentActionCard {
 
     /// The Inbox row's buttons for `action`: the card's own presses. A row approves plainly, so where the card's
     /// Approve needs more — the Slack workspace pick, the automation editor of a `save_automation`, a session call no
-    /// session holds — Approve stays on the native card behind **Edit…** / **Open Draft**. `offersRetry` false (a
-    /// target button's row with a newer row of the same button): no Retry, as the native card's `offersRetry`.
+    /// session holds, a Watchman proposal's whole text (the row cuts it to two lines) — Approve stays on the native card behind **Edit…** / **Open Draft**. `offersRetry` false (a
+    /// target button's row with a newer row of the same button): no Retry, as the native card's `offersRetry`. A failed
+    /// row that waits on a Retry also offers Reject, which closes it (board #1237).
     static func rowButtons(
         for action: AgentAction, sessionHolds: Bool, offersRetry: Bool = true
     ) -> [InboxRowActionsContent.ActionButton] {
         if action.isExecuting { return [] }
         guard action.isPending else {
-            switch ChatUI.AgentActionCard.settledOffer(for: action) {
-            case .retry: return offersRetry ? [.retry] : []
-            case .dismiss: return [.dismiss]
-            case .none: return []
+            let offer: [InboxRowActionsContent.ActionButton] = switch ChatUI.AgentActionCard.settledOffer(for: action) {
+            case .retry: offersRetry ? [.retry] : []
+            case .dismiss: [.dismiss]
+            case .none: []
             }
+            // A failure the owner will not retry closes with Reject (board #1237).
+            return offer + (action.canRejectFailure ? [.reject] : [])
         }
         if action.tool == SaveAutomationCardModel.tool { return [.openDraft, .reject] }
         let approves = switch ChatUI.AgentActionCard.pendingApproval(for: action, editsSlack: true) {
@@ -209,24 +221,28 @@ extension MacAgentActionCard {
             ConnectorCallProposal.canApprove(action, sessionHolds: sessionHolds)
                 && ConnectorCallProposal(action: action) != nil
         case let .slack(slack): slack.canApprove(text: slack.text, pick: nil)
-        case .plain: true
+        case .plain: !ChatAgentAction.watchmanTools.contains(action.tool)
         case .none: false
         }
-        return (approves ? [.approve] : []) + [.reject, .edit]
+        // A chat's built-in call takes no edits (Go refuses a patch): its row opens the card read-only instead.
+        let open: InboxRowActionsContent.ActionButton =
+            action.tool == ChatAgentAction.builtinToolCallTool ? .viewCall : .edit
+        return (approves ? [.approve] : []) + [.reject, open]
     }
 
     /// The proposal's own words, what an Inbox row shows under its line: the card's summary of the args. The tool's
     /// name, which the row or its card already shows, only when there is nothing else to say.
-    static func rowSummary(for action: AgentAction) -> String {
+    static func rowSummary(for action: AgentAction, workbenchName: ((Int64) -> String?)? = nil) -> String {
         if action.tool == SaveAutomationCardModel.tool { return SaveAutomationCardModel(action: action).title }
+        if let builtin = BuiltinCallProposal.rowLine(for: action) { return builtin }
         let detail: [String] = if let connector = ConnectorCallProposal(action: action) {
             [connector.server, connector.toolName]
-        } else if action.isSessionApplied {
+        } else if action.tool == ConnectorCallProposal.tool {
             [] // unreadable: the card falls back to raw args, the row to the name
         } else if let slack = SlackSendProposal(action: action) {
             [slack.recipientLine, slack.text]
         } else {
-            summaryLines(for: action)
+            ActionSummaryLines.displayLines(for: action, workbenchName: workbenchName)
         }
         let words = detail.filter { !$0.isEmpty }
         return words.isEmpty ? title(for: action) : words.joined(separator: " · ")
@@ -262,6 +278,11 @@ extension ChatApprovalServices {
             },
             state: { action in
                 MacAgentActionCard.state(inFlight: feed.inFlight.contains(action.id), gestureError: feed.rowErrors[action.id])
+            },
+            approveAlways: { action in
+                // Pinned like Approve (AGENT-07): no digest, no Allow always.
+                guard let digest = action.approveDigest else { return }
+                Task { await feed.approveAlways(action.id, digest: digest) }
             },
             approveEdited: true,
             retry: { action in Task { await feed.retry(action.id) } },

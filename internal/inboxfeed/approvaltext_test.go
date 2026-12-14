@@ -67,6 +67,8 @@ func TestApprovalText_SharedCases(t *testing.T) {
 		if got.Diff == nil {
 			got.Diff = []api.DiffLine{}
 		}
+		// The Mac draws no Recipient (TestApprovalText_SlackRecipient pins it).
+		got.Recipient = ""
 		g, _ := json.Marshal(got)
 		w, _ := json.Marshal(ApprovalText{Title: c.Expect.Title, Summary: c.Expect.Summary, EditOnMac: c.Expect.EditOnMac,
 			Disclosure: c.Expect.Disclosure, RecipeText: c.Expect.RecipeText, Diff: c.Expect.Diff})
@@ -95,5 +97,30 @@ func TestRawIndented(t *testing.T) {
 	want := "{\n  \"b\": 1.50,\n  \"a\": [],\n  \"c\": {\n    \"d\": \"é\\n\"\n  }\n}"
 	if got := rawIndented(raw); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestApprovalText_SlackRecipient: a Slack draft's Recipient is its
+// target's label, a channel's or a person's; "" with only workspace
+// candidates, with no recipient at all and for every other tool. Never the
+// "To:" line, never a user id.
+func TestApprovalText_SlackRecipient(t *testing.T) {
+	for _, c := range []struct{ name, tool, args, want string }{
+		{"channel", "send_slack_message",
+			`{"text":"hi","target":{"account_id":1,"workspace":"acme","label":"#release-acme"}}`, "#release-acme"},
+		{"dm", "send_slack_message",
+			`{"text":"hi","target":{"account_id":1,"workspace":"acme","label":"Colleague A","user_id":"U0TEST01","handle":"colleague.a"}}`, // leak-check:allow
+			"Colleague A"},
+		{"candidates only", "send_slack_message",
+			`{"text":"hi","candidates":[{"account_id":1,"workspace":"acme","label":"#eng"},{"account_id":2,"workspace":"example","label":"#eng"}]}`,
+			""},
+		{"no recipient", "send_slack_message", `{"text":"hi"}`, ""},
+		{"target without a label", "send_slack_message", `{"text":"hi","target":{"account_id":1,"workspace":"acme"}}`, ""},
+		{"another tool", "save_automation", `{"name":"Daily","recipe":"x"}`, ""},
+	} {
+		got := ApprovalTextOf(c.tool, c.args, "", "pending", func(int64) string { return "" })
+		if got.Recipient != c.want {
+			t.Errorf("%s: Recipient %q, want %q", c.name, got.Recipient, c.want)
+		}
 	}
 }

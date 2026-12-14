@@ -5,7 +5,7 @@ import os
 import WatchtowerKit
 import WatchtowerSync
 
-/// Everything the Workbench and Now tabs draw, decoded from the replica in
+/// Everything the Workbench tab and the Inbox root draw, decoded from the replica in
 /// one database snapshot: the hub's resolved Workbench slices plus the
 /// heartbeat. An undecodable record is skipped and counted in
 /// `skippedRecords`, so a newer Mac's reshaped record never breaks a screen.
@@ -59,7 +59,7 @@ struct WorkbenchReplicaSnapshot: Equatable {
             PermissionRequest.self, store: store, from: db, cache: cache, versions: versions
         )
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
-            try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
+            try ReplicaStore.heartbeat(from: db, store: store)
         }
         (snapshot.grants, snapshot.grantProblem) = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
             try readGrants(store: store, from: db)
@@ -194,7 +194,7 @@ struct WorkbenchReplicaSnapshot: Equatable {
     /// Everything Now's Waiting for you lists (#1788, #1785 follow-up): open
     /// asks, pending permission requests and failed sessions to continue
     /// (one on a Mac asleep still counts: its Continue queues for the wake).
-    /// The Now tab's badge; summed over the hubs, the app icon's.
+    /// Now's part of the Inbox tab's badge; summed over the hubs, the app icon's.
     func waitingCount(typing: PhoneTyping) -> Int {
         openAskCount + sessionsToContinue(typing: typing).count
     }
@@ -220,8 +220,8 @@ final class WorkbenchReplicaModel {
     @ObservationIgnored private var overlays: OverlayBook?
     /// Re-applies the overlays when the next one runs out of time (no replica change needs to come first).
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
-    /// `snapshot.waitingCount(typing:)` across all workbenches: the Now
-    /// tab's badge. Its own property, so the tab bar re-renders only when
+    /// `snapshot.waitingCount(typing:)` across all workbenches: Now's part
+    /// of the Inbox tab's badge. Its own property, so the tab bar re-renders only when
     /// it changes.
     private(set) var waitingCount = 0
     /// What `start`'s `typing` read last: the device that may write to the

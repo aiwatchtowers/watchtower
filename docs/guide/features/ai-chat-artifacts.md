@@ -8,7 +8,7 @@ You ask for a follow-up email after a meeting. The draft lands in the panel, you
 
 ## How it works
 
-Each change is a new version of the same artifact; the earlier ones stay. Drafts are never sent by Watchtower: you send, post or schedule them yourself. An HTML page runs with no internet access, so links in it open nothing.
+Each change is a new version of the same artifact; the earlier ones stay. Drafts are never sent by Watchtower: you send, post or schedule them yourself. An HTML page runs with no internet access; a web link in it opens in your browser when you click it.
 
 ## Using it
 
@@ -46,11 +46,22 @@ since: 0.24.0
 action: nav:chat
 -->
 
+<!-- learn
+id: artifacts-html-links-open
+title: Open links from an HTML page
+text: Click a web link in an HTML page in the chat and it opens in your browser.
+area: assistant
+level: next
+kind: tip
+since: 0.30.1
+action: nav:chat
+-->
+
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
 
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
-An HTML page, such as a slide deck, shows rendered in the panel once it is fully written. Click the page, then use the arrow keys to page through a deck. **Present** opens it full screen (Esc leaves), **Open in Window** opens a big window, and **Reload** starts it over. The page runs with no internet access at all, so ask for one self-contained file, and links in it open nothing. It stays in Watchtower: there is no browser button, because a page written from your synced messages must not be able to send them anywhere. To keep or share it, use **Export…** to save the `.html` file. HTML pages take no passage comments.
+An HTML page, such as a slide deck, shows rendered in the panel once it is fully written. Click the page, then use the arrow keys to page through a deck. **Present** opens it full screen (Esc leaves), **Open in Window** opens a big window, and **Reload** starts it over. The page runs with no internet access at all, so ask for one self-contained file. Clicking a web link in it (such as a Jira or Confluence link) opens that link in your browser; the page itself cannot open anything on its own, and pressing Enter on a link does not open it. A page can still place a link anywhere, even under the whole page, so a click can open a link the page chose. It stays in Watchtower: there is no browser button, because a page written from your synced messages must not be able to send them anywhere. To keep or share it, use **Export…** to save the `.html` file. HTML pages take no passage comments.
 
 Drafts are never sent by Watchtower. An email opens in Gmail compose (**Open in Gmail**) or **Open in Mail**, a Slack draft is copied with its channel opened, and an event opens Google Calendar's new-event page.
 

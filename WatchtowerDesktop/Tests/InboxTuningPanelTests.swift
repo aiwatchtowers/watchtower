@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 import SwiftUI
+import ChatUI
 import ChatWire
 import ViewInspector
 @testable import WatchtowerDesktop
@@ -194,7 +195,7 @@ final class InboxTuningPanelTests: XCTestCase {
     }
 
     private func ai(_ chat: InboxTuningChat) -> ChatToolMode? {
-        chat.engine.spec.toolAccess.toolMode(key: chat.engine.spec.key, turnID: "t")
+        chat.engine.spec.toolAccess.toolMode(key: chat.engine.spec.key, turnID: "t", provider: "claude")
     }
 
     // MARK: - Cards
@@ -250,6 +251,89 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertTrue(sent)
         XCTAssertEqual(decisions.first?.0, .retry)
         XCTAssertEqual(decisions.first?.1, id)
+    }
+
+    // MARK: - Shared tools draw the shared card (spec 2026-12-03 §1)
+
+    /// A proposal of a tool the Tune chat shares with the main chat draws the
+    /// shared card — the one with the Slack workspace picker and the patched
+    /// approve — never `InboxTuningProposalCard`'s summary with Accept.
+    func testSlackSendProposalDrawsTheSharedCard() async throws {
+        let chat = try await chat()
+        let args = #"{"channel":"release","text":"Shipping today","reason":"r"}"#
+        let id = try await propose(chat, tool: "send_slack_message", args: args)
+        let view = panel(chat, vm: inbox())
+        XCTAssertNoThrow(try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id })
+        XCTAssertThrowsError(try card(view, id), "no Tune card for a shared tool")
+    }
+
+    /// A Confluence edit draws the shared card with its word diff (and its
+    /// reject-only rule for an unreadable preview), never the Tune card's
+    /// title + base version with Accept.
+    func testConfluenceEditProposalDrawsTheSharedCard() async throws {
+        let chat = try await chat()
+        let args = #"{"page_id":"1","base_version":3,"edits":[],"reason":"r"}"#
+        let id = try await propose(chat, tool: "edit_confluence_page", args: args)
+        let view = panel(chat, vm: inbox())
+        XCTAssertNoThrow(try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id })
+        XCTAssertThrowsError(try card(view, id), "no Tune card for a shared tool")
+    }
+
+    /// The Inbox's hooks reach a shared tool's card in the panel, as they reach
+    /// Needs approval's: Reconnect Slack (a send whose token lacks the grant)
+    /// and the in-app Open of an applied row.
+    func testSharedCardGetsReconnectAndOpen() async throws {
+        let chat = try await chat()
+        let id = try await propose(chat, tool: "send_slack_message", args: #"{"channel":"release","text":"Hi","reason":"r"}"#)
+        let hooks = InboxTuningPanel.SharedCardHooks(
+            onOpen: { _ in }, onReconnectSlack: { _ in .signedIn }, reconnectSlackWait: { _ in nil })
+        let view = InboxTuningPanel(chat: chat, vm: inbox(), onClose: {}, sharedCardHooks: hooks)
+        let found = try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id }
+        let shared = try found.actualView()
+        XCTAssertNotNil(shared.onOpen)
+        XCTAssertNotNil(shared.onReconnectSlack)
+        XCTAssertNotNil(shared.reconnectSlackWait)
+    }
+
+    /// A chat's built-in call held in a Tune turn (#2595: the one-shot `ai query` is gated) draws the shared card with
+    /// Allow always, which goes through the Inbox's feed as `inbox.act` approve with `always`.
+    func testBuiltinCallDrawsSharedCard() async throws {
+        let chat = try await chat()
+        let args = #"{"tool":"Bash","input":{"command":"git log -5"},"cwd":"/work/acme","turn_id":"turn-1","#
+            + #""always_key":"Bash\u0000git log","always_label":"Allow always “git log”","touches_credentials":false,"#
+            + #""reason":"runs a command"}"#
+        let id = try await propose(chat, tool: BuiltinCallProposal.tool, args: args)
+        XCTAssertFalse(InboxTuningCard.drawsOwnCard(BuiltinCallProposal.tool))
+        let vm = inbox()
+        let view = panel(chat, vm: vm)
+        let found = try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id }
+        XCTAssertThrowsError(try card(view, id), "no Tune card for a built-in call")
+        let shared = try found.actualView()
+        let always = try XCTUnwrap(shared.services.approveAlways, "the shared card offers Allow always")
+        XCTAssertNotNil(shared.workbenchName, "a workbench-tool card names its workbench (#2595 carryover 6)")
+        XCTAssertEqual(AgentActionCard.builtinButtons(for: shared.action,
+                                                      proposal: BuiltinCallProposal(action: shared.action), canAlways: true),
+                       [.deny, .allowAlways("Allow always “git log”"), .allow])
+        always(shared.action)
+        let sent = await eventually { !self.decisions.isEmpty && vm.actionFeed.inFlight.isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(decisions.first?.0, .approveAlways(argsSHA256: AgentActionFeed.argsSHA256(args)))
+        XCTAssertEqual(decisions.first?.1, id)
+    }
+
+    /// The chat's own nine tools (Go `tools.InboxTuningOwnTools`) keep the Tune
+    /// card; a route still draws it.
+    func testOwnToolsKeepTheTuneCard() async throws {
+        XCTAssertEqual(InboxTuningCard.ownTools, [
+            "inbox_overview", "inbox_presses", "list_automations", "get_automation", "list_automation_runs",
+            "list_inbox_folders", "draft_automation", "save_automation", "propose_inbox_route"
+        ])
+        XCTAssertFalse(InboxTuningCard.drawsOwnCard("create_target"))
+        let chat = try await chat()
+        let id = try await propose(chat)
+        let view = panel(chat, vm: inbox())
+        XCTAssertNoThrow(try card(view, id))
+        XCTAssertThrowsError(try view.inspect().find(MacAgentActionCard.self))
     }
 
     func testRouteProposalShowsPastCardsLine() async throws {

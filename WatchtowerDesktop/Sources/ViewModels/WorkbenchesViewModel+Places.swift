@@ -44,12 +44,8 @@ extension WorkbenchesViewModel {
     /// (board #987, `SessionPlacePresentation.rowLabel`).
     func sessionPlaceLabels(_ sessions: [TerminalSession]) -> [Int64: SessionPlacePresentation.PlaceLabel] {
         var labels: [Int64: SessionPlacePresentation.PlaceLabel] = [:]
-        var targets: [Int64: [Int64: SessionTargetBranch.Entry]] = [:]
         for session in sessions where session.kind.agent != nil {
             guard let projectID = session.projectID else { continue }
-            if targets[projectID] == nil {
-                targets[projectID] = SessionTargetBranch.index(sessionTargetRoots[projectID] ?? [])
-            }
             let place = sessionPlaces.currentPlace(sessionID: session.id)
             let work = sessionWork[projectID]
             let links = work?.links[session.id]
@@ -58,7 +54,7 @@ extension WorkbenchesViewModel {
                 stale: sessionPlaces.isPlaceStale(sessionID: session.id),
                 targetBranch: SessionTargetBranch.resolve(
                     boundTargetID: session.targetID, linkedTargetIDs: links?.linkedTargetIDs ?? [],
-                    targets: targets[projectID] ?? [:]
+                    targets: sessionTargetIndex[projectID] ?? [:]
                 ),
                 lanes: work.map { $0.lanes(of: session.id, place: place) } ?? []
             )
@@ -130,7 +126,7 @@ extension WorkbenchesViewModel {
     }
 
     /// The root's folder is still on the bench (home always is).
-    private func isLiveFolderRoot(_ root: CodeRoot, projectID: Int64) -> Bool {
+    func isLiveFolderRoot(_ root: CodeRoot, projectID: Int64) -> Bool {
         guard let folderID = root.folderID else { return true }
         return benchFolders[projectID]?.folder(folderID).map { !$0.isRemoved } ?? false
     }

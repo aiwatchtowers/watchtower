@@ -158,7 +158,7 @@ func TestValidate_ClaudeMDGrowthCap(t *testing.T) {
 	in.Texts = append(in.Texts, md)
 	reply := func(replace string) string {
 		return `{"proposals":[{"title":"t","why":"w","destination":"claude_md_user","kind":"add","find":"","replace":"` +
-			replace + `","metric":"corrections","evidence":["s1","s2","s3"]}]}`
+			replace + `","metric":"corrections","signal":"none","evidence":["s1","s2","s3"]}]}`
 	}
 	got, err := Validate(reply(fits), in)
 	require.NoError(t, err)
@@ -210,12 +210,12 @@ func TestWriteCut_UnreadableClaudeMDFilesNoCut(t *testing.T) {
 	home := t.TempDir()
 	p := db.CoachProposal{ID: 1, Destination: DestClaudeMDUser, BeforeText: "", AfterText: "Rule.", Title: "t", Metric: "corrections"}
 	md := writeMD(t, home, strings.Repeat("a", claudeMDMaxBytes+1))
-	wrote, err := writeCut(d.DB, d.al, home, p, applyNow)
+	wrote, err := writeCut(d.DB, d.al, home, p, 0, applyNow)
 	require.NoError(t, err)
 	assert.False(t, wrote, "oversize")
 	require.NoError(t, os.Remove(md))
 	require.NoError(t, os.Symlink(filepath.Join(home, "x"), md))
-	wrote, err = writeCut(d.DB, d.al, home, p, applyNow)
+	wrote, err = writeCut(d.DB, d.al, home, p, 0, applyNow)
 	require.NoError(t, err)
 	assert.False(t, wrote, "symlink")
 }

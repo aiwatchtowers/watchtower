@@ -61,7 +61,7 @@ const ContinueText = "Continue"
 // notRetryable are the error codes a retry cannot help (Swift
 // ChatErrorText.isRetryable).
 var notRetryable = map[string]bool{codeQuotaExhausted: true, chat.CodeAuth: true,
-	chat.CodeAttachmentUnsupported: true, chat.CodeWorkDirUnsafe: true}
+	chat.CodeAttachmentUnsupported: true, chat.CodeWorkDirUnsafe: true, chat.CodeToolsUnverified: true}
 
 // Store writes the hub's chat turns.
 type Store struct {
@@ -69,6 +69,7 @@ type Store struct {
 	owner     db.ChatLeaseOwner
 	ownerID   string
 	now       func() time.Time
+	turnAt    time.Time
 	title     func(conv int64)
 	preferred string
 
@@ -85,6 +86,12 @@ type Option func(*Store)
 
 // WithClock replaces time.Now (tests drive the flush cadence with it).
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
+
+// WithOrchestratorTurnTime is when a console turn's key is recorded
+// (orchestrator_turns.created_at): the clock its compose judged the turn's
+// age on, so its MCP child judges it on the same reading. Only that column;
+// the turn's rows and their flush cadence keep the Store's clock.
+func WithOrchestratorTurnTime(at time.Time) Option { return func(s *Store) { s.turnAt = at } }
 
 // WithTitleHook is called after a finalize that leaves the conversation with
 // its first complete answer and a prefix title (Swift
@@ -674,6 +681,19 @@ func setPrefixTitleTx(tx *sql.Tx, conv int64, text string) error {
 		return fmt.Errorf("setting the prefix title: %w", err)
 	}
 	return nil
+}
+
+// PendingAttachments is pendingAttachmentsTx in a read-only transaction:
+// the files a turn would bind, read before it is written so a file its
+// provider cannot take is refused with nothing written (`ai query
+// --attachment`, #3001). ErrAttachmentMissing as the turn's start would.
+func PendingAttachments(ctx context.Context, d *db.DB, conv int64, ids []int64) ([]chat.Attachment, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("reading chat attachments: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return pendingAttachmentsTx(tx, conv, ids)
 }
 
 // pendingAttachmentsTx returns the requested files in request order; every

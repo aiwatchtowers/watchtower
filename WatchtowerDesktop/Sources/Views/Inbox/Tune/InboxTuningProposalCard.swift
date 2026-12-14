@@ -9,6 +9,17 @@ import WatchtowerCore
 /// allows. Built from the row the conversation's `agent_actions` hold; the
 /// args are the ones Go pinned at propose time, never re-derived.
 struct InboxTuningCard: Identifiable {
+    /// The Tune chat's own tools (Go `tools.InboxTuningOwnTools`): only their proposals draw this card. Every other
+    /// proposal on the chat — a tool it shares with the main chat since chat workbench parity (spec 2026-12-03 §1) —
+    /// draws the shared `MacAgentActionCard` (the Confluence diff, the Slack workspace picker, the patched approve).
+    static let ownTools: Set<String> = [
+        "inbox_overview", "inbox_presses", "list_automations", "get_automation", "list_automation_runs",
+        "list_inbox_folders", "draft_automation", "save_automation", "propose_inbox_route"
+    ]
+
+    /// Whether `tool`'s proposal draws this card (one of `ownTools`) rather than the shared one.
+    static func drawsOwnCard(_ tool: String) -> Bool { ownTools.contains(tool) }
+
     enum Press: Equatable {
         case accept, openDraft, decline, retry, dismiss
     }

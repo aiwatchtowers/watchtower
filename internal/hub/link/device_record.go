@@ -201,11 +201,13 @@ func (c *Center) rewrite(ctx context.Context, device string, r DeviceRecord) err
 		decided := revokeTyping || revokePerms || p.StartSessions != startAllowedNow
 		_, err = tx.Exec(`UPDATE devices SET name = ?, start_sessions_allowed = ?,
 			typing_requested = ?, permissions_requested = ?, work_alerts_off = ?, notifications_off = ?,
+			model = COALESCE(NULLIF(?, ''), model), app_version = COALESCE(NULLIF(?, ''), app_version),
 			typing_allowed = typing_allowed AND NOT ?, permissions_allowed = permissions_allowed AND NOT ?,
 			decided_at = CASE WHEN ? THEN ? ELSE decided_at END
 			WHERE device_id = ? COLLATE NOCASE`,
 			newName, p.StartSessions, p.TypingRequested, permsWanted, p.WorkAlertsOff != nil && *p.WorkAlertsOff,
 			p.NotificationsOff != nil && *p.NotificationsOff,
+			phoneText(p.Model), phoneText(p.AppVersion),
 			revokeTyping, revokePerms,
 			decided, secs(c.now()), device)
 		if err != nil {

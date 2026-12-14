@@ -54,7 +54,7 @@ package struct InboxTowerWrites: Sendable {
 
     /// One press's key: its target, verb and params, so a press with other
     /// params (another hash, another snooze) is a new request.
-    static func key(_ target: String, _ verb: ActVerb, _ params: ActParams) -> String {
+    package static func key(_ target: String, _ verb: ActVerb, _ params: ActParams) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let body = (try? encoder.encode(params)).flatMap { String(bytes: $0, encoding: .utf8) } ?? ""

@@ -71,6 +71,11 @@ extension WorkbenchesViewModel {
         /// runs (board #1716): it does not resume. Callers drop it
         /// silently, as `inProgress`; the phone is told why.
         case cleaningUp
+        /// The iPhone is closing this session (the hub marked its row and
+        /// has not decided): it does not resume.
+        case closingElsewhere
+        /// The row is gone: the iPhone closed it.
+        case closedElsewhere
     }
 
     /// The selected project's sessions, most recently active first (the
@@ -90,11 +95,56 @@ extension WorkbenchesViewModel {
         }
     }
 
+    /// The workbench's layout with the sessions Watchman has in their
+    /// Watchman view (spec 2026-12-09-watchman-mode §4). While the arming is
+    /// not read yet it is as it was saved.
     func layout(projectID: Int64) -> WorkspaceLayout {
-        layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+        withWatchman(
+            layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+        )
+    }
+
+    /// Files took another pane's slot: that pane is kept for when its last
+    /// file closes (#2731 §4.1); Files out of both slots, it is dropped.
+    /// Slots, not what is visible: expanding or collapsing a pane replaces
+    /// nothing.
+    private func noteFilesReplacing(old: WorkspaceLayout, new: WorkspaceLayout, projectID: Int64) {
+        let before = old.slots, after = new.slots
+        guard after.contains(.files) else {
+            filesReplacedPanes[projectID] = nil
+            return
+        }
+        guard !before.contains(.files),
+              let replaced = before.first(where: { !after.contains($0) }) else { return }
+        filesReplacedPanes[projectID] = replaced
+    }
+
+    /// The arming moved: each layout saves the Watchman views its reconcile gives. Converted only on read, a
+    /// session's Watchman view fell back to its terminal once the goal was reached — and after a restart — though
+    /// the report stays in that view (spec D12).
+    func keepWatchmanPanes() {
+        for projectID in Set(layouts.keys).union(terminalSessions.keys) {
+            let stored = layouts[projectID]
+                ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+            // The layout keeps what the Watchman view replaced (`handedPanes`): Take back puts it back.
+            let shown = layout(projectID: projectID)
+            if (shown.primary, shown.secondary, shown.expanded, shown.handedPanes)
+                != (stored.primary, stored.secondary, stored.expanded, stored.handedPanes) {
+                setLayout(shown, projectID: projectID)
+            }
+        }
+    }
+
+    private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
+        guard let held = watchman?.heldSessions else { return layout }
+        var layout = layout
+        layout.reconcile(watchmanSessions: held, reached: watchman?.reachedSessions ?? [])
+        return layout
     }
 
     func setLayout(_ layout: WorkspaceLayout, projectID: Int64) {
+        let layout = withWatchman(layout)
+        noteFilesReplacing(old: self.layout(projectID: projectID), new: layout, projectID: projectID)
         layouts[projectID] = layout
         // The ask drawer sits beside its session's terminal: once that
         // session leaves the screen, the drawer (and the stack's highlight)
@@ -407,6 +457,15 @@ extension WorkbenchesViewModel {
     /// the parents the rollup moved are reported as the owner's writes (no
     /// notice), and the Board reloads at once (`boardReloads`). A failed write
     /// leaves the session running and says so on the page.
+    /// Status writes Go made in the owner's name on a workbench's targets
+    /// (Work on it, the Watchman journal's Undo): each target is reported as
+    /// the owner's write (no notice, though the rollup's parents carry
+    /// `actor=system` history rows), and that workbench's Board reloads at once.
+    func reportOwnerWrites(workbenchID: Int64, targetIDs: [Int64]) {
+        for id in targetIDs { onOwnerWrite?(workbenchID, .target(id)) }
+        boardReloads[workbenchID, default: 0] += 1
+    }
+
     private func markInProgressOnWorkOn(_ targetID: Int64, session row: TerminalSession) async {
         guard terminalCenter?.states[row.id] == .running, let projectID = row.projectID else { return }
         do {
@@ -415,10 +474,7 @@ extension WorkbenchesViewModel {
                 ScreenIDRequest(requestID: $0, id: targetID)
             }
             guard result.moved else { return }
-            for id in [targetID] + result.rolledUp.sorted() {
-                onOwnerWrite?(projectID, .target(id))
-            }
-            boardReloads[projectID, default: 0] += 1
+            reportOwnerWrites(workbenchID: projectID, targetIDs: [targetID] + result.rolledUp.sorted())
         } catch {
             NSLog("WorkbenchesViewModel: Work on It could not set target %lld in progress: %@",
                   targetID, error.localizedDescription)
@@ -560,7 +616,20 @@ extension WorkbenchesViewModel {
         }
         let candidates = agent.map { picked in found.rows.filter { $0.kind.agent == picked } } ?? found.rows
         if mode == .openExisting, let existing = TerminalSessionPolicy.sessionForTarget(targetID, in: candidates) {
-            return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            do {
+                return try await reopen(existing, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            } catch let error as TargetStartError {
+                // Unlike `open`, no caller reports these: the page says why the row did not open.
+                switch error {
+                case .cleaningUp, .closingElsewhere:
+                    reportStartError(error.localizedDescription, projectID: existing.projectID, ticket: ticket)
+                case .closedElsewhere where existing.projectID != nil:
+                    reportStartError(error.localizedDescription, projectID: existing.projectID, ticket: ticket)
+                default:
+                    break
+                }
+                throw error
+            }
         }
         let agent = agent ?? currentDefaultAgent()
         let text = (title ?? found.target.text).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -664,8 +733,21 @@ extension WorkbenchesViewModel {
     /// `ticket` is the switch's `beginSwitch` when the caller took it before
     /// an await of its own; otherwise it is taken here.
     func open(_ session: TerminalSession, placement: Placement = .show, ticket: Int? = nil) async {
-        // A failure is reported already (`reopen`).
-        _ = try? await resume(session, placement: placement, ticket: ticket)
+        // A failure is reported already (`reopen`), but for the phone's close:
+        // its refusals say why through the switch's own ticket.
+        let ticket = placement == .background ? nil : ticket ?? beginSwitch(projectID: session.projectID)
+        do {
+            _ = try await reopen(session, placement: placement, ticket: ticket, checkLaunch: placement == .background)
+        } catch let error as TargetStartError {
+            switch error {
+            case .closingElsewhere, .closedElsewhere:
+                // A standalone terminal keeps the page's own missing-row text.
+                if error == .closedElsewhere, session.projectID == nil { break }
+                reportStartError(error.localizedDescription, projectID: session.projectID, ticket: ticket)
+            default:
+                break
+            }
+        } catch {}
     }
 
     /// `open` that throws why the row did not resume (`TargetStartError`:
@@ -718,20 +800,32 @@ extension WorkbenchesViewModel {
             return session
         }
         if let ticket { clearSwitchError(projectID: session.projectID, ticket: ticket) }
-        let row: TerminalSession
+        let opened: TerminalSession?
+        // The phone may have marked the row after the Resume's first read: a
+        // mark that is none of this Desktop's own cleanup's refuses the open
+        // here (a row in the Undo window has none of its own).
+        let owned = ownsDeletingRow(session.id)
         do {
-            row = try await dbPool.write { db in
+            opened = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
+                if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 try TerminalSessionQueries.touch(db, id: session.id)
                 return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
             }
+        } catch TerminalSessionQueryError.notFound {
+            // Deleted elsewhere after the checks above (a phone's close
+            // among them): reported on the page, and the caller told why.
+            _ = await failed(session, "Could not open the session", TerminalSessionQueryError.notFound(session.id),
+                             ticket: ticket, background: ticket == nil)
+            throw TargetStartError.closedElsewhere
         } catch {
             throw TargetStartError.failed(
                 await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
             )
         }
+        guard let row = opened else { throw TargetStartError.closingElsewhere }
         resumeFailed.remove(row.id)
         let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket)
         if checkLaunch {
@@ -771,12 +865,16 @@ extension WorkbenchesViewModel {
             return
         }
         let uuid = Self.newSessionID(for: agent)
-        let row: TerminalSession
+        let row: TerminalSession?
         do {
             row = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
+                // A marked row never starts fresh (the guard above); one the
+                // phone marked since the list read it is refused here, in the
+                // write that would reset it (codex P2-5), as reopen does.
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 if let uuid {
                     try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
                 } else {
@@ -787,6 +885,10 @@ extension WorkbenchesViewModel {
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
+            return
+        }
+        guard let row else {
+            reportSwitchError(TargetStartError.closingElsewhere.errorDescription ?? "", projectID: session.projectID, ticket: ticket)
             return
         }
         resumeFailed.remove(row.id)
@@ -1813,6 +1915,8 @@ extension WorkbenchesViewModel.TargetStartError: LocalizedError {
         case let .agentNotFound(agent): AgentChoicePresentation.notInstalledHint(agent)
         case let .unsupportedAgent(raw): TerminalSession.Kind.unsupportedMessage(raw)
         case .cleaningUp: "The session is being cleaned up."
+        case .closingElsewhere: "This session is being closed from your iPhone."
+        case .closedElsewhere: "This session was closed."
         }
     }
 }

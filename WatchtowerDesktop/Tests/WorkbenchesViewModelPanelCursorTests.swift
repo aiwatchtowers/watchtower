@@ -1,5 +1,7 @@
 import XCTest
 import GRDB
+import SwiftUI
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -193,6 +195,37 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         XCTAssertNotNil(center.keyboardFocusSerial(for: a.id), "the terminal on screen takes the keyboard")
     }
 
+    /// Board #2621: a hovered Ready-to-check row's trailing controls (the
+    /// ask count, Review Branch, the ✕) took most of its details line, and
+    /// the gaps around them and the nesting indent did nothing. A clear
+    /// layer behind the row opens the session: in the background, so the
+    /// buttons above it keep their own clicks (an overlay would take them);
+    /// inside the tab, so the tab's hover fill behind it never takes the
+    /// click first; under `.disabled`, so a row being cleaned up does not
+    /// open from it either.
+    func testTheLayerBehindTheTabOpensTheSession() async throws {
+        let vm = makeVM()
+        let (a, _, _) = try await threeRows(vm)
+        var opened: [Int64] = []
+        let actions = SessionRowActions(open: { opened.append($0.id) }, rename: { _ in }, delete: { _ in })
+
+        func layer() throws -> InspectableView<ViewType.Color> {
+            try panelRow(a, vm, actions: actions).inspect().find(ViewType.Color.self) { color in
+                (try? color.simultaneousGesture(TapGesture.self)) != nil
+            }
+        }
+        let path = try layer().pathToRoot
+        XCTAssertTrue(path.contains(".background()"), path)
+        XCTAssertFalse(path.contains(".overlay("), path)
+        XCTAssertTrue(try layer().accessibilityHidden(), "the title line's control reads the row out")
+        XCTAssertFalse(try layer().isDisabled())
+        try layer().simultaneousGesture(TapGesture.self).callOnEnded(value: ())
+        XCTAssertEqual(opened, [a.id])
+
+        vm.autoCleanupBusy.insert(a.id)
+        XCTAssertTrue(try layer().isDisabled(), "a row being cleaned up opens from nowhere")
+    }
+
     /// A row click puts the keyboard into the session's terminal (ask #195)
     /// — also the session already on screen (its row, or a split's other
     /// pane), whose host attaches nothing and so moves no focus itself.
@@ -209,6 +242,24 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
 
         await vm.openSessionRow(id: a.id, since: 7)
         XCTAssertEqual(center.keyboardFocusRequest?.since, 7, "weighed from the click")
+    }
+
+    /// A session Watchman has shows no terminal: neither its row's click nor
+    /// Esc sends the keyboard into the running terminal behind its view.
+    func testTheKeyboardSkipsASessionWatchmanHas() async throws {
+        let vm = makeVM()
+        let (a, _, _) = try await threeRows(vm)
+        await vm.showSession(id: a.id)
+        XCTAssertTrue(center.liveIDs.contains(a.id))
+        let state = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: .init(met: 0, total: 1))
+        let watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [a.id: state])
+        vm.watchman = watchman
+
+        await vm.openSessionRow(id: a.id)
+        XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.sessionWatchman(a.id)])
+        XCTAssertFalse(vm.returnKeyboardToTerminal(projectID: projectID))
+        XCTAssertNil(center.keyboardFocusSerial(for: a.id))
+        withExtendedLifetime(watchman) {}
     }
 
     /// A standalone terminal's row click puts the keyboard into it the same
@@ -235,7 +286,7 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         let vm = makeVM()
         let (a, _, _) = try await threeRows(vm)
         await vm.showSession(id: a.id)
-        vm.openAgentSettingsScreen(projectID: projectID)
+        vm.openProjectSetup(projectID: projectID)
         XCTAssertTrue(vm.isObscured(sessionID: a.id, projectID: projectID))
 
         XCTAssertFalse(vm.returnKeyboardToTerminal(projectID: projectID))

@@ -427,8 +427,8 @@ func TestHubPhonesJSONKeys(t *testing.T) {
 	assert.ElementsMatch(t, []string{"device_id", "name", "scope", "linked_at", "typing_allowed", "typing_requested",
 		"permissions_allowed", "permissions_requested", "start_sessions_allowed", "start_sessions_granted", "chat_allowed",
 		"ordered", "last_applied_action_seq", "transport", "paying", "undelivered", "mailbox_full", "alerts", "keys", "notifications_off",
-		"apns_failure", "apns_failure_at"},
-		hubKeysOf(list[0]))
+		"apns_failure", "apns_failure_at", "work_alerts_off"},
+		hubKeysOf(list[0]), "a bare phone has no model, app_version or last_contact_at")
 	assert.Equal(t, true, list[0]["chat_allowed"], "the chat grant is on by default")
 	assert.Equal(t, id, list[0]["device_id"])
 	// No hub runs: paying is null; nothing held, no flag, no alert yet.
@@ -436,6 +436,7 @@ func TestHubPhonesJSONKeys(t *testing.T) {
 	assert.Equal(t, float64(0), list[0]["undelivered"])
 	assert.Equal(t, false, list[0]["mailbox_full"])
 	assert.Equal(t, "", list[0]["alerts"])
+	assert.Equal(t, false, list[0]["work_alerts_off"])
 
 	// transport takes each of cloudkit|relay|pending: a relay link not yet
 	// admitted is pending; an admitted one is on the relay, or on CloudKit
@@ -1021,10 +1022,11 @@ func pairPhone(t *testing.T, p *pairRun, fake *memfake.Fake) (string, map[string
 	require.NoError(t, phone.Hello(transport.PairZone("slot1")))
 	fake.SendEvent(transport.Event{Control: &transport.Control{Kind: transport.PairingOpened, Detail: "slot1"}})
 	sas := p.next(t)
-	assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request"}, hubKeysOf(sas))
+	assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request", "typing_requested"}, hubKeysOf(sas))
 	assert.Equal(t, "sas", sas["event"])
 	assert.Len(t, sas["request"], 16, "the waiting request's id")
 	assert.Equal(t, false, sas["moves_to_relay"], "a headless hub never moves to Relay")
+	assert.Equal(t, false, sas["typing_requested"], "the test phone asks for no typing")
 	assert.True(t, strings.EqualFold(phone.ID().String(), sas["device_id"].(string)))
 	assert.Len(t, sas["code"], 4)
 	return phone.ID().String(), sas
@@ -1066,13 +1068,15 @@ func TestHubPairStreamEvents(t *testing.T) {
 		_, before := fakePairOpening(t, time.Now().Add(10*time.Minute), "acme phone")
 		before[len(before)-1].MovesToRelay = true
 		before[len(before)-1].Request = "r1"
+		before[len(before)-1].TypingRequested = true
 		f := startFakePairHub(t, dir, before, []hub.ControlAnswer{{Event: link.EventLinked, DeviceID: fakePairDevice}})
 		p := startPair(t)
 		p.next(t) // qr
 		p.next(t) // waiting
 		sas := p.next(t)
-		assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request"}, hubKeysOf(sas))
+		assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request", "typing_requested"}, hubKeysOf(sas))
 		assert.Equal(t, true, sas["moves_to_relay"])
+		assert.Equal(t, true, sas["typing_requested"], "the phone's typing request reaches the sas line")
 		p.answer(`{"confirm":true}`)
 		// One sas line printed: a yes without code or moves_to_relay names it.
 		req := pairGot(t, p, f.confirms)
@@ -1230,7 +1234,7 @@ func startScriptedPair(t *testing.T) (*scriptedPairHub, *pairRun, <-chan map[str
 	assert.Equal(t, "waiting", pairLine(t, lines, f)["event"])
 	first := pairLine(t, lines, f)
 	assert.Equal(t, map[string]any{"event": "sas", "device_id": fakePairDevice, "name": "acme phone", "code": "1111",
-		"moves_to_relay": false, "request": "r1"}, first)
+		"moves_to_relay": false, "request": "r1", "typing_requested": false}, first)
 	return f, p, lines, first
 }
 
@@ -1529,4 +1533,32 @@ func TestHubUnlinkRefusalWordedAlikeOffline(t *testing.T) {
 	id := linkTestPhone(t, dir)
 	_, err = runHub(t, "unlink", id)
 	assert.EqualError(t, err, hubAnswerError(hub.ControlAnswer{Error: hub.ErrClassNoIdentity}).Error())
+}
+
+// TestHubPhonesDeviceFacts: a phone's model, app version, last contact and
+// work-alerts switch reach `hub phones --json` (#2865); a bare phone has
+// none of the three strings and work_alerts_off false.
+func TestHubPhonesDeviceFacts(t *testing.T) {
+	dir := hubTestDir(t)
+	full := linkTestPhoneWith(t, dir, func(d *state.Device) { d.Model, d.AppVersion = "iPhone 18 Pro", "0.31.0" })
+	bare := linkTestPhone(t, dir)
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	st, err := state.Open(dir)
+	require.NoError(t, err)
+	require.NoError(t, st.SavePhoneContacts(time.Time{}, map[string]time.Time{full: at}))
+	require.NoError(t, st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE devices SET work_alerts_off = 1 WHERE device_id = ? COLLATE NOCASE`, full)
+		return err
+	}))
+	require.NoError(t, st.Close())
+
+	got := hubPhonesByID(t)
+	assert.Equal(t, "iPhone 18 Pro", got[full]["model"])
+	assert.Equal(t, "0.31.0", got[full]["app_version"])
+	assert.Equal(t, "2026-12-01T09:30:00Z", got[full]["last_contact_at"])
+	assert.Equal(t, true, got[full]["work_alerts_off"])
+	for _, k := range []string{"model", "app_version", "last_contact_at"} {
+		assert.NotContains(t, hubKeysOf(got[bare]), k)
+	}
+	assert.Equal(t, false, got[bare]["work_alerts_off"])
 }

@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 @testable import WatchtowerCore
 
 /// One workbench's in-memory index (spec §7): files and symbols applied
@@ -62,6 +63,197 @@ final class WorkbenchCodeIndexTests: XCTestCase {
         XCTAssertEqual(index.filesRevision, 2)
         index.finishFullRun()
         XCTAssertEqual(index.filesRevision, 3, "the run dropped c.swift")
+    }
+
+    /// A full run's batches applied off the main actor (`CodeIndexFullRunBuilder`) and published leave the same
+    /// index as the same batches applied in place: files and their order, the revision, the rules error, symbols,
+    /// languages, Open Quickly's answers and the corpus — prune at the done line included.
+    func testAFullRunBuiltOffTheMainActorMatchesOneAppliedInPlace() async {
+        let before: [CodeIndexLine] = [
+            file("a.swift", [symbol("Old", .class, "a.swift")]),
+            file("gone.swift", [symbol("Gone", .function, "gone.swift")]),
+            file("lib/x.go", lang: "go")
+        ]
+        let batches: [[CodeIndexLine]] = [
+            [file("a.swift", [symbol("Buffer", .class, "a.swift"), symbol("save", .method, "a.swift", line: 4)])],
+            [],
+            [
+                file("b.swift", [symbol("save", .function, "b.swift")]),
+                .file(CodeIndexFileResult(file: "lib/x.go", lang: "go", symbols: [], skipped: true))
+            ],
+            [file("README.md", lang: "markdown", [symbol("Intro", .module, "README.md", outline: true)]),
+             .done(CodeIndexDone(files: 3, symbols: 3, ms: 1, rulesError: "bad YAML"))]
+        ]
+        let inPlace = WorkbenchCodeIndex()
+        let built = WorkbenchCodeIndex()
+        for index in [inPlace, built] { index.applyIndexLines(before, from: .update) }
+
+        inPlace.beginFullRun()
+        for (n, lines) in batches.enumerated() {
+            inPlace.applyIndexLines(lines, from: .fullRun)
+            if n == batches.count - 1 { inPlace.finishFullRun() }
+        }
+
+        let builder = built.makeFullRunBuilder(publishInterval: .zero)
+        var finished: [Bool] = []
+        for lines in batches {
+            guard let batch = await builder.apply(lines) else { return XCTFail("a zero interval publishes every chunk") }
+            XCTAssertEqual(batch.lineCount, lines.count)
+            finished.append(batch.finished)
+            built.publish(batch)
+        }
+        XCTAssertEqual(finished, [false, false, false, true], "only the batch with the done line finishes the run")
+
+        XCTAssertEqual(built.files, inPlace.files)
+        XCTAssertEqual(built.files, ["a.swift", "b.swift", "README.md"], "the run pruned gone.swift and the skipped lib/x.go")
+        XCTAssertEqual(built.filesRevision, inPlace.filesRevision)
+        XCTAssertEqual(built.rulesError, "bad YAML")
+        XCTAssertEqual(built.corpusSlotCount, inPlace.corpusSlotCount)
+        for name in ["save", "Buffer", "Old", "Gone", "Intro"] {
+            XCTAssertEqual(built.symbols(named: name), inPlace.symbols(named: name), name)
+        }
+        for path in ["a.swift", "b.swift", "README.md", "gone.swift", "lib/x.go"] {
+            XCTAssertEqual(built.symbols(in: path), inPlace.symbols(in: path), path)
+            XCTAssertEqual(built.definitionLanguage(of: path), inPlace.definitionLanguage(of: path), path)
+        }
+        for query in ["", "sav", "buf", "a.sw", "intro"] {
+            XCTAssertEqual(built.query(query, scope: .all, boosts: .none), inPlace.query(query, scope: .all, boosts: .none), query)
+        }
+    }
+
+    /// The builder works on its own copy: the index answers from what was published, so a batch not yet published
+    /// (or one of a run dropped as stale) changes nothing; an empty batch publishes the index unchanged.
+    func testAFullRunChangesTheIndexOnlyWhenABatchIsPublished() async {
+        let index = WorkbenchCodeIndex()
+        index.applyIndexLines([file("a.swift", [symbol("A", .class, "a.swift")]), file("b.swift")], from: .update)
+        let builder = index.makeFullRunBuilder(publishInterval: .zero)
+
+        guard let empty = await builder.apply([]) else { return XCTFail("a zero interval publishes every chunk") }
+        XCTAssertEqual(empty.lineCount, 0)
+        XCTAssertFalse(empty.finished)
+        index.publish(empty)
+        XCTAssertEqual(index.files, ["a.swift", "b.swift"])
+        XCTAssertEqual(index.filesRevision, 1, "an empty batch changes no membership")
+
+        guard let unpublished = await builder.apply([file("c.swift"), .done(CodeIndexDone(files: 1, symbols: 0, ms: 1))]) else {
+            return XCTFail("a done line always publishes")
+        }
+        XCTAssertTrue(unpublished.finished)
+        XCTAssertEqual(index.files, ["a.swift", "b.swift"], "nothing changes before the batch is published")
+        XCTAssertEqual(index.symbols(named: "A").map(\.path), ["a.swift"])
+
+        index.publish(unpublished)
+        XCTAssertEqual(index.files, ["c.swift"], "the done line pruned what the run did not list")
+        XCTAssertEqual(index.filesRevision, 3, "c.swift joined and the prune at the done line: one bump each, as in place")
+        XCTAssertEqual(index.symbols(named: "A"), [])
+    }
+
+    /// A full run publishes a batch per interval and most change symbols only: such a batch is a change for a reader
+    /// of symbols, but none for a reader of the file list, its revision or the rules error — those are mirrored only
+    /// when they differ. A batch that adds a file is a change for the file list.
+    func testABatchThatChangesOnlySymbolsIsNoChangeForTheFileList() async {
+        let index = WorkbenchCodeIndex()
+        index.applyIndexLines([file("a.swift"), file("b.swift")], from: .update)
+        let builder = index.makeFullRunBuilder(publishInterval: .zero)
+
+        guard let symbolsOnly = await builder.apply([file("a.swift", [symbol("A", .class, "a.swift")])]) else {
+            return XCTFail("a zero interval publishes every chunk")
+        }
+        let listChanged = ChangeFlag()
+        withObservationTracking {
+            _ = index.files
+            _ = index.filesRevision
+            _ = index.rulesError
+        } onChange: { listChanged.set() }
+        let symbolsChanged = ChangeFlag()
+        withObservationTracking { _ = index.symbols(named: "A") } onChange: { symbolsChanged.set() }
+        index.publish(symbolsOnly)
+        XCTAssertEqual(index.symbols(named: "A").map(\.path), ["a.swift"], "the batch was applied")
+        XCTAssertTrue(symbolsChanged.isSet, "a reader of symbols follows every batch")
+        XCTAssertFalse(listChanged.isSet, "the file list, its revision and the rules error were not written")
+
+        guard let added = await builder.apply([file("c.swift")]) else { return XCTFail("a zero interval publishes every chunk") }
+        let filesChanged = ChangeFlag()
+        withObservationTracking { _ = index.files } onChange: { filesChanged.set() }
+        index.publish(added)
+        XCTAssertTrue(filesChanged.isSet, "a new file is a change of the list")
+        XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"])
+    }
+
+    /// The CLI writes a line per file, so a chunk is about one file: the builder holds lines back and publishes at
+    /// most once per interval — the first chunk at once, a done line always, the rest by `flush` — with every line
+    /// applied, in order, to the same index as one in-place run.
+    func testAFullRunCoalescesChunksIntoFewPublishes() async {
+        final class ManualClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var instant = ContinuousClock.now
+            var now: ContinuousClock.Instant { lock.withLock { instant } }
+            func advance(_ step: Duration) { lock.withLock { instant += step } }
+        }
+        let clock = ManualClock()
+        let chunks = (0 ..< 50).map { n in [file("f\(n).swift", [symbol("S\(n)", .function, "f\(n).swift")])] }
+        let done = CodeIndexLine.done(CodeIndexDone(files: 50, symbols: 50, ms: 1))
+        let inPlace = WorkbenchCodeIndex()
+        inPlace.beginFullRun()
+        inPlace.applyIndexLines(chunks.flatMap { $0 } + [done], from: .fullRun)
+        inPlace.finishFullRun()
+
+        let built = WorkbenchCodeIndex()
+        let builder = built.makeFullRunBuilder(publishInterval: .milliseconds(100)) { clock.now }
+        var publishes: [Int] = []
+        for chunk in chunks {
+            if let batch = await builder.apply(chunk) {
+                publishes.append(batch.lineCount)
+                built.publish(batch)
+            }
+            clock.advance(.milliseconds(10))
+        }
+        XCTAssertEqual(publishes.first, 1, "the first chunk goes out at once")
+        XCTAssertLessThanOrEqual(publishes.count, 6, "50 chunks 10 ms apart, at most one batch per 100 ms: \(publishes)")
+        XCTAssertLessThan(built.files.count, 50, "lines since the last batch are held back")
+
+        guard let last = await builder.apply([done]) else { return XCTFail("a done line always publishes") }
+        XCTAssertTrue(last.finished)
+        built.publish(last)
+        let leftover = await builder.flush()
+        XCTAssertNil(leftover, "nothing is held back after the done line")
+        XCTAssertEqual(publishes.reduce(0, +) + last.lineCount, 51, "every line applied once")
+        XCTAssertEqual(built.files, inPlace.files)
+        XCTAssertGreaterThan(last.lineCount, 1, "the done line took the held-back lines along")
+        XCTAssertEqual(built.filesRevision, publishes.count + 1, "one bump per batch that added files, the done one included")
+        XCTAssertEqual(built.symbols(named: "S49").map(\.path), ["f49.swift"])
+        XCTAssertEqual(built.query("s4", scope: .all, boosts: .none), inPlace.query("s4", scope: .all, boosts: .none))
+
+        // A stream ending with lines held back and no done line: `flush` hands them over, not finished.
+        let cut = WorkbenchCodeIndex()
+        let cutBuilder = cut.makeFullRunBuilder(publishInterval: .seconds(60)) { clock.now }
+        guard let first = await cutBuilder.apply(chunks[0]) else { return XCTFail("the first chunk goes out at once") }
+        cut.publish(first)
+        let second = await cutBuilder.apply(chunks[1])
+        let third = await cutBuilder.apply(chunks[2])
+        XCTAssertNil(second, "held back within the interval")
+        XCTAssertNil(third, "held back within the interval")
+        guard let rest = await cutBuilder.flush() else { return XCTFail("flush hands over the held lines") }
+        XCTAssertEqual(rest.lineCount, 2)
+        XCTAssertFalse(rest.finished)
+        cut.publish(rest)
+        XCTAssertEqual(cut.files, ["f0.swift", "f1.swift", "f2.swift"])
+    }
+
+    /// A run abandoned after some batches keeps what it published; the next update applies on top of it with no
+    /// prune left pending from the abandoned run.
+    func testAnAbandonedFullRunKeepsWhatItPublished() async {
+        let index = WorkbenchCodeIndex()
+        index.applyIndexLines([file("a.swift"), file("b.swift")], from: .update)
+        let builder = index.makeFullRunBuilder(publishInterval: .zero)
+        guard let batch = await builder.apply([file("c.swift")]) else { return XCTFail("a zero interval publishes every chunk") }
+        index.publish(batch)
+        index.abandonFullRun()
+        XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"])
+        index.finishFullRun()
+        XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"], "no prune is left pending")
+        index.applyIndexLines([.deleted("a.swift")], from: .update)
+        XCTAssertEqual(index.files, ["b.swift", "c.swift"])
     }
 
     /// Ruling R31: go to definition searches text only in a file whose
@@ -227,4 +419,12 @@ final class WorkbenchCodeIndexTests: XCTestCase {
             return .file(CodeIndexFileResult(file: path, lang: "swift", symbols: symbols))
         }
     }
+}
+
+/// Set from an observation's `onChange`, which may run off the main actor.
+private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }

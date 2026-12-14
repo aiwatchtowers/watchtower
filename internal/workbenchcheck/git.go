@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/gitbin"
 )
@@ -76,17 +77,28 @@ type gitState struct {
 	noGit       bool     // inside a repository, but no git binary was found
 	defaultName string   // e.g. "main"
 	bases       []string // resolved commits of origin/<default> and <default>, whichever exist
+	baseRefs    []string // bases[i]'s ref name, e.g. refs/remotes/origin/main
 	baseLabel   string   // e.g. "origin/main"
 	notes       []string
 	// guardNote is set once when a file-content read was refused because
 	// the folder's filter drivers could not be switched off
 	// (gitbin.ErrFilterGuard): Check names it instead of degrading silently.
 	guardNote string
-	// refs is every local and origin branch read by one for-each-ref
+	// refs is the local and origin branches read by one for-each-ref
 	// (refsRead: tried once); nil when that read failed, and each branch is
-	// then resolved on its own.
+	// then resolved on its own. With wanted set it holds every asked ref
+	// that exists, under the name git returned (another case included, and
+	// nested refs such as <b>/x the patterns also match).
 	refs     map[string]refInfo
 	refsRead bool
+	// wanted is the board's branch names in this folder, set by Check
+	// before the walk: the ref read asks only for refs/heads/<b> and
+	// refs/remotes/origin/<b> of each (case-insensitively). nil (a
+	// Repository) reads every local and origin branch; empty reads none.
+	wanted []string
+	// asked is the refs the narrow read asked for (exact names, before
+	// git's case folding); nil when every branch was read.
+	asked map[string]bool
 	// tips memoises branchState: plan tasks share their feature's branch, so
 	// a board names far fewer branches than it has targets.
 	tips map[string]branchTip
@@ -102,6 +114,12 @@ type gitState struct {
 	// squash window past squashWindow, an empty cherry, a diff of several
 	// patches).
 	readFailed bool
+	// cache is the verdict cache across runs (Options.CacheDir); nil when
+	// off. cacheNote says why it is off although a CacheDir was given.
+	// pending is what the branch being read (readBranch) would store.
+	cache     *driftCache
+	cacheNote string
+	pending   *branchMemo
 }
 
 // refInfo is one branch ref as the batch read saw it.
@@ -120,6 +138,9 @@ func newGitState(ctx context.Context, o Options) *gitState { return newGitStateA
 // newGitStateAgainst is newGitState with base (a branch name) in place of the
 // default branch; "" = the default branch.
 func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
+	if o.refusals == nil {
+		o.refusals = new(int)
+	}
 	g := &gitState{o: o}
 	// No git call at all unless the folder is inside a repository, so a
 	// plain folder never spawns git; inside one, ExecRunner runs the git
@@ -159,6 +180,7 @@ func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
 				g.baseLabel = strings.TrimPrefix(strings.TrimPrefix(ref, "refs/remotes/"), "refs/heads/")
 			}
 			g.bases = append(g.bases, sha)
+			g.baseRefs = append(g.baseRefs, ref)
 		}
 	}
 	if ctx.Err() != nil {
@@ -168,6 +190,9 @@ func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
 		g.notes = append(g.notes, fmt.Sprintf("base branch %s could not be resolved locally or on origin; merge checks into it skipped", base))
 	} else if len(g.bases) == 0 {
 		g.notes = append(g.notes, fmt.Sprintf("default branch %s could not be resolved locally or on origin (renamed? run `git remote set-head origin -a`); branch checks skipped", g.defaultName))
+	}
+	if o.CacheDir != "" && g.ready() {
+		g.openCache(ctx)
 	}
 	return g
 }
@@ -275,8 +300,13 @@ func (g *gitState) baseName() string { return g.baseLabel }
 
 func (g *gitState) git(ctx context.Context, args ...string) (string, int, error) {
 	out, code, err := g.o.Run(ctx, g.o.Folder, nil, "git", args...)
-	if errors.Is(err, gitbin.ErrFilterGuard) && g.guardNote == "" {
-		g.guardNote = "squash-merge checks skipped: " + err.Error()
+	if errors.Is(err, gitbin.ErrFilterGuard) {
+		if g.guardNote == "" {
+			g.guardNote = "squash-merge checks skipped: " + err.Error()
+		}
+		if g.o.refusals != nil { // nil only in a hand-built test state
+			*g.o.refusals++ // every folder's next stored answer probes again
+		}
 	}
 	return string(out), code, err
 }
@@ -369,24 +399,69 @@ func (g *gitState) tipOf(ctx context.Context, ref string) (sha string, known boo
 	return "", false
 }
 
-// branchRefs reads every local and origin branch — its commit, commit time
-// and, where git has %(ahead-behind), its distance from each base — in one
-// for-each-ref, at most once per check. nil when the read failed.
+// allBranches is the for-each-ref patterns of every local and origin branch.
+var allBranches = []string{"refs/heads", "refs/remotes/origin"}
+
+// branchRefs reads the branches — each one's commit, commit time and, where
+// git has %(ahead-behind), its distance from each base — in one
+// for-each-ref, at most once per check: the wanted ones when Check named
+// them (--ignore-case, so a ref in another case comes back and lookup's
+// folded test still sees it), else every local and origin branch, which is
+// also the fallback when the narrow read fails. nil when the read failed.
 func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 	if g.refsRead {
 		return g.refs
 	}
 	g.refsRead = true
+	if g.wanted != nil {
+		asked, patterns := g.askedRefs()
+		if len(patterns) == 0 {
+			g.asked, g.refs = asked, map[string]refInfo{}
+			return g.refs
+		}
+		if refs := g.readRefs(ctx, append([]string{"--ignore-case"}, patterns...)); refs != nil || ctx.Err() != nil {
+			g.asked, g.refs = asked, refs
+			return refs
+		}
+	}
+	g.refs = g.readRefs(ctx, allBranches)
+	return g.refs
+}
+
+// askedRefs is the refs the narrow read asks for, as a set and as
+// for-each-ref patterns: refs/heads/<b> and refs/remotes/origin/<b> per
+// wanted branch other than the default branch, each once.
+func (g *gitState) askedRefs() (map[string]bool, []string) {
+	asked := map[string]bool{}
+	var patterns []string
+	for _, b := range g.wanted {
+		if b == "" || b == g.defaultName {
+			continue
+		}
+		for _, ref := range []string{"refs/heads/" + b, "refs/remotes/origin/" + b} {
+			if !asked[ref] {
+				asked[ref] = true
+				patterns = append(patterns, ref)
+			}
+		}
+	}
+	return asked, patterns
+}
+
+// readRefs is branchRefs' read over patterns (flags first): with
+// %(ahead-behind), else — a git before 2.41 refuses that atom — without it
+// and one --merged listing per base over the same patterns. nil when the
+// read failed.
+func (g *gitState) readRefs(ctx context.Context, patterns []string) map[string]refInfo {
 	format := "%(objecttype) %(refname) %(objectname) %(committerdate:unix)"
 	for _, base := range g.bases {
 		format += " %(ahead-behind:" + base + ")"
 	}
-	out, _, err := g.git(ctx, "for-each-ref", "--format="+format, "refs/heads", "refs/remotes/origin")
+	out, _, err := g.git(ctx, append([]string{"for-each-ref", "--format=" + format}, patterns...)...)
 	counts := err == nil
 	if err != nil && ctx.Err() == nil {
-		// A git before 2.41 refuses the ahead-behind atom.
-		out, _, err = g.git(ctx, "for-each-ref", "--format=%(objecttype) %(refname) %(objectname) %(committerdate:unix)",
-			"refs/heads", "refs/remotes/origin")
+		out, _, err = g.git(ctx, append([]string{"for-each-ref",
+			"--format=%(objecttype) %(refname) %(objectname) %(committerdate:unix)"}, patterns...)...)
 	}
 	if err != nil {
 		return nil
@@ -423,9 +498,8 @@ func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 		refs[f[1]] = info
 	}
 	if !counts {
-		g.markMerged(ctx, refs)
+		g.markMerged(ctx, refs, patterns)
 	}
-	g.refs = refs
 	return refs
 }
 
@@ -438,10 +512,11 @@ func unknownCounts(n int) []int {
 }
 
 // markMerged sets ahead 0 for every ref a base contains, one for-each-ref
-// --merged per base; a failed listing leaves that base's counts unknown.
-func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo) {
+// --merged per base over patterns (readRefs'); a failed listing leaves that
+// base's counts unknown.
+func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo, patterns []string) {
 	for i, base := range g.bases {
-		out, _, err := g.git(ctx, "for-each-ref", "--merged="+base, "--format=%(refname)", "refs/heads", "refs/remotes/origin")
+		out, _, err := g.git(ctx, append([]string{"for-each-ref", "--merged=" + base, "--format=%(refname)"}, patterns...)...)
 		if err != nil {
 			continue
 		}
@@ -457,7 +532,8 @@ func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo) {
 // lookup is ref from the batch read, else resolved on its own (tipOf):
 // info.sha "" with known=true when ref does not exist. A name the batch read
 // lists only in another case is resolved on its own too: on a
-// case-insensitive file system git resolves a loose ref by any case.
+// case-insensitive file system git resolves a loose ref by any case. So is
+// a ref whose absence the read cannot vouch for (narrowMissTrusted).
 func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known bool) {
 	if refs := g.branchRefs(ctx); refs != nil {
 		info, ok := refs[ref]
@@ -465,7 +541,14 @@ func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known 
 			return info, true
 		}
 		if !ok && !hasFoldedKey(refs, ref) {
-			return refInfo{}, true
+			if g.narrowMissTrusted(ref) {
+				return refInfo{}, true
+			}
+			// Only the branch ref itself may answer: rev-parse's DWIM would
+			// otherwise take refs/tags/<ref> for it.
+			if exact, known := g.namesItself(ctx, ref); !exact {
+				return refInfo{}, known
+			}
 		}
 	}
 	sha, known := g.tipOf(ctx, ref)
@@ -474,6 +557,45 @@ func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known 
 		return refInfo{sha: sha, committed: g.commitTime(ctx, sha), ahead: unknownCounts(n), behind: unknownCounts(n)}, known
 	}
 	return refInfo{}, known
+}
+
+// narrowMissTrusted: the ref read covers ref, so its absence there means no
+// ref of that name in any case. A full read covers every branch. A narrow
+// read covers an asked ref only when its name is ASCII: git's --ignore-case
+// folds ASCII letters alone, so on a case-insensitive file system a loose
+// ref such as refs/heads/бета, which refs/heads/Бета resolves to, never
+// comes back from the narrow read and is resolved on its own.
+func (g *gitState) narrowMissTrusted(ref string) bool {
+	return g.asked == nil || (g.asked[ref] && isASCII(ref))
+}
+
+// namesItself reports whether git resolves ref to a branch — the ref of
+// that very name (in any case: a loose ref on a case-insensitive file
+// system), or the local or origin branch a symbolic branch of that name
+// points at — rather than to another ref its DWIM rules try
+// (refs/tags/<ref>…). known is false when git failed; a ref that resolves
+// to nothing is (false, true).
+func (g *gitState) namesItself(ctx context.Context, ref string) (exact, known bool) {
+	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref)
+	switch {
+	case err == nil:
+		// Only git's newline goes: a ref name may end with Unicode whitespace.
+		name := strings.TrimSuffix(out, "\n")
+		return strings.EqualFold(name, ref) || strings.HasPrefix(name, "refs/heads/") ||
+			strings.HasPrefix(name, "refs/remotes/origin/"), true
+	case code == 1 && ctx.Err() == nil:
+		return false, true
+	}
+	return false, false
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func hasFoldedKey(refs map[string]refInfo, ref string) bool {
@@ -500,12 +622,17 @@ func (g *gitState) branchState(ctx context.Context, branch string) branchTip {
 			g.tips = map[string]branchTip{}
 		}
 		g.tips[branch] = tip
+		// Only a verdict every git call of which succeeded is kept across
+		// runs: an unknown from a failure is asked again next time.
+		if !tip.failed {
+			g.cache.put(g.pending)
+		}
 	}
 	return tip
 }
 
 func (g *gitState) readBranch(ctx context.Context, branch string) branchTip {
-	g.readFailed = false
+	g.readFailed, g.pending = false, nil
 	tip := g.readBranchTip(ctx, branch)
 	tip.failed = g.readFailed
 	return tip
@@ -529,10 +656,15 @@ func (g *gitState) readBranchTip(ctx context.Context, branch string) branchTip {
 	}
 	sha := info.sha
 	tip := branchTip{state: tipFound, ahead: -1, committed: info.committed, originOnly: !local}
+	ref := "refs/heads/" + branch
+	if !local {
+		ref = "refs/remotes/origin/" + branch
+	}
+	g.pending = g.cache.begin(ref, sha)
 	allNotMerged := true
 	var rl branchReflog
-	for i, base := range g.bases {
-		v, ahead := g.mergedInto(ctx, branch, sha, base, local, &rl, info.ahead[i], info.behind[i])
+	for i := range g.bases {
+		v, ahead := g.mergedInto(ctx, branch, sha, i, local, &rl, info.ahead[i], info.behind[i])
 		if v == merged {
 			tip.merge = merged
 		}
@@ -606,7 +738,12 @@ func (g *gitState) reflogOf(ctx context.Context, branch, sha string) branchReflo
 //
 // ahead and behind are the batch read's counts (base..sha, sha..base), -1
 // when not known: then they are counted here.
-func (g *gitState) mergedInto(ctx context.Context, branch, sha, base string, local bool, rl *branchReflog, ahead, behind int) (verdict, int) {
+//
+// With the verdict cache on, what an earlier run learned for this tip and
+// base is reused while it still holds (reusable) and what this run learns
+// is put in g.pending; a tip base contains is decided afresh every run.
+func (g *gitState) mergedInto(ctx context.Context, branch, sha string, bi int, local bool, rl *branchReflog, ahead, behind int) (verdict, int) {
+	base := g.bases[bi]
 	if ahead < 0 {
 		var ok bool
 		if ahead, ok = g.count(ctx, base+".."+sha); !ok {
@@ -617,11 +754,13 @@ func (g *gitState) mergedInto(ctx context.Context, branch, sha, base string, loc
 	if ahead == 0 {
 		return g.containedVerdict(ctx, branch, sha, base, local, rl), 0
 	}
-	cherry := g.cherryMerged(ctx, sha, base, behind)
+	prev := g.reusable(ctx, g.pending.prevBase(g.baseRefs[bi]), base, ahead)
+	next := g.pending.nextBase(g.baseRefs[bi], base, ahead)
+	cherry := g.cherryMerged(ctx, sha, base, behind, prev, next)
 	if cherry == merged {
 		return merged, ahead
 	}
-	squash := g.squashMerged(ctx, sha, base)
+	squash := g.squashMerged(ctx, sha, base, prev, next)
 	switch {
 	case squash == merged:
 		return merged, ahead
@@ -648,7 +787,7 @@ func (g *gitState) count(ctx context.Context, revs string) (int, bool) {
 // branch's tip was itself committed on the branch (a fast-forward).
 func (g *gitState) containedVerdict(ctx context.Context, branch, sha, base string, local bool, rl *branchReflog) verdict {
 	if local && !rl.read {
-		*rl = g.reflogOf(ctx, branch, sha)
+		*rl = g.reflogCached(ctx, branch, sha)
 	}
 	if local && rl.ok && rl.tipHere {
 		return merged
@@ -722,7 +861,13 @@ func (g *gitState) firstParentLine(ctx context.Context, base string) map[string]
 // equivalent patch is already in base. It patch-ids every commit base gained
 // since the fork, so past squashWindow of them it is not run (unknown).
 // behind is that count when already known, else -1.
-func (g *gitState) cherryMerged(ctx context.Context, sha, base string, behind int) verdict {
+//
+// prev (an earlier run's answer for this tip, nil when none holds) answers
+// without git when base has not moved since, and when it was merged or had
+// no commit to compare: with the branch's own commits unchanged (reusable),
+// base gaining commits only adds patches to match. A "not merged" is asked
+// again once base moved. next records the answer.
+func (g *gitState) cherryMerged(ctx context.Context, sha, base string, behind int, prev, next *baseMemo) verdict {
 	if behind < 0 {
 		var ok bool
 		if behind, ok = g.count(ctx, sha+".."+base); !ok {
@@ -731,35 +876,84 @@ func (g *gitState) cherryMerged(ctx context.Context, sha, base string, behind in
 		}
 	}
 	if behind > squashWindow {
+		next.Cherry = cherrySkipped
 		return unknown // git cannot tell here: not a failure
+	}
+	if prev != nil && (prev.Cherry == cherryMerged || prev.Cherry == cherryEmpty ||
+		(prev.Cherry == cherryNotMerged && prev.Checked == base)) {
+		next.Cherry = prev.Cherry
+		return cherryVerdict(prev.Cherry)
 	}
 	out, _, err := g.git(ctx, "cherry", base, sha)
 	if err != nil {
 		g.fail()
 		return unknown
 	}
-	lines := strings.Fields(out)
-	if len(lines) == 0 {
-		return unknown
+	next.Cherry = cherryOf(strings.Fields(out))
+	return cherryVerdict(next.Cherry)
+}
+
+// cherryOf reads `git cherry`'s "<sign> <commit>" fields.
+func cherryOf(fields []string) string {
+	if len(fields) == 0 {
+		return cherryEmpty
 	}
-	for i := 0; i < len(lines); i += 2 {
-		if lines[i] != "-" {
-			return notMerged
+	for i := 0; i < len(fields); i += 2 {
+		if fields[i] != "-" {
+			return cherryNotMerged
 		}
 	}
-	return merged
+	return cherryMerged
+}
+
+func cherryVerdict(answer string) verdict {
+	switch answer {
+	case cherryMerged:
+		return merged
+	case cherryNotMerged:
+		return notMerged
+	}
+	return unknown // no commit to compare: git cannot tell
 }
 
 // squashMerged looks for the branch's whole diff, by patch id, among the
 // non-merge commits base gained since the two forked (at most squashWindow
 // of them, newest first).
-func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
+//
+// prev (an earlier run's answer for this tip, nil when none holds) keeps the
+// fork and the diff's patch id — the fork cannot move while the branch's own
+// commits stay the same (reusable) — and answers alone while base has not
+// moved; once it moved, squashGained or a fresh window read decides. next
+// records the answer.
+func (g *gitState) squashMerged(ctx context.Context, sha, base string, prev, next *baseMemo) verdict {
+	if prev != nil && prev.Squash != "" {
+		// A stored answer is used only where a content read is allowed now:
+		// a cold run whose filter guard refuses says unknown, with its note.
+		if !g.contentReadable(ctx) {
+			g.fail()
+			return unknown
+		}
+		next.Squash, next.Fork, next.DiffID, next.Window = prev.Squash, prev.Fork, prev.DiffID, prev.Window
+		switch {
+		case prev.Squash == squashEmptyDiff:
+			return notMerged
+		case prev.Squash == squashSeveral:
+			return unknown
+		case prev.Checked == base:
+			return verdictOf(prev.Squash == squashMatch)
+		}
+		if v, ok := g.squashGained(ctx, prev, base, next); ok {
+			return v
+		}
+		return g.searchWindow(ctx, prev.Fork, prev.DiffID, base, next)
+	}
 	mb, _, err := g.git(ctx, "merge-base", base, sha)
 	if err != nil {
 		g.fail()
 		return unknown
 	}
 	fork := strings.TrimSpace(mb)
+	next.Fork = fork
 	// -U0 on both sides: patch-id hashes context lines, so a line main
 	// changed next to the branch's hunks would make an otherwise identical
 	// squash differ.
@@ -769,6 +963,7 @@ func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
 		return unknown
 	}
 	if strings.TrimSpace(diff) == "" {
+		next.Squash = squashEmptyDiff
 		return notMerged
 	}
 	want, ok := g.patchIDsOf(ctx, []byte(diff))
@@ -777,8 +972,18 @@ func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
 		return unknown
 	}
 	if len(want) != 1 {
+		next.Squash = squashSeveral
 		return unknown // several patches: git cannot tell, not a failure
 	}
+	for id := range want {
+		next.DiffID = id
+	}
+	return g.searchWindow(ctx, fork, next.DiffID, base, next)
+}
+
+// searchWindow looks for the patch id among the newest squashWindow
+// non-merge commits of fork..base.
+func (g *gitState) searchWindow(ctx context.Context, fork, id, base string, next *baseMemo) verdict {
 	window, _, err := g.git(ctx, "rev-list", "--no-merges", "--max-count="+strconv.Itoa(squashWindow), fork+".."+base)
 	if err != nil {
 		g.fail()
@@ -789,10 +994,13 @@ func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
 		g.fail()
 		return unknown
 	}
-	for id := range want {
-		return verdictOf(slices.ContainsFunc(commits, func(c string) bool { return g.commitPatch[c] == id }))
+	found := slices.ContainsFunc(commits, func(c string) bool { return g.commitPatch[c] == id })
+	next.Window = len(commits)
+	next.Squash = squashNone
+	if found {
+		next.Squash = squashMatch
 	}
-	return unknown
+	return verdictOf(found)
 }
 
 // readPatches fills commitPatch for the commits not read yet, with one

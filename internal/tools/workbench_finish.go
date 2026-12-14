@@ -98,7 +98,7 @@ func NewFinishSession(sessionEnv func() string, wake func(), msgs SessionDeps) *
 			"stay open. Calling it again replaces the summary. Applied immediately.",
 		InputSchema: mustSchema[finishSessionArgs]("finish_session"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a finishSessionArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -213,7 +213,23 @@ func finishSession(ctx context.Context, d *db.DB, b Binding, a finishSessionArgs
 		return nil, err
 	}
 	out["open_asks"] = len(open)
+	reportDecisions(ctx, d, sessionID, out)
 	return out, nil
+}
+
+// reportDecisions adds the session's decision counts and, when there are
+// none, a hint to record them. The finish is already stored, so a failed
+// count only drops the keys (logged), never fails the call.
+func reportDecisions(ctx context.Context, d *db.DB, sessionID int64, out map[string]any) {
+	c, err := d.CountSessionDecisions(ctx, sessionID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "watchtower: counting session %d's decisions: %v\n", sessionID, err)
+		return
+	}
+	out["decisions"] = map[string]int{"total": c.Total, "owner": c.Owner, "watchman": c.Watchman, "agent": c.Agent}
+	if c.Total == 0 {
+		out["decisions_hint"] = "No decisions recorded in this session — if you chose anything for the owner, record it with record_decision."
+	}
 }
 
 // tellParentOfFinish queues sub-session sessionID's finish line to its

@@ -59,7 +59,7 @@ func seedLegacyFolder(t *testing.T, folder string, f *fakeClaude, skill string, 
 		}
 	}
 	writeTestFile(t, settingsFile(folder), settings)
-	if _, err := EnsureGitExclude(folder, []string{legacySkillExcludeLine, ".claude/settings.local.json"}); err != nil {
+	if _, err := EnsureGitExclude(t.Context(), folder, []string{legacySkillExcludeLine, ".claude/settings.local.json"}); err != nil {
 		t.Fatalf("seeding the exclude block: %v", err)
 	}
 	f.legacy[folder] = true

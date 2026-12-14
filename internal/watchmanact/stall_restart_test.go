@@ -1,11 +1,15 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // restartEnv is a stallEnv whose target is armed and whose twin can stop and
@@ -331,6 +336,102 @@ func TestStall_AtCapWritesOneCardAndNoStop(t *testing.T) {
 	require.Equal(t, "the target keeps restarting — last cause: stalled session #"+itoa(e.session), card)
 }
 
+// The cap park re-reads the count and finds it below the cap (a start left
+// the window meanwhile): no cap card, no stall card, the stall stays open,
+// and the next tick restarts.
+func TestStall_CapRecheckUnderCapRetriesNextTick(t *testing.T) {
+	e := newRestartEnv(t)
+	for i := 0; i < MaxStartsPerDay; i++ {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+			StartedAt: stallT0}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	beforeCapPark = func() {
+		_, err := e.db.Exec(`DELETE FROM watchman_starts WHERE id = (SELECT MAX(id) FROM watchman_starts)`)
+		e.must(err)
+	}
+	t.Cleanup(func() { beforeCapPark = func() {} })
+	at := e.decide(e.stalledAfterThreePings())
+	beforeCapPark = func() {}
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.capCards(), "no cap card")
+	require.Zero(t, e.stallItemCount(), "no stall card")
+	require.Nil(t, e.row().ParkedAt, "the stall stays open")
+
+	e.check(at.Add(time.Second))
+	require.Equal(t, []int64{e.session}, e.stopped(), "the next tick restarts")
+	require.Len(t, e.placed(), 1)
+	require.Zero(t, e.stallItemCount())
+}
+
+// The second cap check, inside the start after the stop, finds the cap
+// changed on fresh reads: the stall is not parked, the owed-restart marker
+// stays, and the next tick starts the replacement.
+func TestStall_StaleCapAfterStopKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	claim := func() {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+			StartedAt: stallT0}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	for i := 0; i < MaxStartsPerDay-1; i++ {
+		claim()
+	}
+	afterRestartPlace = func() { claim() } // the 10th start lands after the first check
+	beforeCapPark = func() {               // and leaves the window before the park re-reads
+		_, err := e.db.Exec(`DELETE FROM watchman_starts WHERE id = (SELECT MAX(id) FROM watchman_starts)`)
+		e.must(err)
+	}
+	t.Cleanup(func() { afterRestartPlace, beforeCapPark = func() {}, func() {} })
+	at := e.decide(e.stalledAfterThreePings())
+	afterRestartPlace, beforeCapPark = func() {}, func() {}
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.capCards())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick starts the replacement")
+	require.Zero(t, e.stallItemCount())
+	require.True(t, e.finished(e.session))
+}
+
+// The replacement's claim finds the target's armed target changed (its own
+// arming taken back and the target moved under armed R3 after the start's
+// live check, so its nearest armed target is R3 now): the stall is not
+// parked, the owed-restart marker stays, and the next tick restarts.
+func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r3, ArmedAt: stallT0, ArmedBy: "cli"}))
+	calls := 0
+	e.onLive = func() {
+		calls++
+		if calls == 2 { // inside the replacement's start, after its live check reads the old armed target
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, e.target)
+			e.must(err)
+			_, err = e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+		}
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	e.onLive = nil
+	require.Equal(t, 2, calls, "the decision's check and the start's")
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+	require.Zero(t, e.startRows(), "no claim was written")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick restarts under R3")
+	require.Zero(t, e.stallItemCount())
+}
+
 // Retries spent for the restart: the start-failure card stands for the stall.
 func TestStall_RetriesSpentWritesOneCardAndNoStop(t *testing.T) {
 	e := newRestartEnv(t)
@@ -478,6 +579,20 @@ func TestStall_OtherTargetsSessionDoesNotBlock(t *testing.T) {
 	e.setLive(other, true)
 	e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.placed(), 1)
+}
+
+// A restart refused with git's words (a logredact.DetailError) parks with
+// the whole reason on the owner's card (#2568).
+func TestStall_StartFailureParkKeepsTheFullReason(t *testing.T) {
+	e := newRestartEnv(t)
+	e.startErr = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	e.decide(e.stalledAfterThreePings())
+	require.Contains(t, e.parkedReason(), "/planted-dir/planted-file")
+	require.Contains(t, logged.String(), "parked for the owner", "the park is logged")
+	require.NotContains(t, logged.String(), "planted", "FILES-01: the daemon log names no path")
 }
 
 func TestStall_StartFailsAfterStopParks(t *testing.T) {
@@ -969,7 +1084,7 @@ func TestStall_CapWithNoCardWrittenStillParks(t *testing.T) {
 // cleanup of the ended session leaves it alone.
 func TestStall_ReplacementTakesOverTheWorktree(t *testing.T) {
 	e := newRestartEnv(t)
-	wt := fakeWorkTree(t, realDir(t, t.TempDir()))
+	wt := fakeWorkTree(t, realDir(t, t.TempDir()), "wt/export")
 	e.stallEnv.mu.Lock()
 	e.folder = wt
 	e.stallEnv.mu.Unlock()
@@ -1045,9 +1160,9 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 // only that worktree's ledger row goes with it.
 func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 	base := realDir(t, t.TempDir())
-	acme := fakeWorkTree(t, filepath.Join(base, "acme"))
-	side := fakeWorkTree(t, filepath.Join(base, "side"))
-	otherWt := fakeWorkTree(t, filepath.Join(base, "other-wt"))
+	acme := fakeWorkTree(t, filepath.Join(base, "acme"), "wt/export")
+	side := fakeWorkTree(t, filepath.Join(base, "side"), "wt/export")
+	otherWt := fakeWorkTree(t, filepath.Join(base, "other-wt"), "wt/export")
 	cases := []struct {
 		name        string
 		start       string // the replacement's folder
@@ -1086,10 +1201,122 @@ func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 	}
 }
 
-// fakeWorkTree makes dir a git work tree for the ledger's root lookup: a
-// ".git" directory is what gitdir.FindWorkTree stops at.
-func fakeWorkTree(t *testing.T, dir string) string {
+// fakeWorkTree makes dir a git work tree for the ledger's root lookup, on
+// branch: a ".git" directory is what gitdir.FindWorkTree stops at, and its
+// HEAD is the branch the hand-over checks the placement against.
+func fakeWorkTree(t *testing.T, dir, branch string) string {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644))
 	return dir
+}
+
+// A session held behind its handover that stops again after the third ping is
+// restarted like any other stall: stillStalled reads its held ask out as the
+// tick did (spec 2026-12-08-watchman-held-handover §1).
+func TestStall_HeldHandoverRestartsAfterThreePings(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Equal(t, []int64{e.session}, e.stopped(), "the held session is stopped")
+	require.Len(t, e.placed(), 1, "and restarted")
+	require.Zero(t, e.stallItemCount(), "a restart made is no card")
+
+	// The held handover went over to the replacement, still open and held.
+	newID := e.newSessions[0]
+	var status string
+	var askSession, itemSession int64
+	e.must(e.db.QueryRow(`SELECT status, session_id FROM owner_asks WHERE id = ?`, ask).Scan(&status, &askSession))
+	require.Equal(t, "open", status)
+	require.Equal(t, newID, askSession, "the ask is the replacement's")
+	var state, errText string
+	e.must(e.db.QueryRow(`SELECT session_id, state, error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
+		Scan(&itemSession, &state, &errText))
+	require.Equal(t, [3]any{newID, "queued", db.WatchmanHandoverHeld}, [3]any{itemSession, state, errText}, "its held item too")
+}
+
+// The replacement learns from its brief the handover ask it inherits: a
+// replacement that finishes naming only what the brief told it releases the
+// carried item instead of superseding it (spec
+// 2026-12-08-watchman-held-handover §1).
+func TestStall_RestartBriefNamesTheInheritedHandoverAsk(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	brief := e.placed()[0].Brief
+	require.True(t, strings.HasSuffix(brief, RestartLine), "RestartLine stays last")
+
+	var named int64
+	if m := regexp.MustCompile(`handover_ask_id (\d+)`).FindStringSubmatch(brief); m != nil {
+		named, err = strconv.ParseInt(m[1], 10, 64)
+		e.must(err)
+	}
+	require.Equal(t, ask, named, "the brief names the inherited ask: %q", brief)
+	require.Contains(t, brief, "finish without it", "the brief says what to do when the ask did not move")
+	newID := e.newSessions[0]
+	released, err := e.db.FinishTerminalSessionSettling(newID, "Done.", at, named)
+	e.must(err)
+	require.True(t, released, "the replacement's finish releases the carried item")
+	var state, outcome, errText string
+	e.must(e.db.QueryRow(`SELECT state, COALESCE(outcome, ''), error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
+		Scan(&state, &outcome, &errText))
+	require.Equal(t, [3]string{"queued", "", ""}, [3]string{state, outcome, errText}, "released, not superseded")
+}
+
+// A held handover whose ask the owner answered does not wait any more: it
+// does not move, so the brief does not name it.
+func TestStall_RestartBriefNamesNoAskThatDoesNotMove(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"note":"ok"}' WHERE id = ?`, ask)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	require.NotContains(t, e.placed()[0].Brief, "handover_ask_id")
+}
+
+// The inherit line is honest on both forms: an ask that did not move is
+// refused by the finish gate, and with several asks only one is handed over
+// while the others stay open for the owner (none of them "closes").
+func TestStall_InheritLineSaysWhatARefusalMeansAndWhereTheOthersGo(t *testing.T) {
+	one := inheritLine([]int64{7})
+	require.Contains(t, one, "handover_ask_id 7;")
+	require.Contains(t, one, "not filed by this session")
+	require.Contains(t, one, "finish without it")
+
+	many := inheritLine([]int64{7, 9})
+	require.Contains(t, many, "#7, #9")
+	require.Contains(t, many, "the others stay open for the owner")
+	require.NotContains(t, many, "close")
+	require.Contains(t, many, "not filed by this session")
+	require.Contains(t, many, "finish without it")
+}
+
+// A failed read of the carried asks defers the replacement without parking:
+// no start, no stall card, the marker kept; the next tick starts it with the
+// inherit line (spec 2026-12-08-watchman-held-handover §1).
+func TestStall_RestartDefersWhenTheCarriedAsksCannotBeRead(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	e.afterStop = func() { // hides the asks between the stop and the brief
+		_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+		e.must(err)
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.placed(), "no replacement without the carried asks")
+	require.Zero(t, e.stallItemCount(), "a deferral parks nothing")
+
+	e.afterStop = nil
+	_, err := e.db.Exec(`ALTER TABLE owner_asks_hidden RENAME TO owner_asks`)
+	e.must(err)
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick starts it")
+	require.Contains(t, e.placed()[0].Brief, "handover_ask_id "+strconv.FormatInt(ask, 10))
 }

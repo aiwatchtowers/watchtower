@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -41,6 +43,23 @@ type transportWiring struct {
 	// slackLive is the transport's Slack Live half (#1709); nil = the
 	// transport reaches no Slack connector of the owner's.
 	slackLive *slackLiveWiring
+	// queryChatGate puts a one-shot chat run's built-ins behind the chat's
+	// permission gate (#2595, with ai.ChatBuiltinsOn) and returns the
+	// gate's cleanup; nil = the transport has no gate (its chat runs keep
+	// their own flags).
+	queryChatGate func(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error)
+	// readFolderSandbox puts a read-folder run outside the gate (no
+	// --tools chat, or the chat built-ins off) inside the chat's file
+	// sandbox; nil = the transport has its own (codex's read-only sandbox).
+	readFolderSandbox func(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error)
+}
+
+// queryGateWiring is what a one-shot chat run's gate is built from.
+type queryGateWiring struct {
+	cfg        *config.Config
+	dbPath     string
+	readFolder string
+	warn       io.Writer
 }
 
 // slackLiveWiring is a transport's Slack Live half: how `slack live probe`
@@ -68,7 +87,8 @@ var (
 // registry exactly (TestLLMTRANSPORT01_WiringCoversRegistry), so wiringFor
 // never meets a registered provider it cannot wire.
 var wirings = map[string]transportWiring{
-	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring},
+	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring,
+		queryChatGate: newClaudeQueryChatGate, readFolderSandbox: sandboxClaudeReadFolder},
 	"codex":  {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
 	"ollama": {newChatBackend: newRuntimeBChatBackend},
 }
@@ -118,25 +138,146 @@ func quickConnectionEnv(provider string) []string {
 	return nil
 }
 
-// newClaudeChatBackend is the warm claude session.
+// newClaudeChatBackend is the warm claude session. Its child runs in the
+// chat's folder (resolveChatPlace: the workbench's home folder or its own
+// chat-work/<id>, fixed for the session's life) inside the file sandbox;
+// without the sandbox it gets no built-in that touches a file or runs a
+// command, and its first turn says so.
 func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
-	ext := loadExternalMCPServers(w.cfg, w.dbPath)
+	// The session's open handle, never the configured name again: a link
+	// retargeted since the open cannot mount another database's Quick
+	// Connections.
+	ext := loadExternalMCPServersFrom(w.cfg, w.database, nil)
 	if w.onMounted != nil {
 		w.onMounted(ext)
 	}
-	opts := claudeSessionOptions(w, ext)
-	if w.claudeAI.mode.On {
-		sink := newRegistrySink(buildToolRegistry(w.cfg, w.database), w.database, w.conv, w.warn)
-		opts = withClaudeAI(opts, w, ext, sink)
+	place, err := resolveChatPlace(w.database, w.conv.ID, w.conv.ContextType, w.conv.ContextID,
+		aiSessionFlagChatWorkbench, "", w.warn)
+	if err != nil {
+		return nil, fmt.Errorf("preparing the chat's folder: %w", err)
 	}
-	return chat.NewClaudeBackend(opts), nil
+	if w.claudeAI.publish != nil {
+		// A relative publish path resolves where the child runs.
+		w.claudeAI.publish.SetCwd(place.cwd)
+	}
+	// The child runs in the chat's folder: its MCP server gets the file the
+	// handle has open, never a relative path.
+	w.mcpDBPath = place.dbFile
+	opts := claudeSessionOptions(w, ext)
+	opts.WorkDir, opts.WorkbenchWorkDir = place.cwd, place.folder
+	sandbox, err := chatSandboxFor(place.cwd)
+	if err != nil {
+		warnSandboxless(w.warn, err)
+		opts = withoutBuiltins(opts, ext)
+	} else {
+		opts.Sandbox = sandbox
+	}
+	builtins := sandbox != nil && ai.ChatBuiltinsOn()
+	release := place.release
+	if w.claudeAI.mode.On || builtins {
+		sink := newRegistrySinkFor(buildToolRegistry(w.cfg, w.database), w.database, tools.Binding{
+			Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
+			ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
+		}, w.warn)
+		// Held until the backend closes (a provider switch, the session's
+		// end); the kernel frees it if the process dies first.
+		releaseLease := sink.holdLease(place.leaseDir())
+		release = func() { releaseLease(); place.release() }
+		if w.claudeAI.mode.On {
+			opts = withClaudeAI(opts, w, ext, sink)
+		}
+		if builtins {
+			opts = withChatBuiltins(opts, w.database, sink, place)
+		}
+	}
+	return &leasedBackend{Backend: chat.NewClaudeBackend(opts), release: release}, nil
+}
+
+// newClaudeQueryChatGate puts a one-shot Claude chat run in the chat's
+// folder (resolveChatPlace, held for the run) with no settings source, and
+// switches it onto the stream-json input with the chat's permission gate
+// answering every can_use_tool: the CLI child runs inside the chat's file
+// sandbox (CHAT-05), keeps --strict-mcp-config and sees the chat built-ins.
+// Without the sandbox the run gets ToolSearch alone — a read-folder run
+// (a code question, an ask's or a review round's chat) too: it keeps its
+// folder as the cwd, never its file reads without the sandbox and the
+// gate — and its reply starts with ai.SandboxlessNotice. The returned
+// querier is the one to run.
+func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error) {
+	c, ok := q.(*ai.Client)
+	if !ok {
+		return nil, nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
+	}
+	database, err := db.Open(w.dbPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening the database for the chat gate: %w", err)
+	}
+	place, err := resolveChatPlace(database, aiFlagConversation, aiFlagContextType, aiFlagContextID,
+		aiFlagChatWorkbench, w.readFolder, w.warn)
+	if err != nil {
+		_ = database.Close()
+		return nil, nil, fmt.Errorf("preparing the chat's folder: %w", err)
+	}
+	cleanup := func() { place.release(); _ = database.Close() }
+	// The child runs in another folder: its MCP server gets the file the
+	// handle has open, never a relative path.
+	c.SetDBPath(place.dbFile)
+	if w.readFolder == "" {
+		c.SetChatWorkDir(place.cwd)
+	}
+	sandbox, err := chatSandboxFor(place.cwd)
+	if err != nil {
+		warnSandboxless(w.warn, err)
+		if w.readFolder != "" {
+			// The folder stays the cwd; its file reads go (the cwd is not
+			// the tool grant): a chat run in it is a chat run like any other.
+			c.SetReadFolder("")
+			c.SetChatWorkDir(place.cwd)
+		}
+		return sandboxlessQuerier{q}, cleanup, nil
+	}
+	g, closeGate, err := newQueryChatGate(w.cfg, database, place, w.warn)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	c.SetStreamJSONInput(true)
+	c.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: sandbox.Command})
+	return q, func() { closeGate(); cleanup() }, nil
+}
+
+// sandboxClaudeReadFolder runs a one-shot Claude read-folder run that has
+// no chat gate — a Discuss chat on a session decision, a run with the chat
+// built-ins off — inside the chat's file sandbox (chatSandboxFor the
+// folder): every Claude child reading a folder does, gate or not (#2595
+// final review I-1). Without the sandbox it reads no file: ToolSearch
+// alone in the folder, and its reply starts with ai.SandboxlessNotice, as
+// the gated run's (newClaudeQueryChatGate).
+func sandboxClaudeReadFolder(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error) {
+	c, ok := q.(*ai.Client)
+	if !ok {
+		return nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
+	}
+	sandbox, err := chatSandboxFor(folder)
+	if err != nil {
+		warnSandboxless(warn, err)
+		c.SetReadFolder("")
+		c.SetChatWorkDir(folder)
+		return sandboxlessQuerier{q}, nil
+	}
+	c.SetChildWrap(sandbox.Command)
+	return q, nil
 }
 
 // newCodexChatBackend is stateless per turn: the backend replays the
 // active path every turn. The MCP server reads the running turn from the
 // turn file.
 func newCodexChatBackend(w sessionWiring) (chat.Backend, error) {
-	return chat.NewTurnBackend(codexSessionClient(w), w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
+	c, err := codexSessionClient(w)
+	if err != nil {
+		return nil, err
+	}
+	return chat.NewTurnBackend(c, w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
 }
 
 // newRuntimeBChatBackend is the ollama session's loop. Ollama ships no
@@ -156,13 +297,21 @@ func newRuntimeBChatBackend(w sessionWiring) (chat.Backend, error) {
 // per turn on the session's open database: each turn is a new codex
 // launch, so OAuth tokens are refreshed as for claude (QC-04); tools are
 // re-listed only when the cache needs it (mountConnection). A connection a
-// launch cannot mount says so on its row (markCodexSkipped). The session's
-// surfaces are main and target only, never automation_editor (D11). Stop
+// launch cannot mount says so on its row (markCodexSkipped). Quick
+// Connections mount on every chat surface (the session's own surface set is
+// separate). Stop
 // and close cancel the turn: the whole process group goes (ai.ConfigureChild).
 // The session alone searches the web, as only the Claude session unhides
-// WebSearch (ask #533; the prompt reads the capability row).
-func codexSessionClient(w sessionWiring) *codex.Client {
-	c := codex.NewClient(w.model, w.dbPath, w.cfg.CodexPath)
+// WebSearch (ask #533; the prompt reads the capability row). Codex runs in
+// a neutral folder, so its MCP server gets the file the session's handle
+// has open, absolute (chat.DatabaseFile), never the configured name — a
+// relative one would open another database there.
+func codexSessionClient(w sessionWiring) (*codex.Client, error) {
+	file, err := chat.DatabaseFile(w.database)
+	if err != nil {
+		return nil, err
+	}
+	c := codex.NewClient(w.model, cmp.Or(file, w.dbPath), w.cfg.CodexPath)
 	c.SetMCPArgs(w.mcpArgs)
 	c.SetWebSearch()
 	c.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
@@ -175,7 +324,7 @@ func codexSessionClient(w sessionWiring) *codex.Client {
 	}
 	// CHAT-04 (spec §9): the client always routes the system prompt and
 	// replayed history through stdin, never this process's argv.
-	return c
+	return c, nil
 }
 
 // runtimeBSessionClient is the ollama chat session's loop (runtime B): the
@@ -183,8 +332,7 @@ func codexSessionClient(w sessionWiring) *codex.Client {
 // the turn file. The enabled Quick Connections load per turn on the
 // session's open database, as for codex (QC-04 refresh; the QC-02 allowed
 // list and the organization's policy applied by loadExternalMCPServersFrom);
-// the session's surfaces are main and target only, never automation_editor
-// (D11).
+// the session mounts them on every chat surface it serves.
 func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 	loop := agentloop.NewClient(w.model, w.cfg.AI.OllamaURL, buildToolRegistry(w.cfg, w.database), sessionToolBinding(w))
 	loop.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
@@ -195,7 +343,7 @@ func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 
 // newRuntimeBQuerier is `ai query --tools chat` on a provider with no MCP
 // child: the in-process tool loop over reg, with the owner's Quick
-// Connections ext (nil on the automation editor).
+// Connections ext (nil when the surface mounts none).
 func newRuntimeBQuerier(cfg *config.Config, model string, reg *tools.Registry, binding tools.Binding, ext []ai.ExternalMCPServer, toolEvents bool) ai.Provider {
 	loop := agentloop.NewClient(model, cfg.AI.OllamaURL, reg, binding)
 	if ext != nil {

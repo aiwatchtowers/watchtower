@@ -24,7 +24,7 @@ func NewGetWritingStyle() *Tool {
 		Access:      AccessRead,
 		// Company data: its typical phrases quote the owner's own messages.
 		CompanyData: true,
-		Surfaces:    []string{"main", WorkbenchSurface, AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), WorkbenchSurface, AutomationSurface),
 		Execute: func(_ context.Context, d *db.DB, _ Call) (any, error) {
 			profile, err := d.GetStyleProfile()
 			if err != nil {

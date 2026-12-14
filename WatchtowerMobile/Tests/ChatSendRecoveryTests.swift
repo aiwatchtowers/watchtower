@@ -158,6 +158,106 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertTrue(try copy.outgoing().sends.isEmpty)
     }
 
+    /// A screen whose composer queued `text` behind a running answer; the answer then ends, so the queued send goes.
+    private func queuedSendGoing(_ center: ChatsCenter, text: String) async throws -> ChatComposerModel {
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let (conversation, composer) = center.conversation(ChatRoute(id: 7))
+        center.register(composer, for: 7)
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
+            messages: [pending]
+        )))
+        composer.draft = text
+        await composer.send()
+        XCTAssertEqual(composer.queued.count, 1)
+        let done = ChatFeed.Message(id: 4, role: "assistant", text: "Done.", status: "complete", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(conversation: ChatFeed.Conversation(id: 7, title: "Plan"), messages: [done])))
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "queued turn sent")
+        try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
+        return composer
+    }
+
+    /// The queued send's echo is lost twice (the screen is gone, so it gives up): what the shell keeps.
+    private func loseTheQueuedSend() async throws {
+        sleeper.tick()
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 2 }, "sent again")
+        try await poll({ self.sleeper.requested.filter { $0 == ChatSendCoordinator.echoPatience }.count == 2 }, "second patience")
+        sleeper.tick()
+    }
+
+    /// The chat is popped while its queued send waits; the send comes back unanswered: the kept draft holds its text
+    /// and key, and the composer built when the chat opens again sends it under that key.
+    func testAQueuedSendLostAfterThePopKeepsTextAndKeyForTheReopenedChat() async throws {
+        let center = center()
+        let left = try await queuedSendGoing(center, text: "Later")
+        left.leave()
+        center.keepDraft(7, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
+        try await loseTheQueuedSend()
+        try await poll({ center.drafts.draft(7).text == "Later" }, "the kept draft holds it")
+        let key = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first?.clientKey)
+        XCTAssertEqual(center.drafts.draft(7).clientKey, key)
+
+        let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        XCTAssertEqual(reopened.draft, "Later")
+        _ = Task { await reopened.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 3 }, "sent from the reopened chat")
+        XCTAssertEqual(try recorder.params(ChatTurnParams.self).last?.clientKey, key, "the same send, never a second turn")
+    }
+
+    /// The chat is popped and opened again while its queued send waits; the send then comes back unanswered: it
+    /// lands in the open composer's field with its key, and the open screen's next keepDraft keeps it.
+    func testAQueuedSendLostAfterReopeningLandsInTheOpenComposer() async throws {
+        let center = center()
+        let left = try await queuedSendGoing(center, text: "Later")
+        left.leave()
+        center.keepDraft(7, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
+        let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        center.register(reopened, for: 7)
+        // A rebuild of the open screen builds models SwiftUI throws away: they never take a late return.
+        let (_, discarded) = center.conversation(ChatRoute(id: 7))
+        try await loseTheQueuedSend()
+        try await poll({ reopened.draft == "Later" }, "the open composer has it")
+        XCTAssertEqual(discarded.draft, "")
+        center.keepDraft(7, text: reopened.draft, quotes: reopened.quotes, clientKey: reopened.keptDraft.clientKey)
+        XCTAssertEqual(center.drafts.draft(7).text, "Later")
+        let key = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first?.clientKey)
+        XCTAssertEqual(reopened.keptDraft.clientKey, key)
+    }
+
+    /// Opened again and left again before the send comes back unanswered: the second composer has left too, so the
+    /// late return goes to the kept draft with its key, not into a field nobody keeps.
+    func testAQueuedSendLostAfterTheReopenedChatLeftToo() async throws {
+        let center = center()
+        let left = try await queuedSendGoing(center, text: "Later")
+        left.leave()
+        center.keepDraft(7, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
+        let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        center.register(reopened, for: 7)
+        reopened.leave()
+        center.keepDraft(7, text: reopened.draft, quotes: reopened.quotes, clientKey: reopened.keptDraft.clientKey)
+        try await loseTheQueuedSend()
+        try await poll({ center.drafts.draft(7).text == "Later" }, "the kept draft holds it")
+        let key = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first?.clientKey)
+        XCTAssertEqual(center.drafts.draft(7).clientKey, key)
+    }
+
+    /// A files-only queued message that comes back unanswered after the screen was left: its own files are back in
+    /// the draft ahead of the staged ones. Alone it keeps its key; with newer files staged since, the draft is a new
+    /// message and the key goes.
+    func testALateReturnBesideNewerStagedFilesDropsItsKey() throws {
+        for newer in [false, true] {
+            let center = center()
+            XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+            let frozen = try XCTUnwrap(center.drafts.freezeStagedFiles(conversation: 7))
+            if newer { XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7)) }
+            center.drafts.restoreFrozenFiles(frozen.key)
+            let returned = ChatComposerDraft(hasShellFiles: true, frozenFileCount: 1, clientKey: "K")
+            center.keepLateReturn(returned, conversation: 7, from: nil)
+            XCTAssertEqual(center.drafts.draft(7).clientKey, newer ? nil : "K", "newer files staged: \(newer)")
+        }
+    }
+
     func testALateEchoTheOutboxCannotTakeBackIsHonoured() async throws {
         withdrawal = .onItsWay
         let center = center()
@@ -188,6 +288,66 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertTrue(try copy.outgoing().sends.isEmpty)
     }
 
+    /// The provisional bubble's stage across a stall (spec 2026-12-13-phone-live-feedback §5): waiting for the host
+    /// while the turn is stalled, then "picked up" once applied, with the feed still behind — never back to Sending.
+    func testAStalledSendWaitsForTheHostThenIsPickedUpWhileTheFeedIsBehind() async throws {
+        withdrawal = .onItsWay
+        let center = center()
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let (conversation, composer) = center.conversation(ChatRoute(id: 7))
+        composer.draft = "Hello"
+        let send = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let key = try XCTUnwrap(composer.inFlightKey)
+        XCTAssertEqual(center.stage(clientKey: key), .sending)
+        try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
+        sleeper.tick()
+        try await poll({ center.sending.pending[7]?.isStalled == true }, "stalled")
+        XCTAssertEqual(center.stage(clientKey: key), .waitingForHost)
+        let stalled = conversation.feedContext(composer: composer, partActions: ChatPartActions())
+        XCTAssertEqual(stalled.provisional?.turn.text, "Hello", "the phone draws the bubble at once")
+        XCTAssertEqual(stalled.provisional?.caption, "Waiting for your Mac…")
+
+        center.receiveApplied(applied(1, .chatTurn, [
+            "user_message_id": .integer(41), "assistant_message_id": .integer(42), "turn_id": .string("t-1")
+        ]))
+        await send.value
+        XCTAssertEqual(center.sending.pending[7]?.isApplied, true, "applied; the feed has not got message 41 yet")
+        XCTAssertEqual(composer.provisional?.userMessageID, 41)
+        XCTAssertEqual(center.stage(clientKey: key), .received, "the outbox row is gone, the stage stays picked up")
+        let applied = conversation.feedContext(composer: composer, partActions: ChatPartActions())
+        XCTAssertEqual(applied.provisional?.caption, ChatProvisionalTurn.receivedLine)
+    }
+
+    /// A first send stalls before its conversation exists (`chat_new`, no id, no Send hold): the bubble still says
+    /// it waits for the host.
+    func testAStalledFirstSendWaitsForTheHost() async throws {
+        withdrawal = .onItsWay
+        let center = center()
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let (conversation, composer) = center.conversation(.new)
+        composer.draft = "Hello"
+        let send = Task { await composer.send() }
+        try await poll({ !((try? self.recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+        let key = try XCTUnwrap(composer.inFlightKey)
+        try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
+        sleeper.tick()
+        try await poll({ center.sending.pending[0]?.isStalled == true }, "stalled")
+        XCTAssertNil(conversation.conversationID, "no conversation yet")
+        XCTAssertEqual(center.stage(clientKey: key), .waitingForHost)
+        XCTAssertEqual(conversation.feedContext(composer: composer, partActions: ChatPartActions()).provisional?.caption,
+                       "Waiting for your Mac…")
+        center.receiveApplied(applied(1, .chatNew, ["conversation_id": .integer(88)]))
+        try await poll({ conversation.conversationID == 88 }, "created")
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "its turn goes into the new chat")
+        center.receiveApplied(applied(2, .chatTurn, [
+            "user_message_id": .integer(41), "assistant_message_id": .integer(42), "turn_id": .string("t-1")
+        ]))
+        let sent = await send.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(center.stage(clientKey: key), .received)
+    }
+
     func testRecoveryFindsAQueuedTurnTheKeptSendNeverHeardOf() async throws {
         try copy.saveOutgoing(ChatOutgoingSend(
             clientKey: "k1", conversationID: 7, mode: "send", messageID: nil, text: "Hi there", draftText: "Hi there", quotes: [],
@@ -202,6 +362,8 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertEqual(center.sending.pending[7]?.text, "Hi there")
         XCTAssertEqual(center.hold(7, composerSending: false, host: .mac), "Waiting for your Mac…", "shown, and Send held")
         XCTAssertEqual(try copy.outgoing().sends.first?.turnActionID, "turn-9")
+        XCTAssertEqual(center.stage(clientKey: "k1"), .waitingForHost, "a recovered send waits for the host")
+        XCTAssertEqual(center.stage(clientKey: "other"), .sending)
 
         try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
         sleeper.tick()

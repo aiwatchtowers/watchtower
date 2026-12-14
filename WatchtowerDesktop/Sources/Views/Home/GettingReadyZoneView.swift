@@ -94,8 +94,8 @@ struct GettingReadyZoneView: View {
         return Set(concerned.prefix(1).map(\.feature))
     }
 
-    /// "Connect Jira to get Workload, Blockers, Project Map and Releases":
-    /// the tabs the row's features fill, each named once.
+    /// "Connect Slack to get Digests and Track my threads": the tabs the
+    /// row's features fill, each named once.
     static func connectLine(_ row: GettingReadySourceRow) -> String {
         var titles: [String] = []
         for feature in row.features {
@@ -106,11 +106,13 @@ struct GettingReadyZoneView: View {
         return GettingReadyPolicy.connectLine(source: row.source, tabTitles: titles)
     }
 
-    /// Jira fills four tabs; an Inbox feature names its Inbox entry ("Your
-    /// day" for the brief and the plan); every other feature its Open's tab.
+    /// Jira has no tab of its own (its Open lands on Connections), so it
+    /// names where its issues show up; an Inbox feature names its Inbox entry
+    /// ("Your day" for the brief and the plan); every other feature its
+    /// Open's tab.
     private static func featureTabTitles(for feature: ReadinessFeature) -> [String] {
         if feature == .jira {
-            return [SidebarDestination.workload, .blockers, .projectMap, .releases].map(\.title)
+            return ["its issues in Catch Up, the Inbox and Chats"]
         }
         switch InboxRoute.forFeature(feature, today: "")?.entry {
         case .card?: return ["Your day"]

@@ -255,7 +255,7 @@ func TestChatengine_RoutingCatalogCarriesPairCapsAndStatus(t *testing.T) {
 	require.NotNil(t, claude)
 	require.NotNil(t, codex)
 	assert.Equal(t, RoutingProvider{ID: "claude", DisplayName: "Claude", ReservePeer: "codex", Images: true, PDFs: true,
-		ReadFolder: true, ClaudeAI: true}, *claude)
+		ReadFolder: true, ClaudeAI: true, ChatGate: true}, *claude)
 	assert.Equal(t, RoutingProvider{ID: "codex", DisplayName: "Codex", ReservePeer: "claude", Images: true,
 		ReadFolder: true}, *codex)
 	if ollama := catalogRow(c, "ollama"); ollama != nil {

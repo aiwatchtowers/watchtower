@@ -70,13 +70,15 @@ package struct InboxRowActionsContent: Equatable {
     /// the row cannot make a press the way the card does.
     package enum ActionButton: Equatable, Sendable {
         case approve, reject, edit, openDraft, retry, dismiss
+        /// **View full call** on a chat's built-in call: opens the native card read-only (it takes no edits).
+        case viewCall
 
         /// The press it makes.
         package var press: InboxRowPress {
             switch self {
             case .approve: .approve
             case .reject: .reject
-            case .edit: .edit
+            case .edit, .viewCall: .edit
             case .openDraft: .openDraft
             case .retry: .retry
             case .dismiss: .dismiss

@@ -20,7 +20,8 @@ enum TuneText {
         switch tool {
         case "propose_inbox_route": "Route rule"
         case "save_automation": "Automation"
-        default: tool
+        case BuiltinCallProposal.tool: "Built-in call"
+        default: ActionToolCatalog.title(for: tool)
         }
     }
 
@@ -74,8 +75,9 @@ enum InboxTune {
 
 /// The proposals strip above the composer, oldest first: a proposal on the phone's Inbox is its Needs approval card
 /// (`InboxApprovalCard`, so Approve and Decline are `inbox.act` with the Inbox's own rules: `save_automation` says to
-/// open its draft on the Mac, no `permissions` grant says Approve on the Mac); one the Inbox does not hold (decided
-/// on the Mac, or cut by the card limit) shows its status line only.
+/// open its draft on the Mac, no `permissions` grant says Approve on the Mac); a pending one the Inbox does not hold
+/// yet (its `inbox_card` record lags the `tune_feed` one, #2985) is the card the proposal carries; any other (decided
+/// on the Mac, or past the carried cards) shows its status line only.
 enum InboxTuneProposals {
     enum Row: Equatable {
         case card(InboxCard)
@@ -85,8 +87,19 @@ enum InboxTuneProposals {
     @MainActor
     static func rows(_ proposals: [TuneFeed.Proposal], inbox: InboxCenter) -> [Row] {
         proposals.map { proposal in
-            inbox.approvalCard(actionID: proposal.actionID).map(Row.card) ?? .status(TuneText.proposalLine(proposal))
+            (inbox.approvalCard(actionID: proposal.actionID) ?? carried(proposal, inbox: inbox)).map(Row.card)
+                ?? .status(TuneText.proposalLine(proposal))
         }
+    }
+
+    /// The proposal's own card while it is pending and this phone has not decided it.
+    @MainActor
+    private static func carried(_ proposal: TuneFeed.Proposal, inbox: InboxCenter) -> InboxCard? {
+        guard proposal.status == "pending", let card = proposal.carriedCard, !inbox.hidden.isHidden(card: card),
+              !inbox.decidedHere.contains("a\(proposal.actionID)") else {
+            return nil
+        }
+        return card
     }
 }
 
@@ -101,11 +114,7 @@ struct InboxTuneShot {
 /// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
 /// while the Mac is away. A reply that ends after the sheet closed is in the record when it opens again (no push).
 struct InboxTuneSheet: View {
-    private static let style: any ChatUIStyle = PhoneChatStyle()
-
-    @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     let session: InboxTuneSession
     let chats: ChatsCenter
     let inbox: InboxCenter
@@ -113,22 +122,52 @@ struct InboxTuneSheet: View {
 
     var body: some View {
         NavigationStack {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                screen(
-                    gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, center: chats, now: context.date),
-                    inbox: shot?.inbox ?? InboxInputs.current(env, now: context.date)
-                )
-            }
-            .navigationTitle(TuneText.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(TuneText.close) { dismiss() }
+            TuneChatPane(session: session, chats: chats, inbox: inbox, shot: shot)
+                .navigationTitle(TuneText.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(TuneText.close) { dismiss() }
+                    }
                 }
-            }
+        }
+    }
+}
+
+/// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under a session's Watchman status
+/// card (`header`). It marks the session visible while it is on screen.
+struct TuneChatPane<Header: View>: View {
+    private static var style: any ChatUIStyle { PhoneChatStyle() }
+
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.openURL) private var openURL
+    let session: InboxTuneSession
+    let chats: ChatsCenter
+    let inbox: InboxCenter
+    var shot: InboxTuneShot?
+    /// What is drawn under a message: the Watchman chat's OK / Correct… on a decision line; nil draws nothing.
+    var messageAccessory: ((ChatFeed.Message) -> AnyView?)?
+    /// The Watchman chat's composer takes files (the + menu, paste, the pills), as the main chat's; the Inbox Tune
+    /// sheet's takes none (the hub refuses files on any chat but a Watchman goal chat).
+    var takesFiles = false
+    @ViewBuilder var header: () -> Header
+    @State private var attachNotice: String?
+    @State private var capRefused = false
+    @State private var camera = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            screen(
+                gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, center: chats, now: context.date),
+                inbox: shot?.inbox ?? InboxInputs.current(env, now: context.date)
+            )
         }
         .onAppear { session.setVisible(true) }
-        .onDisappear { session.setVisible(false) }
+        .onDisappear {
+            // The camera's full-screen cover only pauses the chat: its queued messages stay queued.
+            guard !camera else { return }
+            session.setVisible(false)
+        }
         .sheet(item: Binding(get: { session.artifact }, set: { session.artifact = $0 })) { artifact in
             NavigationStack {
                 ScrollView {
@@ -144,6 +183,16 @@ struct InboxTuneSheet: View {
 
     @ViewBuilder
     private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
+        // The header is outside the gate: a session's status card and its Progress link stay when the chat is shut.
+        VStack(spacing: 0) {
+            header()
+            content(gateInputs: gateInputs, inbox: inputs)
+        }
+        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
+    }
+
+    @ViewBuilder
+    private func content(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
         Group {
             switch session.content {
             case .chat:
@@ -160,16 +209,16 @@ struct InboxTuneSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
     }
 
     private func chat(_ inputs: InboxInputs) -> some View {
         let conversation = session.conversation
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
-        let context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+        var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+        context.messageAccessory = messageAccessory
         return VStack(spacing: 0) {
             ChatFeedView(messages: conversation.messages, context: context)
-            ForEach([session.notice, tune?.notice].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
+            ForEach([session.notice, tune?.notice, fileLine].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
                 Text(line)
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)
@@ -178,15 +227,62 @@ struct InboxTuneSheet: View {
             proposals(tune?.proposals ?? [], inputs: inputs)
             // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
             let send = { session.send() }
-            ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig, onSend: send)
+            if takesFiles {
+                ChatComposerView(
+                    model: session.composer, field: session.fieldConfig, attachButton: attachButton,
+                    onPasteData: { data, name in stage(data, name) }, shellFiles: draftFiles, onSend: send
+                )
+            } else {
+                ChatComposerView(model: session.composer, field: session.fieldConfig, onSend: send)
+            }
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
+        .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
+        .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
+    }
+
+    // MARK: - Files (the Watchman chat only)
+
+    /// The files staged in the chat's draft. A chat not started yet has no draft to stage into: the + menu waits.
+    private var files: [ComposerAttachment] {
+        guard takesFiles, let id = session.conversation.conversationID else { return [] }
+        return chats.drafts.draft(id).attachments
+    }
+
+    private var attachButton: AnyView {
+        let room = session.conversation.conversationID == nil ? 0 : ChatConversationView.imageRoom(files)
+        return AnyView(ImageAddMenu(remaining: room, allowsFiles: true, cameraShown: $camera) { pick in
+            guard let id = session.conversation.conversationID else { return }
+            ChatConversationView.stage(pick, center: chats, conversation: id).forEach(show)
+        })
+    }
+
+    private var draftFiles: ChatComposerShellFiles? {
+        guard let id = session.conversation.conversationID else { return nil }
+        return ChatConversationView.draftFiles(files, center: chats, conversation: id)
+    }
+
+    private func stage(_ data: Data, _ name: String) -> Bool {
+        guard let id = session.conversation.conversationID else { return false }
+        let notice = ChatConversationView.stageImage(data, name: name, center: chats, conversation: id)
+        show(notice)
+        return notice == nil
+    }
+
+    private func show(_ notice: String?) {
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+    }
+
+    /// A refused pick's line, or "Up to 4 images" while the draft stays full.
+    private var fileLine: String? {
+        attachNotice ?? ChatConversationView.capNotice(refused: capRefused, files: files)
     }
 
     @ViewBuilder
     private func proposals(_ proposals: [TuneFeed.Proposal], inputs: InboxInputs) -> some View {
         let rows = InboxTuneProposals.rows(proposals, inbox: inbox)
+        InboxNoticeLine(center: inbox).padding(.horizontal, Spacing.large)
         if !rows.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -210,38 +306,55 @@ struct InboxTuneSheet: View {
     }
 }
 
-/// The Tune toolbar button of the Inbox's root and folders: shown only when the hub serves Tune and this phone's
-/// grant allows chat, an empty Inbox included. A press makes the sheet's session, which keeps its folder for the
-/// sheet's life.
-struct InboxTuneButton: ViewModifier {
+/// The Tune button of the Inbox's root (in its header row: the root hides the navigation bar) and folders (in the
+/// toolbar, `inboxTuneButton`): shown only when the hub serves Tune and this phone's grant allows chat, an empty
+/// Inbox included. A press makes the sheet's session, which keeps its folder for the sheet's life.
+struct InboxTuneInlineButton: View {
     @Environment(AppEnvironment.self) private var env
     let folderID: Int64?
     @State private var session: InboxTuneSession?
 
-    func body(content: Content) -> some View {
+    var body: some View {
         let replica = env.workbenchReplica.snapshot
         let grant = replica.grant(for: env.linkedDevice?.deviceID)
-        let shows = folderID != nil && InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant)
-        content
-            .toolbar {
-                if shows, let folderID {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
-                        } label: {
-                            Label(TuneText.button, systemImage: "slider.horizontal.3")
-                        }
-                    }
+        // The sheet hangs off a container that stays, so a grant or folder change while it is open does not close it.
+        ZStack {
+            if InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant), let folderID {
+                Button {
+                    session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
+                } label: {
+                    Label(TuneText.button, systemImage: "slider.horizontal.3")
                 }
+                .frame(minHeight: PhoneMetrics.minTouch)
             }
-            .sheet(item: $session) { session in
-                InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
+        }
+        .sheet(item: $session) { session in
+            InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
+        }
+    }
+}
+
+/// The Tune toolbar button of a pushed folder screen (`InboxTuneInlineButton` in the toolbar).
+struct InboxTuneButton: ViewModifier {
+    let folderID: Int64?
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                InboxTuneInlineButton(folderID: folderID)
             }
+        }
     }
 }
 
 extension View {
     func inboxTuneButton(folderID: Int64?) -> some View {
         modifier(InboxTuneButton(folderID: folderID))
+    }
+}
+
+extension TuneChatPane where Header == EmptyView {
+    init(session: InboxTuneSession, chats: ChatsCenter, inbox: InboxCenter, shot: InboxTuneShot?) {
+        self.init(session: session, chats: chats, inbox: inbox, shot: shot, messageAccessory: nil) { EmptyView() }
     }
 }

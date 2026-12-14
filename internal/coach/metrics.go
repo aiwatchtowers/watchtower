@@ -23,6 +23,22 @@ type Value struct {
 	Known bool
 }
 
+// ptr is v's value, nil when not known.
+func (v Value) ptr() *float64 {
+	if !v.Known {
+		return nil
+	}
+	return &v.V
+}
+
+// n is v's N, 0 when not known.
+func (v Value) n() int {
+	if !v.Known {
+		return 0
+	}
+	return v.N
+}
+
 // Metrics are the four coach metrics (plus the two review counts) over one
 // period. Sessions is how many agent sessions the period covers.
 type Metrics struct {
@@ -33,6 +49,7 @@ type Metrics struct {
 	SpecFindings   Value // findings per first-round spec review
 	ReviewComments Value // comments per first-round diff review
 	Sessions       int
+	Signals        agentreport.SignalCounts // the coach v2 signal counts, summed over the workbenches
 }
 
 func ratio(num, den float64, n int) Value {
@@ -74,6 +91,7 @@ func Measure(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, until tim
 		ownerMS += float64(ov.Time.OwnerMS)
 		activeMS += float64(ov.Time.ActiveMS)
 		m.Sessions += ov.Totals.Sessions
+		m.Signals.Add(ov.Signals)
 	}
 	m.Corrections = ratio(corrections, float64(tasks), tasks)
 	m.TaskHours = ratio(agentMS/3.6e6, float64(tasks), tasks)
@@ -107,6 +125,26 @@ func (m Metrics) Of(metric string) Value {
 		return m.SpecFindings
 	}
 	return Value{}
+}
+
+// OfSignal returns the value of a proposal's signal: a counted signal's rate
+// per session of its window (Signals.Per, Known only with some),
+// owner_wait the OwnerLoop share and spec_findings the SpecFindings rate.
+// none, an unknown id or an arg the id does not take is not known.
+func (m Metrics) OfSignal(id, arg string) Value {
+	if !agentreport.ValidSignal(id, arg) {
+		return Value{}
+	}
+	switch id {
+	case agentreport.SignalNone:
+		return Value{}
+	case agentreport.SignalOwnerWait:
+		return m.OwnerLoop
+	case agentreport.SignalSpecFindings:
+		return m.SpecFindings
+	}
+	n := m.Signals.Per(id)
+	return ratio(float64(m.Signals.Count(id, arg)), float64(n), n)
 }
 
 // AgentFor names the agent whose sessions measure a proposal of destination,

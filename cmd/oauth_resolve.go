@@ -336,7 +336,7 @@ var errGmailNeedsOwnProject = errors.New("gmail needs your company's or your own
 // credentials file or a bundle that names it). A flavoured build's baked
 // client is its company's app, and a development build bakes none.
 func googleOnSharedClient(clientID string) bool {
-	return BuildFlavor == "" && calendar.DefaultGoogleClientID != "" && clientID == calendar.DefaultGoogleClientID
+	return publicBuild() && calendar.DefaultGoogleClientID != "" && clientID == calendar.DefaultGoogleClientID
 }
 
 // googleScopesFor returns the OAuth scopes to request through clientID for

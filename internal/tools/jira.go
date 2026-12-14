@@ -252,7 +252,7 @@ func NewCreateJiraIssue(factory JiraClientFactory) *Tool {
 		Access:      AccessWrite,
 		External:    true,
 		// "reaction": the seeded :ticket: reaction command proposes it.
-		Surfaces: []string{"main", "target", "reaction", AutomationSurface},
+		Surfaces: append(AllChatSurfaces(), "reaction", AutomationSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a createJiraIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {

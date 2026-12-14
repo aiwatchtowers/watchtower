@@ -13,7 +13,7 @@ enum ProviderCapabilitiesShotFixtures {
     /// what it lacks, and the paperclip disabled with its reason.
     static func ollamaComposer() -> AnyView {
         let caps = ProviderCapabilities(tools: "watchtower+quick_connections", toolEvents: true, textStream: "token",
-                                        usage: "totals", turnCap: "native")
+                                        usage: "totals", turnCap: "native", chatGate: false, chatGateKnown: true)
         let presentation = ChatRoutingPresentation(
             pair: nil, automatic: true, actualProvider: "ollama", actualModel: "llama3.1", reason: nil,
             health: nil, busy: false, actualDisplayName: "Ollama / Local", capabilities: caps.chatCaps)

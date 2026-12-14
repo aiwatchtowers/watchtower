@@ -1,7 +1,7 @@
 import Observation
 import SwiftUI
 
-/// A screen pushed on the Calendar tab's stack.
+/// A calendar screen: pushed on the Apps stack from the agenda, and on the Inbox stack from the next-meeting row.
 enum CalendarRoute: Hashable {
     case event(String)
     case recordings
@@ -9,24 +9,33 @@ enum CalendarRoute: Hashable {
     case recap(Int)
 }
 
-/// Settings → Towers → one hub's screen, pushed on Now's stack (the Chats tab's Switch to Relay…).
+/// Settings → Towers → one hub's screen, pushed on the Apps stack (the Chats tab's Switch to Relay…).
 struct MacDetailRoute: Hashable {
     let hubID: String
 }
 
-/// The selected tab and the Calendar stack, owned by `AppEnvironment` so a
+/// An Apps tile's screen, pushed on the Apps stack (three tabs spec §3), in the tiles' order.
+enum AppsRoute: Hashable, CaseIterable {
+    case calendar, recordings, macs, settings, usage
+}
+
+/// The Usage screen pushed on the Inbox stack from the usage line (the Apps tile pushes `AppsRoute.usage`).
+struct UsageRoute: Hashable {}
+
+/// The selected tab and each tab's stack, owned by `AppEnvironment` so a
 /// screen outside the tab (the recorder's "See recordings") can route.
 @MainActor
 @Observable
 final class AppNavigation {
-    var tab: RootTabView.Tab = .now
-    var calendarPath: [CalendarRoute] = []
+    /// The tab at launch: the Inbox. Nothing persists it.
+    var tab: RootTabView.Tab = .inbox
     /// The Chats tab's stack: a conversation, a new chat.
     var chatsPath: [ChatRoute] = []
-    /// The Inbox tab's stack: a folder, a card, a row's detail.
-    var inboxPath: [InboxRoute] = []
-    /// Now's stack, so another tab can open Settings on it.
-    var nowPath = NavigationPath()
+    /// The Inbox tab's stack: its own screens (`InboxRoute`: a folder, a card, a row's detail, Not delivered) and
+    /// the ones Now's stack pushed (`NowStackScreen`: an ask, a session, an event, a recap).
+    var inboxPath = NavigationPath()
+    /// The Apps tab's stack: a tile's screen (`AppsRoute`) and what it pushes.
+    var appsPath = NavigationPath()
     /// The Workbench tab's stack: a tapped alert pushes its screen here.
     /// Once it is shallower than the alert's screen, that screen is gone for good: a different screen later at the
     /// same depth must not stand in for it.
@@ -43,11 +52,31 @@ final class AppNavigation {
     private(set) var visibleAlertScreen: AlertDestination?
 
     /// The alert screen on top: the visible workchat or ask form, else the screen the last alert tap pushed while it
-    /// is still the top of the Workbench tab.
+    /// is still the top of the Workbench tab. A session screen on top that is not an alert screen (the Watchman chat,
+    /// no permission card) is not one, even when an alert tap pushed it.
     var alertOnScreen: AlertDestination? {
         if let visibleAlertScreen { return visibleAlertScreen }
+        guard visibleSessionScreen == nil else { return nil }
         guard tab == .workbench, let openedAlert, workbenchPath.count == openedAlert.depth else { return nil }
         return openedAlert.destination
+    }
+
+    /// The session screen on top, in either mode (workchat or Watchman chat), however it was opened. Unlike
+    /// `visibleAlertScreen` it does not quiet the session's alerts: the Watchman chat draws no permission card, so a
+    /// permission request for it still needs its banner. The workbench list reads it so it does not push the same
+    /// session a second time (`WorkbenchView.opensForClose`).
+    private(set) var visibleSessionScreen: AlertDestination?
+
+    /// The session screen on top for the close double-push guard: the one that says so, else the alert screen.
+    var sessionScreenOnTop: AlertDestination? { visibleSessionScreen ?? alertOnScreen }
+
+    func sessionScreenAppeared(_ screen: AlertDestination) {
+        visibleSessionScreen = screen
+    }
+
+    /// Clears only its own screen, as `screenDisappeared`.
+    func sessionScreenDisappeared(_ screen: AlertDestination) {
+        if visibleSessionScreen == screen { visibleSessionScreen = nil }
     }
 
     func screenAppeared(_ screen: AlertDestination) {
@@ -82,33 +111,33 @@ final class AppNavigation {
         chatsPath = [ChatRoute(id: id, messageID: messageID)]
     }
 
-    /// Now's stack at Settings → Towers, then this hub's screen when `detail` (`MacsView.opensDetail`): the
-    /// Chats tab's Switch to Relay… (mockup 1e).
+    /// The Apps stack at Settings → Towers, then this hub's screen when `detail` (`MacsView.opensDetail`): the
+    /// Chats tab's Switch to Relay… (mockup 1e), a refused Mac's row in the Inbox.
     func showTowerSettings(hubID: String, detail: Bool) {
-        tab = .now
+        tab = .apps
         var path = NavigationPath()
-        path.append(NowRoute.settings)
-        path.append(NowRoute.macs)
+        path.append(AppsRoute.settings)
+        path.append(AppsRoute.macs)
         if detail { path.append(MacDetailRoute(hubID: hubID)) }
-        nowPath = path
+        appsPath = path
     }
 
-    /// The Calendar tab with the Recordings list on top: one list, never a
+    /// The Apps tab with the Recordings list on top: one list, never a
     /// stack of them.
     func showRecordings() {
-        tab = .calendar
-        calendarPath = [.recordings]
+        tab = .apps
+        appsPath = NavigationPath([AppsRoute.recordings])
     }
 
     /// Every stack this object owns back at its root, the tab kept: a hub
     /// switch (multi-hub spec §5.6), which also rebuilds the tab tree.
     func resetStacks() {
-        calendarPath = []
         chatsPath = []
-        inboxPath = []
-        nowPath = NavigationPath()
+        inboxPath = NavigationPath()
+        appsPath = NavigationPath()
         workbenchPath = NavigationPath()
         openedAlert = nil
         visibleAlertScreen = nil
+        visibleSessionScreen = nil
     }
 }

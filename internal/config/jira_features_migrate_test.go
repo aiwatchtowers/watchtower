@@ -25,9 +25,9 @@ jira:
     awaitingmyinput: false
     whoping: false
     trackjiralinking: false
-    teamworkload: true
+    teamworkload: false
     blockermap: false
-    iterationprogress: false
+    iterationprogress: true
     epicprogress: false
     writebacksuggestions: false
     releasedashboard: false
@@ -97,7 +97,7 @@ func TestMigrateJiraFeatureKeys_CarriesEnablesAndDropsArtifactFalses(t *testing.
 	assert.True(t, repaired, "a config carrying squashed keys is a repair")
 
 	// The two enables in the fixture; everything else in it is an artifact false.
-	carried := map[string]bool{"my_issues_in_briefing": true, "team_workload": true}
+	carried := map[string]bool{"my_issues_in_briefing": true, "iteration_progress": true}
 
 	v := rawConfig(t, p)
 	for squashed, long := range squashedJiraFeatureKeys {
@@ -111,10 +111,11 @@ func TestMigrateJiraFeatureKeys_CarriesEnablesAndDropsArtifactFalses(t *testing.
 		}
 	}
 
-	// The retired who_ping / write_back_suggestions toggles are not in the
+	// The retired who_ping / write_back_suggestions / team_workload /
+	// blocker_map / release_dashboard toggles are not in the
 	// table, so their squashed keys are left in place — inert, as
 	// TestLoad_RetiredJiraFeatureKeysAreInert pins.
-	for _, retired := range []string{"whoping", "writebacksuggestions"} {
+	for _, retired := range []string{"whoping", "writebacksuggestions", "teamworkload", "blockermap", "releasedashboard"} {
 		assert.True(t, v.IsSet("jira.features."+retired), "the retired key %q is left untouched", retired)
 	}
 
@@ -124,11 +125,11 @@ func TestMigrateJiraFeatureKeys_CarriesEnablesAndDropsArtifactFalses(t *testing.
 	require.NoError(t, err)
 	ic := DefaultJiraFeatures(DefaultJiraFeaturesRole)
 	assert.True(t, cfg.Jira.Features.MyIssuesInBriefing, "the owner's enable must survive")
-	assert.True(t, cfg.Jira.Features.TeamWorkload, "the owner's enable must survive")
+	assert.True(t, cfg.Jira.Features.IterationProgress, "the owner's enable must survive")
 	assert.Equal(t, ic.AwaitingMyInput, cfg.Jira.Features.AwaitingMyInput,
 		"an artifact false must fall through to the role default, not freeze off")
 	assert.True(t, ic.AwaitingMyInput, "fixture check: awaiting_my_input is ON in the IC baseline")
-	assert.False(t, cfg.Jira.Features.BlockerMap, "a flag off in the baseline stays off")
+	assert.False(t, cfg.Jira.Features.WithoutJiraDetection, "a flag off in the baseline stays off")
 
 	assert.True(t, v.IsSet(JiraFeaturesMigratedKey), "the marker must be stamped")
 	assert.True(t, v.GetBool("jira.enabled"), "unrelated jira keys must survive")
@@ -146,11 +147,11 @@ func TestMigrateJiraFeatureKeys_ExplicitSnakeKeyWins(t *testing.T) {
 	content := "active_workspace: test\n" +
 		"jira:\n" +
 		"  features:\n" +
-		"    team_workload: false\n" +
-		"    teamworkload: true\n" +
+		"    iteration_progress: false\n" +
+		"    iterationprogress: true\n" +
 		"    epic_progress: true\n" +
 		"    epicprogress: false\n" +
-		"    blockermap: true\n"
+		"    withoutjiradetection: true\n"
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
 
 	repaired, err := MigrateJiraFeatureKeys(p)
@@ -159,12 +160,12 @@ func TestMigrateJiraFeatureKeys_ExplicitSnakeKeyWins(t *testing.T) {
 
 	cfg, err := Load(p)
 	require.NoError(t, err)
-	assert.False(t, cfg.Jira.Features.TeamWorkload, "an explicit readable false must win over a squashed true")
+	assert.False(t, cfg.Jira.Features.IterationProgress, "an explicit readable false must win over a squashed true")
 	assert.True(t, cfg.Jira.Features.EpicProgress, "an explicit readable true must survive a squashed false")
-	assert.True(t, cfg.Jira.Features.BlockerMap, "a squashed true with no readable counterpart is carried over")
+	assert.True(t, cfg.Jira.Features.WithoutJiraDetection, "a squashed true with no readable counterpart is carried over")
 
 	v := rawConfig(t, p)
-	for _, squashed := range []string{"teamworkload", "epicprogress", "blockermap"} {
+	for _, squashed := range []string{"iterationprogress", "epicprogress", "withoutjiradetection"} {
 		assert.False(t, v.IsSet("jira.features."+squashed), "the squashed key %q is removed either way", squashed)
 	}
 }
@@ -221,7 +222,7 @@ func TestMigrateJiraFeatureKeys_PreservesCommentsAndWorkspaceCasing(t *testing.T
 		"    slack_token: xoxb-test\n" +
 		"jira:\n" +
 		"  features:\n" +
-		"    teamworkload: true\n"
+		"    iterationprogress: true\n"
 	require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
 
 	repaired, err := MigrateJiraFeatureKeys(p)
@@ -233,8 +234,8 @@ func TestMigrateJiraFeatureKeys_PreservesCommentsAndWorkspaceCasing(t *testing.T
 	assert.Contains(t, string(after), "# Watchtower configuration", "comments must survive the repair")
 	assert.Contains(t, string(after), "MyTeam:", "the workspace key's casing must survive the repair")
 	assert.NotContains(t, string(after), "myteam:", "the repair must not introduce a lowercased duplicate key")
-	assert.Contains(t, string(after), "team_workload: true", "the value must land under the readable key")
-	assert.NotContains(t, string(after), "teamworkload: true", "the dead key must be gone")
+	assert.Contains(t, string(after), "iteration_progress: true", "the value must land under the readable key")
+	assert.NotContains(t, string(after), "iterationprogress: true", "the dead key must be gone")
 }
 
 // TestSquashedJiraFeatureKeys_MatchStruct derives both halves of the table
@@ -269,11 +270,11 @@ func TestPatchConfigYAML_DeleteWinsOverSet(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, []byte("active_workspace: test\n"), 0o600))
 
 	require.NoError(t, patchConfigYAMLLocked(p,
-		map[string]bool{"jira.features.team_workload": true},
-		[]string{"jira.features.team_workload"}))
+		map[string]bool{"jira.features.iteration_progress": true},
+		[]string{"jira.features.iteration_progress"}))
 
 	v := rawConfig(t, p)
-	assert.False(t, v.IsSet("jira.features.team_workload"), "a key named by both must end up absent")
+	assert.False(t, v.IsSet("jira.features.iteration_progress"), "a key named by both must end up absent")
 }
 
 // TestDeleteYAMLPath_AbsentKeyIsNoOp pins the helper's degenerate branches:

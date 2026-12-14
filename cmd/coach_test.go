@@ -217,7 +217,8 @@ func TestCoachProposals_JSONKeysPinned(t *testing.T) {
 	assert.ElementsMatch(t, []string{"id", "title", "why", "destination", "workbench_id", "prompt_id", "kind",
 		"metric", "before", "after", "evidence", "sources", "status", "created_at", "decided_at", "baseline",
 		"verdict", "verdict_value", "verdict_at", "reverts_id", "budget", "origin", "skill", "conversation_id",
-		"written_branch", "measure_from", "pr_url", "revert_pr_url"}, got)
+		"written_branch", "measure_from", "pr_url", "revert_pr_url", "signal", "signal_arg", "signal_label",
+		"context_baseline", "context_value"}, got)
 	assert.JSONEq(t, `[{"kind":"session","ref":"s1"}]`, string(items[0]["evidence"]))
 	assert.Equal(t, `""`, string(items[0]["written_branch"]))
 	assert.Equal(t, "null", string(items[0]["measure_from"]))
@@ -489,7 +490,7 @@ func TestCoachRun_DryRunWritesNothing(t *testing.T) {
 		refs = append(refs, fmt.Sprintf("%q", fmt.Sprintf("ask:%d#%s", ask, key)))
 	}
 	gen := &scriptedGen{out: `{"proposals":[{"title":"Rollback paths","why":"Three specs lacked one.","destination":"chat","workbench_id":0,"prompt_id":"",` +
-		`"kind":"add","find":"","replace":"Always state a rollback path.","metric":"review_findings","evidence":[` + strings.Join(refs, ",") + `]}]}`}
+		`"kind":"add","find":"","replace":"Always state a rollback path.","metric":"review_findings","signal":"spec_findings","evidence":[` + strings.Join(refs, ",") + `]}]}`}
 	prev := coachGeneratorFactory
 	coachGeneratorFactory = func(*config.Config) digest.Generator { return gen }
 	t.Cleanup(func() { coachGeneratorFactory = prev })
@@ -891,7 +892,7 @@ func TestCoachProposals_FolderBranch(t *testing.T) {
 
 	gitIn("switch", "-q", "-c", "topic/x")
 	accepted := insertRepoProposal(t, d, wb, "repo4")
-	require.NoError(t, d.MarkCoachAccepted(accepted, "Run tests.\n", "main", "", nil, 0, time.Now()))
+	require.NoError(t, d.MarkCoachAccepted(accepted, "Run tests.\n", "main", "", db.CoachBaseline{}, time.Now()))
 	open1 := insertRepoProposal(t, d, wb, "repo1")
 	open2, err := d.InsertChatCoachProposal(db.CoachProposal{Fingerprint: "repo2", Kind: "add",
 		Destination: coach.DestRepoAgentsMD, WorkbenchID: wb, Title: "Lint", Why: "Asked.",
@@ -935,4 +936,64 @@ func TestCoachProposals_FolderBranch(t *testing.T) {
 	items = coachProposalItems(t)
 	assert.JSONEq(t, `""`, string(coachItemByID(t, items, inPlain)["folder_branch"]))
 	assert.Equal(t, 1, reads, "only the live folder is read")
+}
+
+func TestCoachList_JSONCarriesSignal(t *testing.T) {
+	d := coachSetup(t)
+	now := time.Now()
+	id, err := d.InsertCoachProposal(db.CoachProposal{Fingerprint: "fp-v2", Kind: "add", Destination: "session",
+		Title: "Run tests once", Why: "w", Metric: "task_cost", AfterText: "Run tests once.",
+		Signal: "repeat_runs", Evidence: []db.CoachEvidence{{Kind: "session", Ref: "s1"}}, Sources: 3}, now)
+	require.NoError(t, err)
+	base, ctx := 0.4, 3.5
+	require.NoError(t, d.MarkCoachAccepted(id, "Run tests once.", "", "", db.CoachBaseline{Value: &base, N: 4, Context: &ctx}, now))
+	oldID := insertCoachProposal(t, d, "fp-old", "Be brief.")
+
+	out, err := runCoach(t, "", "proposals", "--status", "all", "--json")
+	require.NoError(t, err)
+	var items []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(coachJSONObject(t, out)["proposals"], &items))
+	require.Len(t, items, 2)
+	byID := map[string]map[string]json.RawMessage{}
+	for _, it := range items {
+		byID[string(it["id"])] = it
+	}
+	v2 := byID[strconv.FormatInt(id, 10)]
+	require.NotNil(t, v2)
+	assert.Equal(t, `"repeat_runs"`, string(v2["signal"]))
+	assert.Equal(t, `"repeat build/test runs per session"`, string(v2["signal_label"]))
+	assert.Equal(t, `""`, string(v2["signal_arg"]))
+	assert.Equal(t, "3.5", string(v2["context_baseline"]))
+	assert.Equal(t, "null", string(v2["context_value"]))
+	old := byID[strconv.FormatInt(oldID, 10)]
+	require.NotNil(t, old)
+	assert.Equal(t, `""`, string(old["signal"]))
+	assert.Equal(t, `""`, string(old["signal_label"]))
+	assert.Equal(t, "null", string(old["context_baseline"]))
+}
+
+func TestCoachList_TextShowsSignal(t *testing.T) {
+	d := coachSetup(t)
+	_, err := d.InsertCoachProposal(db.CoachProposal{Fingerprint: "fp-v2", Kind: "add", Destination: "session",
+		Title: "Run tests once", Why: "w", Metric: "task_cost", AfterText: "Run tests once.",
+		Signal: "repeat_runs", Evidence: []db.CoachEvidence{{Kind: "session", Ref: "s1"}}, Sources: 3}, time.Now())
+	require.NoError(t, err)
+	insertCoachProposal(t, d, "fp-old", "Be brief.")
+
+	out, err := runCoach(t, "", "proposals")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(out, "  signal: "), "a pre-v2 row has no signal line")
+	assert.Contains(t, out, "  signal: repeat build/test runs per session\n")
+}
+
+func TestCoachList_TextShowsNotMeasured(t *testing.T) {
+	d := coachSetup(t)
+	now := time.Now()
+	id := insertCoachProposal(t, d, "fp-nm", "Be brief.")
+	require.NoError(t, d.DecideCoachProposal(id, "open", "accepted", now))
+	require.NoError(t, d.SetCoachVerdict(id, "not_measured", nil, nil, now))
+
+	out, err := runCoach(t, "", "proposals", "--status", "accepted")
+	require.NoError(t, err)
+	assert.Contains(t, out, "not measured")
 }

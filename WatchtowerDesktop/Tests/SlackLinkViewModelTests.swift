@@ -169,13 +169,4 @@ final class SlackLinkViewModelTests: XCTestCase {
         XCTAssertTrue(InboxItem(row: ["id": 3]).mentionList.isEmpty)
         XCTAssertFalse(InboxItem(row: ["id": 3]).isAccumulated)
     }
-
-    func testWhoToPingUserLinkResolvesSecondAccountTeam() {
-        let links = SlackLinkResolver(teamIDByAccount: [1: "T001", 2: "T999"], fallbackTeamID: "T001")
-        XCTAssertEqual(WhoToPingView.slackUserURL("2:U042", links: links)?.absoluteString,
-                       "slack://user?team=T999&id=U042")
-        // Resolver not loaded yet: still no namespaced id on the wire.
-        XCTAssertEqual(WhoToPingView.slackUserURL("2:U042", links: nil)?.absoluteString,
-                       "slack://user?id=U042")
-    }
 }

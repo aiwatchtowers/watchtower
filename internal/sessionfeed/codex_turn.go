@@ -23,6 +23,8 @@ type CodexTurn struct {
 	// error (Codex has no StopFailure hook, and its Stop does not fire on a
 	// failed turn: board #959).
 	Failed bool
+	// TurnID identifies the completion when this rollout records a turn ID.
+	TurnID string
 	// Aborted: the last turn lifecycle event is a turn_aborted (the owner's
 	// Esc): the pull twin of the Interrupt hook.
 	Aborted bool
@@ -62,6 +64,10 @@ func CodexLastTurn(path string) (CodexTurn, error) {
 	if err != nil {
 		return CodexTurn{}, &WatchIssueError{Issue: watchIssueOf(path, err), Err: err}
 	}
+	return codexTurnFromTail(tail), nil
+}
+
+func codexTurnFromTail(tail []byte) CodexTurn {
 	// Only newline-terminated records are committed to a rollout.
 	if last := bytes.LastIndexByte(tail, '\n'); last >= 0 {
 		tail = tail[:last]
@@ -76,8 +82,9 @@ func CodexLastTurn(path string) (CodexTurn, error) {
 			continue
 		}
 		var ev struct {
-			Type  string          `json:"type"`
-			Error json.RawMessage `json:"error"`
+			Type   string          `json:"type"`
+			TurnID string          `json:"turn_id"`
+			Error  json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal(l.Payload, &ev) != nil {
 			continue
@@ -89,12 +96,15 @@ func CodexLastTurn(path string) (CodexTurn, error) {
 			turn = CodexTurn{Aborted: true, At: stampOf(l.Timestamp)}
 		case "task_complete":
 			turn = failedCodexTurn(l.Timestamp, ev.Error)
+			if turn.Failed {
+				turn.TurnID = ev.TurnID
+			}
 		}
 	}
 	if last := lines[len(lines)-1]; len(tail) > 0 && !json.Valid(last) {
 		turn.TailUndecodable = true
 	}
-	return turn, nil
+	return turn
 }
 
 // watchIssueOf classes a read failure of the rollout at path.

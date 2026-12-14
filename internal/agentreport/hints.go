@@ -78,6 +78,11 @@ type Hint struct {
 	EstimateTokens int64      `json:"estimate_tokens"`
 	Evidence       []Evidence `json:"evidence"`
 	MoreEvidence   int        `json:"more_evidence"`
+	// Signal is the coach signal that counts what the hint reports (HintSignal)
+	// and Value its window's rate per session (H4: the owner share); both are
+	// empty on a hint no signal counts and when its signal counted nothing.
+	Signal string  `json:"signal,omitempty"`
+	Value  float64 `json:"value,omitempty"`
 }
 
 // SessionView is what the hints read of one session.
@@ -91,6 +96,9 @@ type SessionView struct {
 }
 
 // HintInput is the period the hints judge; Events are keyed by session uuid.
+// Since and Now bound the coach signals' window [Since, Now) (CountSignals;
+// a zero bound is open), and Signals, when set, are its counts already
+// measured, which give the hints their Value (else Hints counts them).
 // Targets (with their status history) and Now give H1 the targets' windows,
 // as in Tasks. Context feeds C1–C3, Skills S1, Trouble T1–T3. Lang is the
 // language of the sentences.
@@ -103,21 +111,16 @@ type HintInput struct {
 	Tasks    []TaskRow
 	Targets  []db.AgentReportTarget
 	Events   map[string][]agentlogdb.AgentReportEvent
+	Since    time.Time
 	Now      time.Time
+	Signals  *SignalCounts
 }
 
 // Hints runs the rules H1–H7, C1–C3, S1 and T1–T3 over the period and ranks what fired
 // by the estimate: time, then money, then tokens; a hint with no estimate is
 // dropped.
 func Hints(in HintInput) []Hint {
-	sessions := slices.Sorted(maps.Keys(in.Sessions))
-	for sid := range in.Events {
-		if _, ok := in.Sessions[sid]; !ok {
-			sessions = append(sessions, sid)
-		}
-	}
-	slices.Sort(sessions)
-
+	sessions := hintSessions(in)
 	var all []Hint
 	all = append(all, repeatedHeavy(in, sessions)...)
 	all = append(all, slowCheap(in)...)
@@ -135,6 +138,7 @@ func Hints(in HintInput) []Hint {
 	all = append(all, interrupted(in)...)
 
 	out := slices.DeleteFunc(all, func(h Hint) bool { return h.EstimateMS <= 0 && h.EstimateUSD <= 0 && h.EstimateTokens <= 0 })
+	setValues(in, sessions, out)
 	for i := range out {
 		if n := len(out[i].Evidence); n > evidenceMax {
 			out[i].Evidence, out[i].MoreEvidence = out[i].Evidence[:evidenceMax], n-evidenceMax
@@ -148,6 +152,19 @@ func Hints(in HintInput) []Hint {
 		out = []Hint{}
 	}
 	return out
+}
+
+// hintSessions are the period's sessions the hints judge: those with a view
+// and those with events, sorted.
+func hintSessions(in HintInput) []string {
+	sessions := slices.Sorted(maps.Keys(in.Sessions))
+	for sid := range in.Events {
+		if _, ok := in.Sessions[sid]; !ok {
+			sessions = append(sessions, sid)
+		}
+	}
+	slices.Sort(sessions)
+	return sessions
 }
 
 func durMS(e agentlogdb.AgentReportEvent) int64 {
@@ -166,10 +183,33 @@ func short(sid string) string { return sid[:min(len(sid), 8)] }
 // narrowest window holding a run wins) or, outside every window, in one session.
 // One hint sums every verb and scope that qualifies.
 func repeatedHeavy(in HintInput, sessions []string) []Hint {
+	groups, text := repeatGroups(in, sessions)
+	if len(groups) == 0 {
+		return nil
+	}
+	return []Hint{repeatedHint(in.Lang, groups, text)}
+}
+
+// repeatGroups are H1's qualifying scopes and verbs (repeatedScope) with the
+// leaf targets' texts.
+func repeatGroups(in HintInput, sessions []string) ([]scopeRuns, map[int64]string) {
+	runs, text := runGroups(in, sessions, in.Events)
+	var groups []scopeRuns
+	for k, rs := range runs {
+		if sr, ok := repeatedScope(k, rs); ok {
+			groups = append(groups, sr)
+		}
+	}
+	return groups, text
+}
+
+// runGroups are the sessions' build & test runs (from events) grouped by
+// H1's scope and verb, with the leaf targets' texts.
+func runGroups(in HintInput, sessions []string, events map[string][]agentlogdb.AgentReportEvent) (map[runKey][]timedEvent, map[int64]string) {
 	text, wins := leafWindows(in.Targets, in.Now.UTC())
 	runs := map[runKey][]timedEvent{}
 	for _, sid := range sessions {
-		evs := sortEvents(in.Events[sid], func(e agentlogdb.AgentReportEvent) bool { return e.Kind == "tool" })
+		evs := sortEvents(events[sid], func(e agentlogdb.AgentReportEvent) bool { return e.Kind == "tool" })
 		ids := linkedLeaves(evs, wins)
 		for _, e := range evs {
 			if ToolClass(e.Name, e.Target) != ClassBuildTest {
@@ -179,16 +219,7 @@ func repeatedHeavy(in HintInput, sessions []string) []Hint {
 			runs[k] = append(runs[k], e)
 		}
 	}
-	var groups []scopeRuns
-	for k, rs := range runs {
-		if sr, ok := repeatedScope(k, rs); ok {
-			groups = append(groups, sr)
-		}
-	}
-	if len(groups) == 0 {
-		return nil
-	}
-	return []Hint{repeatedHint(in.Lang, groups, text)}
+	return runs, text
 }
 
 // runKey groups H1's runs: a "#<id>" target or a session id, and the verb.
@@ -499,35 +530,9 @@ func ownerShare(in HintInput, sessions []string) []Hint {
 // session: a successful run of that verb breaks the streak, calls of other
 // verbs in between do not. Failures of a class T1 has an action for are T1's.
 func failingLoops(in HintInput, sessions []string) []Hint {
-	type lane struct{ agent, verb string }
 	var out []Hint
 	for _, sid := range sessions {
-		streak := map[lane][]int64{}
-		lost := map[string]int64{}
-		failed := map[string]int{}
-		flush := func(l lane) {
-			if len(streak[l]) >= FailLoop {
-				failed[l.verb] += len(streak[l])
-				for _, ms := range streak[l] {
-					lost[l.verb] += ms
-				}
-			}
-			delete(streak, l)
-		}
-		for _, e := range sortEvents(in.Events[sid], func(e agentlogdb.AgentReportEvent) bool { return e.Kind == "tool" }) {
-			if _, ok := t1Actions[e.ErrorClass]; ok && e.Outcome == "error" {
-				continue // T1's
-			}
-			l := lane{e.AgentID, verb(e.AgentReportEvent)}
-			if e.Outcome == "error" {
-				streak[l] = append(streak[l], durMS(e.AgentReportEvent))
-				continue
-			}
-			flush(l)
-		}
-		for l := range streak {
-			flush(l)
-		}
+		failed, lost := failStreaks(in.Events[sid], nil)
 		for _, v := range slices.Sorted(maps.Keys(failed)) {
 			l := in.Lang
 			out = append(out, Hint{ID: "H5", EstimateMS: lost[v], Action: l.f("h5.action"),
@@ -540,6 +545,41 @@ func failingLoops(in HintInput, sessions []string) []Hint {
 		}
 	}
 	return out
+}
+
+// failStreaks are a session's H5 streaks: per verb, the failures in streaks
+// of FailLoop+ and their time. The streaks are found over every event; keep,
+// when set, picks which of their failures count (by time).
+func failStreaks(evs []agentlogdb.AgentReportEvent, keep func(time.Time) bool) (failed map[string]int, lost map[string]int64) {
+	type lane struct{ agent, verb string }
+	streak := map[lane][]timedEvent{}
+	failed, lost = map[string]int{}, map[string]int64{}
+	flush := func(l lane) {
+		if len(streak[l]) >= FailLoop {
+			for _, e := range streak[l] {
+				if keep == nil || keep(e.at) {
+					failed[l.verb]++
+					lost[l.verb] += durMS(e.AgentReportEvent)
+				}
+			}
+		}
+		delete(streak, l)
+	}
+	for _, e := range sortEvents(evs, func(e agentlogdb.AgentReportEvent) bool { return e.Kind == "tool" }) {
+		if _, ok := t1Actions[e.ErrorClass]; ok && e.Outcome == "error" {
+			continue // T1's
+		}
+		l := lane{e.AgentID, verb(e.AgentReportEvent)}
+		if e.Outcome == "error" {
+			streak[l] = append(streak[l], e)
+			continue
+		}
+		flush(l)
+	}
+	for l := range streak {
+		flush(l)
+	}
+	return failed, lost
 }
 
 // H6: sessions whose cache read share is under CacheShareMin with over

@@ -117,7 +117,7 @@ enum AutomationEditorChatSurface {
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: draftContextType, contextID: contextID, conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: tools ? .actionsWithoutContext(surface: surface) : .draftOnly,
+            toolAccess: tools ? .actionsWithoutContext(surface: surface, workbenchID: workbench?.id) : .draftOnly,
             ownerInstructions: true,
             systemPrompt: { systemPrompt(context: context, tools: tools, skillsDir: skillsDir) },
             turnPrompt: { input in

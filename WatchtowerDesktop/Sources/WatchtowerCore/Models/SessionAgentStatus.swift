@@ -181,10 +181,11 @@ package struct SessionAgentStatus: Equatable, Sendable {
     package let workbenchID: Int64?
     package let workbenchName: String?
     package let title: String
-    package let state: SessionSwitcherPresentation.State
+    package private(set) var state: SessionSwitcherPresentation.State
     /// The trusted hook state's `agent_state_at`; nil when no hook state is
     /// trusted (not live, or none written during this run).
-    package let at: String?
+    package private(set) var at: String?
+    package private(set) var permissionPromptOnScreen = false
     /// The row holds the current run's mark and no state: a stamp of this
     /// run that the SessionStart hook writes only for a folder with the
     /// session state hooks (Go `MarkTerminalAgentRun`, board #396) — the
@@ -362,6 +363,28 @@ package struct SessionAgentStatus: Equatable, Sendable {
         guard let at else { return !runMarked }
         guard let startedAt, let stamp = Self.parseStamp(at) else { return false }
         return stamp >= startedAt
+    }
+
+    /// The host reports the visible permission dialog even when no hook changed.
+    /// Its report carries no timestamp for the new state.
+    package func showingCodexPrompt(_ open: Bool) -> Self {
+        guard state.live else { return self }
+        var shown = self
+        shown.permissionPromptOnScreen = open
+        let kind: SessionSwitcherPresentation.State.Kind
+        if open {
+            guard state.kind != .needsApproval else { return shown }
+            kind = .needsApproval
+        } else {
+            guard state.kind == .needsApproval else { return self }
+            kind = .working
+        }
+        shown.at = nil
+        shown.state = .init(
+            kind: kind, live: true, openAsks: state.openAsks, oldestAskID: state.oldestAskID,
+            openQuestionAsks: state.openQuestionAsks, openReviewAsks: state.openReviewAsks, liveSubSessions: state.liveSubSessions
+        )
+        return shown
     }
 
     /// The statuses of `rows`, keyed by session id; liveness comes from

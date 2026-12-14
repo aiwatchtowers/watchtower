@@ -130,7 +130,7 @@ func TestEXT03_BinariesNeverPersisted(t *testing.T) {
 	tmp := filepath.Join(t.TempDir(), "tmp", "extract")
 	ocr := &pathOCR{}
 	e := extsync.New(d, extsync.Options{Extractor: &extract.Extractor{TempDir: tmp, OCR: ocr},
-		Media: media.ConfluenceRecorder(nil)})
+		Media: media.ConfluenceRecorder()})
 	e.SetFetcher(acct, newExt03Fetcher(t))
 	_, err = e.Run(context.Background())
 	require.NoError(t, err)
@@ -228,7 +228,7 @@ func TestEXT03_MediaItemsHoldNoBytes(t *testing.T) {
 		if fail {
 			fetcher = failingDownload{f}
 		}
-		e := extsync.New(d, extsync.Options{Media: media.ConfluenceRecorder(nil)})
+		e := extsync.New(d, extsync.Options{Media: media.ConfluenceRecorder()})
 		e.SetFetcher(acct, fetcher)
 		_, err = e.Run(context.Background())
 		require.NoError(t, err)

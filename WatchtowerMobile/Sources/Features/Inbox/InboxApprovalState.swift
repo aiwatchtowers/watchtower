@@ -113,7 +113,18 @@ extension ChatAgentAction {
             argsComplete: approval?.argsComplete ?? false,
             reason: approval?.reason ?? "",
             status: approval?.status ?? "pending",
+            resultJSON: Self.ruleOutcomeJSON(approval),
             error: approval?.error ?? ""
         )
+    }
+
+    /// A built-in call's Allow always outcome as the result keys the shared card reads (`rule`, `rule_error`).
+    static func ruleOutcomeJSON(_ approval: Approval?) -> String {
+        var result: [String: String] = [:]
+        if approval?.ruleSaved == true { result["rule"] = "saved" }
+        if let error = approval?.ruleError, !error.isEmpty { result["rule_error"] = error }
+        guard !result.isEmpty, let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+        else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }

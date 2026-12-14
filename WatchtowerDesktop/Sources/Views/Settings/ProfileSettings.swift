@@ -46,11 +46,8 @@ struct ProfileSettings: View {
                 SkillsSettingsSection()
                 Section("Instructions") { InstructionsSettingsSection() }
                     .id(SettingsAnchor.instructions)
-                if let watchman = appState.watchmanCenter {
-                    Section(WatchmanSettingsCopy.sectionTitle) { WatchmanSettingsSection(center: watchman) }
-                        .id(SettingsAnchor.watchman)
-                }
                 AssistantToolsSettingsSection()
+                ChatToolRulesSection()
                 ClaudeAIConnectorsSection(
                     model: appState.claudeAIConnectors, lockedOff: !appState.managedPolicy.policy.claudeAIToolsAllowed
                 )

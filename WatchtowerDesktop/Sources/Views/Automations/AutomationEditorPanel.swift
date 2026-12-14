@@ -284,6 +284,9 @@ struct AutomationEditorPanel: View {
             onReject: { Task { await chat.actionFeed.reject(action.id) } },
             onRetry: { Task { await chat.actionFeed.retry(action.id) } },
             gestureError: chat.actionFeed.rowErrors[action.id],
+            onApproveAlways: {
+                Task { await chat.actionFeed.approveAlways(action.id, digest: AgentActionFeed.argsSHA256(action.argsJSON)) }
+            },
             latestDraftText: chat.draft.shownRecipeText,
             draftSessions: chat.draft.dryRunSessions
         )

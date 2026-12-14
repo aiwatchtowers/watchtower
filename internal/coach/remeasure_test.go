@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 )
 
@@ -27,7 +28,7 @@ func remeasureFixture(t *testing.T) dbs {
 func acceptedAt(t *testing.T, d dbs, dest, after string, baseline *float64, at time.Time) int64 {
 	t.Helper()
 	id := propose(t, d, db.CoachProposal{Destination: dest, AfterText: after})
-	require.NoError(t, d.MarkCoachAccepted(id, after, "", "", baseline, 1, at))
+	require.NoError(t, d.MarkCoachAccepted(id, after, "", "", db.CoachBaseline{Value: baseline, N: 1}, at))
 	return id
 }
 
@@ -35,7 +36,7 @@ func TestRemeasureMixedBaselines(t *testing.T) {
 	d := remeasureFixture(t)
 	mixed := acceptedAt(t, d, DestClaudeMDUser, "Keep diffs small.", fl(6), applyNow)
 	judged := acceptedAt(t, d, DestClaudeMDUser, "Run the tests.", fl(6), applyNow)
-	require.NoError(t, d.SetCoachVerdict(judged, "works", fl(1), applyNow.Add(15*24*time.Hour)))
+	require.NoError(t, d.SetCoachVerdict(judged, "works", fl(1), nil, applyNow.Add(15*24*time.Hour)))
 	// Accepted before the sessions: no Claude session in its window.
 	empty := acceptedAt(t, d, DestClaudeMDUser, "Be brief.", fl(6), t0.Add(-time.Minute))
 	codex := acceptedAt(t, d, "codex_skill_user", "Plan first.", fl(6), applyNow)
@@ -43,7 +44,7 @@ func TestRemeasureMixedBaselines(t *testing.T) {
 	null := acceptedAt(t, d, DestClaudeMDUser, "Read the plan.", nil, applyNow)
 	// too_little_data is retried by the judge: its baseline is re-taken too.
 	retry := acceptedAt(t, d, DestClaudeMDUser, "Name the test.", fl(6), applyNow)
-	require.NoError(t, d.SetCoachVerdict(retry, "too_little_data", nil, applyNow.Add(15*24*time.Hour)))
+	require.NoError(t, d.SetCoachVerdict(retry, "too_little_data", nil, nil, applyNow.Add(15*24*time.Hour)))
 
 	n, err := RemeasureMixedBaselines(d.DB, d.al)
 	require.NoError(t, err)
@@ -67,7 +68,7 @@ func TestRemeasureMixedBaselines(t *testing.T) {
 
 	// Once only: a second call rewrites nothing.
 	require.NoError(t, d.MarkCoachAccepted(propose(t, d, db.CoachProposal{Destination: DestClaudeMDUser, AfterText: "x"}),
-		"x", "", "", fl(6), 1, applyNow))
+		"x", "", "", db.CoachBaseline{Value: fl(6), N: 1}, applyNow))
 	n, err = RemeasureMixedBaselines(d.DB, d.al)
 	require.NoError(t, err)
 	assert.Zero(t, n)
@@ -77,7 +78,7 @@ func TestRemeasureMixedBaselines_VerdictBetweenListAndCASWins(t *testing.T) {
 	d := remeasureFixture(t)
 	id := acceptedAt(t, d, DestClaudeMDUser, "Keep diffs small.", fl(6), applyNow)
 	n, err := remeasure(d.DB, d.al, func(p db.CoachProposal) {
-		require.NoError(t, d.SetCoachVerdict(p.ID, "no_effect", fl(6), applyNow.Add(15*24*time.Hour)))
+		require.NoError(t, d.SetCoachVerdict(p.ID, "no_effect", fl(6), nil, applyNow.Add(15*24*time.Hour)))
 	})
 	require.NoError(t, err)
 	assert.Zero(t, n)
@@ -136,4 +137,23 @@ func TestJudge_WaitsForTheRemeasure(t *testing.T) {
 	done, err := d.CoachBaselinesPerAgentDone()
 	require.NoError(t, err)
 	assert.True(t, done)
+}
+
+// A v2 row's baseline is its signal's, taken per agent at the Accept: the
+// one-time re-measure leaves it; a pre-v2 row in the same run is re-taken.
+func TestRemeasureSkipsSignalRows(t *testing.T) {
+	d := remeasureFixture(t)
+	v2 := propose(t, d, db.CoachProposal{Destination: DestClaudeMDUser, Signal: agentreport.SignalRepeatRuns,
+		AfterText: "Keep diffs small."})
+	require.NoError(t, d.MarkCoachAccepted(v2, "Keep diffs small.", "", "", db.CoachBaseline{Value: fl(2), N: 6}, applyNow))
+	pre := acceptedAt(t, d, DestClaudeMDUser, "Run the tests.", fl(6), applyNow)
+
+	n, err := RemeasureMixedBaselines(d.DB, d.al)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	p := proposal(t, d, v2)
+	require.NotNil(t, p.Baseline)
+	assert.InDelta(t, 2.0, *p.Baseline, 1e-9)
+	assert.Equal(t, 6, p.BaselineN)
+	assert.InDelta(t, 2.0, *proposal(t, d, pre).Baseline, 1e-9, "the pre-v2 row is re-measured on Claude rows")
 }

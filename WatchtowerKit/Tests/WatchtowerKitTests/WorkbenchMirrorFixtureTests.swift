@@ -56,12 +56,13 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
 
     func testWorkbenchActionKindsAreFrozen() {
         XCTAssertEqual(
-            ActionKind.allCases.dropLast(5).suffix(28).map(\.rawValue),
+            // 28 kinds plus session_close
+            ActionKind.allCases.dropLast(15).suffix(29).map(\.rawValue),
             [
                 "ask_answer", "board_target_status", "board_target_priority", "board_comment_add",
                 "board_comment_reply", "board_target_create", "session_start", "session_input",
                 "session_input_cancel", "session_finish_request", "session_stop", "session_report_request",
-                "permission_answer", "session_interrupt", "session_chat_request", "automation_run",
+                "permission_answer", "session_interrupt", "session_chat_request", "automation_run", "session_close",
                 "chat_new", "chat_turn", "chat_cancel", "chat_feed_request", "chat_page", "chat_search", "chat_read",
                 "chat_branch_select", "chat_manage", "chat_action_answer", "chat_entity_search", "chat_skills_list"
             ]
@@ -403,9 +404,9 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(request.summaryClipped)
         XCTAssertEqual(request.createdAt, t0)
         XCTAssertEqual(
-            ActionReason.allCases.suffix(7).map(\.rawValue),
+            ActionReason.allCases.suffix(9).map(\.rawValue),
             ["not_pending", "not_working", "answer_on_mac", "not_supported",
-             "conversation_busy", "attachment_missing", "changed"]
+             "conversation_busy", "attachment_missing", "changed", "upload_pending", "attachment_unsupported"]
         )
     }
 
@@ -445,6 +446,34 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             entityID: "31",
             wire("session_interrupt", entity: "31", params: "{}")
         )
+    }
+
+    /// The wire `last_open` the Mac reads (the Go test decodes this same file).
+    func testSessionChatRequestLastOpenFixture() throws {
+        let timing = SessionChatOpenTiming(
+            tapToRecordMs: 640, decodeMs: 14, firstFrameMs: 930, abandonedMs: 2100, source: .replica
+        )
+        let params = SessionChatRequestParams(sessionID: 7, subagentID: "a1b2", toolUseID: "toolu_01a", lastOpen: timing)
+        let data = try fixture("session_chat_request_last_open")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let encoded = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(params.wireParams())) as? [String: Any]
+        XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(encoded)), NSDictionary(dictionary: wire))
+        XCTAssertEqual(try RelayCoder.makeDecoder().decode(SessionChatRequestParams.self, from: data), params)
+
+        // Without `lastOpen` the key is absent, and a request without it decodes.
+        let withOpen = try params.wireParams()
+        XCTAssertNotNil(withOpen["last_open"])
+        let plain = try SessionChatRequestParams(sessionID: 7).wireParams()
+        XCTAssertNil(plain["last_open"])
+        XCTAssertEqual(try SessionChatRequestParams(wireParams: plain), SessionChatRequestParams(sessionID: 7))
+
+        // A partial timing keeps only the numbers that happened.
+        let partial = SessionChatRequestParams(sessionID: 7, lastOpen: SessionChatOpenTiming(abandonedMs: 50, source: .kept))
+        XCTAssertEqual(
+            try partial.wireParams()["last_open"],
+            .object(["abandoned_ms": .integer(50), "source": .string("kept")])
+        )
+        XCTAssertEqual(try SessionChatRequestParams(wireParams: partial.wireParams()), partial)
     }
 
     func testOpenQuestionAskFixture() throws {
@@ -504,6 +533,18 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             [.init(text: "Is the rollout order right?", heading: "Rollout", quote: "migrate every row at once")]
         )
         XCTAssertNil(ask.quick)
+    }
+
+    func testAReviewWithQuestionsDecodesVerdictOptional() throws {
+        let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review_questions"))
+        XCTAssertEqual(ask.kind, .review)
+        XCTAssertEqual(ask.verdictOptional, true)
+        XCTAssertEqual(try XCTUnwrap(ask.payload).questions.map(\.id), ["1", "2"])
+    }
+
+    func testAnAskWithoutVerdictOptionalDecodesNil() throws {
+        let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review"))
+        XCTAssertNil(ask.verdictOptional)
     }
 
     func testClosedCheckAskFixture() throws {
@@ -626,6 +667,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(chat.agentID)
         XCTAssertTrue(chat.live)
         XCTAssertEqual(chat.entriesMore, 12)
+        XCTAssertTrue(chat.partial, "the fixture is a cold open's tail")
         XCTAssertEqual(Set(chat.entries.map(\.kind)), Set(SessionChat.Entry.Kind.knownValues))
         XCTAssertTrue(chat.entries.allSatisfy(\.kind.isKnown))
         XCTAssertEqual(chat.entries.filter(\.textClipped).map(\.id), ["e3"])
@@ -641,7 +683,37 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         let sub = try SessionChat.decode(payload: try fixture("session_chat_subagent"))
         XCTAssertEqual(sub.agentID, "a1b2")
         XCTAssertFalse(sub.live)
+        XCTAssertFalse(sub.partial, "absent: the full chat")
         XCTAssertEqual(sub.entries.count, 2)
+    }
+
+    /// The live line (#2936): unix-seconds times, as every other `wire.Time`.
+    func testSessionChatDecodesActivity() throws {
+        let activity = try XCTUnwrap(SessionChat.decode(payload: try fixture("session_chat")).activity)
+        XCTAssertTrue(activity.turnActive)
+        XCTAssertEqual(activity.turnAt, Date(timeIntervalSince1970: 1_700_000_045))
+        XCTAssertEqual(
+            activity.current,
+            .init(tool: "Bash", summary: "go test ./internal/hub", startedAt: Date(timeIntervalSince1970: 1_700_000_060))
+        )
+        XCTAssertEqual(
+            activity.latest,
+            .init(
+                tool: "Read", summary: "session_chat.go",
+                startedAt: Date(timeIntervalSince1970: 1_700_000_055), completedAt: Date(timeIntervalSince1970: 1_700_000_058)
+            )
+        )
+    }
+
+    /// Absent in a subagent's payload and an older Mac's: nil, "unknown".
+    func testSessionChatDecodesWithoutActivity() throws {
+        XCTAssertNil(try SessionChat.decode(payload: try fixture("session_chat_subagent")).activity)
+        var json = try object("session_chat")
+        json["activity"] = nil
+        XCTAssertNil(try SessionChat.decode(payload: try data(json)).activity)
+        json["activity"] = ["turn_active": false]
+        let idle = try XCTUnwrap(SessionChat.decode(payload: try data(json)).activity)
+        XCTAssertEqual(idle, .init(turnActive: false))
     }
 
     func testSessionChatRecordName() {
@@ -676,8 +748,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
 
     private static let allFixtures = [
         "workbench", "workbench_target", "workbench_comment", "terminal_session",
-        "owner_ask", "owner_ask_review", "owner_ask_closed", "session_report", "session_timeline",
-        "session_chat", "session_chat_subagent"
+        "owner_ask", "owner_ask_review", "owner_ask_review_questions", "owner_ask_closed", "session_report",
+        "session_timeline", "session_chat", "session_chat_subagent"
     ]
 
     private func decodeAny(_ name: String, _ payload: Data) throws -> AnyHashable {
@@ -686,7 +758,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         case "workbench_target": AnyHashable(try WorkbenchTarget.decode(payload: payload))
         case "workbench_comment": AnyHashable(try WorkbenchComment.decode(payload: payload))
         case "terminal_session": AnyHashable(try TerminalSessionState.decode(payload: payload))
-        case "owner_ask", "owner_ask_review", "owner_ask_closed": AnyHashable(try OwnerAsk.decode(payload: payload))
+        case "owner_ask", "owner_ask_review", "owner_ask_review_questions", "owner_ask_closed":
+            AnyHashable(try OwnerAsk.decode(payload: payload))
         case "session_report": AnyHashable(try SessionReport.decode(payload: payload))
         case "session_timeline": AnyHashable(try SessionTimeline.decode(payload: payload))
         case "session_chat", "session_chat_subagent": AnyHashable(try SessionChat.decode(payload: payload))
@@ -945,6 +1018,21 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
                 params: #"{"intent":"CSV first","priority":"high","text":"Export","workbench_id":7}"#
             )
         )
+        try assertParams(
+            BoardTargetCreateParams(workbenchID: 7, text: "Export", intent: "", priority: .high, uploadIDs: ["u1", "u2"]),
+            entityID: nil,
+            wire(
+                "board_target_create",
+                entity: nil,
+                params: #"{"intent":"","priority":"high","text":"Export","upload_ids":["u1","u2"],"workbench_id":7}"#
+            )
+        )
+    }
+
+    /// A line without images is the same bytes as before images existed (#2764).
+    func testSessionInputParamsOmitUploadIdsWhenNone() throws {
+        XCTAssertEqual(try SessionInputParams(text: "Go on").wireParams(), ["text": .string("Go on")])
+        XCTAssertNil(try SessionInputParams(wireParams: ["text": .string("Go on")]).uploadIDs)
     }
 
     func testSessionParamsRoundTrip() throws {
@@ -967,9 +1055,23 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             )
         )
         try assertParams(
+            SessionStartParams(workbenchID: 7, mode: .new, planFirst: false, bringForward: true, uploadIDs: ["u-1", "u-2"]),
+            entityID: "415",
+            wire(
+                "session_start",
+                entity: "415",
+                params: #"{"bring_forward":true,"mode":"new","plan_first":false,"upload_ids":["u-1","u-2"],"workbench_id":7}"#
+            )
+        )
+        try assertParams(
             SessionInputParams(text: "Use the second option"),
             entityID: "31",
             wire("session_input", entity: "31", params: #"{"text":"Use the second option"}"#)
+        )
+        try assertParams(
+            SessionInputParams(text: "", uploadIDs: ["u1", "u2"]),
+            entityID: "31",
+            wire("session_input", entity: "31", params: #"{"text":"","upload_ids":["u1","u2"]}"#)
         )
         try assertParams(
             SessionInputCancelParams(),
@@ -982,6 +1084,16 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             wire("session_finish_request", entity: "31", params: "{}")
         )
         try assertParams(SessionStopParams(), entityID: "31", wire("session_stop", entity: "31", params: "{}"))
+        try assertParams(
+            SessionCloseParams(stop: true),
+            entityID: "31",
+            wire("session_close", entity: "31", params: #"{"stop":true}"#)
+        )
+        try assertParams(
+            SessionCloseParams(stop: false),
+            entityID: "31",
+            wire("session_close", entity: "31", params: #"{"stop":false}"#)
+        )
         try assertParams(
             SessionReportRequestParams(),
             entityID: "31",

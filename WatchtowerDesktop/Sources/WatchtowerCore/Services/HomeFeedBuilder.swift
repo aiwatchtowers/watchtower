@@ -12,10 +12,12 @@ package enum HomeFeedBuilder {
 
     package static func feed(_ data: HomeFeedData, now: Date, calendar: Calendar) -> HomeFeed {
         let today = events(data, now: now, calendar: calendar)
+        let due = due(data, now: now, calendar: calendar)
         return HomeFeed(
             ongoing: today.ongoing,
             laterToday: today.later,
-            due: due(data, now: now, calendar: calendar),
+            due: due.today,
+            dueTomorrow: due.tomorrow,
             nextDay: nextDay(data, now: now, calendar: calendar),
             failed: data.failed
         )
@@ -23,17 +25,29 @@ package enum HomeFeedBuilder {
 
     // MARK: - Due today
 
-    /// Every target the read returned (overdue or due today, PROJ-01 already
-    /// applied), in its due order; overdue when its day, or its time, passed.
-    private static func due(_ data: HomeFeedData, now: Date, calendar: Calendar) -> [FeedDue] {
+    /// Every target the read returned (overdue, due today or tomorrow,
+    /// PROJ-01 already applied), in its due order: tomorrow's apart; the
+    /// rest overdue when its day, or its time, passed.
+    private static func due(
+        _ data: HomeFeedData, now: Date, calendar: Calendar
+    ) -> (today: [FeedDue], tomorrow: [FeedDue]) {
         let today = dayString(now, calendar: calendar)
-        return data.targets.map { target in
-            let timed = target.dueDate.contains("T")
-            let overdue = timed
+        let next = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+        let tomorrow = dayString(next, calendar: calendar)
+        var result: (today: [FeedDue], tomorrow: [FeedDue]) = ([], [])
+        for target in data.targets {
+            let day = String(target.dueDate.prefix(10))
+            if day == tomorrow {
+                result.tomorrow.append(FeedDue(id: target.id, title: target.text, overdue: false))
+                continue
+            }
+            guard day < tomorrow else { continue }
+            let overdue = target.dueDate.contains("T")
                 ? dueInstant(target.dueDate, calendar: calendar) <= now
-                : String(target.dueDate.prefix(10)) < today
-            return FeedDue(id: target.id, title: target.text, overdue: overdue)
+                : day < today
+            result.today.append(FeedDue(id: target.id, title: target.text, overdue: overdue))
         }
+        return result
     }
 
     // MARK: - Meetings

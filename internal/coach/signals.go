@@ -82,6 +82,9 @@ type Signal struct {
 	Text        string
 
 	at time.Time
+	// counter is a hint's coach signal in this window ("" when its counter
+	// did not fire): such a hint cannot back an edit named none (signalFits).
+	counter string
 }
 
 // CurrentText is one editable destination as it stands. WorkbenchID 0 is
@@ -98,9 +101,12 @@ type CurrentText struct {
 }
 
 // Inputs is everything the weekly pass shows the model. Accepted are the
-// accepted proposals without a no-effect verdict, NoEffect those whose verdict
-// is no_effect (accepted or rolled back), RolledBack the other rolled-back
-// ones (the owner undid them: a reworded version must not come back).
+// accepted proposals without a v2 no-effect verdict, NoEffect those whose
+// verdict is no_effect on a named signal (accepted or rolled back),
+// RolledBack the other rolled-back ones (the owner undid them: a reworded
+// version must not come back). A pre-v2 row (no signal) judged no_effect
+// stays in Accepted or RolledBack: its verdict came from the old noisy
+// metric, so the model is never asked to remove it.
 type Inputs struct {
 	Signals                                        []Signal
 	Texts                                          []CurrentText
@@ -247,7 +253,8 @@ func findingTexts(r specreview.Result) map[string]string {
 }
 
 // hintSignals turns the agentreport hints of each analytics-on workbench that
-// carry an Action into signals (Ref "hint:<id>@wb<workbench>").
+// carry an Action into signals (Ref "hint:<id>@wb<workbench>"); a hint whose
+// counter fired names its signal and the window's rate.
 func hintSignals(d *db.DB, al *agentlogdb.DB, since, now time.Time) ([]Signal, error) {
 	ids, err := d.AgentAnalyticsWorkbenchIDs()
 	if err != nil {
@@ -263,11 +270,30 @@ func hintSignals(d *db.DB, al *agentlogdb.DB, since, now time.Time) ([]Signal, e
 			if strings.TrimSpace(h.Action) == "" {
 				continue
 			}
+			text := strings.TrimSpace(h.Finding) + " Action: " + strings.TrimSpace(h.Action)
+			if h.Signal != "" {
+				// capSignals cuts a long text from the end: keep the signal.
+				sig := " Signal: " + h.Signal + ", now " + signalRate(h.Signal, h.Value) + "."
+				text = cutRunes(text, maxSignalRunes-utf8.RuneCountInString(sig)) + sig
+			}
 			out = append(out, Signal{Ref: fmt.Sprintf("hint:%s@wb%d", h.ID, id), Kind: KindHint, WorkbenchID: id,
-				Text: strings.TrimSpace(h.Finding) + " Action: " + strings.TrimSpace(h.Action), at: now})
+				Text: text, at: now, counter: h.Signal})
 		}
 	}
 	return out, nil
+}
+
+// signalRate is a signal's value in its unit: owner_wait is a share of
+// active time, spec_findings a rate per first-round spec review, every other
+// signal a rate per session.
+func signalRate(signal string, v float64) string {
+	switch signal {
+	case agentreport.SignalOwnerWait:
+		return fmt.Sprintf("%.0f%% of active time", v*100)
+	case agentreport.SignalSpecFindings:
+		return fmt.Sprintf("%.2f per first-round spec review", v)
+	}
+	return fmt.Sprintf("%.2f per session", v)
 }
 
 // capSignals orders the signals newest first (ties by ref, then text), keeps
@@ -389,7 +415,7 @@ func loadProposals(d *db.DB, in *Inputs) error {
 	}
 	for _, p := range all {
 		switch {
-		case p.Verdict == "no_effect" && (p.Status == "accepted" || p.Status == "rolled_back"):
+		case p.Verdict == "no_effect" && p.Signal != "" && (p.Status == "accepted" || p.Status == "rolled_back"):
 			in.NoEffect = append(in.NoEffect, p)
 		case p.Status == "open":
 			in.Open = append(in.Open, p)

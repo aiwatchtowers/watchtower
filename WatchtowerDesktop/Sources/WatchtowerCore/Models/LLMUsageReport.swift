@@ -320,22 +320,30 @@ package struct LLMUsageWorkbenches: Decodable, Equatable, Sendable {
 /// The tab's period picker; the raw value is the `--since` argument.
 package enum LLMUsagePeriod: String, CaseIterable, Sendable {
     case today
+    /// Home's Numbers Week only: Monday 00:00 local to now.
+    case week
     case sevenDays = "7d"
     case thirtyDays = "30d"
+
+    /// The Usage → Watchtower tab's picker: Week is Home's period only.
+    package static let tabPeriods: [Self] = [.today, .sevenDays, .thirtyDays]
 
     package var title: String {
         switch self {
         case .today: "Today"
+        case .week: "Week"
         case .sevenDays: "7 days"
         case .thirtyDays: "30 days"
         }
     }
 
     /// Where the period starts, as `usage llm` counts it: local midnight for
-    /// today, else that many days back from now.
+    /// today, this week's Monday 00:00 for week (C2), else that many days
+    /// back from now.
     package func start(now: Date, calendar: Calendar = .current) -> Date {
         switch self {
         case .today: calendar.startOfDay(for: now)
+        case .week: HomeDayBuilder.weekStart(containing: now, calendar: calendar)
         case .sevenDays: now.addingTimeInterval(-7 * 86400)
         case .thirtyDays: now.addingTimeInterval(-30 * 86400)
         }

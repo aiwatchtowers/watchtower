@@ -55,6 +55,7 @@ package enum ModelCommands {
         ["tracks", "scan"],
         ["tune"],
         ["watchman", "backtest"],
+        ["watchman", "goal", "draft"],
         ["watchman", "learn"],
         ["workbench", "review", "lessons", "propose"],
         ["workbench", "review", "overview"],

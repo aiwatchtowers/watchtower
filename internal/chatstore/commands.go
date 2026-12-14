@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/db"
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/tower"
@@ -156,13 +157,19 @@ func RegisterCommands(r *tower.Registry) {
 // retention may have swept it).
 func meetingsDelete(ctx context.Context, c *tower.Ctx, q api.MeetingsDeleteRequest) (api.MeetingsDeleteResponse, error) {
 	var audio string
+	var chats []int64
 	out, err := write(ctx, c, "", func(tx *sql.Tx) (api.MeetingsDeleteResponse, error) {
-		found, path, err := db.DeleteMeetingTranscriptTx(tx, q.TranscriptID)
-		audio = path
+		found, path, deleted, err := db.DeleteMeetingTranscriptTx(tx, q.TranscriptID)
+		audio, chats = path, deleted
 		return api.MeetingsDeleteResponse{Deleted: found}, err
 	})
 	if err == nil && audio != "" {
 		removeStoredFile(audio)
+	}
+	if err == nil {
+		// The recording's chat went with it: its folder too (a private
+		// meeting's notes must not outlive it).
+		removeWorkDirs(c.DB, chats)
 	}
 	return out, err
 }
@@ -211,12 +218,23 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 	if x.Type == "" || x.ID == "" {
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
-	explainBench, explain := int64(0), x.Type == db.AskExplainContextType
-	if explain {
-		var ok bool
-		if explainBench, ok = db.AskExplainWorkbenchID(x.ID); !ok {
-			return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
-		}
+	// A "Not clear?" chat on an ask and a "Discuss" chat on a decision both
+	// belong to the workbench named in their context id.
+	var explainBench int64
+	var explain, ok bool
+	switch x.Type {
+	case db.AskExplainContextType:
+		explain = true
+		explainBench, ok = db.AskExplainWorkbenchID(x.ID)
+	case db.SessionDecisionDiscussContextType:
+		explain = true
+		explainBench, ok = db.SessionDecisionDiscussWorkbenchID(x.ID)
+	}
+	if explain && !ok {
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
+	}
+	if x.Type == db.OrchestratorContextType {
+		return orchestratorChatNew(ctx, c, x.ID)
 	}
 	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
 		if explain {
@@ -252,6 +270,45 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 			q.Routing.Provider, nullString(q.Routing.Model), id)
 		return api.ChatNewResponse{ConversationID: id}, err
 	})
+}
+
+// orchestratorChatNew is chat.new for a workbench's console chat: always the
+// one chat of the workbench (EnsureOrchestratorChatTx), whatever Reuse says,
+// and only for a live workbench.
+func orchestratorChatNew(ctx context.Context, c *tower.Ctx, rawID string) (api.ChatNewResponse, error) {
+	wb, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || wb <= 0 || strconv.FormatInt(wb, 10) != rawID {
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
+	}
+	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
+		live, err := db.WorkbenchExistsTx(tx, wb)
+		if err != nil {
+			return api.ChatNewResponse{}, err
+		}
+		if !live {
+			return api.ChatNewResponse{}, errWorkbenchGone
+		}
+		id, err := EnsureOrchestratorChatTx(tx, wb, seconds(c.Now()))
+		return api.ChatNewResponse{ConversationID: id}, err
+	})
+}
+
+// EnsureOrchestratorChatTx is workbench wb's console chat, created on first
+// use: one per workbench (the unique partial index of 00225 makes a second
+// insert a no-op, so two first uses at once still share one chat). Its
+// project_id stays NULL: that column points at AI Chat projects.
+func EnsureOrchestratorChatTx(tx *sql.Tx, wb int64, now float64) (int64, error) {
+	ctxID := strconv.FormatInt(wb, 10)
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, ?, ?)`, db.OrchestratorContextType, ctxID, now, now); err != nil {
+		return 0, fmt.Errorf("creating the console chat of workbench %d: %w", wb, err)
+	}
+	var id int64
+	if err := tx.QueryRow(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = ?`,
+		db.OrchestratorContextType, ctxID).Scan(&id); err != nil {
+		return 0, fmt.Errorf("reading the console chat of workbench %d: %w", wb, err)
+	}
+	return id, nil
 }
 
 // insertContextChatTx is ChatConversationQueries.create.
@@ -293,7 +350,8 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	if rerr := RemoveConversationFiles(filesRoot(ctx, c.DB), q.ConversationID); rerr != nil {
 		log.Printf("chat.delete: chat %d deleted, its attachment folder was not removed", q.ConversationID)
 	}
-	if q.ContextType == TuneContextType {
+	removeWorkDirs(c.DB, []int64{q.ConversationID})
+	if slices.Contains(ComposedContextTypes, q.ContextType) {
 		removeTurnLock(ctx, c.DB, q.ConversationID)
 	}
 	return out, nil
@@ -317,7 +375,9 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 	if q.ContextType == "" || q.ContextID == "" {
 		return api.ChatChanged{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
-	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatChanged, error) {
+	var gone []int64 // the empty chat the draft replaced
+	out, err := write(ctx, c, "", func(tx *sql.Tx) (api.ChatChanged, error) {
+		gone = nil
 		var draft int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND context_type = ?`,
 			q.ConversationID, automationDraftContext).Scan(&draft); err != nil || draft == 0 {
@@ -336,6 +396,7 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 			if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE id = ?`, existing); err != nil {
 				return api.ChatChanged{}, err
 			}
+			gone = []int64{existing}
 		case !errors.Is(err, sql.ErrNoRows):
 			return api.ChatChanged{}, err
 		}
@@ -343,6 +404,10 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 			WHERE id = ? AND context_type = ?`, q.ContextType, q.ContextID, seconds(c.Now()), q.ConversationID, automationDraftContext))
 		return api.ChatChanged{Changed: ok}, err
 	})
+	if err == nil {
+		removeWorkDirs(c.DB, gone)
+	}
+	return out, err
 }
 
 // chatReviewerThread is ReviewerThreadQueries.ensure: one thread per
@@ -408,7 +473,9 @@ func chatDeleteEmptyCodeQuestions(ctx context.Context, c *tower.Ctx, q api.ChatD
 	for _, id := range q.Keeping {
 		keep[id] = true
 	}
-	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatCount, error) {
+	var gone []int64
+	out, err := write(ctx, c, "", func(tx *sql.Tx) (api.ChatCount, error) {
+		gone = nil
 		ids, err := emptyCodeQuestionsTx(tx, prefix, q.CreatedBefore)
 		if err != nil {
 			return api.ChatCount{}, err
@@ -427,9 +494,44 @@ func chatDeleteEmptyCodeQuestions(ctx context.Context, c *tower.Ctx, q api.ChatD
 				return api.ChatCount{}, err
 			}
 			n += k
+			if k > 0 {
+				gone = append(gone, id)
+			}
 		}
 		return api.ChatCount{Count: n}, nil
 	})
+	if err == nil {
+		removeWorkDirs(c.DB, gone)
+	}
+	return out, err
+}
+
+// removeWorkDirs removes the own chat-work folders of conversations whose
+// delete committed (only those: never a scan of the whole folder), off the
+// request: chat.RemoveChatWorkDir waits (bounded) for a run still holding
+// one, and leaves it to the daemon's start-up sweep when the wait runs out
+// or this process ends first. The folders sit beside the file the handle
+// has open (chat.DatabaseFile), as they were made. A var: tests run it
+// inline.
+var removeWorkDirs = func(d *db.DB, convs []int64) {
+	if len(convs) == 0 {
+		return
+	}
+	file, err := chat.DatabaseFile(d)
+	if err != nil {
+		log.Printf("chat: %d deleted chats' work folders were not removed: %v", len(convs), err)
+		return
+	}
+	if file == "" {
+		return
+	}
+	go func() {
+		for _, conv := range convs {
+			if err := chat.RemoveChatWorkDir(file, conv); err != nil {
+				log.Printf("chat: chat %d deleted, its work folder was not removed", conv)
+			}
+		}
+	}()
 }
 
 func emptyCodeQuestionsTx(tx *sql.Tx, prefix string, before float64) ([]int64, error) {
@@ -481,11 +583,15 @@ func dbFile(ctx context.Context, d *db.DB) string {
 }
 
 // TuneContextType is inboxtune.ContextType, the context of an Inbox Tune
-// chat: only such a chat has a turn lock file, and the hub's Tune kinds and
-// tune_feed act on it alone (neither can import inboxtune).
+// chat (neither the hub's Tune kinds nor tune_feed can import inboxtune).
 const TuneContextType = "inbox_tuning"
 
-// removeTurnLock removes a deleted Tune chat's turn lock file, after the
+// ComposedContextTypes are the chats whose turns `ai query --compose` builds
+// (cmd's composeKinds): the hub's tune_turn, tune_cancel and tune_feed act on
+// these and on no other chat.
+var ComposedContextTypes = []string{TuneContextType, db.WatchmanGoalContextType, db.OrchestratorContextType}
+
+// removeTurnLock removes a deleted composed chat's turn lock file, after the
 // delete committed: a composed turn started later is refused by
 // BeginEmbedded (the conversation is gone), so no holder can be left on the
 // unlinked file. A missing file is already the end state.

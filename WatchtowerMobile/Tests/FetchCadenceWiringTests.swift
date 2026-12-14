@@ -21,6 +21,9 @@ final class FetchCadenceWiringTests: XCTestCase {
         let clock: MutableClock
         let remote: RemoteFetchRecorder
         let counter: EnergyCounter
+        /// The demo hub's records, and the defaults holding its seq ceiling, for a later save in the hub's name.
+        let transport: InMemoryCloudTransport
+        let defaults: UserDefaults
     }
 
     /// A booted demo environment whose safety poll waits on its first sleep.
@@ -29,11 +32,13 @@ final class FetchCadenceWiringTests: XCTestCase {
         let clock = MutableClock()
         let remote = RemoteFetchRecorder()
         let counter = EnergyCounter(defaults: try makeDefaults())
+        let transport = InMemoryCloudTransport()
+        let defaults = try makeDefaults()
         let env = try HubSession(
-            transport: InMemoryCloudTransport(),
+            transport: transport,
             replicaPath: try makeReplicaPath(),
             backend: .inMemoryDemo,
-            defaults: try makeDefaults(),
+            defaults: defaults,
             recordingsDirectory: try makeRecordingsDirectory(),
             now: { clock.now },
             remoteFetch: { try await remote.fetch($0) },
@@ -43,7 +48,9 @@ final class FetchCadenceWiringTests: XCTestCase {
         )
         addTeardownBlock { @MainActor in env.stop() }
         try await poll({ env.isLooping && sleeper.waitingCount == 1 }, "the boot did not start the safety poll")
-        return Wired(env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter)
+        return Wired(
+            env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter, transport: transport, defaults: defaults
+        )
     }
 
     // MARK: - Safety poll
@@ -81,6 +88,53 @@ final class FetchCadenceWiringTests: XCTestCase {
             wired.env.setActive(true)
             try await poll { wired.sleeper.waitingCount == 1 }
         }
+    }
+
+    /// The Inbox root's one pull-to-refresh (three tabs spec §2): the live Inbox tab carries exactly one refresh
+    /// control, and pulling it is a single `.pull` fetch that brings both Now's records (the workbench replica) and the
+    /// Inbox feed.
+    func testOnePullRefreshesBoth() async throws {
+        let wired = try await makeWired()
+        let appDefaults = try makeDefaults()
+        let app = AppEnvironment.single(wired.env, defaults: appDefaults)
+        let root = try AppRoot.demo(app, defaults: appDefaults)
+        let host = HostedStack(InboxTabView(), env: app, linking: root.linking)
+        defer { host.close() }
+        var controls: [UIRefreshControl] = []
+        XCTAssertTrue(host.pump {
+            controls = Self.refreshControls(in: host.window)
+            return !controls.isEmpty
+        }, "the Inbox root's scroll view carries a refresh control")
+        XCTAssertEqual(controls.count, 1, "exactly one pull-to-refresh on the composed screen")
+        try await poll({ wired.env.inbox.feed != nil && !wired.env.workbenchReplica.snapshot.workbenches.isEmpty }, "the demo seed landed")
+        let workbenches = wired.env.workbenchReplica.snapshot.workbenches.count
+        let fetches = wired.remote.depths.count
+        let now = Date()
+        let card = DemoSeed.Inbox.card("pulled-card", DemoSeed.Inbox.rootID, .artifact, "Pulled card", source: "Slack", at: now)
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: now))
+        try await hub.save([
+            try DemoSeed.record(kind: .workbench, id: 98, json: DemoSeed.JSON.workbench(98), modifiedAt: now),
+            CloudRecordFactory.record(for: SliceRecord(kind: .inboxCard, id: card.id, modifiedAt: now, payload: try JSONEncoder().encode(card)))
+        ])
+
+        // The owner's pull: the control's action runs the root's `.refreshable`.
+        let control = try XCTUnwrap(controls.first)
+        control.beginRefreshing()
+        control.sendActions(for: .valueChanged)
+        try await poll({ wired.remote.depths.count > fetches }, "the pull fetched")
+
+        XCTAssertEqual(wired.remote.depths.count, fetches + 1, "one pull is one fetch")
+        try await poll({
+            wired.env.workbenchReplica.snapshot.workbenches.count == workbenches + 1
+                && wired.env.inbox.feed?.cards.contains { $0.id == card.id } == true
+        }, "the pull brought both the workbench and the Inbox card")
+        XCTAssertEqual(wired.remote.depths.count, fetches + 1, "nothing fetched again for the Inbox")
+    }
+
+    /// Every refresh control on a scroll view under `view`.
+    private static func refreshControls(in view: UIView) -> [UIRefreshControl] {
+        let own = (view as? UIScrollView)?.refreshControl.map { [$0] } ?? []
+        return own + view.subviews.flatMap { refreshControls(in: $0) }
     }
 
     // MARK: - Return to the foreground
@@ -358,6 +412,80 @@ final class FetchCadenceWiringTests: XCTestCase {
         XCTAssertEqual(applied, 1, "the fetch's own hydrate, no second apply")
     }
 
+    // MARK: - Pulled page apply (#2758)
+
+    /// The Mac's heartbeat, saved in the demo hub's name.
+    private func saveHeartbeat(_ wired: Wired, macName: String) async throws {
+        let now = Date()
+        let heartbeat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1.0", hubID: wired.env.hubID, macName: macName, flavor: .default,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [],
+            enabledAt: now, ownerUser: "_owner-acme", sharing: .none
+        )
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: now))
+        try await hub.save([try CloudRecordFactory.record(for: heartbeat, modifiedAt: now)])
+    }
+
+    func testAPulledPageReachesTheHeartbeatWhileTheFetchStillRuns() async throws {
+        let wired = try await makeWired()
+        var applied = 0
+        wired.env.onFetched = { applied += 1 }
+        let synced = wired.env.lastSyncAt
+        wired.remote.holding = true
+        let pull = Task { await wired.env.refresh(.pull) }
+        try await poll({ wired.remote.heldCount == 1 }, "the pull is not running")
+
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        await wired.env.applyPulledPage()
+        XCTAssertEqual(wired.env.heartbeat?.macName, "Pulled Mac", "the stored page is on screen before the pull ends")
+        XCTAssertEqual(applied, 0, "the fetch's end hooks wait for it")
+        XCTAssertEqual(wired.env.lastSyncAt, synced, "the sync time is the fetch's")
+
+        wired.remote.release()
+        _ = await pull.value
+        XCTAssertEqual(applied, 1, "the fetch still ends as before")
+    }
+
+    func testAPulledPageWaitsWhileTheAppIsAway() async throws {
+        let wired = try await makeWired()
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        wired.env.setActive(false)
+
+        await wired.env.applyPulledPage()
+
+        XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "nothing applied in the background; the fetch's end does it")
+    }
+
+    func testAPulledPageWaitsWhileAResyncSweepIsPending() async throws {
+        let wired = try await makeWired()
+        _ = try wired.env.store.adoptRoute("cloudkit")
+        XCTAssertTrue(try wired.env.store.adoptRoute("relay"))
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+
+        await wired.env.applyPulledPage()
+
+        XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "a sweep's load waits for its end, not re-read per page")
+    }
+
+    func testAPushWhosePagesLandedMidPullStillReportsNewData() async throws {
+        let wired = try await makeWired()
+        wired.remote.holding = true
+        let push = Task { await wired.env.handlePush(inForeground: true) }
+        try await poll({ wired.remote.heldCount == 1 }, "the push fetch is not running")
+
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: Date()))
+        try await hub.save([
+            CloudRecordFactory.record(for: SliceRecord(kind: .briefing, id: "paged", modifiedAt: Date(), payload: Data("{}".utf8)))
+        ])
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        await wired.env.applyPulledPage()
+        XCTAssertEqual(wired.env.heartbeat?.macName, "Pulled Mac")
+
+        wired.remote.release()
+        let outcome = await push.value
+        XCTAssertEqual(outcome, .newData, "what the page applies took in is the push's data")
+    }
+
     // MARK: - Push completion deadline
 
     func testAPushWhoseFetchEndsFirstCompletesOnce() async throws {
@@ -454,11 +582,13 @@ final class FetchCadenceWiringTests: XCTestCase {
         let remote = RemoteFetchRecorder()
         remote.holding = true
         let counter = EnergyCounter(defaults: try makeDefaults())
+        let transport = InMemoryCloudTransport()
+        let defaults = try makeDefaults()
         let env = try HubSession(
-            transport: InMemoryCloudTransport(),
+            transport: transport,
             replicaPath: try makeReplicaPath(),
             backend: .inMemoryDemo,
-            defaults: try makeDefaults(),
+            defaults: defaults,
             recordingsDirectory: try makeRecordingsDirectory(),
             startsActive: false,
             uploadRetriesAllowed: false,
@@ -471,7 +601,9 @@ final class FetchCadenceWiringTests: XCTestCase {
             env.stop()
             remote.release()
         }
-        return Wired(env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter)
+        return Wired(
+            env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter, transport: transport, defaults: defaults
+        )
     }
 
     /// Built in the background: no safety poll after the boot or after a

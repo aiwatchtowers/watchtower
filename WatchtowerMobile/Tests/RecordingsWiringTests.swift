@@ -1,3 +1,4 @@
+import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -544,13 +545,13 @@ final class RecordingsWiringTests: XCTestCase {
         env.navigation.tab = .workbench
 
         env.showRecordings()
-        XCTAssertEqual(env.navigation.tab, .calendar)
-        XCTAssertEqual(env.navigation.calendarPath, [.recordings])
+        XCTAssertEqual(env.navigation.tab, .apps)
+        XCTAssertEqual(env.navigation.appsPath, NavigationPath([AppsRoute.recordings]))
         XCTAssertFalse(env.recorder.isPresented)
 
-        env.navigation.calendarPath.append(.recap(3))
+        env.navigation.appsPath.append(CalendarRoute.recap(3))
         env.showRecordings()
-        XCTAssertEqual(env.navigation.calendarPath, [.recordings], "one list, never a stack of them")
+        XCTAssertEqual(env.navigation.appsPath, NavigationPath([AppsRoute.recordings]), "one list, never a stack of them")
     }
 }
 

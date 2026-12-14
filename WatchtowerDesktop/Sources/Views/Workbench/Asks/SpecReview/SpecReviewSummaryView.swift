@@ -13,6 +13,8 @@ struct SpecReviewSummaryView: View {
     let onDiscuss: ((SpecReviewResult.Thesis) -> Void)?
     /// Nil: no **Read the spec** link.
     var onReadSpec: ((SpecReviewResult.Thesis) -> Void)?
+    /// False: the caller draws "In short" (with **Discuss the document**).
+    var showsHeader = true
     @State private var expanded: Set<String>
 
     init(
@@ -20,18 +22,22 @@ struct SpecReviewSummaryView: View {
         theses: [SpecReviewResult.Thesis],
         onDiscuss: ((SpecReviewResult.Thesis) -> Void)?,
         onReadSpec: ((SpecReviewResult.Thesis) -> Void)? = nil,
+        showsHeader: Bool = true,
         expanded: Set<String> = []
     ) {
         self.brief = brief
         self.theses = theses
         self.onDiscuss = onDiscuss
         self.onReadSpec = onReadSpec
+        self.showsHeader = showsHeader
         _expanded = State(initialValue: expanded)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
-            SectionHeader(title: "In short", systemImage: "text.alignleft")
+            if showsHeader {
+                SectionHeader(title: "In short", systemImage: "text.alignleft")
+            }
             if !brief.isEmpty {
                 Text(brief).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }

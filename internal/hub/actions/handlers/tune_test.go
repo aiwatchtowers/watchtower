@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"watchtower/internal/chat"
+	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
@@ -263,7 +265,7 @@ func TestTuneTurn_ResendWithTheSameKeyIsAnsweredWithTheFirstTurn(t *testing.T) {
 	if first.Status != wire.StatusApplied || first.Result["already"] != false || first.Result["turn_id"] != "hub-K1" {
 		t.Fatalf("first: %+v", first)
 	}
-	if got := c.tune.starts[0]; got.Folder != "7" || got.TurnID != "hub-K1" || got.Text != "Why is this here?" || got.Device != c.device.String() {
+	if got := c.tune.starts[0]; got.ContextType != "inbox_tuning" || got.ContextID != "7" || got.TurnID != "hub-K1" || got.Text != "Why is this here?" || got.Device != c.device.String() {
 		t.Fatalf("turn %+v", got)
 	}
 	again := c.runTune("tune_turn", params)
@@ -691,6 +693,79 @@ func TestTuneCancel_ProcessAlreadyDoneIsAlready(t *testing.T) {
 	c.tune.signalErr = os.ErrProcessDone
 	out := c.runTune("tune_cancel", map[string]any{"conversation_id": conv, "turn_id": "hub-K1"})
 	if out.Status != wire.StatusApplied || out.Result["already"] != true {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// TestTuneTurn_WatchmanChatCarriesItsFiles: a Watchman goal chat's turn
+// hands its attachment ids to the runner (the child binds them); another
+// composed chat, or a malformed list, is refused before any child; the
+// child's attachment_missing (a file removed between the upload and the
+// send) answers attachment_missing with nothing written.
+func TestTuneTurn_WatchmanChatCarriesItsFiles(t *testing.T) {
+	c := newChatEnv(t, false)
+	res, err := c.db.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, '7', 1, 1)`, db.WatchmanGoalContextType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, _ := res.LastInsertId()
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": goal, "text": "Look", "client_key": "K1", "attachment_ids": []int64{4, 5}})
+	if out.Status != wire.StatusApplied {
+		t.Fatalf("%+v", out)
+	}
+	c.tune.mu.Lock()
+	got := c.tune.starts[0].AttachmentIDs
+	c.tune.mu.Unlock()
+	if len(got) != 2 || got[0] != 4 || got[1] != 5 {
+		t.Fatalf("the runner got %v", got)
+	}
+
+	tune := c.tuneChat("7")
+	for name, ids := range map[string]any{
+		"an Inbox Tune chat": []int64{4}, "a negative id": []int64{-1}, "not a list": "4",
+		"over the cap": make([]int64, maxTuneAttachments+1),
+	} {
+		conv := goal
+		if name == "an Inbox Tune chat" {
+			conv = tune
+		}
+		out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Look", "client_key": "K-" + strings.ReplaceAll(name, " ", "-"), "attachment_ids": ids})
+		if out.Reason != reasonInvalidParams {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	if c.tune.startCount() != 1 {
+		t.Fatal("a refused turn spawned a child")
+	}
+
+	c.tune.start = func(TuneTurn) (TuneStart, error) {
+		return TuneStart{Errored: true, Reason: chat.ReasonAttachmentMissing}, nil
+	}
+	out = c.runTune("tune_turn", map[string]any{"conversation_id": goal, "text": "Look", "client_key": "K2", "attachment_ids": []int64{9}})
+	if out.Reason != reasonAttachmentMissing {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// TestTuneTurn_UnsupportedFileIsRefused: the child's attachment_unsupported
+// (a file the provider cannot take, refused before anything was written)
+// answers the tune_turn refused with that reason and the child's sentence,
+// never applied, so the phone keeps the text and the pills.
+func TestTuneTurn_UnsupportedFileIsRefused(t *testing.T) {
+	c := newChatEnv(t, false)
+	res, err := c.db.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, '7', 1, 1)`, db.WatchmanGoalContextType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, _ := res.LastInsertId()
+	const why = `attachment "plan.pdf": PDFs need a provider that reads them`
+	c.tune.start = func(TuneTurn) (TuneStart, error) {
+		return TuneStart{Errored: true, Reason: chat.ReasonAttachmentUnsupported, Message: why}, nil
+	}
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": goal, "text": "Look", "client_key": "K1", "attachment_ids": []int64{4}})
+	if out.Status != wire.StatusFailed || out.Reason != reasonAttachmentUnsupported || out.Message != why {
 		t.Fatalf("%+v", out)
 	}
 }

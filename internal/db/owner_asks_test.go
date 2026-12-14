@@ -206,6 +206,15 @@ func TestGetOwnerAskByID_AnyWorkbench(t *testing.T) {
 	assert.Equal(t, "spec", a.DocType)
 	_, err = d.GetOwnerAskByID(id + 100)
 	assert.ErrorIs(t, err, ErrAskNotFound)
+
+	m, err := d.GetOwnerAskMetaByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, "", m.DocSnapshot, "the meta read leaves the snapshot out")
+	assert.Equal(t, "spec", m.DocType)
+	assert.Equal(t, "docs/a.md", m.DocPath)
+	assert.Equal(t, "open", m.Status)
+	_, err = d.GetOwnerAskMetaByID(id + 100)
+	assert.ErrorIs(t, err, ErrAskNotFound)
 }
 
 func TestListOwnerAsks_FiltersAndOrders(t *testing.T) {
@@ -667,4 +676,15 @@ func TestSpecLoopRoundSQL(t *testing.T) {
 		require.NoError(t, d.QueryRow(`SELECT `+SpecLoopRoundSQL("t.id")+` FROM terminal_sessions t WHERE t.id = ?`, session).Scan(&got))
 		assert.Equal(t, want, got, "session %d", session)
 	}
+}
+
+func TestOwnerAskWorkbenchID_ReadsTheAsksWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	id := mustInsertAsk(t, d, questionAsk(pid, "Which cache?"))
+	got, err := d.OwnerAskWorkbenchID(id)
+	require.NoError(t, err)
+	assert.Equal(t, pid, got)
+	_, err = d.OwnerAskWorkbenchID(id + 1000)
+	require.ErrorIs(t, err, ErrAskNotFound)
 }

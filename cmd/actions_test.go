@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chat"
+	"watchtower/internal/chat/connectorpolicy"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/tools"
@@ -57,6 +61,7 @@ func runActions(t *testing.T, args ...string) (string, error) {
 	actionsFlagForce = false
 	actionsFlagPatch = ""
 	actionsFlagArgsSHA256 = ""
+	actionsFlagAlways = false
 	actionsSettleFlagAutomation = 0
 	actionsSettleFlagContentHash = ""
 	return out.String(), err
@@ -187,6 +192,65 @@ func TestActions_RejectAndTerminalStates(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestActions_RejectClosesAFailedRow (board #1237): `actions reject` on a
+// failed row closes it (rejected, its error kept), so a failure the owner
+// will not retry leaves the Inbox; an applied row stays refused.
+func TestActions_RejectClosesAFailedRow(t *testing.T) {
+	database := writeActionsConfig(t)
+	// No Jira account connected → Execute fails at ResolveJiraAccount.
+	_, err := database.InsertAgentAction(db.AgentAction{Tool: "create_jira_issue", External: true,
+		ArgsJSON: `{"project_key":"ABC","issue_type":"Task","summary":"s","reason":"r"}`})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", "1", "--json")
+	require.NoError(t, err)
+	require.Contains(t, out, `"status": "failed"`)
+
+	out, err = runActions(t, "reject", "1", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"status": "rejected"`)
+	row, err := database.GetAgentAction(1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, row.Error, "the failure stays on the record")
+
+	_, err = runActions(t, "apply", "1", "--json")
+	assert.Error(t, err, "rejected is terminal")
+
+	_, err = database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{"text":"x","reason":"r"}`, Status: "applied"})
+	require.NoError(t, err)
+	_, err = runActions(t, "reject", "2", "--json")
+	assert.ErrorContains(t, err, "is applied, cannot reject it")
+}
+
+// TestAgent07_CloseOfAFailedRowRefusedUnderAgent (review of #1237): closing
+// a failed row with `actions reject` is an owner gesture like `actions
+// dismiss` — refused under every marker, the row still failed; a pending
+// row's reject stays open there.
+func TestAgent07_CloseOfAFailedRowRefusedUnderAgent(t *testing.T) {
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			database := writeActionsConfig(t)
+			failed, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target",
+				ArgsJSON: `{"text":"x","reason":"r"}`, Reason: "r", Surface: "main", Status: "failed"})
+			require.NoError(t, err)
+			pending, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target",
+				ArgsJSON: `{"text":"y","reason":"r"}`, Reason: "r", Surface: "main"})
+			require.NoError(t, err)
+			t.Setenv(marker, "1")
+
+			_, err = runActions(t, "reject", strconv.FormatInt(failed, 10), "--json")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), marker)
+			row, err := database.GetAgentAction(failed)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", row.Status)
+
+			out, err := runActions(t, "reject", strconv.FormatInt(pending, 10), "--json")
+			require.NoError(t, err)
+			assert.Contains(t, out, `"status": "rejected"`)
+		})
+	}
+}
+
 func TestActions_ApproveWithFailingToolExitsZeroWithAppliedFalse(t *testing.T) {
 	database := writeActionsConfig(t)
 	// No Jira account connected → Execute fails at ResolveJiraAccount.
@@ -227,17 +291,21 @@ func TestActions_TrustAndTools(t *testing.T) {
 	for i, l := range listed {
 		byName[l.Name] = i
 	}
-	// Without --surface the chats execute; the automation surface keeps ask
-	// (set only when named), so the one-level summary is "mixed".
-	assert.Equal(t, map[string]string{"main": "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
+	// Without --surface the chats (every chat surface since spec 2026-12-03
+	// §1) execute; the automation surface keeps ask (set only when named), so
+	// the one-level summary is "mixed".
+	assert.Equal(t, map[string]string{"main": "execute", "target": "execute", tools.AutomationEditorSurface: "execute", tools.SurfaceInboxTuning: "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
 		listed[byName["create_target"]].TrustBySurface)
 	assert.Equal(t, "mixed", listed[byName["create_target"]].Trust)
 	assert.True(t, listed[byName["create_jira_issue"]].External)
 	assert.Equal(t, "ask", listed[byName["create_jira_issue"]].Trust)
-	assert.ElementsMatch(t, []string{"main", "target", "reaction", tools.AutomationSurface},
+	assert.ElementsMatch(t, append(tools.AllChatSurfaces(), "reaction", tools.AutomationSurface),
 		listed[byName["create_jira_issue"]].Surfaces)
 
 	out, err = runActions(t, "tools", "--surface", "target", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"create_target"`, "every chat carries main's set (spec 2026-12-03 §1)")
+	out, err = runActions(t, "tools", "--surface", "project", "--json")
 	require.NoError(t, err)
 	assert.NotContains(t, out, `"create_target"`)
 }
@@ -271,7 +339,7 @@ func TestActions_TrustPerSurface(t *testing.T) {
 	require.NoError(t, err)
 	got := listCreateTarget()
 	assert.Equal(t, "mixed", got.Trust)
-	assert.Equal(t, map[string]string{"main": "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
+	assert.Equal(t, map[string]string{"main": "execute", "target": "execute", tools.AutomationEditorSurface: "execute", tools.SurfaceInboxTuning: "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
 		got.TrustBySurface)
 	assert.Equal(t, "execute", listCreateTarget("--surface", "main").Trust)
 
@@ -279,15 +347,15 @@ func TestActions_TrustPerSurface(t *testing.T) {
 	require.NoError(t, err)
 	got = listCreateTarget()
 	assert.Equal(t, "mixed", got.Trust)
-	assert.Equal(t, map[string]string{"main": "ask", "reaction": "execute", tools.AutomationSurface: "ask"},
+	assert.Equal(t, map[string]string{"main": "ask", "target": "execute", tools.AutomationEditorSurface: "execute", tools.SurfaceInboxTuning: "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
 		got.TrustBySurface)
 	assert.Equal(t, "execute", listCreateTarget("--surface", "reaction").Trust)
 	trust, err := database.GetToolTrust("create_target", "main")
 	require.NoError(t, err)
 	assert.Equal(t, "ask", trust)
 
-	_, err = runActions(t, "trust", "create_target", "execute", "--surface", "target")
-	require.ErrorIs(t, err, tools.ErrSurfaceNotOffered, "create_target is not on the target surface")
+	_, err = runActions(t, "trust", "create_target", "execute", "--surface", "project")
+	require.ErrorIs(t, err, tools.ErrSurfaceNotOffered, "create_target is not on the workbench surface")
 }
 
 // The workbench surface is no trust place (target 167, DEV-06): the listing
@@ -425,14 +493,13 @@ func TestActionsTrust_WithoutSurfaceLeavesAutomationAsk(t *testing.T) {
 
 	out, err := runActions(t, "trust", "create_track", "execute")
 	require.NoError(t, err)
-	assert.Contains(t, out, "create_track: trust = execute on reaction, main")
-	assert.NotContains(t, out, tools.AutomationSurface)
+	assert.Contains(t, out, "create_track: trust = execute on main, target, automation_editor, inbox_tuning, reaction\n")
 
 	var rows int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM tool_trust
 		WHERE tool = 'create_track' AND surface = ?`, tools.AutomationSurface).Scan(&rows))
 	assert.Zero(t, rows, "no automation trust row without --surface automation")
-	assert.Equal(t, 2, countExecute(), "both chat surfaces execute")
+	assert.Equal(t, 5, countExecute(), "every chat surface and the reaction path execute")
 	assert.Equal(t, string(tools.TrustAsk), listedAutomationTrust(t)["create_track"])
 }
 
@@ -785,4 +852,35 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 	_, err = runActions(t, "dismiss", "999999", "--json")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no action #999999")
+}
+
+// `actions approve --always` on a compound card (the Mac's Allow always)
+// saves every rule the card offers, all in the approve's transaction
+// (#2874 T4). The row is the one the gate's real sink writes from a
+// decision offering two keys, so a sink that drops always_keys fails here.
+func TestActionsApproveAlways_SavesEveryKey(t *testing.T) {
+	database := writeActionsConfig(t)
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test"}, database)
+	sink := newRegistrySinkFor(reg, database, tools.Binding{Surface: "main", ConversationID: 7}, nil)
+	d := connectorpolicy.Decision{Verdict: connectorpolicy.Ask, Reason: "runs a command",
+		AlwaysKey:   connectorpolicy.AlwaysKey("Bash", "git log"),
+		AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "git log"), connectorpolicy.AlwaysKey("Bash", "head")},
+		AlwaysLabel: "Allow always “git log”, “head”"}
+	id, err := sink.ProposeBuiltinCall(context.Background(), chat.BuiltinCall{TurnID: "t1", Tool: "Bash",
+		Input: json.RawMessage(`{"command":"git log | head"}`), Cwd: "/work/acme",
+		AlwaysKey: d.AlwaysKey, AlwaysKeys: d.AlwaysKeys, AlwaysLabel: d.AlwaysLabel, Reason: d.Reason})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "rule not saved")
+	row := actionRow(t, database, id)
+	assert.Equal(t, "approved", row.Status)
+	assert.JSONEq(t, `{"rule":"saved"}`, row.ResultJSON)
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	var got []string
+	for _, r := range rules {
+		got = append(got, r.Tool+" "+r.Pattern)
+	}
+	assert.Equal(t, []string{"Bash git log", "Bash head"}, got)
 }

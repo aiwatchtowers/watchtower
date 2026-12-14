@@ -149,6 +149,9 @@ func onRelayBy(t *testing.T, r *deskRig, phone *hubtest.Phone, since time.Time, 
 				within, s.State, s.Reason, s.Transport)
 		}
 		if s.State == StateRunning && s.Transport == string(transport.KindRelay) {
+			if _, err := time.Parse(time.RFC3339, s.SwitchedAt); err != nil {
+				t.Fatalf("running on the relay with switched_at %q: %v", s.SwitchedAt, err)
+			}
 			if !strings.EqualFold(s.SwitchedBy, phone.ID().String()) {
 				t.Fatalf("switched_by %q, want the phone %s", s.SwitchedBy, phone.ID())
 			}

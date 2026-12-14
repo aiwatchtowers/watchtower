@@ -18,6 +18,26 @@ package enum ChatPromptRules {
         unavailable by design.
         """
 
+    /// `noLiveSourcesRule` for a turn with a tool mode (the former draft-only
+    /// Discuss chats on the main chat's tool set, spec 2026-12-03 §1): its
+    /// write tools record proposals and the owner's Quick Connections may be
+    /// used, so the rule names neither as unavailable. Its write-tool
+    /// sentence follows Go's AGENT ACTIONS contract (`internal/chat`
+    /// `actions_contract.go`): a proposal, unless the owner pre-approved the
+    /// tool — change both together.
+    package static let toolModeSourcesRule = """
+        The local Watchtower database already mirrors Slack, Jira and Calendar: look things up with the tools \
+        above first. Use only the tools you are given — the Watchtower tools, and the owner's own connected \
+        services (Quick Connections) when they help. A write tool records a proposal the owner approves; a tool \
+        the owner has pre-approved runs at once (see AGENT ACTIONS). Never say you will check an external system \
+        you have no tool for, and never ask the user to approve tool permissions.
+        """
+
+    /// The sources rule for a turn with (`hasToolMode`) or without a tool mode.
+    package static func sourcesRule(hasToolMode: Bool) -> String {
+        hasToolMode ? toolModeSourcesRule : noLiveSourcesRule
+    }
+
     package static let knowledgeLinkRule =
         "search_knowledge hits: prefer the hit's \"link\" (a permalink) when present. To link a specific " +
         "Slack message instead, take anchor.channel_id without its \"N:\" account prefix (\"1:C123\" → C123) " +

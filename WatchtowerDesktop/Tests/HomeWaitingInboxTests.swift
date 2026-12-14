@@ -75,8 +75,32 @@ final class HomeWaitingInboxTests: XCTestCase {
         onAct: @escaping (HomeWaitingRow) -> Void = { _ in },
         onOpen: @escaping (HomeInboxDestination) -> Void = { _ in }
     ) -> HomeWaitingZoneView {
-        HomeWaitingZoneView(
-            state: HomeWaitingState(waiting: waiting, failures: failures), onAct: onAct, onOpen: onOpen) {}
+        let switchView: (HomeWaitingView) -> Void = { _ in }
+        return HomeWaitingZoneView(
+            state: HomeWaitingState(waiting: waiting, failures: failures), view: .new, onView: switchView, onAct: onAct,
+            onOpen: onOpen) {}
+    }
+
+    /// `feed` as a tower reading it within 7 days of its stamps flags it:
+    /// every row New (the Go cases' rows are older than 7 days).
+    private func asNew(_ feed: Feed) -> Feed {
+        var feed = feed
+        feed.folders = feed.folders.map { folder in
+            var folder = folder
+            folder.waitingOlder = 0
+            return folder
+        }
+        feed.cards = feed.cards.map { card in
+            var card = card
+            card.waitingOlder = 0
+            card.refFacts = card.refFacts.map { facts in
+                var facts = facts
+                facts.older = false
+                return facts
+            }
+            return card
+        }
+        return feed
     }
 
     /// Home's center over `tower`: every press through the app's sender.
@@ -97,25 +121,38 @@ final class HomeWaitingInboxTests: XCTestCase {
     private func pressed(_ label: String, in waiting: HomeWaitingModel) throws -> HomeWaitingRow {
         var rows: [HomeWaitingRow] = []
         let tapped = HomeWaitingZoneView(
-            state: HomeWaitingState(waiting: waiting), onAct: { rows.append($0) }, onOpen: { _ in }, onRetry: {})
+            state: HomeWaitingState(waiting: waiting), view: .new, onView: { _ in }, onAct: { rows.append($0) },
+            onOpen: { _ in }, onRetry: {})
         try tapped.inspect().find(button: label).tap()
         return try XCTUnwrap(rows.first)
     }
 
     // MARK: - The badge's count (C13)
 
-    /// Home counts what the sidebar badge counts: `Folder.waiting` of the
-    /// shown folders, through Task 6's list model, on every Go case tried.
+    /// Home's New and Older together count every waiting row: `Folder.waiting`
+    /// of the shown folders, on every Go case tried. The `waiting-older-*`
+    /// cases put rows on both sides; `waiting-older-limit` is left out of the
+    /// row parity because its limit cuts rows Go still counts.
     func testWaitingCountEqualsTheBadge() async throws {
         for name in ["desktop_rows_action_kinds", "desktop_folder_pane_reply_row", "desktop_rows_idea_refs",
-                     "desktop_folders_menu_tree"] {
+                     "desktop_folders_menu_tree", "waiting-older-approval", "waiting-older-reminder",
+                     "waiting-older-thread-rows"] {
             let (vm, _) = try await following(name)
             let feed = try XCTUnwrap(vm.towerFeed, name)
             let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
             // The folder tree case waits on nothing: the badge and Home agree on 0 (the all-clear).
-            if name != "desktop_folders_menu_tree" { XCTAssertGreaterThan(waiting.count, 0, name) }
-            XCTAssertEqual(waiting.count, InboxRootModel(feed: feed, platform: .mac).badge, name)
-            XCTAssertEqual(waiting.rows.count + waiting.more, waiting.count, name)
+            let total = waiting.newCount + waiting.olderCount
+            if name != "desktop_folders_menu_tree" { XCTAssertGreaterThan(total, 0, name) }
+            XCTAssertEqual(total, InboxRootModel(feed: feed, platform: .mac).badge, name)
+            // Swift's listed rows against Go's counts: nothing is hidden or
+            // cut on these cases, so every waiting row Go counts is listed,
+            // New beside N and Older beside M.
+            XCTAssertEqual(waiting.newRows.count, waiting.newCount, name)
+            XCTAssertEqual(waiting.olderRows.count, waiting.olderCount, name)
+            if name.hasPrefix("waiting-older") {
+                XCTAssertGreaterThan(waiting.newCount, 0, name)
+                XCTAssertGreaterThan(waiting.olderCount, 0, name)
+            }
         }
     }
 
@@ -140,6 +177,68 @@ final class HomeWaitingInboxTests: XCTestCase {
         XCTAssertTrue(center.readFailed)
     }
 
+    /// N is Go's New count, the number the sidebar badge shows for the same
+    /// read (D7): `InboxRootModel.newBadge`; N + M is every waiting row.
+    func testNewCountIsTheBadge() async throws {
+        for name in ["desktop_rows_action_kinds", "desktop_folder_pane_reply_row", "desktop_rows_idea_refs",
+                     "desktop_folders_menu_tree"] {
+            let (vm, _) = try await following(name)
+            let feed = try XCTUnwrap(vm.towerFeed, name)
+            let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
+            let root = InboxRootModel(feed: feed, platform: .mac)
+            XCTAssertEqual(waiting.newCount, root.newBadge, name)
+            XCTAssertEqual(waiting.newCount, ActionStripViewModel.sidebarBadge(feed), name)
+            XCTAssertEqual(waiting.newCount + waiting.olderCount, root.badge, name)
+        }
+    }
+
+    /// An Inbox open on a folder changes neither N nor M, nor Home's rows.
+    func testCountsIgnoreTheInboxFolder() async throws {
+        let (vm, _) = try await following("desktop_folder_pane_reply_row")
+        let loader = try XCTUnwrap(vm.feedLoader)
+        loader.open()
+        defer { loader.close() }
+        while let read = loader.pendingRead { await read.value }
+        let whole = HomeWaitingModel(feed: try XCTUnwrap(vm.towerFeed), records: [:], now: Date())
+        XCTAssertGreaterThan(whole.olderCount, 0)
+        vm.setListFilter(.folder(2))
+        while let read = loader.pendingRead { await read.value }
+        let center = HomeInboxCenter(
+            readFeed: { await HomeInboxCenter.feed(strip: vm) { nil } },
+            readRecords: { _ in [:] },
+            send: { _ in nil })
+        await center.refresh()
+        let shown = try XCTUnwrap(center.state(now: Date()).waiting)
+        XCTAssertEqual(shown.newCount, whole.newCount)
+        XCTAssertEqual(shown.olderCount, whole.olderCount)
+        XCTAssertEqual(shown.olderRows.map(\.id), whole.olderRows.map(\.id))
+    }
+
+    /// A row Go flags older on the next read leaves New for Older: N − 1, M + 1.
+    func testRowMovesToOlderOnTheNextRead() async throws {
+        let now = Date()
+        var aging = try InboxListFeeds.approval("a1", title: "Create target “Aging”")
+        aging.stamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-7 * 86400 + 60))
+        let fresh = try InboxListFeeds.approval("a2", title: "Create target “Fresh”")
+        let first = InboxListFeeds.counted(InboxListFeeds.feed(cards: [aging, fresh]))
+        aging.waitingOlder = 1
+        var reads = [first, InboxListFeeds.counted(InboxListFeeds.feed(cards: [aging, fresh]))]
+        let center = HomeInboxCenter(
+            readFeed: { reads.isEmpty ? nil : reads.removeFirst() },
+            readRecords: { _ in [:] },
+            send: { _ in nil })
+        await center.refresh()
+        let before = try XCTUnwrap(center.state(now: now).waiting)
+        XCTAssertEqual(before.newRows.map(\.entry.cardID), ["a1", "a2"])
+        XCTAssertTrue(before.olderRows.isEmpty)
+        await center.refresh()
+        let after = try XCTUnwrap(center.state(now: now).waiting)
+        XCTAssertEqual(after.newRows.map(\.entry.cardID), ["a2"])
+        XCTAssertEqual(after.olderRows.map(\.entry.cardID), ["a1"])
+        XCTAssertEqual(after.newCount, before.newCount - 1)
+        XCTAssertEqual(after.olderCount, before.olderCount + 1)
+    }
+
     // MARK: - Presses
 
     /// Approve from Home is the Inbox's own: shown only where the row may
@@ -147,9 +246,9 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// `inbox.act approval` pinned to the digest the feed showed.
     func testApproveFromHomeSendsInboxAct() async throws {
         let (vm, tower) = try await following("desktop_rows_action_kinds")
-        let feed = try XCTUnwrap(vm.towerFeed)
+        let feed = asNew(try XCTUnwrap(vm.towerFeed))
         let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
-        let first = try XCTUnwrap(waiting.rows.first)
+        let first = try XCTUnwrap(waiting.newRows.first)
         XCTAssertEqual(first.entry.cardID, "a1")
         XCTAssertEqual(first.press.label, "Approve")
         let shown = try XCTUnwrap(vm.feedCard("a1")?.approval?.argsSHA256)
@@ -166,7 +265,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         XCTAssertEqual(act.params.argsSHA256, shown)
 
         // Every row agrees with the Inbox's gate.
-        for row in waiting.rows {
+        for row in waiting.newRows {
             let card = try XCTUnwrap(feed.cards.first { $0.id == row.entry.cardID })
             let record = InboxRowActions.actionID(card).flatMap { records(vm)[$0] }
             let gate = InboxRowActions.approveDigest(row.entry, card: card, record: record) != nil
@@ -178,10 +277,10 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// even with its record read; Review opens that card in the Inbox.
     func testHomeRowThatCannotDecideInlineShowsReview() async throws {
         let (vm, tower) = try await following("desktop_rows_action_kinds")
-        var feed = try XCTUnwrap(vm.towerFeed)
+        var feed = asNew(try XCTUnwrap(vm.towerFeed))
         feed.cards = feed.cards.filter { $0.id == "a10" }
         let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
-        let row = try XCTUnwrap(waiting.rows.first)
+        let row = try XCTUnwrap(waiting.newRows.first)
         XCTAssertFalse(row.entry.canDecideInline)
         XCTAssertEqual(row.press, .review)
         var opened: [HomeInboxDestination] = []
@@ -209,7 +308,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         let feed = InboxListFeeds.feed(cards: [card])
         let tower = try FeedCaseTransport.serving(feed, pool: try pool())
         let waiting = HomeWaitingModel(feed: feed, records: [:], now: InboxListFeeds.now)
-        XCTAssertEqual(waiting.rows.map(\.entry.id), ["o7#inbox_item:2"])
+        XCTAssertEqual(waiting.newRows.map(\.entry.id), ["o7#inbox_item:2"])
 
         let row = try pressed("Done", in: waiting)
         await center(tower, feed: feed).press(row)
@@ -222,12 +321,12 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// A press Go refuses stays under its row with Go's sentence.
     func testRefusedPressShowsItsSentence() async throws {
         let (vm, tower) = try await following("desktop_rows_action_kinds")
-        let feed = try XCTUnwrap(vm.towerFeed)
+        let feed = asNew(try XCTUnwrap(vm.towerFeed))
         let center = HomeInboxCenter(
             readFeed: { feed }, readRecords: { _ in self.records(vm) }, send: sender(tower, strip: vm))
         await center.refresh()
         let state = center.state(now: Date())
-        let row = try XCTUnwrap(state.waiting?.rows.first)
+        let row = try XCTUnwrap(state.waiting?.newRows.first)
         tower.actRefusal = "Couldn't approve it: the database is busy."
         await center.press(row)
         XCTAssertEqual(center.failures[row.entry.id], "Couldn't approve it: the database is busy.")
@@ -247,7 +346,7 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// inline composer open and empty; Home writes nothing itself.
     func testHomeThreadReplyOpensTheInboxComposer() async throws {
         let (vm, tower) = try await following("desktop_folder_pane_reply_row")
-        let waiting = HomeWaitingModel(feed: try XCTUnwrap(vm.towerFeed), records: [:], now: Date())
+        let waiting = HomeWaitingModel(feed: asNew(try XCTUnwrap(vm.towerFeed)), records: [:], now: Date())
         var opened: [HomeInboxDestination] = []
         let before = tower.acts.count
         try zone(waiting, onAct: { _ in XCTFail("Reply writes nothing from Home") }, onOpen: { opened.append($0) })
@@ -336,7 +435,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         card.refFacts = [InboxListFeeds.ref(.reminder, id)]
         let feed = InboxListFeeds.feed(cards: [card])
         let waiting = HomeWaitingModel(feed: feed, records: [:], now: InboxListFeeds.now)
-        let row = try XCTUnwrap(waiting.rows.first)
+        let row = try XCTUnwrap(waiting.newRows.first)
         XCTAssertEqual(row.press, .reminderDone(id: id))
         XCTAssertEqual(try pressed("Done", in: waiting), row)
         let expected = ActParams(refKind: .reminder, refID: id, refVerb: .done)
@@ -378,7 +477,7 @@ final class HomeWaitingInboxTests: XCTestCase {
             readRecords: { _ in [:] },
             send: sender(tower))
         await center.refresh()
-        let row = try XCTUnwrap(center.state(now: InboxListFeeds.now).waiting?.rows.first)
+        let row = try XCTUnwrap(center.state(now: InboxListFeeds.now).waiting?.newRows.first)
         holding = true
         let press = Task { await center.press(row) }
         await gate.waitForHeldReads(1)
@@ -407,8 +506,8 @@ final class HomeWaitingInboxTests: XCTestCase {
         // swiftlint:enable trailing_closure
         await vm.follow(tower)
         XCTAssertNil(vm.towerWrites)
-        let feed = try XCTUnwrap(vm.towerFeed)
-        let row = try XCTUnwrap(HomeWaitingModel(feed: feed, records: records(vm), now: Date()).rows.first)
+        let feed = asNew(try XCTUnwrap(vm.towerFeed))
+        let row = try XCTUnwrap(HomeWaitingModel(feed: feed, records: records(vm), now: Date()).newRows.first)
         XCTAssertEqual(row.press.label, "Approve")
 
         _ = await sender(tower, strip: vm)(row)
@@ -519,7 +618,7 @@ final class HomeWaitingInboxTests: XCTestCase {
     func testHiddenFolderLeavesHomeAndTheBadge() async throws {
         let (vm, _) = try await following("desktop_rows_action_kinds")
         var feed = try XCTUnwrap(vm.towerFeed)
-        let before = HomeWaitingModel(feed: feed, records: [:], now: Date()).count
+        let before = HomeWaitingModel(feed: feed, records: [:], now: Date()).total
         XCTAssertEqual(before, InboxRootModel(feed: feed, platform: .mac).badge)
         // a5 moves into an owner folder of its own, which is then hidden.
         let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == "a5" })
@@ -529,7 +628,7 @@ final class HomeWaitingInboxTests: XCTestCase {
             if folder.kind == .approvals { folder.count -= 1; folder.waiting -= 1 }
             return folder
         } + [InboxListFeeds.folder(30, title: "Hidden", count: 1, waiting: 1, hidden: true)]
-        let home = HomeWaitingModel(feed: feed, records: [:], now: Date()).count
+        let home = HomeWaitingModel(feed: feed, records: [:], now: Date()).total
         let badge = InboxRootModel(feed: feed, platform: .mac).badge
         XCTAssertEqual(home, badge)
         XCTAssertLessThan(home, before)
@@ -569,7 +668,9 @@ final class HomeWaitingInboxTests: XCTestCase {
         await center.refresh()
         XCTAssertEqual(asides, 1, "a fresh read, not the failed Inbox's kept feed")
         XCTAssertTrue(center.readFailed)
-        let zone = HomeWaitingZoneView(state: center.state(now: Date()), onAct: { _ in }, onOpen: { _ in }, onRetry: {})
+        let zone = HomeWaitingZoneView(
+            state: center.state(now: Date()), view: .new, onView: { _ in }, onAct: { _ in }, onOpen: { _ in },
+            onRetry: {})
         XCTAssertNoThrow(try zone.inspect().find(text: "Couldn't read the Inbox."))
         XCTAssertThrowsError(try zone.inspect().find(text: "All clear — nothing waits for you."))
     }
@@ -640,7 +741,9 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// never another card, and later reads keep it so.
     func testGoneHomeCardSelectsNoOtherCard() async throws {
         let (vm, _) = try await following("desktop_rows_action_kinds")
-        XCTAssertEqual(vm.selectedEntryID, "a1", "entering selected the first waiting row")
+        // Every row of this case is older than 7 days: entering selects none
+        // inside the closed Older fold (Home switches §8).
+        XCTAssertNil(vm.selectedEntryID, "entering selected no row inside the closed fold")
         await vm.openFromHome(cardID: "a99", replyTo: nil)
         XCTAssertEqual(vm.selectedEntryID, "a99")
         XCTAssertNil(vm.selectedCardEntry, "no unrelated card in the pane")
@@ -689,4 +792,9 @@ private actor ReadGate {
         guard !held.isEmpty else { return }
         held.removeFirst().resume()
     }
+}
+
+private extension HomeWaitingModel {
+    /// Every waiting row, New and Older: the shown folders' `waiting`.
+    var total: Int { newCount + olderCount }
 }

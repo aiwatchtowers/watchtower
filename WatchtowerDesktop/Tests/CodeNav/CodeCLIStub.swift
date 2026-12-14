@@ -6,7 +6,10 @@ import WatchtowerTestSupport
 
 /// A fake `watchtower` for the code-navigation centers: `code index --json`
 /// lists `STUB_FILES` (after `STUB_FULL_DELAY` seconds) or fails with
-/// `STUB_FAIL` on stderr; `code index --serve` answers each request line
+/// `STUB_FAIL` on stderr — with `STUB_LINE_DELAY` it logs each file line
+/// ("line <file>") and sleeps that long after it, so lines arrive in
+/// separate chunks, and with `STUB_NO_DONE` it exits 0 after the files
+/// without a done line; `code index --serve` answers each request line
 /// after `STUB_SERVE_DELAY` seconds with one symbol `r<N>` (N = request
 /// number) per path — `dist/…` comes back skipped (git-ignored), `*.txt`
 /// as an unsupported language; `code search` prints one match then sleeps
@@ -42,6 +45,12 @@ struct CodeCLIStub {
     /// How many `code index --json` runs started.
     var fullRuns: Int {
         lines.filter { $0.hasPrefix("start ") && $0.hasSuffix("--json") }.count
+    }
+
+    /// How many file lines the full runs wrote to stdout so far (logged
+    /// with `STUB_LINE_DELAY` only, each after its line was written).
+    var printedLines: Int {
+        lines.filter { $0.hasPrefix("line ") }.count
     }
 
     /// The log's events in order: "full" for a finished full run,
@@ -134,7 +143,12 @@ struct CodeCLIStub {
     sleep "${STUB_FULL_DELAY:-0}"
     for f in ${STUB_FILES:-}; do
         printf '{"file":"%s","lang":"swift","symbols":[{"name":"full","kind":"class","path":"%s",%s}]}\n' "$f" "$f" "$rest"
+        if [ -n "$STUB_LINE_DELAY" ]; then
+            echo "line $f" >> "$STUB_LOG"
+            sleep "$STUB_LINE_DELAY"
+        fi
     done
+    [ -n "$STUB_NO_DONE" ] && exit 0
     echo '{"done":true,"files":2,"symbols":2,"ms":1'"$rerr"'}'
     echo "full done" >> "$STUB_LOG"
     """#

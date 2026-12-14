@@ -10,7 +10,7 @@ final class InboxTowerEntriesTreeTests: XCTestCase {
         _ id: Int64, _ kind: FolderKind, parent: Int64?, slug: String, hidden: Bool = false, own: Bool = false
     ) -> Folder {
         Folder(id: id, kind: kind, slug: slug, title: slug.capitalized, icon: "", parentID: parent, position: Int(id),
-               hidden: hidden, ownHidden: own, count: 0, waiting: 0)
+               hidden: hidden, ownHidden: own, count: 0, waiting: 0, waitingOlder: 0)
     }
 
     func testTheMenuFoldersAreTheFeeds() {

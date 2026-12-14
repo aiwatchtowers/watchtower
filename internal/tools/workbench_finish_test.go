@@ -282,3 +282,37 @@ func TestSessionLinks_AFailedLinkKeepsTheWriteAndWarns(t *testing.T) {
 	assert.Equal(t, "Done.", summary)
 	assert.Zero(t, countSessionLinks(t, fx.d))
 }
+
+func TestFinishSession_ReportsDecisionCounts(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	session := seedTerminalSession(t, fx.d, fx.a)
+	for i, by := range []string{"agent", "agent", "owner"} {
+		_, _, err := fx.d.InsertSessionDecision(t.Context(), db.SessionDecisionInsert{
+			WorkbenchID: fx.a, SessionID: session, DecidedBy: by,
+			Decision: fmt.Sprintf("decision %d", i), Why: "why", IfWrong: "revert",
+		})
+		require.NoError(t, err)
+	}
+	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
+	out := mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
+	decisionsJSON(t, out, `{"total":3,"owner":1,"watchman":0,"agent":2}`)
+	assert.NotContains(t, out, "decisions_hint")
+}
+
+func TestFinishSession_ZeroDecisionsHint(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	session := seedTerminalSession(t, fx.d, fx.a)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
+	out := mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
+	decisionsJSON(t, out, `{"total":0,"owner":0,"watchman":0,"agent":0}`)
+	assert.Equal(t, "No decisions recorded in this session — if you chose anything for the owner, record it with record_decision.", out["decisions_hint"])
+	finishedAt, _ := finishState(t, fx.d, session)
+	assert.NotEmpty(t, finishedAt, "the finish is stored")
+}
+
+func decisionsJSON(t *testing.T, out map[string]any, want string) {
+	t.Helper()
+	got, err := json.Marshal(out["decisions"])
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(got))
+}

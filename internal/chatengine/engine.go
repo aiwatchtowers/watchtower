@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 )
@@ -447,7 +448,31 @@ func (e *Engine) delete(ctx context.Context, conv int64) error {
 			log.Printf("chatengine: chat %d deleted, its attachment folder was not removed (%s)", conv, errClass(err))
 		}
 	}
+	e.removeWorkDir(conv)
 	return nil
+}
+
+// removeWorkDir removes conv's own chat-work folder once its session let go
+// of it (chat.RemoveChatWorkDir waits for that, bounded), off the caller's
+// goroutine: the session was just told to close and holds the folder until
+// it has. A daemon that stops meanwhile leaves the folder to the next
+// start's sweep (chat.SweepChatWorkDirs).
+func (e *Engine) removeWorkDir(conv int64) {
+	// Beside the file the handle has open, as the session made it — never
+	// the configured name (a link, a relative path).
+	dbPath, err := chat.DatabaseFile(e.c.DB)
+	if err != nil {
+		log.Printf("chatengine: chat %d deleted, its work folder was not removed (%s)", conv, errClass(err))
+		return
+	}
+	if dbPath == "" {
+		return
+	}
+	go func() {
+		if err := chat.RemoveChatWorkDir(dbPath, conv); err != nil {
+			log.Printf("chatengine: chat %d deleted, its work folder was not removed (%s)", conv, errClass(err))
+		}
+	}()
 }
 
 // usePreferred writes conv back to preferred + reserve under the
@@ -512,6 +537,12 @@ func (e *Engine) MarkRead(ctx context.Context, conv, messageID int64) error {
 		e.changed(conv)
 	}
 	return err
+}
+
+// ConversationAttachable says whether conv takes files: a main chat or a
+// Watchman goal chat (chatstore.ConversationAttachable).
+func (e *Engine) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
+	return e.store.ConversationAttachable(ctx, conv)
 }
 
 // ConversationExists says whether main chat conv is there (a Discuss chat

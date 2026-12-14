@@ -8,31 +8,57 @@ struct HubSwitcherChip: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(LinkingViewModel.self) private var linking
     let now: Date
+    var part: HubSwitcherChipView.Part = .whole
 
     var body: some View {
         let items = env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: now)
         let name = items.first(where: \.isActive)?.name ?? env.workbenchReplica.snapshot.heartbeat?.macName ?? ""
         let state = env.macReachability(now: now).chipState(linked: env.linkedDevice != nil)
-        HubSwitcherChipView(model: HubSwitcherChipModel(name: name, state: state, items: items, now: now))
+        HubSwitcherChipView(model: HubSwitcherChipModel(name: name, state: state, items: items, now: now), part: part)
     }
 }
 
 /// The chip itself over its model; a button only while it switches and a
 /// `hubSwitcher()` above it can open the list.
 struct HubSwitcherChipView: View {
+    /// What to draw: the chip with its questions beside or under it, or one of the two on its own — a tab's header
+    /// row puts the capsule beside its action and the questions on a full-width line under them (three tabs spec §4).
+    enum Part {
+        case whole, capsule, asks
+    }
+
     @Environment(\.openHubList) private var openHubList
     let model: HubSwitcherChipModel
+    var part: Part = .whole
 
     var body: some View {
+        switch part {
+        case .whole:
+            tappable(label)
+        case .capsule:
+            tappable(capsule)
+        case .asks:
+            // Wraps rather than truncating a hub's name; the capsule's label already reads it.
+            if let otherAsks = model.otherAsks {
+                Text(otherAsks)
+                    .font(TypeScale.meta)
+                    .foregroundStyle(PhoneTone.waitingForYou.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    @ViewBuilder private func tappable(_ content: some View) -> some View {
         if model.switches, let openHubList {
-            Button(action: openHubList) { label }
+            Button(action: openHubList) { content }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(model.accessibilityLabel)
                 .accessibilityHint(HubSwitcherText.chipHint)
                 .accessibilityAddTraits(.isButton)
         } else {
-            label
+            content
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(model.accessibilityLabel)
         }

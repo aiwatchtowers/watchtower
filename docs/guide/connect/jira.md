@@ -4,7 +4,7 @@ Press **Connect with Claude** (or Codex) in **Connections → Jira** and the ass
 
 ## What you get
 
-- The boards you pick in **Project Map**, **Releases**, **Blockers** and **Workload**, and in the briefing and the assistant's answers ([Jira](../features/jira-and-linear.md)).
+- The boards you pick in the briefing, the weekly digest, your tracks and targets, and the assistant's answers ([Jira](../features/jira-and-linear.md)).
 - Confluence on the same sign-in, if you want it: [Connect Confluence with the assistant](confluence.md).
 
 ## Before you start

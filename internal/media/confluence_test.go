@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -15,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/confluence"
 	"watchtower/internal/db"
 	"watchtower/internal/doclinks"
 	"watchtower/internal/extsync"
@@ -129,7 +128,7 @@ func newConfEnv(t *testing.T) *confEnv {
 	require.Len(t, srcs, 1)
 	f := newConfFetcher()
 	engine := extsync.New(e.d, extsync.Options{
-		Media: ConfluenceRecorder(nil),
+		Media: ConfluenceRecorder(),
 		Relink: func(ctx context.Context, q extsync.Queryer, ref string, texts ...string) error {
 			return doclinks.LinkConfluenceDoc(ctx, q, ref, texts...)
 		},
@@ -286,35 +285,79 @@ func TestConfluenceOpener_GoneAndFailures(t *testing.T) {
 	assert.ErrorIs(t, err, ErrGone)
 }
 
-func TestConfluenceRecorder_RefusesSitesAndDeniedHosts(t *testing.T) {
-	c := newConfEnv(t)
-	_, err := c.d.Exec(`UPDATE jira_accounts SET site_url = 'https://wiki.acme.example', cloud_id = 'cloud-1'`)
-	require.NoError(t, err)
-	c.engine = extsync.New(c.d, extsync.Options{Media: ConfluenceRecorder(func() []string { return []string{"intra.example.org"} })})
-	c.engine.SetFetcher(c.src.JiraAccountID, c.f)
-	c.f.page("p1", 1, confMod, "page body",
-		extsync.MediaRef{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a?utm_source=x"},
-		extsync.MediaRef{Kind: "link", Locator: "url:https://wiki.acme.example/x", URL: "https://wiki.acme.example/x"},
-		extsync.MediaRef{Kind: "link", Locator: "url:https://docs.intra.example.org/y", URL: "https://docs.intra.example.org/y"},
-		extsync.MediaRef{Kind: "image", Locator: "url:https://img.example.com/p.png", URL: "https://img.example.com/p.png"},
-		inlineChart)
-	c.sync()
+// insertConfLinkRow inserts a link row on page extID as an older binary
+// recorded it, bypassing RecordMedia (which refuses links), and returns
+// its id.
+func (c *confEnv) insertConfLinkRow(extID, status, keysJSON string) int64 {
+	c.t.Helper()
+	return c.insertConfURLRow(extID, "link", "https://example.com/a", status, keysJSON)
+}
 
-	rows, err := c.d.Query(`SELECT kind, locator, fetch_url, content_key FROM media_items WHERE ext_id = 'p1' ORDER BY id`)
-	require.NoError(t, err)
+// insertConfURLRow inserts a kind row with locator "url:"+u on page extID
+// (a link, or an external image an older binary recorded), bypassing
+// RecordMedia, and returns its id.
+func (c *confEnv) insertConfURLRow(extID, kind, u, status, keysJSON string) int64 {
+	c.t.Helper()
+	page := db.MediaParent{Kind: "confluence", ExtSourceID: c.src.ID, ExtID: extID}
+	contentKey := ""
+	if kind == "link" {
+		contentKey = "url:" + u
+	}
+	res, err := c.d.Exec(`INSERT INTO media_items (ext_source_id, ext_id, kind, parent_kind, parent_key, locator,
+			fetch_url, content_key, scope, content_at, status, keys_json)
+		VALUES (?, ?, ?, 'confluence', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.src.ID, extID, kind, page.Key(), "url:"+u, u, contentKey, page.Scope(), confMod.Format(time.RFC3339), status, keysJSON)
+	require.NoError(c.t, err)
+	id, err := res.LastInsertId()
+	require.NoError(c.t, err)
+	return id
+}
+
+func (c *confEnv) mediaKinds() [][3]string {
+	c.t.Helper()
+	rows, err := c.d.Query(`SELECT ext_id, kind, locator FROM media_items ORDER BY ext_id, kind, locator`)
+	require.NoError(c.t, err)
 	defer rows.Close()
-	var got [][4]string
+	var got [][3]string
 	for rows.Next() {
-		var r [4]string
-		require.NoError(t, rows.Scan(&r[0], &r[1], &r[2], &r[3]))
+		var r [3]string
+		require.NoError(c.t, rows.Scan(&r[0], &r[1], &r[2]))
 		got = append(got, r)
 	}
-	require.NoError(t, rows.Err())
-	assert.Equal(t, [][4]string{
-		{"link", "url:https://example.com/a", "https://example.com/a?utm_source=x", "url:https://example.com/a"},
-		{"image", "url:https://img.example.com/p.png", "https://img.example.com/p.png", ""},
-		{"image", "att:chart.png", "", ""},
-	}, got)
+	require.NoError(c.t, rows.Err())
+	return got
+}
+
+// A Confluence page full of links, with an external (ri:url) image and an
+// attachment image, records only the attachment image: the page's inline
+// "att:" row and the attachment's own item. A link or "url:" image ref
+// handed to the recorder directly is not recorded either, and a page
+// re-sync drops a link row and an external "url:" image row an older
+// binary left (KB-04).
+func TestConfluenceRecorder_PageRecordsOnlyAttachmentImages(t *testing.T) {
+	c := newConfEnv(t)
+	body := `<p>See <a href="https://example.com/a">a</a> and <a href="https://docs.example.net/spec">the spec</a>.</p>` +
+		`<h2>Results</h2><p><ac:image><ri:url ri:value="https://img.example.com/p.png" /></ac:image>` +
+		`<ac:image><ri:attachment ri:filename="chart.png" /></ac:image> <a href="http://example.org/x">x</a></p>`
+	refs := append(confluence.StorageMedia(body),
+		extsync.MediaRef{Kind: "link", Locator: "url:https://example.com/b"},
+		extsync.MediaRef{Kind: "image", Locator: "url:https://img.example.com/q.png"})
+	c.f.page("p1", 1, confMod, "page body", refs...)
+	c.f.attachment("a1", "p1", "chart.png", "image/png", confMod, noisePNG(t, 64, 64, 7))
+	c.sync()
+
+	want := [][3]string{
+		{"a1", "image", extsync.AttachmentLocator(1)},
+		{"p1", "image", "att:chart.png"},
+	}
+	assert.Equal(t, want, c.mediaKinds())
+
+	c.insertConfLinkRow("p1", "ok", "[]")
+	c.insertConfURLRow("p1", "image", "https://img.example.com/p.png", "ok", "[]")
+	require.Len(t, c.mediaKinds(), 4, "both stale rows are in place before the re-sync")
+	c.f.page("p1", 2, confMod.Add(time.Hour), "page body edited", refs...)
+	c.sync()
+	assert.Equal(t, want, c.mediaKinds(), "a re-sync drops the stale link and url: image rows")
 }
 
 func TestLinkConfluenceDoc_KeepsImageKeysOnPageResync(t *testing.T) {
@@ -334,14 +377,13 @@ func TestLinkConfluenceDoc_KeepsImageKeysOnPageResync(t *testing.T) {
 	assert.Equal(t, []string{"PROJ-7"}, c.jiraLinks("p1"), "a re-sync keeps the image's key")
 }
 
+// A link row an older binary left (with a summary's keys) feeds no key to
+// the page's links, through the hook or a re-sync.
 func TestLinkConfluenceDoc_IgnoresLinkSummaryKeys(t *testing.T) {
 	c := newConfEnv(t)
-	c.f.page("p1", 1, confMod, "page body without keys",
-		extsync.MediaRef{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a"})
+	c.f.page("p1", 1, confMod, "page body without keys")
 	c.sync()
-	id := c.itemID("p1", "link", "url:https://example.com/a")
-	require.NoError(t, c.d.FinishMedia(context.Background(), id, db.MediaResult{Status: "ok",
-		Title: "Tracker ABC-1", Body: "The page says ABC-1 is blocked.", Keys: []string{"ABC-1"}}))
+	c.insertConfLinkRow("p1", "ok", `["ABC-1"]`)
 	it, err := c.d.MediaItemAt(context.Background(), db.MediaParent{Kind: "confluence", ExtSourceID: c.src.ID, ExtID: "p1"}.Key(),
 		"link", "url:https://example.com/a")
 	require.NoError(t, err)
@@ -351,8 +393,7 @@ func TestLinkConfluenceDoc_IgnoresLinkSummaryKeys(t *testing.T) {
 		require.NoError(t, hook(context.Background(), *it))
 	}
 	assert.Empty(t, c.jiraLinks("p1"), "a link summary adds no key from the hook")
-	c.f.page("p1", 2, confMod.Add(time.Hour), "page body edited",
-		extsync.MediaRef{Kind: "link", Locator: "url:https://example.com/a", URL: "https://example.com/a"})
+	c.f.page("p1", 2, confMod.Add(time.Hour), "page body edited")
 	c.sync()
 	assert.Empty(t, c.jiraLinks("p1"), "nor on a re-sync")
 }
@@ -426,54 +467,4 @@ func TestConfluenceResolver_UnreadableDiscoveredAtWaits(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, target)
 	assert.Equal(t, "pending", target.Status)
-}
-
-// A page holding the same URL as an ac:image and as an <a href> describes
-// it once (the image row); the link row, answered with an image, ends
-// skipped_type instead of failing its kind change on every cycle.
-func TestConfluence_ImageAndLinkToSameURLDescribedOnce(t *testing.T) {
-	c := newConfEnv(t)
-	img := noisePNG(t, 64, 64, 11)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(img)
-	}))
-	t.Cleanup(srv.Close)
-	gets := c.web(map[string]*httptest.Server{"public.example": srv})
-	const u = "http://public.example/chart.png"
-	c.f.page("p1", 1, confMod, "page body",
-		extsync.MediaRef{Kind: "image", Locator: "url:" + u, URL: u},
-		extsync.MediaRef{Kind: "link", Locator: "url:" + u, URL: u})
-	c.sync()
-	image, link := c.itemID("p1", "image", "url:"+u), c.itemID("p1", "link", "url:"+u)
-
-	c.run()
-	assert.Equal(t, "ok", c.row(image).Status)
-	l := c.row(link)
-	assert.Equal(t, "skipped_type", l.Status)
-	assert.Equal(t, "link", l.Kind)
-	fetched := len(gets())
-	c.run()
-	assert.Len(t, gets(), fetched, "nothing is fetched again")
-	imgCalls, _ := c.gen.calls()
-	assert.Equal(t, 1, imgCalls, "one description")
-}
-
-// TestConfluenceRecorder_ReadsDenyListOncePerRefresh: the recorder runs in
-// the item's write transaction, so it reads the deny list (company files) once
-// per confluenceDenyRefresh, not once per document.
-func TestConfluenceRecorder_ReadsDenyListOncePerRefresh(t *testing.T) {
-	c := newConfEnv(t)
-	reads := 0
-	c.engine = extsync.New(c.d, extsync.Options{Media: ConfluenceRecorder(func() []string { reads++; return []string{"intra.example.org"} })})
-	c.engine.SetFetcher(c.src.JiraAccountID, c.f)
-	for _, id := range []string{"p1", "p2"} {
-		c.f.page(id, 1, confMod, "page body", extsync.MediaRef{Kind: "link", Locator: "url:https://example.com/" + id, URL: "https://example.com/" + id})
-	}
-	c.sync()
-
-	var n int
-	require.NoError(t, c.d.QueryRow(`SELECT COUNT(*) FROM media_items WHERE kind = 'link'`).Scan(&n))
-	assert.Equal(t, 2, n, "both documents recorded their link")
-	assert.Equal(t, 1, reads)
 }

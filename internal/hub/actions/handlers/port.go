@@ -50,6 +50,9 @@ type StartRequest struct {
 	// Dir, when set, is an existing directory the session starts in as it
 	// is — no worktree is made (a stall restart keeps the stalled session's).
 	Dir string
+	// Images are the paths of the phone's images, named on the first
+	// prompt's last line (not sent when OpenExisting resumes a session).
+	Images []string
 }
 
 // StartResult is the started row and its state.
@@ -80,6 +83,15 @@ type SessionPort interface {
 // the launch the caller observed (gone, or relaunched since): nothing is
 // stopped.
 var ErrRunChanged = errors.New("the session's run changed since it was observed")
+
+// LaunchForgetter is a SessionPort that can drop an exited launch's record
+// from the session host (sessionhost Forget). session_close uses it when a
+// stop ran out of time before its own Forget: an exited record left on the
+// host keeps the host from going idle. A launch still running, or gone, is
+// left as it is.
+type LaunchForgetter interface {
+	ForgetLaunch(ctx context.Context, sessionID int64, launch uint64) error
+}
 
 // Hostless marks the SessionPort of a tower with no session host (the hub's
 // noSessionHost): nothing is live there because nothing can run, so a stop

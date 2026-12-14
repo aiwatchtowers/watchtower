@@ -139,6 +139,25 @@ final class HomeQueriesCoachTests: XCTestCase {
         XCTAssertEqual(p.revertPRURL, "https://github.com/acme/repo/pull/13")
     }
 
+    func testRowReaderReadsSignalColumns() throws {
+        let row = try db.write { d -> Row? in
+            try d.execute(sql: """
+                INSERT INTO coach_proposals (fingerprint, kind, destination, title, why, metric, after_text,
+                                             sources, status, created_at, signal, signal_arg,
+                                             context_baseline, context_value)
+                VALUES ('f', 'add', 'session', 't', 'w', 'corrections', 'x', 1, 'open',
+                        '2026-11-01T09:00:00Z', 'repeat_runs', '', 2.5, NULL)
+                """)
+            return try Row.fetchOne(d, sql: "SELECT * FROM coach_proposals")
+        }
+        let p = CoachProposal(row: try XCTUnwrap(row))
+        XCTAssertEqual(p.signal, "repeat_runs")
+        XCTAssertEqual(p.signalArg, "")
+        XCTAssertEqual(p.signalLabel, "repeat build/test runs per session")
+        XCTAssertEqual(p.contextBaseline, 2.5)
+        XCTAssertNil(p.contextValue)
+    }
+
     func testRowReaderDefaultsOfAWeeklyRow() throws {
         _ = try db.write { d in try proposal(d, "weekly", workbench: nil) }
         let row = try db.read { try Row.fetchOne($0, sql: "SELECT * FROM coach_proposals") }
@@ -150,5 +169,8 @@ final class HomeQueriesCoachTests: XCTestCase {
         XCTAssertNil(p.measureFrom)
         XCTAssertEqual(p.prURL, "")
         XCTAssertEqual(p.revertPRURL, "")
+        XCTAssertEqual(p.signal, "")
+        XCTAssertEqual(p.signalArg, "")
+        XCTAssertNil(p.contextBaseline)
     }
 }

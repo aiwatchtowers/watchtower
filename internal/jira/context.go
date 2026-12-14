@@ -160,7 +160,7 @@ func FormatJiraBadge(issue db.JiraIssue) string {
 
 // IsFeatureEnabled returns true if Jira is enabled globally AND the specified
 // feature toggle is on. The feature parameter uses the short names
-// FeatureValue accepts (e.g. "my_issues", "blocker_map").
+// FeatureValue accepts (e.g. "my_issues", "epic_progress").
 func IsFeatureEnabled(cfg *config.Config, feature string) bool {
 	if cfg == nil || !cfg.Jira.Enabled {
 		return false

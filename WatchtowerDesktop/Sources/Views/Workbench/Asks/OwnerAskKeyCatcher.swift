@@ -44,12 +44,12 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
 
     func makeNSView(context: Context) -> CatcherView {
         let view = CatcherView()
-        update(view)
+        update(view, context: context)
         return view
     }
 
     func updateNSView(_ view: CatcherView, context: Context) {
-        update(view)
+        update(view, context: context)
     }
 
     static func dismantleNSView(_ view: CatcherView, coordinator: ()) {
@@ -61,7 +61,10 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         }
     }
 
-    private func update(_ view: CatcherView) {
+    private func update(_ view: CatcherView, context: Context) {
+        // Off with its screen (`.disabled`, the welcome tour over it):
+        // AppKit hands key equivalents to every view in the window.
+        view.isEnabled = context.environment.isEnabled
         view.onKey = onKey
         view.onPress = onPress
         view.onMouseDown = onMouseDown
@@ -111,6 +114,9 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         var resizeEdge: CGFloat = 0
         var canHandBack: (() -> Bool)?
         var loan: OwnerAskKeyboardLoan?
+        /// The SwiftUI enabled state it sits in: off, it takes no key and
+        /// no click (the welcome tour covers its screen).
+        var isEnabled = true
         private let ownLoan = OwnerAskKeyboardLoan()
         /// Whether its window takes keys as the key window — not as the main
         /// window behind a key panel (Open Quickly), which AppKit also
@@ -118,6 +124,9 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// windows only: in the app only a visible key window gets keys.
         var isKey: @MainActor (NSWindow) -> Bool = { $0.isKeyWindow || !$0.isVisible }
         private var clickMonitor: Any?
+        // An outside click cancels outstanding requests to take the keyboard,
+        // even when it puts focus back on the very same terminal.
+        private var outsideClickCount = 0
         /// What a click inside took the keyboard from, until
         /// `handBackKeyboard` or a later click takes it from something else.
         private var currentLoan: OwnerAskKeyboardLoan { loan ?? ownLoan }
@@ -142,14 +151,30 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
 
         /// Not private: tests call it with the event the monitor would see.
         func clicked(_ event: NSEvent) {
-            guard let window, event.window === window else { return }
+            guard isEnabled, let window, event.window === window else { return }
             let point = event.locationInWindow
-            onMouseDown?(isInside(point))
-            guard isInside(point), point.x >= convert(bounds, to: nil).minX + resizeEdge else { return }
+            let inside = isInside(point)
+            onMouseDown?(inside)
+            guard inside, point.x >= convert(bounds, to: nil).minX + resizeEdge else {
+                outsideClickCount += 1
+                return
+            }
+            let outsideClicksBefore = outsideClickCount
             // Who has the keyboard before AppKit handles the click, which
             // may move it (into a field, or onto the control itself).
             let before = window.firstResponder
-            DispatchQueue.main.async { [weak self] in self?.takeKeyboard(in: window, before: before) }
+            // AppKit can reuse the same field editor for the drawer's field.
+            // Capture the original field and caret while they still belong together.
+            let editor = (before as? NSText).flatMap { $0.isFieldEditor ? $0 : nil }
+            let lender = editor == nil ? before as? NSView : editor?.delegate as? NSView
+            let selection = editor?.selectedRange
+            let canLend = before.map { isWorkspace($0) || !liesInside($0) } ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window === window, self.outsideClickCount == outsideClicksBefore,
+                      self.takeKeyboard(in: window, before: before), canLend, let lender else { return }
+                self.currentLoan.lender = lender
+                self.currentLoan.selection = selection
+            }
         }
 
         /// A click inside moves the keyboard here, as a click into any
@@ -166,18 +191,11 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// Full Keyboard Access that is the terminal, not the control —
         /// also a terminal the drawer covers (expanded, or a pane too
         /// narrow for both), which lies under it but is no part of it.
-        func takeKeyboard(in window: NSWindow, before: NSResponder?) {
-            guard let responder = window.firstResponder, responder !== window, !isOwnText(responder) else { return }
-            guard responder === before || liesInside(responder) else { return }
-            // A text field lends the keyboard, not the editor it borrowed —
-            // with its caret. Both read before the editor lets go of them.
-            let editor = (before as? NSText).flatMap { $0.isFieldEditor ? $0 : nil }
-            let field = editor?.delegate as? NSView
-            let selection = editor?.selectedRange
-            guard window.makeFirstResponder(nil) else { return }
-            guard let before, before !== window, isWorkspace(before) || !liesInside(before) else { return }
-            currentLoan.lender = editor == nil ? before as? NSView : field
-            currentLoan.selection = selection
+        private func takeKeyboard(in window: NSWindow, before: NSResponder?) -> Bool {
+            guard let responder = window.firstResponder, responder !== window else { return false }
+            if isOwnText(responder) { return true }
+            guard responder === before || liesInside(responder) else { return false }
+            return window.makeFirstResponder(nil)
         }
 
         /// The drawer going: the keyboard back to what a click in it took
@@ -219,12 +237,12 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
             return super.performKeyEquivalent(with: event)
         }
 
-        /// In the key window with no sheet up: nothing has the keyboard
+        /// Enabled, in the key window with no sheet up: nothing has the keyboard
         /// (the terminal, Monaco, any field or other view keeps every key),
         /// or read-only text inside the drawer. A click in the drawer gets
         /// here by letting go of the keyboard (`takeKeyboard`).
         func takesKeys(in window: NSWindow) -> Bool {
-            guard window.attachedSheet == nil, isKey(window) else { return false }
+            guard isEnabled, window.attachedSheet == nil, isKey(window) else { return false }
             guard let responder = window.firstResponder, responder !== window else { return true }
             guard let text = responder as? NSTextView, !text.isEditable else { return false }
             return isOwnText(text)

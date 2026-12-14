@@ -46,7 +46,7 @@ type reviewView struct {
 	Text      string              `json:"text"`
 }
 
-// NewGetReview is get_review: the agent reads a sent review round (spec §8.2); reading a
+// NewGetReview is get_review: the agent reads a sent review round (spec §8.2); a workbench session reading a
 // sent round marks it delivered.
 func NewGetReview() *Tool {
 	return &Tool{
@@ -78,7 +78,9 @@ func NewGetReview() *Tool {
 				return nil, err
 			}
 			// Delivered only once the comments were read: a failed read leaves the round waiting in the brief.
-			if r.Status == "sent" {
+			// Only a workbench session's read delivers: a chat reading the round leaves it waiting for the
+			// session it was sent to.
+			if r.Status == "sent" && call.Binding.Surface == WorkbenchSurface {
 				if _, err := d.MarkReviewRoundDelivered(p.ID, r.ID); err != nil {
 					return nil, err
 				}

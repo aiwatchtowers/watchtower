@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/prompts"
@@ -21,6 +22,9 @@ type ChatEdit struct {
 	PromptID, Skill     string
 	Kind, Find, Replace string
 	Title, Why, Metric  string
+	// Signal is the counter the edit should lower (agentreport's catalogue,
+	// required); SignalArg narrows denied to a shell verb or tool name.
+	Signal, SignalArg string
 	// Evidence are the refs the chat cites; the caller includes "c<conversation>".
 	Evidence []string
 }
@@ -64,6 +68,9 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		return db.CoachProposal{}, refuse("kind must be add, cut or replace")
 	case !metrics[e.Metric]:
 		return db.CoachProposal{}, refuse("metric must be corrections, task_cost, owner_loop or review_findings")
+	}
+	if err := checkSignal(e.Signal, e.SignalArg); err != nil {
+		return db.CoachProposal{}, err
 	}
 	if err := checkChatArgs(d, e); err != nil {
 		return db.CoachProposal{}, err
@@ -120,10 +127,35 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 			return db.CoachProposal{}, refuse("proposal #%d is already open for this text — decide it first", p.ID)
 		}
 	}
+	if e.Signal == agentreport.SignalNone {
+		// The chat cannot see this period's counters: a hint any signal
+		// measures forbids none (the weekly pass reads the period's own).
+		switch ref, id, sig := noneConflict(e.Evidence, func(_, id string) string { return agentreport.HintSignal[id] }); {
+		case ref != "" && id == "":
+			return db.CoachProposal{}, refuse("%q names no hint: cite a hint as hint:<id>@wb<workbench>, or cite no hint for none", ref)
+		case ref != "":
+			return db.CoachProposal{}, refuse("hint %s is measured by %s: pick it, or cite no hint for none", id, sig)
+		}
+	}
 	evidence, sources := chatEvidence(e.Evidence)
 	return db.CoachProposal{Origin: "chat", Fingerprint: fp, Kind: e.Kind, Destination: key.dest,
 		WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill, Title: title, Why: why, Metric: e.Metric,
-		BeforeText: cur.Text, AfterText: after, Evidence: evidence, Sources: sources}, nil
+		Signal: e.Signal, SignalArg: e.SignalArg, BeforeText: cur.Text, AfterText: after, Evidence: evidence,
+		Sources: sources}, nil
+}
+
+// checkSignal refuses a missing or unknown signal and an arg that does not
+// fit it (agentreport.ValidSignal).
+func checkSignal(signal, arg string) error {
+	switch {
+	case signal == "":
+		return refuse("signal is required")
+	case !agentreport.ValidSignal(signal, ""):
+		return refuse("signal %q is not one of the coach's signals", signal)
+	case !agentreport.ValidSignal(signal, arg):
+		return refuse("signal_arg %q does not fit %s: only denied takes one, a shell verb or tool name of 1-64 letters, digits or _.:/-", arg, signal)
+	}
+	return nil
 }
 
 // checkChatArgs refuses arguments the destination does not take or misses,

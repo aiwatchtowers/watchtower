@@ -71,16 +71,25 @@ final class CompaniesZoneModelTests: XCTestCase {
         guard case .readFailed = model.zone(accounts: [], portBusy: false).body else { return XCTFail("a failed read must not read as no company") }
     }
 
-    /// A draft: "Setup in progress: Acme, at Atlassian (step 4 of 8)." from the draft's own step.
+    /// A draft: "Setup in progress: Acme, at Atlassian (step 4 of 7)." from the draft's own step.
     func testDraftBecomesTheSetupLine() async {
         let draft = #"{"state":"ok","draft":{"company":"Acme","services":["slack","google","atlassian","linear","microsoft"],"#
             + #""step":"atlassian","slack":{}},"bad_file":"","checked_vendors":[]}"#
         let (model, fake) = model([list(draft: "ok"), .init(lines: [draft])])
         await model.reload()
         XCTAssertEqual(fake.invocations.map(\.args).last, ["company", "draft", "show", "--json"])
-        XCTAssertEqual(model.draft, .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 8))
+        XCTAssertEqual(model.draft, .inProgress(company: "Acme", step: "Atlassian", index: 3, count: 7))
         XCTAssertEqual(model.zone(accounts: [], portBusy: false).setup?.text,
-                       "Setup in progress: Acme, at Atlassian (step 4 of 8).")
+                       "Setup in progress: Acme, at Atlassian (step 4 of 7).")
+    }
+
+    /// A draft saved on the removed "Link deny list" step reads as at Publish.
+    func testDenyListDraftReadsAsPublish() async {
+        let draft = #"{"state":"ok","draft":{"company":"Acme","services":["linear"],"step":"deny_list","slack":{}},"#
+            + #""bad_file":"","checked_vendors":[]}"#
+        let (model, _) = model([list(draft: "ok"), .init(lines: [draft])])
+        await model.reload()
+        XCTAssertEqual(model.draft, .inProgress(company: "Acme", step: "Publish", index: 2, count: 3))
     }
 
     func testUnreadableDraftIsItsOwnLine() async {

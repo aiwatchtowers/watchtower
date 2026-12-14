@@ -45,6 +45,7 @@ type fixture struct {
 	} `json:"encoding"`
 	Heartbeat         []contractCase `json:"heartbeat"`
 	UploadEcho        []contractCase `json:"upload_echo"`
+	WorkbenchUpload   []contractCase `json:"workbench_upload"`
 	TransportSwitched []contractCase `json:"transport_switched"`
 	SwitchRejected    []contractCase `json:"transport_switch_rejected"`
 	Action            []contractCase `json:"action"`
@@ -251,7 +252,7 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &f))
 	require.ElementsMatch(t, []string{"capabilities_on", "capabilities_off", "capabilities_absent",
 		"capabilities_unknown_value", "unknown_capability_key",
-		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "chat_off_runner_down",
+		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "chat_off_runner_down",
 		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization"}, names(f.Heartbeat))
 	require.ElementsMatch(t, []string{"failed_not_supported", "failed_expired", "received",
 		"failed_legacy_no_reason"}, names(f.UploadEcho))
@@ -285,6 +286,11 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				// Mobile Inbox §12.9: the chat's Retry and Dismiss.
 				require.NotNil(t, hb.Capabilities)
 				require.Equal(t, want, hb.Capabilities.ChatActions)
+			}
+			if want, ok := c.Kit["builtin_always"]; ok {
+				// #2595: Allow always on a chat's built-in call card.
+				require.NotNil(t, hb.Capabilities)
+				require.Equal(t, want, hb.Capabilities.BuiltinAlways)
 			}
 			if want, ok := c.Kit["inbox"]; ok {
 				// Mobile Inbox §6: "on", or "policy_off" with the reason.
@@ -323,6 +329,40 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				require.Equal(t, c.Kit["reason"], *echo.Reason)
 			}
 			require.Equal(t, c.Kit["keeps_audio"], echo.Status != wire.StatusReceived)
+		})
+	}
+}
+
+// TestHubContractFixture_WorkbenchUpload: the workbench_upload record the
+// phone writes and the hub echoes (phone image paste spec §3): every key the
+// phone wrote kept, the status and the closed reason.
+func TestHubContractFixture_WorkbenchUpload(t *testing.T) {
+	raw, err := os.ReadFile("../../../WatchtowerKit/Tests/Fixtures/link/hub_contract_cases.json")
+	require.NoError(t, err)
+	var f fixture
+	require.NoError(t, json.Unmarshal(raw, &f))
+	require.ElementsMatch(t, []string{"pending", "applied", "failed_not_an_image"}, names(f.WorkbenchUpload))
+	for _, c := range f.WorkbenchUpload {
+		t.Run(c.Name, func(t *testing.T) {
+			var m map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(c.JSON, &m))
+			out, err := wire.Marshal(m)
+			require.NoError(t, err)
+			require.Equal(t, compact(t, c.Expect), string(out))
+			var echo struct {
+				UploadID string  `json:"upload_id"`
+				Status   string  `json:"status"`
+				Reason   *string `json:"reason"`
+			}
+			require.NoError(t, json.Unmarshal(out, &echo))
+			require.NotEmpty(t, echo.UploadID)
+			require.Equal(t, c.Kit["status"], echo.Status)
+			if c.Kit["reason"] == nil {
+				require.Nil(t, echo.Reason, "no reason key")
+			} else {
+				require.NotNil(t, echo.Reason)
+				require.Equal(t, c.Kit["reason"], *echo.Reason)
+			}
 		})
 	}
 }
@@ -583,7 +623,9 @@ func TestHubContractFixture_ActionControl(t *testing.T) {
 	require.NoError(t, err)
 	var f fixture
 	require.NoError(t, json.Unmarshal(raw, &f))
-	require.Equal(t, []string{"ordered_pending", "legacy_pending", "ordered_echo_applied", "unknown_future_key"}, names(f.Action))
+	require.Equal(t, []string{"ordered_pending", "legacy_pending", "ordered_echo_applied",
+		"session_start_with_images", "unknown_future_key", "session_input_images",
+		"board_target_create_uploads"}, names(f.Action))
 	require.Equal(t, []string{"skip_to", "resend_from", "transport_switch_rejected",
 		"transport_switched_with_keybox", "unknown_kind"}, names(f.Control))
 	for _, c := range f.Action {

@@ -19,7 +19,7 @@ final class ChatRoutingMacAdapterTests: XCTestCase {
             XCTAssertEqual(catalog.provider(id)?.models, models.suggestions(for: id), id)
             let row = models.capabilities(for: id)
             let caps = ChatProviderCaps(images: row.images, pdfs: row.pdfs, readFolder: row.readsFolder,
-                                        claudeAITools: row.claudeAITools)
+                                        claudeAITools: row.claudeAITools, chatGate: row.chatGate)
             XCTAssertEqual(catalog.provider(id)?.caps, caps, id)
             XCTAssertEqual(catalog.provider(id)?.displayName, models.displayName(id))
         }

@@ -12,7 +12,9 @@ Both sides must agree on every file.
   fixture loops (Go `TestCardFixtures`, Swift `OwnerAskCardFixtureTests`) skip them. Go
   `asks.Validate` accepts the file with origin `chat` and refuses it with origin `agent`;
   the Swift owner-ask decode accepts it and the chat-card decode refuses it.
-- `answers/*.json` — `{kind, payload, answer, canonical | error}`. For `valid_*`, `answer`
+- `answers/*.json` — `{kind, doc_type?, payload, answer, canonical | error}`. `doc_type` is
+  the ask's stored doc_type, optional (absent = `""`); it decides whether a review with
+  questions may be answered without a verdict (`asks.VerdictOptional`). For `valid_*`, `answer`
   re-encoded with sorted keys and no whitespace equals `canonical` byte for byte (Go:
   `json.Marshal` of `asks.Answer`; Swift: `.sortedKeys` and `.withoutEscapingSlashes`).
   For `invalid_*`, `asks.ParseAnswer` then `asks.ValidateAnswer` fail with exactly `error`.

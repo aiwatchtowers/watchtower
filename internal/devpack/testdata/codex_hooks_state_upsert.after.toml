@@ -27,9 +27,6 @@ trusted_hash = "sha256:334d9c628f80fa2c4d45f30b806af99492ed3f86ee7a93c547935af79
 [hooks.state."/<session-flags>/config.toml:session_start:0:0"]
 trusted_hash = "sha256:92c451fe56f2895da8abf862592e22538f54f67611258a08ac1d900458071f22"
 
-[hooks.state."/<session-flags>/config.toml:stop:0:0"]
-trusted_hash = "sha256:8b2a6e37ee8f8859dea14035ad6e4f9765bec01ea507b55bc241c800fc7dfa50"
-
 [hooks.state."/<session-flags>/config.toml:stop:1:0"]
 trusted_hash = "sha256:5bb65652879ab0fe862909ae6f9724d62634235ac6c75d3a09b481b6c1b7fbbf"
 

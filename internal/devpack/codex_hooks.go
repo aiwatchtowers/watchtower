@@ -99,6 +99,11 @@ func codexEventGroups(byGroup map[int][]CodexHook) string {
 	slices.Sort(idx)
 	parts := make([]string, 0, len(idx))
 	for _, g := range idx {
+		// Group indexes are part of the trust key. Preserve the slots of
+		// retired handlers so a surviving hook keeps its installed trust.
+		for len(parts) < g {
+			parts = append(parts, "{hooks=[]}")
+		}
 		parts = append(parts, codexGroup(byGroup[g]))
 	}
 	return "[" + strings.Join(parts, ",") + "]"

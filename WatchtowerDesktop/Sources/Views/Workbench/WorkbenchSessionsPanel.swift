@@ -30,7 +30,11 @@ struct WorkbenchSessionsPanel: View {
             header
             OwnerAskStackSection(vm: vm, project: project)
             SessionStartNotice(vm: vm, projectID: project.id)
-            SessionsPanelSectionLabel(vm: vm, projectID: project.id)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+                SessionsPanelSectionLabel(vm: vm, projectID: project.id)
+                // The workbench's Decisions screen (board #2640), beside its sessions.
+                SessionsPanelDecisionsButton(vm: vm, projectID: project.id)
+            }
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
@@ -87,6 +91,7 @@ struct WorkbenchSessionsPanel: View {
             // The delete's Undo in its own bar under the list: it covers no
             // row and no FILES tree, and a click on it is not a click on
             // the list's empty space (only Undo hands the panel the keyboard).
+            if let watchman = vm.watchman { WatchmanTakeBackBar(center: watchman) }
             SessionDeleteToast(vm: vm)
             WorkbenchFilesSection(vm: vm, project: project, root: vm.activeCodeRoot(project: project)) {
                 switcherActions.putOnBench(project.id)
@@ -201,11 +206,41 @@ struct SessionRowActions {
     /// A workbench agent session's Open in Terminal (false) / Open in
     /// Workchat (true), #711; nil = no menu items.
     var openIn: ((TerminalSession, Bool) -> Void)?
+    /// Watchman has the session: it opens in its Watchman view only, so it
+    /// gets no Open in items.
+    var isWithWatchman: (TerminalSession) -> Bool = { _ in false }
     /// A workbench agent session's Session Target ▸ (board #1352): the
     /// chosen target, nil = None; nil closure = no submenu.
     var setTarget: ((TerminalSession, Int64?) -> Void)?
     /// The board tree the submenu is built from, per workbench.
     var targetRoots: (Int64) -> [WorkbenchBoardNode] = { _ in [] }
+}
+
+/// **Decisions** by the SESSIONS label: the workbench's decisions journal
+/// as a page screen over the workspace (board #2640); lit while it is open,
+/// a second click closes it.
+private struct SessionsPanelDecisionsButton: View {
+    @Bindable var vm: WorkbenchesViewModel
+    let projectID: Int64
+
+    var body: some View {
+        let isOpen = vm.pageScreen(projectID: projectID) == .decisions
+        Button {
+            if isOpen {
+                vm.closePageScreen(projectID: projectID)
+            } else {
+                vm.openDecisionsScreen(projectID: projectID)
+            }
+        } label: {
+            Label(SessionDecisionCopy.title, systemImage: SessionDecisionCopy.icon)
+                .font(.caption)
+                .foregroundStyle(isOpen ? Color.accentColor : .secondary)
+        }
+        .buttonStyle(.kitQuiet)
+        .fixedSize()
+        .help(isOpen ? "Close the decisions and show the workspace"
+                     : "The decisions this workbench's sessions made, and who made them")
+    }
 }
 
 /// The last start's one line (board #229): why a session started in the

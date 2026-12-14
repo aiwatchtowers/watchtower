@@ -11,16 +11,20 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/hub/logreason"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/policy"
+	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/tower"
@@ -118,6 +122,34 @@ type wiring struct {
 	bgMu     sync.Mutex
 	bgClosed bool
 	bg       sync.WaitGroup
+	// titles is the context of the session titles' model calls (#2720),
+	// cancelled by close before it waits for the background work.
+	titles       context.Context
+	cancelTitles context.CancelFunc
+}
+
+// sessionTitleBudget bounds one session title's model call (a light-tier
+// call takes seconds; a stuck CLI must not hold the hub's background).
+const sessionTitleBudget = 2 * time.Minute
+
+// nameSession is handlers.Deps.NameSession over title: on the tracked
+// background, bounded, a failure logged (the provisional title stays).
+func (w *wiring) nameSession(title func(ctx context.Context, sessionID int64, brief string) error) func(int64, string) {
+	if title == nil {
+		return nil
+	}
+	return func(sessionID int64, brief string) {
+		started := w.spawn(func() {
+			ctx, cancel := context.WithTimeout(w.titles, sessionTitleBudget)
+			defer cancel()
+			if err := title(ctx, sessionID, brief); err != nil {
+				log.Printf("hub: session %d keeps its provisional title (%s)", sessionID, logreason.With("title", err))
+			}
+		})
+		if !started {
+			log.Printf("hub: session %d started while the hub stops: it keeps its provisional title", sessionID)
+		}
+	}
 }
 
 // chatBackgroundBudget bounds the hub stop's wait for the chat's background
@@ -214,6 +246,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	lateEcho func(context.Context, actions.Request, actions.Outcome) error,
 ) (*wiring, error) {
 	w := &wiring{}
+	w.titles, w.cancelTitles = context.WithCancel(context.Background())
 	// An open_existing start never reopens a session in the Desktop's Undo
 	// batch (PROJ-17), as the published sessions leave it out.
 	o.SessionStart.Hidden = func() map[int64]bool {
@@ -247,7 +280,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.Tune != nil && mode == policy.MobileAllowed && dbPath != "" {
 		w.tune = newTuneRunner(tuneRunnerConfig{
 			Exe: o.Tune.Exe, Workspace: o.Tune.Workspace, Config: o.Tune.Config, DBPath: dbPath, Provider: o.Tune.Provider,
-			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock,
+			Spawn: w.spawn, Publish: func() { h.publishSoon(slices.KindTuneFeed) }, Now: o.Clock, Devices: st,
 		})
 		tune = &sources.TuneFeedOptions{
 			Available: func() bool { on, _ := h.chatAvailable(); return on },
@@ -255,10 +288,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
+	orch := orchestratorOptions(dbPath)
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
 		Home:     home, Away: away, Active: h.phoneLinked, View: h.sup.desktopView,
+		Activity:       o.Activity,
 		OnChatChange:   func() { h.publishSoon(slices.KindSessionChat) },
 		OnReportChange: func() { h.publishSoon(reportKinds...) },
 		OnGitChange:    func() { h.publishSoon("workbench") },
@@ -270,6 +305,10 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
+		Orchestrator:   orch,
+
+		PlanUsageEnabled: o.PlanUsageEnabled,
+		UsageSpend:       o.UsageSpend,
 	})
 	if err != nil {
 		w.close()
@@ -289,11 +328,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		}
 		w.chatTimer = &chatTimer{
 			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
-			available: h.chatAvailable, now: clock, publish: h.publishSoon,
+			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
+		w.chatTimer.orch = sources.NewOrchestratorTurnWatch(o.DB, *orch).Read
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
@@ -303,6 +343,11 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	// A headless host has no Desktop watching: nobody hears it.
 	deps.BringForward = func(workbenchID, sessionID int64) {
 		h.sup.notifyDesktop(ControlAnswer{Event: EventBringForward, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
+	}
+	deps.NameSession = w.nameSession(o.SessionTitle)
+	deps.SessionClose = closeWithRuns(o.SessionClose, port)
+	deps.SessionClosed = func(workbenchID, sessionID int64) {
+		h.sup.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
 	}
 	w.handlers = handlers.Register(d, deps)
 
@@ -339,6 +384,14 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if set.Git != nil {
 		w.lane.changed = append(w.lane.changed, set.Git.SessionStateChanged)
 	}
+	if set.Chat != nil {
+		// A changed session state reads its watched chat at once.
+		w.lane.changedSessions = append(w.lane.changedSessions, func(ids []int64) {
+			for _, id := range ids {
+				set.Chat.Kick(id)
+			}
+		})
+	}
 	return w, nil
 }
 
@@ -351,8 +404,10 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 	deps := handlers.Deps{
 		DB: o.DB, Store: st, Sessions: port, RecordingsDir: o.RecordingsDir, Clock: o.Clock, Policy: o.mobileSync,
 		ChatWatches: watches, Sealer: sealer, LateEcho: lateEcho, ServerHost: hubKindOf(o.Desktop) == wire.HubKindServer,
-		Answerer: o.Answerer,
-		Tower:    o.Tower,
+		Answerer:   o.Answerer,
+		Tower:      o.Tower,
+		Watchman:   o.Watchman,
+		UploadsDir: phoneUploadsDir(o),
 	}
 	// Typed nils stay nil interfaces.
 	if set.Sessions != nil {
@@ -365,6 +420,8 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 	// (runners on request).
 	if set.Chat != nil {
 		deps.ChatWatches = set.Chat.RequestWatches()
+		// An applied phone line reads the watched chat at once.
+		deps.OnSessionInputApplied = set.Chat.Kick
 	}
 	return deps
 }
@@ -431,6 +488,20 @@ func (w *wiring) openWatch(ctx context.Context, main *db.DB, touched, clock func
 	w.watchDB = r
 	w.watch = slices.NewChangeWatch(conn, sources.ChangeTables, touched, clock)
 	w.watchConnClose = conn.Close
+}
+
+// orchestratorOptions wires the orchestrator slices: the Now card reads
+// paused while the background AI is off, and a turn runs while its turn
+// lock is held (none without a database file).
+func orchestratorOptions(dbPath string) *sources.OrchestratorOptions {
+	o := &sources.OrchestratorOptions{
+		Paused: func() bool { return !aiconsent.Current().Allowed() },
+		Logf:   log.Printf,
+	}
+	if dbPath != "" {
+		o.LockPath = func(conv int64) (string, error) { return chatstore.TurnLockPathFor(dbPath, conv) }
+	}
+	return o
 }
 
 // mainFile is the file of the database's main schema; an in-memory database
@@ -617,6 +688,9 @@ func (w *wiring) close() {
 	if w.tune != nil {
 		w.tune.close()
 	}
+	if w.cancelTitles != nil {
+		w.cancelTitles()
+	}
 	w.stopBackground(chatBackgroundBudget)
 	if w.handlers != nil {
 		// Before the processor goes: work still running is handed to the
@@ -645,6 +719,10 @@ func sweepTemps(o Options, st *state.Store) {
 			dirs = append(dirs, chatFilesDir(path))
 		}
 	}
+	// An upload's sealed download or temp copy a crash left.
+	if dir := phoneUploadsDir(o); dir != "" {
+		dirs = append(dirs, dir)
+	}
 	n, err := handlers.SweepRecordingTemps(dirs...)
 	if err != nil {
 		log.Printf("hub: sweeping temp files failed (%s)", errClass(err))
@@ -653,6 +731,40 @@ func sweepTemps(o Options, st *state.Store) {
 		log.Printf("hub: %d temp files of an earlier run removed", n)
 	}
 	pruneRecordingJobs(o, st)
+	sweepPhoneUploads(o)
+}
+
+// phoneUploadsDirName holds the phone's workbench images beside the
+// database (phone image paste spec §3).
+const phoneUploadsDirName = "phone_uploads"
+
+// phoneUploadsDir is the phone uploads folder beside the main database; ""
+// when the database is unknown (workbench uploads are then refused).
+func phoneUploadsDir(o Options) string {
+	if o.DB == nil {
+		return ""
+	}
+	path, err := mainFile(context.Background(), o.DB)
+	if err != nil || path == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), phoneUploadsDirName)
+}
+
+// sweepPhoneUploads drops the phone uploads older than
+// handlers.PhoneUploadsKeptFor (at start and on every housekeeping tick).
+func sweepPhoneUploads(o Options) {
+	dir := phoneUploadsDir(o)
+	if dir == "" {
+		return
+	}
+	n, err := handlers.SweepPhoneUploads(dir, o.Clock().Add(-handlers.PhoneUploadsKeptFor))
+	if err != nil {
+		log.Printf("hub: sweeping old phone uploads failed (%s)", errClass(err))
+	}
+	if n > 0 {
+		log.Printf("hub: %d phone uploads older than 7 days removed", n)
+	}
 }
 
 // pruneRecordingJobs drops the recording jobs finished more than 31 days ago
@@ -697,5 +809,51 @@ func towerInboxFeed(t *tower.Tower) sources.InboxFeed {
 			return api.Feed{}, fmt.Errorf("hub: inbox.feed: %w", err)
 		}
 		return feed, nil
+	}
+}
+
+// closeListTimeout bounds each read of the session host's list for a phone
+// close: the host client honours only a context deadline, and a stalled
+// host must fail the close (its mark taken back), not hide the row.
+const closeListTimeout = 10 * time.Second
+
+// closeWithRuns is the daemon's cleanup with the live sessions filled from
+// the session host's list (the one the handlers' Live reads): Live before
+// the cleanup, LiveNow for its re-check before each removal. A host that
+// does not answer runs nothing; any other list failure fails the close
+// (the handler clears its mark: nothing was removed). A port that cannot
+// list (no session host) runs nothing. nil cleanup = nil (no session_close).
+func closeWithRuns(
+	cleanup func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error),
+	port handlers.SessionPort,
+) func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
+	if cleanup == nil {
+		return nil
+	}
+	lister, _ := port.(runLister)
+	liveNow := func(ctx context.Context) ([]int64, error) {
+		if lister == nil {
+			return nil, nil
+		}
+		lctx, cancel := context.WithTimeout(ctx, closeListTimeout)
+		runs, _, err := lister.RunsWithPrompts(lctx)
+		cancel()
+		live, err := sessioncleanup.LiveRows(runs, err)
+		if err != nil {
+			return nil, fmt.Errorf("listing the running sessions: %w", err)
+		}
+		ids := make([]int64, 0, len(live))
+		for id := range live {
+			ids = append(ids, id)
+		}
+		return ids, nil
+	}
+	return func(ctx context.Context, r handlers.CloseRequest) (handlers.CloseResult, error) {
+		live, err := liveNow(ctx)
+		if err != nil {
+			return handlers.CloseResult{}, err
+		}
+		r.Live, r.LiveNow = live, liveNow
+		return cleanup(ctx, r)
 	}
 }

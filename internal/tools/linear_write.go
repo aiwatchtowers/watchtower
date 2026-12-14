@@ -453,7 +453,7 @@ func NewCreateLinearIssue(factory LinearWriteClientFactory) *Tool {
 		Access:      AccessWrite,
 		External:    true,
 		// "reaction": an issue reaction in a Linear channel proposes it (internal/reactioncmd routeIssue).
-		Surfaces: []string{"main", "target", "reaction", AutomationSurface},
+		Surfaces: append(AllChatSurfaces(), "reaction", AutomationSurface),
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a createLinearIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -544,7 +544,7 @@ func NewAddLinearComment(factory LinearWriteClientFactory) *Tool {
 		Access:      AccessWrite,
 		External:    true,
 		// inbox: a Reply from an Inbox row (ask #445), proposed only.
-		Surfaces: []string{"main", "target", AutomationSurface, InboxSurface},
+		Surfaces: append(AllChatSurfaces(), AutomationSurface, InboxSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a addLinearCommentArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -628,7 +628,7 @@ func NewTransitionLinearIssue(factory LinearWriteClientFactory) *Tool {
 		InputSchema: mustWriteSchema[transitionLinearIssueArgs]("transition_linear_issue"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target", AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), AutomationSurface),
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a transitionLinearIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -700,7 +700,7 @@ func NewAssignLinearIssue(factory LinearWriteClientFactory) *Tool {
 		InputSchema: mustWriteSchema[assignLinearIssueArgs]("assign_linear_issue"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target", AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), AutomationSurface),
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a assignLinearIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -823,7 +823,7 @@ func NewUpdateLinearIssue(factory LinearWriteClientFactory) *Tool {
 		InputSchema: mustWriteSchema[updateLinearIssueArgs]("update_linear_issue"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target", AutomationSurface},
+		Surfaces:    append(AllChatSurfaces(), AutomationSurface),
 		Validate: func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
 			var a updateLinearIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {

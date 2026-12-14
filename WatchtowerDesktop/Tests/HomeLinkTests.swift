@@ -102,6 +102,66 @@ final class HomeLinkTests: XCTestCase {
         XCTAssertEqual(appState.selectedDestination, .home)
     }
 
+    /// An app on Home with workbenches acme-web (the latest session) and
+    /// acme-api; `seed` false leaves the database empty.
+    private func appOnHome(seed: Bool = true) async throws -> (app: AppState, web: Int64, api: Int64) {
+        let (pool, path) = try TestDatabase.createPool()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        var ids: (web: Int64, api: Int64) = (0, 0)
+        if seed {
+            ids = try await pool.write { db in
+                let api = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
+                let web = try TestDatabase.insertWorkbench(db, name: "acme-web", folder: "/tmp/acme-web")
+                for (id, active) in [(api, "2026-12-01T10:00:00Z"), (web, "2026-12-09T10:00:00Z")] {
+                    try db.execute(
+                        sql: """
+                            INSERT INTO terminal_sessions (project_id, kind, title, folder_path, last_active_at)
+                            VALUES (?, 'shell', 'Invoice PDF', '/tmp/acme', ?)
+                            """,
+                        arguments: [id, active])
+                }
+                return (web, api)
+            }
+        }
+        let appState = AppState.isolated()
+        appState.initWorkbenches(
+            dbPool: pool, cliRunner: FakeCLIRunner(), notifier: RecordingWorkbenchNotifier(),
+            sessionNotifier: RecordingSessionNotifier())
+        addTeardownBlock { @MainActor in
+            appState.workbenchesViewModel?.stop()
+            appState.workbenchNotificationCenter?.stop()
+        }
+        appState.selectedDestination = .home
+        return (appState, ids.web, ids.api)
+    }
+
+    /// Watchman's Turn On opens the Watchman pane of the workbench used last:
+    /// the one opened in this run, else the one with the latest session.
+    func testTurnOnOpensTheMostRecentWorkbenchsWatchman() async throws {
+        let (appState, web, api) = try await appOnHome()
+        await appState.turnOnWatchman()
+        XCTAssertEqual(landing(appState), Landing(
+            destination: .workbench, workbenchRoute: WorkbenchRoute(projectID: web, pane: .watchman)))
+
+        appState.workbenchesViewModel?.selectedWorkbenchID = api
+        appState.selectedDestination = .home
+        appState.openHomeLink(.watchmanTurnOn)
+        for _ in 0..<2000 where appState.selectedDestination == .home { await Task.yield() }
+        XCTAssertEqual(landing(appState), Landing(
+            destination: .workbench, workbenchRoute: WorkbenchRoute(projectID: api, pane: .watchman)))
+    }
+
+    func testTurnOnWithoutWorkbenchOpensWorkbenches() async throws {
+        let (appState, _, _) = try await appOnHome(seed: false)
+        await appState.turnOnWatchman()
+        XCTAssertEqual(landing(appState), Landing(destination: .workbench))
+
+        let early = AppState.isolated()
+        early.selectedDestination = .home
+        await early.turnOnWatchman()
+        XCTAssertEqual(landing(early), Landing(destination: .workbench), "before the Workbench tab exists")
+    }
+
     /// Connect opens the Connections tab on the source; a source naming
     /// several opens the overview. Settings stays shut.
     func testConnectOpensConnections() {
@@ -133,14 +193,22 @@ final class HomeLinkTests: XCTestCase {
         }
     }
 
+    /// Linear's card opens Connections → Linear.
+    func testLinearOpensConnectionsOnLinear() {
+        let appState = AppState.isolated()
+        appState.selectedDestination = .home
+        appState.openHomeLink(.feature(.linear))
+        XCTAssertEqual(appState.selectedDestination, .connections)
+        XCTAssertEqual(appState.selectedConnection, .linear)
+    }
+
     /// Each feature opens a tab — or an Inbox entry — whose empty state is
-    /// about that feature (or its sibling: stream digests on Digests, Linear
-    /// on Blockers, whose row speaks for both trackers,
+    /// about that feature (or its sibling: stream digests on Digests,
     /// the day plan on the day card, which speaks for the brief); Knowledge
-    /// search opens AI Chat, which keeps its own empty state, and Jira
-    /// Connections → Jira, which has none.
+    /// search opens AI Chat, which keeps its own empty state, and Jira and
+    /// Linear their Connections page, which has none.
     func testEveryFeatureHasADestination() throws {
-        let siblings: [ReadinessFeature: ReadinessFeature] = [.streamDigests: .digests, .linear: .jira, .dayPlan: .briefing]
+        let siblings: [ReadinessFeature: ReadinessFeature] = [.streamDigests: .digests, .dayPlan: .briefing]
         for feature in ReadinessFeature.allCases {
             let key: String
             if let route = InboxRoute.forFeature(feature, today: "2026-10-22") {
@@ -151,8 +219,10 @@ final class HomeLinkTests: XCTestCase {
             }
             guard let copy = EmptyStateCopyTable.copy(for: key, briefingHour: 8),
                   let copyFeature = copy.feature else {
-                // The two whose screen has no feature empty state.
-                let exempt: [ReadinessFeature: SidebarDestination] = [.knowledgeIndex: .chat, .jira: .connections]
+                // The three whose screen has no feature empty state.
+                let exempt: [ReadinessFeature: SidebarDestination] = [
+                    .knowledgeIndex: .chat, .jira: .connections, .linear: .connections
+                ]
                 XCTAssertEqual(exempt[feature]?.rawValue, key, "\(feature) → \(key) has no empty state")
                 continue
             }

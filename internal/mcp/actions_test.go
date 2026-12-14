@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -86,14 +87,41 @@ func TestChatMode_ListsWriteToolsPerSurface(t *testing.T) {
 		t.Fatalf("main surface tools = %v", main)
 	}
 	target := toolNames(t, newChatSession(t, seedDB(t), chatRegistry(t, database), tools.Binding{Surface: "target"}))
-	if target["create_target"] {
-		t.Fatalf("create_target must not be offered on the target surface (TGT-BRIEF-01)")
+	// TGT-BRIEF-01 axis 3 relaxed (owner ask #2094, "Снять: создаёт любые задачи по карточке"): the target chat
+	// carries main's tools, each a proposal on its card unless the owner trusts it on target.
+	if !target["create_target"] {
+		t.Fatalf("create_target missing on the target surface (main's set since ask #2094)")
 	}
-	if target["connect_jira_board"] {
-		t.Fatalf("connect_jira_board is main-chat only (TGT-BRIEF-01 axis 3) and must not be offered on the target surface")
+	if !target["connect_jira_board"] {
+		t.Fatalf("connect_jira_board missing on the target surface (main's set since ask #2094)")
 	}
 	if !target["create_jira_issue"] {
 		t.Fatalf("create_jira_issue missing on the target surface")
+	}
+}
+
+// On a narrow surface the server mounts the row's tools alone. get_action is
+// mounted past the registry, and the dependent reads are the server's own:
+// both follow the row too.
+func TestChatMode_NarrowSurfaceMountsOnlyItsRow(t *testing.T) {
+	for _, row := range [][]string{{"list_targets", "create_target"}, {"create_target", "get_action"}} {
+		t.Run(strings.Join(row, ","), func(t *testing.T) {
+			t.Cleanup(tools.SetNarrowSurfaceForTest("narrow_test", row...))
+			database := seedDB(t)
+			got := toolNames(t, newChatSession(t, database, chatRegistry(t, database), tools.Binding{Surface: "narrow_test", ConversationID: 1}))
+			want := map[string]bool{}
+			for _, name := range row {
+				want[name] = true
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("mounted %v, want %v", got, want)
+			}
+		})
+	}
+	database := seedDB(t)
+	got := toolNames(t, newChatSession(t, database, chatRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
+	if len(got) != 0 {
+		t.Fatalf("the Watchman surface mounts %v of the shared tools", got)
 	}
 }
 

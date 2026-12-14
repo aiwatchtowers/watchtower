@@ -151,8 +151,6 @@ struct JiraFeaturesDetailView: View {
             featureGroup(
                 title: "Team Visibility",
                 features: [
-                    ("team_workload", "Team Workload"),
-                    ("blocker_map", "Blocker Map"),
                     ("iteration_progress", "Iteration Progress"),
                 ]
             )
@@ -160,7 +158,6 @@ struct JiraFeaturesDetailView: View {
                 title: "Product & Strategy",
                 features: [
                     ("epic_progress", "Epic Progress"),
-                    ("release_dashboard", "Release Dashboard"),
                     ("without_jira_detection", "Without Jira Detection"),
                 ]
             )

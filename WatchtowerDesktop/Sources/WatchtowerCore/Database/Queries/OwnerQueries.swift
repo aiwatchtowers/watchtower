@@ -52,7 +52,7 @@ package enum OwnerQueries {
 
     /// The owner's own user in every Slack workspace still connected
     /// (namespaced ids, not just account #1's; removed and purged accounts left out) —
-    /// for counts of the owner's own messages (Home's "Today in numbers").
+    /// for counts of the owner's own messages (Home's Numbers).
     /// Not an owner identity: `resolve` stays the one source of that.
     package static func ownSlackUserIDs(_ db: Database) throws -> [String] {
         try String.fetchAll(db, sql: """

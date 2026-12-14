@@ -3,11 +3,17 @@ import SwiftUI
 /// The pairing sheet of Settings → Mobile over `hub pair --json --stream`
 /// (go hub plan 3 Task 23, mockups §11–§13): the QR and its countdown,
 /// waiting, the four-digit code with Refuse and Link, linked, each refusal.
+/// The code step lists what the phone gets after Link, and the linked step
+/// its grants as live controls over `settings` (spec 2026-12-12 §1–§2).
 /// The presenter starts the pairing (`start()`) and its dismissal stops it;
 /// `onDone` dismisses the sheet.
 struct MobilePairingSheet: View {
     typealias Copy = MobilePairingModel
     let model: MobilePairingModel
+    /// Settings → Mobile under the sheet: the linked phone's grants write through it.
+    let settings: MobileSettingsModel
+    /// The sheet's width; the design shots narrow it.
+    var width: CGFloat = 380
     let onDone: () -> Void
 
     var body: some View {
@@ -17,7 +23,8 @@ struct MobilePairingSheet: View {
         .frame(minHeight: 280)
         .multilineTextAlignment(.center)
         .padding(Spacing.wide)
-        .frame(width: 380)
+        .frame(width: width)
+        .modifier(MobileGrantDialogs(model: settings))
     }
 
     @ViewBuilder
@@ -58,7 +65,7 @@ struct MobilePairingSheet: View {
                 }
                 Button(Copy.doneTitle, action: onDone).buttonStyle(.kitSecondary).keyboardShortcut(.cancelAction)
             }
-        case let .sas(code, phone):
+        case let .sas(code, phone, _, _):
             header(Copy.linkQuestion(phone))
             Text(Copy.checkCodeText).foregroundStyle(.secondary)
             if let warning = model.relayMoveWarning {
@@ -72,6 +79,9 @@ struct MobilePairingSheet: View {
                 .font(.largeTitle.weight(.semibold))
                 .monospacedDigit()
                 .kerning(Spacing.small)
+            if let preview = model.grantsPreview {
+                MobilePairingGrantsPreview(preview: preview)
+            }
             // The buttons answer the question drawn here, not whatever is on
             // screen when the click lands (a newer line may have replaced it).
             let shown = model.question
@@ -81,9 +91,10 @@ struct MobilePairingSheet: View {
                 Button(Copy.linkTitle) { if let shown { model.confirm(true, answering: shown) } }
                     .buttonStyle(.kitPrimary)
             }
-        case .linked(let phone):
+        case let .linked(phone, _):
             header(Copy.linkedTitle(phone), tone: Tone.success)
             Text(Copy.linkedDetail).foregroundStyle(.secondary)
+            linkedGrants(phone)
             buttons { Button(Copy.doneTitle, action: onDone).buttonStyle(.kitPrimary) }
         case .refused(let reason):
             header(Copy.refusalText(reason), tone: Tone.error)
@@ -97,6 +108,34 @@ struct MobilePairingSheet: View {
             buttons {
                 Button(Copy.tryAgainTitle) { Task { await model.start() } }.buttonStyle(.kitPrimary)
                 Button(Copy.doneTitle, action: onDone).buttonStyle(.kitSecondary)
+            }
+        }
+    }
+
+    /// The linked phone's grants, then its lines (mockup frame 2), read from
+    /// Settings; "Loading…" until its row is there. A write's failure shows
+    /// here as it does under the Settings row.
+    private func linkedGrants(_ phone: String) -> some View {
+        MobilePairingGrantsBox(title: Copy.grantsTitle(phone)) {
+            if let row = model.linkedPhone {
+                MobilePhoneGrantsView(model: settings, row: row)
+                if !row.pairingLines.isEmpty {
+                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                        MobileIndicatorLines(lines: row.pairingLines)
+                    }
+                }
+            } else {
+                HStack(spacing: Spacing.regular) {
+                    ProgressView().controlSize(.small)
+                    Text(MobileSettingsModel.loadingText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            // Shown with or without the row: a write may fail as the row goes away.
+            if let notice = settings.notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

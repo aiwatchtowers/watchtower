@@ -4,6 +4,39 @@ import Foundation
 /// words on the Mac and the iPhone. A tool with no rendering here falls back
 /// to the raw arguments.
 public enum ActionSummaryLines {
+    /// `workbenchName` names a workbench by id (the Mac's list): a chat's workbench-tool proposal shown as its raw
+    /// args, which pin `workbench_id` (#2595), leads with "Workbench: <name>" — "#<id>" when the name is not known.
+    public static func summaryLines(for action: ChatAgentAction, workbenchName: ((Int64) -> String?)?) -> [String] {
+        let lines = summaryLines(for: action)
+        guard lines == [action.argsJSON], !action.argsClipped, let id = workbenchID(of: action) else { return lines }
+        return ["Workbench: \(workbenchName?(id) ?? "#\(id)")"] + lines
+    }
+
+    /// The lines a card or row draws: `summaryLines` with a `remind_me` time as a short local date-time
+    /// (`ActionDates.short`, "Remind at: Mon 7 Dec 10:00") rather than its raw ISO value. `summaryLines` itself keeps the
+    /// raw value: it is the text Go's Inbox feed pins (`internal/inboxfeed/testdata/approval_text_cases.json`).
+    public static func displayLines(
+        for action: ChatAgentAction,
+        workbenchName: ((Int64) -> String?)? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> [String] {
+        var lines = summaryLines(for: action, workbenchName: workbenchName)
+        if action.tool == "remind_me", !action.argsClipped, let at = action.argString("remind_at"), !at.isEmpty,
+           lines.first == remindAtPrefix + at {
+            lines[0] = remindAtPrefix + ActionDates.short(at, now: now, calendar: calendar, locale: locale)
+        }
+        return lines
+    }
+
+    static let remindAtPrefix = "Remind at: "
+
+    /// The `workbench_id` a proposal's args pin; nil when none.
+    public static func workbenchID(of action: ChatAgentAction) -> Int64? {
+        (action.args["workbench_id"] as? NSNumber)?.int64Value
+    }
+
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
         if action.argsClipped { return [clippedLine(for: action.tool) ?? action.argsJSON] }
@@ -28,9 +61,10 @@ public enum ActionSummaryLines {
         default:
             // The Confluence edit first: its args carry the whole new page
             // storage, and every other branch would decode them per render.
-            return confluenceEditSummaryLines(for: action) ?? waveTwoSummaryLines(for: action)
+            return BuiltinCallProposal.lines(for: action) ?? confluenceEditSummaryLines(for: action)
+                ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
-                ?? slackSummaryLines(for: action) ?? [action.argsJSON]
+                ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action) ?? [action.argsJSON]
         }
     }
 
@@ -115,6 +149,29 @@ public enum ActionSummaryLines {
         }
     }
 
+    /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
+    /// the line with its session. Go's `inboxfeed.watchmanLines` is its twin. Nil for any other tool.
+    private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
+        guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
+        let args = action.args
+        func value(_ key: String) -> String { ChatAgentAction.stringValue(args[key]) ?? "?" }
+        switch action.tool {
+        case "watchman_goal_set":
+            let criteria = (args["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
+            return ["Goal: \(value("goal"))", "Done when:"] + criteria.map { "• \($0)" }
+        case "watchman_instruction_set":
+            let place = "\(value("scope")) #\(value("ref_id"))"
+            guard let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty else {
+                return ["Remove the instruction for \(place)"]
+            }
+            return ["Instruction for \(place):", text]
+        case "watchman_agent_line":
+            return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
+        default:
+            return nil
+        }
+    }
+
     private static func issueKey(_ action: ChatAgentAction) -> String {
         action.argString("key") ?? "?"
     }
@@ -155,7 +212,7 @@ public enum ActionSummaryLines {
             if let t = action.argString("title"), !t.isEmpty { lines.insert(t, at: 0) }
             return lines
         case "remind_me":
-            var lines = ["Remind at: \(action.argString("remind_at") ?? "?")"]
+            var lines = [remindAtPrefix + (action.argString("remind_at") ?? "?")]
             if let n = action.argString("note"), !n.isEmpty { lines.append(n) }
             return lines
         case "brief_context":

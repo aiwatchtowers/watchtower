@@ -20,8 +20,10 @@ const (
 )
 
 // ErrStopNoExit means the host took the Stop request, but its run had not
-// exited within stopExitWait, so it was not forgotten.
-var ErrStopNoExit = errors.New("the session did not exit after the stop request")
+// exited within stopExitWait, so it was not forgotten. It is the port
+// contract's handlers.ErrStopNoExit (the phone's close reads it as the agent
+// not stopping).
+var ErrStopNoExit = handlers.ErrStopNoExit
 
 // Stop stops a session the owner asked to stop (phone or Desktop): a host
 // Stop request, never a signal of its own, so the host's Exit for it carries
@@ -107,6 +109,25 @@ func stopLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID in
 	var he *sessionhost.HostError
 	if err := c.Forget(ctx, info.Row, info.Run); err != nil && !errors.As(err, &he) {
 		return fmt.Errorf("forgetting session %d: %w", sessionID, err)
+	}
+	return nil
+}
+
+// forgetLaunchOn forgets the exited record of the session's launch, the
+// Forget a stopLaunchOn that ran out of time did not get to.
+func forgetLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID int64, launch uint64) error {
+	list, err := c.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	for _, info := range list {
+		if info.Scope != scope || info.Row != sessionID || info.Launch != launch || !info.Exited {
+			continue
+		}
+		var he *sessionhost.HostError
+		if err := c.Forget(ctx, info.Row, info.Run); err != nil && !errors.As(err, &he) {
+			return fmt.Errorf("forgetting session %d: %w", sessionID, err)
+		}
 	}
 	return nil
 }

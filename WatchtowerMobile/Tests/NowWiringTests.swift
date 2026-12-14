@@ -37,7 +37,7 @@ final class NowWiringTests: XCTestCase {
             )
             return BackgroundAIConsentCopy.phoneLine(beat.backgroundAI)
         }
-        XCTAssertTrue(NowView.topBlocks.contains(.backgroundAI))
+        XCTAssertTrue(NowTopBlocks.blocks.contains(.backgroundAI))
         XCTAssertEqual(line(.paused)?.hasSuffix("Allow it in Watchtower on the Mac."), true)
         XCTAssertEqual(line(.organization)?.contains("your organization"), true)
         XCTAssertNil(line(.allowed))
@@ -184,6 +184,16 @@ final class NowWiringTests: XCTestCase {
                        .refused("Z", rowID: "s", canRetry: true), "a failure without a known reason may be worth one more try")
         XCTAssertEqual(try answer([answerRow("d", ask: 109, state: .failed, delivery: .undelivered, reason: .noAnswer)]),
                        .notDelivered(rowID: "d"), "a truly undelivered answer keeps Not delivered and Retry")
+    }
+
+    /// The Workchat's inline ask card says why the last answer did not land: the form closes on Send (#2952).
+    func testTheFailureTextIsTheRefusalOrNotDelivered() throws {
+        let invalid = try answer([answerRow("r1", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X")])
+        XCTAssertEqual(invalid.failureText, "X")
+        let undelivered = try answer([answerRow("d", ask: 109, state: .failed, delivery: .undelivered, reason: .noAnswer)])
+        XCTAssertEqual(undelivered.failureText, NowAnswer.notDeliveredText)
+        XCTAssertNil(try answer([answerRow("p", ask: 109, state: .pending, delivery: .queued)]).failureText, "on its way")
+        XCTAssertNil(try answer([]).failureText, "nothing sent")
     }
 
     func testANewerPendingAnswerHidesAnOlderRefusal() throws {
@@ -404,11 +414,24 @@ final class NowWiringTests: XCTestCase {
     }
 
     func testMacReachabilityFollowsTheHeartbeat() {
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: true, now: now.addingTimeInterval(2_099)), .online)
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: true, now: now.addingTimeInterval(-60)), .online, "ahead of the phone's clock")
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: true, now: now.addingTimeInterval(2_100)), .asleep(lastSeen: now))
+        XCTAssertEqual(MacReachability.of(heartbeat: heartbeat(now), linked: true, now: now.addingTimeInterval(2_099)), .online)
+        XCTAssertEqual(
+            MacReachability.of(heartbeat: heartbeat(now), linked: true, now: now.addingTimeInterval(-60)), .online, "ahead of the phone's clock")
+        XCTAssertEqual(MacReachability.of(heartbeat: heartbeat(now), linked: true, now: now.addingTimeInterval(2_100)), .asleep(lastSeen: now))
         XCTAssertEqual(MacReachability.of(heartbeat: nil, linked: true, now: now), .offline)
-        XCTAssertEqual(MacReachability.of(heartbeat: now, linked: false, now: now), .offline)
+        XCTAssertEqual(MacReachability.of(heartbeat: heartbeat(now), linked: false, now: now), .offline)
+    }
+
+    /// #2771: the Mac asleep by its mailbox stamp, its data older: last seen is the stamp's, "as of" the data's.
+    func testAsOfIsTheDataTimeWhileLastSeenIsTheMergedOne() throws {
+        var snapshot = try demoSnapshot(now: now)
+        let dataAt = now.addingTimeInterval(-3 * 3_600)
+        snapshot.heartbeat = .stamped(now, dataAt: dataAt)
+        let model = model(snapshot, at: now.addingTimeInterval(2_160))
+        XCTAssertEqual(model.chip.text, "Acme Mac · asleep · last seen 36 min ago")
+        XCTAssertEqual(model.mac.asOf, dataAt)
+        XCTAssertEqual(model.working.first?.time, "as of 3 h ago")
+        XCTAssertNil(self.model(snapshot, at: now).mac.asOf, "alive by the stamp: not away, whatever the data's age")
     }
 
     func testTheMacChipFollowsTheHeartbeat() throws {
@@ -605,7 +628,7 @@ final class NowWiringTests: XCTestCase {
     // MARK: - The Relay banner (relay client Phase 4 Task 10)
 
     func testTheBannerSitsAboveWaitingToSend() {
-        XCTAssertEqual(NowView.topBlocks, [.chip, .freshness, .relayBanner, .outbox, .backgroundAI])
+        XCTAssertEqual(NowTopBlocks.blocks, [.relayBanner, .outbox, .backgroundAI, .usage])
     }
 
     @MainActor

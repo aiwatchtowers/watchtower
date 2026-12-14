@@ -99,7 +99,7 @@ func NewConnectJiraBoard(factory JiraConnectFactory) *Tool {
 		InputSchema: schema,
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main"},
+		Surfaces:    AllChatSurfaces(),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a connectJiraBoardArgs
 			if err := decodeStrict(raw, &a); err != nil {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
@@ -324,8 +325,36 @@ func TestEscalateZeroOptionsFromAFullRequestIsFull(t *testing.T) {
 	assert.Equal(t, asks.LevelFull, a.Level)
 	assert.JSONEq(t, `{"focus":[],"questions":[{"id":"q1","question":"`+text+`","options":[]}],"checklist":[]}`, a.Payload)
 	assert.Equal(t, text, a.Title)
-	assert.Equal(t, text+"\nAsked in the terminal while you were away.", a.Summary,
-		"a full request keeps the message text as its summary")
+	assert.Equal(t, "Asked in the terminal while you were away.", a.Summary,
+		"a full request's text is q1 alone, never repeated in the summary (#1202)")
+}
+
+// TestEscalateFullRequestKeepsItsLongTextAndTitlesFromTheStart (#1202): a
+// recorded full request past the old 1800-rune summary bound is filed whole
+// as q1, its title is the message's start without Markdown marks.
+func TestEscalateFullRequestKeepsItsLongTextAndTitlesFromTheStart(t *testing.T) {
+	text := "Ты прав, это не регрессия: фикс `sendWhileStreaming` сделали только для **Workchat**.\n\n" +
+		strings.Repeat("Контекст. ", 300) + "\n\nДва вопроса: A или B?"
+	require.Greater(t, utf8.RuneCountInString(text), 2000)
+	f := newEscalateFixture(t, db.ChatQuestion{Question: text, Level: asks.LevelFull})
+
+	res := f.escalate(t, escalateReasonAway)
+
+	require.Equal(t, escalateFiled, res.Outcome)
+	a, err := f.database.GetOwnerAsk(f.pid, res.AskID)
+	require.NoError(t, err)
+	var p asks.Payload
+	require.NoError(t, json.Unmarshal([]byte(a.Payload), &p))
+	require.Len(t, p.Questions, 1)
+	assert.Equal(t, text, p.Questions[0].Question)
+	assert.True(t, strings.HasPrefix(a.Title, "Ты прав, это не регрессия: фикс sendWhileStreaming сделали только для Workchat."), a.Title)
+	assert.LessOrEqual(t, utf8.RuneCountInString(a.Title), asks.MaxTitleRunes)
+	assert.Equal(t, "Asked in the terminal while you were away.", a.Summary)
+}
+
+func TestPlainInlineDropsMarksButKeepsAnIssueNumber(t *testing.T) {
+	assert.Equal(t, "Merge run_all now?", plainInline("## Merge `run_all` **now**?"))
+	assert.Equal(t, "#2065 landed", plainInline("#2065 landed"))
 }
 
 // Classifier v5: a recorded context is the summary's body, a blank line

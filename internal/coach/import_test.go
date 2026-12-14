@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/instructions"
 )
@@ -64,7 +65,9 @@ func TestImportSuggestions_CarriesNewestIntoFreeSlots(t *testing.T) {
 		Title: "Run the linter first", Why: "You said this in 5 sessions", Metric: "owner_loop",
 		BeforeText: "Keep commits small.", AfterText: "Keep commits small.\nRun the linter first",
 		Evidence: []db.CoachEvidence{{Kind: "suggestion", Ref: "sg:" + strconv.FormatInt(newest, 10)}},
-		Sources:  5, Status: "open", CreatedAt: carried.CreatedAt, Origin: "weekly"}, carried)
+		Sources:  5, Status: "open", CreatedAt: carried.CreatedAt, Origin: "weekly",
+		Signal: agentreport.SignalNone}, carried)
+	assert.Equal(t, agentreport.SignalNone, next.Signal, "a folded suggestion is never read as pre-v2")
 	assert.Equal(t, DestProcedure, next.Destination)
 	assert.Equal(t, wb, next.WorkbenchID)
 	assert.Equal(t, "", next.BeforeText)

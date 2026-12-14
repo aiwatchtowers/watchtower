@@ -1,6 +1,7 @@
 package devpack
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"watchtower/internal/gitdir"
 )
 
 const testHookCmd = "/tmp/acme bin/watchtower workbench brief --workbench 7"
@@ -600,7 +603,7 @@ var testExcludeLines = []string{".claude/skills/watchtower-workbench/", ".claude
 
 func TestEnsureGitExcludeAddsAnchoredBlockOnce(t *testing.T) {
 	dir := fakeRepo(t)
-	added, err := EnsureGitExclude(dir, testExcludeLines)
+	added, err := EnsureGitExclude(t.Context(), dir, testExcludeLines)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -615,7 +618,7 @@ func TestEnsureGitExcludeAddsAnchoredBlockOnce(t *testing.T) {
 		t.Fatalf("exclude file:\n%s\nwant:\n%s", content, wantContent)
 	}
 
-	again, err := EnsureGitExclude(dir, testExcludeLines)
+	again, err := EnsureGitExclude(t.Context(), dir, testExcludeLines)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("a second ensure must add nothing: added=%v err=%v", again, err)
 	}
@@ -630,7 +633,7 @@ func TestEnsureGitExcludeKeepsOwnerLinesAndSkipsWhatTheOwnerHas(t *testing.T) {
 	owner := "# git ls-files --others --exclude-from=.git/info/exclude\n*.swp\n/.claude/settings.local.json\n"
 	writeTestFile(t, exclude, owner)
 
-	added, err := EnsureGitExclude(dir, testExcludeLines)
+	added, err := EnsureGitExclude(t.Context(), dir, testExcludeLines)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -643,7 +646,7 @@ func TestEnsureGitExcludeKeepsOwnerLinesAndSkipsWhatTheOwnerHas(t *testing.T) {
 	}
 
 	// Removing ours must not take the owner's identical line with it.
-	if err := RemoveGitExclude(dir, testExcludeLines); err != nil {
+	if err := RemoveGitExclude(t.Context(), dir, testExcludeLines); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	if got := readTestFile(t, exclude); got != owner {
@@ -653,10 +656,10 @@ func TestEnsureGitExcludeKeepsOwnerLinesAndSkipsWhatTheOwnerHas(t *testing.T) {
 
 func TestRemoveGitExcludeRemovesOnlyTheGivenLines(t *testing.T) {
 	dir := fakeRepo(t)
-	if _, err := EnsureGitExclude(dir, testExcludeLines); err != nil {
+	if _, err := EnsureGitExclude(t.Context(), dir, testExcludeLines); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	if err := RemoveGitExclude(dir, testExcludeLines[:1]); err != nil {
+	if err := RemoveGitExclude(t.Context(), dir, testExcludeLines[:1]); err != nil {
 		t.Fatalf("remove one: %v", err)
 	}
 	exclude := filepath.Join(dir, ".git", "info", "exclude")
@@ -664,7 +667,7 @@ func TestRemoveGitExcludeRemovesOnlyTheGivenLines(t *testing.T) {
 	if got := readTestFile(t, exclude); got != want {
 		t.Fatalf("exclude file:\n%s\nwant:\n%s", got, want)
 	}
-	if err := RemoveGitExclude(dir, testExcludeLines); err != nil {
+	if err := RemoveGitExclude(t.Context(), dir, testExcludeLines); err != nil {
 		t.Fatalf("remove rest: %v", err)
 	}
 	if got := readTestFile(t, exclude); got != "" {
@@ -681,7 +684,7 @@ func TestEnsureGitExcludeRecognizesACRLFOwnerLine(t *testing.T) {
 	owner := "*.swp\r\n/.claude/settings.local.json\r\n"
 	writeTestFile(t, exclude, owner)
 
-	added, err := EnsureGitExclude(dir, testExcludeLines)
+	added, err := EnsureGitExclude(t.Context(), dir, testExcludeLines)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -696,11 +699,11 @@ func TestEnsureGitExcludeRecognizesACRLFOwnerLine(t *testing.T) {
 
 func TestEnsureGitExcludeOutsideAWorkTreeIsANoop(t *testing.T) {
 	dir := t.TempDir()
-	added, err := EnsureGitExclude(dir, testExcludeLines)
+	added, err := EnsureGitExclude(t.Context(), dir, testExcludeLines)
 	if err != nil || added != nil {
 		t.Fatalf("outside a work tree: added=%v err=%v", added, err)
 	}
-	if err := RemoveGitExclude(dir, testExcludeLines); err != nil {
+	if err := RemoveGitExclude(t.Context(), dir, testExcludeLines); err != nil {
 		t.Fatalf("remove outside a work tree: %v", err)
 	}
 }
@@ -714,7 +717,7 @@ func TestEnsureGitExcludeInALinkedWorktreeUsesTheCommonDir(t *testing.T) {
 	wt := t.TempDir()
 	writeTestFile(t, filepath.Join(wt, ".git"), "gitdir: "+wtGitDir+"\n")
 
-	if _, err := EnsureGitExclude(wt, testExcludeLines); err != nil {
+	if _, err := EnsureGitExclude(t.Context(), wt, testExcludeLines); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	content := readTestFile(t, filepath.Join(main, ".git", "info", "exclude"))
@@ -731,12 +734,123 @@ func TestEnsureGitExcludeInASubfolderAnchorsFromTheTop(t *testing.T) {
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	added, err := EnsureGitExclude(sub, testExcludeLines[1:])
+	added, err := EnsureGitExclude(t.Context(), sub, testExcludeLines[1:])
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	want := `/apps/acme \[beta] ü/.claude/settings.local.json`
 	if len(added) != 1 || added[0] != want {
 		t.Fatalf("added = %v, want [%s]", added, want)
+	}
+}
+
+// HasOwnGitExclude sees the anchored, escaped pattern EnsureGitExclude wrote
+// for a subfolder whose name holds glob characters.
+func TestHasOwnGitExclude_EscapedSubfolder(t *testing.T) {
+	top := fakeRepo(t)
+	sub := filepath.Join(top, "acme [beta]")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if _, err := EnsureGitExclude(t.Context(), sub, []string{AutomationsExcludeLine}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	ok, err := HasOwnGitExclude(sub, AutomationsExcludeLine)
+	if err != nil || !ok {
+		t.Fatalf("HasOwnGitExclude = %v, %v; want true", ok, err)
+	}
+	want := excludeBegin + "\n" + `/acme \[beta]/.watchtower/automations/` + "\n" + excludeEnd + "\n"
+	if got := readTestFile(t, filepath.Join(top, ".git", "info", "exclude")); got != want {
+		t.Fatalf("exclude file:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The owner's identical line outside our block is theirs, not ours.
+func TestHasOwnGitExclude_OwnerLineIsNotOurs(t *testing.T) {
+	dir := fakeRepo(t)
+	exclude := filepath.Join(dir, ".git", "info", "exclude")
+	owner := "/.watchtower/automations/\n"
+	writeTestFile(t, exclude, owner)
+	if ok, err := HasOwnGitExclude(dir, AutomationsExcludeLine); err != nil || ok {
+		t.Fatalf("an owner line must not count as ours: ok=%v err=%v", ok, err)
+	}
+	added, err := EnsureGitExclude(t.Context(), dir, []string{AutomationsExcludeLine})
+	if err != nil || len(added) != 0 {
+		t.Fatalf("ensure must skip the owner's line: added=%v err=%v", added, err)
+	}
+	if ok, err := HasOwnGitExclude(dir, AutomationsExcludeLine); err != nil || ok {
+		t.Fatalf("still the owner's line after ensure: ok=%v err=%v", ok, err)
+	}
+	if got := readTestFile(t, exclude); got != owner {
+		t.Fatalf("exclude file changed:\n%s", got)
+	}
+}
+
+func TestHasOwnGitExclude_NotAWorkTree(t *testing.T) {
+	ok, err := HasOwnGitExclude(t.TempDir(), AutomationsExcludeLine)
+	if err != nil || ok {
+		t.Fatalf("outside a work tree: ok=%v err=%v", ok, err)
+	}
+}
+
+// A writer waiting on the exclude lock gives up with its caller's context
+// and writes nothing.
+func TestEnsureGitExclude_LockHeldHonoursCallerCtx(t *testing.T) {
+	dir := fakeRepo(t)
+	exclude := filepath.Join(dir, ".git", "info", "exclude")
+	if _, err := EnsureGitExclude(t.Context(), dir, testExcludeLines); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	before := readTestFile(t, exclude)
+
+	unlock, err := gitdir.LockExclude(t.Context(), filepath.Join(dir, ".git"))
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	defer unlock()
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := EnsureGitExclude(cancelled, dir, []string{AutomationsExcludeLine}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ensure under a held lock: err=%v, want context.Canceled", err)
+	}
+	if err := RemoveGitExclude(cancelled, dir, testExcludeLines); !errors.Is(err, context.Canceled) {
+		t.Fatalf("remove under a held lock: err=%v, want context.Canceled", err)
+	}
+	if got := readTestFile(t, exclude); got != before {
+		t.Fatalf("exclude file changed while the lock was held:\n%s", got)
+	}
+}
+
+// Nothing to remove takes no lock: a done ctx still succeeds and no lock
+// file is created.
+func TestRemoveGitExclude_NothingToRemoveTakesNoLock(t *testing.T) {
+	dir := fakeRepo(t)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := RemoveGitExclude(cancelled, dir, nil); err != nil {
+		t.Fatalf("empty remove: %v", err)
+	}
+	if err := RemoveGitExclude(cancelled, dir, testExcludeLines); err != nil {
+		t.Fatalf("remove of absent lines: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "info", "watchtower-exclude.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a no-op remove must not create the lock file: %v", err)
+	}
+}
+
+// Lines already present take no lock: a done ctx still succeeds and no lock
+// file is created.
+func TestEnsureGitExclude_AlreadyPresentTakesNoLock(t *testing.T) {
+	dir := fakeRepo(t)
+	writeTestFile(t, filepath.Join(dir, ".git", "info", "exclude"), "/.watchtower/automations/\n")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	added, err := EnsureGitExclude(cancelled, dir, []string{AutomationsExcludeLine})
+	if err != nil || added != nil {
+		t.Fatalf("ensure of a present line: added=%v err=%v", added, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "info", "watchtower-exclude.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a no-op ensure must not create the lock file: %v", err)
 	}
 }

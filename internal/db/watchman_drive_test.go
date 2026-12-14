@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -282,6 +283,14 @@ func TestQueueWatchmanFinalMerge_RoundOnlyOnInsertOrRequeue(t *testing.T) {
 		require.NoError(t, d.QueryRow(`SELECT round_id FROM watchman_items WHERE ref_kind = 'target' AND ref_id = ? AND kind = 'merge'`, root).Scan(&r))
 		return r.Int64
 	}
+	// The approving rounds' merge items, in the target's folder (the queue
+	// checks the approval is that folder's).
+	for _, r := range []int64{5, 9} {
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			_, _, err := QueueWatchmanMergeTx(tx, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: r, Question: "feature/x"})
+			return err
+		}))
+	}
 	it := WatchmanItem{WorkbenchID: wb, TargetID: root, Question: "feature/x", ApprovedHead: "h1", RoundID: 5}
 	_, res, err := d.QueueWatchmanFinalMerge(ctx, it, now, nil)
 	require.NoError(t, err)
@@ -320,12 +329,47 @@ func TestWatchmanUnsettledMergeCalls(t *testing.T) {
 	_, err := d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkPRClosed, closed) // its PR closed: settled
 	require.NoError(t, err)
 	wrongBase := add(7, "feature/x", "parked", WatchmanMergeCallPrefix+"#4 at 2026-12-01T07:00:00Z")
-	_, err = d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkWrongBasePrefix+"release, not main", wrongBase) // merged elsewhere: settled
+	_, err = d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkWrongBasePrefix+"release, not main", wrongBase) // retargeted while open (or an old merged-elsewhere row): settled
+	require.NoError(t, err)
+	mergedElsewhere := add(8, "feature/x", "parked", WatchmanMergeCallPrefix+"#3 at 2026-12-01T06:00:00Z")
+	_, err = d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkMergedWrongBasePrefix+"release, not main", mergedElsewhere) // merged elsewhere: settled
 	require.NoError(t, err)
 	got, err := d.WatchmanUnsettledMergeCalls(ctx, mine)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, marked, got[0].ID)
+}
+
+// A merge call released on its PR — closed, or retargeted away from the base
+// while open — refuses that PR forever; one merged into another base is not
+// listed (a merged PR never reopens), nor an unsettled or unmarked one.
+func TestWatchmanReleasedMergeCalls(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	add := func(ref int64, question, outcome, reason, errText string) int64 {
+		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, Kind: "merge", RefKind: "round", RefID: ref, Question: question})
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, park_reason = ?, error = ? WHERE id = ?`, outcome, reason, errText, id)
+		require.NoError(t, err)
+		return id
+	}
+	mark := func(n int) string { return fmt.Sprintf("%s#%d at 2026-12-01T10:00:00Z", WatchmanMergeCallPrefix, n) }
+	mine := add(1, "feature/x", "", "", "")
+	closed := add(2, "feature/x", "parked", WatchmanParkPRClosed, mark(7))
+	retargeted := add(3, "feature/x", "parked", WatchmanParkWrongBasePrefix+"release, not main", mark(8))
+	add(4, "feature/x", "parked", WatchmanParkMergedWrongBasePrefix+"release, not main", mark(9)) // merged elsewhere
+	add(5, "feature/x", "parked", "CI never reported on the PR", mark(10))                        // unsettled
+	add(6, "feature/x", "merged", "", mark(11))                                                   // merged
+	add(7, "feature/x", "parked", WatchmanParkPRClosed, "")                                       // no call
+	add(8, "task/y", "parked", WatchmanParkPRClosed, mark(12))                                    // another branch
+	got, err := d.WatchmanReleasedMergeCalls(ctx, mine)
+	require.NoError(t, err)
+	var ids []int64
+	for _, it := range got {
+		ids = append(ids, it.ID)
+	}
+	assert.Equal(t, []int64{closed, retargeted}, ids)
 }
 
 // A merge call's fate is recorded on its item in any state but one a live

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -155,7 +156,7 @@ func runWorkbenchMethodology(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("workbench %d: %w", id, err)
 	}
-	res, stepErr := applyWorkbenchMethodology(database, p, changes, workbenchMethodologyFlagCreateFile)
+	res, stepErr := applyWorkbenchMethodology(cmdContext(cmd), database, p, changes, workbenchMethodologyFlagCreateFile)
 	if workbenchFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), res)
 	}
@@ -201,7 +202,7 @@ func methodologyChanges(cmd *cobra.Command) (map[string]string, error) {
 // applyWorkbenchMethodology writes changes, creates the template when asked,
 // and reports what applies now; the error joins every failure (each also in
 // the result).
-func applyWorkbenchMethodology(database *db.DB, p *db.Workbench, changes map[string]string, createFile bool) (workbenchMethodologyJSON, error) {
+func applyWorkbenchMethodology(ctx context.Context, database *db.DB, p *db.Workbench, changes map[string]string, createFile bool) (workbenchMethodologyJSON, error) {
 	res := workbenchMethodologyJSON{ID: p.ID, OK: true, InstallOK: true}
 	var errs []error
 	before := workbenchmethod.Resolve(database, p.ID, p.FolderPath).Preset
@@ -234,7 +235,7 @@ func applyWorkbenchMethodology(database *db.DB, p *db.Workbench, changes map[str
 	fillMethodology(&res, personal, e)
 	if e.Preset != before {
 		res.InstallRan = true
-		rep, err := syncWorkbenchMethodology(p, e.Preset)
+		rep, err := syncWorkbenchMethodology(ctx, p, e.Preset)
 		res.InstallFlow, res.InstallCodexFlow = string(rep.Claude.State), string(rep.Codex.State)
 		res.InstallSingleFileLayout = rep.SingleFileLayout
 		if err != nil {
@@ -249,14 +250,14 @@ func applyWorkbenchMethodology(database *db.DB, p *db.Workbench, changes map[str
 // the watchtower-flow preset written or removed beside each core skill copy
 // in the workbench folder, nothing else touched. Session worktrees take the
 // setting on their next install. The report says what each directory kept.
-func syncWorkbenchMethodology(p *db.Workbench, preset string) (devpack.MethodologyReport, error) {
+func syncWorkbenchMethodology(ctx context.Context, p *db.Workbench, preset string) (devpack.MethodologyReport, error) {
 	o, err := workbenchInstallOptions(p)
 	if err != nil {
 		return devpack.MethodologyReport{}, err
 	}
 	o.PresetNone = preset == workbenchmethod.PresetNone
 	withInstallOverlays(&o)
-	return devpack.SyncMethodology(o)
+	return devpack.SyncMethodology(ctx, o)
 }
 
 // writeMethodology applies changes over the stored settings.

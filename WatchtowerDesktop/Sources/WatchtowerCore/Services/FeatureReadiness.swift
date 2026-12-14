@@ -183,17 +183,6 @@ package enum FeatureReadiness {
         return feature.featureID
     }
 
-    /// The readiness a tracker-neutral tab (Blockers) shows: it reads Jira
-    /// and Linear through the `tracker_*` views, so either one's content
-    /// makes it ready. Without content, the connected tracker speaks (Jira
-    /// first when both are); with neither connected it asks for Jira, the
-    /// tracker the Connect rows name.
-    package static func trackerReadiness(jira: Readiness?, linear: Readiness?) -> Readiness? {
-        if jira == .ready || linear == .ready { return .ready }
-        if case .needsSource(.jira) = jira, let linear, linear != .needsSource(.linear) { return linear }
-        return jira
-    }
-
     // MARK: - Wording
 
     package static func phrase(_ eta: Eta) -> String {

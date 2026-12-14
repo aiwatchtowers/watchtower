@@ -102,7 +102,7 @@ Done in `~/IdeaProjects/relay` on its own branch off `origin/main` and its own P
 
 **Files:**
 - Modify: `internal/hub/wire/payloads.go:270` — `NotificationsOff *bool \`json:"notifications_off,omitempty"\`` beside `WorkAlertsOff`.
-- Create: `internal/hub/state/migrations/00021_device_notifications_off.sql` — `ALTER TABLE devices ADD COLUMN notifications_off INTEGER NOT NULL DEFAULT 0;` (Down drops it, as 00014).
+- Create: `internal/hub/state/migrations/00022_device_notifications_off.sql` (renumbered from 00021 when main took 00021 for `device_facts`, #2865) — `ALTER TABLE devices ADD COLUMN notifications_off INTEGER NOT NULL DEFAULT 0;` (Down drops it, as 00014).
 - Modify: `internal/hub/state/devices.go` — `NotificationsOff bool`, in `deviceRead` and the scan.
 - Modify: `internal/hub/link/device_record.go:201-205` — write `p.NotificationsOff != nil && *p.NotificationsOff`.
 - Modify: `cmd/hub_link.go` — `NotificationsOff bool \`json:"notifications_off"\`` on the phone JSON.

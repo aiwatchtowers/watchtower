@@ -195,9 +195,9 @@ final class TerminalCenter {
     var answerHints: [Int64: AnswerHint] = [:]
     /// Each session's draft model (`DraftModel`; none: an empty prompt): the owner's keys
     /// since their last submitting Return, or a line left typed (`left_typed`, inexact).
-    /// Only the app's own pre-checks read it (PROJ-16's hold, the Workchat's, the chat
-    /// escalation); the session host's prompt state is the authority (PROJ-12, `prompt.go`).
-    @ObservationIgnored var drafts: [Int64: DraftModel] = [:]
+    /// The app's pre-checks read it, and Workchat observes it only while showing a startup
+    /// terminal: a late state read must not hide a draft. The host owns delivery's final check.
+    var drafts: [Int64: DraftModel] = [:]
     /// The session's draft model changed through the owner's keys.
     @ObservationIgnored var onDraftChanged: ((Int64) -> Void)?
     /// How many of the owner's key chunks each session's draft model read (`lineLeftTyped`).
@@ -432,6 +432,10 @@ final class TerminalCenter {
     var liveAgentIDs: Set<Int64> {
         let live = liveIDs
         return Set(rows.values.filter { $0.kind.mayRunAgent && live.contains($0.id) }.map(\.id))
+    }
+
+    var rowsForCodexScreen: Set<Int64> {
+        liveIDs.filter { rows[$0]?.kind.agent?.session.reportsTerminalPermissionPrompt == true }
     }
 
     /// The live agent rows of `projectID`, as they were started.
@@ -1467,6 +1471,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
 
     /// Its window's key and occlusion observers; `viewDidMoveToWindow` (Metal and focus) is in PalettedTerminalView+Metal.swift.
     var windowFocusObservers: NotificationObservers?
+    /// A Metal frame was asked for while the view could not draw one (no
+    /// window, empty bounds); paid by `requestMetalFrame` when it can (#2554).
+    var metalFrameOwed = false
 
     // MARK: Selection under streaming output
 
@@ -1552,7 +1559,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// SwiftTerm's `sizeChanged(source:newCols:newRows:)` is public, not
     /// open: the grid's new size is read here, after SwiftTerm resized it.
     override func setFrameSize(_ newSize: NSSize) {
+        let oldSize = bounds.size
         super.setFrameSize(newSize)
+        requestMetalFrameAfterResize(from: oldSize)
         guard hostResize != nil else { return }
         let terminal = getTerminal()
         if let hostSize, hostSize.cols == terminal.cols, hostSize.rows == terminal.rows { return }
@@ -1709,6 +1718,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     override func mouseDown(with event: NSEvent) {
         pendingAskOpen?.cancel()
         pendingAskOpen = nil
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
         onOwnerFocus?()
         super.mouseDown(with: event)
     }

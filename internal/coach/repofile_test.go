@@ -156,7 +156,7 @@ func TestValidateChatProposal_RepoArgs(t *testing.T) {
 
 	edit := func(dest string, wb int64, skill string) ChatEdit {
 		return ChatEdit{Destination: dest, WorkbenchID: wb, Skill: skill, Kind: "add", Replace: "Check the board.",
-			Title: "Check the board first", Why: "The owner asked for it twice.", Metric: "corrections",
+			Title: "Check the board first", Why: "The owner asked for it twice.", Metric: "corrections", Signal: "none",
 			Evidence: []string{"c7"}}
 	}
 	with := func(e ChatEdit, f func(e *ChatEdit)) ChatEdit { f(&e); return e }
@@ -409,7 +409,7 @@ func TestAccept_RepoWorkbenchDeletedAfterWrite_Undone(t *testing.T) {
 		w, err := a.writeDestination(p, cur, p.AfterText, applyNow)
 		require.NoError(t, err, c.name)
 		require.NoError(t, d.DeleteWorkbench(wb), c.name)
-		require.ErrorIs(t, d.MarkCoachAccepted(id, w.result, "", "", nil, 0, applyNow), db.ErrCoachStateChanged, c.name)
+		require.ErrorIs(t, d.MarkCoachAccepted(id, w.result, "", "", db.CoachBaseline{}, applyNow), db.ErrCoachStateChanged, c.name)
 		require.NoError(t, w.undo(), c.name)
 		if c.before == "" {
 			assert.NoFileExists(t, path, c.name)
@@ -480,7 +480,7 @@ func TestAccept_RepoSeamsNotWired(t *testing.T) {
 	assert.Equal(t, "open", proposal(t, d, id).Status)
 
 	e := ChatEdit{Destination: DestRepoClaudeMD, WorkbenchID: wb, Kind: "add", Replace: "Run lint.",
-		Title: "t", Why: "w", Metric: "corrections"}
+		Title: "t", Why: "w", Metric: "corrections", Signal: "none"}
 	_, err = ValidateChatProposal(context.Background(), d.DB, e, Env{Home: t.TempDir()})
 	require.ErrorIs(t, err, errRepoNotWired)
 	assert.False(t, errors.Is(err, ErrRefused), "an internal error, not the model's")
@@ -566,7 +566,7 @@ func TestAccept_RepoStateErrorRefuses(t *testing.T) {
 	assert.Equal(t, "open", proposal(t, d, id).Status)
 
 	e := ChatEdit{Destination: DestRepoClaudeMD, WorkbenchID: wb, Kind: "add", Replace: "Run lint.",
-		Title: "t", Why: "w", Metric: "corrections"}
+		Title: "t", Why: "w", Metric: "corrections", Signal: "none"}
 	_, err = ValidateChatProposal(context.Background(), d.DB, e, Env{Home: t.TempDir(), RepoState: failing})
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, ErrRefused), "a failed read is an error, not a refusal")

@@ -1,16 +1,14 @@
 import Foundation
 import GRDB
 
-/// The small counts behind Home's "Today in numbers" zone. A nil value is a
-/// source that is absent or off (left out of the zone); a read that threw
-/// leaves its value nil and adds its field name to `failed` (rendered "—").
+/// The small counts behind Home's Numbers block, for one range. A nil value
+/// is a source that is absent or off (left out of the block); a read that
+/// threw leaves its value nil and adds its field name to `failed` (rendered "—").
 package struct HomeNumbers: Equatable, Sendable {
     package var messagesToMe: Int?
     package var messagesSent: Int?
     package var meetings: Int?
     package var meetingHours: Double?
-    package var plan5h: Int?
-    package var planWeek: Int?
     package var workbenchCreated: Int?
     package var workbenchDone: Int?
     package var meetingsRecorded: Int?
@@ -19,17 +17,36 @@ package struct HomeNumbers: Equatable, Sendable {
     package init() {}
 }
 
-/// Today's numbers, one independent read per group: a failing source marks
-/// its own fields failed and never blanks the rest. Reads only; no AI.
+/// The range Numbers counts over: today (start of day → +1 day) or the week
+/// (Monday 00:00 → next Monday 00:00 local, whatever the locale's first
+/// weekday, C2).
+package enum HomeNumbersRange: Sendable {
+    case today, week
+
+    /// The range's [start, end) around `now`.
+    package func bounds(now: Date, calendar: Calendar) -> (start: Date, end: Date) {
+        switch self {
+        case .today:
+            let start = calendar.startOfDay(for: now)
+            return (start, calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400))
+        case .week:
+            let start = HomeDayBuilder.weekStart(containing: now, calendar: calendar)
+            return (start, calendar.date(byAdding: .day, value: 7, to: start) ?? start.addingTimeInterval(7 * 86_400))
+        }
+    }
+}
+
+/// One range's numbers, one independent read per group: a failing source
+/// marks its own fields failed and never blanks the rest. Reads only; no AI.
 package enum HomeNumbersQueries {
     package static let observedTables = [
-        "messages", "calendar_events", "plan_usage_status",
-        "target_status_history", "meeting_transcripts", "slack_accounts"
+        "messages", "calendar_events", "target_status_history", "meeting_transcripts", "slack_accounts"
     ]
 
-    package static func read(_ db: Database, now: Date, calendar: Calendar) -> HomeNumbers {
-        let start = calendar.startOfDay(for: now)
-        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+    package static func read(
+        _ db: Database, now: Date, calendar: Calendar, range: HomeNumbersRange = .today
+    ) -> HomeNumbers {
+        let (start, end) = range.bounds(now: now, calendar: calendar)
         var numbers = HomeNumbers()
         var failed = Set<String>()
 
@@ -48,11 +65,6 @@ package enum HomeNumbersQueries {
             numbers.meetings = events.count
             let seconds = events.reduce(0.0) { $0 + max(0, $1.endDate.timeIntervalSince($1.startDate)) }
             numbers.meetingHours = (seconds / 3600 * 2).rounded() / 2
-        }
-        group(&failed, ["plan5h", "planWeek"]) {
-            guard let status = try PlanUsageQueries.status(db), status.state == "ok" else { return }
-            numbers.plan5h = status.limits.first { $0.key == "session" }.map { Int($0.percent.rounded()) }
-            numbers.planWeek = status.limits.first { $0.key == "weekly_all" }.map { Int($0.percent.rounded()) }
         }
         group(&failed, ["workbenchCreated", "workbenchDone"]) {
             let (created, done) = try workbenchCounts(db, start: start, end: end)
@@ -87,7 +99,7 @@ package enum HomeNumbersQueries {
         return try OwnerQueries.ownSlackUserIDs(db)
     }
 
-    /// To me: not mine, not deleted, in a DM or naming me; sent: mine. Both today only.
+    /// To me: not mine, not deleted, in a DM or naming me; sent: mine. Both in [start, end).
     /// `messages.user_id` is namespaced; `<@U…>` mentions in the text are raw.
     private static func messageCounts(
         _ db: Database, owners: [String], start: Date, end: Date
@@ -110,7 +122,7 @@ package enum HomeNumbersQueries {
 
     // MARK: - Workbench
 
-    /// Targets of a workbench created (no previous status) and moved to done today.
+    /// Targets of a workbench created (no previous status) and moved to done in [start, end).
     private static func workbenchCounts(_ db: Database, start: Date, end: Date) throws -> (created: Int, done: Int) {
         let row = try Row.fetchOne(db, sql: """
             SELECT COALESCE(SUM(h.from_status IS NULL), 0) AS created,

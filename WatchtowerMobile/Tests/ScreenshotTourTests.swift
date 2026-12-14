@@ -69,6 +69,7 @@ final class ScreenshotTourTests: XCTestCase {
         let (root, _) = try makeDemoRoot()
         var rows = try await captureParkedFeed(into: dir, linking: root.linking)
         rows += try await captureTerm(host: ScreenshotHost(directory: dir, env: root.env, linking: root.linking))
+        rows += try await captureCatchingUp(host: ScreenshotHost(directory: dir, env: root.env, linking: root.linking))
         let written = try FileManager.default.contentsOfDirectory(atPath: path)
             .filter { name in rows.contains { name.hasPrefix($0.number + "-") } && name.hasSuffix(".png") }
         XCTAssertEqual(written.count, 3 * rows.count)
@@ -153,9 +154,11 @@ final class ScreenshotTourTests: XCTestCase {
         let onRelayRows = try await captureHubOnRelay(into: dir, linking: root.linking)
         let phase4Rows = try await captureRelayPhase4(host: host)
         let phase5Rows = try await captureParkedFeed(into: dir, linking: root.linking)
+        let threeTabRows = try await captureThreeTabs(host: host, demo: demo)
+        let usageRows = try await captureUsage(host: host, demo: demo)
         try ScreenshotHost.writeIndex(
             Self.indexRows(shots) + meetingRows + asleepRows + recorderRows + outboxRows + relayRows + onRelayRows + phase4Rows + phase5Rows
-                + chatRows + inboxRows,
+                + chatRows + inboxRows + threeTabRows + usageRows,
             to: dir)
 
         let pngs = try FileManager.default
@@ -164,7 +167,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertEqual(
             pngs.count,
             2 * (shots.count + shots.filter(\.hasEnd).count + meetingRows.count + asleepRows.count + recorderRows.count + outboxRows.count
-                + inboxRows.count)
+                + inboxRows.count + threeTabRows.count + usageRows.count)
                 + 3 * (relayRows.count + onRelayRows.count + phase4Rows.count + phase5Rows.count + chatRows.count)
         )
         for png in pngs {
@@ -300,7 +303,7 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// The demo Mac asleep: its heartbeat `at` (40 min ago by default), published and fetched, so every chip reads it.
-    private func putDemoMacToSleep(_ demo: DemoHub, env: AppEnvironment, at stale: Date = Date().addingTimeInterval(-2_400)) async throws {
+    func putDemoMacToSleep(_ demo: DemoHub, env: AppEnvironment, at stale: Date = Date().addingTimeInterval(-2_400)) async throws {
         let beat = try XCTUnwrap(DemoSeed.records(now: stale).first { $0.recordName == HeartbeatPayload.recordName })
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
         try await sealing.save([beat])
@@ -309,7 +312,7 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// The demo Mac awake again: a fresh heartbeat, published and fetched.
-    private func wakeDemoMac(_ demo: DemoHub, env: AppEnvironment) async throws {
+    func wakeDemoMac(_ demo: DemoHub, env: AppEnvironment) async throws {
         let beat = try XCTUnwrap(DemoSeed.records(now: Date()).first { $0.recordName == HeartbeatPayload.recordName })
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
         try await sealing.save([beat])
@@ -334,7 +337,8 @@ final class ScreenshotTourTests: XCTestCase {
             return AnyView(VStack(spacing: 0) {
                 Spacer()
                 ChatComposerView(model: model, field: ChatComposerFieldConfig(placeholder: model.placeholder),
-                                 onAttach: {}, routing: routing, shellFiles: files)
+                                 attachButton: AnyView(ImageAddMenu(remaining: 4, allowsFiles: true) { _ in }), routing: routing,
+                                 shellFiles: files)
             }
             .background(PhoneSurface.page)
             .environment(\.chatUIStyle, PhoneChatStyle()))
@@ -415,7 +419,7 @@ final class ScreenshotTourTests: XCTestCase {
             return AnyView(VStack(spacing: 0) {
                 Spacer()
                 ChatComposerView(model: model, field: ChatComposerFieldConfig(placeholder: model.placeholder),
-                                 onAttach: {}, routing: routing)
+                                 attachButton: AnyView(ImageAddMenu(remaining: 4, allowsFiles: true) { _ in }), routing: routing)
             }
             .background(PhoneSurface.page)
             .environment(\.chatUIStyle, PhoneChatStyle()))
@@ -468,8 +472,8 @@ final class ScreenshotTourTests: XCTestCase {
         return rows
     }
 
-    /// C2a–C2i, C3a–C3c (iPhone chat mockups 2a–2i, 3a–3c): each conversation in the full app over its own center;
-    /// the sheets on their own.
+    /// C2a–C2i, C3b–C3c (iPhone chat mockups 2a–2i, 3b–3c; 3a, the + menu, is a system menu now): each conversation in
+    /// the full app over its own center; the sheets on their own.
     private func captureConversations(
         host: ScreenshotHost, list: ChatList, heartbeat: HeartbeatPayload, relay: HubRoute, grant: DeviceGrant, now: Date
     ) async throws -> [ScreenshotHost.IndexRow] {
@@ -478,7 +482,7 @@ final class ScreenshotTourTests: XCTestCase {
         var rows: [ScreenshotHost.IndexRow] = []
         let holds: @Sendable (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(86_400)) }
         func center(_ feed: ChatFeed?) -> ChatsCenter {
-            let center = ChatsCenter(sender: ChatSender { _, _ in "" }, sleep: holds)
+            let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }, sleep: holds)
             var snapshot = ChatsSnapshot(list: list)
             if let feed { snapshot.feeds[feed.conversation.id] = ChatFeedEntry(feed: feed, payload: Data()) }
             center.apply(snapshot)
@@ -510,17 +514,12 @@ final class ScreenshotTourTests: XCTestCase {
         try await shot("C2f", "chat-answering-on-mac", "the Mac runs the turn", ChatRoute(id: Feeds.roadmap), center(Feeds.elsewhere(now: now)))
         try await shot("C2g", "chat-loading", "no feed yet", ChatRoute(id: Feeds.meeting), center(nil))
         try await shot("C2h", "chat-new", "a new chat", .new, center(nil))
+        try await shot("C2j", "chat-builtin-call", "a built-in call waits (Allow, Allow always, Deny)", ChatRoute(id: Feeds.release),
+                       center(Feeds.builtinCall(now: now)))
         let quoting = center(Feeds.quoting(now: now))
         quoting.keepDraft(Feeds.roadmap, text: "", quotes: [Feeds.quote])
         try await shot("C2i", "chat-quote", "a quote waits, older history above", ChatRoute(id: Feeds.roadmap), quoting)
 
-        let menu = NavigationStack {
-            Color.clear
-                .navigationTitle(ChatConversationView.newChatTitle)
-                .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .bottom) { ChatAttachmentMenu { _ in }.padding(.bottom, Spacing.wide).background(.regularMaterial) }
-        }
-        try await sheet("C3a", "chat-attach-menu", menu, "ChatAttachmentPicker")
         let vendor = Feeds.artifactAndError(now: now)
         let drafts = vendor.messages.flatMap { ArtifactParser.parse($0.text, final: true).artifacts }
         let draft = try XCTUnwrap(drafts.last { $0.key == "reply-to-vendor" })
@@ -547,7 +546,7 @@ final class ScreenshotTourTests: XCTestCase {
         searches: [String: ChatSearch] = [:],
         sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(86_400)) }
     ) -> ChatsCenter {
-        let center = ChatsCenter(sender: ChatSender { _, _ in "" }, sleep: sleep)
+        let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }, sleep: sleep)
         center.apply(ChatsSnapshot(list: list, searches: searches))
         return center
     }
@@ -558,17 +557,19 @@ final class ScreenshotTourTests: XCTestCase {
             updatedAt: at, appVersion: "demo", hubID: DemoSeed.hubID, macName: DemoSeed.macName, flavor: .default,
             lastPublishAt: at, lastRelayAt: at, relayBacklog: 0, accounts: [], enabledAt: at, ownerUser: DemoSeed.ownerUser,
             sharing: .none, hubKind: kind,
-            capabilities: chat == nil && reason == nil ? nil : HeartbeatCapabilities(chat: chat, chatReason: reason?.rawValue)
+            // A hub with chat on takes Allow always (#2595), as the real one advertises it.
+            capabilities: chat == nil && reason == nil ? nil : HeartbeatCapabilities(
+                chat: chat, chatReason: reason?.rawValue, builtinAlways: chat == "on" ? "on" : nil)
         )
     }
 
     /// 01m, 01me (#1785): Now with its clock 20 min ahead, so the demo's next meeting starts in about 4 min and its
     /// card carries Record (shown only within 10 min of the start); the end frame shows the card and Ended above it.
     private func captureMeetingSoon(host: ScreenshotHost) async throws -> [ScreenshotHost.IndexRow] {
-        try await host.capture("01m-now-meeting-soon", NowView(clockOffset: 20 * 60), endName: "01me-now-meeting-soon")
+        try await host.capture("01m-now-meeting-soon", InboxTabView(nowShot: NowShot(clockOffset: 20 * 60)), endName: "01me-now-meeting-soon")
         return ["01m", "01me"].map {
             ScreenshotHost.IndexRow(
-                number: $0, view: "NowView", source: "Features/Now/NowView.swift", reached: "leaf view, clock 20 min ahead")
+                number: $0, view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift", reached: "leaf view, clock 20 min ahead")
         }
     }
 
@@ -582,7 +583,7 @@ final class ScreenshotTourTests: XCTestCase {
         try await sealing.save([beat])
         _ = await env.refresh(.pull)
         try await poll({ env.macReachability(now: Date()) != .online }, "the demo Mac fell asleep")
-        try await host.capture("01s-now-mac-asleep", Self.app(.now)(env))
+        try await host.capture("01s-now-mac-asleep", Self.app(.inbox)(env))
         try await host.capture("09s-session-10-mac-asleep", NavigationStack {
             WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: env.store, requester: env.chatRequests)
         })
@@ -594,7 +595,9 @@ final class ScreenshotTourTests: XCTestCase {
         try await host.capture("06f-freshness-states", Self.freshnessStates(now: Date()))
         let source = "Features/Workbench/ReplicaFreshness.swift"
         return [
-            ScreenshotHost.IndexRow(number: "01s", view: "NowView", source: "Features/Now/NowView.swift", reached: "full app, Mac asleep"),
+            ScreenshotHost.IndexRow(
+                number: "01s", view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift", reached: "full app, Mac asleep"
+            ),
             ScreenshotHost.IndexRow(
                 number: "09s", view: "WorkchatView", source: "Features/Workbench/WorkchatView.swift", reached: "bare stack, Mac asleep"
             ),
@@ -604,22 +607,24 @@ final class ScreenshotTourTests: XCTestCase {
             ScreenshotHost.IndexRow(
                 number: "06s", view: "WorkbenchView", source: "Features/Workbench/WorkbenchView.swift", reached: "bare stack, Mac asleep"
             ),
-            ScreenshotHost.IndexRow(number: "06f", view: "ReplicaFreshnessText", source: source, reached: "leaf views, stuck/stale/offline")
+            ScreenshotHost.IndexRow(
+                number: "06f", view: "ReplicaFreshnessText", source: source, reached: "leaf views, stuck/stale/offline/catching up"
+            )
         ]
     }
 
-    /// The freshness line's three states (#1873), from heartbeats built for each.
+    /// The freshness line's states (#1873, #2771's catching up), from heartbeats built for each.
     private static func freshnessStates(now: Date) -> some View {
-        func beat(age: TimeInterval, stuck: TimeInterval?) -> HeartbeatPayload {
-            HeartbeatPayload(
-                updatedAt: now.addingTimeInterval(-age), appVersion: "1", hubID: "h", macName: "Acme Mac", flavor: .default,
-                lastPublishAt: now.addingTimeInterval(-age), lastRelayAt: nil, relayBacklog: 0, accounts: [], enabledAt: now,
-                ownerUser: "", sharing: .none, stuckSince: stuck.map { now.addingTimeInterval(-$0) })
+        func beat(age: TimeInterval, dataAge: TimeInterval? = nil, stuck: TimeInterval? = nil) -> HeartbeatPayload {
+            freshnessBeat(now: now, age: age, dataAge: dataAge, stuck: stuck)
         }
+        let moved = now.addingTimeInterval(-30)
         let models = [
-            ReplicaFreshness(heartbeat: beat(age: 60, stuck: 3_600), linked: true, relayUnansweredSince: nil, now: now),
-            ReplicaFreshness(heartbeat: beat(age: 7_200, stuck: nil), linked: true, relayUnansweredSince: nil, now: now),
-            ReplicaFreshness(heartbeat: beat(age: 60, stuck: nil), linked: true, relayUnansweredSince: now.addingTimeInterval(-120), now: now)
+            ReplicaFreshness(heartbeat: beat(age: 60, stuck: 3_600), linked: true, relayUnansweredSince: nil, loadProgressAt: nil, now: now),
+            ReplicaFreshness(heartbeat: beat(age: 7_200), linked: true, relayUnansweredSince: nil, loadProgressAt: nil, now: now),
+            ReplicaFreshness(
+                heartbeat: beat(age: 60), linked: true, relayUnansweredSince: now.addingTimeInterval(-120), loadProgressAt: nil, now: now),
+            ReplicaFreshness(heartbeat: beat(age: 60, dataAge: 2_400), linked: true, relayUnansweredSince: nil, loadProgressAt: moved, now: now)
         ].compactMap(\.self)
         return VStack(alignment: .leading, spacing: Spacing.regular) {
             ForEach(models, id: \.text) { ReplicaFreshnessText(model: $0) }
@@ -739,7 +744,7 @@ final class ScreenshotTourTests: XCTestCase {
         try await publish([failedLive], "the failed session runs") { snapshot().session(16)?.live == true }
         try await workchat("12l-session-16-failed-live", 16)
         // #1785 follow-up: the failed session this phone can continue waits on Now (and the tab badge) and the Sessions tab.
-        try await host.capture("01c-now-failed-to-continue", Self.app(.now)(env))
+        try await host.capture("01c-now-failed-to-continue", Self.app(.inbox)(env))
         try await host.capture("05c-workbench-sessions-failed-to-continue", NavigationStack {
             WorkbenchView(replica: env.workbenchReplica, writer: env.boardWriter, workbenchID: DemoSeed.acmeID, segment: .sessions)
         })
@@ -765,7 +770,7 @@ final class ScreenshotTourTests: XCTestCase {
         }
         let workchat = "Features/Workbench/WorkchatView.swift"
         let waiting = [
-            ScreenshotHost.IndexRow(number: "01c", view: "NowView", source: "Features/Now/NowView.swift",
+            ScreenshotHost.IndexRow(number: "01c", view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift",
                                     reached: "full app, a failed live session the phone can continue"),
             ScreenshotHost.IndexRow(number: "05c", view: "WorkbenchView", source: "Features/Workbench/WorkbenchView.swift",
                                     reached: "bare stack, a failed live session the phone can continue")
@@ -906,7 +911,7 @@ final class ScreenshotTourTests: XCTestCase {
             ("R04", "link-finish-in-background", LinkNotice.finishingInBackground(macName: "build-box")),
             ("R05", "notice-mac-on-relay", .macOnRelay(macName: "Work Mac"))
         ] {
-            host.env.navigation.tab = .now
+            host.env.navigation.tab = .inbox
             try await shot(number, slug, "App/AppRootView.swift", "full app with the notice", TabsWithNotice(notice: notice))
         }
 
@@ -1092,7 +1097,7 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     /// S30–S36, S34b, S34c, S36b, S41b, S41c, S47, S50, S51, S53: Now's Relay banner in each state of Task 1's table, each light, dark and narrow, handed to
-    /// the view (`NowView(banner:)`). The outage frames sit on the outbox demo, for the Waiting to send row under them.
+    /// the view (`InboxTabView(nowShot:)`). The outage frames sit on the outbox demo, for the Waiting to send row under them.
     private func captureBanners(host: ScreenshotHost, origin: RelayOrigin, now: Date) async throws -> [ScreenshotHost.IndexRow] {
         func banner(
             availability: RelayAvailability? = nil,
@@ -1111,7 +1116,7 @@ final class ScreenshotTourTests: XCTestCase {
                 availability: availability ?? .available(origin), phase: phase, unconfirmedPurchase: false, updateRequired: updateRequired,
                 wasPaying: wasPaying, route: route, relayOnly: relayOnly, hubOnRelayAt: hubOnRelay ? now : nil,
                 unansweredSince: outageMinutes.map { now.addingTimeInterval(-$0 * 60) }, request: request, pressRefusal: nil,
-                lastUpdate: lastUpdate, macName: macName, now: now
+                heartbeat: .stamped(lastUpdate), macName: macName, now: now
             ))
         }
         let onRelay = HubRoute.hostedRelay(macDeviceID: DemoSeed.Relay.workMac)
@@ -1152,16 +1157,16 @@ final class ScreenshotTourTests: XCTestCase {
                 let hasMore = model.secondLine != nil || !model.actions.isEmpty
                 let reach: CGFloat = model.text.count > 100 ? 620 : model.actions.count > 2 ? 520 : 340
                 let scroll = hasMore ? reach : nil
-                try await host.captureThree("\(number)-\(slug)", NowView(banner: model), narrowScroll: scroll)
+                try await host.captureThree("\(number)-\(slug)", InboxTabView(nowShot: NowShot(banner: model)), narrowScroll: scroll)
                 rows.append(ScreenshotHost.IndexRow(
-                    number: number, view: "NowView", source: "Features/Now/NowView.swift", reached: "\(reached), light/dark/narrow"
+                    number: number, view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift", reached: "\(reached), light/dark/narrow"
                 ))
             }
         }
-        try await shots(plain, on: host, reached: "NowView, demo hub")
+        try await shots(plain, on: host, reached: "InboxTabView, demo hub")
         let (env, _) = try await outboxDemoEnv()
         let outboxHost = ScreenshotHost(directory: host.directory, env: env, linking: host.linking)
-        try await shots(waiting, on: outboxHost, reached: "NowView, outbox demo")
+        try await shots(waiting, on: outboxHost, reached: "InboxTabView, outbox demo")
         return rows
     }
 
@@ -1440,9 +1445,10 @@ final class ScreenshotTourTests: XCTestCase {
                     && backlog.lastFlushStopped == waiting
             }, "the parked demo state landed")
             let host = ScreenshotHost(directory: dir, env: env, linking: linking)
-            try await host.captureThree("\(number)-\(slug)", NowView(), narrowScroll: nil)
+            try await host.captureThree("\(number)-\(slug)", InboxTabView(), narrowScroll: nil)
             rows.append(ScreenshotHost.IndexRow(
-                number: number, view: "NowView", source: "Features/Now/NowView.swift", reached: "NowView, parked demo, light/dark/narrow"
+                number: number, view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift",
+                reached: "InboxTabView, parked demo, light/dark/narrow"
             ))
         }
         return rows
@@ -1477,7 +1483,7 @@ final class ScreenshotTourTests: XCTestCase {
             try XCTUnwrap(RelayBannerModel.banner(
                 availability: .available(origin), phase: phase, unconfirmedPurchase: unconfirmed, updateRequired: updateRequired,
                 wasPaying: true, route: .hostedRelay(macDeviceID: DemoSeed.Relay.workMac), relayOnly: true, hubOnRelayAt: nil,
-                unansweredSince: nil, request: nil, pressRefusal: nil, lastUpdate: nil, macName: link.macName, now: now,
+                unansweredSince: nil, request: nil, pressRefusal: nil, heartbeat: nil, macName: link.macName, now: now,
                 link: link, termHold: hold))
         }
         func row(_ link: LinkRecord, hold: RelayTermHold = .none) throws -> NowTermRow {
@@ -1489,33 +1495,33 @@ final class ScreenshotTourTests: XCTestCase {
         // Work Mac's own banner with no term: the frames are about Home Mac's row under it.
         let workEnded = try banner(link(work, nil, since: now))
         var rows: [ScreenshotHost.IndexRow] = []
-        func nowShot(_ number: String, _ slug: String, _ view: NowView, _ reached: String) async throws {
+        func nowShot(_ number: String, _ slug: String, _ view: InboxTabView, _ reached: String) async throws {
             try await host.captureThree("\(number)-\(slug)", view, narrowScroll: 620)
             rows.append(ScreenshotHost.IndexRow(
-                number: number, view: "NowView", source: "Features/Now/NowView.swift", reached: "\(reached), light/dark/narrow"))
+                number: number, view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift", reached: "\(reached), light/dark/narrow"))
         }
         let paying = RelayAccountCenter.Phase.paying(grace: false, macs: [])
-        let nowFrames: [(String, String, NowView)] = [
-            ("S59", "banner-link-gone", NowView(banner: try banner(link(work, nil, since: before, moved: true), phase: paying))),
-            ("S59b", "banner-link-gone-before-date", NowView(banner: try banner(link(work, .slot, since: before), phase: paying))),
-            ("S59c", "banner-link-gone-past-date", NowView(banner: try banner(link(work, .slot, since: past), phase: paying, hold: .held))),
-            ("S59d", "banner-link-gone-moved-lapse", NowView(banner: try banner(link(work, .lapse, since: before, moved: true), hold: .held))),
-            ("S61a", "banner-needs-relay-before-date", NowView(banner: try banner(link(work, .lapse, since: before)))),
-            ("S61b", "banner-needs-relay-past-date", NowView(banner: try banner(link(work, .lapse, since: past)))),
-            ("S61c", "banner-needs-relay-held-free", NowView(banner: try banner(link(work, .lapse, since: before), hold: .held))),
-            ("S61c2", "banner-needs-relay-held-moved", NowView(banner: try banner(link(work, .lapse, since: before), phase: .moved, hold: .held))),
-            ("S61d", "now-row-before-date", NowView(banner: workEnded, termRows: [try row(link(home, .lapse, since: before))])),
-            ("S61e", "now-row-past-date", NowView(banner: workEnded, termRows: [try row(link(home, .lapse, since: past))])),
-            ("S61f", "now-row-refused-row", NowView(banner: workEnded, termRows: [try row(link(home, .lapse, since: past), hold: .refusedRow)])),
-            ("S61g", "now-row-held", NowView(banner: workEnded, termRows: [try row(link(home, .lapse, since: before), hold: .held)])),
-            ("S61l", "banner-transfer-limit-past-date", NowView(
+        let nowFrames: [(String, String, NowShot)] = [
+            ("S59", "banner-link-gone", NowShot(banner: try banner(link(work, nil, since: before, moved: true), phase: paying))),
+            ("S59b", "banner-link-gone-before-date", NowShot(banner: try banner(link(work, .slot, since: before), phase: paying))),
+            ("S59c", "banner-link-gone-past-date", NowShot(banner: try banner(link(work, .slot, since: past), phase: paying, hold: .held))),
+            ("S59d", "banner-link-gone-moved-lapse", NowShot(banner: try banner(link(work, .lapse, since: before, moved: true), hold: .held))),
+            ("S61a", "banner-needs-relay-before-date", NowShot(banner: try banner(link(work, .lapse, since: before)))),
+            ("S61b", "banner-needs-relay-past-date", NowShot(banner: try banner(link(work, .lapse, since: past)))),
+            ("S61c", "banner-needs-relay-held-free", NowShot(banner: try banner(link(work, .lapse, since: before), hold: .held))),
+            ("S61c2", "banner-needs-relay-held-moved", NowShot(banner: try banner(link(work, .lapse, since: before), phase: .moved, hold: .held))),
+            ("S61d", "now-row-before-date", NowShot(banner: workEnded, termRows: [try row(link(home, .lapse, since: before))])),
+            ("S61e", "now-row-past-date", NowShot(banner: workEnded, termRows: [try row(link(home, .lapse, since: past))])),
+            ("S61f", "now-row-refused-row", NowShot(banner: workEnded, termRows: [try row(link(home, .lapse, since: past), hold: .refusedRow)])),
+            ("S61g", "now-row-held", NowShot(banner: workEnded, termRows: [try row(link(home, .lapse, since: before), hold: .held)])),
+            ("S61l", "banner-transfer-limit-past-date", NowShot(
                 banner: try banner(link(work, .lapse, since: past), hold: .refusedRow, unconfirmed: true))),
-            ("S61n", "banner-update-row-refused", NowView(
+            ("S61n", "banner-update-row-refused", NowShot(
                 banner: try banner(link(work, .lapse, since: past), hold: .refusedRow, unconfirmed: true, updateRequired: true),
                 termRows: [try row(link(work, .lapse, since: past), hold: .refusedRow)]))
         ]
-        for (number, slug, view) in nowFrames {
-            try await nowShot(number, slug, view, "NowView, handed the banner and rows")
+        for (number, slug, shot) in nowFrames {
+            try await nowShot(number, slug, InboxTabView(nowShot: shot), "InboxTabView, handed the banner and rows")
         }
 
         let s60: [(String, String, LinkNotice)] = [
@@ -1525,7 +1531,7 @@ final class ScreenshotTourTests: XCTestCase {
             ("S60d", "notice-two-ended-second", .relayEnded(macName: home, notSent: 2))
         ]
         for (number, slug, notice) in s60 {
-            host.env.navigation.tab = .now
+            host.env.navigation.tab = .inbox
             try await host.captureThree("\(number)-\(slug)", TabsWithNotice(notice: notice), narrowScroll: nil)
             rows.append(ScreenshotHost.IndexRow(
                 number: number, view: "TabsWithNotice", source: "App/AppRootView.swift", reached: "full app with the notice, light/dark/narrow"))
@@ -1589,7 +1595,7 @@ final class ScreenshotTourTests: XCTestCase {
         let host = ScreenshotHost(directory: dir, env: env, linking: linking)
         let first = try XCTUnwrap(OutboxItem.rows(session.workbenchReplica.snapshot.pending, .undelivered).first).id
 
-        try await host.capture("37-now-outbox", Self.app(.now)(env))
+        try await host.capture("37-now-outbox", Self.app(.inbox)(env))
         try await host.capture("38-not-delivered-list", NavigationStack { NotDeliveredView() })
         try await host.capture("38c-not-delivered-dismiss-confirm", NavigationStack { NotDeliveredView(confirming: true) })
         try await host.capture("38r-not-delivered-retry-error", NavigationStack {
@@ -1597,7 +1603,9 @@ final class ScreenshotTourTests: XCTestCase {
         })
         let source = "Features/Now/NotDeliveredView.swift"
         return [
-            ScreenshotHost.IndexRow(number: "37", view: "NowView", source: "Features/Now/NowView.swift", reached: "full app, outbox demo"),
+            ScreenshotHost.IndexRow(
+                number: "37", view: "InboxTabView", source: "Features/Inbox/InboxTabView.swift", reached: "full app, outbox demo"
+            ),
             ScreenshotHost.IndexRow(number: "38", view: "NotDeliveredView", source: source, reached: "bare stack, outbox demo"),
             ScreenshotHost.IndexRow(number: "38c", view: "NotDeliveredView", source: source, reached: "bare stack, Dismiss All confirmation"),
             ScreenshotHost.IndexRow(number: "38r", view: "NotDeliveredView", source: source, reached: "bare stack, a retry over a failed one")
@@ -1661,12 +1669,18 @@ final class ScreenshotTourTests: XCTestCase {
 
     // MARK: - How a screen is reached
 
-    /// A tab of the full app, with the Calendar stack at `path`.
-    private static func app(_ tab: RootTabView.Tab, path: [CalendarRoute] = []) -> @MainActor (AppEnvironment) -> AnyView {
+    /// A tab of the full app, with the Apps stack at `path`.
+    static func app(
+        _ tab: RootTabView.Tab, path: [any Hashable] = [], calendarNow: Date? = nil
+    ) -> @MainActor (AppEnvironment) -> AnyView {
         { env in
             env.navigation.tab = tab
-            env.navigation.calendarPath = path
-            return AnyView(RootTabView())
+            var apps = NavigationPath()
+            for route in path {
+                apps.append(route)
+            }
+            env.navigation.appsPath = apps
+            return AnyView(RootTabView(appsCalendarNow: calendarNow))
         }
     }
 
@@ -1728,9 +1742,12 @@ final class ScreenshotTourTests: XCTestCase {
         let acme = DemoSeed.acmeID
         let source = "Features/Workbench/"
         return [
-            Shot(number: "01", slug: "now", source: "Features/Now/NowView.swift", reached: .fullApp, hasEnd: true, make: app(.now)),
+            Shot(number: "01", slug: "now", source: "Features/Inbox/InboxTabView.swift", reached: .fullApp, hasEnd: true, make: app(.inbox)),
             Shot(number: "02", slug: "workbench-list", source: source + "WorkbenchListView.swift", reached: .fullApp, make: app(.workbench)),
-            Shot(number: "03", slug: "calendar", source: "Features/Calendar/AgendaView.swift", reached: .fullApp, hasEnd: true, make: app(.calendar)),
+            Shot(
+                number: "03", slug: "calendar", source: "Features/Calendar/AgendaView.swift", reached: .fullApp, hasEnd: true,
+                make: app(.apps, path: [AppsRoute.calendar])
+            ),
             Shot(number: "05", slug: "workbench-sessions", source: source + "WorkbenchView.swift", reached: .bareStack, hasEnd: true, make: stack {
                 WorkbenchView(replica: $0.workbenchReplica, writer: $0.boardWriter, workbenchID: acme, segment: .sessions)
             }),
@@ -1772,7 +1789,7 @@ final class ScreenshotTourTests: XCTestCase {
                 ) { _ in }
             }),
             Shot(number: "19", slug: "new-target", source: source + "NewBoardTargetSheet.swift", reached: .sheet, make: leaf {
-                NewBoardTargetSheet(replica: $0.workbenchReplica, writer: $0.boardWriter, workbenchID: acme)
+                NewBoardTargetSheet(replica: $0.workbenchReplica, writer: $0.boardWriter, images: $0.activeSession.stagedImages(workbenchID: acme))
             })
         ]
     }
@@ -1837,14 +1854,15 @@ final class ScreenshotTourTests: XCTestCase {
         let event = "Features/Calendar/EventDetailView.swift"
         return [
             Shot(number: "20", slug: "event-upcoming", source: event, reached: .fullApp, hasEnd: true,
-                 make: app(.calendar, path: [.event("demo-evt-roadmap")])),
-            Shot(number: "21", slug: "event-past-recap", source: event, reached: .fullApp, make: app(.calendar, path: [.event("demo-evt-standup")])),
+                 make: app(.apps, path: [AppsRoute.calendar, CalendarRoute.event("demo-evt-roadmap")])),
+            Shot(number: "21", slug: "event-past-recap", source: event, reached: .fullApp,
+                 make: app(.apps, path: [AppsRoute.calendar, CalendarRoute.event("demo-evt-standup")])),
             Shot(number: "22", slug: "event-phone-recording", source: event, reached: .fullApp,
-                 make: app(.calendar, path: [.event(DemoSeed.recordedEventID)])),
+                 make: app(.apps, path: [AppsRoute.calendar, CalendarRoute.event(DemoSeed.recordedEventID)])),
             Shot(number: "23", slug: "recordings", source: "Features/Recordings/RecordingsListView.swift", reached: .fullApp,
-                 make: app(.calendar, path: [.recordings])),
+                 make: app(.apps, path: [AppsRoute.recordings])),
             Shot(number: "24", slug: "recap", source: "Features/Recordings/RecapView.swift", reached: .fullApp,
-                 make: app(.calendar, path: [.recap(501)])),
+                 make: app(.apps, path: [AppsRoute.recordings, CalendarRoute.recap(501)])),
             Shot(number: "25", slug: "transcript", source: "Features/Recordings/RecapView.swift", reached: .bareStack, make: stack { _ in
                 RecapView(transcriptID: 501, initialTab: .transcript)
             }),

@@ -120,7 +120,7 @@ func TestEscalateSummaryGolden(t *testing.T) {
 		out = append(out, escalateSummaryCase{
 			Name: c.name, Reason: c.reason, WaitedMin: int(c.waited / time.Minute), Level: c.q.Level,
 			Question: c.q.Question, Context: c.q.Context,
-			Title:      clipRunes(oneLine(c.q.Question), asks.MaxTitleRunes),
+			Title:      escalatedTitle(c.q),
 			Summary:    escalatedSummary(c.q, line),
 			ReasonLine: line, Body: c.body,
 		})

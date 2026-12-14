@@ -140,7 +140,7 @@ func (s *snapshot) apiFolders() []api.Folder {
 			ID: f.ID, Kind: f.Kind, Slug: f.Slug, Title: f.Title, Icon: f.Icon,
 			ParentID: f.ParentID, Position: f.Position, Hidden: !s.tree.isVisible(f.ID),
 			OwnHidden: f.Hidden,
-			Count:     s.counts[f.ID], Waiting: s.waiting[f.ID],
+			Count:     s.counts[f.ID], Waiting: s.waiting[f.ID], WaitingOlder: s.waitingOlder[f.ID],
 		})
 	}
 	return out

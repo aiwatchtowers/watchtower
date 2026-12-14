@@ -129,7 +129,7 @@ func TestRequeueWatchmanItem_AndSetKind(t *testing.T) {
 	ok, err = d.setWatchmanItemKind("ask", 5, "check", "ask")
 	require.NoError(t, err)
 	require.False(t, ok, "only while queued")
-	ok, err = d.RequeueWatchmanItem(id, *it.LeaseUntil, now.Add(time.Hour), "refused")
+	ok, err = d.RequeueWatchmanItem(id, *it.LeaseUntil, now.Add(time.Hour), "refused", none, now)
 	require.NoError(t, err)
 	require.True(t, ok)
 	none, err := d.leaseAnyWatchmanItem(now.Add(time.Minute*5), time.Minute, wmAll)
@@ -169,14 +169,14 @@ func TestFinishWatchmanItem_NeverTouchesFeedback(t *testing.T) {
 
 func TestWatchmanExtraLimitsAndGaps(t *testing.T) {
 	d := openTestDB(t)
-	id, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	id, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
-	again, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	again, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	ls, err := d.WatchmanExtraLimits()
 	require.NoError(t, err)
-	require.Equal(t, []WatchmanExtraLimit{{ID: id, Kind: "command", Pattern: "terraform apply"}}, ls)
+	require.Equal(t, []WatchmanExtraLimit{{ID: id, Kind: "command", Pattern: "terraform apply", AddedVia: "cli"}}, ls)
 	ok, err := d.DeleteWatchmanExtraLimit(id)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -621,7 +621,7 @@ func TestReleaseWatchmanItem_GivesTheAttemptBack(t *testing.T) {
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	it, err := d.leaseAnyWatchmanItem(now, 10*time.Minute, wmAll)
 	require.NoError(t, err)
-	ok, err := d.ReleaseWatchmanItem(id, *it.LeaseUntil, 0.25, now.Add(30*time.Second))
+	ok, err := d.ReleaseWatchmanItem(id, *it.LeaseUntil, 0.25, now.Add(30*time.Second), none, now)
 	require.NoError(t, err)
 	require.True(t, ok)
 	again, err := d.leaseAnyWatchmanItem(now, 10*time.Minute, wmAll)
@@ -1188,4 +1188,47 @@ func TestScanWatchmanWaitPoints_SkipsFolderAsks(t *testing.T) {
 	it, err := d.WatchmanItemByRef("ask", askID, "ask")
 	require.NoError(t, err)
 	require.Nil(t, it)
+}
+
+// The Take back's covering-target read is bounded by the session: it reads
+// the session's open work once and tries only the armed targets at or above
+// its targets, however many other targets are armed and however much other
+// work is queued, and still names the target the twin would act under.
+func TestWatchmanCoveringTarget_BoundedBySession(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	parent := insertWorkbenchTargetRow(t, d, wb, "feature/billing")
+	child := insertWorkbenchTargetRow(t, d, wb, "feature/billing-ui")
+	_, err := d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, parent, child)
+	require.NoError(t, err)
+	s := newTestSession(t, d, wb)
+	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ?, finished_at = '2026-12-10T09:00:00Z' WHERE id = ?`, child, s)
+	require.NoError(t, err)
+	other := newTestSession(t, d, wb)
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 100 { // armed before the parent, so a scan of every armed target would try them first
+		tg := insertWorkbenchTargetRow(t, d, wb, fmt.Sprintf("unrelated-%d", i))
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: tg, ArmedAt: base.Add(time.Duration(i) * time.Second), ArmedBy: "cli"}))
+		_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
+			VALUES (?, ?, ?, 'merge', 'target', ?, 'queued', '2026-12-10T09:00:00Z')`, wb, other, tg, tg)
+		require.NoError(t, err)
+	}
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: parent, ArmedAt: base.Add(time.Hour), ArmedBy: "cli"}))
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
+		VALUES (?, ?, ?, 'merge', 'target', ?, 'queued', '2026-12-10T09:00:00Z')`, wb, s, child, child)
+	require.NoError(t, err)
+	item, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	items, targets, err := watchmanCoverCandidatesTx(ctx, tx, s)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf("[%d]", item), items, "only the session's own open work")
+	require.Equal(t, []int64{parent}, targets, "only the armed targets above the session's work are tried")
+	got, err := WatchmanCoveringTargetTx(ctx, tx, s)
+	require.NoError(t, err)
+	require.Equal(t, parent, got)
 }

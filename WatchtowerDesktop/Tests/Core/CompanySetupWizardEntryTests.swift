@@ -119,8 +119,7 @@ final class CompanySetupWizardEntryTests: XCTestCase {
         model.toggle(.linear)
         model.publishName = "Acme"
         await model.next() // Linear
-        await model.skip()  // deny list
-        await model.next() // Publish
+        await model.skip()  // Linear skipped: Publish
         XCTAssertEqual(model.current, .publish)
         cli.hold(["company", "publish"])
         let run = Task { await model.next() }
@@ -206,7 +205,6 @@ final class CompanySetupWizardEntryTests: XCTestCase {
         model.publishName = "Acme"
         await model.next()
         await model.skip()
-        await model.next()
         XCTAssertEqual(model.current, .publish)
         cli.hold(["company", "draft", "discard"])
         let discard = Task { await model.discard() }

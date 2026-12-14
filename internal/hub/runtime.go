@@ -185,6 +185,11 @@ type hubRuntime struct {
 	lastContact time.Time
 	// storedContact: the last phone contact hub_meta holds (desktop_facts.go).
 	storedContact time.Time
+	// contacts: this run's last admitted contact per phone, keyed by the
+	// uppercase device id; savedContacts: the ones savePhoneContact stored
+	// (desktop_facts.go). Not pruned on unlink: bounded by the phones seen in
+	// one run.
+	contacts, savedContacts map[string]time.Time
 	// ckAccount: the iCloud account the bridge last reported (desktop_facts.go).
 	ckAccount transport.Account
 	// ckReadFail is the class of the last failed account read and
@@ -382,7 +387,7 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		HubRelayID: h.relayID, Clock: o.Clock, Links: h.center,
 		Nudge: func(kinds []string) { pub.PublishNow(toKinds(kinds)...) },
 		Hello: h.cloudKitHello, HelloWanted: h.center.WantsHellos, Contact: h.noteContact, Latency: h.lat,
-		EpochFor: h.phoneEpoch,
+		EpochFor: h.phoneEpoch, HeldEpoch: h.phoneHeldEpoch,
 	}
 	if o.Desktop != nil {
 		// One processor per transport, the switcher their Switch; the
@@ -419,7 +424,8 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		// PROJ-16: a phone whose typing is taken away fails its held lines.
 		h.center.OnRevoke(h.wiring.handlers.Revoked)
 	}
-	srcs := []slices.Source{slices.GrantSource(h.center), slices.HeartbeatSource(h.heartbeat(st, name))}
+	hb := slices.HeartbeatSource(h.heartbeat(st, name))
+	srcs := []slices.Source{slices.GrantSource(h.center), hb}
 	if h.wiring != nil {
 		srcs = append(srcs, h.wiring.set.Sources...)
 	}
@@ -445,6 +451,13 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		},
 	}
 	h.withAlerts(&pc)
+	var chatSaved func(slices.Kind, string, time.Time, bool)
+	if h.wiring != nil && h.wiring.set.Chat != nil {
+		chatSaved = h.wiring.set.Chat.Saved
+	}
+	// The heartbeat's copy in each relay phone's mailbox (#2771).
+	copier := NewHeartbeatCopier(h.copyHeartbeat)
+	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify)
 	pub = slices.NewPublisher(pc)
 	h.pub = pub
 	if h.sw != nil {
@@ -479,10 +492,14 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	}
 	h.startPusher(hctx)
 	h.trace("publisher")
-	h.wg.Add(4)
+	h.wg.Add(5)
 	go func() {
 		defer h.wg.Done()
 		_ = pub.Run(hctx)
+	}()
+	go func() {
+		defer h.wg.Done()
+		copier.Run(hctx)
 	}()
 	go func() {
 		defer h.wg.Done()
@@ -619,6 +636,18 @@ func backgroundAIValue(s aiconsent.State) string {
 	}
 }
 
+// publishPastRetry is publishSoon for a change that must not wait out a
+// kind's failure backoff (a grant change: a revoked grant's records go at
+// once). See Publisher.PublishPastRetry.
+func (h *hubRuntime) publishPastRetry(kinds ...slices.Kind) {
+	if h.sup != nil && h.sup.o.published != nil {
+		h.sup.o.published(kinds)
+	}
+	if h.pub != nil {
+		h.pub.PublishPastRetry(kinds...)
+	}
+}
+
 // publishSoon marks kinds dirty on the publisher (none before it is built).
 func (h *hubRuntime) publishSoon(kinds ...slices.Kind) {
 	if h.sup != nil && h.sup.o.published != nil {
@@ -642,12 +671,19 @@ func (h *hubRuntime) touch() {
 	h.mu.Unlock()
 }
 
-// noteContact records an admitted phone contact at at; an earlier time never
-// lowers the last one.
-func (h *hubRuntime) noteContact(at time.Time) {
+// noteContact records device's admitted contact at at, for the hub and for
+// that phone; an earlier time never lowers either.
+func (h *hubRuntime) noteContact(device string, at time.Time) {
+	key := strings.ToUpper(device)
 	h.mu.Lock()
 	if at.After(h.lastContact) {
 		h.lastContact = at
+	}
+	if at.After(h.contacts[key]) {
+		if h.contacts == nil {
+			h.contacts = map[string]time.Time{}
+		}
+		h.contacts[key] = at
 	}
 	h.mu.Unlock()
 }
@@ -1375,6 +1411,7 @@ func (h *hubRuntime) housekeeping(ctx context.Context) {
 		}
 	}
 	pruneRecordingJobs(h.sup.o, h.st)
+	sweepPhoneUploads(h.sup.o)
 	for _, p := range h.processors() {
 		if rep, err := p.Hygiene(ctx); err != nil {
 			log.Printf("hub: hygiene failed (%s)", errClass(err))

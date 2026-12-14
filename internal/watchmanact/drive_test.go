@@ -38,9 +38,12 @@ type driveEnv struct {
 func newDriveEnv(t *testing.T) *driveEnv {
 	t.Helper()
 	e := &driveEnv{twinEnv: newTwinEnv(t), gh: &fakeGH{def: "main", local: "h1"},
-		// A lease's deadline is a context deadline: the fake clock starts at
-		// the real now (whole seconds, as stored) and only moves forward.
-		clock: time.Now().UTC().Truncate(time.Second)}
+		// A lease's deadline is a context deadline: the fake clock starts at a
+		// fixed date and only moves forward.
+		clock: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	// Rows the base fixture stamped with the real clock read as of the fake now.
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET created_at = ?`, e.clock.UTC().Format(time.RFC3339))
+	e.must(err)
 	e.disarm()
 	e.finishSession(e.session)
 	e.armTarget(e.target)
@@ -92,8 +95,8 @@ func (e *driveEnv) finishSession(id int64) {
 // newSession makes a live agent session bound to target (not armed itself).
 func (e *driveEnv) newSession(target int64) int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?)`, e.wb, target, db.AgentStateStamp(e.now()))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at, created_at)
+		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?, ?)`, e.wb, target, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	id, _ := res.LastInsertId()
 	e.port.mu.Lock()
@@ -146,8 +149,8 @@ func (e *driveEnv) mergeOf(session, leaf int64, outcome, choice, branch string) 
 func (e *driveEnv) mergeRef(session, leaf, ref int64, outcome, choice, branch string) int64 {
 	e.t.Helper()
 	e.rounds++
-	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
-		RefID: ref, Question: branch})
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
+		RefID: ref, Question: branch}, e.now())
 	e.must(err)
 	require.True(e.t, ok)
 	// Finished in order, one second apart.
@@ -202,8 +205,8 @@ func (e *driveEnv) newRound(head string) {
 // carries the session's first round (approveUmbrella's) as every finish does.
 func (e *driveEnv) finalDone(outcome, head, park, errText string, decided time.Time) int64 {
 	e.t.Helper()
-	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target,
-		Question: "feature/x"})
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target,
+		Question: "feature/x"}, e.now())
 	e.must(err)
 	require.True(e.t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, approved_head = ?, error = ?, fix_requests = 2,
@@ -349,7 +352,7 @@ func TestDrive_NoStartWhileMergePending(t *testing.T) {
 // agent session was started since).
 func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 	handover := func(e *driveEnv, outcome, errText string) int64 {
-		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99})
+		id, _, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99}, e.now())
 		e.must(err)
 		_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, error = ?, decided_at = ? WHERE id = ?`, outcome, errText,
 			e.now().UTC().Add(time.Minute).Format(time.RFC3339), id)
@@ -936,7 +939,7 @@ func TestDrive_VoidedApproval(t *testing.T) {
 	// review queues the session's review_code item on ref with state,
 	// outcome and the round it decided.
 	review := func(e *driveEnv, refKind string, ref int64, state, outcome string, round int64) {
-		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, Kind: "review_code", RefKind: refKind, RefID: ref})
+		id, _, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, Kind: "review_code", RefKind: refKind, RefID: ref}, e.now())
 		e.must(err)
 		_, err = e.db.Exec(`UPDATE watchman_items SET state = ?, outcome = ?, round_id = NULLIF(?, 0) WHERE id = ?`, state, outcome, round, id)
 		e.must(err)
@@ -1181,16 +1184,16 @@ func (e *mergeEnv) peerCall(leaf int64, state string, armed bool) (session, item
 	_, err := e.db.Exec(`UPDATE targets SET status = 'done',
 		board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`, columnComplete, leaf)
 	e.must(err)
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, leaf, db.AgentStateStamp(e.now()))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at, created_at)
+		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?, ?)`, e.wb, leaf, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	session, _ = res.LastInsertId()
 	if armed {
 		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: e.now(), ArmedBy: "cli"}))
 	}
 	round := e.approvedRound(session, "h1")
-	item, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
-		RefID: round, Question: "feature/x"})
+	item, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
+		RefID: round, Question: "feature/x"}, e.now())
 	e.must(err)
 	require.True(e.t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET error = ?, approved_head = 'h1' WHERE id = ?`, mergeMark(7, e.now()), item)
@@ -1482,8 +1485,8 @@ func TestDrive_ChildFinalItemDoesNotFinishTheParent(t *testing.T) {
 	e.umbrella()
 	child := e.leaf("child", "done")
 	e.leafUnder(child, "grandchild", "done")
-	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: child, Kind: "merge", RefKind: "target", RefID: child,
-		Question: "feature/c"})
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: child, Kind: "merge", RefKind: "target", RefID: child,
+		Question: "feature/c"}, e.now())
 	e.must(err)
 	require.True(t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'merged', choice = 'PR #5 into feature/x', decided_at = ? WHERE id = ?`,
@@ -1646,7 +1649,7 @@ func TestDrive_FinalPRMergedIntoAnotherBaseParksOnce(t *testing.T) {
 	require.Equal(t, 1, e.run(), "one merge pass")
 	it := e.finalItem()
 	wantOutcome(t, *it, OutcomeParked)
-	assert.Equal(t, wrongBaseReason("release", "main"), it.ParkReason)
+	assert.Equal(t, mergedElsewhereReason("release", "main"), it.ParkReason)
 	assert.Empty(t, e.gh.mergeCalls())
 
 	for range 3 {
@@ -1658,4 +1661,309 @@ func TestDrive_FinalPRMergedIntoAnotherBaseParksOnce(t *testing.T) {
 	assert.Equal(t, it.ID, again.ID)
 	wantOutcome(t, *again, OutcomeParked)
 	assert.Empty(t, e.finishedEntries(), "not in the default branch")
+}
+
+// --- silent spots (spec 2026-12-02-watchman-autofinish-tails §6b, §6d) ----
+
+// driveCard is the target's place card (nil = none).
+func (e *driveEnv) driveCard() *db.WatchmanItem {
+	e.t.Helper()
+	card, err := e.db.WatchmanItemByRef("session", -e.target, "drive")
+	e.must(err)
+	return card
+}
+
+// setMakeErr makes every worktree add fail with err (nil = succeed).
+func (e *driveEnv) setMakeErr(err error) {
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	e.gh.makeErr = err
+}
+
+// placeFailCard is the drive card of an umbrella session place whose
+// worktree add fails with "disk full".
+const placeFailCard = "Watchman could not make a place for feature/x: making a worktree on feature/x: disk full"
+
+// An umbrella session whose place cannot be made is tried on every look; the
+// driveMaxFailures-th failure in a row parks the drive once with the place
+// card, and nothing starts.
+func TestDrive_PlaceFailureCardsAfterMaxFailures(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.setMakeErr(errors.New("disk full"))
+	for i := 1; i < driveMaxFailures; i++ {
+		e.drive()
+		require.Nil(t, e.driveCard(), "no card after %d failures", i)
+		e.advance(driveLookEvery)
+	}
+	e.drive()
+	card := e.driveCard()
+	require.NotNil(t, card, "parked for the owner")
+	assert.Equal(t, OutcomeParked, card.Outcome)
+	assert.Equal(t, placeFailCard, card.ParkReason)
+	e.advance(driveLookEvery)
+	e.drive()
+	var n int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive' AND ref_kind = 'session' AND ref_id = ?`, -e.target).Scan(&n))
+	assert.Equal(t, 1, n, "one card")
+	e.wantStarts()
+}
+
+// A place made resets the count: failures before it do not add up with the
+// ones after it.
+func TestDrive_PlaceSuccessResetsFailures(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.setMakeErr(errors.New("disk full"))
+	for i := 1; i < driveMaxFailures; i++ {
+		e.drive()
+		e.advance(driveLookEvery)
+	}
+	e.setMakeErr(nil)
+	e.drive()
+	require.Len(t, e.starts(), 1, "the place is made and the session starts")
+	var started int64
+	e.must(e.db.QueryRow(`SELECT MAX(id) FROM terminal_sessions`).Scan(&started))
+	e.finishSession(started)
+	e.setMakeErr(errors.New("disk full"))
+	for i := 1; i < driveMaxFailures; i++ {
+		e.advance(driveLookEvery)
+		e.drive()
+		require.Nil(t, e.driveCard(), "no card after %d failures since the place was made", i)
+	}
+	e.advance(driveLookEvery)
+	e.drive()
+	require.NotNil(t, e.driveCard())
+	assert.Equal(t, placeFailCard, e.driveCard().ParkReason)
+}
+
+// A target taken back gets no place card (WATCHMAN-04's "no drive" row).
+func TestDrive_PlaceFailureUnarmedNoCard(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.setMakeErr(errors.New("disk full"))
+	e.disarmTarget()
+	for i := 0; i <= driveMaxFailures; i++ {
+		e.drive()
+		e.advance(driveLookEvery)
+	}
+	assert.Nil(t, e.driveCard())
+	assert.Empty(t, e.gh.madeFor())
+}
+
+// moveTarget moves the target to a new workbench folder through
+// update_target's write, and returns the folder.
+func (e *driveEnv) moveTarget() int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, e.wb)
+	e.must(err)
+	folder, _ := res.LastInsertId()
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		return e.db.SetTargetFolderTx(tx, e.target, sql.NullInt64{Int64: folder, Valid: true})
+	}))
+	return folder
+}
+
+// A final item queued before its target moved to another folder is never
+// merged in the old folder's repository: superseded, and the next drive
+// queues it again for the new folder once an Approve is there (§6d).
+func TestMerge_FolderDriftSupersedesUnmarked(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	round := e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	it := e.finalItem()
+	require.NotNil(t, it)
+	require.Zero(t, it.WorkbenchFolderID, "queued for the home folder")
+
+	folder := e.moveTarget()
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeSuperseded)
+	assert.Equal(t, rationaleFolderMoved, got.Rationale)
+	assert.Empty(t, e.gh.mergeCalls())
+
+	// The umbrella's Approve made in the new folder: its round item is moved
+	// there by hand, as if its session worked in that folder (a round item
+	// takes its session's folder when it is queued).
+	_, err := e.db.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, folder, round)
+	e.must(err)
+	e.advance(driveLookEvery)
+	e.drive()
+	got = e.finalItem()
+	assert.Equal(t, "queued", got.State, "queued again")
+	assert.Equal(t, folder, got.WorkbenchFolderID, "for the new folder")
+}
+
+// Moved after Watchman called merge: parked for the owner, never merged
+// again from either folder (§6d).
+func TestMerge_FolderDriftMarkedParks(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	it := e.finalItem()
+	require.NotNil(t, it)
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), it.ID)
+	e.must(err)
+	e.moveTarget()
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeParked)
+	assert.Equal(t, "the target moved to another folder after the merge call", got.ParkReason)
+	assert.Empty(t, e.gh.mergeCalls())
+}
+
+// The home folder stored as NULL and the same folder named by its id are
+// one folder: no drift.
+func TestMerge_FolderHomeByIDIsNoDrift(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	home, err := e.db.HomeFolderID(context.Background(), e.wb)
+	e.must(err)
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		return e.db.SetTargetFolderTx(tx, e.target, sql.NullInt64{Int64: home, Valid: true})
+	}))
+	e.run()
+	wantOutcome(t, *e.finalItem(), OutcomeMerged)
+}
+
+// An earlier read-failure card does not silence the place card: each has its
+// own once-per-target key.
+func TestDrive_PlaceCardAfterReadCard(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	_, err := e.db.ParkWatchmanDriveCard(context.Background(), e.wb, e.target, "Watchman could not read the umbrella", e.now())
+	e.must(err)
+	e.setMakeErr(errors.New("disk full"))
+	for i := 0; i <= driveMaxFailures; i++ {
+		e.drive()
+		e.advance(driveLookEvery)
+	}
+	card := e.driveCard()
+	require.NotNil(t, card)
+	assert.Equal(t, placeFailCard, card.ParkReason)
+	read, err := e.db.WatchmanItemByRef("target", -e.target, "drive")
+	e.must(err)
+	require.NotNil(t, read)
+	assert.Equal(t, "Watchman could not read the umbrella", read.ParkReason)
+}
+
+// A marked final item whose target moved parks even when its approving
+// round went stale meanwhile (never a silent supersede of a called merge).
+func TestMerge_FolderDriftMarkedStaleRoundParks(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	it := e.finalItem()
+	require.NotNil(t, it)
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), it.ID)
+	e.must(err)
+	e.newRound("h1")
+	e.moveTarget()
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeParked)
+	assert.Equal(t, reasonFolderMoved, got.ParkReason)
+}
+
+// The target moves while gh pr merge is in flight: the item is parked with
+// its mark, and no leaf is moved (the leaves read now are the new folder's).
+func TestMerge_FolderMovedDuringMergeParksNoMoves(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	leaf := e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	var before sql.NullInt64
+	e.must(e.db.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, leaf).Scan(&before))
+	e.gh.onMerge = func() { e.moveTarget() }
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeParked)
+	assert.Equal(t, reasonFolderMoved, got.ParkReason)
+	assert.True(t, strings.HasPrefix(got.Error, db.WatchmanMergeCallPrefix), "the mark is kept: error %q", got.Error)
+	var after sql.NullInt64
+	e.must(e.db.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, leaf).Scan(&after))
+	assert.Equal(t, before, after, "no leaf moved")
+	assert.Empty(t, e.finishedEntries())
+}
+
+// Found merged by someone else after the target moved (Watchman never called
+// the merge): superseded, not parked, so an Approve in the new folder can
+// queue it again; no leaf moved.
+func TestMerge_FolderMovedOwnerMergedSupersedes(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	e.gh.pr.State = "MERGED"
+	var once sync.Once
+	e.gh.onList = func() { once.Do(func() { e.moveTarget() }) }
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeSuperseded)
+	assert.Equal(t, rationaleFolderMoved, got.Rationale)
+	assert.Empty(t, got.ParkReason)
+	assert.Empty(t, e.gh.mergeCalls())
+	assert.Empty(t, e.finishedEntries())
+}
+
+// The target moves after mergeOwed's drift check passed and before the
+// place is read (#2568 X2): the place comes from the item's pinned folder,
+// so not one gh or git call runs in the new folder's repository on the old
+// folder's approval.
+func TestMerge_FolderMovedAfterOwedCheckStaysInThePinnedFolder(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	var dirsMu sync.Mutex
+	var dirs []string
+	e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		dirsMu.Lock()
+		dirs = append(dirs, dir)
+		dirsMu.Unlock()
+		return e.gh.run(ctx, dir, name, args...)
+	}
+	moved := false
+	beforeRoundOwed = func() {
+		if !moved {
+			moved = true
+			e.moveTarget()
+		}
+	}
+	t.Cleanup(func() { beforeRoundOwed = func() {} })
+	e.run()
+	require.True(t, moved, "the hook ran")
+	dirsMu.Lock()
+	defer dirsMu.Unlock()
+	require.NotEmpty(t, dirs)
+	for _, d := range dirs {
+		assert.NotEqual(t, "/tmp/other", d, "a call ran in the new folder's repository")
+	}
 }

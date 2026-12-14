@@ -5,6 +5,29 @@ import WatchtowerCore
 /// Reconnect, a relaunch that attaches to a run the host still holds, and
 /// the stop of a row's other live runs.
 extension TerminalCenter {
+    /// One host list covers the whole panel. A host timeout, older host or
+    /// disconnected terminal leaves the hook-based presentation in place.
+    func codexScreenReports() async -> [SessionHostSessionInfo] {
+        guard let sessionHost, rowsForCodexScreen.contains(where: { processes[$0] is HostedTerminalSession }) else { return [] }
+        return (try? await sessionHost.list()) ?? []
+    }
+
+    /// Recheck run identity when publishing. An earlier poll can finish after
+    /// a restart, or the host can temporarily hold two runs of a row.
+    func codexPermissionPrompts(in listed: [SessionHostSessionInfo]) -> [Int64: Bool] {
+        let local = listed.filter { !$0.exited && $0.scope == sessionHostScope }
+        let codexIDs = rowsForCodexScreen
+        var prompts: [Int64: Bool] = [:]
+        for (row, matches) in Dictionary(grouping: local, by: \.row) {
+            guard codexIDs.contains(row), matches.count == 1, let info = matches.first,
+                  let prompt = info.codexPermissionPrompt, let process = processes[row] as? HostedTerminalSession,
+                  process.hostLink == .connected, process.key?.run == info.run,
+                  process.launch > 0, process.launch == info.launch else { continue }
+            prompts[row] = prompt
+        }
+        return prompts
+    }
+
     /// What `adoptLiveHostRun` found.
     enum LiveHostRun: Equatable {
         /// There is no session host client to ask, or the host holds no

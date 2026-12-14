@@ -106,6 +106,7 @@ package enum LLMPurposeNames {
             ("workbench.review_lessons", "Review lessons"),
             ("workbench.ask_guard", "Ask guard"),
             ("ask.explain", "Ask explanations"),
+            ("decision.discuss", "Decision discussions"),
             ("review.overview", "Review overviews"),
             ("review.chapters", "Review chapter descriptions"),
             ("review.summary", "Review summaries"),
@@ -122,7 +123,10 @@ package enum LLMPurposeNames {
             ("watchman.profile", "Watchman — profiles"),
             ("watchman.decide", "Watchman — decisions"),
             ("watchman.judge", "Watchman — backtest judge"),
-            ("watchman.relevance", "Watchman — task relevance")
+            ("watchman.draft", "Watchman — goal draft"),
+            ("watchman.relevance", "Watchman — task relevance"),
+            ("orchestrator.now", "Watchman — project Now"),
+            ("orchestrator.chat", "Watchman — project chat")
         ]),
         ("Assistant", [
             ("chat.title", "Chat titles"),

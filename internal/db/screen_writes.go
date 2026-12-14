@@ -381,7 +381,7 @@ func (db *DB) CreateManualIdeaTx(tx *sql.Tx, kind, title, essence string, now ti
 // chat-born item is deleted (DeleteIdeaTx) only while untouched — active,
 // not merged into anything, nothing merged into it, updated_at still
 // createdUpdatedAt. False otherwise, nothing written.
-func UndoChatIdeaTx(tx *sql.Tx, id int64, createdUpdatedAt string) (bool, error) {
+func UndoChatIdeaTx(tx *sql.Tx, id int64, createdUpdatedAt string) (undone bool, chats []int64, err error) {
 	var untouched bool
 	if err := tx.QueryRow(`SELECT EXISTS(
 			SELECT 1 FROM ideas
@@ -389,30 +389,32 @@ func UndoChatIdeaTx(tx *sql.Tx, id int64, createdUpdatedAt string) (bool, error)
 			  AND updated_at = ?
 			  AND NOT EXISTS (SELECT 1 FROM ideas c WHERE c.merged_into_id = ideas.id))`,
 		id, createdUpdatedAt).Scan(&untouched); err != nil {
-		return false, fmt.Errorf("reading chat idea %d: %w", id, err)
+		return false, nil, fmt.Errorf("reading chat idea %d: %w", id, err)
 	}
 	if !untouched {
-		return false, nil
+		return false, nil, nil
 	}
-	if _, err := DeleteIdeaTx(tx, int(id)); err != nil {
-		return false, err
+	_, chats, err = DeleteIdeaTx(tx, int(id))
+	if err != nil {
+		return false, nil, err
 	}
-	return true, nil
+	return true, chats, nil
 }
 
 // DeleteIdeaTx is the owner's hard delete (IdeaQueries.delete): the idea,
 // everything merged into it (recursively), their mentions and each one's
 // Discuss chat (its newest idea-context conversation with its messages);
 // survivors' similar_to_id and superseded_by_id into the deleted rows are
-// cleared. already: the idea was not there.
-func DeleteIdeaTx(tx *sql.Tx, id int) (already bool, err error) {
+// cleared. already: the idea was not there; chats: the Discuss chats
+// deleted, whose own chat folders the caller removes after the commit.
+func DeleteIdeaTx(tx *sql.Tx, id int) (already bool, chats []int64, err error) {
 	var one int
 	err = tx.QueryRow(`SELECT 1 FROM ideas WHERE id = ?`, id).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
-		return true, nil
+		return true, nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("reading idea %d: %w", id, err)
+		return false, nil, fmt.Errorf("reading idea %d: %w", id, err)
 	}
 	doomed, err := intColumnTx(tx, `WITH RECURSIVE doomed(id) AS (
 			SELECT ?
@@ -421,41 +423,42 @@ func DeleteIdeaTx(tx *sql.Tx, id int) (already bool, err error) {
 		)
 		SELECT id FROM doomed`, id)
 	if err != nil {
-		return false, fmt.Errorf("reading what goes with idea %d: %w", id, err)
+		return false, nil, fmt.Errorf("reading what goes with idea %d: %w", id, err)
 	}
 	for _, d := range doomed {
 		var conv int64
 		err := tx.QueryRow(`SELECT id FROM chat_conversations WHERE context_type = 'idea' AND context_id = ?
 			ORDER BY updated_at DESC LIMIT 1`, strconv.Itoa(d)).Scan(&conv)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("reading idea %d's chat: %w", d, err)
+			return false, nil, fmt.Errorf("reading idea %d's chat: %w", d, err)
 		}
 		if err == nil {
 			if _, err := tx.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv); err != nil {
-				return false, fmt.Errorf("deleting idea %d's chat messages: %w", d, err)
+				return false, nil, fmt.Errorf("deleting idea %d's chat messages: %w", d, err)
 			}
 			if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv); err != nil {
-				return false, fmt.Errorf("deleting idea %d's chat: %w", d, err)
+				return false, nil, fmt.Errorf("deleting idea %d's chat: %w", d, err)
 			}
+			chats = append(chats, conv)
 		}
 		if _, err := tx.Exec(`DELETE FROM idea_mentions WHERE idea_id = ?`, d); err != nil {
-			return false, fmt.Errorf("deleting idea %d's mentions: %w", d, err)
+			return false, nil, fmt.Errorf("deleting idea %d's mentions: %w", d, err)
 		}
 		if _, err := tx.Exec(`DELETE FROM ideas WHERE id = ?`, d); err != nil {
-			return false, fmt.Errorf("deleting idea %d: %w", d, err)
+			return false, nil, fmt.Errorf("deleting idea %d: %w", d, err)
 		}
 		if err := fault("idea.delete"); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	in := placeholders(len(doomed))
 	for _, col := range []string{"similar_to_id", "superseded_by_id"} {
 		//nolint:gosec // G202: col is one of two constants and in only "?" placeholders; values are bound.
 		if _, err := tx.Exec(`UPDATE ideas SET `+col+` = NULL WHERE `+col+` IN (`+in+`)`, intArgs(doomed)...); err != nil {
-			return false, fmt.Errorf("clearing links to idea %d: %w", id, err)
+			return false, nil, fmt.Errorf("clearing links to idea %d: %w", id, err)
 		}
 	}
-	return false, nil
+	return false, chats, nil
 }
 
 // IdeaUpdatedAtTx is idea id's updated_at.

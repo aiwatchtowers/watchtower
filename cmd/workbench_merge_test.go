@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -253,4 +254,69 @@ func TestWorkbenchSessionEnsureInstallReinstallsAMergedFolder(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
 	assert.Equal(t, sessionEnsureInstallJSON{OK: true, Reinstalled: true}, got)
 	assert.Equal(t, []int64{f.pid}, installedIDs(t, wt), "the gone bench's hooks are replaced")
+}
+
+// `workbench merge` builds no registry, yet it closes the merged bench's
+// open chat proposals: it installs the approval hook, so Needs approval
+// queues a run for them (and drops them from its card).
+func TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals(t *testing.T) {
+	f := newMergeFixture(t)
+	needs := seedRunnableNeedsApproval(t, f.database)
+	prev := approvalWakeAutomations
+	approvalWakeAutomations = func(*config.Config) (bool, error) { return false, nil }
+	t.Cleanup(func() { approvalWakeAutomations = prev })
+	res, err := f.database.Exec(`INSERT INTO agent_actions (tool, args_json, surface, status)
+		VALUES ('update_target', ?, 'main', 'pending')`, `{"target_id":1,"status":"done","workbench_id":`+strconv.FormatInt(f.tools, 10)+`}`)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	require.Zero(t, eventRunCount(t, f.database, needs))
+
+	out := f.merge(t)
+	require.True(t, out.OK, out.Error)
+	row, err := f.database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Equal(t, 1, eventRunCount(t, f.database, needs), "the hook queued Needs approval's run")
+}
+
+// #2727 §2: the merge carries B's Watchman goal — goal_merged reports it and
+// the text output prints one line for it.
+func TestWorkbenchMergeCarriesTheWatchmanGoal(t *testing.T) {
+	f := newMergeFixture(t)
+	require.NoError(t, f.database.SetWatchmanInstruction("workbench", f.tools, "Keep the CLI flags stable."))
+	res := f.merge(t)
+	require.True(t, res.OK, res.Error)
+	assert.Equal(t, workbenchfolders.GoalMoved, res.GoalMerged)
+	got, err := f.database.WatchmanInstruction("workbench", f.pid)
+	require.NoError(t, err)
+	assert.Equal(t, "Keep the CLI flags stable.", got)
+
+	m := newMergeFixture(t)
+	require.NoError(t, m.database.SetWatchmanInstruction("workbench", m.tools, "Keep the CLI flags stable."))
+	out, errOut, err := runWorkbench(t, "merge", "--from", strconv.FormatInt(m.tools, 10), "--into", m.id())
+	require.NoError(t, err, errOut)
+	assert.Contains(t, out, `The Watchman goal of "tools" is now "acme"'s.`)
+
+	g := newMergeFixture(t)
+	require.NoError(t, g.database.SetWatchmanInstruction("workbench", g.pid, "Ship it."))
+	require.NoError(t, g.database.SetWatchmanInstruction("workbench", g.tools, "Keep the CLI flags stable."))
+	out, errOut, err = runWorkbench(t, "merge", "--from", strconv.FormatInt(g.tools, 10), "--into", g.id())
+	require.NoError(t, err, errOut)
+	assert.Contains(t, out, `The Watchman goal of "tools" was appended to "acme"'s, under "From workbench tools:".`)
+}
+
+// #2727 §2: goals too long together refuse the merge as goal_too_long (exit
+// 0 with --json, like sessions_running) and nothing moves.
+func TestWorkbenchMergeRefusedWhenTheGoalsAreTooLong(t *testing.T) {
+	f := newMergeFixture(t)
+	require.NoError(t, f.database.SetWatchmanInstruction("workbench", f.pid, strings.Repeat("a", 1500)))
+	require.NoError(t, f.database.SetWatchmanInstruction("workbench", f.tools, strings.Repeat("b", 1500)))
+	res := f.merge(t)
+	assert.False(t, res.OK)
+	assert.Equal(t, workbenchfolders.CodeGoalTooLong, res.ErrorCode)
+	assert.Equal(t, "goal_too_long: The Watchman goals of acme and tools together are longer than 2000 characters — shorten one of them, then merge", res.Error)
+	_, err := f.database.GetWorkbench(f.tools)
+	require.NoError(t, err, "nothing moved")
 }

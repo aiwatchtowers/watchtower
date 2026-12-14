@@ -69,11 +69,15 @@ func unavailableReason(st *workbenchgit.Status) string {
 // worktree's cwd), the worktree made (nil in the folder) and the line to
 // show the owner ("" = nothing to say). Claimed: the worktree is the
 // workbench's spare, claimed (#2544), not one made by `git worktree add`.
+// Unplaced is why a worktree that was asked for or implied was not made
+// ("" when none was wanted or it was made): an unattended start fails on it
+// instead of starting in the folder (sessionstart's place).
 type Prepared struct {
 	Dir      string
 	Worktree *workbenchgit.WorktreeResult
 	Notice   string
 	Claimed  bool
+	Unplaced string
 }
 
 // HeldBranches lists every wt/… branch a session row still holds, in any
@@ -89,7 +93,8 @@ type HeldBranches func(ctx context.Context) ([]string, error)
 // branch names are read (a name a row still holds is never handed out again;
 // without them no worktree is made) and workbenchgit.CreateWorktree makes it
 // (cloning the .worktreeinclude paths). It never fails: a worktree that could
-// not be made starts the session in the folder with a notice saying why.
+// not be made starts the session in the folder with a notice saying why
+// (Unplaced carries the reason; an unattended start fails on it instead).
 // Nothing is ever removed — a worktree made here stays even when the start
 // fails later (spec 2026-10-31 §11; `workbench cleanup` lists it). The agent
 // integration of the new worktree is the caller's; pass its error to
@@ -105,7 +110,7 @@ func Prepare(ctx context.Context, o workbenchgit.Options, p Placement, slug, fol
 	workbenchID int64,
 ) Prepared {
 	if !p.Worktree {
-		return Prepared{Dir: o.Folder, Notice: p.Note}
+		return Prepared{Dir: o.Folder, Notice: p.Note, Unplaced: strings.TrimPrefix(p.Note, "Started in the folder: ")}
 	}
 	resolved, resolveErr := workbenchgit.ResolveFolder(ctx, o, folder)
 	var res workbenchgit.WorktreeResult
@@ -137,7 +142,7 @@ func Prepare(ctx context.Context, o workbenchgit.Options, p Placement, slug, fol
 				break
 			}
 		}
-		return Prepared{Dir: o.Folder, Notice: "Started in the folder: " + reason}
+		return Prepared{Dir: o.Folder, Notice: "Started in the folder: " + reason, Unplaced: reason}
 	}
 	return Prepared{Dir: res.Cwd, Worktree: &res, Notice: WorktreeNotice(res, "")}
 }

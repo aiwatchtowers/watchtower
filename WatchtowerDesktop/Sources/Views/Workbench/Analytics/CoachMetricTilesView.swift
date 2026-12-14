@@ -55,7 +55,7 @@ enum CoachTiles {
         let m = status.metrics
         let spec = value(m.specFindings)
         let review = value(m.reviewComments)
-        return "Review findings: per spec's first round \(spec) · per code review's first round \(review)"
+        return "Review findings: per spec's first round \(spec) · Desktop review comments per first round \(review)"
     }
 
     private static func value(_ metric: CoachMetric) -> String {

@@ -251,9 +251,22 @@ final class HomeFeedQueriesTests: XCTestCase {
         try db.write { d in
             try self.insertTarget(d, "Working on it", status: "in_progress")
             try self.insertTarget(d, "Due today", dueDate: try self.dayString(0) + "T15:00")
-            try self.insertTarget(d, "Due tomorrow", dueDate: try self.dayString(1) + "T09:00")
+            try self.insertTarget(d, "Due in two days", dueDate: try self.dayString(2) + "T09:00")
         }
         XCTAssertEqual(try read().targets.map(\.text), ["Due today"])
+    }
+
+    /// The read reaches the end of tomorrow for Tomorrow's "Due tomorrow:"
+    /// (a timed one late tomorrow too); a workbench target due tomorrow stays out (PROJ-01).
+    func testDueTomorrowRead() throws {
+        try db.write { d in
+            try d.execute(sql: "INSERT INTO projects (id, name, folder_path) VALUES (1, 'wb', '/tmp/wb')")
+            try self.insertTarget(d, "Tomorrow", dueDate: try self.dayString(1))
+            try self.insertTarget(d, "Tomorrow night", dueDate: try self.dayString(1) + "T23:30")
+            try self.insertTarget(d, "Workbench tomorrow", dueDate: try self.dayString(1), projectID: 1)
+            try self.insertTarget(d, "Day after", dueDate: try self.dayString(2))
+        }
+        XCTAssertEqual(try read().targets.map(\.text), ["Tomorrow", "Tomorrow night"])
     }
 
     /// The read takes every due target (its 200 bound), and every one reaches
@@ -334,6 +347,50 @@ final class HomeFeedQueriesTests: XCTestCase {
         XCTAssertFalse(HomeFeedQueries.isShownEvent(try event(allDay: true)))
         XCTAssertFalse(HomeFeedQueries.isShownEvent(try event(status: "cancelled")))
         XCTAssertFalse(HomeFeedQueries.isShownEvent(try event(response: "declined")))
+    }
+
+    /// The calendar window: from this week's Monday (or today, if earlier)
+    /// to the later of next Monday and the day after tomorrow.
+    func testWindowCoversWeekAndTwoDays() throws {
+        let monday = HomeDayBuilder.weekStart(containing: now, calendar: calendar)
+        let nextMonday = try XCTUnwrap(calendar.date(byAdding: .day, value: 7, to: monday))
+        let afterTomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 2, to: calendar.startOfDay(for: now)))
+        let window = HomeFeedQueries.window(now: now, calendar: calendar)
+        XCTAssertEqual(window.start, monday)
+        XCTAssertEqual(window.end, max(nextMonday, afterTomorrow))
+        XCTAssertEqual(calendar.component(.weekday, from: monday), 2)
+
+        // A Sunday: the window reaches Tuesday, past next Monday.
+        let sunday = try XCTUnwrap(calendar.date(byAdding: .hour, value: 12, to: try XCTUnwrap(
+            calendar.date(byAdding: .day, value: 6, to: monday))))
+        let sundayWindow = HomeFeedQueries.window(now: sunday, calendar: calendar)
+        XCTAssertEqual(sundayWindow.start, monday)
+        XCTAssertEqual(sundayWindow.end, calendar.date(byAdding: .day, value: 2, to: calendar.startOfDay(for: sunday)))
+
+        try db.write { d in
+            try self.insertEvent(d, "monday", start: monday.addingTimeInterval(3600))
+            try self.insertEvent(d, "tomorrow", start: self.now.addingTimeInterval(24 * 3600))
+            try self.insertEvent(d, "outside", start: window.end.addingTimeInterval(3600))
+            try self.insertEvent(d, "allday", start: monday.addingTimeInterval(86400), allDay: true)
+            try self.insertEvent(d, "cancelledAllDay", start: monday, allDay: true, status: "cancelled")
+        }
+        let data = try read()
+        XCTAssertEqual(Set(data.events.map(\.id)), ["monday", "tomorrow"])
+        XCTAssertEqual(data.allDayEvents.map(\.id), ["allday"])
+    }
+
+    /// The next meeting: the first shown timed event after now, within 14 days.
+    func testNextMeetingLooksAheadFourteenDays() throws {
+        try db.write { d in
+            try self.insertEvent(d, "started", start: self.now.addingTimeInterval(-600))
+            try self.insertEvent(d, "cancelled", start: self.now.addingTimeInterval(3600), status: "cancelled")
+            try self.insertEvent(d, "allday", start: self.now.addingTimeInterval(1800), allDay: true)
+            try self.insertEvent(d, "next", start: self.now.addingTimeInterval(10 * 86400))
+        }
+        XCTAssertEqual(try read().nextMeetingEvent?.id, "next")
+        try db.write { d in try d.execute(sql: "DELETE FROM calendar_events WHERE id = 'next'") }
+        try db.write { d in try self.insertEvent(d, "far", start: self.now.addingTimeInterval(15 * 86400)) }
+        XCTAssertNil(try read().nextMeetingEvent)
     }
 
     func testPrepIsReadForTodayAndTheNextDayOnly() throws {

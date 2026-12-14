@@ -140,8 +140,8 @@ final class GettingReadyTests: XCTestCase {
     }
 
     func testConnectLine() {
-        XCTAssertEqual(GettingReadyPolicy.connectLine(source: .jira, tabTitles: ["Workload", "Blockers"]),
-                       "Connect Jira to get Workload and Blockers")
+        XCTAssertEqual(GettingReadyPolicy.connectLine(source: .jira, tabTitles: ["Catch Up", "Chats"]),
+                       "Connect Jira to get Catch Up and Chats")
         XCTAssertEqual(
             GettingReadyPolicy.connectLine(source: .fullSlack, tabTitles: ["Digests", "Tracks", "People"]),
             "Connect your workspace's app to get Digests, Tracks and People — Live answers in Chats only.")

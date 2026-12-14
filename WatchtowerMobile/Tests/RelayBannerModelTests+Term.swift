@@ -52,7 +52,7 @@ final class RelayBannerTermTests: XCTestCase {
         RelayBannerModel.banner(
             availability: .available(try RelayOrigin("https://relay.example.com")), phase: phase, unconfirmedPurchase: unconfirmed,
             updateRequired: updateRequired, wasPaying: true, route: .hostedRelay(macDeviceID: "mac"), relayOnly: true,
-            hubOnRelayAt: nil, unansweredSince: nil, request: nil, pressRefusal: nil, lastUpdate: nil, macName: "Work Mac",
+            hubOnRelayAt: nil, unansweredSince: nil, request: nil, pressRefusal: nil, heartbeat: nil, macName: "Work Mac",
             now: now, link: link, termHold: hold)
     }
 

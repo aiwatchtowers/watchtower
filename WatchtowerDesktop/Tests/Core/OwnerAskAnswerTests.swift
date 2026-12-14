@@ -51,14 +51,15 @@ final class OwnerAskAnswerTests: XCTestCase {
         for file in files {
             let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: file.data) as? [String: Any], file.name)
             let kind = try XCTUnwrap(OwnerAskKind(rawValue: fixture["kind"] as? String ?? ""), file.name)
+            let docType = fixture["doc_type"] as? String ?? ""
             let payload = try OwnerAskPayload.decode(OwnerAskFixtures.json(try XCTUnwrap(fixture["payload"])))
             let decoded = try? OwnerAskAnswer.decode(OwnerAskFixtures.json(try XCTUnwrap(fixture["answer"])))
             if file.name.hasPrefix("valid_") {
                 let answer = try XCTUnwrap(decoded, file.name)
-                XCTAssertNil(answer.problem(kind: kind, payload: payload), file.name)
+                XCTAssertNil(answer.problem(kind: kind, docType: docType, payload: payload), file.name)
             } else if let answer = decoded {
                 XCTAssertNotEqual(file.name, Self.undecodableFixture, "it must fail at decode")
-                XCTAssertEqual(answer.problem(kind: kind, payload: payload)?.message, fixture["error"] as? String, file.name)
+                XCTAssertEqual(answer.problem(kind: kind, docType: docType, payload: payload)?.message, fixture["error"] as? String, file.name)
             } else {
                 XCTAssertEqual(file.name, Self.undecodableFixture, "only an unknown state fails at decode")
             }
@@ -72,24 +73,24 @@ final class OwnerAskAnswerTests: XCTestCase {
                        #"{"answers":[],"checklist":[],"comments":[],"dismissed":true,"note":"","verdict":""}"#)
         let check = OwnerAskPayload(checklist: [OwnerAskCheckItem(id: "1", text: "Launch")])
         for kind in [OwnerAskKind.review, .check, .question] {
-            XCTAssertNil(OwnerAskAnswer.dismissal.problem(kind: kind, payload: check), kind.rawValue)
+            XCTAssertNil(OwnerAskAnswer.dismissal.problem(kind: kind, docType: "", payload: check), kind.rawValue)
         }
         let withVerdict = OwnerAskAnswer(verdict: .approved, dismissed: true)
-        XCTAssertEqual(withVerdict.problem(kind: .review, payload: OwnerAskPayload()), .dismissalWithAnswer)
+        XCTAssertEqual(withVerdict.problem(kind: .review, docType: "", payload: OwnerAskPayload()), .dismissalWithAnswer)
     }
 
     func testProblemsGoAlsoRefuses() throws {
         let check = OwnerAskPayload(checklist: [OwnerAskCheckItem(id: "1", text: "Launch")])
         let broken = OwnerAskAnswer(checklist: [.init(id: "1", state: .broken, note: " ")])
-        XCTAssertEqual(broken.problem(kind: .check, payload: check), .brokenWithoutNote(index: 0))
+        XCTAssertEqual(broken.problem(kind: .check, docType: "", payload: check), .brokenWithoutNote(index: 0))
         let long = OwnerAskAnswer(checklist: [.init(id: "1", state: .ok)], note: String(repeating: "я", count: 4001))
-        XCTAssertEqual(long.problem(kind: .check, payload: check)?.message, "note: at most 4000 characters")
+        XCTAssertEqual(long.problem(kind: .check, docType: "", payload: check)?.message, "note: at most 4000 characters")
         let atBound = OwnerAskAnswer(checklist: [.init(id: "1", state: .ok)], note: String(repeating: "я", count: 4000))
-        XCTAssertNil(atBound.problem(kind: .check, payload: check), "4000 runes, not bytes")
+        XCTAssertNil(atBound.problem(kind: .check, docType: "", payload: check), "4000 runes, not bytes")
         let verdict = OwnerAskAnswer(verdict: .approved, checklist: [.init(id: "1", state: .ok)])
-        XCTAssertEqual(verdict.problem(kind: .check, payload: check), .verdictNotAllowed)
+        XCTAssertEqual(verdict.problem(kind: .check, docType: "", payload: check), .verdictNotAllowed)
         let twice = OwnerAskAnswer(checklist: [.init(id: "1", state: .ok), .init(id: "1", state: .skipped)])
-        XCTAssertEqual(twice.problem(kind: .check, payload: check)?.message, #"checklist[1].id: item "1" marked twice"#)
+        XCTAssertEqual(twice.problem(kind: .check, docType: "", payload: check)?.message, #"checklist[1].id: item "1" marked twice"#)
     }
 
     /// The answer a Quick ask's tap and its Reply write (spec 2026-10-10

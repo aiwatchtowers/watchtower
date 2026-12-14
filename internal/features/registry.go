@@ -97,12 +97,12 @@ var registry = []Feature{
 	{
 		ID:          "knowledge-search",
 		Title:       "Knowledge search",
-		Description: "Keeps a search index over Slack, mail, Jira, calendar, meeting transcripts and recaps, digests, decisions and ideas, so the chat finds what you ask about on the first try. Images are described by AI and public web links are fetched and summarized, so a screenshot, a diagram or a link is found by what it shows.",
+		Description: "Keeps a search index over Slack, mail, Jira, calendar, meeting transcripts and recaps, digests, decisions and ideas, so the chat finds what you ask about on the first try. Images are described by AI, so a screenshot or a diagram is found by what it shows. Links stay plain text and are never opened.",
 		Tagline:     "Ask about anything you've seen",
 		Benefits: []string{
 			"The chat finds the right thread, mail or ticket by topic",
 			"Understands Russian word forms and mixed-language questions",
-			"Screenshots, diagrams and links count like text — AI describes images; links to public pages are fetched",
+			"Screenshots and diagrams count like text — AI describes what they show; links are never opened",
 		},
 		Icon:      "text.magnifyingglass",
 		ConfigKey: "knowledge.enabled",

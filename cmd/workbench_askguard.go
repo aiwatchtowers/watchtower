@@ -165,7 +165,7 @@ func runCodexAskGuard(cmd *cobra.Command) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		runCodexAskGuardStop(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+		runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), true)
 		return
 	}
 	runCodexAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())

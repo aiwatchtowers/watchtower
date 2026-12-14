@@ -12,6 +12,8 @@ You leave the Mac while a session works. When it asks a question, needs a permis
 
 Your tower decides when to alert, and only while you are away from it. Its alert travels the way the phone syncs.
 
+While a session runs and the phone has been in touch in the last 24 hours, the Mac does not sleep on its own. A closed lid on battery still sleeps it, so alerts wait until it wakes.
+
 ### Alerts over Relay
 <!-- learn: none -->
 
@@ -38,7 +40,7 @@ kind: feature
 since: 0.26.0
 -->
 
-Settings → **Notifications** → **When work stops** (on by default) alerts you when a session asks, needs a permission answer, stops or fails, but only while you are away from your tower (locked, display asleep or idle for 3 minutes). A stop alerts once, after 20 seconds. A finished or stopped session that you left on the Mac alerts when you leave only if it stopped in the last 30 minutes. A phone on another Apple ID than the Mac gets its alerts when it next syncs, so they may come late, or only when you open the app; Settings says so. Unlinking a Mac removes its alerts.
+**Apps → Settings → Notifications** → **When work stops** (on by default) alerts you when a session asks, needs a permission answer, stops or fails, but only while you are away from your tower (locked, display asleep or idle for 3 minutes). A stop alerts once, after 20 seconds. A finished or stopped session that you left on the Mac alerts when you leave only if it stopped in the last 30 minutes. A phone on another Apple ID than the Mac gets its alerts when it next syncs, so they may come late, or only when you open the app; Settings says so. Unlinking a Mac removes its alerts.
 
 ### Open an alert
 

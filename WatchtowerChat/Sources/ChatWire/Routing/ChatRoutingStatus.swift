@@ -167,6 +167,13 @@ public struct ChatRoutingPresentation: Sendable {
         guard !missing.isEmpty else { return nil }
         return "No " + missing.joined(separator: " or ") + " with this provider."
     }
+    /// The chat's built-ins (commands, file edits, fetches) need a transport that can hold each tool call for the
+    /// owner; this provider cannot (#2595 Task 9). nil when it can, or its row is not known.
+    public var builtinsNeedClaudeLine: String? {
+        guard capabilities?.chatGate == false else { return nil }
+        return Self.builtinsNeedClaude
+    }
+    public static let builtinsNeedClaude = "Commands and file edits in chats need the Claude provider for now"
     /// The saved quota route and actual capability row remain authoritative
     /// after reopen. Automatic native offerings are not transferred to reserve.
     public var nativeToolsNotice: String? {

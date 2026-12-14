@@ -72,8 +72,7 @@ type sessionAgent struct {
 	// workbench folder dir.
 	hooks func(t *testing.T, dir string, workbenchID int64) map[string][]string
 	// installed returns every hook command per event devpack installs for
-	// the agent (the ask guard included, which hooks leaves out because it
-	// calls a model): TestLLMTRANSPORT01_SessionHarnessComplete checks each
+	// the agent, including guards. TestLLMTRANSPORT01_SessionHarnessComplete checks each
 	// of the adapter's HookSpecs is among them.
 	installed func(t *testing.T, dir string, workbenchID int64) map[string][]string
 	// events maps an intent to the hook events it fires, each with the
@@ -227,8 +226,8 @@ var codexSession = &sessionAgent{
 	hooks: func(t *testing.T, _ string, _ int64) map[string][]string {
 		out := map[string][]string{}
 		for _, h := range devpack.CodexHookSet(bins.watchtower) {
-			if strings.Contains(h.Command, "ask-guard") {
-				continue // the ask guard calls a model; it records no state
+			if h.Event != "Stop" && strings.Contains(h.Command, "ask-guard") {
+				continue // Only the Stop guard also writes session state.
 			}
 			out[h.Event] = append(out[h.Event], h.Command)
 		}
@@ -242,10 +241,11 @@ var codexSession = &sessionAgent{
 		return out
 	},
 	events: map[sessionStep][]hookCall{
-		stepPrompt:        {{event: "UserPromptSubmit", payload: "codex_hooks/user_prompt_submit.json"}},
-		stepTool:          {{event: "PostToolUse", payload: "codex_hooks/post_tool_use.json"}},
-		stepPermission:    {{event: "PermissionRequest", payload: "codex_hooks/permission_request.json"}},
-		stepStop:          {{event: "Stop", payload: "codex_hooks/stop.json"}},
+		stepPrompt:     {{event: "UserPromptSubmit", payload: "codex_hooks/user_prompt_submit.json"}},
+		stepTool:       {{event: "PostToolUse", payload: "codex_hooks/post_tool_use.json"}},
+		stepPermission: {{event: "PermissionRequest", payload: "codex_hooks/permission_request.json"}},
+		// An empty final message exercises the installed Stop handler without calling its classifier.
+		stepStop:          {{event: "Stop", payload: "codex_hooks/stop.json", set: map[string]any{"last_assistant_message": ""}}},
 		stepSubagentStart: {{event: "SubagentStart", payload: "codex_hooks/subagent_start.json"}},
 		stepSubagentStop:  {{event: "SubagentStop", payload: "codex_hooks/subagent_stop.json"}},
 		stepForeignPrompt: {{event: "UserPromptSubmit", payload: "codex_hooks/user_prompt_submit.json",

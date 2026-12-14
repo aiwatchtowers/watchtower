@@ -77,7 +77,7 @@ extension ActionStripViewModel {
         for filter in [InboxListFilter.all, .needsApproval, .waitingForMe] + folders where filter != listFilter {
             let model = InboxListModel(feed: towerFeed, filter: filter, platform: .mac, hidden: InboxHiddenRows(),
                                        now: now, expanding: expandedThreadFolds)
-            if let entry = model.groups.lazy.flatMap(\.entries).first(where: { $0.id == id }) {
+            if let entry = model.groups.lazy.flatMap(\.listedEntries).first(where: { $0.id == id }) {
                 answer = ListingAnswer(filter: filter, entry: entry)
                 break
             }
@@ -88,7 +88,7 @@ extension ActionStripViewModel {
 
     /// The list shows `filter` for the card on screen (not the owner's saved pick).
     func showFilter(_ filter: InboxListFilter) {
-        listFilter = filter
+        openOlderFoldOnSelection { listFilter = filter }
         folderMenu.select(folderID(for: filter))
     }
 

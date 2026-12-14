@@ -114,7 +114,8 @@ public enum HTMLPreviewPolicy {
     /// (any fragment), and a frame inside it may show another file of the
     /// same load (scheme and token) with no hidden (dot) segment (#563; the
     /// handler resolves symlinks). Every other navigation — a clicked link,
-    /// `location = …`, a form — is cancelled: links open nothing.
+    /// `location = …`, a form — is cancelled; a link the owner clicked may
+    /// then open in the browser (`recordOwnerClicks`, `browserLink`).
     public static func allowsNavigation(to url: URL?, isMainFrame: Bool, page: URL?) -> Bool {
         guard let url, let urlScheme = url.scheme?.lowercased() else { return false }
         if urlScheme == "about" { return true }
@@ -125,6 +126,60 @@ public enum HTMLPreviewPolicy {
             return false
         }
         return !path.split(separator: "/").contains { ($0.removingPercentEncoding ?? ".").hasPrefix(".") }
+    }
+
+    /// Run in an isolated content world of every frame at document start
+    /// (#1203): remembers the link of the owner's own single mouse click —
+    /// a trusted `click` (`isTrusted`, which no script can forge) with
+    /// `detail` 1 and the main button — as its absolute URL and time. A
+    /// script's click, a keyboard activation (`detail` 0) and the second
+    /// click of a double-click record nothing and clear what was there. It
+    /// prevents nothing: a cancelled navigation is the view's job, and
+    /// WebKit's link preconnect is off in the view's preferences. The
+    /// page's scripts cannot see this world, and it uses only its own
+    /// prototypes, so a page cannot clobber what it reads (the record is set
+    /// at document start, so a page element named like it is never read).
+    public static let recordOwnerClicks = """
+    (() => {
+      window.watchtowerOwnerClick = null;
+      const selector = "a[href], area[href], a[*|href]";
+      const matches = Element.prototype.matches, getAttribute = Element.prototype.getAttribute;
+      const getAttributeNS = Element.prototype.getAttributeNS;
+      const baseURI = Object.getOwnPropertyDescriptor(Node.prototype, "baseURI").get;
+      const path = Event.prototype.composedPath, now = Date.now;
+      window.addEventListener("click", (event) => {
+        window.watchtowerOwnerClick = null;
+        if (!event.isTrusted || event.detail !== 1 || event.button !== 0) return;
+        for (const node of path.call(event)) {
+          if (!(node instanceof Element) || !matches.call(node, selector)) continue;
+          const raw = getAttribute.call(node, "href") ?? getAttributeNS.call(node, "http://www.w3.org/1999/xlink", "href");
+          try { window.watchtowerOwnerClick = { href: new URL(raw ?? "", baseURI.call(node)).href, at: now() }; } catch (e) {}
+          return;
+        }
+      }, true);
+    })();
+    """
+
+    /// How long after the owner's click its link may still be taken.
+    public static let ownerClickWindowMs = 1000
+
+    /// A `callAsyncJavaScript` body for `recordOwnerClicks`' world in the
+    /// frame a link navigation came from: the URL of the owner's last click
+    /// if it is at most `ownerClickWindowMs` old, else null. Taken once.
+    public static let takeOwnerClick = """
+    const click = window.watchtowerOwnerClick;
+    window.watchtowerOwnerClick = null;
+    return (click && Date.now() - click.at <= \(ownerClickWindowMs)) ? click.href : null;
+    """
+
+    /// The link the owner clicked, if it may open in the default browser
+    /// (#1203, CHAT-05 amendment, ask #1093): `http` or `https` with a host.
+    /// Anything else (`file:`, `mailto:`, `javascript:`, `data:`, the
+    /// preview's own scheme) opens nothing.
+    public static func browserLink(_ raw: String?) -> URL? {
+        guard let raw, let url = URL(string: raw), let urlScheme = url.scheme?.lowercased(),
+              urlScheme == "http" || urlScheme == "https", let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 
     /// Html and htm files get a Preview in the code viewer.

@@ -31,6 +31,9 @@ enum ComposerState: Equatable {
 enum WorkchatMenuItem: Hashable {
     case stop, finish, interrupt, report
     case openTarget(Int64)
+    case handToWatchman
+    /// Close Session… (phone session close spec §2): last, after a divider, red.
+    case close
 
     var title: String {
         switch self {
@@ -39,8 +42,16 @@ enum WorkchatMenuItem: Hashable {
         case .interrupt: "Interrupt"
         case .report: "Report and timeline"
         case .openTarget: "Open board target"
+        case .handToWatchman: WatchmanPhoneText.handToWatchman
+        case .close: SessionStartText.closeMenuTitle
         }
     }
+
+    /// Drawn red (`role: .destructive`).
+    var isDestructive: Bool { self == .stop || self == .close }
+
+    /// A divider above it.
+    var startsSection: Bool { self == .close }
 
     var systemImage: String {
         switch self {
@@ -49,6 +60,8 @@ enum WorkchatMenuItem: Hashable {
         case .interrupt: "escape"
         case .report: "chart.bar.doc.horizontal"
         case .openTarget: "square.grid.2x2"
+        case .handToWatchman: "eye"
+        case .close: "xmark"
         }
     }
 }
@@ -102,7 +115,8 @@ struct WorkchatModel: Equatable {
         mac: MacReachability,
         now: Date,
         sentRequestID: Int64? = nil,
-        finishDelivery: SessionInputDelivery? = nil
+        finishDelivery: SessionInputDelivery? = nil,
+        chatIsKept: Bool = false
     ) {
         id = session.id
         title = session.title
@@ -112,7 +126,7 @@ struct WorkchatModel: Equatable {
         banner = MacAwayBanner(mac, name: snapshot.heartbeat?.macName ?? "", now: now)
         finishNotice = finishDelivery.map { "Finish · \($0.resolved(for: session).text)" }
         entries = WorkchatAgents.dialog(chat?.entries ?? [])
-        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id)
+        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id, isKept: chatIsKept)
         let asks = snapshot.asks
             .filter { $0.status == .open && $0.sessionID == session.id }
             .sorted(by: WorkbenchReplicaSnapshot.newestFirst)
@@ -140,7 +154,7 @@ struct WorkchatModel: Equatable {
 
     /// The Mac's glyph, tone and caption; a timer while working, an age
     /// while waiting for the owner, the last activity once stopped, and
-    /// "as of" the last contact while the Mac is away.
+    /// "as of" the data's time while the Mac is away.
     static func stateLine(_ session: TerminalSessionState, asOf: Date?, now: Date) -> StateLineModel {
         let waiting = [.waitingOnAsk, .needsApproval].contains(session.stateKind)
         let counts = session.live && (waiting || session.stateKind == .working)
@@ -157,15 +171,23 @@ struct WorkchatModel: Equatable {
     }
 
     /// The actions menu: what the session takes now, then the report and
-    /// the board target, which every session has.
-    static func menu(actions: SessionActionsModel, targetID: Int64?) -> [WorkchatMenuItem] {
+    /// the board target, which every session has, the hand-over to Watchman while the tower offers it, and Close
+    /// Session… last.
+    static func menu(actions: SessionActionsModel, targetID: Int64?, handsOver: Bool = false) -> [WorkchatMenuItem] {
         var items: [WorkchatMenuItem] = []
         if actions.canStop { items.append(.stop) }
         if actions.showsFinish { items.append(.finish) }
         if actions.canInterrupt { items.append(.interrupt) }
         items.append(.report)
         if let targetID { items.append(.openTarget(targetID)) }
+        if handsOver { items.append(.handToWatchman) }
+        if actions.canClose { items.append(.close) }
         return items
+    }
+
+    /// The workbench list's long press on a session row (mockup screen 6).
+    static func listMenu(actions: SessionActionsModel) -> [WorkchatMenuItem] {
+        actions.canClose ? [.close] : []
     }
 
     var toneUses: [ToneUse] {

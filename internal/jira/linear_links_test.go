@@ -6,8 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"watchtower/internal/db"
 )
 
 // A Linear link (issue_slack_links, tracker linear) is not a Jira link: a
@@ -28,18 +26,4 @@ func TestWithoutJira_LinearLinkDoesNotExcludeTheChannel(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result, 1)
 	assert.Equal(t, "C1", result[0].ChannelID)
-}
-
-// Who-to-ping's Slack participants come from the Jira issue's own links only:
-// a Linear link on the same key adds nobody.
-func TestFetchSlackParticipants_IgnoresLinearLinks(t *testing.T) {
-	d := openTestDB(t)
-	require.NoError(t, d.UpsertMessage(db.Message{ChannelID: "C1", TS: "1.1", UserID: "U-JIRA", Text: "ABC-1?"}))
-	require.NoError(t, d.UpsertMessage(db.Message{ChannelID: "C1", TS: "1.2", UserID: "U-LINEAR", Text: "ABC-1?"}))
-	require.NoError(t, d.UpsertIssueSlackLink(db.IssueSlackLink{Tracker: "jira", IssueKey: "ABC-1", ChannelID: "C1", MessageTS: "1.1"}))
-	require.NoError(t, d.UpsertIssueSlackLink(db.IssueSlackLink{Tracker: "linear", IssueKey: "ABC-1", ChannelID: "C1", MessageTS: "1.2"}))
-
-	got := fetchSlackParticipants("ABC-1", d)
-	require.Len(t, got, 1)
-	assert.Equal(t, "U-JIRA", got[0].SlackUserID)
 }

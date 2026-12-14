@@ -32,6 +32,38 @@ enum SessionStartText {
     static let outcomeUnknown = "Your tower restarted while applying this — check it on the tower"
     static let startFailed = "Your tower could not start the session"
     static let stopFailed = "Your tower could not stop the session"
+    // Close Session… (phone session close spec §2, §3, mockup screens 1–6).
+    static let closeMenuTitle = "Close Session…"
+    static let closeConfirm = "Close this session?"
+    static let closeConfirmLive = "The agent is working. Stop it and close this session?"
+    static let closeStopButton = "Stop and Close"
+    static let closeButton = "Close Session"
+    static let closeDetail = "Its worktree and branch are removed only if it has no unsaved changes and its commits are merged or pushed."
+    static let closeWaiting = "Waiting for your tower…"
+    static let closeClosing = "Closing on your tower…"
+    static let closedToast = "Session closed"
+    static let closeKeptTitle = "Not closed: work was kept"
+    static let closeKeptBody =
+        "The session stays. Commit or push the work, then close it again, or clean it up on your tower."
+    /// An older tower answers the unknown kind `unsupported_in_poc` (decision #86: the item stays, the refusal says
+    /// what to do).
+    static let closeUnsupported = "Update Watchtower on your tower to close sessions from here."
+    /// The hub stopped part-way (spec §6): the tower's Mac finishes the close.
+    static let closeOutcomeUnknown = "The tower stopped during the close. Check the session on your tower."
+    static let closeFailed = "Your tower could not close the session"
+    /// The title over a refused close whose session the tower already hid (`outcome_unknown`).
+    static let closeNotConfirmed = "Close not finished"
+
+    /// A close's refusal: the update hint for an older tower, the hub's own sentence (it words the conflicts,
+    /// `not_found` and the cleanup error), else the reason's sentence, else `closeFailed`.
+    static func closeFailure(_ row: PendingAction) -> String {
+        switch row.reason {
+        case .unsupportedInPOC: return closeUnsupported
+        case .outcomeUnknown: return closeOutcomeUnknown
+        default: return row.failureText(fallback: closeFailed)
+        }
+    }
+
     /// Applied, but the session's record has not reached the phone within `StartStage.recordWait`.
     static let checkOnTower = "Your tower started it, but it has not shown up here yet — check it on the tower"
 
@@ -151,7 +183,10 @@ enum StartStage: Equatable {
     }
 }
 
-/// The progress the start sheet draws: three steps, then Open session.
+/// The progress the start sheet draws: two steps, then Open session. Each step is a real wait: "Sent" until the
+/// tower's `received` echo, "Starting <agent>" from it until the session record is live with a state. The hub
+/// answers `applied` only after its launch watch, in the cycle that also publishes the session record, so a step
+/// between `applied` and open would never show on its own (#2724): `pickedUp`, `starting` and `unconfirmed` share it.
 struct StartProgressModel: Equatable {
     struct Step: Equatable, Identifiable {
         /// `waiting`: the step is not confirmed and nothing is in progress on the phone (check the tower).
@@ -181,12 +216,11 @@ struct StartProgressModel: Equatable {
         let reached: Int
         switch stage {
         case .sent: reached = 0
-        case .pickedUp: reached = 1
-        case .starting, .unconfirmed: reached = 2
-        case .open, .ended: reached = 3
+        case .pickedUp, .starting, .unconfirmed: reached = 1
+        case .open, .ended: reached = 2
         case .failed: reached = -1
         }
-        let titles = [SessionStartText.sent, SessionStartText.pickedUp, SessionStartText.starting(agentName)]
+        let titles = [SessionStartText.sent, SessionStartText.starting(agentName)]
         steps = titles.enumerated().map { index, title in
             let reachedState: Step.State = stage.isUnconfirmed ? .waiting : .current
             return Step(title: title, state: index < reached ? .done : (index == reached ? reachedState : .todo))
@@ -200,7 +234,7 @@ struct StartProgressModel: Equatable {
             current = notice
         } else {
             isEnded = false
-            current = reached >= 0 && reached < titles.count ? titles[reached] : (reached == 3 ? SessionStartText.openSession : "")
+            current = reached >= 0 && reached < titles.count ? titles[reached] : (reached == titles.count ? SessionStartText.openSession : "")
         }
         waitingLine = stage == .sent && !macOnline ? BoardWriteText.waitingForMac : nil
         if case let .open(sessionID) = stage {

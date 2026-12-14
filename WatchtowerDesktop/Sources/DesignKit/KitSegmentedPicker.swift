@@ -102,6 +102,6 @@ extension View {
 }
 
 /// Off the fill scale on purpose: the capsule sits between `Fill.rest` and `Fill.card`.
-private enum SegmentCapsule {
+enum SegmentCapsule {
     static var fill: Color { Color.primary.opacity(0.05) }
 }

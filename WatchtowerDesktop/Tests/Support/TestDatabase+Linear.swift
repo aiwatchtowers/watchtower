@@ -82,13 +82,4 @@ extension TestDatabase {
         configure(&fixture)
         try fixture.insert(db)
     }
-
-    /// `blocker` blocks `blocked` (Linear's `blocks` relation: `issue_id`
-    /// blocks `related_issue_id`).
-    package static func insertLinearBlocks(_ db: Database, account: Int64, id: String, blocker: String, blocked: String) throws {
-        try db.execute(
-            sql: "INSERT INTO linear_relations (account_id, id, issue_id, related_issue_id, type) VALUES (?, ?, ?, ?, 'blocks')",
-            arguments: [account, id, blocker, blocked]
-        )
-    }
 }

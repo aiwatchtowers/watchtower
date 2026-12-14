@@ -28,11 +28,11 @@ Three settings apply to every session of a workbench:
 
 Each setting comes from the first of three places that has it:
 
-1. **Your setting** in **Agent Settings…**. It wins.
+1. **Your setting** in **Project Setup…**. It wins.
 2. **The folder file** `.watchtower/workflow.md`, committed with the code, so a team shares it. It sets only **Methodology**.
 3. **The built-in default**.
 
-Only your own setting can turn the ask guard or the finish check down. Anyone who can change the repository can change the file, including the agent in its own worktree, so the file's `ask_guard` and `finish_check` keys are ignored. A workbench whose file already turned a check down when you updated Watchtower keeps it: that value became your own setting, once, and **Agent Settings…** shows it as **Carried over from workflow.md on** the date.
+Only your own setting can turn the ask guard or the finish check down. Anyone who can change the repository can change the file, including the agent in its own worktree, so the file's `ask_guard` and `finish_check` keys are ignored. A workbench whose file already turned a check down when you updated Watchtower keeps it: that value became your own setting, once, and **Project Setup…** shows it as **Carried over from workflow.md on** the date.
 
 The file is a short frontmatter, then free text. The text is the team's rules for agents. The brief shows it as the team's rules, not as your words. Every session's brief shows them, up to about 1,200 characters; longer text becomes a pointer to the file. The file is read up to 64 KiB, and a symlink or special file is ignored.
 
@@ -42,19 +42,19 @@ The agent never changes these settings. If anything about them cannot be read, t
 <!-- learn
 id: methodology-agent-settings-page
 title: Choose how strict agents are
-text: Open **Agent Settings…** in a workbench's **…** menu to pick the methodology, ask guard and finish check.
+text: Open **Project Setup…** in a workbench's **…** menu to pick the methodology, ask guard and finish check.
 area: development
 level: power
 kind: feature
 since: 0.26.0
 replaces: [methodology-agent-settings]
-changed: Agent Settings now opens as a page over the workspace instead of a dialog.
+changed: Agent Settings became the Workflow section of **Project Setup…**, behind the gear of the **Watchman** tab.
 action: nav:projects
 -->
-1. Open the **…** menu in the workbench's title row and choose **Agent Settings…**. The settings open in place of the workspace, with **Agent Settings ✕** beside **Session | Board | Files**.
+1. Open the **…** menu in the workbench's title row and choose **Project Setup…** (or the gear in the **Watchman** tab). **Project setup** opens in place of the workspace; these settings are its **Workflow** section.
 2. Pick a value for **Methodology**, **Ask guard** and **Finish check**. **From folder file** (for **Methodology**) and **Default** (for the checks) mean "do not override", and show the current value and where it comes from.
 3. **Create workflow.md** writes a template with every key commented out. Edit it, and commit it. The button reads **Open workflow.md** once the file exists.
-4. Each change is saved at once. Press **✕** on **Agent Settings ✕**, press Esc or pick **Session**, **Board** or **Files** to go back; the workspace is as you left it.
+4. Each change is saved at once. Press **✕** (**Back to the feed**) or Esc to go back to the **Watchman** tab.
 
 A methodology change reinstalls the folder's skills. A session worktree takes the change when it is next set up.
 

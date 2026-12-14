@@ -214,9 +214,20 @@ struct MobileHubCLI {
         let apnsFailure: String?
         let apnsFailureAt: String?
         let notificationsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        /// The phone's own facts (spec 2026-12-12 §3), each nil from an older
+        /// hub or a phone that has not reported yet: its device model, its app
+        /// version, when the hub last heard from it, and whether it turned
+        /// work alerts off on the phone.
+        let model: String?
+        let appVersion: String?
+        let lastContactAt: Date?
+        let workAlertsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
         enum CodingKeys: String, CodingKey {
-            case name, scope, transport, paying, undelivered, alerts
+            case name, scope, transport, paying, undelivered, alerts, model
+            case appVersion = "app_version"
+            case lastContactAt = "last_contact_at"
+            case workAlertsOff = "work_alerts_off"
             case chatAllowed = "chat_allowed"
             case apnsFailure = "apns_failure"
             case apnsFailureAt = "apns_failure_at"
@@ -251,7 +262,11 @@ struct MobileHubCLI {
             chatAllowed: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
             apnsFailure: String? = nil,
             apnsFailureAt: String? = nil,
-            notificationsOff: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+            notificationsOff: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+            model: String? = nil,
+            appVersion: String? = nil,
+            lastContactAt: Date? = nil,
+            workAlertsOff: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
         ) {
             self.deviceID = deviceID
             self.name = name
@@ -272,6 +287,10 @@ struct MobileHubCLI {
             self.apnsFailure = apnsFailure
             self.apnsFailureAt = apnsFailureAt
             self.notificationsOff = notificationsOff
+            self.model = model
+            self.appVersion = appVersion
+            self.lastContactAt = lastContactAt
+            self.workAlertsOff = workAlertsOff
         }
     }
 

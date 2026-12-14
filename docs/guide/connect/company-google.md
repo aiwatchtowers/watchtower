@@ -33,6 +33,7 @@ The assistant's panel always offers **Set up by hand**, which opens the setup wi
 - **"An Internal app needs your company's Google Cloud organization".** You cannot make a project there, or Internal is not offered. Ask your Google Workspace admin to make the project or give you the Project Creator role; drop the client JSON they send into the wizard's Google step.
 - **"Watchtower needs your company's name before this check".** Tell the assistant the name and run the check again.
 - **"Google does not accept this client" with a code.** The Client ID or the secret is wrong. Check the Client ID on **Credentials**, or make a new client (step 5).
+- **"The sign-in was not saved to your account" with a reason.** Watchtower refused it, not Google: the reason says why, for example the account's data is being deleted or you signed in as another login. Do what it says, then run the check again.
 - **The dialog closed before you copied the secret.** Google shows it only there. Make a new client and copy its secret.
 - **"Could not reach Google" with a reason.** Nothing was saved. Check the network and run the check again.
 - **"The sign-in did not finish". Nothing was saved.** Run the check again.

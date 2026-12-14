@@ -1559,6 +1559,93 @@ final class MobileSettingsModelTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Phone facts (pairing sheet grants, spec 2026-12-12 §3)
+
+    private func factsPhone(
+        _ id: String = "AAAA0001",
+        model: String? = "iPhone 18 Pro",
+        version: String? = "0.31.0",
+        contact: Date?? = .some(nil),
+        workAlertsOff: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+    ) -> String {
+        var keys = ""
+        if let model { keys += #","model":"\#(model)""# }
+        if let version { keys += #","app_version":"\#(version)""# }
+        if let contact, let date = contact { keys += #","last_contact_at":"\#(rfc(date))""# }
+        if let workAlertsOff { keys += #","work_alerts_off":\#(workAlertsOff)"# }
+        return MobileHubFixture.phone(id: id, name: "iPhone A", transport: "cloudkit", indicators: keys)
+    }
+
+    func testDecodesDeviceFacts() async throws {
+        cli.phones("[" + MobileHubFixture.phone(
+            id: "AAAA0001", name: "iPhone A", transport: "cloudkit",
+            indicators: #","model":"iPhone 18 Pro","app_version":"0.31.0","last_contact_at":"2026-12-12T10:00:00Z","work_alerts_off":true"#
+        ) + "]")
+        let phone = try await MobileHubCLI(runner: cli).phones().first
+        XCTAssertEqual(phone?.model, "iPhone 18 Pro")
+        XCTAssertEqual(phone?.appVersion, "0.31.0")
+        XCTAssertEqual(phone?.lastContactAt, MobileHubCLI.date("2026-12-12T10:00:00Z"))
+        XCTAssertEqual(phone?.workAlertsOff, true)
+    }
+
+    func testDecodesOldHubWithoutFacts() async throws {
+        cli.phones(MobileHubFixture.list(MobileHubFixture.phoneA))
+        let phone = try await MobileHubCLI(runner: cli).phones().first
+        XCTAssertNotNil(phone)
+        XCTAssertNil(phone?.model)
+        XCTAssertNil(phone?.appVersion)
+        XCTAssertNil(phone?.lastContactAt)
+        XCTAssertNil(phone?.workAlertsOff)
+    }
+
+    func testWorkAlertsLine() async {
+        let model = await loaded(MobileHubFixture.running, factsPhone("AAAA0001", workAlertsOff: true),
+                                 factsPhone("BBBB0002", workAlertsOff: false), factsPhone("CCCC0003"))
+        XCTAssertEqual(rows(model).map { $0.workAlertsLine?.text }, [
+            "Work alerts: off (set on the phone)", "Work alerts: on (set on the phone)", nil
+        ])
+    }
+
+    func testInTouchLineParts() async {
+        let ago = t0.addingTimeInterval(-300)
+        let model = await loaded(
+            MobileHubFixture.running,
+            factsPhone("AAAA0001", contact: .some(ago)),
+            factsPhone("BBBB0002", version: nil),
+            factsPhone("CCCC0003", model: nil, contact: .some(ago)),
+            factsPhone("DDDD0004", model: nil, version: nil)
+        )
+        XCTAssertEqual(rows(model).map { $0.inTouchLine?.text }, [
+            "In touch 5 min ago · iPhone 18 Pro · Watchtower 0.31.0",
+            "iPhone 18 Pro",
+            "In touch 5 min ago · Watchtower 0.31.0",
+            nil
+        ])
+    }
+
+    func testIndicatorLinesOrderAndNoDuplicateAlerts() async throws {
+        let phone = MobileHubFixture.phone(
+            id: "AAAA0001", name: "iPhone A", transport: "relay",
+            indicators: MobileHubFixture.indicators(paying: "true", undelivered: "2", mailboxFull: "true", alerts: #""accepted""#)
+                + #","model":"iPhone 18 Pro","work_alerts_off":false,"last_contact_at":"\#(rfc(t0.addingTimeInterval(-60)))""#
+        )
+        let model = await loaded(connected, phone)
+        let row = try XCTUnwrap(rows(model).first)
+        let texts = row.indicatorLines.map(\.text)
+        XCTAssertEqual(texts.filter { $0 == "Last alert: sent to relay" }.count, 1)
+        XCTAssertEqual(Array(texts.suffix(3)), [
+            "Last alert: sent to relay", "Work alerts: on (set on the phone)", "In touch 1 min ago · iPhone 18 Pro"
+        ])
+        XCTAssertEqual(row.pairingLines.map(\.text), Array(texts.suffix(3)))
+        XCTAssertGreaterThan(texts.count, 3)
+    }
+
+    func testPhoneRowLookupIsCaseInsensitive() async {
+        let model = await loaded(MobileHubFixture.running, factsPhone("ABC-1"))
+        XCTAssertEqual(model.phoneRow(id: "abc-1")?.id, "ABC-1")
+        XCTAssertNil(model.phoneRow(id: "zzz"))
+    }
 }
 
 private final class BusyProbe: @unchecked Sendable {

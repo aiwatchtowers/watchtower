@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/link"
@@ -789,6 +790,14 @@ func TestHandlerDepsServerHostFollowsTheHubKind(t *testing.T) {
 	}
 	if d := handlerDeps(Options{}, nil, &sources.Set{}, nil, nil, nil, nil); !d.ServerHost {
 		t.Fatal("a headless hub reads as a Mac")
+	}
+}
+
+// TestHandlerDepsCarryWatchman: without it the watchman_* kinds are refused.
+func TestHandlerDepsCarryWatchman(t *testing.T) {
+	w := &handlers.WatchmanDeps{Workspace: "ws"}
+	if d := handlerDeps(Options{Watchman: w}, nil, &sources.Set{}, nil, nil, nil, nil); d.Watchman != w {
+		t.Fatalf("Watchman deps %+v", d.Watchman)
 	}
 }
 

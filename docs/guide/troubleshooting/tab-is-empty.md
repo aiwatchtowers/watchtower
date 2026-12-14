@@ -19,8 +19,6 @@ A tab shows what a background job wrote. It stays empty until its feature is on,
 | Inbox root, Messages | Attention detection | Any source, and Watchtower knows who you are |
 | Memory | Memory (off by default) | Any source |
 | Calendar | none | A calendar |
-| Workload, Project map, Releases | none | Jira |
-| Blockers | none | Jira or Linear |
 | Statistics | none | Slack (the tab also shows with only mail connected, but stays empty) |
 
 Targets, Workbench, Automations, Needs approval and your own Inbox folders have no status line: they stay empty until you add something.

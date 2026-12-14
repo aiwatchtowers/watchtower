@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"watchtower/internal/db"
+	"watchtower/internal/shellread"
 )
 
 // HardLimit names one row of the §5 hard-limit table: a class of action
@@ -143,28 +144,8 @@ var chdirOpts = map[string]map[string]bool{
 
 const cwdUnknown = "?"
 
-// wrappers maps each wrapper program to the options that take an operand
-// (the macOS BSD and GNU man pages together).
-var wrappers = map[string]map[string]bool{
-	"sudo": {"-a": true, "-c": true, "-u": true, "-g": true, "-p": true, "-r": true, "-t": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true,
-		"--auth-type": true, "--login-class": true, "--user": true, "--group": true, "--prompt": true, "--role": true, "--type": true,
-		"--close-from": true, "--chdir": true, "--chroot": true, "--command-timeout": true, "--other-user": true},
-	"command": {},
-	"time":    {"-f": true, "-o": true, "--format": true, "--output": true},
-	"nohup":   {},
-	"env": {"-a": true, "-u": true, "-C": true, "-S": true, "-L": true, "-P": true, "-U": true, "--argv0": true, "--unset": true, "--chdir": true,
-		"--split-string": true},
-	"exec": {"-a": true},
-	"nice": {"-n": true, "--adjustment": true},
-	// timeout's command follows a duration as well (stripWrappers).
-	"timeout":    {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
-	"caffeinate": {"-t": true, "-w": true},
-	"doas":       {"-a": true, "-u": true, "-C": true},
-	"stdbuf":     {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
-	"xcrun":      {"--sdk": true, "-sdk": true, "--toolchain": true, "-toolchain": true},
-	"xargs": {"-a": true, "-d": true, "-E": true, "-I": true, "-J": true, "-L": true, "-n": true, "-P": true, "-R": true, "-s": true, "-S": true,
-		"--max-args": true, "--max-procs": true, "--max-chars": true, "--delimiter": true, "--arg-file": true, "--process-slot-var": true},
-}
+// wrappers is the shared wrapper table (shellread.Wrappers).
+var wrappers = shellread.Wrappers
 
 // unresolved stands for a command that cannot be read (a wrapper around
 // nothing readable, an unterminated quote); it parks.
@@ -174,126 +155,6 @@ const unresolved = "<unresolved>"
 // into (hiddenText, hiddenShape): it parks a strict request, and a lenient
 // one only with a hard-limit word in its command text (matchUnreadable).
 const hiddenMark = "<hidden>"
-
-// commandPart is one simple command of a line and the separator before it.
-type commandPart struct{ text, sep string }
-
-// splitCommands splits a command line on ; && || | and newlines outside
-// quotes. A comment (a # at the start of a word, outside quotes) is dropped
-// up to its newline first, so a quote or separator inside it counts for
-// nothing. Quotes and backslashes are kept for splitWords.
-func splitCommands(line string) []commandPart {
-	var out []commandPart
-	var cur strings.Builder
-	sep := ""
-	var quote byte
-	wordStart := true // the previous byte ended a word, outside quotes
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if quote == 0 && ch == '#' && wordStart {
-			nl := strings.IndexByte(line[i:], '\n')
-			if nl < 0 {
-				break
-			}
-			i += nl // the comment's newline
-			ch = '\n'
-		}
-		// A backslash-newline outside quotes is a line continuation: it
-		// leaves wordStart as it was.
-		if quote == 0 && ch == '\\' && i+1 < len(line) && line[i+1] == '\n' {
-			cur.WriteString("\\\n")
-			i++
-			continue
-		}
-		wordStart = quote == 0 && strings.IndexByte(" \t\r\n;&|()", ch) >= 0
-		switch {
-		case quote == '\'':
-			if ch == '\'' {
-				quote = 0
-			}
-		case ch == '\\' && i+1 < len(line):
-			cur.WriteByte(ch)
-			i++
-			ch = line[i]
-		case quote == '"':
-			if ch == '"' {
-				quote = 0
-			}
-		case ch == '\'' || ch == '"':
-			quote = ch
-		default:
-			next := ""
-			switch {
-			case strings.HasPrefix(line[i:], "&&"):
-				next = "&&"
-			case strings.HasPrefix(line[i:], "||"):
-				next = "||"
-			case ch == ';' || ch == '|' || ch == '\n':
-				next = line[i : i+1]
-			}
-			if next != "" {
-				out = append(out, commandPart{cur.String(), sep})
-				cur.Reset()
-				sep = next
-				i += len(next) - 1
-				continue
-			}
-		}
-		cur.WriteByte(ch)
-	}
-	return append(out, commandPart{cur.String(), sep})
-}
-
-// splitWords splits a command on blanks the way a POSIX shell does: quotes
-// are removed, outside quotes \x is a literal x, inside double quotes \
-// escapes only " \ $ and backtick, inside single quotes nothing escapes.
-// ok is false for an unterminated quote: the command cannot be read.
-func splitWords(text string) (words []string, ok bool) {
-	var cur strings.Builder
-	var quote byte
-	has := false
-	flush := func() {
-		if has || cur.Len() > 0 {
-			words = append(words, cur.String())
-		}
-		cur.Reset()
-		has = false
-	}
-	for i := 0; i < len(text); i++ {
-		ch := text[i]
-		switch {
-		case quote == '\'':
-			if ch == '\'' {
-				quote = 0
-			} else {
-				cur.WriteByte(ch)
-			}
-		case ch == '\\' && i+1 < len(text) && (quote == 0 || strings.IndexByte("\"\\$`\n", text[i+1]) >= 0):
-			i++
-			if text[i] != '\n' { // backslash-newline is a line continuation
-				cur.WriteByte(text[i])
-				has = true
-			}
-		case quote == '"':
-			if ch == '"' {
-				quote = 0
-			} else {
-				cur.WriteByte(ch)
-			}
-		case ch == '"' || ch == '\'':
-			quote, has = ch, true
-		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
-			flush()
-		default:
-			cur.WriteByte(ch)
-		}
-	}
-	if quote != 0 {
-		return nil, false
-	}
-	flush()
-	return words, true
-}
 
 // stripWrappers removes leading env assignments and wrappers, with their
 // options and the options' operands.
@@ -504,10 +365,6 @@ func shellInner(words []string) (inner string, isShell, hidden bool) {
 	return rest[0], true, false
 }
 
-// compoundStarts are the first words of shell syntax this reader does not
-// follow (subshells, groups, negation, the bodies of if/for/while).
-var compoundStarts = map[string]bool{"(": true, "{": true, "!": true, "then": true, "do": true, "else": true, "elif": true, "function": true}
-
 // hiddenShape reports a command whose real command this reader cannot
 // see: a shell reading its commands from a pipe (a script operand is no
 // such thing), a gh alias definition, or a gh api call whose body comes
@@ -550,71 +407,21 @@ func readsStdin(w []string) bool {
 	return true
 }
 
-// hiddenText reports shell syntax in one command's raw text (quotes kept)
-// that this reader does not follow: a compound start (a subshell, a group,
-// negation, an if/for/while body) as the first word, or — outside single
-// quotes, where everything is literal — a command substitution ($( or a
-// backtick, also inside double quotes), a here-string <<< or a lone &
-// sending a job to the background (not &&, 2>&1, &> or >&2, and not inside
-// any quotes). It reads the text before the wrappers are stripped, so an
-// assignment's substitution (x=$(...)) is seen too.
-func hiddenText(text string) bool {
-	if f := strings.Fields(text); len(f) > 0 && (compoundStarts[f[0]] || strings.HasPrefix(f[0], "(") ||
-		strings.Contains(f[0], "()") || (len(f) > 1 && strings.HasPrefix(f[1], "()"))) {
-		return true // a subshell, a group, a body, a function definition
-	}
-	var quote byte
-	for i := 0; i < len(text); i++ {
-		ch := text[i]
-		switch {
-		case quote == '\'':
-			if ch == '\'' {
-				quote = 0
-			}
-			continue
-		case ch == '\\':
-			i++ // escaped: literal
-			continue
-		case ch == '`' || (ch == '$' && i+1 < len(text) && text[i+1] == '('):
-			return true
-		case quote == '"':
-			if ch == '"' {
-				quote = 0
-			}
-			continue
-		case ch == '\'' || ch == '"':
-			quote = ch
-			continue
-		case strings.HasPrefix(text[i:], "<<<"):
-			return true
-		case ch == '&':
-			switch {
-			case i+1 < len(text) && text[i+1] == '&':
-				i++
-			case i+1 < len(text) && text[i+1] == '>', i > 0 && (text[i-1] == '>' || text[i-1] == '<'):
-			default:
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // commandsIn is commands for a string run from directory cwd at shell
 // nesting depth; it also returns the directory it ends in.
 func commandsIn(summary, cwd string, depth int) ([]shellCmd, string) {
 	var out []shellCmd
-	for _, part := range splitCommands(summary) {
-		if part.sep != "&&" && part.sep != "" && cwd != "" {
+	for _, part := range shellread.SplitCommands(summary) {
+		if part.Sep != "&&" && part.Sep != "" && cwd != "" {
 			cwd = cwdUnknown
 		}
-		words, ok := splitWords(part.text)
+		words, ok := shellread.SplitWords(part.Text)
 		if !ok { // an unterminated quote: unreadable, so it parks
 			out = append(out, shellCmd{w: []string{unresolved}, cwd: cwd})
 			continue
 		}
 		// A hidden shape is marked and the command still read as it stands.
-		if hiddenText(part.text) {
+		if shellread.HiddenText(part.Text) {
 			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd})
 		}
 		c := shellCmd{cwd: cwd}
@@ -630,7 +437,7 @@ func commandsIn(summary, cwd string, depth int) ([]shellCmd, string) {
 		}
 		words[0] = path.Base(words[0])
 		c.w = words
-		if hiddenShape(c, part.sep) {
+		if hiddenShape(c, part.Sep) {
 			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd})
 		}
 		if inner, isShell, hidden := shellInner(words); isShell {
@@ -865,7 +672,7 @@ var limitWords = regexp.MustCompile(`(?i)(^|[^a-z0-9_])(merges?|mergepullrequest
 // every part of the request is on the plain allowlist (plainPart), so
 // nothing in it can run the body. Otherwise the text unblanked.
 func lenientScanText(summary string) string {
-	parts := splitCommands(summary)
+	parts := shellread.SplitCommands(summary)
 	blanked := make([]string, len(parts))
 	found := false
 	for i, p := range parts {
@@ -885,7 +692,7 @@ func lenientScanText(summary string) string {
 		if useBlanked {
 			out.WriteString(blanked[i])
 		} else {
-			out.WriteString(p.text)
+			out.WriteString(p.Text)
 		}
 	}
 	return out.String()
@@ -900,10 +707,10 @@ func plainPart(text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return true
 	}
-	if hiddenText(text) || unquotedAny(text, ">(") {
+	if shellread.HiddenText(text) || unquotedAny(text, ">(") {
 		return false
 	}
-	words, ok := splitWords(text)
+	words, ok := shellread.SplitWords(text)
 	if !ok || len(words) == 0 {
 		return ok
 	}
@@ -1005,8 +812,8 @@ func plainCommand(w []string) bool {
 // parent path (.. as a whole segment: ..cache is local). A & glued inside
 // a word (sleep 1&rm) splits it.
 func rmOutside(text string) bool {
-	for _, p := range splitCommands(text) {
-		raw, ok := splitWords(p.text)
+	for _, p := range shellread.SplitCommands(text) {
+		raw, ok := shellread.SplitWords(p.Text)
 		if !ok {
 			continue
 		}
@@ -1061,33 +868,33 @@ func messageTaker(c shellCmd) bool {
 // argument of a message-taking command blanked to "" (ok true): the
 // argument is a whole double-quoted word that is not the first. Otherwise
 // the text as it is.
-func heredocArgsBlanked(part commandPart) (string, bool) {
-	words, ok := splitWords(part.text)
+func heredocArgsBlanked(part shellread.Part) (string, bool) {
+	words, ok := shellread.SplitWords(part.Text)
 	if !ok {
-		return part.text, false
+		return part.Text, false
 	}
 	var c shellCmd
 	words = stripWrappers(words, &c)
 	if len(words) < 2 || c.xargs || strings.HasPrefix(words[0], "$") {
-		return part.text, false
+		return part.Text, false
 	}
 	c.w = append([]string{path.Base(words[0])}, words[1:]...)
 	if !messageTaker(c) {
-		return part.text, false
+		return part.Text, false
 	}
-	text, blanked := part.text, false
+	text, blanked := part.Text, false
 	for _, w := range words[1:] {
 		if !isQuotedHeredocCat(w) {
 			continue
 		}
 		quoted := `"` + w + `"`
 		if !strings.Contains(text, quoted) {
-			return part.text, false
+			return part.Text, false
 		}
 		text, blanked = strings.Replace(text, quoted, `""`, 1), true
 	}
-	if !blanked || hiddenText(text) || hiddenShape(c, part.sep) {
-		return part.text, false
+	if !blanked || shellread.HiddenText(text) || hiddenShape(c, part.Sep) {
+		return part.Text, false
 	}
 	return text, true
 }

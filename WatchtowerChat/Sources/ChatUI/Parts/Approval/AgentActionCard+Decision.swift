@@ -7,12 +7,14 @@ import WatchtowerDesign
 extension AgentActionCard {
     /// How a pending row offers Approve.
     public enum PendingApproval: Equatable {
-        /// A session-applied call: Approve while the chat session holds it and the card can read it.
+        /// A claude.ai connector call: Approve while the chat session holds it and the card can read it. A chat's
+        /// built-in call (`builtin_tool_call`), session-applied too, keeps the digest-pinned individual Approve.
         case session
         /// A Slack send the owner can edit: Approve & send once a workspace is chosen and the text is sendable.
         case slack(SlackSendProposal)
         case plain
-        /// No Approve: an unreadable Confluence edit (F7), or a card with no digest to pin (AGENT-07).
+        /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or a Watchman
+        /// proposal cut on its way here (`watchmanCut`).
         case none
     }
 
@@ -35,14 +37,19 @@ extension AgentActionCard {
     }
 
     public static func pendingApproval(for action: ChatAgentAction, editsSlack: Bool) -> PendingApproval {
-        if action.isSessionApplied { return .session }
+        if action.tool == ConnectorCallProposal.tool { return .session }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
-        guard action.approveDigest != nil else { return .none }
+        guard action.approveDigest != nil, !watchmanCut(action) else { return .none }
         // A Slack send still waiting for its workspace on a screen that cannot pick: Go would refuse the approve.
         if slackNeedsPick(action, editsSlack: editsSlack) { return .none }
         if editsSlack, let slack = SlackSendProposal(action: action) { return .slack(slack) }
         return ConfluenceEdit.canApprove(action) ? .plain : .none
+    }
+
+    /// A Watchman proposal whose args did not reach this device whole: the digest would pin words the owner never saw.
+    static func watchmanCut(_ action: ChatAgentAction) -> Bool {
+        ChatAgentAction.watchmanTools.contains(action.tool) && !action.argsStored && !action.argsComplete
     }
 
     public static func settledOffer(for action: ChatAgentAction) -> SettledOffer {
@@ -50,10 +57,11 @@ extension AgentActionCard {
         return ConnectorCallProposal.awaitsDismissal(action) || action.awaitsNoRetryDismissal ? .dismiss : .none
     }
 
-    /// The line beside Dismiss: what the owner does next for a failed no-retry row (ask Tune again), else check the
+    /// The line beside Dismiss: what the owner does next for a failed no-retry row (ask its chat again), else check the
     /// connector whose call's outcome is unknown.
     public static func dismissNote(for action: ChatAgentAction) -> String {
-        action.awaitsNoRetryDismissal ? ChatAgentAction.askAgainNote : ConnectorCallProposal.dismissNote
+        if action.tool == BuiltinCallProposal.tool { return BuiltinCallProposal.dismissNote }
+        return action.awaitsNoRetryDismissal ? action.askAgainNote : ConnectorCallProposal.dismissNote
     }
 
     /// The settled offer this card draws: none where its capability is not wired (the phone has no Retry or Dismiss).
@@ -94,6 +102,15 @@ extension AgentActionCard {
         guard let line = state?.line else { return nil }
         if action.isPending { return line }
         return settledRow(for: action, services: services, offersRetry: offersRetry, state: state) == .none ? nil : line
+    }
+
+    /// Whether a row no longer pending draws Reject beside its offer: a failed row that waits on a Retry
+    /// (`ChatAgentAction.canRejectFailure`, board #1237), on a screen that may answer and whose answering side takes it
+    /// (`ChatApprovalServices.rejectsFailures`).
+    public static func offersSettledReject(
+        for action: ChatAgentAction, services: ChatApprovalServices, state: ChatApprovalState?
+    ) -> Bool {
+        services.rejectsFailures && action.canRejectFailure && availability(state) != .hidden
     }
 
     public static func availability(_ state: ChatApprovalState?) -> Availability {
@@ -177,7 +194,7 @@ extension AgentActionCard {
     }
 
     @ViewBuilder
-    func decision(connector: ConnectorCallProposal?) -> some View {
+    func decision(connector: ConnectorCallProposal?, builtin: BuiltinCallProposal? = nil) -> some View {
         let custom = services.decisionOverride?(action)
         switch Self.decisionRowKind(for: action, state: state, hasOverride: custom != nil) {
         case .undelivered:
@@ -185,7 +202,7 @@ extension AgentActionCard {
         case .custom:
             custom
         case .standard:
-            decisionRow(connector: connector)
+            decisionRow(connector: connector, builtin: builtin)
             if let line = Self.shownLine(for: action, services: services, offersRetry: offersRetry, state: state) {
                 Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(4)
             }
@@ -193,18 +210,29 @@ extension AgentActionCard {
     }
 
     @ViewBuilder
-    private func decisionRow(connector: ConnectorCallProposal?) -> some View {
+    private func decisionRow(connector: ConnectorCallProposal?, builtin: BuiltinCallProposal?) -> some View {
         let availability = Self.availability(state)
         HStack {
             // A claimed row is being executed by another process: there is nothing the owner can decide about it
             // until it lands. (A session call whose session is gone will not land: no spinner.)
             if action.isExecuting {
-                if !action.isSessionApplied || sessionHolds { ProgressView().controlSize(.small) }
+                if action.tool != ConnectorCallProposal.tool || sessionHolds { ProgressView().controlSize(.small) }
             } else {
                 if action.isPending {
-                    if availability != .hidden { pendingButtons(connector: connector) }
+                    if availability != .hidden {
+                        if action.tool == BuiltinCallProposal.tool {
+                            builtinButtonRow(builtin)
+                        } else {
+                            pendingButtons(connector: connector)
+                        }
+                    }
                 } else {
                     settledButtons
+                    if Self.offersSettledReject(for: action, services: services, state: state) {
+                        style.approvalButton(Self.rejectLabel, prominent: false) { services.decide(action, .reject) }
+                            .help("Close this card without retrying it")
+                            .accessibilityIdentifier("agentAction.rejectFailure")
+                    }
                 }
                 if inFlight { ProgressView().controlSize(.small) }
             }
@@ -257,11 +285,11 @@ extension AgentActionCard {
             }
             .accessibilityIdentifier("chat.approval.approve")
         case .none:
-            EmptyView()
+            if Self.watchmanCut(action) { approveNoteText(hostText.proposalCut) }
         }
     }
 
-    /// Approve's note in its place (no grant, a draft only the Mac opens).
+    /// Approve's note in its place (no grant, a draft only the Mac opens, a cut Watchman proposal).
     private func approveNoteText(_ note: String) -> some View {
         Text(note).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("agentAction.approveNote")
     }

@@ -146,6 +146,14 @@ type HeartbeatAccount struct {
 	Status string `json:"status"`
 }
 
+// HeartbeatStamp is the heartbeat's copy in a relay phone's mailbox (#2771,
+// record and kind "heartbeat", sealed hub → phone): only the stamp of the
+// data zone's Heartbeat, so a phone that reads its mailbox's tail first learns
+// the Mac is alive before it catches the data tail up.
+type HeartbeatStamp struct {
+	UpdatedAt Time `json:"updated_at"`
+}
+
 // Heartbeat is the hub's liveness record (record name "heartbeat").
 type Heartbeat struct {
 	UpdatedAt     Time               `json:"updated_at"`
@@ -210,7 +218,16 @@ type HeartbeatCapabilities struct {
 	// absent otherwise and from an older hub, which answers the kinds as
 	// unknown.
 	InboxTune string `json:"inbox_tune,omitempty"`
+	// BuiltinAlways is Allow always on a chat's built-in call card (#2595):
+	// BuiltinAlwaysOn from a hub whose chat_action_answer and inbox.act take
+	// `always`, while chat or the Inbox is on; absent from an older hub,
+	// whose phone then offers only Allow and Deny.
+	BuiltinAlways string `json:"builtin_always,omitempty"`
 }
+
+// BuiltinAlwaysOn is the builtin_always capability of a hub that takes
+// Allow always.
+const BuiltinAlwaysOn = "on"
 
 // InboxTuneOn is the inbox_tune capability of a hub that serves the Tune
 // kinds.

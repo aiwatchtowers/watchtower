@@ -10,7 +10,8 @@ import (
 
 // RemeasureMixedBaselines re-takes, once per install, the baseline of every
 // accepted proposal the judge may still judge (no verdict, or a retryable
-// too_little_data) on the agent its destination serves
+// too_little_data) without a signal (a v2 row's signal baseline was taken
+// per agent at its Accept) on the agent its destination serves
 // (AgentFor): before board #1517 a baseline counted every agent's sessions,
 // so a Claude text's baseline could carry Codex rows (spec D58, ask #1152).
 // The window is the Accept's own, [decided_at − 14 days, decided_at]; a
@@ -48,7 +49,9 @@ func remeasure(main *db.DB, al *agentlogdb.DB, beforeCAS func(db.CoachProposal))
 	rewritten := 0
 	var errs []error
 	for _, p := range accepted {
-		if p.DecidedAt.IsZero() {
+		// A v2 row's baseline is its signal's, measured per agent at the
+		// Accept already: nothing to re-take.
+		if p.DecidedAt.IsZero() || p.Signal != "" {
 			continue
 		}
 		m, err := Measure(main, al, p.WorkbenchID, p.DecidedAt.Add(-baselineWindow), p.DecidedAt, AgentFor(p.Destination))

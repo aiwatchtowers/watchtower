@@ -131,17 +131,23 @@ func compose(s *snapshot, o Options) api.Feed {
 			}
 			continue
 		}
-		cards[i].Body, cards[i].BodyClipped = Clip(cards[i].Body, ClipBytes)
-		if ap != nil {
-			ap.RecipeText, ap.Diff, ap.RecipeClipped = clipRecipe(ap.RecipeText, ap.Diff)
-			var cut bool
-			if ap.ArgsDisplay, cut = Clip(ap.ArgsDisplay, ArgsDisplayClipBytes); cut {
-				ap.ArgsComplete = false
-			}
-		}
+		clipForPhone(&cards[i])
 	}
 	feed.Cards = cards
 	return feed
+}
+
+// clipForPhone cuts c as the hub's clipped feed carries it (§12.1): the
+// body, the recipe and the display args.
+func clipForPhone(c *api.Card) {
+	c.Body, c.BodyClipped = Clip(c.Body, ClipBytes)
+	if ap := c.Approval; ap != nil {
+		ap.RecipeText, ap.Diff, ap.RecipeClipped = clipRecipe(ap.RecipeText, ap.Diff)
+		var cut bool
+		if ap.ArgsDisplay, cut = Clip(ap.ArgsDisplay, ArgsDisplayClipBytes); cut {
+			ap.ArgsComplete = false
+		}
+	}
 }
 
 // snapshot is everything one Build reads, from one transaction: the
@@ -172,9 +178,13 @@ type snapshot struct {
 	runLabels, workbenches map[int64]string
 	legacy                 legacy
 	// counts and waiting are each folder's own count and the part of it
-	// that waits on the owner.
-	counts, waiting map[int64]int
-	now             time.Time
+	// that waits on the owner; waitingOlder the part of waiting older than
+	// olderThan.
+	counts, waiting, waitingOlder map[int64]int
+	now                           time.Time
+	// olderThan is now − olderAge, taken once per read: a waiting row
+	// stamped before it is Older (Card.WaitingOlder, RefFacts.Older).
+	olderThan time.Time
 	// day is now in the client's zone (Options.TZ): the day Card.Group
 	// calls today.
 	day time.Time
@@ -192,7 +202,7 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	if err != nil {
 		return nil, err
 	}
-	s := &snapshot{tree: t, now: now, day: day, recipeReminders: map[string]bool{}}
+	s := &snapshot{tree: t, now: now, olderThan: now.Add(-olderAge), day: day, recipeReminders: map[string]bool{}}
 	if s.waitingForMe, err = readWaitingForMe(ctx, tx, !off(waitingForMeFeatureID)); err != nil {
 		return nil, err
 	}
@@ -228,7 +238,7 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	for _, m := range s.legacy.messages {
 		refs = append(refs, ref{Kind: api.RefInboxItem, ID: m.ID})
 	}
-	if s.refState, err = readRefState(ctx, tx, refs, now); err != nil {
+	if s.refState, err = readRefState(ctx, tx, refs, now, s.olderThan); err != nil {
 		return nil, err
 	}
 	if s.notices, err = readNotices(ctx, tx); err != nil {
@@ -246,5 +256,12 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	}
 	s.counts = counts(t, s.artifacts, s.refs, s.refState.waits, legacy)
 	s.waiting = waitingCounts(t, s.artifacts, s.refs, s.refState.waits, len(s.needs.Open))
+	olderApprovals := 0
+	for _, a := range s.needs.Open {
+		if isOlder(approvalStamp(a), s.olderThan) {
+			olderApprovals++
+		}
+	}
+	s.waitingOlder = waitingOlderCounts(t, s.artifacts, s.refs, s.refState.waits, s.refState.older, olderApprovals)
 	return s, nil
 }

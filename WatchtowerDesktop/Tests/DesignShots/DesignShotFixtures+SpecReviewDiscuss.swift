@@ -117,6 +117,23 @@ extension SpecReviewShotFixtures {
         }
     }
 
+    /// Discuss on a part of the document (spec 2026-12-08 §4): a chapter's
+    /// thread under its heading, or the whole document's on Summary with a
+    /// proposed finding.
+    static func partThread(_ phase: ReviewPhase) -> AnyView {
+        view {
+            let model = try model("done", status: "done", withResult: true)
+            model.phase = phase
+            var map: [String: SpecReviewThreadContent] = [SpecReviewThreadKey.documentKey: threadContent("proposed")]
+            if phase == .chapters {
+                let chapter = try XCTUnwrap(model.row?.result?.chapters.first { $0.key == "ch:2" })
+                model.chapterKey = chapter.key
+                map = [SpecReviewThreadKey.chapterKey(heading: chapter.heading): threadContent("open")]
+            }
+            return withFooter(model, SpecReviewView(model: model) {}.environment(\.specReviewThreads, threads(map)))
+        }
+    }
+
     /// One card per kind (spec 2026-11-08 §2) on the findings screen:
     /// As agreed, a fixable finding, a check to verify, a finding from a
     /// discussion, and a thesis.

@@ -167,6 +167,41 @@ type readAgg struct {
 	tokens int64 // of the reads after the first
 }
 
+// readRuns are one session's runs of reads per file (C3's and the
+// repeat_reads signal's): an edit of the file ends its run (a read after an
+// edit is a check, not a repeat).
+type readRuns struct {
+	idx  map[string]int // the current run per file
+	runs []readAgg
+}
+
+func (r *readRuns) reset() {
+	if r.idx == nil {
+		r.idx = map[string]int{}
+	}
+	clear(r.idx)
+	r.runs = r.runs[:0]
+}
+
+// see counts the tool call e: an edit ends its file's run, a Read of a
+// workbench file joins it. It returns the run's index for a read, else -1.
+func (r *readRuns) see(e agentlogdb.AgentReportEvent) int {
+	if isFileEdit(e.Name) {
+		delete(r.idx, e.Target)
+	}
+	if e.Name != "Read" || e.Target == "" || e.Target == outsideTarget {
+		return -1
+	}
+	j, ok := r.idx[e.Target]
+	if !ok {
+		j = len(r.runs)
+		r.idx[e.Target] = j
+		r.runs = append(r.runs, readAgg{target: e.Target})
+	}
+	r.runs[j].n++
+	return j
+}
+
 type baseAgg struct {
 	totals   []int64
 	parts    map[string]float64
@@ -178,8 +213,7 @@ type contextAcc struct {
 	growth   map[string]int64
 	srcIdx   map[srcKey]int
 	srcs     []srcAgg
-	readIdx  map[string]int // this session's current run per file
-	reads    []readAgg      // this session's runs
+	reads    readRuns // this session's runs of reads
 	repeats  map[string]*RepeatRow
 	main     baseAgg
 	sub      baseAgg
@@ -212,7 +246,7 @@ func Context(sessions []agentlogdb.AgentReportSession, events map[string][]agent
 	r := ContextReport{Sessions: len(sessions), Agents: agentsOf(sessions, contextMeasured),
 		Growth: []GrowthRow{}, TopSources: []SourceRow{}, RepeatedReads: []RepeatRow{},
 		Baseline: BaselineSplit{Parts: []PartShare{}}, SubagentBaseline: BaselineSplit{Parts: []PartShare{}}, Disk: diskSizes(folder)}
-	a := &contextAcc{growth: map[string]int64{}, srcIdx: map[srcKey]int{}, readIdx: map[string]int{}, repeats: map[string]*RepeatRow{},
+	a := &contextAcc{growth: map[string]int64{}, srcIdx: map[srcKey]int{}, repeats: map[string]*RepeatRow{},
 		main: newBaseAgg(), sub: newBaseAgg(), partsFor: groupParts(parts)}
 	for _, s := range sessions {
 		if !contextMeasured(s) {
@@ -250,8 +284,7 @@ func groupParts(parts []agentlogdb.AgentContextPart) map[string][]laneParts {
 }
 
 func (a *contextAcc) session(sid string, evs []agentlogdb.AgentReportEvent) {
-	clear(a.readIdx)
-	a.reads = a.reads[:0]
+	a.reads.reset()
 	lanes := map[string]*laneState{}
 	firstCtx := map[string]int64{}
 	compacted := false
@@ -304,7 +337,7 @@ func (a *contextAcc) session(sid string, evs []agentlogdb.AgentReportEvent) {
 		}
 		agg.add(sid, lp, total)
 	}
-	for _, rd := range a.reads {
+	for _, rd := range a.reads.runs {
 		if rd.n < RepeatReadsMin {
 			continue
 		}
@@ -338,8 +371,7 @@ func tokensPerByte(lps []laneParts, agent string, first int64) float64 {
 }
 
 // tool counts one tool call in its source and, for a Read, in the session's
-// current run of reads of the file; an edit of the file ends that run (a
-// read after an edit is a check, not a repeat).
+// current run of reads of the file (readRuns).
 func (a *contextAcc) tool(sid string, e agentlogdb.AgentReportEvent) gapItem {
 	k := srcKey{e.Name, e.Target}
 	i, ok := a.srcIdx[k]
@@ -359,20 +391,8 @@ func (a *contextAcc) tool(sid string, e agentlogdb.AgentReportEvent) gapItem {
 	if e.ResultBytes != nil {
 		it.bytes = max(*e.ResultBytes, 0)
 	}
-	if isFileEdit(e.Name) {
-		delete(a.readIdx, e.Target)
-	}
-	if e.Name == "Read" && e.Target != "" && e.Target != outsideTarget {
-		j, ok := a.readIdx[e.Target]
-		if !ok {
-			j = len(a.reads)
-			a.readIdx[e.Target] = j
-			a.reads = append(a.reads, readAgg{target: e.Target})
-		}
-		a.reads[j].n++
-		if a.reads[j].n > 1 {
-			it.read = j
-		}
+	if j := a.reads.see(e); j >= 0 && a.reads.runs[j].n > 1 {
+		it.read = j
 	}
 	return it
 }
@@ -429,7 +449,7 @@ func (a *contextAcc) attribute(ls *laneState, delta, prevOut int64) {
 		a.growth[it.name] += it.tokens
 		a.srcs[it.src].Tokens += it.tokens
 		if it.read >= 0 {
-			a.reads[it.read].tokens += it.tokens
+			a.reads.runs[it.read].tokens += it.tokens
 		}
 	}
 	if left := rest - given; left > 0 {

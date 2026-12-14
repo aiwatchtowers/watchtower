@@ -233,7 +233,7 @@ final class FakeLinkHost: LinkHost {
     /// Every farewell a removal sent: the hub's scope and the hub.
     private(set) var farewells: [(route: HubRoute, hubID: String)] = []
     private(set) var permissionRequests = 0
-    private(set) var openedNow = 0
+    private(set) var openedInbox = 0
     /// What the next removal reports as not sent (once).
     var notSentCount = 0
     /// The Mac: answers from every device record written so far, both
@@ -731,8 +731,8 @@ final class FakeLinkHost: LinkHost {
         permissionRequests += 1
     }
 
-    func openNow() {
-        openedNow += 1
+    func openInbox() {
+        openedInbox += 1
     }
 
     func transport(for route: HubRoute) -> SaveLogTransport {

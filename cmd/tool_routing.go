@@ -10,6 +10,7 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/providerhealth"
@@ -27,6 +28,9 @@ type toolRouteProvider struct {
 	capable         func(string) (bool, error)
 	mu              sync.Mutex
 	nativeProviders map[string]toolNativeSession
+	// files are the turn's files, handed to each attempt's leaf
+	// (handTurnFiles).
+	files []chat.Attachment
 }
 
 type toolNativeSession struct{ provider, model string }
@@ -44,7 +48,9 @@ func newToolRouteProvider(cfg *config.Config, build func(*config.Config) (ai.Pro
 
 // checkLeaf refuses a read-folder query on a selected provider with no
 // file tools as a capability error; the leaf itself was built with the
-// folder and the chat events (newQueryClient's options).
+// folder and the chat events (newQueryClient's options). A selected
+// provider without the chat gate is not refused: its leaf was built without
+// the chat tools (routedQueryLeaf).
 func (p *toolRouteProvider) checkLeaf(selected string) error {
 	if p.readFolder != "" && !providers.ByID(selected).Caps.ReadsFolder() {
 		return providers.CapabilityError(selected, providers.ReviewReadonly,
@@ -155,7 +161,12 @@ func (p *toolRouteProvider) Query(ctx context.Context, system, user, sid string)
 			case <-callCtx.Done():
 				return providerrouting.Result{}, callCtx.Err()
 			}
-			textCh, errCh, idCh := leaf.Query(callCtx, system, user, sid)
+			message, release, err := handTurnFiles(leaf, user, p.files)
+			if err != nil {
+				return providerrouting.Result{}, err
+			}
+			defer release()
+			textCh, errCh, idCh := leaf.Query(callCtx, system, message, sid)
 			for c := range textCh {
 				select {
 				case chunks <- c:

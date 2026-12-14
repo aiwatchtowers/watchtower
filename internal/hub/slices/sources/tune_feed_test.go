@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/tower/api"
 )
 
 // tuneSeed writes Inbox Tune rows as a composed `ai query --persist` turn
@@ -128,6 +129,7 @@ type tuneFeedWire struct {
 		Tool      string `json:"tool"`
 		Status    string `json:"status"`
 		MessageID int64  `json:"message_id"`
+		Card      string `json:"card"`
 	} `json:"proposals"`
 	Notice string `json:"notice"`
 	More   bool   `json:"more"`
@@ -212,6 +214,18 @@ func TestTuneFeed_RefusesANonTuneConversation(t *testing.T) {
 	}
 }
 
+// The Watchman chat is served through the same record.
+func TestTuneFeed_ServesTheWatchmanChat(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	r.seed.turn(conv, "hub-K1", "How far?", "Two criteria left", "complete")
+	r.watch(conv)
+	if got, ok := r.records(t)[idStr(conv)]; !ok || len(got.Feed.Messages) != 2 {
+		t.Fatalf("record %+v", got)
+	}
+}
+
 func TestTuneFeed_RunningFollowsTheLock(t *testing.T) {
 	r := newTuneRig(t)
 	conv := r.seed.conversation("7")
@@ -273,6 +287,82 @@ func TestTuneFeed_ProposalsOfTheConversation(t *testing.T) {
 		if _, ok := partOf(m, chatengine.PartApproval); ok {
 			t.Fatal("a proposal is drawn in the strip, never as a message part")
 		}
+	}
+}
+
+// A pending proposal carries its Needs approval card (#2985): the phone
+// approves a Watchman chat's proposal in the chat while its Inbox has no
+// record of the card yet. A decided one carries none, and only the newest
+// MaxTuneProposalCards pending ones carry it.
+func TestTuneFeed_PendingProposalCarriesItsCard(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	r.seed.turn(conv, "hub-K1", "Tell it to wrap up", "Proposed", "complete")
+	pending := execID(t, r.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, context_type, context_id,
+		conversation_id, turn_id, status) VALUES ('watchman_agent_line', '{"session_id":12,"text":"wrap up"}', 'Owner asks',
+		'watchman', 'watchman_goal', '31', ?, 'hub-K1', 'pending')`, conv)
+	decided := r.seed.proposal(conv, "hub-K1", "watchman_goal_set", "applied")
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	cards := map[int64]string{}
+	for _, p := range got.Proposals {
+		cards[p.ActionID] = p.Card
+	}
+	if cards[decided] != "" {
+		t.Fatal("a decided proposal carries a card")
+	}
+	var card api.Card
+	if err := json.Unmarshal([]byte(cards[pending]), &card); err != nil {
+		t.Fatalf("the pending proposal's card %q: %v", cards[pending], err)
+	}
+	if card.ID != "a"+idStr(pending) || card.CardKind != api.CardApprovalNative || card.Approval == nil ||
+		card.Approval.Title != "Send a line to the agent" || card.Approval.ArgsSHA256 != card.ContentHash || card.ContentHash == "" {
+		t.Fatalf("card %+v", card)
+	}
+
+	for range MaxTuneProposalCards + 2 {
+		r.seed.proposal(conv, "hub-K1", "watchman_goal_set", "pending")
+	}
+	got, carried := r.records(t)[idStr(conv)], 0
+	for i, p := range got.Proposals {
+		if p.Card != "" {
+			carried++
+		} else if p.Status == "pending" && i >= len(got.Proposals)-MaxTuneProposalCards {
+			t.Fatalf("newest pending proposal %d has no card", p.ActionID)
+		}
+	}
+	if carried != MaxTuneProposalCards {
+		t.Fatalf("%d cards, want %d", carried, MaxTuneProposalCards)
+	}
+}
+
+// Past the budget the proposals' cards go first, oldest first, before any
+// of the chat's own text: the Inbox's record brings them too.
+func TestTuneFeed_CardsDropBeforeTheChat(t *testing.T) {
+	card := strings.Repeat("c", MaxTuneFeedBytes/3)
+	reply := strings.Repeat("r", MaxTuneFeedBytes/3)
+	p := TuneFeedPayload{Feed: chatengine.Feed{Messages: []chatengine.FeedMessage{
+		{ID: 1, Role: "user", Text: "hi"}, {ID: 2, Role: "assistant", Text: reply}}}}
+	for i := range 3 {
+		p.Proposals = append(p.Proposals, TuneProposal{TuneProposal: chatengine.TuneProposal{ActionID: int64(i + 1)}, Card: card})
+	}
+	b, err := encodeTuneFeed(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got tuneFeedWire
+	if err := json.Unmarshal(b, &got); err != nil || len(b) > MaxTuneFeedBytes {
+		t.Fatalf("%d bytes, %v", len(b), err)
+	}
+	if len(got.Proposals) != 3 || got.Proposals[0].Card != "" || got.Proposals[2].Card == "" {
+		t.Fatal("the oldest cards go first, the newest stays")
+	}
+	if got.More || len(got.Feed.Messages) != 2 || got.Feed.Messages[1].Text != reply {
+		t.Fatal("the chat lost text while a card was left to drop")
+	}
+	if p.Proposals[0].Card == "" {
+		t.Fatal("the caller's payload was changed")
 	}
 }
 
@@ -444,7 +534,19 @@ func TestTuneFeed_PayloadMatchesTheKitFixture(t *testing.T) {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
 	fixture := kitFixture(t, "chat/tune.json")["tune_feed"].(map[string]any)
-	assertWireShape(t, decode(t, items[0].Payload), fixture)
+	payload := decode(t, items[0].Payload)
+	assertWireShape(t, payload, fixture)
+	// The carried card is a string on the wire; the phone decodes its inside
+	// as the interface's Card, so that shape is pinned too.
+	card := func(m map[string]any) map[string]any {
+		s := m["proposals"].([]any)[0].(map[string]any)["card"].(string)
+		var c map[string]any
+		if err := json.Unmarshal([]byte(s), &c); err != nil {
+			t.Fatalf("card %q: %v", s, err)
+		}
+		return c
+	}
+	assertWireShape(t, card(payload), card(fixture))
 }
 
 // TestTuneFeed_MultiByteTitleStillFits: a title within the grapheme cap can

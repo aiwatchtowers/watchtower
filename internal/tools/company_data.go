@@ -12,6 +12,7 @@ import (
 var unmarkedReadTools = map[string]string{
 	"workbench_info":       "the owner's own board",
 	"workbench_board":      "the owner's own board",
+	"list_workbenches":     "the owner's own workbenches: names and folders",
 	"list_targets":         "the owner's own board",
 	"get_target":           "the owner's own board",
 	"list_comments":        "the owner's own board",

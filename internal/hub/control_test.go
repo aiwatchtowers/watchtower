@@ -506,3 +506,25 @@ func TestNotificationsOffFlipHoldsTheStatusLockThroughTheNotify(t *testing.T) {
 		t.Fatalf("events = %+v then %+v", first, last)
 	}
 }
+
+// TestPairSASAnswerCarriesTypingRequested: the pairing stream's sas answer
+// carries the phone's typing request from the event (#2865).
+func TestPairSASAnswerCarriesTypingRequested(t *testing.T) {
+	a := &pairListener{token: "stream-a", queue: make(chan ControlAnswer, 4), codes: map[string]pairShown{}}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{a: true}, watches: map[*pairListener]bool{}}
+	s.broadcast(link.PairEvent{Kind: link.EventQR, URL: "https://example.com/a", Nonce: "na", Token: "stream-a"})
+	s.broadcast(link.PairEvent{Kind: link.EventSAS, DeviceID: "AAAA", Code: "1234", Nonce: "na", TypingRequested: true})
+	<-a.queue // qr
+	sas := <-a.queue
+	b, err := json.Marshal(sas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if sas.Event != link.EventSAS || m["typing_requested"] != true {
+		t.Fatalf("sas answer %s, want typing_requested true", b)
+	}
+}

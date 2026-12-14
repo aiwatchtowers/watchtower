@@ -235,6 +235,18 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertEqual(appState.selectedConnection, .jira)
     }
 
+    /// A day plan's Linear item whose issue can't be opened (no Linear
+    /// account here) lands on Connections → Linear (Blockers before it went).
+    func testDayPlanLinearItemFallsBackToConnectionsOnLinear() {
+        let appState = AppState.isolated()
+        appState.selectedDestination = .inbox
+        let item = DayPlanItem(row: ["id": 1, "day_plan_id": 1, "kind": "backlog", "source_type": "linear",
+                                     "source_id": "ENG-1", "title": "Ship it"])
+        appState.openDayPlanItemSource(item)
+        XCTAssertEqual(appState.selectedDestination, .connections)
+        XCTAssertEqual(appState.selectedConnection, .linear)
+    }
+
     // MARK: - Account reads
 
     /// Every service's view model is re-read (Linear reads through the CLI

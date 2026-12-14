@@ -55,7 +55,8 @@ final class HomeCenterTests: XCTestCase {
     ) -> HomeCenter {
         let center = HomeCenter(readiness: readiness ?? ReadinessCenter(environment: FakeReadinessEnvironment()),
                                 environment: environment ?? FakeHomeEnvironment(),
-                                store: GettingReadyStore(defaults: defaults))
+                                store: GettingReadyStore(defaults: defaults),
+                                switchStore: HomeSwitchStore(defaults: defaults))
         center.tickSleep = { _ in await ticks.sleep() }
         return center
     }
@@ -125,7 +126,7 @@ final class HomeCenterTests: XCTestCase {
         center.beginReading(pool: try makePool())
         defer { center.endReading() }
         await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.workbench, [])
+        XCTAssertEqual(center.snapshot?.workbenchSummary.isEmpty, true)
         XCTAssertNil(center.snapshot?.coach)
         XCTAssertEqual(center.snapshot?.workbenchFailed, false)
         XCTAssertEqual(center.snapshot?.links.map(\.kind), HomeLinkKind.allCases)
@@ -187,6 +188,76 @@ final class HomeCenterTests: XCTestCase {
         }
         await center.rereadNow()
         XCTAssertEqual(center.snapshot?.watchmanOff, false)
+    }
+
+    /// A Watchman read that throws is said ("Couldn't read last night."),
+    /// never drawn as a quiet night and never as off (C11).
+    func testWatchmanReadFailedIsFlagged() async throws {
+        let pool = try makePool()
+        try await pool.write { db in
+            try db.execute(sql: "PRAGMA foreign_keys = OFF")
+            try db.execute(sql: "DROP TABLE watchman_items")
+            try db.execute(sql: "CREATE TABLE watchman_items (x INTEGER)")
+        }
+        let center = makeCenter(defaults: try makeDefaults())
+        center.beginReading(pool: pool)
+        defer { center.endReading() }
+        await waitUntil(center) { $0 != nil }
+        XCTAssertEqual(center.snapshot?.watchmanFailed, true)
+        XCTAssertEqual(center.snapshot?.watchmanOff, false)
+        XCTAssertNil(center.snapshot?.watchman)
+        XCTAssertEqual(center.snapshot?.workbenchFailed, false, "the other zones still read")
+    }
+
+    /// The shared `usage llm --json` fixture.
+    private func usageFixture() throws -> Data {
+        let url = URL(fileURLWithPath: #filePath)   // …/Tests/<this file>
+            .deletingLastPathComponent()
+            .appendingPathComponent("Core/Fixtures/llm-usage-report.json")
+        return try Data(contentsOf: url)
+    }
+
+    /// Numbers read only the range the switch shows: with Today shown there
+    /// is no week query and no week `usage llm` call; a switch to Week reads
+    /// the week exactly once, and its AI spend from `--since week`.
+    func testNumbersReadsOnlyTheShownRange() async throws {
+        let todayRunner = QueuedUsageRunner([.success(try usageFixture())])
+        let weekRunner = QueuedUsageRunner([.success(try usageFixture())])
+        let today = LLMUsageViewModel(period: .today) { todayRunner }
+        let week = LLMUsageViewModel(period: .week) { weekRunner }
+        let defaults = try makeDefaults()
+        let ticks = HandOpenedSleeps()
+        let center = HomeCenter(readiness: ReadinessCenter(environment: FakeReadinessEnvironment()),
+                                environment: FakeHomeEnvironment(),
+                                store: GettingReadyStore(defaults: defaults),
+                                switchStore: HomeSwitchStore(defaults: defaults),
+                                spendUsage: today, spendUsageWeek: week)
+        center.tickSleep = { _ in await ticks.sleep() }
+        center.beginReading(pool: try makePool())
+        defer { center.endReading() }
+        await waitUntilCenter(center) { $0.snapshot?.numbers != nil }
+        XCTAssertEqual(center.weekNumbersReads, 0, "no week query while Today shows")
+        XCTAssertNil(center.snapshot?.numbersWeek)
+
+        let todaySpend = Task { await center.refreshAISpend() }
+        await untilObserved { today.report != nil }
+        todaySpend.cancel()
+        await todaySpend.value
+        XCTAssertEqual(todayRunner.argsSeen, [["usage", "llm", "--since", "today", "--json"]])
+        XCTAssertTrue(weekRunner.argsSeen.isEmpty, "no week usage llm while Today shows")
+
+        let reads = center.numbersReads
+        center.setSwitches(HomeSwitches(numbers: .week))
+        await waitUntilCenter(center) { $0.snapshot?.numbersWeek != nil }
+        XCTAssertEqual(center.weekNumbersReads, 1, "exactly one week read")
+        XCTAssertEqual(center.numbersReads, reads + 1, "and no today read with it")
+
+        let weekSpend = Task { await center.refreshAISpend() }
+        await untilObserved { week.report != nil }
+        weekSpend.cancel()
+        await weekSpend.value
+        XCTAssertEqual(weekRunner.argsSeen, [["usage", "llm", "--since", "week", "--json"]])
+        XCTAssertEqual(todayRunner.argsSeen.count, 1, "Today's loop does not run while Week shows")
     }
 
     /// The coach CLI writes from another process, which the ValueObservation
@@ -280,7 +351,7 @@ final class HomeCenterTests: XCTestCase {
         }
         try daemonPool.close()
         ticks.open()
-        await waitUntil(center) { $0?.workbench.first?.asks.count == 1 }
+        await waitUntil(center) { $0?.workbenchSummary.header == "1 ask" }
     }
 
     func testReadinessChangeRebuildsWithoutDBRead() async throws {
@@ -311,7 +382,7 @@ final class HomeCenterTests: XCTestCase {
         let center = makeCenter(environment: environment, defaults: try makeDefaults())
         center.beginReading(pool: pool)
         defer { center.endReading() }
-        await waitUntil(center) { $0?.workbench.count == 1 }
+        await waitUntil(center) { $0?.workbenchSummary.lines.count == 1 }
         let reads = center.todayReads
 
         let line = FirstSyncLine(title: "Syncing Slack", detail: "12 of 40 channels")
@@ -324,7 +395,7 @@ final class HomeCenterTests: XCTestCase {
         XCTAssertEqual(center.todayReads, reads)
     }
 
-    /// A live session in a shown state joins its workbench's block, a
+    /// A live session in a shown state gives its workbench a line, a
     /// finished one does not; no DB read either way.
     func testLiveSessionsFillTheWorkbenchZoneWithoutRead() async throws {
         let environment = FakeHomeEnvironment()
@@ -335,10 +406,10 @@ final class HomeCenterTests: XCTestCase {
         let reads = center.todayReads
 
         environment.workbenchSessions = [session(1, .working), session(2, .finished), session(3, .needsApproval)]
-        await waitUntil(center) { $0?.workbench.count == 1 }
-        XCTAssertEqual(center.snapshot?.workbench.first?.sessions.map(\.sessionID), [3, 1])
+        await waitUntil(center) { $0?.workbenchSummary.lines.count == 1 }
+        XCTAssertEqual(center.snapshot?.workbenchSummary.header, "1 running", "the finished session is left out")
         environment.workbenchSessions = []
-        await waitUntil(center) { $0?.workbench.isEmpty == true }
+        await waitUntil(center) { $0?.workbenchSummary.isEmpty == true }
         XCTAssertEqual(center.todayReads, reads)
     }
 
@@ -479,7 +550,7 @@ final class HomeCenterTests: XCTestCase {
         center.beginReading(pool: pool)
         defer { center.endReading() }
         await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.workbench, [])
+        XCTAssertEqual(center.snapshot?.workbenchSummary.isEmpty, true)
         XCTAssertEqual(center.snapshot?.workbenchFailed, true)
     }
 
@@ -607,5 +678,17 @@ final class HomeCenterTests: XCTestCase {
             appState.featureVisibility.disabledFeatureIDs = disabled
             XCTAssertEqual(appState.homeFeedSourcesAllowed, expected, "\(connected) disabled \(disabled)")
         }
+    }
+
+    /// The switches are read from the store at init and survive the center;
+    /// a press shows at once and is remembered (D9).
+    func testSwitchesReadAtInitAndRemembered() throws {
+        let defaults = try makeDefaults()
+        defaults.set("week", forKey: HomeSwitchStore.dayKey)
+        let center = makeCenter(defaults: defaults)
+        XCTAssertEqual(center.switches, HomeSwitches(day: .week))
+        center.setSwitches(HomeSwitches(waiting: .older, day: .week))
+        XCTAssertEqual(center.switches.waiting, .older)
+        XCTAssertEqual(makeCenter(defaults: defaults).switches, HomeSwitches(waiting: .older, day: .week))
     }
 }

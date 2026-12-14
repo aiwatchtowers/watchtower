@@ -53,7 +53,7 @@ func TestScreenWriters_KillBetweenStatements(t *testing.T) {
 		{"SetTrackPriorityTx", "track.priority", func(tx *sql.Tx) error { return SetTrackPriorityTx(tx, 1, "high") }},
 		{"MergeIdeaTx", "idea.merge", func(tx *sql.Tx) error { _, err := MergeIdeaTx(tx, 1, 2); return err }},
 		{"ConvertIdeaToTargetTx", "idea.convert", func(tx *sql.Tx) error { _, _, err := ConvertIdeaToTargetTx(tx, 1, "2026-11-16"); return err }},
-		{"DeleteIdeaTx", "idea.delete", func(tx *sql.Tx) error { _, err := DeleteIdeaTx(tx, 1); return err }},
+		{"DeleteIdeaTx", "idea.delete", func(tx *sql.Tx) error { _, _, err := DeleteIdeaTx(tx, 1); return err }},
 		{"ReorderPlanItemsTx", "plan.reorder", func(tx *sql.Tx) error { return ReorderPlanItemsTx(tx, 1, []int64{2, 1}) }},
 		{"SnoozeTargetOwnerTx", "target.snooze", func(tx *sql.Tx) error { _, err := SnoozeTargetOwnerTx(tx, 2, "2026-11-20"); return err }},
 		{"AcknowledgeCatchupTx", "catchup.ack", func(tx *sql.Tx) error { return AcknowledgeCatchupTx(tx, 1) }},

@@ -87,12 +87,12 @@ func (e *tuningSurfaceEnv) count(t *testing.T, query string, args ...any) int {
 
 func repoClaudeMDEdit() map[string]any {
 	return map[string]any{"destination": coach.DestRepoClaudeMD, "kind": "add", "replace": "Run tests.",
-		"title": "Run tests first", "why": "The owner asked twice.", "metric": "corrections"}
+		"title": "Run tests first", "why": "The owner asked twice.", "metric": "corrections", "signal": "none"}
 }
 
 func claudeMDEdit(find, replace, title string) map[string]any {
 	return map[string]any{"destination": coach.DestClaudeMDUser, "kind": "replace", "find": find, "replace": replace,
-		"title": title, "why": "The owner asked twice.", "metric": "corrections"}
+		"title": title, "why": "The owner asked twice.", "metric": "corrections", "signal": "none"}
 }
 
 // A repository proposal through the registry the MCP child builds: filed

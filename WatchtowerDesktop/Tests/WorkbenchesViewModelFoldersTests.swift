@@ -265,6 +265,25 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         XCTAssertNil(vm.mergeRefusal)
     }
 
+    /// #2727 §2: goals too long together refuse the merge in the same
+    /// dialog as running sessions, with the CLI's sentence.
+    func testMergeRefusedWhenTheGoalsAreTooLong() async throws {
+        let tools = try toolsBench()
+        let runner = runner()
+        runner.answer("folder add", Self.otherBenchJSON(tools))
+        let sentence = "The Watchman goals of acme and tools together are longer than 2000 characters — shorten one of them, then merge"
+        let json = #"{"ok":false,"error_code":"goal_too_long","error":"goal_too_long: "#
+            + sentence + #"","moved_folders":[],"targets":0,"reinstall":{"ok":false,"failed":[]}}"#
+        runner.answer("merge --from", .success(Data(json.utf8)))
+        let vm = makeVM(runner)
+        await vm.addFolderToBench(URL(fileURLWithPath: "/tmp/billing"), projectID: bench)
+        await vm.confirmMerge()
+        let refusal = try XCTUnwrap(vm.mergeRefusal)
+        XCTAssertEqual(refusal.title, "Can’t merge “tools” yet")
+        XCTAssertEqual(refusal.text, sentence)
+        XCTAssertNil(vm.putOnBenchErrors[bench])
+    }
+
     /// §7 "merge", Swift half: a reinstall that failed in a moved folder
     /// leaves its FILES root with the install icon and Retry; the merge
     /// itself is done.
@@ -358,6 +377,35 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         XCTAssertEqual(vm.activeCodeRoot(project: project), project.mainCodeRoot, "the session's own root clears it")
         XCTAssertNil(vm.selectedFilesRoot[bench])
         vm.stopGitWatching(projectID: bench)
+    }
+
+    /// The strip's folder chip names the root its branch menu acts on (spec
+    /// 2026-12-09 workbench-header-compact §2): a FILES-selected root in
+    /// another bench folder is named, never the session's own folder.
+    func testFolderChipNamesTheRootItsMenuActsOn() async throws {
+        let hub = try addFolder("/tmp/acme-hub", name: "hub", position: 1)
+        let session = try await pool.write { [bench] db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme-app",
+                claudeSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        let vm = makeVM(runner([.init(id: hub, path: "/tmp/acme-hub", branch: "feature/hub")]))
+        let project = try project()
+        await vm.reload()
+        _ = await vm.loadSessions(projectID: bench)
+        let hubRoot = try vm.folderRoot(XCTUnwrap(vm.benchFolders[bench]?.folder(hub)))
+        var layout = WorkspaceLayout.default
+        layout.primary = .session(session.id)
+        vm.setLayout(layout, projectID: bench)
+
+        let own = vm.stripFolderName(sessionID: session.id, project: project)
+        XCTAssertNotEqual(own, "hub")
+        XCTAssertEqual(vm.folderChipName(sessionID: session.id, project: project,
+                                         actingOn: vm.activeCodeRoot(project: project)), own)
+        vm.selectFilesRoot(hubRoot, project: project)
+        XCTAssertEqual(vm.folderChipName(sessionID: session.id, project: project,
+                                         actingOn: vm.activeCodeRoot(project: project)), "hub")
     }
 
     // MARK: - Git per folder

@@ -243,62 +243,6 @@ func TestUpsertJiraIssueLink(t *testing.T) {
 	require.NoError(t, db.UpsertJiraIssueLink(link))
 }
 
-func TestGetJiraIssueLinksByKey(t *testing.T) {
-	db := openTestDB(t)
-	SeedTestJiraAccount(t, db)
-
-	// Insert several links.
-	require.NoError(t, db.UpsertJiraIssueLink(JiraIssueLink{AccountID: 1, ID: "l1", SourceKey: "PROJ-1", TargetKey: "PROJ-2", LinkType: "Blocks", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraIssueLink(JiraIssueLink{AccountID: 1, ID: "l2", SourceKey: "PROJ-3", TargetKey: "PROJ-1", LinkType: "Relates to", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraIssueLink(JiraIssueLink{AccountID: 1, ID: "l3", SourceKey: "PROJ-4", TargetKey: "PROJ-5", LinkType: "Blocks", SyncedAt: "now"}))
-
-	// PROJ-1 appears as source in l1, target in l2 — should find both.
-	links, err := db.GetJiraIssueLinksByKey("PROJ-1")
-	require.NoError(t, err)
-	assert.Len(t, links, 2)
-	assert.Equal(t, "l1", links[0].ID)
-	assert.Equal(t, "l2", links[1].ID)
-
-	// PROJ-5 appears only as target in l3.
-	links, err = db.GetJiraIssueLinksByKey("PROJ-5")
-	require.NoError(t, err)
-	assert.Len(t, links, 1)
-	assert.Equal(t, "l3", links[0].ID)
-
-	// Non-existent key returns empty.
-	links, err = db.GetJiraIssueLinksByKey("PROJ-999")
-	require.NoError(t, err)
-	assert.Empty(t, links)
-}
-
-func TestGetJiraIssueLinksByKeys(t *testing.T) {
-	db := openTestDB(t)
-	SeedTestJiraAccount(t, db)
-
-	require.NoError(t, db.UpsertJiraIssueLink(JiraIssueLink{AccountID: 1, ID: "l1", SourceKey: "A-1", TargetKey: "A-2", LinkType: "Blocks", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraIssueLink(JiraIssueLink{AccountID: 1, ID: "l2", SourceKey: "A-3", TargetKey: "A-4", LinkType: "Relates to", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraIssueLink(JiraIssueLink{AccountID: 1, ID: "l3", SourceKey: "A-5", TargetKey: "A-6", LinkType: "Blocks", SyncedAt: "now"}))
-
-	// Batch: A-1 (source in l1) and A-4 (target in l2) → l1, l2.
-	links, err := db.GetJiraIssueLinksByKeys([]string{"A-1", "A-4"})
-	require.NoError(t, err)
-	assert.Len(t, links, 2)
-	linkIDs := []string{links[0].ID, links[1].ID}
-	assert.Contains(t, linkIDs, "l1")
-	assert.Contains(t, linkIDs, "l2")
-
-	// Empty input returns empty slice.
-	links, err = db.GetJiraIssueLinksByKeys([]string{})
-	require.NoError(t, err)
-	assert.Empty(t, links)
-
-	// Single key matching multiple links (A-2 is target in l1 only).
-	links, err = db.GetJiraIssueLinksByKeys([]string{"A-2"})
-	require.NoError(t, err)
-	assert.Len(t, links, 1)
-	assert.Equal(t, "l1", links[0].ID)
-}
-
 func TestUpsertAndGetJiraUserMap(t *testing.T) {
 	db := openTestDB(t)
 
@@ -1031,119 +975,6 @@ func TestSyncJiraTargetStatuses_DeletedTwinIsNotAmbiguous(t *testing.T) {
 	assert.Equal(t, "done", got.Status)
 }
 
-func TestGetJiraTeamWorkload(t *testing.T) {
-	db := openTestDB(t)
-	SeedTestJiraAccount(t, db)
-
-	sp3 := 3.0
-	sp5 := 5.0
-
-	// User U1: 2 open issues (1 overdue, 1 blocked), 1 done issue.
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-1", ProjectKey: "P", Summary: "Open normal",
-		Status: "In Progress", StatusCategory: "in_progress",
-		AssigneeSlackID: "U1", AssigneeDisplayName: "Alice",
-		StoryPoints: &sp3,
-		Labels:      `[]`, Components: `[]`,
-		CreatedAt: "2026-03-01T00:00:00Z", UpdatedAt: "2026-04-01T00:00:00Z", SyncedAt: "now",
-	}))
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-2", ProjectKey: "P", Summary: "Overdue task",
-		Status: "Open", StatusCategory: "todo",
-		AssigneeSlackID: "U1", AssigneeDisplayName: "Alice",
-		StoryPoints: &sp5,
-		DueDate:     "2025-01-01",
-		Labels:      `[]`, Components: `[]`,
-		CreatedAt: "2026-03-01T00:00:00Z", UpdatedAt: "2026-04-01T00:00:00Z", SyncedAt: "now",
-	}))
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-3", ProjectKey: "P", Summary: "Blocked task",
-		Status: "Blocked", StatusCategory: "in_progress",
-		AssigneeSlackID: "U1", AssigneeDisplayName: "Alice",
-		Labels: `[]`, Components: `[]`,
-		CreatedAt: "2026-03-01T00:00:00Z", UpdatedAt: "2026-04-01T00:00:00Z", SyncedAt: "now",
-	}))
-	// Done issue for U1 (should NOT count as open/overdue/blocked, but contributes to avg cycle time).
-	// Use dynamic dates so the issue stays inside GetJiraTeamWorkload's 30-day cycle window.
-	now := time.Now()
-	createdAt := now.AddDate(0, 0, -15).Format("2006-01-02T15:04:05Z")
-	resolvedAt := now.AddDate(0, 0, -5).Format("2006-01-02T15:04:05Z")
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-4", ProjectKey: "P", Summary: "Done task",
-		Status: "Done", StatusCategory: "done",
-		AssigneeSlackID: "U1", AssigneeDisplayName: "Alice",
-		Labels: `[]`, Components: `[]`,
-		CreatedAt:  createdAt,
-		ResolvedAt: resolvedAt,
-		UpdatedAt:  resolvedAt, SyncedAt: "now",
-	}))
-
-	// User U2: 1 open issue, no overdue, no blocked.
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-5", ProjectKey: "P", Summary: "U2 open",
-		Status: "To Do", StatusCategory: "todo",
-		AssigneeSlackID: "U2", AssigneeDisplayName: "Bob",
-		Labels: `[]`, Components: `[]`,
-		CreatedAt: "2026-04-01T00:00:00Z", UpdatedAt: "2026-04-01T00:00:00Z", SyncedAt: "now",
-	}))
-
-	// Issue with empty assignee_slack_id (should be filtered out).
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-6", ProjectKey: "P", Summary: "Unassigned",
-		Status: "Open", StatusCategory: "todo",
-		Labels: `[]`, Components: `[]`,
-		CreatedAt: "2026-04-01T00:00:00Z", UpdatedAt: "2026-04-01T00:00:00Z", SyncedAt: "now",
-	}))
-
-	// Deleted issue (should be filtered out).
-	require.NoError(t, db.UpsertJiraIssue(JiraIssue{
-		AccountID: 1,
-		Key:       "P-7", ProjectKey: "P", Summary: "Deleted",
-		Status: "Open", StatusCategory: "todo",
-		AssigneeSlackID: "U1", AssigneeDisplayName: "Alice",
-		Labels: `[]`, Components: `[]`,
-		CreatedAt: "2026-04-01T00:00:00Z", UpdatedAt: "2026-04-01T00:00:00Z",
-		SyncedAt: "now", IsDeleted: true,
-	}))
-
-	rows, err := db.GetJiraTeamWorkload()
-	require.NoError(t, err)
-	require.Len(t, rows, 2)
-
-	// Rows ordered by open_issues DESC, so U1 first.
-	u1 := rows[0]
-	assert.Equal(t, "U1", u1.SlackUserID)
-	assert.Equal(t, "Alice", u1.DisplayName)
-	assert.Equal(t, 3, u1.OpenIssues)       // P-1, P-2, P-3 (not P-4 done, not P-7 deleted)
-	assert.Equal(t, 8.0, u1.StoryPoints)    // 3 + 5 (P-3 has nil story_points)
-	assert.Equal(t, 1, u1.OverdueCount)     // P-2
-	assert.Equal(t, 1, u1.BlockedCount)     // P-3
-	assert.True(t, u1.AvgCycleTimeDays > 0) // P-4: 10 days
-
-	u2 := rows[1]
-	assert.Equal(t, "U2", u2.SlackUserID)
-	assert.Equal(t, "Bob", u2.DisplayName)
-	assert.Equal(t, 1, u2.OpenIssues)
-	assert.Equal(t, 0.0, u2.StoryPoints)
-	assert.Equal(t, 0, u2.OverdueCount)
-	assert.Equal(t, 0, u2.BlockedCount)
-	assert.Equal(t, 0.0, u2.AvgCycleTimeDays) // no resolved issues for U2
-}
-
-func TestGetJiraTeamWorkload_Empty(t *testing.T) {
-	db := openTestDB(t)
-
-	rows, err := db.GetJiraTeamWorkload()
-	require.NoError(t, err)
-	assert.Empty(t, rows)
-}
-
 func TestTargetSourceTypeJira(t *testing.T) {
 	db := openTestDB(t)
 
@@ -1159,7 +990,25 @@ func TestTargetSourceTypeJira(t *testing.T) {
 
 // --- Jira Releases tests ---
 
-func TestUpsertAndGetJiraReleases(t *testing.T) {
+// jiraReleasesForTest reads a project's stored releases back, ordered by
+// release date, so the upsert tests can check what landed.
+func jiraReleasesForTest(t *testing.T, db *DB, projectKey string) []JiraRelease {
+	t.Helper()
+	rows, err := db.Query(`SELECT name, description, released FROM jira_releases
+		WHERE project_key = ? ORDER BY release_date, name`, projectKey)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []JiraRelease
+	for rows.Next() {
+		var r JiraRelease
+		require.NoError(t, rows.Scan(&r.Name, &r.Description, &r.Released))
+		out = append(out, r)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestUpsertJiraRelease(t *testing.T) {
 	db := openTestDB(t)
 	SeedTestJiraAccount(t, db)
 
@@ -1178,8 +1027,7 @@ func TestUpsertAndGetJiraReleases(t *testing.T) {
 	require.NoError(t, db.UpsertJiraRelease(r1))
 	require.NoError(t, db.UpsertJiraRelease(r2))
 
-	releases, err := db.GetJiraReleases("PROJ")
-	require.NoError(t, err)
+	releases := jiraReleasesForTest(t, db, "PROJ")
 	assert.Len(t, releases, 2)
 	assert.Equal(t, "v1.0", releases[0].Name)
 	assert.Equal(t, "v2.0", releases[1].Name)
@@ -1204,54 +1052,10 @@ func TestUpsertJiraRelease_UpdateOnConflict(t *testing.T) {
 	r.Released = true
 	require.NoError(t, db.UpsertJiraRelease(r))
 
-	releases, err := db.GetJiraReleases("PROJ")
-	require.NoError(t, err)
+	releases := jiraReleasesForTest(t, db, "PROJ")
 	require.Len(t, releases, 1)
 	assert.Equal(t, "New desc", releases[0].Description)
 	assert.True(t, releases[0].Released)
-}
-
-func TestGetJiraReleases_Empty(t *testing.T) {
-	db := openTestDB(t)
-
-	releases, err := db.GetJiraReleases("NONEXIST")
-	require.NoError(t, err)
-	assert.Empty(t, releases)
-}
-
-func TestGetJiraReleases_SortedByReleaseDate(t *testing.T) {
-	db := openTestDB(t)
-	SeedTestJiraAccount(t, db)
-
-	require.NoError(t, db.UpsertJiraRelease(JiraRelease{AccountID: 1, ID: 3, ProjectKey: "P", Name: "v3", ReleaseDate: "2026-06-01", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraRelease(JiraRelease{AccountID: 1, ID: 1, ProjectKey: "P", Name: "v1", ReleaseDate: "2026-04-01", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraRelease(JiraRelease{AccountID: 1, ID: 2, ProjectKey: "P", Name: "v2", ReleaseDate: "2026-05-01", SyncedAt: "now"}))
-
-	releases, err := db.GetJiraReleases("P")
-	require.NoError(t, err)
-	require.Len(t, releases, 3)
-	assert.Equal(t, "v1", releases[0].Name)
-	assert.Equal(t, "v2", releases[1].Name)
-	assert.Equal(t, "v3", releases[2].Name)
-}
-
-func TestGetJiraReleasesByName(t *testing.T) {
-	db := openTestDB(t)
-	SeedTestJiraAccount(t, db)
-
-	require.NoError(t, db.UpsertJiraRelease(JiraRelease{AccountID: 1, ID: 1, ProjectKey: "A", Name: "v1.0", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraRelease(JiraRelease{AccountID: 1, ID: 2, ProjectKey: "B", Name: "v1.0", SyncedAt: "now"}))
-	require.NoError(t, db.UpsertJiraRelease(JiraRelease{AccountID: 1, ID: 3, ProjectKey: "C", Name: "v2.0", SyncedAt: "now"}))
-
-	releases, err := db.GetJiraReleasesByName("v1.0")
-	require.NoError(t, err)
-	assert.Len(t, releases, 2)
-	assert.Equal(t, "A", releases[0].ProjectKey)
-	assert.Equal(t, "B", releases[1].ProjectKey)
-
-	releases, err = db.GetJiraReleasesByName("nonexistent")
-	require.NoError(t, err)
-	assert.Empty(t, releases)
 }
 
 func TestJiraIssueFixVersions(t *testing.T) {

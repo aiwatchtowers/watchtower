@@ -237,6 +237,17 @@ var adapters = []*Adapter{
 			if len(r.external) > 0 {
 				opts.MCPConfig = ai.ChatMCPConfig(r.mcpDB(), nil, r.external)
 			}
+			// The child runs in the chat's file sandbox (cmd/chat_workdir.go
+			// chatSandboxFor); without one it gets the sandboxless tool set
+			// and its notice (withoutBuiltins), as the session does.
+			if sandbox, err := chat.NewChildSandbox(); err == nil {
+				opts.Sandbox = sandbox.WithCwd(r.workDir())
+			} else {
+				opts.Tools = ai.SandboxlessBuiltins.Tools
+				opts.AllowedTools = ai.AllowedTools(r.external)
+				opts.DisallowedTools = ai.WithExternalDisallowed(ai.SandboxlessBuiltins.Disallowed, r.external)
+				opts.Notice = ai.SandboxlessNotice
+			}
 			return chat.NewClaudeBackend(opts)
 		},
 		Session: claudeSession,

@@ -4,10 +4,10 @@ import XCTest
 /// The chat error table the Mac and the iPhone share (spec §5).
 final class ChatErrorTextTests: XCTestCase {
     func testRetryableCodes() {
-        for code in ["auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe"] {
+        for code in ["auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe", "tools_unverified"] {
             XCTAssertFalse(ChatErrorText.isRetryable(code), code)
         }
-        for code in ["rate_limit", "provider_unavailable", "session_lost", nil, "unknown"] {
+        for code in ["rate_limit", "provider_unavailable", "session_lost", "workbench_folder_unavailable", nil, "unknown"] {
             XCTAssertTrue(ChatErrorText.isRetryable(code), code ?? "nil")
         }
     }
@@ -17,6 +17,14 @@ final class ChatErrorTextTests: XCTestCase {
         XCTAssertTrue(ChatErrorText.message(for: "auth", provider: "codex").hasSuffix("codex login"))
         XCTAssertEqual(ChatErrorText.message(for: "quota_exhausted"), "Limit reached after work started")
         XCTAssertEqual(ChatErrorText.message(for: nil), "Something went wrong while answering.")
+        // A pre-approved change is not in Needs approval: the item comes first.
+        XCTAssertEqual(ChatErrorText.message(for: "tools_unverified"),
+                       "The assistant may already have made changes, and Watchtower couldn't check them. "
+                       + "Check the item it was working on, and Inbox › Needs approval for anything still waiting, "
+                       + "before asking again.")
+        // The owner's repository is reached again, never deleted (#2595 final review).
+        XCTAssertEqual(ChatErrorText.message(for: "workbench_folder_unavailable"),
+                       "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again.")
     }
 
     func testDetailIsTrimmedAndBounded() {

@@ -125,4 +125,18 @@ final class OwnerAskReviewBodyTests: XCTestCase {
         XCTAssertLessThanOrEqual(extent.minY, second.minY)
         XCTAssertGreaterThanOrEqual(extent.maxY, third.maxY, "the text's end is below its last line")
     }
+
+    /// A chapter's fitted height is kept for its last width only: a live
+    /// resize replaces it instead of growing the cache one entry per width.
+    func testChapterHeightKeepsOnlyTheLastWidth() {
+        let documents = OwnerAskReviewDocuments()
+        let range = NSRange(location: 0, length: 10)
+        documents.setChapterHeight(120, askID: 1, key: "ch:1", range: range, width: 300)
+        XCTAssertEqual(documents.chapterHeight(askID: 1, key: "ch:1", range: range, width: 300), 120)
+        documents.setChapterHeight(90, askID: 1, key: "ch:1", range: range, width: 400)
+        XCTAssertEqual(documents.chapterHeight(askID: 1, key: "ch:1", range: range, width: 400), 90)
+        XCTAssertNil(documents.chapterHeight(askID: 1, key: "ch:1", range: range, width: 300), "the old width is gone")
+        XCTAssertNil(documents.chapterHeight(askID: 1, key: "ch:1", range: NSRange(location: 0, length: 5), width: 400),
+                     "another range is another chapter text")
+    }
 }

@@ -20,7 +20,8 @@ enum RoutingFixtures {
                 reservePeer: caps["reserve_peer"] as? String,
                 caps: ChatProviderCaps(images: caps["images"] as? Bool ?? false, pdfs: caps["pdfs"] as? Bool ?? false,
                                        readFolder: !readFolder.isEmpty && readFolder != "none",
-                                       claudeAITools: caps["claude_ai_tools"] as? Bool ?? false)
+                                       claudeAITools: caps["claude_ai_tools"] as? Bool ?? false,
+                                       chatGate: caps["chat_gate"] as? Bool)
             )
         }, status: nil, statusError: nil)
     }

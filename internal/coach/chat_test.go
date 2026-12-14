@@ -35,7 +35,7 @@ func chatEnv(t *testing.T, d dbs) (Env, *Applier) {
 // chatEdit is a valid edit appending a line to Claude skill "a".
 func chatEdit() ChatEdit {
 	return ChatEdit{Destination: DestClaudeSkillUser, Skill: "a", Kind: "add", Replace: "Check the board.",
-		Title: "Check the board first", Why: "The owner asked for it twice.", Metric: "corrections",
+		Title: "Check the board first", Why: "The owner asked for it twice.", Metric: "corrections", Signal: "none",
 		Evidence: []string{"c7"}}
 }
 
@@ -48,7 +48,7 @@ func TestValidateChatProposal_Refusals(t *testing.T) {
 	// declined one whose edit is proposed again (rule 11).
 	open := propose(t, d, db.CoachProposal{Destination: DestSession, WorkbenchID: wb, Fingerprint: "open-session"})
 	sameEdit := ChatEdit{Destination: DestChat, Kind: "add", Replace: "Answer briefly.", Title: "t", Why: "w",
-		Metric: "corrections"}
+		Metric: "corrections", Signal: "none"}
 	first, err := ValidateChatProposal(context.Background(), d.DB, sameEdit, env)
 	require.NoError(t, err)
 	declined := propose(t, d, first)
@@ -217,14 +217,14 @@ func TestValidateChatProposal_AfterAcceptRevalidates(t *testing.T) {
 	env, a := chatEnv(t, d)
 	writeFile(t, codexAgentsMDPath(env), "Keep answers short.\n")
 	p1Edit := ChatEdit{Destination: DestCodexAgentsMDUser, Kind: "replace", Find: "Keep answers short.\n",
-		Replace: "Keep answers short and plain.\n", Title: "Plain answers", Why: "w", Metric: "corrections"}
+		Replace: "Keep answers short and plain.\n", Title: "Plain answers", Why: "w", Metric: "corrections", Signal: "none"}
 	p1, err := ValidateChatProposal(context.Background(), d.DB, p1Edit, env)
 	require.NoError(t, err)
 	id1, err := d.InsertChatCoachProposal(p1, nil, applyNow)
 	require.NoError(t, err)
 
 	p2Edit := ChatEdit{Destination: DestCodexAgentsMDUser, Kind: "add", Find: "Keep answers short.\n",
-		Replace: "Keep answers short.\nName the file.\n", Title: "Name files", Why: "w", Metric: "corrections"}
+		Replace: "Keep answers short.\nName the file.\n", Title: "Name files", Why: "w", Metric: "corrections", Signal: "none"}
 	_, err = ValidateChatProposal(context.Background(), d.DB, p2Edit, env)
 	require.ErrorIs(t, err, ErrRefused)
 	assert.Equal(t, fmt.Sprintf("proposal #%d is already open for this text — decide it first", id1), err.Error())
@@ -342,7 +342,7 @@ func TestValidateChatProposal_UnreadableTexts(t *testing.T) {
 	two := chatEdit()
 	two.Destination, two.Skill = DestCodexSkillUser, "two"
 	rules := ChatEdit{Destination: DestCodexRulesAllow, Kind: "add", Replace: CodexRuleLine([]string{"cat"}),
-		Title: "t", Why: "w", Metric: "corrections"}
+		Title: "t", Why: "w", Metric: "corrections", Signal: "none"}
 
 	for name, c := range map[string]struct {
 		edit ChatEdit
@@ -365,7 +365,7 @@ func TestValidateChatProposal_UnreadableTexts(t *testing.T) {
 	// A failure the owner cannot act on comes back as is, not as a refusal.
 	require.NoError(t, d.Close())
 	_, err = ValidateChatProposal(context.Background(), d.DB, ChatEdit{Destination: DestChat, Kind: "add",
-		Replace: "Answer briefly.", Title: "t", Why: "w", Metric: "corrections"}, env)
+		Replace: "Answer briefly.", Title: "t", Why: "w", Metric: "corrections", Signal: "none"}, env)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrRefused)
 }
@@ -373,7 +373,7 @@ func TestValidateChatProposal_UnreadableTexts(t *testing.T) {
 func TestValidateChatProposal_EveryDestinationKindPasses(t *testing.T) {
 	d := openDBs(t)
 	env, _ := chatEnv(t, d)
-	base := ChatEdit{Kind: "add", Title: "t", Why: "w", Metric: "corrections"}
+	base := ChatEdit{Kind: "add", Title: "t", Why: "w", Metric: "corrections", Signal: "none"}
 	for _, c := range []struct {
 		dest, prompt, skill, replace, after string
 	}{
@@ -405,4 +405,55 @@ func TestValidateChatProposal_EvidenceCapped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, p.Evidence, maxEvidence)
 	assert.Equal(t, maxEvidence+3, p.Sources)
+}
+
+func TestValidateChatProposal_SignalRequired(t *testing.T) {
+	d := openDBs(t)
+	env, _ := chatEnv(t, d)
+	with := func(signal, arg string, refs ...string) ChatEdit {
+		e := chatEdit()
+		e.Signal, e.SignalArg = signal, arg
+		e.Evidence = append(e.Evidence, refs...)
+		return e
+	}
+	// The chat path cannot see the period's counters: any hint a signal
+	// measures (agentreport.HintSignal) forbids none, whatever its form.
+	var many []string
+	for i := 1; i < maxEvidence; i++ {
+		many = append(many, fmt.Sprintf("s%d", i))
+	}
+	for _, c := range []struct {
+		name string
+		edit ChatEdit
+		want string
+	}{
+		{"empty", with("", ""), "signal is required"},
+		{"unknown", with("speed", ""), `signal "speed" is not one of`},
+		{"arg on another signal", with("repeat_runs", "git"), "signal_arg"},
+		{"arg not a name", with("denied", "git push"), "signal_arg"},
+		{"none with a measured hint", with("none", "", "hint:H1@wb1"),
+			"hint H1 is measured by repeat_runs: pick it, or cite no hint for none"},
+		{"none with a mapped hint whose counter may be 0", with("none", "", "hint:H6@wb1"), "hint H6 is measured by compactions"},
+		{"none with a hint ref without a workbench", with("none", "", "hint:H1"), "hint H1 is measured by repeat_runs"},
+		{"none with a bad workbench", with("none", "", "hint:H1@wbX"), "hint H1 is measured by repeat_runs"},
+		{"none with an empty hint ref", with("none", "", "hint:"), `"hint:" names no hint`},
+		{"none with a hint ref naming no id", with("none", "", "hint:@wb1"), `"hint:@wb1" names no hint`},
+		{"none with a measured hint past the evidence cap", with("none", "", append(many, "hint:T2@wb1")...),
+			"hint T2 is measured by denied"},
+	} {
+		_, err := ValidateChatProposal(context.Background(), d.DB, c.edit, env)
+		require.ErrorIs(t, err, ErrRefused, c.name)
+		assert.Contains(t, err.Error(), c.want, c.name)
+	}
+	_, err := ValidateChatProposal(context.Background(), d.DB, with("", ""), env)
+	assert.Equal(t, "signal is required", err.Error())
+
+	p, err := ValidateChatProposal(context.Background(), d.DB, with("denied", "git", "hint:T2@wb1"), env)
+	require.NoError(t, err)
+	assert.Equal(t, "denied", p.Signal)
+	assert.Equal(t, "git", p.SignalArg)
+
+	p, err = ValidateChatProposal(context.Background(), d.DB, with("none", "", "hint:H2@wb1", "s3"), env)
+	require.NoError(t, err)
+	assert.Equal(t, "none", p.Signal, "a hint no signal measures backs none")
 }

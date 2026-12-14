@@ -83,7 +83,7 @@ func NewSuggestWorkbenchFolder(sessionEnv func() string) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			return fileFolderAsk(ctx, d, s, strings.TrimSpace(a.Why), sessionEnv)
+			return fileFolderAsk(ctx, d, s, strings.TrimSpace(a.Why), callSessionEnv(call.Binding, sessionEnv))
 		},
 	}
 }

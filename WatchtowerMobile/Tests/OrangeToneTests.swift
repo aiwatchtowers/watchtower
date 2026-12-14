@@ -64,7 +64,8 @@ final class OrangeToneTests: XCTestCase {
         let inbox = DemoSeed.Inbox.feed(now: now)
         for item in InboxFilterMenu(feed: inbox, hidden: InboxHiddenRows(), now: now).items {
             uses += InboxPhoneList(
-                feed: inbox, filter: item.filter, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: false
+                feed: inbox, filter: item.filter, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: false,
+                olderOpen: false
             ).toneUses
         }
 

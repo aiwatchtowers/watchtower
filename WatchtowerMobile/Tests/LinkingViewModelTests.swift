@@ -345,7 +345,7 @@ final class LinkingViewModelTests: XCTestCase {
         let model = try await linkedModel(code())
 
         XCTAssertEqual(host.permissionRequests, 1)
-        XCTAssertEqual(host.openedNow, 1)
+        XCTAssertEqual(host.openedInbox, 1)
         XCTAssertEqual(model.phase, .idle)
         XCTAssertEqual(host.linkedCalls.last?.device.deviceID, identity.deviceID)
         XCTAssertEqual(host.activeHubID, acme, "the new Mac is on screen")

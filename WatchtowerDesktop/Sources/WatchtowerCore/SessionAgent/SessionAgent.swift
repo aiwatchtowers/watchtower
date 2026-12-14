@@ -15,6 +15,8 @@ package protocol SessionAgent: Sendable {
     var kind: AgentKind { get }
     /// The adapter's published subscription quota contract.
     var subscriptionUsage: SubscriptionUsagePolicy { get }
+    /// The session host can report the permission dialog on this terminal's screen.
+    var reportsTerminalPermissionPrompt: Bool { get }
     /// The agent's capability row.
     var caps: AgentSessionCaps { get }
     /// The agent's raw value on the phone's wire (the Kit's

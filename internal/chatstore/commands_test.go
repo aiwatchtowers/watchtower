@@ -229,6 +229,30 @@ func TestChatCommands_ResendAnswersTheStoredResult(t *testing.T) {
 	assert.Equal(t, [][]string{{"chat_conversations"}}, *changed)
 }
 
+// A decision "Discuss" chat is made only for a live workbench named by a
+// canonical `<workbench>:<decision>` context id, as an ask explain chat is.
+func TestChatNew_SessionDecisionDiscussNeedsALiveWorkbench(t *testing.T) {
+	tw, d, _ := chatTower(t)
+	_, err := d.Exec(`INSERT INTO projects (name, folder_path) VALUES ('acme', '/tmp/acme')`)
+	require.NoError(t, err)
+	var wb int64
+	require.NoError(t, d.QueryRow(`SELECT id FROM projects LIMIT 1`).Scan(&wb))
+	call := func(id string) api.Response {
+		params, err := json.Marshal(map[string]any{"context": map[string]any{
+			"type": db.SessionDecisionDiscussContextType, "id": id, "title": "Why"}})
+		require.NoError(t, err)
+		return callChat(t, tw, "chat.new", "r-"+id, params, "socket")
+	}
+	assert.Equal(t, api.StatusOK, call(db.SessionDecisionDiscussContextID(wb, 3)).Status)
+	gone := call(db.SessionDecisionDiscussContextID(wb+100, 3))
+	require.NotNil(t, gone.Refusal)
+	assert.Equal(t, api.CodeNotFound, gone.Refusal.Code)
+	bad := call("x:3")
+	require.NotNil(t, bad.Refusal)
+	assert.Equal(t, api.CodeUnsupported, bad.Refusal.Code)
+	assert.Equal(t, [][]any{{1.0}}, rowsOf(t, d, `SELECT COUNT(*) FROM chat_conversations`))
+}
+
 // meetings.delete removes the recording's audio file after the commit.
 func TestMeetingsDelete_RemovesTheAudioFile(t *testing.T) {
 	tw, d, _ := chatTower(t)

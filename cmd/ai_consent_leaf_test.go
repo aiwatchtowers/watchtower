@@ -258,6 +258,25 @@ func TestBGAI02_DaemonChatTitleIsOwnerCall(t *testing.T) {
 	assert.Equal(t, int32(1), calls.Load())
 }
 
+// #2720: the daemon's phone session title is the same kind of owner call:
+// checked per call, so the owner mark daemonSessionTitle puts on the ctx
+// lets it run while paused, and an unmarked call is refused.
+func TestBGAI02_DaemonSessionTitleIsOwnerCall(t *testing.T) {
+	policytest.Set(t, nil)
+	aiconsenttest.Use(t, "daemon", nil, false)
+	srv, calls := fakeChatServer(t)
+	cfg := &config.Config{ActiveWorkspace: "test"}
+	cfg.AI.Provider, cfg.AI.OllamaURL = "ollama", srv.URL
+	gen := daemonTerminalTitleGenerator(cfg)
+
+	_, _, _, err := gen.Generate(context.Background(), "", "", "")
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
+	assert.Equal(t, int32(0), calls.Load())
+	_, _, _, err = gen.Generate(aiconsent.WithOwnerStarted(context.Background()), "", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), calls.Load())
+}
+
 // realConsentEnv makes a startCLI child read consent from its config.yaml
 // instead of the test binary's AllowByDefault (TestMain).
 const realConsentEnv = "WT_CMD_TEST_REAL_CONSENT"

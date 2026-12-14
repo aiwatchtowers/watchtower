@@ -55,13 +55,16 @@ extension AppState {
         ) { [weak self] in await self?.towerInboxBadge() }
     }
 
-    /// The sidebar's Inbox badge from the tower: the open Inbox's last feed,
-    /// else one small read beside the screen (`limit: 1`: every folder and
-    /// its count, one card). Nil when the Inbox does not read from the tower
-    /// (tests) or the tower did not answer: the badge keeps its last value.
+    /// The sidebar's Inbox badge from the tower: the open Inbox's last feed
+    /// (read again first once it is half a tick old, so the 5-minute tick
+    /// ages it on a quiet database), else one small read beside the screen
+    /// (`limit: 1`: every folder and its count, one card). Nil when the Inbox
+    /// does not read from the tower (tests) or the tower did not answer: the
+    /// badge keeps its last value.
     func towerInboxBadge() async -> Int? {
         guard let strip = actionStripViewModel, let loader = strip.feedLoader else { return nil }
-        if loader.isOpen, let badge = strip.towerBadge { return badge }
+        let maxAge = TimeInterval(SidebarCountsViewModel.towerBadgeTick.components.seconds) / 2
+        if loader.isOpen, let badge = await strip.openFeedBadge(maxAge: maxAge) { return badge }
         guard let feed: Feed = await towerClient.readAside(.inboxFeed, params: FeedRequest(limit: 1)) else { return nil }
         return ActionStripViewModel.sidebarBadge(feed)
     }

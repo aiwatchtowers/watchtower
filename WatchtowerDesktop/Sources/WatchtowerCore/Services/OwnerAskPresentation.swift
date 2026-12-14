@@ -18,8 +18,16 @@ package enum OwnerAskPresentation {
         }
     }
 
-    package static func answerActions(for kind: OwnerAskKind) -> [AnswerAction] {
-        switch kind {
+    /// The answer bar's buttons for `ask`, in the bar's order (the primary
+    /// last). An open verdict-optional review (`OwnerAsk.isVerdictOptional`,
+    /// board #1260) offers Request changes and Send answer, which sends no
+    /// verdict, instead of Approve; every other ask its kind's buttons.
+    package static func answerActions(for ask: OwnerAsk) -> [AnswerAction] {
+        if ask.isOpen, ask.isVerdictOptional {
+            return [AnswerAction(label: "Request changes", verdict: .changes, isPrimary: false),
+                    AnswerAction(label: "Send answer", verdict: nil, isPrimary: true)]
+        }
+        return switch ask.kind {
         case .review:
             [AnswerAction(label: "Request changes", verdict: .changes, isPrimary: false),
              AnswerAction(label: "Approve", verdict: .approved, isPrimary: true)]
@@ -55,17 +63,29 @@ package enum OwnerAskPresentation {
     ]
 
     /// The answer button a key presses (owner ask #90): ⌘↩ the primary
-    /// one — a review's Approve, a check's Send, a question's Answer — and
+    /// one — a review's Approve (Send answer on a verdict-optional one), a
+    /// check's Send, a question's Answer — and
     /// ⌘⇧↩ (`shift`) a review's Request changes; nil when the key names no
     /// button of `ask`. Never inferred from the draft: whether it can
     /// answer is still `canAnswer`'s.
     package static func keyAction(for ask: OwnerAsk, shift: Bool) -> AnswerAction? {
-        answerActions(for: ask.kind).first { $0.isPrimary != shift }
+        answerActions(for: ask).first { $0.isPrimary != shift }
     }
 
     /// The key that presses `action`, for its button's help.
     package static func keyLabel(_ action: AnswerAction) -> String {
         action.isPrimary ? "⌘↩" : "⌘⇧↩"
+    }
+
+    /// `draft` as `action` sends it: on a review the button's verdict
+    /// replaces the draft's — none for Send answer, so a verdict left by an
+    /// earlier Request changes press does not go with it. Any other kind's
+    /// draft is unchanged.
+    package static func draft(_ draft: OwnerAskDraft, for ask: OwnerAsk, with action: AnswerAction) -> OwnerAskDraft {
+        guard ask.kind == .review else { return draft }
+        var draft = draft
+        draft.verdict = action.verdict
+        return draft
     }
 
     /// Whether `action` may answer `ask` from `draft` now: the ask still
@@ -74,18 +94,13 @@ package enum OwnerAskPresentation {
     /// with items left unmarked.
     package static func canAnswer(_ ask: OwnerAsk, draft: OwnerAskDraft, with action: AnswerAction, answering: Bool) -> Bool {
         guard ask.isOpen, !answering else { return false }
-        var draft = draft
-        if let verdict = action.verdict { draft.verdict = verdict }
-        return draft.isAnswerable(for: ask)
+        return Self.draft(draft, for: ask, with: action).isAnswerable(for: ask)
     }
 
     /// Why `action` cannot answer an open `ask` from `draft`, in the owner's
     /// words; nil when it can (or the ask is closed).
     package static func blocker(_ ask: OwnerAsk, draft: OwnerAskDraft, with action: AnswerAction) -> String? {
-        guard ask.isOpen else { return nil }
-        var draft = draft
-        if let verdict = action.verdict { draft.verdict = verdict }
-        guard let problem = draft.problem(for: ask) else { return nil }
+        guard ask.isOpen, let problem = Self.draft(draft, for: ask, with: action).problem(for: ask) else { return nil }
         switch problem {
         case .brokenWithoutNote: return "Say what happened on each item that doesn't work"
         case .noteTooLong: return "Shorten the note to \(OwnerAskAnswerProblem.maxNoteRunes) characters"
@@ -187,8 +202,8 @@ package enum OwnerAskPresentation {
     /// the context existed, the question itself.
     ///
     /// The question is shown once in full, on the question card: the drawer
-    /// header keeps the title (Go's one-line clip of the question, at most
-    /// 120 runes, cut again by the header's line limit), and the bubble drops
+    /// header keeps the title (Go's `escalatedTitle`: the question's start on
+    /// one line without inline Markdown marks, at most 120 runes, cut again by the header's line limit), and the bubble drops
     /// every paragraph — else every line — that is a question's text or the
     /// title, whitespace aside — the whole rest first, as a full request's
     /// several paragraphs are one question. Every other ask's summary is
@@ -204,8 +219,9 @@ package enum OwnerAskPresentation {
         }
         let repeats = Set((ask.payload.questions.map(\.question) + [ask.title]).map(normalisedText).filter { !$0.isEmpty })
         let isRepeat = { (text: String) in repeats.contains(normalisedText(text)) }
-        // A recorded full request's whole text (Go's `escalatedSummary`): its
-        // paragraphs alone are no question, the text as one is.
+        // A recorded full request's whole text, in the summary of an ask raised
+        // before #1202 (Go's `escalatedSummary` now writes the reason line
+        // alone): its paragraphs alone are no question, the text as one is.
         if isRepeat(lines.joined(separator: "\n")) { return SummaryParts(body: "", reason: reason) }
         let paragraphs = lines.joined(separator: "\n").components(separatedBy: "\n\n").compactMap { paragraph -> String? in
             if isRepeat(paragraph) { return nil }

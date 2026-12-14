@@ -45,8 +45,7 @@ package enum CompanyVendorGuide {
     // MARK: Services step (§2.3)
 
     package static let servicesTitle = "What does your company use?"
-    package static let servicesBody = "Tick what your company has. Each ticked service gets its own step; the link deny list "
-        + "and Publish always follow."
+    package static let servicesBody = "Tick what your company has. Each ticked service gets its own step; Publish always follows."
     package static let foundOnMac = "Found on this Mac"
     package static let mcpNote = "Use something else (Notion, GitHub, a CRM…)? Connect it yourself in Connections → "
         + "Quick Connections (MCP connectors)."

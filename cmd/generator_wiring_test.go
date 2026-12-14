@@ -139,8 +139,7 @@ func TestNewQueryClientWiresEnabledExternalConnections(t *testing.T) {
 	require.NoError(t, err)
 	defer cleanup()
 
-	c, ok := client.(*ai.Client)
-	require.True(t, ok, "claude provider must build *ai.Client, got %T", client)
+	c := claudeLeafClient(t, client) // a machine without the sandbox wraps it in the notice
 
 	servers := c.ExternalServersForTest()
 	require.Len(t, servers, 1)
@@ -153,10 +152,9 @@ func TestNewQueryClientWiresEnabledExternalConnections(t *testing.T) {
 	assert.Equal(t, []string{"create_card"}, servers[0].DenyTools)
 }
 
-// The automation editor chat (spec 2026-10-14 §14.5, D11) carries only
-// draft_automation, save_automation and read tools: an automation_editor
-// query mounts no Quick Connections server, while a main query still does.
-func TestNewQueryClientSkipsExternalConnectionsOnAutomationEditor(t *testing.T) {
+// Every chat surface mounts the owner's Quick Connections (D11 reversed, asks
+// #2068 and #2078) but the narrow Watchman chat (ask #2332), the codex half limited to the allowed tools (QC-02).
+func TestNewQueryClientMountsExternalConnectionsOnEveryChatSurface(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "claude"}}
 	dbPath := cfg.DBPath()
@@ -178,14 +176,14 @@ func TestNewQueryClientSkipsExternalConnectionsOnAutomationEditor(t *testing.T) 
 		client, cleanup, err := newQueryClient(cfg, dbPath, transport.Options{})
 		require.NoError(t, err)
 		defer cleanup()
-		c, ok := client.(*ai.Client)
-		require.True(t, ok, "claude provider must build *ai.Client, got %T", client)
+		c := claudeLeafClient(t, client) // a machine without the sandbox wraps it in the notice
 		return c.ExternalServersForTest()
 	}
 
-	assert.Empty(t, servers(tools.AutomationEditorSurface), "no external server on automation_editor")
-	assert.Len(t, servers("main"), 1, "main still mounts the owner's connections")
-	assert.Len(t, servers("target"), 1, "target still mounts the owner's connections")
+	for _, surface := range tools.AllChatSurfaces() {
+		assert.Len(t, servers(surface), 1, "%s mounts the owner's connections", surface)
+	}
+	assert.Empty(t, servers(tools.SurfaceWatchman), "the Watchman chat has only its three tools (ask #2332)")
 
 	// The codex client (board #594) follows the same rule, limited to the
 	// allowed tools (QC-02).
@@ -205,12 +203,12 @@ func TestNewQueryClientSkipsExternalConnectionsOnAutomationEditor(t *testing.T) 
 		}
 		return ""
 	}
-	assert.NotContains(t, override(tools.AutomationEditorSurface), `"trello"`, "no external server on automation_editor")
-	for _, surface := range []string{"main", "target"} {
+	for _, surface := range tools.AllChatSurfaces() {
 		got := override(surface)
 		assert.Contains(t, got, `"trello"={command="npx"`, surface)
 		assert.Contains(t, got, `enabled_tools=["list_boards"]`, surface)
 	}
+	assert.NotContains(t, override(tools.SurfaceWatchman), "trello")
 }
 
 // TestNewQueryClientExternalConnectionsMissingTableDegradesGracefully makes
@@ -237,8 +235,7 @@ func TestNewQueryClientExternalConnectionsMissingTableDegradesGracefully(t *test
 	require.NoError(t, err)
 	defer cleanup()
 
-	c, ok := client.(*ai.Client)
-	require.True(t, ok, "claude provider must build *ai.Client, got %T", client)
+	c := claudeLeafClient(t, client) // a machine without the sandbox wraps it in the notice
 	assert.Empty(t, c.ExternalServersForTest())
 }
 

@@ -703,8 +703,9 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 
 // cardResultKeys are the result_json keys the approval card shows (the
 // outcome link, "Task #N created", "Board X connected", the Confluence
-// version and the warning); nothing else leaves the Mac.
-var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning"}
+// version, the warning, and a built-in call's Allow always outcome — rule
+// saved or rule_error, #2595); nothing else leaves the Mac.
+var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error"}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
 // clipped to maxResultValueBytes (a longer url is dropped, never cut); nil

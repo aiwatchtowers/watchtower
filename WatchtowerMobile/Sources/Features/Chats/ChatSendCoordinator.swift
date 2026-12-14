@@ -1,3 +1,4 @@
+import ChatUI
 import ChatWire
 import Foundation
 import Observation
@@ -20,6 +21,9 @@ struct ChatDraft: Equatable {
     var routing: ChatRouting?
     /// A new chat's project; nil is none.
     var projectID: Int64?
+    /// The `client_key` of a send the engine may have taken, while the text and quotes are exactly that message (a
+    /// queued send that came back unanswered after the screen went): the next composer sends it under that key.
+    var clientKey: String?
 }
 
 /// The drafts of one hub's chats, kept in memory per conversation (0 is a new chat), so leaving a chat and coming
@@ -31,6 +35,13 @@ final class ChatDraftStore {
     /// Hears every conversation whose draft changed (the Tune sheet follows a draft a relaunch restores or an applied
     /// send settles while it is open).
     @ObservationIgnored var onChange: ((Int64) -> Void)?
+    /// The staged files of messages queued behind a running answer, by key (`freezeStagedFiles`).
+    private(set) var frozen: [String: FrozenFiles] = [:]
+
+    struct FrozenFiles: Equatable {
+        let conversation: Int64
+        var files: [ComposerAttachment]
+    }
 
     func draft(_ conversation: Int64) -> ChatDraft { drafts[conversation] ?? ChatDraft() }
 
@@ -77,6 +88,45 @@ final class ChatDraftStore {
         update(conversation) { draft in
             if let index = draft.attachments.firstIndex(where: { $0.id == id }) { draft.attachments[index].state = state }
         }
+        // A queued message's file uploads from its frozen set: its state is kept there for a refused send's return.
+        for (key, entry) in frozen {
+            if let index = entry.files.firstIndex(where: { $0.id == id }) { frozen[key]?.files[index].state = state }
+        }
+    }
+
+    // MARK: - Files of queued messages
+
+    /// A message queued behind a running answer takes the staged files with it: they leave the draft (its pills) and
+    /// wait under a key until its turn uploads them (`RelayChatClient`), or come back, or are dropped.
+    func freezeStagedFiles(conversation: Int64) -> ChatShellFiles? {
+        let files = draft(conversation).attachments
+        guard !files.isEmpty else { return nil }
+        let key = UUID().uuidString
+        frozen[key] = FrozenFiles(conversation: conversation, files: files)
+        clearAttachments(conversation: conversation)
+        return ChatShellFiles(key: key, names: files.map(\.name))
+    }
+
+    /// A queued message's files, for its turn.
+    func frozenFiles(_ key: String) -> [ComposerAttachment] {
+        frozen[key]?.files ?? []
+    }
+
+    /// The queued message came back to the field: its files go back ahead of the ones staged since.
+    func restoreFrozenFiles(_ key: String) {
+        guard let entry = frozen.removeValue(forKey: key) else { return }
+        update(entry.conversation) { $0.attachments = entry.files + $0.attachments }
+    }
+
+    /// The queued message was removed: its files go.
+    func discardFrozenFiles(_ key: String) {
+        guard let entry = frozen.removeValue(forKey: key) else { return }
+        entry.files.forEach { ChatAttachmentPrep.discard($0.file) }
+    }
+
+    /// The queued message's turn was applied: the hub holds its files.
+    func forgetFrozenFiles(_ key: String) {
+        frozen[key] = nil
     }
 
     func clearAttachments(conversation: Int64) {
@@ -99,6 +149,8 @@ typealias ChatWithdraw = @MainActor (String) async -> OutboxWithdrawal
 struct QueuedChatAction: Equatable, Sendable {
     let kind: ActionKind
     let params: [String: JSONValue]
+    /// The tower's word on the queued row (`received`: the hub has it, `ChatsCenter.stage(clientKey:)`).
+    var echoStatus: ActionStatus?
 }
 
 /// How one attachment reaches the hub: sealed once and sent, the same record again on a retry of a lost send. The
@@ -110,6 +162,8 @@ struct ChatUploads {
 }
 
 struct ChatUploadUnavailable: Error {}
+/// No linked phone, or a frozen hub: the ledger sends nothing, as the outbox does.
+struct ChatUploadNotLinked: Error {}
 
 /// The phone's uploads in flight (iPhone chat spec §4.5): the Kit's uploader keeps no ledger, so this keeps each
 /// upload's `Sealed` result until its echo arrives, and a retry of a lost send sends the same record again. The
@@ -119,6 +173,11 @@ actor ChatUploadLedger: ChatAttachmentAcking {
     private let directory: URL
     private var sealed: [String: ChatAttachmentUploader.Sealed] = [:]
     private var onEcho: (@Sendable (ChatAttachmentUploadPayload) async -> Void)?
+    /// The linked phone's id, stamped on every upload: the hub fails an upload without it as `device_not_linked`.
+    /// It moves with the outbox's (`HubSession.setLinkedDevice`): nil (unlinked, or a frozen hub) sends nothing.
+    private var deviceID: String?
+    /// Our relay's transport only queues a save; this pushes the queue (nil over iCloud, which sends a save itself).
+    private let sendNow: (@Sendable () async -> Void)?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "ChatUploadLedger")
 
     /// Where a hub's sealed uploads wait for their echo.
@@ -127,27 +186,42 @@ actor ChatUploadLedger: ChatAttachmentAcking {
             .appendingPathComponent(hubID, isDirectory: true)
     }
 
-    init(transport: SecureTransport, directory: URL) {
+    init(transport: SecureTransport, directory: URL, deviceID: String?, sendNow: (@Sendable () async -> Void)? = nil) {
         self.transport = transport
         self.directory = directory
+        self.deviceID = deviceID
+        self.sendNow = sendNow
     }
 
     func setEchoHandler(_ handler: @escaping @Sendable (ChatAttachmentUploadPayload) async -> Void) {
         onEcho = handler
     }
 
+    func setDeviceID(_ id: String?) {
+        deviceID = id
+    }
+
     /// Seals `file` the first time an upload id is seen, then sends the sealed record.
     func upload(_ payload: ChatAttachmentUploadPayload, file: URL) async throws {
+        guard let deviceID else { throw ChatUploadNotLinked() }
         let record: ChatAttachmentUploader.Sealed
         if let held = sealed[payload.uploadID] {
             record = held
         } else {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let target = directory.appendingPathComponent(payload.uploadID + ".sealed")
-            record = try await ChatAttachmentUploader.seal(payload, file: file, sealedFile: target, transport: transport)
+            let stamped = ChatAttachmentUploadPayload(
+                uploadID: payload.uploadID, conversationID: payload.conversationID, name: payload.name, mime: payload.mime,
+                size: payload.size, deviceID: deviceID, hubID: payload.hubID
+            )
+            record = try await ChatAttachmentUploader.seal(stamped, file: file, sealedFile: target, transport: transport)
             sealed[payload.uploadID] = record
         }
+        // The seal awaited: a freeze meanwhile sends nothing either.
+        guard self.deviceID != nil else { throw ChatUploadNotLinked() }
         try await ChatAttachmentUploader.send(record, transport: transport)
+        // Not awaited, as the workbench ledger's: the send waits for the echo, not for the push.
+        if let sendNow { Task { await sendNow() } }
     }
 
     /// Whether an upload still waits for its echo (tests).
@@ -171,14 +245,18 @@ actor ChatUploadLedger: ChatAttachmentAcking {
 @MainActor
 @Observable
 final class ChatSendCoordinator {
-    /// A send on its way, shown as the owner's pending bubble.
+    /// A send on its way: it holds Send (`ChatsCenter.hold`) and gives the provisional bubble its stage
+    /// (`ChatsCenter.stage(clientKey:)`).
     struct PendingTurn: Equatable {
         let conversationID: Int64
         let mode: ChatTurnMode
         /// The owner's text as sent (empty for a regenerate).
         let text: String
         let attachments: [String]
-        /// Set once the `chat_turn` echo is applied: the bubble stops dimming until the feed has the message.
+        /// The composer's client key of the send (the provisional bubble's, `ChatsCenter.stage(clientKey:)`).
+        var clientKey: String?
+        /// Set once the `chat_turn` echo is applied: the send is in, and its bubble (still dimmed) reads "picked up"
+        /// until the feed has the message.
         var userMessageID: Int64?
         /// The patience ran out but the action could not be taken back (the hub may have it): the bubble says it
         /// waits for the hub, and the echo settles it whenever it comes.
@@ -210,6 +288,10 @@ final class ChatSendCoordinator {
         var restoresDraft = true
         /// An Inbox Tune send: the turn goes as `tune_turn` (its conversation exists already), kept like any send.
         var tune = false
+        /// A message queued behind a running answer: its files were frozen out of the draft and its text left the
+        /// field when it was queued, so an applied turn neither clears the staged files (the pills now are newer ones)
+        /// nor settles the kept draft (what it holds now was typed or returned since).
+        var queued = false
     }
 
     /// How one send ended.
@@ -314,7 +396,9 @@ final class ChatSendCoordinator {
         keep(record)
         var conversation = request.conversationID
         let names = request.attachments.map(\.name)
-        pending[conversation] = PendingTurn(conversationID: conversation, mode: request.mode, text: request.text, attachments: names)
+        pending[conversation] = PendingTurn(
+            conversationID: conversation, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+        )
         if conversation == 0 {
             let created: Int64
             switch await create(request, record: &record) {
@@ -322,7 +406,9 @@ final class ChatSendCoordinator {
             case let .failure(refusal): return refusal.lost ? .lost : .refused(refusal.reason, refusal.message)
             }
             pending[0] = nil
-            pending[created] = PendingTurn(conversationID: created, mode: request.mode, text: request.text, attachments: names)
+            pending[created] = PendingTurn(
+                conversationID: created, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+            )
             drafts.move(from: 0, to: created)
             self.created[clientKey] = created
             conversation = created
@@ -337,7 +423,10 @@ final class ChatSendCoordinator {
         }
         let echo: Echo
         if request.tune {
-            echo = await run(TuneTurnParams(conversationID: conversation, text: request.text, clientKey: clientKey), record: &record, \.turnActionID)
+            let turn = TuneTurnParams(
+                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded
+            )
+            echo = await run(turn, record: &record, \.turnActionID)
         } else {
             let turn = ChatTurnParams(
                 conversationID: conversation, mode: request.mode, messageID: request.messageID, text: request.text,
@@ -349,7 +438,7 @@ final class ChatSendCoordinator {
         case let .applied(result):
             forget(record)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
-            if !request.attachments.isEmpty { drafts.clearAttachments(conversation: conversation) }
+            if !request.attachments.isEmpty, !request.queued { drafts.clearAttachments(conversation: conversation) }
             if case let .integer(id)? = result?["user_message_id"] {
                 pending[conversation]?.userMessageID = id
             } else {
@@ -357,7 +446,7 @@ final class ChatSendCoordinator {
             }
             // A composer that keeps its own draft settles its field itself; once its screen closed, the kept copy of
             // what it sent (never a fixed answer's, which carries no draft) is settled here.
-            if !request.restoresDraft, let sent = request.draft, !ownsDraft(conversation, clientKey) {
+            if !request.restoresDraft, !request.queued, let sent = request.draft, !ownsDraft(conversation, clientKey) {
                 drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
             }
             return .applied(conversationID: conversation, result: result)
@@ -383,7 +472,7 @@ final class ChatSendCoordinator {
     /// One chat action that is not a turn (a new chat, Stop, a read mark, a row action, a picker): queued, then its
     /// echo awaited with the same patience as a turn. Nothing is kept across a kill: none of these carries the
     /// owner's text.
-    func request<P: ActionParams>(_ params: P) async -> Echo {
+    func request<P: ActionParams>(_ params: P, entity: String? = nil) async -> Echo {
         requestsInFlight += 1
         var record = ChatOutgoingSend.untracked
         defer {
@@ -391,7 +480,7 @@ final class ChatSendCoordinator {
             if let id = record.turnActionID { early[id] = nil }
             if sendsInFlight == 0, requestsInFlight == 0 { early.removeAll() }
         }
-        return await run(params, record: &record, \.turnActionID, keeps: false)
+        return await run(params, entity: entity, record: &record, \.turnActionID, keeps: false)
     }
 
     /// One file to the hub (`chat_attachment`): sent, then its echo awaited. The plaintext goes once the hub holds
@@ -406,6 +495,19 @@ final class ChatSendCoordinator {
         let echo = await waitForUpload(payload.uploadID)
         if echo?.status == .applied { ChatAttachmentPrep.discard(file) }
         return echo
+    }
+
+    /// One sealed file from `ChatUI`'s composer (`.attach(.sealedUpload)`) as a chat answers it: the main chat's and
+    /// the Watchman chat's client both send it here.
+    func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
+        let payload = ChatAttachmentUploadPayload(
+            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
+        )
+        guard let echo = await self.upload(payload, file: upload.file) else {
+            return .refused(code: "unreachable", message: Self.couldNotSend)
+        }
+        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
+        return .refused(code: "invalid", message: echo.errorMessage ?? Self.couldNotSend)
     }
 
     /// An applied echo of a chat action. Only the kinds a send waits for are kept for a waiter still on its way.
@@ -463,7 +565,7 @@ final class ChatSendCoordinator {
                 guard pending[record.conversationID] == nil else { continue }
                 pending[record.conversationID] = PendingTurn(
                     conversationID: record.conversationID, mode: ChatTurnMode(rawValue: record.mode) ?? .send, text: record.text,
-                    attachments: record.files.map(\.name), isRecovered: true
+                    attachments: record.files.map(\.name), clientKey: record.clientKey, isRecovered: true
                 )
                 waitRecovered(turn, conversation: record.conversationID)
                 continue
@@ -542,11 +644,15 @@ final class ChatSendCoordinator {
 
     /// Queues `params`, notes its action id in the kept send, then waits for the echo.
     private func run<P: ActionParams>(
-        _ params: P, record: inout ChatOutgoingSend, _ slot: WritableKeyPath<ChatOutgoingSend, String?>, keeps: Bool = true
+        _ params: P,
+        entity: String? = nil,
+        record: inout ChatOutgoingSend,
+        _ slot: WritableKeyPath<ChatOutgoingSend, String?>,
+        keeps: Bool = true
     ) async -> Echo {
         let id: String
         do {
-            id = try await sender(params)
+            id = try await sender(params, entity: entity)
         } catch {
             Self.logger.warning("chat action not queued: \(String(describing: type(of: error)), privacy: .public)")
             return .failed(ChatActionFailure(reason: nil, message: Self.couldNotSend))

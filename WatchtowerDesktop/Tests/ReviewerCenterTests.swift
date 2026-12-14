@@ -329,7 +329,7 @@ final class ReviewerCenterTests: XCTestCase {
         XCTAssertFalse(ReviewerAnswerActions.offers(reply, isLive: false))
         XCTAssertNil(ai.calls.first?.readFolder, "never --read-folder (owner, ask #611)")
         XCTAssertEqual(ai.calls.first?.readFolderRoundID, 7, "--read-folder-round = the open round")
-        XCTAssertNil(ai.calls.first?.toolMode, "draft-only (AGENT-04)")
+        XCTAssertNil(ai.calls.first?.toolMode, "a folder turn on a provider with no known chat gate sends no tool mode")
     }
 
     // MARK: - Context

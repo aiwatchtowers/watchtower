@@ -58,8 +58,8 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, own
 		}
 	}
 	head = append(head, TurnBlock(folder, withTools))
-	// A Tune chat mounts no chat-history read (tools.chatHistorySurfaces):
-	// the omitted line stays bare (chat.md:468).
+	// A Tune chat's history is isolated (tools.boundConversation refuses
+	// the chat-history reads there): the omitted line stays bare (chat.md:468).
 	replay := chat.BuildEmbeddedReplay(rows, text, false)
 	return system, strings.Join(head, "\n\n") + "\n\n" + replay + text, nil
 }

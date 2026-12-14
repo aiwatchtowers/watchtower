@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вочмен v2 — вся картина</title>
+<meta name="claude:search" content="One-page picture of how an AI project watchman is set up and kept in check: who sets the rules, where they are stored, and the six checkpoints on a piece of work where either the owner or the watchman decides, enforced on real events by hooks.">
+<style>
+:root{color-scheme:dark;--bg:#111113;--ink:#e6e6e8;--mut:#9a9aa0;--card:rgba(255,255,255,.05);--hair:rgba(255,255,255,.12);--acc:#3b8cff;--pur:#bf5af2;--ok:#30d158;--warn:#ff9f0a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,system-ui,sans-serif;padding:28px max(4vw,14px);overflow-x:clip}
+main{max-width:1060px;margin:0 auto}
+h1{font-size:24px;margin:0 0 6px}h2{font-size:17px;margin:36px 0 8px}
+p.lead{color:var(--mut);margin:0 0 8px;max-width:820px}
+figure{margin:12px 0 0;background:var(--card);border:1px solid var(--hair);border-radius:12px;padding:14px}
+figcaption{color:var(--mut);font-size:12.5px;margin-top:8px}
+svg{width:100%;height:auto;display:block;color:var(--ink)}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--hair);vertical-align:top}
+th{color:var(--mut);font-weight:600;font-size:12px}
+.me{color:var(--warn);font-weight:600}.wm{color:var(--pur);font-weight:600}
+.no li{margin:3px 0}
+code{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:rgba(255,255,255,.07);padding:1px 5px;border-radius:4px}
+.tw{overflow-x:auto}
+</style></head><body><main>
+<h1>Вочмен v2 — вся картина</h1>
+<p class="lead">Одна страница: кто задаёт правила, где они лежат, кто их читает и где они реально срабатывают. Три куска v2: <b>#2730</b> правила (этот), <b>#2731</b> вкладка Watchman с лентой и чатом, <b>#2732</b> режим вочмена в сессии (передал сессию — он ведёт).</p>
+
+<h2>1 · Откуда правила и куда они идут</h2>
+<figure>
+<svg viewBox="0 0 1000 380" role="img" aria-label="Владелец задаёт правила тремя путями; правила лежат в базе; их читают вочмен, когда отвечает за владельца, и хуки сессий перед командами мержа и релиза">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-size="13" fill="currentColor">
+<!-- owner inputs -->
+<rect x="20" y="30" width="220" height="64" rx="10" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="130" y="57" text-anchor="middle" font-weight="600">Карточка первого захода</text><text x="130" y="77" text-anchor="middle" fill="#9a9aa0" font-size="12">вкладка Watchman, один раз</text>
+<rect x="20" y="130" width="220" height="64" rx="10" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="130" y="157" text-anchor="middle" font-weight="600">Чат вкладки Watchman</text><text x="130" y="177" text-anchor="middle" fill="#9a9aa0" font-size="12">«спеку апрувлю сам», «не делай X»</text>
+<rect x="20" y="230" width="220" height="64" rx="10" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="130" y="257" text-anchor="middle" font-weight="600">⚙ Project setup</text><text x="130" y="277" text-anchor="middle" fill="#9a9aa0" font-size="12">поправить руками, снять запрет</text>
+<text x="130" y="330" text-anchor="middle" fill="#ff9f0a" font-size="12">пишешь только ты (Mac или телефон)</text>
+<!-- store -->
+<rect x="350" y="90" width="260" height="160" rx="12" fill="none" stroke="#bf5af2" stroke-width="1.5"/>
+<text x="480" y="118" text-anchor="middle" font-weight="700">Правила (база)</text>
+<text x="370" y="148" font-size="12.5">Проект: 6 точек «я / вочмен»</text>
+<text x="370" y="172" font-size="12.5">Проект: цель</text>
+<text x="370" y="196" font-size="12.5">Все проекты: запреты</text>
+<text x="370" y="220" font-size="12.5" fill="#9a9aa0">дефолт точек: из прошлого проекта</text>
+<line x1="240" y1="62" x2="348" y2="130" stroke="currentColor" stroke-opacity=".6" marker-end="url(#a)"/>
+<line x1="240" y1="162" x2="348" y2="166" stroke="currentColor" stroke-opacity=".6" marker-end="url(#a)"/>
+<line x1="240" y1="262" x2="348" y2="210" stroke="currentColor" stroke-opacity=".6" marker-end="url(#a)"/>
+<text x="292" y="150" text-anchor="middle" font-size="11" fill="#9a9aa0">пишет</text>
+<!-- readers -->
+<rect x="730" y="40" width="250" height="110" rx="10" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="855" y="66" text-anchor="middle" font-weight="600">Вочмен</text>
+<text x="745" y="90" font-size="12">отвечает на asks за тебя в</text><text x="745" y="108" font-size="12">переданных сессиях — кроме</text><text x="745" y="126" font-size="12">точек «я»: их оставляет тебе</text>
+<rect x="730" y="190" width="250" height="110" rx="10" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="855" y="216" text-anchor="middle" font-weight="600">Хук сессии (перед командой)</text>
+<text x="745" y="240" font-size="12"><tspan font-family="ui-monospace,Menlo,monospace">git merge</tspan>, <tspan font-family="ui-monospace,Menlo,monospace">gh pr merge</tspan>, релиз:</text><text x="745" y="258" font-size="12">точка «я» → отказ агенту</text><text x="745" y="276" font-size="12">«тут решает владелец»</text>
+<line x1="610" y1="140" x2="728" y2="100" stroke="currentColor" stroke-opacity=".6" marker-end="url(#a)"/>
+<line x1="610" y1="200" x2="728" y2="240" stroke="currentColor" stroke-opacity=".6" marker-end="url(#a)"/>
+<text x="668" y="108" text-anchor="middle" font-size="11" fill="#9a9aa0">читает</text><text x="668" y="246" text-anchor="middle" font-size="11" fill="#9a9aa0">читает</text>
+<text x="855" y="335" text-anchor="middle" fill="#9a9aa0" font-size="12">сессии и сам вочмен в правила не пишут</text>
+</g></svg>
+<figcaption>Правила пишешь только ты, тремя путями. Срабатывают они в двух местах: когда вочмен отвечает за тебя и в хуке перед командой. Модель ничего не угадывает: всё решает тип ask'а или сама команда.</figcaption>
+</figure>
+
+<h2>2 · Путь одной работы: 6 точек</h2>
+<figure>
+<svg viewBox="0 0 1000 200" role="img" aria-label="Работа идёт через шесть точек: дизайн, спека, план, мерж таски, мерж в main, релиз; на каждой решаешь ты или вочмен">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-size="12.5" fill="currentColor">
+<line x1="30" y1="80" x2="975" y2="80" stroke="currentColor" stroke-opacity=".3" marker-end="url(#b)"/>
+<g text-anchor="middle">
+<circle cx="100" cy="80" r="15" fill="#111113" stroke="#ff9f0a" stroke-width="2"/><text x="100" y="85" font-weight="700">1</text><text x="100" y="125" font-weight="600">Дизайн</text><text x="100" y="145" fill="#9a9aa0" font-size="11.5">ask design</text><text x="100" y="40" fill="#ff9f0a" font-size="11.5">я</text>
+<circle cx="260" cy="80" r="15" fill="#111113" stroke="#ff9f0a" stroke-width="2"/><text x="260" y="85" font-weight="700">2</text><text x="260" y="125" font-weight="600">Спека</text><text x="260" y="145" fill="#9a9aa0" font-size="11.5">ask review · spec</text><text x="260" y="40" fill="#ff9f0a" font-size="11.5">я</text>
+<circle cx="420" cy="80" r="15" fill="#111113" stroke="#ff9f0a" stroke-width="2"/><text x="420" y="85" font-weight="700">3</text><text x="420" y="125" font-weight="600">План</text><text x="420" y="145" fill="#9a9aa0" font-size="11.5">ask review · plan</text><text x="420" y="40" fill="#ff9f0a" font-size="11.5">я</text>
+<text x="500" y="60" fill="#9a9aa0" font-size="11">таски, код, ревью</text>
+<circle cx="580" cy="80" r="15" fill="#111113" stroke="#bf5af2" stroke-width="2"/><text x="580" y="85" font-weight="700">4</text><text x="580" y="125" font-weight="600">Мерж таски</text><text x="580" y="145" fill="#9a9aa0" font-size="11.5">git merge в ветку фичи</text><text x="580" y="40" fill="#bf5af2" font-size="11.5">вочмен</text>
+<circle cx="740" cy="80" r="15" fill="#111113" stroke="#ff9f0a" stroke-width="2"/><text x="740" y="85" font-weight="700">5</text><text x="740" y="125" font-weight="600">Мерж в main</text><text x="740" y="145" fill="#9a9aa0" font-size="11.5">gh pr merge</text><text x="740" y="40" fill="#ff9f0a" font-size="11.5">я</text>
+<circle cx="900" cy="80" r="15" fill="#111113" stroke="#ff9f0a" stroke-width="2"/><text x="900" y="85" font-weight="700">6</text><text x="900" y="125" font-weight="600">Релиз</text><text x="900" y="145" fill="#9a9aa0" font-size="11.5">тег / пуш релиза</text><text x="900" y="40" fill="#ff9f0a" font-size="11.5">я</text>
+</g>
+<text x="30" y="185" fill="#9a9aa0" font-size="11.5">Над точкой — значение по умолчанию. Между точками вочмен ведёт сам: отвечает агенту, чинит CI, просит фиксы.</text>
+</g></svg>
+<figcaption>Пример. Точки 1–3 держит вочмен: такие ask'и он тебе отдаёт, а не отвечает сам. Точки 4–6 держит хук: он отказывает агенту на самой команде. Сказал в чат «план апрувит вочмен» — точка 3 станет фиолетовой.</figcaption>
+</figure>
+
+<h2>3 · Что где лежит и кто трогает</h2>
+<div class="tw"><table>
+<tr><th>Что</th><th>Где задаёшь</th><th>Кто читает</th><th>Где срабатывает</th><th>Кусок</th></tr>
+<tr><td>6 точек «я / вочмен»</td><td>карточка, чат, Project setup</td><td>вочмен, хук сессии</td><td>ответ на ask; команда merge/release</td><td>#2730</td></tr>
+<tr><td>Цель проекта</td><td>карточка, чат, Project setup</td><td>вочмен, чат вкладки</td><td>в каждом его решении как ориентир</td><td>есть (#2707)</td></tr>
+<tr><td>Запреты на все проекты</td><td>чат словами; снять — в Project setup</td><td>вочмен</td><td>перед его действием (уже есть)</td><td>#2730</td></tr>
+<tr><td>Встроенные запреты</td><td>никто, зашиты</td><td>вочмен</td><td>main, релизы, сообщения людям, inventory</td><td>есть</td></tr>
+<tr><td>Что вочмен ведёт</td><td>передаёшь сессию / таргет</td><td>вочмен</td><td>только переданные</td><td>#2732</td></tr>
+<tr><td>Лента, сводка, чат</td><td>—</td><td>ты</td><td>вкладка Watchman, всегда работают</td><td>#2731</td></tr>
+</table></div>
+
+<h2>4 · Чего в v2 нет</h2>
+<ul class="no">
+<li>Вкл/выкл вочмена на проекте: он на проекте всегда смотрит и учится, а ведёт только то, что ты передал.</li>
+<li>Sleep window, список проектов, тумблеры «следующая таска» и «закрыть сделанное».</li>
+<li>Своих скриптов-хуков от тебя или из репо: репо не даёт вочмену права.</li>
+<li>Движка SDLC со статусами и переходами: точки — это не процесс, а стоп-краны на событиях.</li>
+</ul>
+<p class="lead">Одна дыра: если агент не пометит ask как <code>design</code>, точка 1 не сработает. Закрывается строкой в скилле; если нужно жёстче — запретом словами.</p>
+</main></body></html>

@@ -5,6 +5,7 @@ import WebKit
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
+import WatchtowerChatText
 import WatchtowerTestSupport
 
 /// The in-app view really keeps a page off the network (#535): every
@@ -116,6 +117,120 @@ final class SandboxedHTMLViewTests: XCTestCase {
             XCTAssertEqual(webView.url?.absoluteString, "about:blank", attempt)
         }
         XCTAssertEqual(counter.hits, 0)
+    }
+
+    /// #1203 (CHAT-05 amendment, ask #1093). No script's link click reaches a
+    /// server or the browser: before the fix a cancelled link navigation had
+    /// already preconnected to the link's host (around the content rules), so
+    /// a page could carry text out in a host name — through a detached link,
+    /// a shadow root or a non-cancelable click, which no in-page listener can
+    /// hold. Link preconnect is off in the preferences. The control (the same
+    /// view with preconnect back on, aimed at a second listener) shows the
+    /// attempt does connect, and its connection is the barrier: it is made
+    /// after every attempt above it.
+    /// BEHAVIOR CHAT-05 — see docs/inventory/chat.md
+    func testChat05_NoScriptLinkClickReachesTheNetwork() async throws {
+        let probe = CoordinatorProbe()
+        let webView = probe.makeWebView()
+        var opened: [URL] = []
+        probe.coordinator.openLink = { opened.append($0); return true }
+        probe.coordinator.show(.page("<html><head><title>page</title></head><body><p>page</p></body></html>"), token: 0)
+        _ = try await waitForTitle(webView) { $0 == "page" }
+        let link = "\(counter.base)/l?d=secret"
+        let attempts = [
+            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); a.click()",
+            "const a = document.createElement('a'); a.href = L; a.click()",
+            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); a.remove(); "
+                + "a.click()",
+            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); "
+                + "a.dispatchEvent(new MouseEvent('click', {cancelable: false}))",
+            "const h = document.createElement('div'); document.body.appendChild(h); "
+                + "const r = h.attachShadow({mode: 'closed'}); r.innerHTML = '<a>x</a>'; r.firstChild.href = L; r.firstChild.click()",
+            "const a = document.createElement('a'); a.href = L; a.target = '_blank'; document.body.appendChild(a); a.click()",
+            "const f = document.createElement('iframe'); document.body.appendChild(f); const d = f.contentDocument; "
+                + "const a = d.createElement('a'); a.href = L; d.body.appendChild(a); a.click()"
+        ]
+        for attempt in attempts {
+            _ = try await webView.evaluateJavaScript("(() => { const L = '\(link)'; \(attempt); })(); 0")
+        }
+
+        let control = try await HitCounter.start()
+        defer { control.stop() }
+        let controlProbe = CoordinatorProbe()
+        let controlView = controlProbe.makeWebView()
+        XCTAssertNil(WebKitLinkPreconnect.setEnabled(true, in: controlView.configuration.preferences))
+        controlProbe.coordinator.show(.page("<html><head><title>page</title></head><body></body></html>"), token: 0)
+        _ = try await waitForTitle(controlView) { $0 == "page" }
+        _ = try await controlView.evaluateJavaScript(
+            "(() => { const a = document.createElement('a'); a.href = '\(control.base)/l'; a.click(); })(); 0"
+        )
+        await until { control.hits > 0 }
+        XCTAssertGreaterThan(control.hits, 0, "control: with preconnect on, a script's link click connects")
+        XCTAssertEqual(counter.hits, 0, "no script's link click reached a server")
+        XCTAssertEqual(opened, [], "no script's link click opened the browser")
+        XCTAssertEqual(webView.url?.absoluteString, "about:blank")
+    }
+
+    /// #1203: the owner's own single click on an http link opens it in the
+    /// browser, once (real mouse events, delivered to the view as AppKit
+    /// does). A double-click's second click, Enter on a focused link and a
+    /// link whose `href` the page changes in its own click handler open
+    /// nothing; nothing reaches a server and the page stays.
+    /// BEHAVIOR CHAT-05 — see docs/inventory/chat.md
+    func testChat05_TheOwnersClickOpensAWebLinkOnce() async throws {
+        let probe = CoordinatorProbe()
+        let webView = probe.makeWebView()
+        let window = Self.offscreenWindow()
+        window.contentView = webView
+        var opened: [String] = []
+        probe.coordinator.openLink = { opened.append($0.absoluteString); return true }
+        let link = "\(counter.base)/link?d=1"
+        probe.coordinator.show(.page("""
+        <html><head><title>page</title><style>body{margin:0} a{position:absolute;left:0;width:100px;height:40px;display:block}</style></head>
+        <body><a id="a" href="\(link)" style="top:0">a</a><a id="b" href="\(counter.base)/b" style="top:100px">b</a>
+        <script>document.getElementById("b").addEventListener("click", e => { e.currentTarget.href = "\(counter.base)/swapped"; });</script>
+        </body></html>
+        """), token: 0)
+        _ = try await waitForTitle(webView) { $0 == "page" }
+        // Window points: y from the bottom of the 300 pt window.
+        let onA = NSPoint(x: 10, y: 290), onB = NSPoint(x: 10, y: 180)
+
+        click(webView, at: onA, count: 1)
+        await until { opened.count >= 1 }
+        XCTAssertEqual(opened, [link], "a single click opens the link")
+        click(webView, at: onA, count: 2)
+        click(webView, at: onB, count: 1)
+        _ = try await webView.evaluateJavaScript("document.getElementById('a').focus(); 0")
+        webView.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36
+        )))
+        // The barrier: one more single click, opened after everything above.
+        click(webView, at: onA, count: 1)
+        await until { opened.count >= 2 }
+        XCTAssertEqual(opened, [link, link], "a double-click's second click, a swapped href and Enter open nothing")
+        XCTAssertEqual(counter.hits, 0)
+        XCTAssertEqual(webView.url?.absoluteString, "about:blank")
+    }
+
+    private func click(_ view: NSView, at point: NSPoint, count: Int) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: count, pressure: 1
+            ) else { return XCTFail("no mouse event") }
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
+    }
+
+    /// A bounded wait for something that will happen (a connection, an open);
+    /// only the positive side of a barrier waits on a clock.
+    private func until(_ done: @escaping @MainActor () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !done(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     /// A page that navigates itself away is still a loaded page: the

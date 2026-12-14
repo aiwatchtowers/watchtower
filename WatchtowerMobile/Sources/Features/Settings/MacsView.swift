@@ -44,7 +44,7 @@ struct MacsView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             list(env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: context.date))
         }
-        .navigationTitle("Towers")
+        .pushedTitle("Towers")
         .navigationDestination(isPresented: $showsSubscription) { RelaySubscriptionView() }
         .toolbar {
             if linking.links.count > 1 {

@@ -46,7 +46,8 @@ func TestHeartbeatCarriesTheRecordingsCapability(t *testing.T) {
 // TestHeartbeatCarriesTheInboxCapability: "on" while the Inbox is
 // published, "policy_off" with the reason "policy" under workbench_only, a
 // change restamps at once, and no Inbox fact leaves the key out (an older
-// hub).
+// hub). A published Inbox takes Allow always (builtin_always, #2595); one
+// off under the policy does not advertise it.
 func TestHeartbeatCarriesTheInboxCapability(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	var on atomic.Bool
@@ -54,7 +55,7 @@ func TestHeartbeatCarriesTheInboxCapability(t *testing.T) {
 	f := heartbeatFacts(func() time.Time { return now }, nil)
 	f.Inbox = on.Load
 	src := HeartbeatSource(f)
-	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"inbox":"on"}`)) {
+	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"builtin_always":"on","inbox":"on"}`)) {
 		t.Fatalf("payload %s", p)
 	}
 	on.Store(false)
@@ -123,13 +124,13 @@ func TestHeartbeatCarriesTheChatCapability(t *testing.T) {
 	f.Chat = func() (bool, string) { return on, reason }
 	src := HeartbeatSource(f)
 	if c := capabilitiesOf(t, onlyItem(t, src).Payload); c == nil || c.Chat != "on" || c.ChatReason != "" ||
-		c.ChatActions != wire.ChatActionsRetryDismiss {
+		c.ChatActions != wire.ChatActionsRetryDismiss || c.BuiltinAlways != wire.BuiltinAlwaysOn {
 		t.Fatalf("capabilities = %+v", c)
 	}
 	on, reason = false, wire.ChatOffRunnerDown
 	now = now.Add(time.Second)
 	if c := capabilitiesOf(t, onlyItem(t, src).Payload); c == nil || c.Chat != "off" || c.ChatReason != wire.ChatOffRunnerDown ||
-		c.ChatActions != "" {
+		c.ChatActions != "" || c.BuiltinAlways != "" {
 		t.Fatalf("capabilities = %+v", c)
 	}
 }

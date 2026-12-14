@@ -18,8 +18,8 @@ final class AppState {
     /// `AppState()` instances.
     static let shared = AppState()
     var selectedDestination: SidebarDestination = .home
-    /// The ⌘/ chat popup over the current tab (in-app help).
-    var isHelpChatShown = false
+    var isHelpChatShown = false // the ⌘/ chat popup over the current tab (in-app help)
+    var welcomeTour = WelcomeTourState() // the welcome tour over the main screen (`AppState+WelcomeTour.swift`)
 
     /// Which feature ids are currently disabled — drives sidebar visibility,
     /// navigation fallback, and the Dashboard banner. Populated by the
@@ -69,9 +69,9 @@ final class AppState {
     /// `homeEnvironmentOverride` and `homeDefaultsOverride`, set before first
     /// use, replace the live environment and `.standard` in tests.
     @ObservationIgnored private(set) lazy var homeCenter = HomeCenter(
-        readiness: readinessCenter,
-        environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
-        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard)
+        readiness: readinessCenter, environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
+        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
+        switchStore: HomeSwitchStore(defaults: homeDefaultsOverride ?? .standard)
     )
     @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 
@@ -416,7 +416,7 @@ final class AppState {
     /// The Analytics pane's `agents report` runs and Turn On (#298), and its coach (#1120).
     private(set) var agentAnalyticsCenter: AgentAnalyticsCenter?
     private(set) var coachCenter: CoachCenter?
-    /// Settings → Profile → Watchman (#1823), and the Inbox's Watchman entry (the morning journal).
+    /// Watchman: arming and Project setup (#1823, #2730), and the Inbox's Watchman entry (the morning journal).
     private(set) var watchmanCenter: WatchmanCenter?
     private(set) var watchmanJournal: WatchmanJournalViewModel?
     /// Which workbench session the owner is in (owner asks v2, Part 2),
@@ -1087,10 +1087,10 @@ final class AppState {
     /// One of the Add account sheets is up: the feature suggestion waits for it.
     var isAddingAccount = false
 
-    /// The offer shows over the main window once no Add account sheet is
-    /// up; it closes only through its own buttons.
+    /// The offer shows over the main window once no Add account sheet (or welcome
+    /// tour) is up; it closes only through its own buttons.
     var showsFeatureSuggestion: Bool {
-        !featureSuggestion.isEmpty && !isAddingAccount
+        !featureSuggestion.isEmpty && !isAddingAccount && !isWelcomeTourShown
     }
 
     /// Waits for the account view models' own daemon restarts (an Add or
@@ -1589,7 +1589,7 @@ final class AppState {
         if watchmanCenter == nil { watchmanCenter = WatchmanCenter(runner: ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()) }
         workbenchesViewModel?.watchman = watchmanCenter
         wireWatchmanSheets(dbPool: manager.dbPool)
-        watchmanJournal = WatchmanJournalViewModel(pool: manager.dbPool, actions: watchmanJournalActions())
+        watchmanJournal = makeWatchmanJournal(pool: manager.dbPool)
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)
@@ -1603,10 +1603,10 @@ final class AppState {
         ensureChatClient(manager)
     }
 
-    /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount
-    /// the Calendar tab on a test pool (`HomeLinkTests`).
-    func initCalendar(dbPool: DatabasePool) {
-        calendarViewModel = CalendarViewModel(dbPool: dbPool)
+    /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount the Calendar
+    /// tab on a test pool (`HomeLinkTests`) with its own `defaults` (the reconnect popup).
+    func initCalendar(dbPool: DatabasePool, defaults: UserDefaults = .standard) {
+        calendarViewModel = CalendarViewModel(dbPool: dbPool, defaults: defaults)
     }
 
     private func initDayPlan(dbPool: DatabasePool) {
@@ -1780,22 +1780,22 @@ final class AppState {
         reactionDictionaryViewModel = vm
     }
 
-    /// `readsFromTower`: the app's Inbox reads the tower (`attachTowerInbox`).
-    func initActionStrip(dbPool: DatabasePool, cliRunner: (any CLIRunnerProtocol)? = nil, readsFromTower: Bool = false) {
-        // A decision on an automation run's proposal wakes the daemon's
-        // automations loop (spec §7.4); the runner resolves per call, like
-        // the feed's own.
+    func initActionStrip(
+        dbPool: DatabasePool,
+        cliRunner: (any CLIRunnerProtocol)? = nil,
+        defaults: UserDefaults = .standard,
+        readsFromTower: Bool = false
+    ) {
         let runner = InstalledCLIRunner()
         let controls = RecipeCustomTrackControls(
             cli: AutomationsCLI(runner: runner),
             direct: DirectCustomTrackControls(tower: screenTower, scanService: TrackScanService(runner: runner)))
         customTrackControls = controls
-        let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner) {
+        let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner, defaults: defaults) {
             guard let runner = ProcessCLIRunner.makeDefault() else { throw CLIRunnerError.binaryNotFound }
             try await AutomationsCLI(runner: runner).wake()
         }
-        // The badge counts the rows this read lists, and the daemon's writes
-        // to them never fire the counts VM's observation; resolved at call time.
+        // Daemon writes do not fire the counts VM's observation.
         vm.onFeedRefreshed = { [weak self] in
             await self?.sidebarCountsViewModel?.refresh()
         }
@@ -1826,7 +1826,7 @@ final class AppState {
         vm.attachmentStore = WorkchatAttachmentStore(root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
             .appendingPathComponent("workchat-attachments", isDirectory: true))
         vm.tower = screenTower
-        wireAskExplain(vm.asks, hasCLI: cliRunner != nil)
+        wireWorkbenchChats(vm, hasCLI: cliRunner != nil)
         vm.readDefaultAgent = { ConfigService.readWorkbenchDefaultAgent() } // Settings → Workbench → Default agent (#399, D1)
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }
@@ -1851,7 +1851,7 @@ final class AppState {
         let reports = SessionReportCenter(runner: cliRunner ?? UnresolvedCLIRunner())
         reports.isTabOnScreen = { [weak vm] in vm?.isTabOnScreen() ?? false }
         reports.watchedWorkbenchID = { [weak vm] in vm?.selectedWorkbenchID }
-        reports.agentState = { [weak agentStates] id in agentStates?.statuses[id]?.state }
+        reports.agentState = { [weak agentStates] id in agentStates?.displayStatuses[id]?.state }
         vm.sessionReports = reports
         vm.watchman = watchmanCenter
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)

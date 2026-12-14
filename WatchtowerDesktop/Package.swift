@@ -153,6 +153,8 @@ let package = Package(
                 .process("Resources"),
                 // POC (code viewer): Monaco host page + build (scripts/fetch-monaco.sh).
                 .copy("CodeEditorWeb"),
+                // The welcome tour: its page (index.html) and data (data/*.json).
+                .copy("WelcomeTourWeb"),
             ]
         ),
         .target(

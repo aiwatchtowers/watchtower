@@ -64,6 +64,35 @@ final class WorkbenchesViewModelBoardColumnsTests: XCTestCase {
         XCTAssertNil(vm.columnsError)
     }
 
+    /// Project setup's rows (#2731 §4.3): read from the stored definition —
+    /// a Dismissed column the Kanban does not show is there — and a row
+    /// dropped on another of its status takes its place in one save.
+    func testProjectSetupRowsAndTheirDragOrder() async throws {
+        let (pid, spec, code, gone) = try await pool.write { db -> (Int64, Int64, Int64, Int64) in
+            let pid = try TestDatabase.insertWorkbench(db)
+            return (pid,
+                    try Self.insertColumn(db, projectID: pid, status: "in_progress", title: "Spec", position: 0),
+                    try Self.insertColumn(db, projectID: pid, status: "in_progress", title: "Code", position: 1),
+                    try Self.insertColumn(db, projectID: pid, status: "dismissed", title: "Won't do", position: 0))
+        }
+        let vm = boardVM(pid)
+        await untilObserved { vm.boardColumns.columns.count == 3 }
+        XCTAssertEqual(vm.editorColumns.compactMap(\.columnID), [spec, code, gone])
+        var sent: [WorkbenchBoardColumns] = []
+        vm.saveColumns = { def in
+            sent.append(def)
+            return def
+        }
+
+        let saved = await vm.dropColumn(code, onto: spec)
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(sent.map { $0.columns(of: "in_progress").map(\.title) }, [["Code", "Spec"]])
+        let unchanged = await vm.dropColumn(gone, onto: spec)
+        XCTAssertTrue(unchanged, "across statuses nothing changes, nothing is written")
+        XCTAssertEqual(sent.count, 1)
+    }
+
     func testADraftRefusalWritesNothing() async throws {
         let pid = try await pool.write { try TestDatabase.insertWorkbench($0) }
         let vm = boardVM(pid)
@@ -138,16 +167,6 @@ final class WorkbenchesViewModelBoardColumnsTests: XCTestCase {
         XCTAssertEqual(vm.columnDeleteNotice(spec), "1 card moves to Code.",
                        "a card with no stored column shows in the first column")
         XCTAssertNil(vm.columnDeleteNotice(code))
-    }
-
-    func testEditColumnsOnTheKanbanShowsTheBoardAndAsksForKanbanOnce() {
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
-
-        vm.editColumnsOnKanban(projectID: 7)
-
-        XCTAssertTrue(vm.layout(projectID: 7).isShowing(.board))
-        XCTAssertTrue(vm.takeKanbanRequest(projectID: 7))
-        XCTAssertFalse(vm.takeKanbanRequest(projectID: 7))
     }
 
     func testARefusedSaveShowsGosMessage() async {

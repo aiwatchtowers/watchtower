@@ -51,7 +51,9 @@ var codexHookSpecs = []HookSpec{
 	// The Watchman guard, every tool (no matcher), in its own group after the
 	// ask guard's so that group's trust key stays.
 	{Event: "PreToolUse", Subcommand: "workbench watchman-guard --agent codex", TimeoutSec: 5, Group: 1},
-	{Event: "Stop", Subcommand: "workbench check --agent codex --stop-hook", TimeoutSec: 15},
+	// Codex runs separate handlers concurrently. One handler owns both
+	// decisions and records the turn end only when both let it end.
+	// Keep its original group, command and timeout: existing installs already trust that hash.
 	{Event: "Stop", Subcommand: "workbench ask-guard --agent codex --stop", TimeoutSec: 30, Group: 1},
 }
 
@@ -80,6 +82,10 @@ func (codexAdapter) Transcript(row Row) Transcript { return codexTranscript{row:
 
 func (codexAdapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
 	return sessionfeed.SessionConversations(ctx, d, rowID, true, folder, storedPath, dirs)
+}
+
+func (codexAdapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, true, folder, storedPath, dirs)
 }
 
 // Probe is a codex row's verdict from its rollout's subagent lifecycle (S6;

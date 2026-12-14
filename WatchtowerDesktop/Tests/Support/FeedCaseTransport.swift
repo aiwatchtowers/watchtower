@@ -174,7 +174,7 @@ package final class FeedCaseTransport: TowerTransport, @unchecked Sendable {
     }
 
     /// The sidebar's Inbox badge as the app reads it beside the screen: one
-    /// `inbox.feed` read through a `TowerClient`, its visible folders'
+    /// `inbox.feed` read through a `TowerClient`, its visible folders' New
     /// waiting summed (`ActionStripViewModel.sidebarBadge`); nil when it fails.
     @MainActor
     package func badge() async -> Int? {

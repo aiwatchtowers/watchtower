@@ -73,6 +73,9 @@ extension AppState {
     /// screen is only brought forward, never replaced (it may be saving);
     /// one that was wanted but never mounted is re-asserted with its model.
     func presentBackgroundAIConsent() {
+        // The owner asked for it (Settings stays on under the welcome tour):
+        // the tour closes for this launch rather than cover the sheet.
+        if isWelcomeTourShown { closeWelcomeTour(dontShowAgain: false) }
         bringMainWindowForward()
         backgroundAIConsentSheet.dismissCatalogRetry()
         let outcome = backgroundAIConsentSheet.present(
@@ -109,10 +112,12 @@ extension AppState {
 
     /// The upgrade sheet, once per launch while the answer is due, never over
     /// the release notes window (it comes up once that closes); and an open
-    /// sheet closes once it was answered elsewhere (Decision 12). Called by
+    /// sheet closes once it was answered elsewhere (Decision 12). Never over
+    /// the welcome tour either: it comes up once the tour closes. Called by
     /// the main window whenever an input changes.
     func syncBackgroundAIConsentSheet() {
         backgroundAIConsentSheet.follow(backgroundAI)
+        guard !isWelcomeTourShown else { return }
         let wasOpen = isBackgroundAIConsentPresented
         backgroundAIConsentSheet.presentIfDue(
             onboardingDone: onboarding.currentStep == .complete,
@@ -137,13 +142,15 @@ extension AppState {
         }
     }
 
-    private var backgroundAIReleaseNotesPending: Bool {
-        !updateService.isWhatsNewSettled || updateService.installedRelease != nil
+    /// A release notes window is open or still to come (a held pass
+    /// included); the consent presenter re-checks when it changes.
+    var backgroundAIReleaseNotesPending: Bool {
+        !updateService.isWhatsNewSettled || updateService.installedRelease != nil || updateService.heldWhatsNewVersion != nil
     }
 
     /// The upgrade sheet's eligibility read fresh: release notes, config
     /// readability and the answer as they are now.
-    private func upgradeSheetDue() -> Bool {
+    func upgradeSheetDue() -> Bool {
         backgroundAIConsentSheet.upgradeDue(
             onboardingDone: onboarding.currentStep == .complete, state: backgroundAI,
             configUnreadable: backgroundAIConfigUnreadable, releaseNotesPending: backgroundAIReleaseNotesPending

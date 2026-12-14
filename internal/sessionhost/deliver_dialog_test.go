@@ -45,3 +45,14 @@ func TestDeliverRunLostAfterThePasteSaysSo(t *testing.T) {
 		t.Fatalf("a line for no running launch = %+v, want no_session without a reason", out)
 	}
 }
+
+// A Return the PTY refuses after the paste went in answers no_session with
+// ReturnLost, not the bare no_session of a line that never reached the PTY:
+// the pasted line may be in the session.
+func TestDeliverReturnRefusedAfterThePasteSaysSo(t *testing.T) {
+	st := newStub(t, Options{submitWrite: func() error { return syscall.EIO }}, "claude", rawEchoAgent)
+	wantOutcome(t, st.deliver(st.hub(), st.req("x"), func(context.Context) DeliverCheckReplyMsg {
+		return okCheck(context.Background())
+	}), OutcomeNoSession, ReturnLost)
+	wantBytes(t, st.written(), paste("x"), "the paste went in, no Return")
+}

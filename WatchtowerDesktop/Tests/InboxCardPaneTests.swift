@@ -494,7 +494,8 @@ final class InboxCardPaneTests: XCTestCase {
         fx.vm.receiveTowerFeed(feed)
         await fx.vm.refresh()
         XCTAssertNotNil(fx.vm.filterListing("a1"), "Needs approval still lists it")
-        let next = try XCTUnwrap(fx.vm.listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
+        // Every row of this case is older: the next waiting row is the open Older fold's first.
+        let next = try XCTUnwrap(fx.vm.shownListEntries.first?.id)
         XCTAssertEqual(fx.vm.selectedEntryID, next, "the next waiting row")
         XCTAssertNotEqual(fx.vm.paneEntry?.id, "a1", "not stranded on the approved card")
         XCTAssertFalse(fx.vm.selectedCardGone)
@@ -522,7 +523,8 @@ final class InboxCardPaneTests: XCTestCase {
         open.yield()
         open.finish()
         await approve.value
-        let next = try XCTUnwrap(fx.vm.listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
+        // Every row of this case is older: the next waiting row is the open Older fold's first.
+        let next = try XCTUnwrap(fx.vm.shownListEntries.first?.id)
         XCTAssertEqual(fx.vm.selectedEntryID, next, "the next waiting row")
         XCTAssertNotEqual(fx.vm.paneEntry?.id, "a1", "not stranded on the approved card")
     }

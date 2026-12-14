@@ -225,15 +225,15 @@ func TestIsFeatureEnabled_JiraDisabled(t *testing.T) {
 }
 
 func TestIsFeatureEnabled_FeatureOn(t *testing.T) {
-	cfg := &config.Config{Jira: config.JiraConfig{Enabled: true, Features: config.JiraFeatureToggles{BlockerMap: true}}}
-	if !IsFeatureEnabled(cfg, "blocker_map") {
+	cfg := &config.Config{Jira: config.JiraConfig{Enabled: true, Features: config.JiraFeatureToggles{EpicProgress: true}}}
+	if !IsFeatureEnabled(cfg, "epic_progress") {
 		t.Error("expected true for enabled feature")
 	}
 }
 
 func TestIsFeatureEnabled_FeatureOff(t *testing.T) {
-	cfg := &config.Config{Jira: config.JiraConfig{Enabled: true, Features: config.JiraFeatureToggles{BlockerMap: false}}}
-	if IsFeatureEnabled(cfg, "blocker_map") {
+	cfg := &config.Config{Jira: config.JiraConfig{Enabled: true, Features: config.JiraFeatureToggles{EpicProgress: false}}}
+	if IsFeatureEnabled(cfg, "epic_progress") {
 		t.Error("expected false for disabled feature")
 	}
 }

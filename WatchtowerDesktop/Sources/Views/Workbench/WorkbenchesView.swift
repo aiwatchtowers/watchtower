@@ -87,12 +87,17 @@ struct WorkbenchesView: View {
             // With the panel hidden, the delete's Undo shows over the page.
             .overlay(alignment: .bottomLeading) {
                 if !vm.panelVisible {
-                    SessionDeleteToast(vm: vm).frame(maxWidth: 320)
+                    VStack(spacing: 0) {
+                        if let watchman = vm.watchman { WatchmanTakeBackBar(center: watchman) }
+                        SessionDeleteToast(vm: vm)
+                    }
+                    .frame(maxWidth: 320)
                 }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: vm.pendingDeleteToast)
         .animation(.easeInOut(duration: 0.2), value: vm.cleanupNotice)
+        .animation(.easeInOut(duration: 0.2), value: vm.watchman?.takeBackToast)
         // ⌥⌘S, the title row's toggle, "All Workbenches" and the switchers' "Show
         // Sessions Panel" all slide the panel the same way.
         .animation(.easeInOut(duration: 0.2), value: vm.panelVisible)
@@ -168,6 +173,7 @@ struct WorkbenchesView: View {
                     }
                 }
             },
+            isWithWatchman: { vm.watchman?.heldSessions?.contains($0.id) == true },
             setTarget: { session, targetID in
                 Task { await vm.setSessionTarget(session, targetID: targetID) }
             },
@@ -194,6 +200,7 @@ struct WorkbenchesView: View {
             .clearPlainList()
             // The Undo of a session delete (board #480) in its own bar, as
             // under the sessions list at level 2.
+            if let watchman = vm.watchman { WatchmanTakeBackBar(center: watchman) }
             SessionDeleteToast(vm: vm)
             WorkbenchDeleteNotice(vm: vm)
             if let error = vm.errorMessage {

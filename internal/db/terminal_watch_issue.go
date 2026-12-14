@@ -93,6 +93,7 @@ type CodexWatchRow struct {
 	Kind           string // terminal_sessions.kind
 	State          string // agent_state; "" = none
 	StateAt        time.Time
+	ApprovalTurnID string // Codex turn recorded by the PermissionRequest hook in this run
 	Finished       bool
 	Failed         bool // agent_failed_at is set
 	SessionID      string
@@ -109,9 +110,10 @@ func (db *DB) GetCodexWatchRow(id int64) (CodexWatchRow, error) {
 		state, stateAt, sid, path, issue sql.NullString
 	)
 	err := db.QueryRow(`SELECT project_id, kind, agent_state, agent_state_at, finished_at IS NOT NULL,
-		agent_failed_at IS NOT NULL, claude_session_id, agent_transcript_path, agent_watch_issue
+		agent_failed_at IS NOT NULL, claude_session_id, agent_transcript_path, agent_watch_issue,
+		COALESCE(`+approvalTurnExpr+`, '')
 		FROM terminal_sessions WHERE id = ?`, id).
-		Scan(&wb, &r.Kind, &state, &stateAt, &r.Finished, &r.Failed, &sid, &path, &issue)
+		Scan(&wb, &r.Kind, &state, &stateAt, &r.Finished, &r.Failed, &sid, &path, &issue, &r.ApprovalTurnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrTerminalSessionNotFound
 	}

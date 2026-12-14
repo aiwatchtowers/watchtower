@@ -37,7 +37,8 @@ struct BoardView: View {
         let folds = board.folds ? env.boardFolds.folds(hubID: env.activeHubID, workbenchID: workbenchID) : nil
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Spacing.regular) {
-                BoardSearchField(query: $query)
+                // The board's search: title, #number or branch (#1781).
+                SearchField(prompt: BoardModel.searchPrompt, query: $query)
                 if board.isSearching {
                     if let caption = board.searchCaption {
                         Text(caption)
@@ -185,39 +186,6 @@ struct BoardView: View {
                 .id(chip)
             }
         }
-    }
-}
-
-/// The board's search field: title, #number or branch (#1781); ✕ clears it.
-private struct BoardSearchField: View {
-    @Binding var query: String
-
-    var body: some View {
-        let field = RoundedRectangle(cornerRadius: Radius.pill, style: .continuous)
-        HStack(spacing: Spacing.small) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(BoardModel.searchPrompt, text: $query)
-                .font(TypeScale.rowTitle)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .frame(minHeight: PhoneMetrics.minTouch)
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                        .frame(width: PhoneMetrics.minTouch, height: PhoneMetrics.minTouch)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.leading, Spacing.medium)
-        .background(Fill.card, in: field)
-        .overlay(field.strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline))
     }
 }
 

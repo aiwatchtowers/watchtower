@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import WatchtowerSync
 
 /// Settings' one "Your Mac" row (design pass spec §3 bug 10): the Mac's
 /// name, else "Mac", on the left; "Online", "Offline · seen 3 min. ago" or
@@ -67,22 +68,34 @@ enum LastSyncText {
 /// while its heartbeat is under 2100 s old (`MacStatus.isOnline`, the rule
 /// Settings' row reads; one stamped ahead of the phone's clock is online),
 /// asleep with an older heartbeat from a still-linked Mac, offline with no
-/// heartbeat or no link.
+/// heartbeat or no link. Asleep carries two dates: `lastSeen`, the Mac alive
+/// by either of its stamps, and `dataAt`, the age of the data on screen (the
+/// mailbox's copy can be hours newer, #2771).
 enum MacReachability: Equatable {
     case online
-    case asleep(lastSeen: Date)
+    case asleep(lastSeen: Date, dataAt: Date)
     case offline
 
-    static func of(heartbeat: Date?, linked: Bool, now: Date) -> Self {
+    static func of(heartbeat: HeartbeatPayload?, linked: Bool, now: Date) -> Self {
         guard linked, let heartbeat else { return .offline }
-        return MacStatus.isOnline(lastHeartbeat: heartbeat, now: now) ? .online : .asleep(lastSeen: heartbeat)
+        return MacStatus.isOnline(lastHeartbeat: heartbeat.updatedAt, now: now)
+            ? .online : .asleep(lastSeen: heartbeat.updatedAt, dataAt: heartbeat.dataUpdatedAt)
     }
 
     var isOnline: Bool { self == .online }
 
-    /// The last contact a live state is "as of" while the Mac is asleep.
+    /// When an online Mac turns asleep if no newer heartbeat comes: the heartbeat's time plus
+    /// `RelayFeed.heartbeatStaleAfter`, the same rule as `MacStatus.isOnline`. nil when it is not online at `now`,
+    /// so nothing waits for a flip. A view keys a `TimelineView(.explicit(...))` to it to re-read reachability
+    /// without a tick.
+    static func awayAt(heartbeat: HeartbeatPayload?, linked: Bool, now: Date) -> Date? {
+        guard of(heartbeat: heartbeat, linked: linked, now: now).isOnline, let heartbeat else { return nil }
+        return heartbeat.updatedAt.addingTimeInterval(TimeInterval(RelayFeed.heartbeatStaleAfter.components.seconds))
+    }
+
+    /// The data's own time a live state is "as of" while the Mac is asleep.
     var asOf: Date? {
-        if case let .asleep(lastSeen) = self { return lastSeen }
+        if case let .asleep(_, dataAt) = self { return dataAt }
         return nil
     }
 
@@ -90,7 +103,7 @@ enum MacReachability: Equatable {
     func chipState(linked: Bool) -> MacChipState {
         switch self {
         case .online: .online
-        case let .asleep(lastSeen): .asleep(lastSeen: lastSeen)
+        case let .asleep(lastSeen, _): .asleep(lastSeen: lastSeen)
         case .offline: linked ? .offline(lastSeen: nil) : .notLinked
         }
     }
@@ -107,7 +120,7 @@ struct MacAwayBanner: Equatable {
         switch mac {
         case .online:
             return nil
-        case let .asleep(lastSeen):
+        case let .asleep(lastSeen, _):
             title = "\(TowerText.sentenceName(name)) is asleep"
             detail = " · last seen \(LastSeen.phrase(lastSeen, now: now)). New lines go when it wakes."
         case .offline:
@@ -122,6 +135,11 @@ struct MacAwayBanner: Equatable {
 extension AppEnvironment {
     /// The active Mac's reachability at `now`, from its heartbeat and link.
     func macReachability(now: Date) -> MacReachability {
-        .of(heartbeat: workbenchReplica.snapshot.heartbeat?.updatedAt, linked: linkedDevice != nil, now: now)
+        .of(heartbeat: workbenchReplica.snapshot.heartbeat, linked: linkedDevice != nil, now: now)
+    }
+
+    /// When the active Mac turns asleep without a newer heartbeat; nil when it is not online now.
+    func macAwayAt(now: Date) -> Date? {
+        MacReachability.awayAt(heartbeat: workbenchReplica.snapshot.heartbeat, linked: linkedDevice != nil, now: now)
     }
 }

@@ -33,8 +33,11 @@ const (
 // running session may be missing from Runs, so nothing may be written over
 // a session for not being live (the permission requests' expiry).
 type Liveness struct {
-	Runs    map[int64]time.Time
-	Settled bool
+	Runs map[int64]time.Time
+	// CodexPermissionPrompts is the visible dialog state of an unambiguous
+	// live Codex run. Membership distinguishes a working screen from no signal.
+	CodexPermissionPrompts map[int64]bool
+	Settled                bool
 }
 
 // ReportSummary is a session's line of `workbench session-report --summary`
@@ -187,6 +190,7 @@ type publishedSession struct {
 	folder                  *string // the folder's name on a bench of several live folders
 	createdAt, lastActiveAt string
 	finishSummary           string
+	finished                bool
 	state                   sessionState
 	stateAt                 *wire.Time
 }
@@ -373,6 +377,7 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		p.targetID = nullInt(target)
 		p.parentID = nullInt(parent)
 		p.folder = folders.label(p.workbenchID, folderID)
+		p.finished = row.FinishedAt != nil
 		row.ID, row.Kind = p.id, kind
 		if so, ok := over[p.id]; ok {
 			row.DisplayOver = so.holds(start, isLive, row.AgentBackgroundAt)
@@ -393,6 +398,16 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		p.state = resolveState(r.row, now, r.agentError, r.oldest)
 		p.state.watchIssue = r.watchIssue
 		p.stateAt = stateAt(r.row, p.state)
+		if prompt, ok := live.CodexPermissionPrompts[p.id]; ok && p.state.live {
+			// Only the card and the counts/timeline derived from it use the
+			// PTY. Input and delivery keep the raw hook's approval barrier.
+			switch {
+			case prompt && p.state.kind != kindNeedsApproval:
+				p.state.kind, p.stateAt = kindNeedsApproval, nil
+			case !prompt && p.state.kind == kindNeedsApproval:
+				p.state.kind, p.stateAt = kindWorking, nil
+			}
+		}
 		out = append(out, p)
 	}
 	return out, nil

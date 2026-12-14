@@ -39,6 +39,15 @@ package enum WorkbenchQueries {
         try Workbench.fetchAll(db, sql: "SELECT * FROM projects ORDER BY name COLLATE NOCASE, id")
     }
 
+    /// The names of `ids`' workbenches by id; no query for no ids (a chat with no workbench-tool proposal).
+    package static func names(_ db: Database, ids: Set<Int64>) throws -> [Int64: String] {
+        guard !ids.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let rows = try Row.fetchAll(db, sql: "SELECT id, name FROM projects WHERE id IN (\(placeholders))",
+                                    arguments: StatementArguments(Array(ids)))
+        return Dictionary(rows.map { row -> (Int64, String) in (row["id"], row["name"]) }) { first, _ in first }
+    }
+
     package static func fetch(_ db: Database, id: Int64) throws -> Workbench? {
         try Workbench.fetchOne(db, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id])
     }

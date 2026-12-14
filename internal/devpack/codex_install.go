@@ -143,7 +143,7 @@ func InstallCodex(ctx context.Context, o WorkbenchInstallOptions, srv func() (co
 	}
 	var st CodexStatus
 	var errs []error
-	if _, err := EnsureGitExclude(o.Folder, codexExcludeLines); err != nil {
+	if _, err := EnsureGitExclude(ctx, o.Folder, codexExcludeLines); err != nil {
 		errs = append(errs, err)
 	}
 	var sk SkillStatus
@@ -175,7 +175,7 @@ func InstallCodex(ctx context.Context, o WorkbenchInstallOptions, srv func() (co
 // .codex, and the exclude line of a path that is gone. It never touches the
 // hook trust in ~/.codex/config.toml: one launch-flag trust key serves every
 // folder (C4), so another workbench may still need it.
-func RemoveCodex(_ context.Context, o WorkbenchInstallOptions) (SkillStatus, error) {
+func RemoveCodex(ctx context.Context, o WorkbenchInstallOptions) (SkillStatus, error) {
 	if err := o.validateCodex(); err != nil {
 		return SkillStatus{}, err
 	}
@@ -200,7 +200,7 @@ func RemoveCodex(_ context.Context, o WorkbenchInstallOptions) (SkillStatus, err
 	if _, err := dedupeImportedHooks(o.Folder, o.WorkbenchID); err != nil {
 		errs = append(errs, err)
 	}
-	if err := RemoveGitExclude(o.Folder, goneExcludeLines(o.Folder, codexExcludeLines)); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, codexExcludeLines)); err != nil {
 		errs = append(errs, err)
 	}
 	return sk, errors.Join(errs...)

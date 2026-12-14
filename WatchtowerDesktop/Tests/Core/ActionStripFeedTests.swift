@@ -28,11 +28,12 @@ final class ActionStripFeedTests: XCTestCase {
         _ kind: FolderKind,
         count: Int,
         waiting: Int = 0,
+        waitingOlder: Int = 0,
         parent: Int64? = nil,
         hidden: Bool = false
     ) -> Folder {
         Folder(id: id, kind: kind, slug: "f\(id)", title: "Folder \(id)", icon: "", parentID: parent, position: Int(id),
-               hidden: hidden, ownHidden: hidden, count: count, waiting: waiting)
+               hidden: hidden, ownHidden: hidden, count: count, waiting: waiting, waitingOlder: waitingOlder)
     }
 
     private func artifact(
@@ -44,14 +45,14 @@ final class ActionStripFeedTests: XCTestCase {
         refs: [RefFacts] = []
     ) -> Card {
         Card(id: "o\(id)", folderID: folder, cardKind: .artifact, title: title, sourceLine: "Mail summary", preview: "",
-             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false, waiting: 0, group: .today,
+             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false, waiting: 0, waitingOlder: 0, group: .today,
              automation: CardAutomation(id: 1, name: "Mail summary", builtinID: "", runID: runID),
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }
 
     private func waitingRef(_ id: Int64) -> RefFacts {
         RefFacts(kind: .inboxItem, id: id, open: true, waits: true, reply: false, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "", stamp: "", older: false)
     }
 
     /// Two outputs in GRDB (the records), a VM over them with a loader on
@@ -182,9 +183,9 @@ final class ActionStripFeedTests: XCTestCase {
         let root = vm.folderMenu.tree.root.id
         let feed = Feed(v: 1, builtAt: "2026-10-02T10:00:00Z", folders: [
             folder(root, .root, count: 2),
-            folder(900, .approvals, count: 3, waiting: 3, parent: root),
+            folder(900, .approvals, count: 3, waiting: 3, waitingOlder: 2, parent: root),
             folder(901, .owner, count: 4, waiting: 1, parent: root),
-            folder(902, .owner, count: 7, waiting: 5, parent: root, hidden: true)
+            folder(902, .owner, count: 7, waiting: 5, waitingOlder: 1, parent: root, hidden: true)
         ], cards: [])
         transport.answer(feed)
 
@@ -192,11 +193,49 @@ final class ActionStripFeedTests: XCTestCase {
         await settle(vm)
         defer { vm.setOnScreen(false) }
 
-        XCTAssertEqual(vm.towerBadge, InboxRootModel(feed: feed, platform: .mac).badge)
+        XCTAssertEqual(vm.towerBadge, InboxRootModel(feed: feed, platform: .mac).newBadge)
         XCTAssertEqual(vm.towerBadge, ActionStripViewModel.sidebarBadge(feed))
-        XCTAssertEqual(vm.towerBadge, 4, "the Mac badge is the visible folders' waiting summed, never their counts")
+        XCTAssertEqual(vm.towerBadge, 2,
+                       "the Mac badge counts only New: the visible folders' waiting less their older, never their counts")
         XCTAssertEqual(vm.folderMenu.snapshot.counts[root], 2, "the menu's counts are the feed's")
         XCTAssertEqual(vm.folderMenu.snapshot.counts[901], 4)
+    }
+
+    /// M-c: with the Inbox open on a quiet database (no `changed` event),
+    /// the badge tick reads the feed again once its answer is old, so a row
+    /// Go now counts older leaves the badge; a fresh answer is used as is.
+    func testOpenFeedBadgeRereadsAnOldFeed() async throws {
+        let (vm, _, _, transport) = try await seeded()
+        let root = vm.folderMenu.tree.root.id
+        func feed(older: Int) -> Feed {
+            Feed(v: 1, builtAt: "2026-10-02T10:00:00Z", folders: [
+                folder(root, .root, count: 0),
+                folder(900, .approvals, count: 3, waiting: 3, waitingOlder: older, parent: root)
+            ], cards: [])
+        }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        let loader = try XCTUnwrap(vm.feedLoader)
+        loader.clock = { clock.now }
+        transport.answer(feed(older: 0))
+        let closed = await vm.openFeedBadge(maxAge: 0)
+        XCTAssertNil(closed, "the Inbox closed: the badge's own read answers instead")
+        XCTAssertTrue(transport.feedCalls.isEmpty, "nothing read while closed")
+        vm.setOnScreen(true)
+        await settle(vm)
+        defer { vm.setOnScreen(false) }
+
+        transport.answer(feed(older: 2))
+        let reads = transport.feedCalls.count
+        let fresh = await vm.openFeedBadge(maxAge: 150)
+        XCTAssertEqual(fresh, 3, "a fresh answer is used as is")
+        XCTAssertEqual(transport.feedCalls.count, reads, "no read for a fresh answer")
+
+        clock.now = clock.now.addingTimeInterval(300)
+        let aged = await vm.openFeedBadge(maxAge: 150)
+        XCTAssertEqual(aged, 1, "the old feed is read again: two rows aged into Older")
+        XCTAssertEqual(transport.feedCalls.count, reads + 1)
+        XCTAssertEqual(vm.towerBadge, 1, "the list took the same read")
     }
 
     func testTheFolderListIsTheFeedsOrderWithTheMacTexts() async throws {

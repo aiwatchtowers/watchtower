@@ -202,3 +202,38 @@ var errBoom = errorString("the channel is archived")
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+// TestInboxAct_RejectOfAFailedRowNeedsTheSignedDesktop (AGENT-07, review of
+// #1237): closing a failed row is an owner gesture like Dismiss — refused
+// not_permitted from a socket peer that is not the signed Desktop, the row
+// still failed; a pending row's Reject stays open.
+func TestInboxAct_RejectOfAFailedRowNeedsTheSignedDesktop(t *testing.T) {
+	reject := api.ActParams{ApprovalVerb: api.ApprovalReject}
+	for _, origin := range []tower.Origin{unsigned, {Transport: "socket"}} {
+		d := seeded(t, ownerSeed)
+		deps := fixtureDeps(t, d)
+		if err := deps.Registry.Register(fakeTool(t, "fake", nil, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = 'boom' WHERE id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		resp := callAct(t, actTower(d, actNow, deps), actParams(t, "a1", api.ActApproval, reject), origin)
+		if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeNotPermitted {
+			t.Fatalf("got %s %+v, want not_permitted", resp.Status, resp.Refusal)
+		}
+		if row, _ := d.GetAgentAction(1); row.Status != "failed" {
+			t.Fatalf("row %s, want still failed", row.Status)
+		}
+		if _, err := d.Exec(`UPDATE agent_actions SET status = 'pending', error = '' WHERE id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		resp = callAct(t, actTower(d, actNow, deps), actParams(t, "a1", api.ActApproval, reject), origin)
+		if resp.Status == api.StatusRefused {
+			t.Fatalf("pending reject refused: %+v", resp.Refusal)
+		}
+		if row, _ := d.GetAgentAction(1); row.Status != "rejected" {
+			t.Fatalf("row %s, want rejected", row.Status)
+		}
+	}
+}

@@ -48,6 +48,10 @@ enum MobileSettingsShotFixtures {
         case linkWithoutICloudRelay = "mobileSettingsLinkWithoutICloud-relay"
         case linkWithoutICloudNoRelay = "mobileSettingsLinkWithoutICloud-noRelay"
 
+        // #2865 Task 2 (mockup frame 3): a row with its work-alerts and in-touch lines and a typing request.
+        case phoneRowFacts = "mobilePhoneRowFacts"
+        case phoneRowFactsNarrow = "mobilePhoneRowFacts-narrow"
+
         var name: String {
             switch self {
             case .empty: "mobileSettingsEmpty"
@@ -68,6 +72,8 @@ enum MobileSettingsShotFixtures {
         var size: NSSize {
             switch self {
             case .narrow: NSSize(width: 380, height: 760)
+            case .phoneRowFacts: NSSize(width: 640, height: 700)
+            case .phoneRowFactsNarrow: NSSize(width: 320, height: 760)
             case .keptRecordingsNarrow: NSSize(width: 380, height: 900)
             case .loading, .error, .off, .swiftBesideGo: NSSize(width: 640, height: 140)
             case .iCloud: NSSize(width: 640, height: 520)
@@ -110,6 +116,25 @@ enum MobileSettingsShotFixtures {
         // #2488 C: the QR step when the code is Relay-only.
         case qrRelayOnlyNoICloud = "mobilePairingQR-relayOnlyNoICloud"
         case qrRelayOnlyTransport = "mobilePairingQR-relayOnlyTransport"
+        // #2865 Task 3 (mockup pairing-sheet-grants frames 1–2): `sas` and
+        // `linked` above carry the grants boxes; a re-linked phone keeps its
+        // stored grants; each again at the narrow width.
+        case sasNarrow = "mobilePairingSAS-narrow"
+        case sasRelink = "mobilePairingSASRelink"
+        case sasRelinkNarrow = "mobilePairingSASRelink-narrow"
+        case linkedNarrow = "mobilePairingLinked-narrow"
+
+        var narrow: Bool { [.sasNarrow, .sasRelinkNarrow, .linkedNarrow].contains(self) }
+
+        /// The sheet's size: 380 wide (narrow 320), taller with a grants box.
+        var size: NSSize {
+            let width: CGFloat = narrow ? 320 : 380
+            return switch self {
+            case .sas, .sasNarrow, .sasRelink, .sasRelinkNarrow: NSSize(width: width, height: narrow ? 560 : 520)
+            case .linked, .linkedNarrow: NSSize(width: width, height: narrow ? 600 : 540)
+            default: NSSize(width: width, height: 400)
+            }
+        }
 
         var refusal: String? {
             switch self {
@@ -170,6 +195,8 @@ enum MobileSettingsShotFixtures {
                 .init(uploadID: "u-2", status: "failed", errorClass: "transcription_failed")
             ])
             model.present(status: running(kept: kept), phones: [phones[0]], jobs: jobs)
+        case .phoneRowFacts, .phoneRowFactsNarrow:
+            model.present(status: running(), phones: [factsPhone()], jobs: nil)
         default:
             let (status, phones) = indicators(frame)
             model.present(status: status, phones: phones, jobs: nil)
@@ -179,6 +206,15 @@ enum MobileSettingsShotFixtures {
             .detailBackground())
     }
 
+    private static func factsPhone() -> MobileHubCLI.Phone {
+        MobileHubCLI.Phone(
+            deviceID: "AAAA0001", name: "iPhone A", scope: "shared", linkedAt: now.addingTimeInterval(-21 * 86_400),
+            typingAllowed: false, typingRequested: true, permissionsAllowed: true, permissionsRequested: false,
+            startSessionsAllowed: true, startSessionsGranted: true, transport: "cloudkit", alerts: "accepted",
+            model: "iPhone 18 Pro", appVersion: "0.31.0", lastContactAt: now.addingTimeInterval(-300), workAlertsOff: true
+        )
+    }
+
     static func pairing(_ shot: Pairing) -> AnyView {
         let mac = shot == .relayWarningLongName ? "Design Studio Mac Pro (Basement)" : "Work Mac"
         let relayOnly: String? = switch shot {
@@ -186,12 +222,20 @@ enum MobileSettingsShotFixtures {
         case .qrRelayOnlyTransport: MobilePairingModel.relayOnlyTransportWarning
         default: nil
         }
-        let model = MobilePairingModel(
-            streamer: nil, macName: mac, relayOnlyWarning: { relayOnly }, now: { now }, sleep: { _ in withUnsafeCurrentTask { $0?.cancel() } }
-        )
         let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(581))
         let qr = #"{"event":"qr","url":"watchtower://link?d=eyJ2IjoxLCJob3N0IjoiYWNtZSJ9","expires_at":"\#(expires)"}"#
         let sas = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827"}"#
+        let parked: @Sendable (Duration) async -> Void = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let askingSAS = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","typing_requested":true}"#
+        let settings = MobileSettingsModel(
+            cli: ParkedHubCLI(), defaults: UserDefaults(suiteName: "WatchtowerDesktopShots.mobileSettings") ?? .standard,
+            now: { now }, sleep: parked
+        )
+        settings.present(status: running(), phones: pairingPhones(shot), jobs: nil)
+        let model = MobilePairingModel(
+            streamer: nil, macName: mac, relayOnlyWarning: { relayOnly }, phoneLookup: { settings.phoneRow(id: $0) },
+            now: { now }, sleep: parked
+        )
         let warnedSAS = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","moves_to_relay":true}"#
         switch shot {
         case .relayWarning:
@@ -219,9 +263,9 @@ enum MobileSettingsShotFixtures {
             model.receive(qr)
             model.receive(#"{"event":"waiting"}"#)
             model.tick()
-        case .sas:
-            model.receive(sas)
-        case .linked:
+        case .sas, .sasNarrow, .sasRelink, .sasRelinkNarrow:
+            model.receive(askingSAS)
+        case .linked, .linkedNarrow:
             model.receive(sas)
             model.receive(#"{"event":"linked","device_id":"AAAA0001"}"#)
         case .failed:
@@ -229,9 +273,31 @@ enum MobileSettingsShotFixtures {
         case .refused, .expired, .unknownCode, .notConfirmed, .tooMany, .unknownReason:
             model.receive(#"{"event":"refused","reason":"\#(shot.refusal ?? "")"}"#)
         }
-        return AnyView(MobilePairingSheet(model: model) {}
+        return AnyView(MobilePairingSheet(model: model, settings: settings, width: shot.size.width) {}
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Surface.window))
+    }
+
+    /// The phones Settings has read under a pairing shot: none for a new
+    /// phone; Phone A with typing and starting sessions kept for a re-link;
+    /// the linked Phone A as the hub stores it (frame 2: asks to type, alerts without a token).
+    private static func pairingPhones(_ shot: Pairing) -> [MobileHubCLI.Phone] {
+        switch shot {
+        case .sasRelink, .sasRelinkNarrow:
+            [MobileHubCLI.Phone(
+                deviceID: "AAAA0001", name: "Phone A", scope: "shared", linkedAt: now.addingTimeInterval(-21 * 86_400),
+                typingAllowed: true, typingRequested: true, permissionsAllowed: false, permissionsRequested: false,
+                startSessionsAllowed: true, startSessionsGranted: true, transport: "relay"
+            )]
+        case .linked, .linkedNarrow:
+            [MobileHubCLI.Phone(
+                deviceID: "AAAA0001", name: "Phone A", scope: "shared", linkedAt: now,
+                typingAllowed: false, typingRequested: true, permissionsAllowed: false, permissionsRequested: false,
+                startSessionsAllowed: false, startSessionsGranted: false, transport: "relay", alerts: "no_token",
+                model: "iPhone 18 Pro", appVersion: "0.31.0", lastContactAt: now.addingTimeInterval(-20), workAlertsOff: false
+            )]
+        default: []
+        }
     }
 
     /// A running Relay hub; its Relay row says connected unless `relay` says otherwise (phase 4 Task 8).

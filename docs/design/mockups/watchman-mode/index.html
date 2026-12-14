@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watchman mode mockups</title>
+<meta name="claude:search" content="Design mockups of a Watchman mode for a coding-session app: a status page with a goal, acceptance criteria, progress and a plan, a hand-over sheet, a take-back toast and two iPhone screens. Dark macOS-style windows and phone frames with synthetic data.">
+<style>
+:root{--bg:#0f0f10;--win:#1e1e20;--pane:#161618;--card:rgba(255,255,255,.06);--hover:rgba(255,255,255,.07);--fg:#e6e6e8;--fg2:#a1a1a6;--fg3:#6e6e73;--line:rgba(255,255,255,.09);--acc:#0a84ff;--ok:#30d158;--warn:#ff9f0a;--bad:#ff453a;--wm:#bf5af2;--wmtint:rgba(191,90,242,.16);--oktint:rgba(48,209,88,.14);--warntint:rgba(255,159,10,.14);--badtint:rgba(255,69,58,.14);--field:#2a2a2d}
+body.light{--bg:#ececef;--win:#ffffff;--pane:#fbfbfc;--card:rgba(0,0,0,.045);--hover:rgba(0,0,0,.06);--fg:#1d1d1f;--fg2:#6e6e73;--fg3:#a1a1a6;--line:rgba(0,0,0,.1);--wmtint:rgba(175,82,222,.13);--wm:#af52de;--field:#f2f2f4}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:13px -apple-system,system-ui,sans-serif}
+h1{font-size:18px;margin:0 0 6px}
+h2{font-size:14px;color:var(--fg2);margin:34px 0 6px;font-weight:600}
+.note{color:var(--fg2);font-size:12px;max-width:1000px;margin:2px 0 12px;line-height:1.45}
+.row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.cap{color:var(--fg2);font-size:11px;margin:6px 2px 0;max-width:420px;line-height:1.4}
+/* mac window */
+.win{width:860px;background:var(--win);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.win.narrow{width:520px}
+.tb{height:30px;display:flex;align-items:center;gap:7px;padding:0 12px;border-bottom:1px solid var(--line)}
+.tb i{width:11px;height:11px;border-radius:6px;background:#ff5f57}.tb i:nth-child(2){background:#febc2e}.tb i:nth-child(3){background:#28c840}
+.strip{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:11px;border-bottom:1px solid var(--line);background:var(--pane)}
+.strip .crumb{color:var(--fg2)}
+.strip .sp{flex:1}
+.dot{width:7px;height:7px;border-radius:4px;display:inline-block;background:var(--ok)}
+.dot.wm{background:var(--wm)}.dot.warn{background:var(--warn)}.dot.off{background:transparent;border:1px solid var(--fg3)}
+.seg{display:inline-flex;background:var(--card);border-radius:18px;padding:2px}
+.seg span{padding:3px 10px;border-radius:16px;color:var(--fg2)}
+.seg span.on{background:var(--hover);color:var(--fg);box-shadow:inset 0 0 0 .5px var(--line)}
+.seg span.on.wmon{background:var(--wmtint);color:var(--wm)}
+.btn{border-radius:6px;padding:3px 9px;background:var(--card);color:var(--fg);font-size:11px;display:inline-block}
+.btn.q{background:transparent;color:var(--acc);padding:3px 4px}
+.btn.p{background:var(--acc);color:#fff}
+.btn.wmp{background:var(--wm);color:#fff}
+.chip{border-radius:10px;padding:1px 8px;font-size:10.5px;display:inline-block}
+.chip.wm{background:var(--wmtint);color:var(--wm)}.chip.ok{background:var(--oktint);color:var(--ok)}.chip.warn{background:var(--warntint);color:var(--warn)}.chip.bad{background:var(--badtint);color:var(--bad)}.chip.n{background:var(--card);color:var(--fg2)}
+/* watchman pane */
+.wmv{height:760px;display:flex;flex-direction:column;background:var(--pane)}
+.wmv .scroll{flex:1;overflow:hidden;padding:16px 20px 8px}
+.col{max-width:640px;margin:0 auto}
+.goal .lbl,.sec{font-size:10px;letter-spacing:.6px;text-transform:uppercase;color:var(--fg3);font-weight:600}
+.goal .t{font-size:17px;font-weight:600;margin:3px 0 4px;line-height:1.3}
+.goal .m{color:var(--fg2);font-size:11px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.hero{margin:14px 0 4px;display:flex;align-items:center;gap:10px}
+.bar{height:5px;border-radius:3px;background:var(--card);flex:1;overflow:hidden}
+.bar b{display:block;height:100%;background:var(--wm);border-radius:3px}
+.hero .n{font-size:11px;color:var(--fg2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.sec{margin:16px 0 6px;display:flex;align-items:center;gap:6px}
+.sec .c{color:var(--fg2);font-weight:500;letter-spacing:0;text-transform:none}
+.crit{display:flex;gap:9px;padding:6px 8px;border-radius:8px;align-items:flex-start}
+.crit:nth-child(odd){background:var(--card)}
+.crit .ic{width:16px;text-align:center;flex:none;font-size:12px;margin-top:1px}
+.ic.ok{color:var(--ok)}.ic.bad{color:var(--bad)}.ic.n{color:var(--fg3)}
+.crit .tx{flex:1}
+.crit .ev{color:var(--fg2);font-size:11px;margin-top:2px}
+.ev code,.mono{font-family:ui-monospace,Menlo,monospace;font-size:10.5px}
+.ref{color:var(--acc)}.hash{color:#bf5af2}.path{color:#ff9f0a}.time{color:#40c8e0}
+.task{display:flex;gap:8px;align-items:center;padding:3px 8px;font-size:12px}
+.task .st{width:16px;text-align:center;color:var(--fg3)}
+.task.done .st{color:var(--ok)}.task.now .st{color:var(--wm)}
+.task .x{color:var(--fg2);font-size:11px;margin-left:auto}
+.card{background:var(--card);border-radius:8px;padding:9px 10px;margin:4px 0}
+.card.wait{box-shadow:inset 3px 0 0 var(--warn)}
+.card .h{display:flex;gap:7px;align-items:center;font-weight:600;font-size:12px}
+.card .b{color:var(--fg2);font-size:11.5px;margin:3px 0 6px;line-height:1.4}
+.dec{display:flex;gap:8px;font-size:11.5px;padding:4px 8px;align-items:baseline}
+.dec .tm{color:var(--fg3);font-variant-numeric:tabular-nums;width:38px;flex:none}
+.dec .q{flex:1;color:var(--fg)}
+.dec .a{color:var(--fg2)}
+.dec .act{color:var(--acc);font-size:11px;margin-left:6px;white-space:nowrap}
+.live{display:flex;align-items:center;gap:7px;color:var(--fg2);font-size:11px;padding:6px 20px 4px}
+.live .sp{flex:1}
+.comp{margin:4px 16px 14px;background:var(--field);border-radius:10px;padding:10px 12px;color:var(--fg3);display:flex;justify-content:space-between}
+/* sheet */
+.dim{position:relative}
+.dim .over{position:absolute;inset:30px 0 0 0;background:rgba(0,0,0,.35);display:flex;justify-content:center;align-items:flex-start;padding-top:40px}
+.sheet{width:480px;background:var(--win);border-radius:10px;border:1px solid var(--line);padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+.sheet h3{margin:0 0 2px;font-size:14px}
+.sheet .sub{color:var(--fg2);font-size:11px;margin-bottom:10px}
+.fl{font-size:11px;color:var(--fg2);margin:10px 0 4px;font-weight:600}
+.fld{background:var(--field);border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.4}
+.fld.hint{color:var(--fg3)}
+.li{display:flex;gap:6px;align-items:center;padding:3px 0;font-size:12px}
+.li .x{color:var(--fg3);margin-left:auto;font-size:11px}
+.drafted{font-size:10px;color:var(--wm);margin-left:6px;font-weight:500}
+.radio{display:flex;gap:6px;flex-direction:column;font-size:12px}
+.radio span{display:flex;gap:7px;align-items:center}
+.rb{width:12px;height:12px;border-radius:6px;border:1px solid var(--fg3);display:inline-block}
+.rb.on{border:4px solid var(--acc)}
+.cb{width:12px;height:12px;border-radius:3px;background:var(--acc);display:inline-block;color:#fff;font-size:9px;text-align:center;line-height:12px}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;align-items:center}
+.foot .l{margin-right:auto;color:var(--fg3);font-size:11px}
+.term{height:330px;background:#0b0b0c;color:#c7c7c7;font:11px ui-monospace,Menlo,monospace;padding:12px;line-height:1.5}
+.toast{position:absolute;left:50%;transform:translateX(-50%);bottom:18px;background:var(--win);border:1px solid var(--line);border-radius:18px;padding:6px 12px;font-size:11.5px;display:flex;gap:10px;align-items:center;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+/* phone */
+.ph{width:300px;height:620px;background:#000;border:1px solid #3a3a3c;border-radius:38px;padding:10px 0 0;display:flex;flex-direction:column;overflow:hidden;color:#e6e6e8;--card:rgba(255,255,255,.08);--fg2:#8e8e93;--fg3:#636366;--field:#1c1c1e;--line:rgba(255,255,255,.1)}
+body.light .ph{background:#f2f2f7;color:#1d1d1f;border-color:#c7c7cc;--card:#fff;--fg2:#6e6e73;--fg3:#aeaeb2;--field:#fff;--line:rgba(0,0,0,.1)}
+.ph .sb{display:flex;justify-content:space-between;padding:4px 26px 6px;font-size:11px}
+.ph .nav{display:flex;align-items:center;gap:6px;padding:2px 12px 6px}
+.ph .nav .bk{color:#0a84ff;font-size:15px}
+.ph .nav .t{font-size:15px;font-weight:600;flex:1;text-align:center;margin-right:24px}
+.ph .pseg{display:flex;margin:0 12px 8px;background:var(--card);border-radius:8px;padding:2px;font-size:12px}
+.ph .pseg span{flex:1;text-align:center;padding:4px;border-radius:7px;color:var(--fg2)}
+.ph .pseg span.on{background:var(--wmtint);color:var(--wm);font-weight:600}
+.ph .body{flex:1;overflow:hidden;padding:0 12px}
+.ph .goal .t{font-size:15px}
+.ph .crit{padding:5px 6px}
+.ph .comp{margin:6px 10px 22px;font-size:12px;padding:9px 11px}
+.legend{font-size:11px;color:var(--fg2);line-height:1.6;max-width:300px}
+
+.split{display:flex;height:640px;background:var(--pane)}
+.chat{flex:1;display:flex;flex-direction:column;min-width:0}
+.feed{flex:1;overflow:hidden;padding:14px 18px 6px}
+.side{width:290px;border-left:1px solid var(--line);padding:14px 14px;overflow:hidden;background:var(--win)}
+.side .goal .t{font-size:14px}
+.side .crit{padding:5px 6px}
+.side .crit .tx{font-size:12px}
+.side .task{padding:2px 2px;font-size:11.5px}
+.msg{display:flex;gap:9px;margin:0 0 12px;align-items:flex-start}
+.av{width:22px;height:22px;border-radius:11px;flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;background:var(--wmtint);color:var(--wm)}
+.msg .who{font-size:11px;color:var(--fg2);margin-bottom:2px}
+.msg .tx{font-size:12.5px;line-height:1.45}
+.own{margin:0 0 12px auto;max-width:70%;background:var(--acc);color:#fff;border-radius:14px 14px 4px 14px;padding:7px 11px;font-size:12.5px;width:fit-content}
+.evt{display:flex;gap:8px;font-size:11.5px;color:var(--fg2);margin:0 0 6px 31px;align-items:baseline}
+.evt .tm{color:var(--fg3);font-variant-numeric:tabular-nums;width:34px;flex:none}
+.armchip{display:inline-flex;align-items:center;gap:6px}
+.sheet2{width:520px;background:var(--win);border-radius:12px;border:1px solid var(--line);padding:20px 22px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+.sheet2 h3{margin:0 0 6px;font-size:16px}
+.sheet2 .p{font-size:12.5px;line-height:1.45;color:var(--fg)}
+.sheet2 .b{font-weight:600;font-size:12.5px;margin:10px 0 4px}
+.box{background:var(--card);border-radius:8px;padding:10px 12px;margin:12px 0;font-size:12px;line-height:1.45;display:flex;flex-direction:column;gap:8px}
+.box div{display:flex;gap:9px}
+.warnbox{background:rgba(255,159,10,.18);border-radius:8px;padding:10px 12px;font-size:12px;display:flex;gap:9px}
+.new{outline:1.5px dashed var(--wm);outline-offset:4px;border-radius:6px}
+.newtag{font-size:10px;color:var(--wm);font-weight:600;margin-left:6px}
+.btnb{background:var(--acc);color:#fff;border-radius:6px;padding:4px 12px;font-size:12px}
+.wmchip{white-space:nowrap;background:var(--wmtint);color:var(--wm);border-radius:11px;padding:2px 9px;font-size:11px;font-weight:600;cursor:pointer}
+.seg span,.strip b{white-space:nowrap}
+.sbtn{box-sizing:border-box;width:84px;text-align:center;border:1px solid var(--line);border-radius:6px;padding:3px 0;font-size:11.5px;color:var(--fg2);white-space:nowrap}
+.hbtn{box-sizing:border-box;width:84px;text-align:center;border:1px solid var(--line);background:var(--card);border-radius:6px;padding:3px 0;font-size:11.5px;white-space:nowrap}
+.menu .mi .ck{width:12px;display:inline-block;color:var(--fg)}
+.flow{display:flex;align-items:center;gap:14px}
+.wmbtn{box-sizing:border-box;width:176px;text-align:center;border:1px solid var(--wm);border-radius:6px;padding:3px 0;font-size:11.5px;color:var(--wm);background:var(--wmtint);white-space:nowrap;font-weight:600}
+.stg{display:flex;gap:3px;align-items:center}
+.stg i{width:34px;height:5px;border-radius:3px;background:var(--hover);display:block}
+.stg i.d{background:#4cc76a}.stg i.c{background:#b56ae8}.stg i.x{background:#ef5b5b}
+.pg{background:var(--pane);padding:12px 14px;font-size:11.5px}
+.pg .row2{display:grid;grid-template-columns:150px 200px 1fr 90px;gap:10px;align-items:center;padding:5px 4px;border-bottom:1px solid var(--line)}
+.pg .hd{color:var(--fg3);font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+.pg .tl{display:grid;grid-template-columns:44px 14px 1fr;gap:6px;padding:3px 4px;font-size:11.5px}
+.pg .tl .t{color:var(--fg3)}
+.menu{position:absolute;background:var(--win);border:1px solid var(--line);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.45);font-size:12px;width:250px;z-index:5}
+.menu .mi{padding:4px 8px;border-radius:5px;display:flex;justify-content:space-between}
+.menu .mi.hl{background:var(--acc);color:#fff}.menu .mi .k{color:var(--fg3)}
+.menu .mh{padding:4px 8px 2px;color:var(--fg3);font-size:10.5px}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.tip{position:absolute;background:var(--win);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:11px;color:var(--fg);box-shadow:0 4px 14px rgba(0,0,0,.35);white-space:nowrap}
+.drow{padding:5px 6px;border-radius:6px;font-size:11.5px;line-height:1.35}
+.drow:nth-child(odd){background:var(--card)}
+.drow .dm{color:var(--fg3);font-size:10.5px;margin-top:2px;display:flex;gap:8px}
+.drow .dm a{color:var(--acc)}
+.side.dn{padding:10px 10px;font-size:11.5px}
+.dn .dh{display:flex;justify-content:space-between;align-items:center;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--fg3);margin:10px 2px 3px}
+.dn .dh:first-child{margin-top:0}
+.dn .dh .ref{text-transform:none;letter-spacing:0;font-size:10.5px}
+.dn .dgoal{font-weight:600;font-size:12.5px;line-height:1.3;padding:0 2px}
+.dn .dl{display:flex;align-items:center;gap:6px;margin:5px 2px 2px}
+.dn .mini{flex:1;height:4px;background:var(--hover);border-radius:2px;overflow:hidden}
+.dn .mini b{display:block;height:100%;background:#b56ae8}
+.dn .r{display:flex;align-items:center;gap:6px;height:21px;padding:0 4px;border-radius:4px;cursor:pointer}
+.dn .r:hover,.dn .r.hl{background:var(--hover)}
+.dn .r .i{width:12px;text-align:center;font-size:10.5px;flex:none}
+.dn .i.ok{color:#4cc76a}.dn .i.bad{color:#ef5b5b}.dn .i.n{color:var(--fg3)}.dn .i.run{color:#b56ae8}.dn .i.nw{color:#3b8cf6;font-size:8px}
+.dn .r .x{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dn .m{color:var(--fg3);font-size:10.5px;white-space:nowrap;flex:none}
+.dn .back{color:var(--acc);font-size:11px;margin-bottom:6px;display:block}
+.dn .kv{display:flex;gap:6px;padding:2px 4px;font-size:11px}.dn .kv .k{color:var(--fg3);width:62px;flex:none}
+.dn .note{font-size:11.5px;line-height:1.4;padding:2px 4px;color:var(--fg)}
+.dn .acts{display:flex;gap:6px;padding:6px 4px}
+.code{font-family:ui-monospace,Menlo,monospace;color:#e5a35b;font-size:10.5px}
+</style></head>
+
+<body>
+<script>if(location.search.indexOf('light')>=0||location.hash==='#light'||document.documentElement.dataset.theme==='light')document.body.classList.add('light')</script>
+<h1>Watchman mode — the third view of a session (v8)</h1>
+<p class="note">Target #2732. Terminal = full control, Workchat = conduct the decisions, Watchman = set the goal and criteria and talk to Watchman. Watchman (renamed from Hand to Watchman) hands the session over and opens the Watchman view. Then the Watchman and Workchat buttons merge into one Watchman button as wide as both (menu: goal, instruction, journal, Take back); the pane shows only the Watchman view until Take back. When the goal is reached Watchman hands the session back. All data below is synthetic.</p>
+
+
+<!-- ============ 1. main view ============ -->
+<h2>1 · Watchman view — the chat with Watchman, status on the side</h2>
+<div class="row"><div>
+<div class="win" style="width:980px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div class="strip"><span class="dot wm"></span><b>#412 Export settings</b><span class="crumb">▾ · acme-app · feature/export-settings</span><span class="sp"></span>
+  <span class="wmbtn">◈ Watchman · 2/5 · 6 h ▾</span>
+  <span class="sbtn">Report</span><span class="sbtn">Review</span></div>
+ <div class="split">
+  <div class="chat">
+   <div class="feed">
+    <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 09:40</div><div class="tx">Took #412. Goal: users can export and re-import all settings as one file. Tasks 4–7 are left; I start with task 4.</div></div></div>
+    <div class="evt"><span class="tm">09:52</span>Answered the agent: “run the settings tests?” → yes</div>
+    <div class="evt"><span class="tm">10:31</span>Task 4 merged into the umbrella · <span class="hash">7be01d3</span></div>
+    <div class="evt"><span class="tm">11:05</span>Approved the plan for task 5 · <span class="ref">why</span></div>
+    <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 13:52</div><div class="tx">Review round 3 of task 5: a broken file still overwrites the current settings (<span class="path">import.go:88</span>). Sent it back as a fix — criterion 3 is not met yet.</div></div></div>
+    <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 14:10 · decided</div><div class="tx">The agent wanted to drop the v1 settings reader. I said keep it: criterion 2 needs older files to import, and you kept old formats in 4 earlier cases.<div style="margin-top:6px"><span class="btn">OK</span> <span class="btn q">Correct…</span></div></div></div></div>
+    <div class="own">Why is task 6 after task 5? Can they go in parallel?</div>
+    <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 14:12</div><div class="tx">Task 6 adds menu items for the import from task 5, so it waits for it. Task 7 (guide page) doesn't — I'll start it now in a second session.</div></div></div>
+   </div>
+   <div class="live"><span class="dot"></span>Agent: running tests · go test ./internal/settings<span class="sp"></span><span class="ref">Journal ›</span></div>
+   <div class="comp"><span>Message Watchman — ask, correct, change the goal…</span><span>↵</span></div>
+  </div>
+  <div class="side dn">
+   <div class="dh"><span>Goal</span><span class="ref">#318 ›</span></div>
+   <div class="dgoal">Users can export and re-import all app settings as one file</div>
+   <div class="dl"><span class="chip wm">Working</span><span class="mini"><b style="width:40%"></b></span><span class="m">2/5 · 4/7 tasks</span></div>
+   <div class="dh"><span>Done when · 2/5</span><span class="ref">Edit</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">Export writes one file with every setting</span><span class="m">a41c ›</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">Files from older versions still import</span><span class="m">test ›</span></div>
+   <div class="r"><span class="i bad">✗</span><span class="x">A broken file never overwrites current settings</span><span class="m">13:52 ›</span></div>
+   <div class="r"><span class="i n">○</span><span class="x">Settings menu has Export… and Import…</span><span class="m">›</span></div>
+   <div class="r"><span class="i n">○</span><span class="x">The guide explains the file</span><span class="m">›</span></div>
+   <div class="dh"><span>Decisions · 9 · 2 new</span><span class="ref">Journal ›</span></div>
+   <div class="r"><span class="i nw">●</span><span class="x">Kept the v1 settings reader</span><span class="m">14:10 ›</span></div>
+   <div class="r"><span class="i nw">●</span><span class="x">Round 3 sent back: broken file overwrites</span><span class="m">13:52 ›</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">Task 7 started in parallel with task 5</span><span class="m">14:12 ›</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">Plan for task 5 approved</span><span class="m">11:05 ›</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">Answered "run the settings tests?" — yes</span><span class="m">09:52 ›</span></div>
+   <div class="dh"><span>Plan · 4/7</span><span class="ref">Report ›</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">1–3 · Format, export, reader</span><span class="m">merged</span></div>
+   <div class="r"><span class="i ok">✓</span><span class="x">4 · Import with validation</span><span class="m">7be01d3 ›</span></div>
+   <div class="r"><span class="i run">●</span><span class="x">5 · Atomic apply</span><span class="m">#412 · review 3 ›</span></div>
+   <div class="r"><span class="i run">●</span><span class="x">7 · Guide page</span><span class="m">#415 · coding ›</span></div>
+   <div class="r"><span class="i n">○</span><span class="x">6 · Menu items</span><span class="m">after 5</span></div>
+   <div class="dh"><span>Merging</span><span class="ref">Project ›</span></div>
+   <div class="r"><span class="i n">⤳</span><span class="x">Tasks → umbrella by Watchman; main is yours</span></div>
+  </div>
+ </div>
+</div>
+<div class="cap" style="max-width:980px">The chat is the main thing: Watchman reports what it did and why, shows each real decision with OK / Correct…, and you talk to it — ask, correct, change the goal. Small decisions are one-line events, not messages. The side panel is a dense status list — goal, criteria, decisions, plan, merging — one line per row; every row opens its detail (see 1b). Nothing waits on you here: Watchman decides; you correct afterwards. Criteria here are the target's own, written for this goal.</div>
+</div></div>
+
+<!-- ============ 1c. drill-in ============ -->
+<h2>1b · Every row opens something — the panel drills in, the main area jumps</h2>
+<div class="row">
+<div><div class="win narrow" style="width:300px"><div class="tb"><i></i><i></i><i></i></div>
+ <div class="side dn" style="width:auto;border:0">
+  <span class="back">‹ Status</span>
+  <div class="dh"><span>Criterion 3 of 5</span><span class="i bad" style="color:#ef5b5b">✗ not met</span></div>
+  <div class="dgoal">A broken file never overwrites current settings</div>
+  <div class="dh"><span>Why not met</span></div>
+  <div class="note">Review round 3: <span class="code">import.go:88</span> writes before it validates.</div>
+  <div class="dh"><span>Evidence</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">TestImportBrokenFile — fails</span><span class="m">log ›</span></div>
+  <div class="r"><span class="i n">⌥</span><span class="x">import.go:88</span><span class="m">diff ›</span></div>
+  <div class="r"><span class="i n">⤳</span><span class="x">Sent back to #412 as a fix</span><span class="m">13:52 ›</span></div>
+  <div class="dh"><span>History</span></div>
+  <div class="r"><span class="i n">○</span><span class="x">Drafted from target #318</span><span class="m">09:40</span></div>
+  <div class="acts"><span class="btn q">Edit…</span><span class="btn q">Mark met</span></div>
+ </div></div>
+ <div class="cap" style="max-width:300px">Criterion → its verdict, evidence and history in the panel; ‹ Status goes back.</div></div>
+<div><div class="win narrow" style="width:300px"><div class="tb"><i></i><i></i><i></i></div>
+ <div class="side dn" style="width:auto;border:0">
+  <span class="back">‹ Status</span>
+  <div class="dh"><span>Decision · 14:10</span><span class="m" style="color:#3b8cf6">● new</span></div>
+  <div class="dgoal">Kept the v1 settings reader</div>
+  <div class="kv"><span class="k">Asked</span><span>Agent: "drop the v1 reader?"</span></div>
+  <div class="kv"><span class="k">Answered</span><span>Keep it</span></div>
+  <div class="kv"><span class="k">Why</span><span>Criterion 2 needs older files; you kept old formats 4 times before</span></div>
+  <div class="kv"><span class="k">Sure</span><span>high · 4 similar</span></div>
+  <div class="acts"><span class="btn">OK</span><span class="btn q">Correct…</span><span class="btn q">In chat ›</span></div>
+ </div></div>
+ <div class="cap" style="max-width:300px">Decision → the journal entry in the panel, with OK / Correct…; In chat scrolls the chat to it.</div></div>
+<div style="max-width:330px" class="cap"><b>Where each row goes</b><br>
+ • Goal #318 › — the target card.<br>
+ • Criterion › — panel: verdict, evidence, history.<br>
+ • Decision › — panel: the journal entry.<br>
+ • Journal › — Inbox → Watchman, filtered to this session.<br>
+ • Task with a session (#412 ›) — that session, in its own mode.<br>
+ • Task merged (7be01d3 ›) — the commit in Changes.<br>
+ • Report › — the session report.<br>
+ • Project › — project settings of Watchman.<br>
+ • Evidence rows — test log, diff at the line.<br><br>
+ Rows are one line, cut with …; the full text is in the drill-in. About 25 rows fit at the default height.</div>
+</div>
+
+<!-- ============ 2. chip + free views ============ -->
+<h2 id="s2">2 · Strip: Watchman → one button as wide as two; the row keeps its width</h2>
+<div class="row"><div>
+<div class="win narrow" style="width:640px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div class="strip"><span class="dot"></span><b>#412 Export settings</b><span class="sp"></span>
+  <span class="hbtn">◈ Watchman</span><span class="sbtn">Workchat</span><span class="sbtn">Report</span><span class="sbtn">Review</span></div>
+ <div style="height:40px;background:var(--pane)"></div>
+</div>
+<div class="cap" style="max-width:640px">Before: the strip as today with Hand to Watchman renamed Watchman. Every button has the same width, so the group is always as wide. Watchman opens the hand-over sheet (section 3).</div>
+<div class="win narrow" style="width:640px;margin-top:14px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div class="strip"><span class="dot wm"></span><b>#412 Export settings</b><span class="sp"></span>
+  <span class="wmbtn">◈ Watchman · 2/5 · 6 h ▾</span><span class="sbtn">Report</span><span class="sbtn">Review</span></div>
+ <div style="height:40px;background:var(--pane)"></div>
+</div>
+<div class="cap" style="max-width:640px">After Hand over: Watchman and Workchat merge into one button as wide as the two, so the group keeps its width. It shows the criteria met (2/5) and how long Watchman has had the session. While Watchman has the session the pane shows only the Watchman view.</div>
+</div>
+<div>
+<div class="win narrow" style="width:520px;position:relative;height:300px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div class="strip"><span class="dot wm"></span><b>#412</b><span class="sp"></span>
+  <span class="wmbtn">◈ Watchman · 2/5 · 6 h ▾</span><span class="sbtn">Report</span><span class="sbtn">Review</span></div>
+ <div style="height:230px;background:var(--pane)"></div>
+ <div class="menu" style="left:200px;top:64px">
+  <div class="mi">Goal and criteria…</div>
+  <div class="mi">Instruction…</div>
+  <div class="mi">Journal for this session <span class="k">9</span></div>
+  <hr>
+  <div class="mi hl">Take back</div>
+ </div>
+</div>
+<div class="cap" style="max-width:520px">The button's menu. Take back returns the session and the two buttons (Watchman, Workchat/Terminal); the same terminal process and workchat are there, a toast offers Undo. That is the only way to the terminal or the workchat while Watchman has the session.</div>
+</div></div>
+
+<!-- ============ 2. hand-over sheet ============ -->
+<h2>3 · Hand-over — today's sheet plus a goal and criteria</h2>
+<div class="row"><div>
+<div class="win dim" style="width:640px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div style="height:840px;background:var(--pane)"></div>
+ <div class="over" style="padding-top:24px"><div class="sheet2">
+  <h3>Hand #412 to Watchman?</h3>
+  <div class="p">Watchman answers for you in the sessions you hand it, whether you are here or not, until you take them back. Every decision lands in Inbox → Watchman with its reason.</div>
+  <div class="b">Hands over 1 session:</div><div class="p">#412 Export settings</div>
+  <div class="new" style="margin-top:14px">
+   <div class="fl" style="margin-top:0">Goal <span class="newtag">NEW · drafted from target #318</span></div>
+   <div class="fld">Users can export and re-import all app settings as one file</div>
+   <div class="fl">Done when <span class="newtag">drafted from the target — edit freely</span></div>
+   <div class="li">• Export writes one file with every setting<span class="x">✕</span></div>
+   <div class="li">• Files from older versions still import<span class="x">✕</span></div>
+   <div class="li">• A broken file never overwrites current settings<span class="x">✕</span></div>
+   <div class="li">• Settings menu has Export… and Import…<span class="x">✕</span></div>
+   <div class="li">• The guide explains the file<span class="x">✕</span></div>
+   <div class="li"><span class="btn q">+ Add</span></div>
+  </div>
+  <div class="box">
+   <div><span>✋</span><span>Merging to main, messages to people and releases stay yours: Watchman parks them.</span></div>
+   <div class="new"><span>⤵︎</span><span>Merging on this project: Watchman merges tasks into the umbrella; the umbrella into main stays yours. <span class="ref">Project settings ›</span></span></div>
+   <div><span>⊘</span><span>Not caught: deleting files outside the worktree from a script, or messaging people from a script with its own token; more in Hand a session to Watchman in the guide.</span></div>
+  </div>
+  <div class="warnbox"><span>⚠️</span><span>main is not protected on GitHub — an agent's gh pr merge cannot be stopped here</span></div>
+  <div class="fl" style="margin-top:12px">Instruction for Watchman (optional)</div>
+  <div class="fld hint">What this session is for, what to prefer, what to leave to you — e.g. "ship task 3 only; ask me before touching the schema"</div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btnb">Hand over</span></div>
+ </div></div>
+</div>
+<div class="cap" style="max-width:640px">Today's sheet stays as it is; the dashed parts are new. The goal and the criteria are drafted by Watchman from the target's intent and plan, specific to this goal — no built-in list. When the target already has them, they are filled in and Return confirms. The merging line shows the project's setting; the first time on a project it is a picker (below).</div>
+</div>
+<div>
+<div class="win narrow dim" style="width:520px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div style="height:250px;background:var(--pane)"></div>
+ <div class="over" style="padding-top:20px"><div class="sheet2" style="width:460px">
+  <div class="fl" style="margin-top:0">Who merges on this project <span class="newtag">asked once, then in Project settings</span></div>
+  <div class="radio"><span><i class="rb"></i>I merge — Watchman stops at a reviewed, green branch</span><span><i class="rb on"></i>Watchman merges tasks into the umbrella; I merge into main</span><span><i class="rb"></i>Watchman merges everything, main included</span></div>
+ </div></div>
+</div>
+<div class="cap">First hand-over on a project: the merging line becomes this picker. Later it is read-only, so one hand-over never changes the project for the other sessions.</div>
+</div></div>
+
+<!-- ============ 5. progress ============ -->
+<h2>5 · Following progress — the Progress screen</h2>
+<div class="row"><div>
+<div class="win" style="width:980px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div class="strip"><span class="dot wm"></span><b>#412 Export settings</b><span class="crumb">› Progress</span><span class="sp"></span>
+  <span class="wmbtn">◈ Watchman · 2/5 · 6 h ▾</span><span class="sbtn">Report</span><span class="sbtn">Review</span></div>
+ <div class="pg">
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><span class="back" style="color:var(--acc)">‹ Chat</span><b style="font-size:13px">Users can export and re-import all app settings as one file</b><span class="sp" style="flex:1"></span><span class="chip wm">Working · 6 h 25 m</span></div>
+  <div style="display:flex;gap:16px;margin-bottom:10px;color:var(--fg2)"><span>Criteria <b style="color:var(--fg)">2/5</b></span><span>Tasks merged <b style="color:var(--fg)">4/7</b></span><span>Sessions running <b style="color:var(--fg)">2</b></span><span>Review rounds today <b style="color:var(--fg)">5</b></span><span>Decisions <b style="color:var(--fg)">9</b> · Corrected by you <b style="color:var(--fg)">0</b></span></div>
+  <div class="row2 hd"><span>Task</span><span>Plan · Code · Review · Gate · Merged</span><span>Now</span><span>Session</span></div>
+  <div class="row2"><span>1–3 Format, export, reader</span><span class="stg"><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i></span><span style="color:var(--fg3)">merged 10:12 · a41c…</span><span style="color:var(--fg3)">done</span></div>
+  <div class="row2"><span>4 Import with validation</span><span class="stg"><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i></span><span style="color:var(--fg3)">merged 10:31 · 7be01d3</span><span style="color:var(--fg3)">done</span></div>
+  <div class="row2" style="background:var(--hover);border-radius:5px"><span><b>5 Atomic apply</b></span><span class="stg"><i class="d"></i><i class="d"></i><i class="x"></i><i></i><i></i></span><span>Review round 3 sent back → fixing <span class="code">import.go:88</span> · 32 m</span><span class="ref">#412 ›</span></div>
+  <div class="row2"><span>7 Guide page</span><span class="stg"><i class="d"></i><i class="c"></i><i></i><i></i><i></i></span><span>Writing the page · 18 m</span><span class="ref">#415 ›</span></div>
+  <div class="row2"><span style="color:var(--fg3)">6 Menu items</span><span class="stg"><i></i><i></i><i></i><i></i><i></i></span><span style="color:var(--fg3)">waits for task 5</span><span style="color:var(--fg3)">—</span></div>
+  <div class="hd" style="margin:14px 4px 4px">Timeline · today</div>
+  <div class="tl"><span class="t">14:22</span><span style="color:#b56ae8">●</span><span>#415 started task 7 (guide page) in parallel</span></div>
+  <div class="tl"><span class="t">14:10</span><span style="color:#3b8cf6">◆</span><span>Decision: kept the v1 settings reader <span class="ref">›</span></span></div>
+  <div class="tl"><span class="t">13:52</span><span style="color:#ef5b5b">✗</span><span>Task 5 review round 3: broken file overwrites settings — criterion 3 not met</span></div>
+  <div class="tl"><span class="t">12:40</span><span style="color:#4cc76a">✓</span><span>Criterion 2 met: TestImportV1 passes <span class="ref">evidence ›</span></span></div>
+  <div class="tl"><span class="t">10:31</span><span style="color:#4cc76a">⤳</span><span>Task 4 merged into the umbrella · 7be01d3</span></div>
+  <div class="tl"><span class="t">09:40</span><span style="color:var(--fg3)">○</span><span>Handed over by you · goal and 5 criteria from target #318</span></div>
+ </div>
+</div>
+<div class="cap" style="max-width:980px">Opened from the progress bar or Plan › in the side panel (and from the phone's status card). One row per plan task: its stage (red = sent back), what it is doing now and for how long, and the session doing it (#415 › opens that sub-session). Below, the timeline of what moved the goal: tasks started and merged, criteria met or failed, review rounds, decisions. No finish-time estimate.</div>
+</div></div>
+
+<div class="row"><div>
+<div class="win narrow" style="width:300px"><div class="tb"><i></i><i></i><i></i></div>
+ <div class="side dn" style="width:auto;border:0">
+  <span class="back">‹ Status</span>
+  <div class="dh"><span>Task 5 of 7 · session #412</span><span class="ref">Open ›</span></div>
+  <div class="dgoal">Atomic apply</div>
+  <div class="dl"><span class="stg"><i class="d"></i><i class="d"></i><i class="x"></i><i></i><i></i></span><span class="m">review 3 · 32 m</span></div>
+  <div class="dh"><span>Now</span></div>
+  <div class="note">Agent fixing <span class="code">import.go:88</span>: validate the whole file before writing.</div>
+  <div class="dh"><span>Rounds</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">3 · broken file overwrites</span><span class="m">13:52 ›</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">2 · missing test for empty file</span><span class="m">12:58 ›</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">1 · error text not user-facing</span><span class="m">12:10 ›</span></div>
+  <div class="dh"><span>Serves</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">A broken file never overwrites…</span><span class="m">›</span></div>
+  <div class="dh"><span>Changes</span><span class="ref">Diff ›</span></div>
+  <div class="r"><span class="i n">±</span><span class="x">4 files · +212 −38</span><span class="m">tests 41/42</span></div>
+ </div></div>
+ <div class="cap" style="max-width:300px">A task opened from the side panel: stage, what the agent is doing now, review rounds, which criteria it serves, its changes.</div></div>
+</div>
+
+<!-- ============ 6. reached ============ -->
+<h2>6 · Goal reached — Watchman hands the session back</h2>
+<div class="row"><div>
+<div class="win" style="width:760px">
+ <div class="tb"><i></i><i></i><i></i></div>
+ <div class="strip"><span class="dot"></span><b>#412 Export settings</b><span class="sp"></span>
+  <span class="hbtn">◈ Watchman</span><span class="sbtn">Workchat</span><span class="sbtn">Report</span><span class="sbtn">Review</span></div>
+ <div style="background:var(--pane);padding:14px 16px;height:330px">
+  <div class="msg"><span class="av">◈</span><div style="flex:1"><div class="who">Watchman · 16:05 · goal reached — the session is yours again</div>
+   <div class="card" style="padding:10px 12px;margin-top:4px">
+    <div style="font-weight:600;font-size:12.5px">Users can export and re-import all app settings as one file</div>
+    <div style="color:var(--fg2);font-size:11px;margin:3px 0 8px">6 h 25 m · 7 tasks · 9 review rounds · 14 decisions, 1 corrected by you</div>
+    <div class="crit"><span class="ic ok">✓</span><div class="tx">Export writes one file with every setting <span class="hash">a41c…</span></div></div>
+    <div class="crit"><span class="ic ok">✓</span><div class="tx">Files from older versions still import <span style="color:var(--fg3)">TestImportV1</span></div></div>
+    <div class="crit"><span class="ic ok">✓</span><div class="tx">A broken file never overwrites current settings <span style="color:var(--fg3)">TestImportBrokenFile</span></div></div>
+    <div class="crit"><span class="ic ok">✓</span><div class="tx">Settings menu has Export… and Import…</div></div>
+    <div class="crit"><span class="ic ok">✓</span><div class="tx">The guide explains the file</div></div>
+    <div style="margin-top:8px;font-size:11.5px">Left for you: <b>merge the umbrella into main</b> (project setting). <span class="ref">Open PR ›</span></div>
+    <div style="margin-top:8px"><span class="btn">Finish session</span> <span class="btn q">New goal…</span> <span class="btn q">Progress ›</span></div>
+   </div></div></div>
+ </div>
+</div>
+<div class="cap" style="max-width:760px">When Watchman judges every criterion met, it takes nothing more: it hands the session back. The strip is split back into Watchman and Workchat, the pane stays on the Watchman chat with the final report: criteria with evidence, what is left for you, and Finish session / New goal… (opens the hand-over sheet with a new goal).</div>
+</div></div>
+
+<!-- ============ 4. iPhone ============ -->
+<h2>7 · iPhone</h2>
+<div class="row" style="flex-wrap:wrap;gap:22px">
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">#412 Export settings</span><span class="wmbtn" style="font-size:10.5px;padding:2px 6px;width:auto">◈ 2/5 ▾</span></div>
+ <div style="margin:0 12px 8px;background:var(--card);border-radius:10px;padding:8px 10px">
+  <div style="font-size:12px;font-weight:600">Export and re-import all settings</div>
+  <div style="display:flex;gap:8px;align-items:center;margin-top:5px"><div class="bar"><b style="width:40%"></b></div><span style="font-size:10.5px;color:var(--fg2)">4/7 tasks ›</span></div>
+  <div style="font-size:10.5px;color:var(--fg2);margin-top:4px">● #412 fixing review 3 · ● #415 guide page</div>
+ </div>
+ <div class="body">
+  <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 13:52</div><div class="tx">Round 3 of task 5: a broken file still overwrites settings. Sent back as a fix.</div></div></div>
+  <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 14:10 · decided</div><div class="tx">Kept the v1 settings reader: older files must still import.<div style="margin-top:6px"><span class="btn">OK</span> <span class="btn">Correct…</span></div></div></div></div>
+  <div class="own" style="max-width:80%">Can 6 and 7 go in parallel?</div>
+  <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 14:12</div><div class="tx">7 can — starting it now. 6 waits for 5.</div></div></div>
+ </div>
+ <div class="comp"><span>Message Watchman…</span><span>↑</span></div>
+</div><div class="cap">1 · The Watchman chat. The card on top is the live status: goal, bar, what each session is doing. Tap → Progress.</div></div>
+
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">Progress</span></div>
+ <div class="body" style="font-size:11.5px">
+  <div style="font-weight:600;font-size:12.5px;margin-bottom:4px">Users can export and re-import all app settings as one file</div>
+  <div style="color:var(--fg2);font-size:10.5px;margin-bottom:8px">Working 6 h 25 m · criteria 2/5 · tasks 4/7</div>
+  <div class="fl">Tasks</div>
+  <div class="dn"><div class="r"><span class="i ok">✓</span><span class="x">1–4 merged</span><span class="m">10:31</span></div>
+  <div class="r hl"><span class="i bad">✗</span><span class="x">5 Atomic apply · review 3</span><span class="m">#412 ›</span></div>
+  <div class="r"><span class="i run">●</span><span class="x">7 Guide page · coding</span><span class="m">#415 ›</span></div>
+  <div class="r"><span class="i n">○</span><span class="x">6 Menu items · waits for 5</span><span class="m"></span></div></div>
+  <div class="fl">Done when · 2/5</div>
+  <div class="dn"><div class="r"><span class="i ok">✓</span><span class="x">Export writes one file</span><span class="m">›</span></div>
+  <div class="r"><span class="i ok">✓</span><span class="x">Older files still import</span><span class="m">›</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">Broken file never overwrites</span><span class="m">›</span></div>
+  <div class="r"><span class="i n">○</span><span class="x">Menu has Export / Import</span><span class="m">›</span></div>
+  <div class="r"><span class="i n">○</span><span class="x">Guide explains the file</span><span class="m">›</span></div></div>
+  <div class="fl">Today</div>
+  <div class="dn"><div class="r"><span class="i run">●</span><span class="x">#415 started task 7</span><span class="m">14:22</span></div>
+  <div class="r"><span class="i nw">●</span><span class="x">Kept the v1 reader</span><span class="m">14:10 ›</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">Task 5 round 3 sent back</span><span class="m">13:52</span></div>
+  <div class="r"><span class="i ok">✓</span><span class="x">Criterion 2 met</span><span class="m">12:40</span></div></div>
+ </div>
+</div><div class="cap">2 · Progress: tasks with stage and session, criteria, today's timeline. Every row opens its detail.</div></div>
+
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">Task 5 · #412</span></div>
+ <div class="body" style="font-size:11.5px">
+  <div style="font-weight:600;font-size:13px">Atomic apply</div>
+  <div style="display:flex;gap:6px;align-items:center;margin:6px 0 8px"><span class="stg"><i class="d"></i><i class="d"></i><i class="x"></i><i></i><i></i></span><span style="color:var(--fg2);font-size:10.5px">review 3 · 32 m</span></div>
+  <div class="fl">Now</div><div>Agent fixing <span class="code">import.go:88</span>: validate the whole file before writing.</div>
+  <div class="fl">Rounds</div>
+  <div class="dn"><div class="r"><span class="i bad">✗</span><span class="x">3 · broken file overwrites</span><span class="m">13:52</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">2 · no test for empty file</span><span class="m">12:58</span></div>
+  <div class="r"><span class="i bad">✗</span><span class="x">1 · error text</span><span class="m">12:10</span></div></div>
+  <div class="fl">Serves</div><div class="dn"><div class="r"><span class="i bad">✗</span><span class="x">Broken file never overwrites</span><span class="m">›</span></div></div>
+  <div class="fl">Changes</div><div style="color:var(--fg2)">4 files · +212 −38 · tests 41/42</div>
+ </div>
+</div><div class="cap">3 · A task: stage, what the agent does now, review rounds, criteria it serves.</div></div>
+
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">Criterion 3</span></div>
+ <div class="body" style="font-size:11.5px">
+  <div style="font-weight:600;font-size:13px">A broken file never overwrites current settings</div>
+  <div style="margin:6px 0"><span class="chip bad">Not met</span></div>
+  <div class="fl">Why</div><div>Review round 3: <span class="code">import.go:88</span> writes before it validates.</div>
+  <div class="fl">Evidence</div>
+  <div class="dn"><div class="r"><span class="i bad">✗</span><span class="x">TestImportBrokenFile — fails</span><span class="m">log ›</span></div>
+  <div class="r"><span class="i n">⤳</span><span class="x">Sent to #412 as a fix</span><span class="m">13:52</span></div></div>
+  <div class="fl">History</div><div class="dn"><div class="r"><span class="i n">○</span><span class="x">Drafted from target #318</span><span class="m">09:40</span></div></div>
+ </div>
+</div><div class="cap">4 · A criterion: verdict, why, evidence, history.</div></div>
+
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">#412 Export settings</span><span class="wmbtn" style="font-size:10.5px;padding:2px 6px;width:auto">◈ 2/5 ▾</span></div>
+ <div class="body" style="position:relative"><div style="position:absolute;inset:0;background:rgba(0,0,0,.45)"></div></div>
+ <div style="background:var(--field);border-radius:14px 14px 0 0;padding:8px 0 26px;margin-top:-250px;position:relative;font-size:13px">
+  <div style="padding:9px 16px;border-bottom:1px solid var(--line)">Progress</div>
+  <div style="padding:9px 16px;border-bottom:1px solid var(--line)">Goal and criteria…</div>
+  <div style="padding:9px 16px;border-bottom:1px solid var(--line)">Instruction…</div>
+  <div style="padding:9px 16px;border-bottom:1px solid var(--line)">Journal for this session</div>
+  <div style="padding:9px 16px;color:#ff453a">Take back</div>
+ </div>
+</div><div class="cap">5 · The ◈ button's menu on the phone; Take back returns the session to Chat.</div></div>
+
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">#412 Export settings</span></div>
+ <div class="body" style="position:relative"><div style="position:absolute;inset:0;background:rgba(0,0,0,.45)"></div></div>
+ <div style="background:var(--field);border-radius:14px 14px 0 0;padding:14px 14px 22px;margin-top:-470px;position:relative;font-size:12px">
+  <div style="font-weight:600;font-size:14px">Hand #412 to Watchman?</div>
+  <div style="color:var(--fg2);font-size:11px;margin:4px 0 6px">Watchman answers for you until you take it back. Merging to main, messages to people and releases stay yours.</div>
+  <div class="fl">Goal <span class="newtag">drafted from #318</span></div>
+  <div style="background:var(--card);border-radius:8px;padding:7px 9px">Users can export and re-import all app settings as one file</div>
+  <div class="fl">Done when</div>
+  <div style="background:var(--card);border-radius:8px;padding:5px 9px;line-height:1.6">• Export writes one file<br>• Older files still import<br>• Broken file never overwrites<br>• Menu has Export / Import<br>• Guide explains the file<br><span class="ref">+ Add</span></div>
+  <div style="color:var(--fg2);font-size:11px;margin-top:8px">Merging: tasks → umbrella by Watchman; main is yours</div>
+  <div style="background:#0a84ff;color:#fff;border-radius:10px;text-align:center;padding:9px;margin-top:12px;font-weight:600">Hand over</div>
+ </div>
+</div><div class="cap">6 · Hand over from the phone: the same sheet, short.</div></div>
+
+<div><div class="ph">
+ <div class="sb"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="nav"><span class="bk">‹</span><span class="t">#412 Export settings</span></div>
+ <div class="body">
+  <div class="msg"><span class="av">◈</span><div><div class="who">Watchman · 16:05 · the session is yours again</div><div class="tx"><b>Goal reached.</b> 5/5 criteria, 7 tasks, 6 h 25 m. Left for you: merge the umbrella into main.<div style="margin-top:6px"><span class="btn">Finish</span> <span class="btn">New goal…</span> <span class="btn">Progress</span></div></div></div></div>
+ </div>
+ <div class="comp"><span>Message the agent…</span><span>↑</span></div>
+</div><div class="cap">7 · Goal reached: Watchman hands the session back with the report; the composer talks to the agent again.</div></div>
+</div>
+</body></html>

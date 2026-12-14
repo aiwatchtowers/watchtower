@@ -101,6 +101,8 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
     /// spec 2026-11-05 §3.5), so the app's bridge probe leaves it alone;
     /// false from an older host and for every run it does not watch.
     package let watched: Bool
+    /// A Codex screen report from this host run. Older hosts omit it.
+    package let codexPermissionPrompt: Bool? // swiftlint:disable:this discouraged_optional_boolean
     /// The host's per-row launch counter (v2); 0 from a v1 host. A delivery
     /// and a stop name it, so neither reaches a newer run.
     package let launch: UInt64
@@ -114,7 +116,8 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
         code: Int?,
         scope: String = "",
         watched: Bool = false,
-        launch: UInt64 = 0
+        launch: UInt64 = 0,
+        codexPermissionPrompt: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
     ) {
         self.row = row
         self.run = run
@@ -123,6 +126,7 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
         self.exited = exited
         self.code = code
         self.scope = scope
+        self.codexPermissionPrompt = codexPermissionPrompt
         self.watched = watched
         self.launch = launch
     }
@@ -136,6 +140,7 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
         exited = try container.decode(Bool.self, forKey: .exited)
         code = try container.decodeIfPresent(Int.self, forKey: .code)
         scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        codexPermissionPrompt = try container.decodeIfPresent(Bool.self, forKey: .codexPermissionPrompt)
         watched = try container.decodeIfPresent(Bool.self, forKey: .watched) ?? false
         launch = try container.decodeIfPresent(UInt64.self, forKey: .launch) ?? 0
     }
@@ -143,6 +148,7 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case row, run, pid, exited, code, scope, watched, launch
         case startedAtMs = "started_at_ms"
+        case codexPermissionPrompt = "codex_permission_prompt"
     }
 }
 

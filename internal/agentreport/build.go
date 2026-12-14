@@ -98,7 +98,9 @@ type Overview struct {
 	TasksCostUSD      float64      `json:"-"`
 	Sessions          []SessionRow `json:"sessions"`
 	OldFormatSessions int          `json:"old_format_sessions"`
-	Import            ImportState  `json:"import"`
+	// Signals are the period's coach signal counts (CountSignals).
+	Signals SignalCounts `json:"-"`
+	Import  ImportState  `json:"import"`
 }
 
 // ImportState is how far the workbench's history import got (spec D6):
@@ -332,9 +334,12 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 		ov.TasksAgentMS += r.AgentMS
 		ov.TasksCostUSD += r.CostUSD
 	}
-	ov.Hints = nonNil(Hints(HintInput{Lang: lang, Context: ov.Context, Skills: ov.Skills, Trouble: ov.Trouble, Sessions: b.views,
+	hin := HintInput{Lang: lang, Context: ov.Context, Skills: ov.Skills, Trouble: ov.Trouble, Sessions: b.views,
 		Tasks:   tasks,
-		Targets: targets, Events: b.events, Now: now}))
+		Targets: targets, Events: b.events, Since: since, Now: now}
+	ov.Signals = CountSignals(hin, hintSessions(hin))
+	hin.Signals = &ov.Signals
+	ov.Hints = nonNil(Hints(hin))
 	ov.Sessions = b.rows
 	return ov, nil
 }

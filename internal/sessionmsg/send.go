@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
 )
@@ -73,9 +74,15 @@ func DeliveryUnknownLine(toID int64) string {
 // return when no daemon runs to deliver the row they queued.
 const DaemonNotRunningWarning = "daemon_not_running: Watchtower's background sync is stopped; the message is delivered when it runs."
 
+// OwnerChatHeader is the first line of a message the project's Watchman
+// chat sends (SendFromOwnerChat): the owner's words, relayed by the chat;
+// the session feed classes it as Watchtower's line (ViaOrchestrator).
+const OwnerChatHeader = sessionfeed.OwnerChatPrefix
+
 // forgedPrefixes are the line starts only the deliverer writes; a sender's
-// line that starts with one gets "> " in front.
-var forgedPrefixes = []string{"[Message from", "[Sub-session", "[Message to", "(Reply with"}
+// line that starts with one gets "> " in front. OwnerChatHeader is named on
+// its own, so the guard holds even if "[Message from" ever narrows.
+var forgedPrefixes = []string{OwnerChatHeader, "[Message from", "[Sub-session", "[Message to", "(Reply with"}
 
 // LiveFunc reports whether session sessionID has a run in the session host
 // (the agent process exists, whatever its state).
@@ -188,6 +195,40 @@ func Send(ctx context.Context, d *db.DB, live LiveFunc, from, to int64, text str
 	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: sender.WorkbenchID.Int64,
 		FromSessionID: validID(from), ToSessionID: validID(to), Kind: KindMessage,
 		Text: Body(from, Header(*sender, folder), body)})
+	if err != nil {
+		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
+	}
+	return id, StateQueued, nil
+}
+
+// SendFromOwnerChat queues text from the project's Watchman chat to session
+// to of workbench wb: the row has no sender (from_session_id NULL), so a
+// failed delivery tells nobody — the chat's line said it was queued, and the
+// feed shows the row's state. Its body is OwnerChatHeader and the text, with
+// no reply line (the chat is not a session). The target must be a live
+// agent session of wb; one of another workbench is "not found". Every
+// refusal is a *workbenchfolders.Refusal and writes nothing.
+func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string) (id int64, state string, err error) {
+	body, err := Clean(text)
+	if err != nil {
+		return 0, "", err
+	}
+	target, ok, err := LoadSession(ctx, d, to)
+	if err != nil {
+		return 0, "", err
+	}
+	if !ok || !IsPeer(target, wb) {
+		return 0, "", refuse(CodeNotFound, "there is no session #%d in this project.", to)
+	}
+	running, err := live(ctx, to)
+	if err != nil {
+		return 0, "", fmt.Errorf("reading whether session %d runs: %w", to, err)
+	}
+	if !running {
+		return 0, "", refuse(CodeNotRunning, "#%d is not running", to)
+	}
+	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: wb,
+		ToSessionID: validID(to), Kind: KindMessage, Text: OwnerChatHeader + "\n" + body})
 	if err != nil {
 		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
 	}

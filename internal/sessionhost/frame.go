@@ -155,6 +155,10 @@ type SessionInfo struct {
 	// opened, spec 2026-11-05 §3.5), so the app's bridge poll leaves it
 	// alone. False from an older host and for every run it does not watch.
 	Watched bool `json:"watched,omitempty"`
+	// CodexPermissionPrompt is the hosted Codex TUI's last OSC 7501 report:
+	// true for a permission dialog, false for working, nil for all other
+	// states and for a TUI without status reports.
+	CodexPermissionPrompt *bool `json:"codex_permission_prompt,omitempty"`
 }
 
 // ListResp is the payload of a Listed frame.

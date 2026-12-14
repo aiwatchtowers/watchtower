@@ -37,6 +37,9 @@ struct ChatFeedBlankProbe: ViewModifier {
         case switched
         /// The app came back to the foreground.
         case active
+        /// A following feed stayed blank and jumped to the bottom again (`ChatFollowingScroll`); the line shows what
+        /// it saw before the jump.
+        case repaired
     }
 
     struct Trigger: Hashable {
@@ -153,7 +156,7 @@ extension View {
     }
 }
 
-/// Replaces the probe's wait and its log (tests).
+/// Replaces the probe's wait and its log, and the repair's (`ChatFollowingScroll`) wait and log too (tests).
 struct ChatFeedBlankHooks {
     var delay: Duration
     var sink: (ChatFeedBlankProbe.Report) -> Void

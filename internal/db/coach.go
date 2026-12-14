@@ -65,6 +65,38 @@ type CoachProposal struct {
 	// PRURL is the pull request a repo_* Accept opened ("" = not a PR row);
 	// RevertPRURL the one a Rollback opened to undo it.
 	PRURL, RevertPRURL string
+	// Signal is the per-session signal the edit targets ("" = a row filed
+	// before coach v2) and SignalArg its argument (denied: a shell verb or tool name).
+	// ContextBaseline and ContextValue are the workbench-wide metric at
+	// Accept and at the verdict, kept beside the signal (nil before v2).
+	Signal, SignalArg             string
+	ContextBaseline, ContextValue *float64
+}
+
+// CoachBaseline is what Accept measures: the signal (or, before v2, the
+// metric) baseline with the number of observations behind it, and the
+// workbench-wide metric beside it. A nil value is stored as NULL.
+type CoachBaseline struct {
+	Value   *float64
+	N       int
+	Context *float64
+}
+
+// nullableFloat is v as a SQL argument: NULL when nil.
+func nullableFloat(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+// floatPtr is a scanned nullable REAL as a pointer: nil when NULL.
+func floatPtr(v sql.NullFloat64) *float64 {
+	if !v.Valid {
+		return nil
+	}
+	f := v.Float64
+	return &f
 }
 
 // PromptAddition is an owner-accepted addition to a Watchtower prompt.
@@ -93,17 +125,19 @@ func parseCoachStamp(s string) (time.Time, error) {
 const coachCols = `id, fingerprint, kind, destination, COALESCE(workbench_id, 0), prompt_id, title, why, metric,
 	before_text, after_text, evidence, sources, status, COALESCE(reverts_id, 0), created_at, decided_at,
 	baseline, baseline_n, verdict, verdict_value, verdict_at, origin, skill, conversation_id,
-	written_branch, COALESCE(measure_from, ''), pr_url, revert_pr_url`
+	written_branch, COALESCE(measure_from, ''), pr_url, revert_pr_url,
+	signal, signal_arg, context_baseline, context_value`
 
 func scanCoachProposal(row interface{ Scan(...any) error }) (CoachProposal, error) {
 	var p CoachProposal
 	var evidence, created, decided, verdictAt, measureFrom string
-	var baseline, verdictValue sql.NullFloat64
+	var baseline, verdictValue, contextBaseline, contextValue sql.NullFloat64
 	var conv sql.NullInt64
 	if err := row.Scan(&p.ID, &p.Fingerprint, &p.Kind, &p.Destination, &p.WorkbenchID, &p.PromptID, &p.Title,
 		&p.Why, &p.Metric, &p.BeforeText, &p.AfterText, &evidence, &p.Sources, &p.Status, &p.RevertsID,
 		&created, &decided, &baseline, &p.BaselineN, &p.Verdict, &verdictValue, &verdictAt,
-		&p.Origin, &p.Skill, &conv, &p.WrittenBranch, &measureFrom, &p.PRURL, &p.RevertPRURL); err != nil {
+		&p.Origin, &p.Skill, &conv, &p.WrittenBranch, &measureFrom, &p.PRURL, &p.RevertPRURL,
+		&p.Signal, &p.SignalArg, &contextBaseline, &contextValue); err != nil {
 		return CoachProposal{}, fmt.Errorf("scanning coach proposal: %w", err)
 	}
 	if err := json.Unmarshal([]byte(evidence), &p.Evidence); err != nil {
@@ -122,14 +156,10 @@ func scanCoachProposal(row interface{ Scan(...any) error }) (CoachProposal, erro
 	if p.MeasureFrom, err = parseCoachStamp(measureFrom); err != nil {
 		return CoachProposal{}, fmt.Errorf("parsing coach proposal measure_from: %w", err)
 	}
-	if baseline.Valid {
-		v := baseline.Float64
-		p.Baseline = &v
-	}
-	if verdictValue.Valid {
-		v := verdictValue.Float64
-		p.VerdictValue = &v
-	}
+	p.Baseline = floatPtr(baseline)
+	p.VerdictValue = floatPtr(verdictValue)
+	p.ContextBaseline = floatPtr(contextBaseline)
+	p.ContextValue = floatPtr(contextValue)
 	if conv.Valid {
 		v := conv.Int64
 		p.ConversationID = &v
@@ -166,12 +196,12 @@ func insertCoachProposal(x interface {
 	}
 	res, err := x.Exec(`INSERT INTO coach_proposals (fingerprint, kind, destination, workbench_id, prompt_id,
 		title, why, metric, before_text, after_text, evidence, sources, reverts_id, created_at,
-		origin, skill, conversation_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		origin, skill, conversation_id, signal, signal_arg)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(fingerprint) DO NOTHING`,
 		p.Fingerprint, p.Kind, p.Destination, workbench, p.PromptID, p.Title, p.Why, p.Metric,
 		p.BeforeText, p.AfterText, string(evidence), p.Sources, reverts, coachStamp(now),
-		origin, p.Skill, conv)
+		origin, p.Skill, conv, p.Signal, p.SignalArg)
 	if err != nil {
 		return 0, fmt.Errorf("inserting coach proposal: %w", err)
 	}
@@ -364,17 +394,15 @@ func (db *DB) DecideCoachProposal(id int64, from, to string, now time.Time) erro
 // MarkCoachAccepted accepts an open proposal: it stores the destination text
 // as written (after, which may be the owner's edit of the proposed text), the
 // branch a workbench repository file was written on ("" for every other
-// destination) and the metric baseline with the number of observations behind
-// it, measured at that moment. A nil baseline (nothing measurable) is stored
-// as NULL. prURL is the pull request a repo_* Accept opened ("" otherwise).
-func (db *DB) MarkCoachAccepted(id int64, after, branch, prURL string, baseline *float64, n int, now time.Time) error {
-	var b any
-	if baseline != nil {
-		b = *baseline
-	}
+// destination) and the baseline measured at that moment (b: the value with the
+// number of observations behind it, and the workbench-wide context metric).
+// A nil value (nothing measurable) is stored as NULL. prURL is the pull
+// request a repo_* Accept opened ("" otherwise).
+func (db *DB) MarkCoachAccepted(id int64, after, branch, prURL string, b CoachBaseline, now time.Time) error {
 	res, err := db.Exec(`UPDATE coach_proposals SET status = 'accepted', decided_at = ?, after_text = ?,
-		written_branch = ?, pr_url = ?, baseline = ?, baseline_n = ? WHERE id = ? AND status = 'open'`,
-		coachStamp(now), after, branch, prURL, b, n, id)
+		written_branch = ?, pr_url = ?, baseline = ?, baseline_n = ?, context_baseline = ?
+		WHERE id = ? AND status = 'open'`,
+		coachStamp(now), after, branch, prURL, nullableFloat(b.Value), b.N, nullableFloat(b.Context), id)
 	return coachCAS(res, err, "accepting coach proposal")
 }
 
@@ -424,16 +452,15 @@ func (db *DB) ListPRProposalsAwaitingMerge() ([]CoachProposal, error) {
 		WHERE status = 'accepted' AND pr_url <> '' AND measure_from IS NULL AND verdict = '' ORDER BY id`)
 }
 
-// SetCoachVerdict stores the outcome verdict of an accepted proposal, only
-// while it is still accepted (a rolled-back one keeps no verdict); otherwise
-// ErrCoachStateChanged.
-func (db *DB) SetCoachVerdict(id int64, verdict string, value *float64, now time.Time) error {
-	var v any
-	if value != nil {
-		v = *value
-	}
-	res, err := db.Exec(`UPDATE coach_proposals SET verdict = ?, verdict_value = ?, verdict_at = ?
-		WHERE id = ? AND status = 'accepted'`, verdict, v, coachStamp(now), id)
+// SetCoachVerdict stores the outcome verdict of an accepted proposal with the
+// measured value and the workbench-wide context metric beside it (nil =
+// NULL). A compare-and-set: only while the proposal is still accepted (a
+// rolled-back one keeps no verdict) and not yet decided (no verdict, or a
+// retryable too_little_data); otherwise ErrCoachStateChanged.
+func (db *DB) SetCoachVerdict(id int64, verdict string, value, context *float64, now time.Time) error {
+	res, err := db.Exec(`UPDATE coach_proposals SET verdict = ?, verdict_value = ?, context_value = ?, verdict_at = ?
+		WHERE id = ? AND status = 'accepted' AND verdict IN ('', 'too_little_data')`,
+		verdict, nullableFloat(value), nullableFloat(context), coachStamp(now), id)
 	return coachCAS(res, err, "setting coach verdict")
 }
 

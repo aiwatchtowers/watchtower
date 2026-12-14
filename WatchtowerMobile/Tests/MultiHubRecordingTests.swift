@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -174,8 +175,8 @@ final class MultiHubRecordingTests: XCTestCase {
         env.showRecordings()
 
         XCTAssertEqual(env.activeHubID, TestHub.hubA, "the tower the recording is for")
-        XCTAssertEqual(env.navigation.tab, .calendar)
-        XCTAssertEqual(env.navigation.calendarPath, [.recordings])
+        XCTAssertEqual(env.navigation.tab, .apps)
+        XCTAssertEqual(env.navigation.appsPath, NavigationPath([AppsRoute.recordings]))
         XCTAssertFalse(hubA.session.recorder.holdsMicrophoneOrScreen, "the recorder is closed")
         XCTAssertNotNil(try env.store.phoneRecording(id: id), "the list on screen holds it")
 
@@ -185,6 +186,7 @@ final class MultiHubRecordingTests: XCTestCase {
         await env.recorder.stop()
         env.showRecordings()
         XCTAssertEqual(env.activeHubID, TestHub.hubA)
+        XCTAssertEqual(env.navigation.appsPath, NavigationPath([AppsRoute.recordings]), "one Recordings screen")
     }
 
     func testOneCaptureAtATimeAcrossHubs() async throws {

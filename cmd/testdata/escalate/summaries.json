@@ -6,7 +6,7 @@
     "level": "",
     "question": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (terminal_session_worktrees)?",
     "context": "I found two places that read the folder; both assume one root. Extending them is a small change, and I recommend yes.",
-    "title": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (term",
+    "title": "Extend ai query --read-folder from the workbench folder to the registered worktrees of this workbench's sessions (termin",
     "summary": "I found two places that read the folder; both assume one root. Extending them is a small change, and I recommend yes.\n\nAsked in the terminal; you left the session.",
     "reason_line": "Asked in the terminal; you left the session.",
     "body": "I found two places that read the folder; both assume one root. Extending them is a small change, and I recommend yes."
@@ -18,7 +18,7 @@
     "level": "",
     "question": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (terminal_session_worktrees)?",
     "context": "",
-    "title": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (term",
+    "title": "Extend ai query --read-folder from the workbench folder to the registered worktrees of this workbench's sessions (termin",
     "summary": "Asked in the terminal while you were away.",
     "reason_line": "Asked in the terminal while you were away.",
     "body": ""
@@ -30,7 +30,7 @@
     "level": "",
     "question": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (terminal_session_worktrees)?",
     "context": "I found two places that read the folder; both assume one root. Extending them is a small change, and I recommend yes.",
-    "title": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (term",
+    "title": "Extend ai query --read-folder from the workbench folder to the registered worktrees of this workbench's sessions (termin",
     "summary": "I found two places that read the folder; both assume one root. Extending them is a small change, and I recommend yes.\n\nAsked in the terminal; no answer for 0 min.",
     "reason_line": "Asked in the terminal; no answer for 0 min.",
     "body": "I found two places that read the folder; both assume one root. Extending them is a small change, and I recommend yes."
@@ -42,7 +42,7 @@
     "level": "",
     "question": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (terminal_session_worktrees)?",
     "context": "",
-    "title": "Extend `ai query --read-folder` from the workbench folder to the registered worktrees of this workbench's sessions (term",
+    "title": "Extend ai query --read-folder from the workbench folder to the registered worktrees of this workbench's sessions (termin",
     "summary": "Asked in the terminal; no answer for 12 min.",
     "reason_line": "Asked in the terminal; no answer for 12 min.",
     "body": ""
@@ -55,7 +55,7 @@
     "question": "Please decide three things before I go on.\n\n1. Keep the old endpoint for one release, or drop it now?\n2. Rename the flag to --read-folder everywhere?\n\n3. Ship it behind the setting, off by default?",
     "context": "",
     "title": "Please decide three things before I go on. 1. Keep the old endpoint for one release, or drop it now? 2. Rename the flag",
-    "summary": "Please decide three things before I go on.\n\n1. Keep the old endpoint for one release, or drop it now?\n2. Rename the flag to --read-folder everywhere?\n\n3. Ship it behind the setting, off by default?\nAsked in the terminal; no answer for 12 min.",
+    "summary": "Asked in the terminal; no answer for 12 min.",
     "reason_line": "Asked in the terminal; no answer for 12 min.",
     "body": ""
   },
@@ -67,7 +67,7 @@
     "question": "Please decide three things before I go on.\n\n1. Keep the old endpoint for one release, or drop it now?\n2. Rename the flag to --read-folder everywhere?\n\n3. Ship it behind the setting, off by default?",
     "context": "",
     "title": "Please decide three things before I go on. 1. Keep the old endpoint for one release, or drop it now? 2. Rename the flag",
-    "summary": "Please decide three things before I go on.\n\n1. Keep the old endpoint for one release, or drop it now?\n2. Rename the flag to --read-folder everywhere?\n\n3. Ship it behind the setting, off by default?\nAsked in the terminal; you left the session.",
+    "summary": "Asked in the terminal; you left the session.",
     "reason_line": "Asked in the terminal; you left the session.",
     "body": ""
   }

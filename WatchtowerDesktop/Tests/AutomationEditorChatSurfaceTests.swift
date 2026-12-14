@@ -125,6 +125,24 @@ final class AutomationEditorChatSurfaceTests: XCTestCase {
         XCTAssertFalse(args.contains("--context-type"))
         XCTAssertFalse(args.contains("--context-id"))
         XCTAssertTrue(args.contains("--conversation"))
+        XCTAssertFalse(args.contains("--chat-workbench"), "a personal draft names no workbench")
+    }
+
+    /// Spec 2026-12-03 §1: the New automation chat made for a workbench names
+    /// it to the CLI (`--chat-workbench`), so its workbench tools act there.
+    func testNewAutomationWithWorkbenchSendsChatWorkbench() async throws {
+        let mock = MockClaudeService(events: [.text("ok"), .done])
+        let spec = try await newSpec(workbench: (7, "acme", "acme-app"))
+        let engine = makeSurfaceEngine(spec, dbPool: pool, ai: mock)
+        engine.send("put a lint target on the board")
+        await engine.finished()
+        let done = await eventually { !engine.isStreaming }
+        XCTAssertTrue(done)
+
+        let args = try XCTUnwrap(mock.toolModes.first.flatMap { $0 }).cliArgs
+        let flag = try XCTUnwrap(args.firstIndex(of: "--chat-workbench"))
+        XCTAssertEqual(args[flag + 1], "7")
+        XCTAssertFalse(args.contains("--context-type"))
     }
 
     /// Spec §7: the prompt names the automation's id for the run reads.

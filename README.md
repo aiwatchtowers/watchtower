@@ -5,6 +5,7 @@
 <h3 align="center">Your work, your agents, one local Mac app.</h3>
 
 <p align="center">
+  Watchtower is an IAE, an <i>Integrated Agent Environment</i>: communication, knowledge and work in one environment.<br/>
   Watchtower reads your Slack, mail, calendar and Jira, tells you what needs you, and gives your Claude Code or Codex sessions a board to work from.<br/>
   For developers who run coding agents, and for anyone drowning in work chat. Everything is stored on your Mac.
 </p>

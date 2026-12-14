@@ -110,6 +110,10 @@ func (claudeAdapter) Conversations(ctx context.Context, d *db.DB, rowID int64, f
 	return sessionfeed.SessionConversations(ctx, d, rowID, false, folder, storedPath, dirs)
 }
 
+func (claudeAdapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, false, folder, storedPath, dirs)
+}
+
 // Probe is Claude Code's session registry verdict on the conversation, with
 // the entry's raw status ("" when there is no live entry). row.Home is
 // ~/.claude only, never $CLAUDE_CONFIG_DIR: the transcript readers' dual
@@ -140,6 +144,8 @@ func (claudeAdapter) Probe(row Row, procs claudesession.ProcInfo, _ time.Time) (
 	}
 	return ProbeUnknown, entry.Status, nil
 }
+
+func (claudeAdapter) NewProgramStatus() ProgramStatus { return nil }
 
 // Watch: Claude Code reports a failed turn through StopFailure and an
 // interrupt through Stop, so nothing is pulled.

@@ -15,32 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/company"
-	"watchtower/internal/companybundle"
 	"watchtower/internal/db"
-	"watchtower/internal/media"
 )
-
-// TestSlackMedia_CompanyDenyHostsNotRecorded: the deny source the caller sets
-// (media.DenySource) refuses a stored company bundle's and the forced MDM
-// bundle's deny hosts (D18).
-func TestSlackMedia_CompanyDenyHostsNotRecorded(t *testing.T) {
-	ts := newMediaSetup(t, defaultMux())
-	ws := t.TempDir()
-	require.NoError(t, company.NewStore(ws).Save("acme",
-		companybundle.Bundle{V: 1, Company: "Acme", LinkDenyHosts: []string{"intranet.example.com"}}))
-	forced, err := companybundle.Encode(companybundle.Bundle{V: 1, Company: "Acme", LinkDenyHosts: []string{"forced.example.com"}})
-	require.NoError(t, err)
-	ts.orch.SetDenyHosts(media.DenySource(ts.orch.config, ws, func() string { return forced }, log.New(&bytes.Buffer{}, "", 0)))
-	ch := ts.ns("C001")
-	var msg goslack.Message
-	msg.Timestamp, msg.User = mediaTS, "U001"
-	msg.Text = "<https://wiki.intranet.example.com/page> <https://forced.example.com/a> <https://example.com/ok>"
-
-	_, err = ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{msg})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"url:https://example.com/ok"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)))
-}
 
 // mediaRow is one media_items row as the Slack discovery tests read it.
 type mediaRow struct {
@@ -98,7 +74,22 @@ func imageFile(id string) goslack.File {
 	}
 }
 
-func TestUpsertMessagePage_RecordsFilesAndLinks(t *testing.T) {
+// insertSlackLinkRow inserts a link row on the message as an older binary
+// recorded it, bypassing RecordMedia (which refuses links).
+func insertSlackLinkRow(t *testing.T, ts *testSetup, channelID, msgTS string) {
+	t.Helper()
+	p := db.MediaParent{Kind: "slack", SlackChannelID: channelID, SlackTS: msgTS}
+	_, err := ts.db.Exec(`INSERT INTO media_items (kind, parent_kind, parent_key, slack_channel_id, slack_ts,
+			locator, content_key, scope, content_at)
+		VALUES ('link', 'slack', ?, ?, ?, 'url:https://example.com/stale', 'url:https://example.com/stale', ?, '2099-01-01T00:00:00Z')`,
+		p.Key(), channelID, msgTS, p.Scope())
+	require.NoError(t, err)
+}
+
+// Slack discovery records a message's image files only: its links are
+// never recorded (KB-04), and a re-upsert drops a link row an older binary
+// left on it.
+func TestUpsertMessagePage_RecordsImageFilesOnly(t *testing.T) {
 	ts := newMediaSetup(t, defaultMux())
 	ch := ts.ns("C001")
 	pdf := goslack.File{ID: "F9", Name: "a.pdf", Mimetype: "application/pdf", Mode: "hosted", URLPrivate: "https://files.slack.com/a.pdf"}
@@ -113,18 +104,16 @@ func TestUpsertMessagePage_RecordsFilesAndLinks(t *testing.T) {
 	require.NoError(t, err)
 
 	rows := slackMediaRows(t, ts.db, ch, mediaTS)
-	require.Len(t, rows, 3, "two images and one deduplicated link; the PDF is no image")
+	require.Len(t, rows, 2, "two images; the links are not recorded and the PDF is no image")
 	assert.Equal(t, mediaRow{Kind: "image", Locator: "F1", Name: "F1.png", MediaType: "image/png", Size: 4096,
 		FetchURL: "https://files.slack.com/files-pri/T1-F1/download/F1.png", Status: "pending",
 		Scope: fmt.Sprintf("slack:%d", ts.accountID)}, rows[0])
 	assert.Equal(t, "https://files.slack.com/files-pri/T1-F2/F2.png", rows[1].FetchURL, "url_private when there is no download URL")
-	assert.Equal(t, "link", rows[2].Kind)
-	assert.Equal(t, "url:https://example.com/post", rows[2].Locator)
-	assert.Equal(t, rows[2].Locator, rows[2].ContentKey)
-	assert.Empty(t, rows[2].FetchURL)
 
-	// An edit that drops the link and one image replaces both kinds.
-	msg.Text = "edited, no link"
+	// An edit that drops one image replaces the images, and a link row left
+	// by an older binary goes with it.
+	insertSlackLinkRow(t, ts, ch, mediaTS)
+	msg.Text = "edited <https://example.com/new>"
 	msg.Files = []goslack.File{imageFile("F1")}
 	msg.Edited = &goslack.Edited{User: "U001", Timestamp: "1700000200.000000"}
 	_, err = ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{msg})
@@ -132,8 +121,22 @@ func TestUpsertMessagePage_RecordsFilesAndLinks(t *testing.T) {
 	assert.Equal(t, []string{"F1"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)))
 }
 
+// A message full of links and no files records no media at all.
+func TestSlackMedia_LinksNeverRecorded(t *testing.T) {
+	ts := newMediaSetup(t, defaultMux())
+	ch := ts.ns("C001")
+	var msg goslack.Message
+	msg.Timestamp, msg.User = mediaTS, "U001"
+	msg.Text = "<https://example.com/a> <https://example.com/b|b> <https://docs.example.net/spec> " +
+		"<http://example.org/x> <https://example.com/ok|fine> https://example.com/bare"
+
+	_, err := ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{msg})
+	require.NoError(t, err)
+	assert.Empty(t, slackMediaRows(t, ts.db, ch, mediaTS))
+}
+
 // A Slack tombstone (a deleted thread root Slack still returns, subtype
-// tombstone) drops every image and link of the message.
+// tombstone) drops every image of the message.
 func TestUpsertMessagePage_TombstoneDropsMedia(t *testing.T) {
 	ts := newMediaSetup(t, defaultMux())
 	ch := ts.ns("C001")
@@ -142,7 +145,7 @@ func TestUpsertMessagePage_TombstoneDropsMedia(t *testing.T) {
 	msg.Files = []goslack.File{imageFile("F1")}
 	_, err := ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{msg})
 	require.NoError(t, err)
-	require.Len(t, slackMediaRows(t, ts.db, ch, mediaTS), 2)
+	require.Len(t, slackMediaRows(t, ts.db, ch, mediaTS), 1)
 
 	var tomb goslack.Message
 	tomb.Timestamp, tomb.SubType, tomb.Text, tomb.ReplyCount = mediaTS, "tombstone", "This message was deleted.", 2
@@ -183,7 +186,8 @@ func TestSlackMedia_OldMessageNotRecorded(t *testing.T) {
 	var old, fresh goslack.Message
 	old.Timestamp, old.User, old.Text = mediaOldTS, "U001", "<https://example.com/old>"
 	old.Files = []goslack.File{imageFile("F1")}
-	fresh.Timestamp, fresh.User, fresh.Text = mediaTS, "U001", "<https://example.com/new>"
+	fresh.Timestamp, fresh.User = mediaTS, "U001"
+	fresh.Files = []goslack.File{imageFile("F2")}
 
 	_, err := ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{old, fresh})
 	require.NoError(t, err)
@@ -191,31 +195,15 @@ func TestSlackMedia_OldMessageNotRecorded(t *testing.T) {
 	assert.Len(t, slackMediaRows(t, ts.db, ch, mediaTS), 1)
 }
 
-func TestSlackMedia_SecretAndSyncedLinksNotRecorded(t *testing.T) {
-	ts := newMediaSetup(t, defaultMux())
-	_, err := ts.db.CreateJiraAccount(db.JiraAccount{CloudID: "c1", SiteURL: "https://tracker.example.net", SiteName: "T"})
-	require.NoError(t, err)
-	ts.orch.config.Knowledge.LinkFetchDenyHosts = []string{"intranet.example.org"}
-	ch := ts.ns("C001")
-	var msg goslack.Message
-	msg.Timestamp, msg.User = mediaTS, "U001"
-	msg.Text = "<https://example.com/reset?token=abc123> <https://acme.atlassian.net/browse/AB-1> " +
-		"<https://files.slack.com/files-pri/x> <https://tracker.example.net/browse/AB-2> " +
-		"<https://wiki.intranet.example.org/page> <http://127.0.0.1/x> <https://example.com:8443/x> " +
-		"<mailto:a@example.com> <https://user:pw@example.com/x> <https://example.com/ok|fine>"
-
-	_, err = ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{msg})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"url:https://example.com/ok"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)))
-}
-
 func TestSlackMedia_OwnerMessageFlagged(t *testing.T) {
 	ts := newMediaSetup(t, defaultMux())
 	ts.orch.account.CurrentUserID = ts.ns("U001")
 	ch := ts.ns("C001")
 	var own, other goslack.Message
-	own.Timestamp, own.User, own.Text = mediaTS, "U001", "<https://example.com/a>"
-	other.Timestamp, other.User, other.Text = "1700000101.000100", "U002", "<https://example.com/b>"
+	own.Timestamp, own.User = mediaTS, "U001"
+	own.Files = []goslack.File{imageFile("F1")}
+	other.Timestamp, other.User = "1700000101.000100", "U002"
+	other.Files = []goslack.File{imageFile("F2")}
 
 	_, err := ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{own, other})
 	require.NoError(t, err)
@@ -262,7 +250,10 @@ func fileJSON(id string) map[string]any {
 	return m
 }
 
-func TestSearchPage_RecordsLinksKeepsImagesWithoutFiles(t *testing.T) {
+// A search match records no links: one without files keeps the message's
+// images and drops a link row an older binary left; one with files
+// replaces the images; a tombstone drops them.
+func TestSearchPage_KeepsImagesWithoutFilesRecordsNoLinks(t *testing.T) {
 	var calls atomic.Int32
 	match := func(text string, files ...map[string]any) map[string]any {
 		m := map[string]any{"ts": mediaTS, "user": "U001", "text": text, "channel": map[string]any{"id": "C001", "name": "general"}}
@@ -281,18 +272,19 @@ func TestSearchPage_RecordsLinksKeepsImagesWithoutFiles(t *testing.T) {
 	msg.Files = []goslack.File{imageFile("F1")}
 	_, err := ts.orch.upsertMessagePage(context.Background(), ch, []goslack.Message{msg})
 	require.NoError(t, err)
+	insertSlackLinkRow(t, ts, ch, mediaTS)
 
 	require.NoError(t, ts.orch.syncViaSearch(context.Background()))
-	assert.Equal(t, []string{"F1", "url:https://example.com/new"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)),
-		"a match without files replaces the links and keeps the images")
+	assert.Equal(t, []string{"F1"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)),
+		"a match without files keeps the images and records no link")
 	assert.Zero(t, calls.Load(), "a plain match is not looked up")
 
-	// A match that carries files replaces the images too.
+	// A match that carries files replaces the images.
 	matches.Store([]map[string]any{match("now <https://example.com/new>", fileJSON("F2"))})
 	require.NoError(t, ts.orch.syncViaSearch(context.Background()))
-	assert.Equal(t, []string{"F2", "url:https://example.com/new"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)))
+	assert.Equal(t, []string{"F2"}, locators(slackMediaRows(t, ts.db, ch, mediaTS)))
 
-	// A tombstone match drops both kinds.
+	// A tombstone match drops them.
 	tomb := match("This message was deleted.")
 	tomb["subtype"] = "tombstone"
 	matches.Store([]map[string]any{tomb})
@@ -411,14 +403,14 @@ func TestMediaPlan_ReadOncePerRun(t *testing.T) {
 	ts := newMediaSetup(t, searchMediaMux(&matches, &calls, nil))
 	ctx := context.Background()
 
-	first := ts.orch.mediaPlan(ctx)
+	first := ts.orch.mediaPlan()
 	require.NotNil(t, first)
 	assert.Equal(t, time.Unix(mediaStartS, 0).UTC(), first.start.UTC())
 	require.NoError(t, ts.db.SetMediaStartAt(time.Unix(mediaStartS+50, 0)))
-	assert.Same(t, first, ts.orch.mediaPlan(ctx), "the same run reuses its plan")
+	assert.Same(t, first, ts.orch.mediaPlan(), "the same run reuses its plan")
 
 	require.NoError(t, ts.orch.Run(ctx, SyncOptions{}))
-	next := ts.orch.mediaPlan(ctx)
+	next := ts.orch.mediaPlan()
 	require.NotNil(t, next)
 	assert.Equal(t, time.Unix(mediaStartS+50, 0).UTC(), next.start.UTC(), "a new Run reads the plan afresh")
 }
@@ -432,7 +424,17 @@ func TestRecordSlackMedia_LogsUnparseableTS(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	ts.orch.recordSlackMedia(context.Background(), tx, slackMediaWrite{channelID: ts.ns("C001"), ts: "not-a-ts",
-		found: []db.MediaFound{{Kind: "link", Locator: "url:https://example.com/", ContentKey: "url:https://example.com/"}}})
+		found: []db.MediaFound{{Kind: "image", Locator: "F1"}}})
 	assert.Contains(t, buf.String(), "not-a-ts")
 	assert.Equal(t, 1, bytes.Count(buf.Bytes(), []byte("\n")), "one line")
+}
+
+// Discovery itself names no link: slackMediaFound reads the files only.
+func TestSlackMediaFound_FilesOnly(t *testing.T) {
+	found := slackMediaFound("", []goslack.File{imageFile("F1")})
+	require.Len(t, found, 1)
+	assert.Equal(t, "image", found[0].Kind)
+	assert.Equal(t, "F1", found[0].Locator)
+	assert.Empty(t, slackMediaFound("", nil), "no files, no media")
+	assert.Empty(t, slackMediaFound("tombstone", []goslack.File{imageFile("F1")}))
 }

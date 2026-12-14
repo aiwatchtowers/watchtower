@@ -33,14 +33,22 @@ final class OwnerAskKeysTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeVM(_ kind: String, payload: String) async throws -> (WorkbenchesViewModel, OwnerAsk) {
+    /// `docType` is stored on the ask; `withCLI: false` keeps a spec review's
+    /// drawer on its classic answer bar (the spec review screen needs the CLI).
+    private func makeVM(
+        _ kind: String, payload: String, docType: String? = nil, withCLI: Bool = true
+    ) async throws -> (WorkbenchesViewModel, OwnerAsk) {
         let project = project
         let id = try await pool.write { db in
-            try TestDatabase.insertOwnerAsk(db, projectID: project, kind: kind, payload: payload,
-                                            docPath: kind == "review" ? "docs/plan.md" : "")
+            let id = try TestDatabase.insertOwnerAsk(db, projectID: project, kind: kind, payload: payload,
+                                                     docPath: kind == "review" ? "docs/plan.md" : "")
+            if let docType {
+                try db.execute(sql: "UPDATE owner_asks SET doc_type = ? WHERE id = ?", arguments: [docType, id])
+            }
+            return id
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "OwnerAskKeysTests-\(UUID().uuidString)"))
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: withCLI ? WorkbenchCLI(runner: FakeCLIRunner()) : nil, defaults: defaults)
         await vm.asks.load(projectID: project)
         return (vm, try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id }))
     }
@@ -127,11 +135,31 @@ final class OwnerAskKeysTests: XCTestCase {
         XCTAssertEqual(stored?.answer?.verdict, .changes, "never inferred from the draft: the key names the verdict")
     }
 
-    /// A review whose question is unanswered: Approve is off, so ⌘↩
-    /// changes nothing — not even the draft's verdict.
-    func testADisabledApproveTakesNoKey() async throws {
+    /// A review whose question is unanswered: its primary button (Send
+    /// answer, as its doc is no spec or plan — board #1260) and Request
+    /// changes are off, so ⌘↩ and ⌘⇧↩ change nothing — not even the
+    /// draft's verdict.
+    func testADisabledSendAnswerAndRequestChangesTakeNoKey() async throws {
         let (vm, ask) = try await makeVM("review", payload: Self.questions)
+        XCTAssertTrue(ask.isVerdictOptional)
+        XCTAssertTrue(try button(vm, ask, "Send answer").isDisabled())
+        XCTAssertTrue(try button(vm, ask, "Request changes").isDisabled())
+        let note = try XCTUnwrap(try editors(vm, ask).last)
+        note.onSubmit?()
+        note.onShiftSubmit?()
+        try await assertNothingSent(vm, ask)
+        XCTAssertNil(vm.asks.drafts.askDraft(for: ask.id).verdict)
+    }
+
+    /// A spec review whose question is unanswered keeps Approve (it needs
+    /// a verdict, board #1260); on its classic answer bar Approve and
+    /// Request changes are off, so ⌘↩ and ⌘⇧↩ change nothing — not even
+    /// the draft's verdict.
+    func testADisabledApproveTakesNoKey() async throws {
+        let (vm, ask) = try await makeVM("review", payload: Self.questions, docType: "spec", withCLI: false)
+        XCTAssertFalse(ask.isVerdictOptional)
         XCTAssertTrue(try button(vm, ask, "Approve").isDisabled())
+        XCTAssertTrue(try button(vm, ask, "Request changes").isDisabled())
         let note = try XCTUnwrap(try editors(vm, ask).last)
         note.onSubmit?()
         note.onShiftSubmit?()
@@ -304,13 +332,17 @@ final class OwnerAskKeysTests: XCTestCase {
     /// click's runs after it (a nested run loop would not drain it: this
     /// test runs on the main queue).
     private func click(_ page: Page, at point: NSPoint, taker: NSResponder? = nil) async throws {
+        try mouseDown(page, at: point, taker: taker)
+        await mainQueueTurn()
+    }
+
+    private func mouseDown(_ page: Page, at point: NSPoint, taker: NSResponder?) throws {
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
                                                      timestamp: ProcessInfo.processInfo.systemUptime,
                                                      windowNumber: page.window.windowNumber, context: nil,
                                                      eventNumber: 0, clickCount: 1, pressure: 1))
         page.catcher.clicked(event)
         if let taker { XCTAssertTrue(page.window.makeFirstResponder(taker)) }
-        await mainQueueTurn()
     }
 
     /// Runs every main-queue block already queued (the main queue is FIFO):
@@ -424,6 +456,36 @@ final class OwnerAskKeysTests: XCTestCase {
 
         try await click(page, at: Self.inDrawer, taker: field)
         XCTAssertTrue(page.window.firstResponder === field)
+    }
+
+    func testClickBackToSameTerminalBeforeDrawerProcessesSelectionKeepsKeyboard() async throws {
+        let (vm, ask) = try await makeVM("question", payload: Self.questions)
+        let page = try await page(vm, ask)
+        defer { page.window.close() }
+        let text = try XCTUnwrap(textViews(in: page.drawer).first)
+
+        try mouseDown(page, at: Self.inDrawer, taker: text)
+        try mouseDown(page, at: Self.onTerminal, taker: page.terminal)
+        await mainQueueTurn()
+        XCTAssertTrue(page.window.firstResponder === page.terminal)
+    }
+
+    func testClosingDrawerAfterSelectingTextReturnsFocusToTerminal() async throws {
+        let (vm, ask) = try await makeVM("question", payload: Self.questions)
+        let page = try await page(vm, ask)
+        defer { page.window.close() }
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+        text.string = "Selected passage"
+        text.isEditable = false
+        page.drawer.addSubview(text)
+
+        try await click(page, at: Self.inDrawer, taker: text)
+        text.setSelectedRange(NSRange(location: 0, length: 8))
+        XCTAssertTrue(page.window.firstResponder === text)
+        XCTAssertEqual(text.selectedRange().length, 8)
+        text.removeFromSuperview()
+        try await removeDrawer(page)
+        XCTAssertTrue(page.window.firstResponder === page.terminal)
     }
 
     /// Full Keyboard Access: the click gives the keyboard to the control
