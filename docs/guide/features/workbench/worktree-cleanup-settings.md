@@ -18,7 +18,7 @@ Open **Project setup** and scroll to **Worktrees**, between **Board** and **Watc
 - **Drop caches only**: worktrees stay, and their caches go when the session ends.
 - **Leave everything**: nothing is removed on its own.
 
-**Delete…**, closing a session from the iPhone and the **Clean Up** screen ignore the choice, so you can always remove something by hand. A worktree follows the workbench of the session that worked in it. When sessions of several workbenches did, the hourly pass and the Clean Up sweep take the strictest choice and the union of their cache folders. When no session is known, or a session's record or workbench is gone, more workbenches join: in the hourly pass those whose folders are in the repository, in the sweep the one you are in and those whose sessions worked in a listed worktree.
+**Delete…**, closing a session from the iPhone and the **Clean Up** screen ignore the choice, so you can always remove something by hand. A worktree follows the workbench of the session that worked in it. When sessions of several workbenches did, the hourly pass takes the strictest choice, and both the hourly pass and the Clean Up sweep take the union of their cache folders. When no session is known, or a session's record or workbench is gone, more workbenches join: in the hourly pass those whose folders are in the repository, in the sweep the one you are in and those whose sessions worked in a listed worktree.
 
 ### Cache folders
 
