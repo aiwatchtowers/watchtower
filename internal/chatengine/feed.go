@@ -709,7 +709,7 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// clipped to maxResultValueBytes (a longer url is dropped, never cut; a
+// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a
 // goal's previous object is rendered as text first, previousText); nil when
 // none is present or resultJSON is not an object.
 func cardResult(resultJSON string) map[string]string {
@@ -749,6 +749,10 @@ func cardResult(resultJSON string) map[string]string {
 		if out == nil {
 			out = map[string]string{}
 		}
+		if k == "previous" {
+			out[k] = clipMarked(v, maxResultValueBytes)
+			continue
+		}
 		out[k] = ClipBytes(v, maxResultValueBytes)
 	}
 	return out
@@ -770,6 +774,15 @@ func previousText(goal map[string]any) string {
 		return text
 	}
 	return text + " — done when: " + strings.Join(criteria, "; ")
+}
+
+// clipMarked is s within limit bytes, ending "…" when it was cut, so a cut
+// value never reads as complete.
+func clipMarked(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return ClipBytes(s, limit-len("…")) + "…"
 }
 
 // ClipBytes is s cut to at most limit bytes on a rune boundary.

@@ -181,12 +181,19 @@ func TestChatengine_FeedActionCarriesWhatWasReplaced(t *testing.T) {
 func TestChatengine_FeedActionClipsALongPrevious(t *testing.T) {
 	long := strings.Repeat("é", maxResultValueBytes) // 2 bytes a rune
 	a := feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"`+long+`"}`, `{}`)
-	assert.Equal(t, long[:maxResultValueBytes], a.Result["previous"])
-	assert.True(t, utf8.ValidString(a.Result["previous"]))
-	a = feedActionOf(t, 1, "", `{"target_id":3,"previous":{"goal":"`+long+`","criteria":["tests pass"]}}`, `{}`)
 	got := a.Result["previous"]
-	assert.Len(t, got, maxResultValueBytes)
+	assert.LessOrEqual(t, len(got), maxResultValueBytes)
 	assert.True(t, utf8.ValidString(got))
+	assert.True(t, strings.HasSuffix(got, "…"), "a cut value is marked")
+	assert.Equal(t, long[:len(got)-len("…")]+"…", got)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"previous":{"goal":"`+long+`","criteria":["tests pass"]}}`, `{}`)
+	got = a.Result["previous"]
+	assert.LessOrEqual(t, len(got), maxResultValueBytes)
+	assert.True(t, utf8.ValidString(got))
+	assert.True(t, strings.HasSuffix(got, "…"))
+	exact := strings.Repeat("a", maxResultValueBytes)
+	a = feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"`+exact+`"}`, `{}`)
+	assert.Equal(t, exact, a.Result["previous"], "a value that fits is not marked")
 	assert.NotContains(t, got, `{`, "text, not cut JSON")
 	assert.True(t, strings.HasPrefix(got, "éé"))
 }

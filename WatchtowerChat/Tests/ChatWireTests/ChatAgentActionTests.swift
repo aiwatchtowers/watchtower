@@ -187,4 +187,19 @@ final class ChatAgentActionTests: XCTestCase {
                                     resultJSON: #"{"scope":"session","ref_id":4,"previous":""}"#)
         XCTAssertEqual(ActionSummaryLines.summaryLines(for: first), ["Instruction for session #4:", "run the billing tests"])
     }
+
+    /// Args over the args_display limit reach the phone clipped; the "Was:" line comes from the result, which is whole,
+    /// so it still shows under the "too long" preview.
+    func testClippedArgsKeepWhatAWatchmanWriteReplaced() {
+        let longText = String(repeating: "x", count: 4100)
+        let clipped = String(#"{"scope":"session","ref_id":4,"text":""# + longText).prefix(4000)
+        let action = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 5, tool: "watchman_instruction_set", title: "", argsDisplay: String(clipped), argsSHA256: "abc",
+            status: "applied", result: ["previous": "keep the tests green"], argsComplete: false
+        ))
+        XCTAssertTrue(action.argsClipped)
+        let lines = ActionSummaryLines.summaryLines(for: action)
+        XCTAssertEqual(lines.last, "Was: keep the tests green")
+        XCTAssertEqual(lines.count, 2, "the clipped preview, then what it replaced")
+    }
 }
