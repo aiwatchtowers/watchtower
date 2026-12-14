@@ -1325,6 +1325,18 @@ struct ConfigServiceTests {
         }
     }
 
+    /// Every ConfigService writer keeps a `!!binary` default agent resolving
+    /// as before: the built-in parameters' Save writes its UTF-8 text too,
+    /// not the base64 text Yams's tag-less dump would leave (#2850).
+    @Test("A built-in parameters save keeps a binary default agent resolving as before")
+    func testBuiltinParametersSaveKeepsBinaryDefaultAgent() throws {
+        let path = makeTempConfig("workbench:\n  default_agent: !!binary Y29kZXg=\n")
+        try ConfigService(configPath: path).saveBuiltinParameters(["briefing.hour": "9"])
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.contains("!!binary"), "\(text)")
+        #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == .codex, "\(text)")
+    }
+
     /// A save that did not edit the default agent never writes the model's
     /// text of it (`goString`): the value Yams parsed from the re-read file
     /// stays, and a value another writer (`watchtower config set`,

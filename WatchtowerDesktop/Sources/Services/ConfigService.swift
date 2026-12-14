@@ -700,23 +700,14 @@ final class ConfigService {
     /// under the lock, never the model's `goString` text of it. Yams then
     /// re-serialises that value like every other scalar of the file (`yes`
     /// is written `true`): pre-existing ConfigService behaviour, not this
-    /// key's. The exception is a `!!binary` value: Yams's dump drops the tag,
-    /// which would turn the bytes into another value (their base64 text, an
-    /// unknown id), so the bytes are written as their `goString` text — the
-    /// UTF-8 text Go reads from them; invalid UTF-8 keeps its unknown
-    /// `binary <base64>` id. A fresh read then resolves as before the Save.
+    /// key's; a `!!binary` value is written as its text by every writer
+    /// (`writeLocked`, `keepingBinaryDefaultAgent`).
     /// Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
     /// Other `workbench` keys are kept.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) {
+        guard defaultAgentEdited else { return }
         var workbench = (yaml["workbench"] as? [String: Any]) ?? [:]
-        guard defaultAgentEdited else {
-            if let data = workbench["default_agent"] as? Data {
-                workbench["default_agent"] = Self.goString(data)
-                yaml["workbench"] = workbench
-            }
-            return
-        }
         if workbenchDefaultAgent == .primary, workbench["default_agent"] == nil { return }
         workbench["default_agent"] = workbenchDefaultAgent.rawValue
         yaml["workbench"] = workbench
@@ -813,12 +804,27 @@ final class ConfigService {
     private func writeLocked(_ change: (inout [String: Any]) throws -> Void) throws -> [String: Any] {
         var written: [String: Any] = [:]
         try fileAccess.withLock(configPath) { token in
-            var yaml = try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML)
+            var yaml = Self.keepingBinaryDefaultAgent(try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML))
             try change(&yaml)
             try fileAccess.writeConfigFile(try Yams.dump(object: yaml, allowUnicode: true), configPath, token)
             written = yaml
         }
         return written
+    }
+
+    /// `yaml` with a `!!binary` `workbench.default_agent` as its `goString`
+    /// text — the UTF-8 text Go reads from the bytes; invalid UTF-8 keeps its
+    /// unknown `binary <base64>` id. Yams's dump drops the tag, which would
+    /// write the bytes as another value (their base64 text, an unknown id);
+    /// so every writer (`writeLocked`) leaves a value a fresh read resolves
+    /// as before the write (#2850).
+    private static func keepingBinaryDefaultAgent(_ yaml: [String: Any]) -> [String: Any] {
+        guard var workbench = yaml["workbench"] as? [String: Any],
+              let data = workbench["default_agent"] as? Data else { return yaml }
+        var out = yaml
+        workbench["default_agent"] = goString(data)
+        out["workbench"] = workbench
+        return out
     }
 
     func save() throws {
