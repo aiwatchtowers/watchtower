@@ -253,8 +253,9 @@ func TestMigration00235_ChainsWatchmanChats(t *testing.T) {
 	// Rows interleave across chats: the chain follows each chat's own ids.
 	goalRows = append(goalRows, flat(goal, 1)...)
 	consoleRows = append(consoleRows, flat(console, 2)...)
-	before, err := d.ActiveChatPath(goal)
-	require.NoError(t, err)
+	// Before 00235 a flat chat read as all its rows in id order; the reader
+	// itself cannot run here (it needs 00237's tail_floor).
+	before := goalRows
 
 	require.NoError(t, gooseUp(d.DB, "migrations"))
 	for _, rows := range [][]int64{goalRows, consoleRows} {
@@ -271,7 +272,7 @@ func TestMigration00235_ChainsWatchmanChats(t *testing.T) {
 	}
 	after, err := d.ActiveChatPath(goal)
 	require.NoError(t, err)
-	assert.Equal(t, pathIDs(t, before), pathIDs(t, after))
+	assert.Equal(t, before, pathIDs(t, after))
 	for _, id := range meetingRows {
 		assert.False(t, parentOf(t, d, id).Valid, "a meeting chat stays flat")
 	}

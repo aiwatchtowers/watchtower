@@ -84,8 +84,8 @@ type Store struct {
 	preferred string
 	// retryWithoutText: a Retry carries no text, so it must resend files.
 	retryWithoutText bool
-	// anchor: the row a Watchman turn's compose walked from (WithTreeAnchor).
-	anchor int64
+	// anchor: what a Watchman turn's compose read (WithTreeAnchor).
+	anchor db.ChatAnchor
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -127,11 +127,12 @@ func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferre
 // and nothing is written (#3014 A1, B2).
 func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
 
-// WithTreeAnchor is the row a Watchman chat turn's compose walked its replay
-// from (the leaf, or a Retry's rerun owner; #3014 D3b): the start refuses
-// with ErrBranchMoved, writing nothing, when the chat's leaf is no longer
-// that row or a descendant of it. 0 checks nothing.
-func WithTreeAnchor(anchor int64) Option { return func(s *Store) { s.anchor = anchor } }
+// WithTreeAnchor is what a Watchman chat turn's compose read: the row it
+// walked its replay from (the leaf, or a Retry's rerun owner; #3014 D3b),
+// with the base of the unlinked tail that row may sit in. The start refuses
+// with ErrBranchMoved, writing nothing, when the chat no longer reads that
+// way (db.ChatLeafUnderTx). A zero Row checks nothing.
+func WithTreeAnchor(anchor db.ChatAnchor) Option { return func(s *Store) { s.anchor = anchor } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

@@ -277,6 +277,22 @@ func TestQueryCompose_WatchmanLegacyTail(t *testing.T) {
 		require.NoError(t, e.d.QueryRow(`SELECT parent_id FROM chat_messages WHERE conversation_id = ? AND text = 'go on'`, e.conv).Scan(&parent))
 		assert.Equal(t, int64(53), parent, "the link puts under the new row what the prompt read")
 	})
+	t.Run("another branch picked before the start", func(t *testing.T) {
+		// The prompt replayed the tail after 51; picking the older root 45
+		// re-hangs the tail under 45, though the tail still holds the anchor.
+		e, _ := newGoalComposeEnv(t)
+		_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id, parent_id)
+			VALUES (45, ?, 'user', 'other root', 'complete', 0, 'c', NULL)`, e.conv)
+		require.NoError(t, err)
+		legacyTail(t, e, 51)
+		t.Setenv(composeLeafBeforeStartEnv, "45")
+		evs := runQuery(t, query(t, "go on", ptr("go on"), ""), e.goalArgs("t1")...)
+		assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+		ev, ok := firstOf(evs, chat.EventError)
+		require.True(t, ok, "%+v", evs)
+		assert.Equal(t, chat.ReasonBranchMoved, ev.Reason)
+		assert.Equal(t, 5, rowCount(t, e.d, e.conv), "nothing is written")
+	})
 	t.Run("a leaf whose row is gone", func(t *testing.T) {
 		e, _ := newGoalComposeEnv(t)
 		legacyTail(t, e, 99999)

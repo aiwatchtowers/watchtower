@@ -152,7 +152,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	}
 	// The branch the compose read must still hold the leaf (#3014 D3b): a
 	// note under the leaf keeps it, another branch picked does not.
-	if s.anchor != 0 && db.ChatBranches(contextType) {
+	if s.anchor.Row != 0 && db.ChatBranches(contextType) {
 		under, err := db.ChatLeafUnderTx(ctx, tx, conv, s.anchor)
 		if err != nil {
 			return nil, err

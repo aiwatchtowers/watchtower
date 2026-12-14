@@ -2497,7 +2497,8 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     actual_provider        TEXT NOT NULL DEFAULT '',
     actual_model           TEXT NOT NULL DEFAULT '',
     routing_reason         TEXT NOT NULL DEFAULT '',
-    live_slack_since       INTEGER                              -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
+    live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
+    tail_floor             INTEGER                              -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00237)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 

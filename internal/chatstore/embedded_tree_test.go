@@ -149,7 +149,7 @@ func TestEmbeddedTurn_RefusesALeafOffTheComposedBranch(t *testing.T) {
 	require.NoError(t, err)
 	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages) WHERE id = ?`, conv)
 	require.NoError(t, err)
-	anchored := New(d, db.ChatLeaseHub, "hub-1", WithTreeAnchor(one.MessageID))
+	anchored := New(d, db.ChatLeaseHub, "hub-1", WithTreeAnchor(db.ChatAnchor{Row: one.MessageID}))
 	second := "second"
 	two, err := anchored.BeginEmbedded(ctx, conv, &second, "t2", "claude")
 	require.NoError(t, err, "a note under the leaf keeps the composed branch")
@@ -158,7 +158,7 @@ func TestEmbeddedTurn_RefusesALeafOffTheComposedBranch(t *testing.T) {
 	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, one.MessageID, conv)
 	require.NoError(t, err)
 	before := convRows(t, d, conv)
-	moved := New(d, db.ChatLeaseHub, "hub-1", WithTreeAnchor(two.MessageID))
+	moved := New(d, db.ChatLeaseHub, "hub-1", WithTreeAnchor(db.ChatAnchor{Row: two.MessageID}))
 	third := "third"
 	_, err = moved.BeginEmbedded(ctx, conv, &third, "t3", "claude")
 	require.ErrorIs(t, err, ErrBranchMoved)

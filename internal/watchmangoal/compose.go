@@ -117,15 +117,15 @@ type itemData struct {
 // without it; a cancelled ctx ends the turn.
 // ErrNotAGoalChat for any other conversation. It writes nothing.
 func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry, withTools bool,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, anchor int64, err error) {
+	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, anchor db.ChatAnchor, err error) {
 	return composeAt(ctx, d, conv, turnID, text, from, retry, withTools, time.Now(), activity, logf)
 }
 
 func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry, withTools bool, now time.Time,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, anchor int64, err error) {
+	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, anchor db.ChatAnchor, err error) {
 	data, rows, anchor, err := loadChat(ctx, d, conv, turnID, from, now)
 	if err != nil {
-		return "", "", 0, err
+		return "", "", db.ChatAnchor{}, err
 	}
 	if data.Progress == nil && logf != nil {
 		// Ids only, never the error's text (FILES-01).
@@ -133,11 +133,11 @@ func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, f
 	}
 	// After the snapshot, as in LoadProgress.
 	if err := data.addNow(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
-		return "", "", 0, fmt.Errorf("reading what the agents do: %w", err)
+		return "", "", db.ChatAnchor{}, fmt.Errorf("reading what the agents do: %w", err)
 	}
 	body, err := json.Marshal(data)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("composing the Watchman chat: %w", err)
+		return "", "", db.ChatAnchor{}, fmt.Errorf("composing the Watchman chat: %w", err)
 	}
 	mode := chatNoToolRules
 	if withTools {
@@ -173,28 +173,28 @@ func goalContext(row *sql.Row) (string, error) {
 // snapshot: the revision belongs to the goal shown with it, and the sessions
 // and tasks to that goal. anchor is the row the replay walked from.
 func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, from int64, now time.Time) (data goalData,
-	rows []chat.EmbeddedReplayRow, anchor int64, err error) {
+	rows []chat.EmbeddedReplayRow, anchor db.ChatAnchor, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return goalData{}, nil, 0, fmt.Errorf("reading the Watchman chat: %w", err)
+		return goalData{}, nil, db.ChatAnchor{}, fmt.Errorf("reading the Watchman chat: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	ref, err := goalContext(tx.QueryRowContext(ctx, `SELECT context_type, context_id FROM chat_conversations WHERE id = ?`, conv))
 	if err != nil {
-		return goalData{}, nil, 0, err
+		return goalData{}, nil, db.ChatAnchor{}, err
 	}
 	target, err := strconv.ParseInt(ref, 10, 64)
 	if err != nil {
-		return goalData{}, nil, 0, ErrNotAGoalChat
+		return goalData{}, nil, db.ChatAnchor{}, ErrNotAGoalChat
 	}
 	if data, err = loadData(ctx, tx, target, now); err != nil {
-		return goalData{}, nil, 0, err
+		return goalData{}, nil, db.ChatAnchor{}, err
 	}
 	if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv); err != nil {
-		return goalData{}, nil, 0, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
+		return goalData{}, nil, db.ChatAnchor{}, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
 	}
 	if rows, anchor, err = chatHistory(ctx, tx, conv, turnID, from); err != nil {
-		return goalData{}, nil, 0, fmt.Errorf("reading the Watchman chat's messages: %w", err)
+		return goalData{}, nil, db.ChatAnchor{}, fmt.Errorf("reading the Watchman chat's messages: %w", err)
 	}
 	return data, rows, anchor, nil
 }
@@ -204,14 +204,14 @@ func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, from int
 // path from the root to from (0 = the chat's leaf), root first (#3014 D3b),
 // and answers the row it walked from; a chat with no leaf (flat, cleared)
 // replays every row, end 0.
-func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, from int64) (rows []chat.EmbeddedReplayRow, end int64, err error) {
+func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, from int64) (rows []chat.EmbeddedReplayRow, anchor db.ChatAnchor, err error) {
 	path, err := db.ChatPathTx(ctx, tx, conv, from)
 	if err != nil {
-		return nil, 0, err
+		return nil, db.ChatAnchor{}, err
 	}
-	end = path.End
+	anchor = path.Anchor()
 	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID}
-	if end != 0 {
+	if path.End != 0 {
 		on, onArgs := path.OnPathSQL()
 		onPath, order, args = " AND "+on, "m.id ASC", append(args, onArgs...)
 	}
@@ -220,17 +220,17 @@ func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, fro
 		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+onPath+`
 		ORDER BY `+order, args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, db.ChatAnchor{}, err
 	}
 	defer q.Close()
 	for q.Next() {
 		var r chat.EmbeddedReplayRow
 		if err := q.Scan(&r.Role, &r.Status, &r.Text, &r.Files); err != nil {
-			return nil, 0, err
+			return nil, db.ChatAnchor{}, err
 		}
 		rows = append(rows, r)
 	}
-	return rows, end, q.Err()
+	return rows, anchor, q.Err()
 }
 
 func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goalData, error) {

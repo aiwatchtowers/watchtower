@@ -206,7 +206,9 @@ func TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked(t *testing.T) {
 	before, err := d.ActiveChatPath(conv)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{leaf, strays[0], strays[1]}, pathIDs(t, before), "readers see the tail as the link will write it")
-	under, err := ChatLeafUnderTx(context.Background(), d, conv, strays[0])
+	retried, err := ChatPathTx(context.Background(), d, conv, strays[0])
+	require.NoError(t, err)
+	under, err := ChatLeafUnderTx(context.Background(), d, conv, retried.Anchor())
 	require.NoError(t, err)
 	assert.True(t, under, "a Retry of a tail row is on the effective branch")
 	next := insertLinkedMessage(t, d, conv, nil, "user", "new")
@@ -280,7 +282,7 @@ func TestChatLeafUnderTx(t *testing.T) {
 	reply := insertLinkedMessage(t, d, conv, nil, "assistant", "a")
 	under := func() bool {
 		t.Helper()
-		ok, err := ChatLeafUnderTx(context.Background(), d, conv, owner)
+		ok, err := ChatLeafUnderTx(context.Background(), d, conv, ChatAnchor{Row: owner})
 		require.NoError(t, err)
 		return ok
 	}
@@ -335,4 +337,128 @@ func TestOrchestratorRetention_ChainLongerThanTheTriggerDepth(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.Equal(t, [][2]any{{kept[0], sql.NullInt64{}}, {kept[1], sql.NullInt64{Int64: kept[0], Valid: true}}}, got)
+	path, err := d.ActiveChatPath(conv)
+	require.NoError(t, err)
+	require.Len(t, path, 2)
+	assert.Equal(t, []int64{kept[0], kept[1]}, []int64{path[0].ID, path[1].ID}, "the survivors read as one path")
+}
+
+// TestChatLeafUnderTx_TailBase: an anchor in an older binary's unlinked tail
+// holds while the tail hangs under the base the compose walked — as it was,
+// or chained there by a link — and not once the owner picks another branch,
+// though the tail itself still contains the anchor.
+func TestChatLeafUnderTx_TailBase(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	q := insertLinkedMessage(t, d, conv, nil, "user", "q")
+	a := insertLinkedMessage(t, d, conv, nil, "assistant", "a")
+	other := insertLinkedMessage(t, d, conv, &q, "assistant", "other answer")
+	setLeaf := func(id int64) {
+		t.Helper()
+		_, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, id, conv)
+		require.NoError(t, err)
+	}
+	setLeaf(a)
+	first := unlinkedMessage(t, d, conv, "user", "tail question")
+	last := unlinkedMessage(t, d, conv, "assistant", "tail answer")
+	p, err := ChatPathTx(ctx, d, conv, 0)
+	require.NoError(t, err)
+	anchor := p.Anchor()
+	require.Equal(t, ChatAnchor{Row: last, Base: a, First: first}, anchor)
+	under := func() bool {
+		t.Helper()
+		ok, err := ChatLeafUnderTx(ctx, d, conv, anchor)
+		require.NoError(t, err)
+		return ok
+	}
+	assert.True(t, under(), "the chat reads as the compose read it")
+
+	setLeaf(other)
+	assert.False(t, under(), "another branch picked: the tail now follows it")
+	setLeaf(a)
+	assert.True(t, under())
+
+	// A link (a note) chains the tail under the base and hangs below it.
+	insertLinkedMessage(t, d, conv, nil, "system", "note")
+	assert.True(t, under(), "the tail chained under the same base")
+	setLeaf(other)
+	assert.False(t, under(), "chained, then another branch picked")
+}
+
+// TestOrchestratorRetention_SiblingRootsAreNotATail: the sweep deletes a
+// question and keeps its two newer replies, now roots. With A picked, B is a
+// root on purpose, not an older binary's unlinked tail: the path is [A] and
+// the next send links under A. A row an older binary appends after the sweep
+// is still a tail and still chained.
+func TestOrchestratorRetention_SiblingRootsAreNotATail(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "7")
+	question := insertLinkedMessage(t, d, conv, nil, "user", "q")
+	_, err := d.Exec(`UPDATE chat_messages SET created_at = 1 WHERE id = ?`, question)
+	require.NoError(t, err)
+	now := float64(time.Now().UnixNano()) / 1e9
+	var replies []int64
+	for _, text := range []string{"reply A", "reply B"} {
+		id := insertLinkedMessage(t, d, conv, &question, "assistant", text)
+		_, err := d.Exec(`UPDATE chat_messages SET created_at = ? WHERE id = ?`, now, id)
+		require.NoError(t, err)
+		replies = append(replies, id)
+	}
+	n, err := d.DeleteOrchestratorHistoryBefore(ctx, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, replies[0], conv)
+	require.NoError(t, err)
+	pathIDs := func() []int64 {
+		t.Helper()
+		msgs, err := d.ActiveChatPath(conv)
+		require.NoError(t, err)
+		var ids []int64
+		for _, m := range msgs {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+	assert.Equal(t, []int64{replies[0]}, pathIDs(), "B is another root, not a tail after A")
+	next := insertLinkedMessage(t, d, conv, nil, "user", "next")
+	assert.Equal(t, []int64{replies[0], next}, pathIDs(), "the next send links under A only")
+	var bParent sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM chat_messages WHERE id = ?`, replies[1]).Scan(&bParent))
+	assert.False(t, bParent.Valid, "B stays a root")
+
+	legacy := unlinkedMessage(t, d, conv, "user", "older binary's append")
+	assert.Equal(t, []int64{replies[0], next, legacy}, pathIDs(), "a real append after the sweep is still a tail")
+	after := insertLinkedMessage(t, d, conv, nil, "assistant", "answer")
+	var legacyParent, afterParent int64
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM chat_messages WHERE id = ?`, legacy).Scan(&legacyParent))
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM chat_messages WHERE id = ?`, after).Scan(&afterParent))
+	assert.Equal(t, next, legacyParent, "the append is chained under the path")
+	assert.Equal(t, legacy, afterParent)
+}
+
+// TestOrchestratorRetention_ChainsAnOlderBinarysTailFirst: a tail an older
+// binary left unlinked is chained before the sweep freezes its roots, so it
+// stays on the path instead of turning into stray roots.
+func TestOrchestratorRetention_ChainsAnOlderBinarysTailFirst(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "7")
+	insertLinkedMessage(t, d, conv, nil, "user", "old")
+	kept := insertLinkedMessage(t, d, conv, nil, "assistant", "kept")
+	tail := unlinkedMessage(t, d, conv, "user", "tail")
+	now := float64(time.Now().UnixNano()) / 1e9
+	_, err := d.Exec(`UPDATE chat_messages SET created_at = ? WHERE id IN (?, ?)`, now, kept, tail)
+	require.NoError(t, err)
+	n, err := d.DeleteOrchestratorHistoryBefore(ctx, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	msgs, err := d.ActiveChatPath(conv)
+	require.NoError(t, err)
+	var ids []int64
+	for _, m := range msgs {
+		ids = append(ids, m.ID)
+	}
+	assert.Equal(t, []int64{kept, tail}, ids)
 }

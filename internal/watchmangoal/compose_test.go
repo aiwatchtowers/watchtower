@@ -286,7 +286,7 @@ func TestChatHistory_WalksTheActiveBranch(t *testing.T) {
 	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\nOwner: new branch\nAssistant: new reply\n")
 	assert.NotContains(t, prompt, "old branch")
 	assert.NotContains(t, prompt, "old reply")
-	assert.Equal(t, ids[5], anchor, "a new turn walks from the leaf")
+	assert.Equal(t, db.ChatAnchor{Row: ids[5]}, anchor, "a new turn walks from the leaf")
 }
 
 // TestCompose_RetryWalksFromTheRerunOwner: a Retry's replay walks from the
@@ -304,7 +304,7 @@ func TestCompose_RetryWalksFromTheRerunOwner(t *testing.T) {
 
 	_, prompt, anchor, err := Compose(context.Background(), d, conv, "r1", "new branch", ids[4], true, true, nil, t.Logf)
 	require.NoError(t, err)
-	assert.Equal(t, ids[4], anchor)
+	assert.Equal(t, db.ChatAnchor{Row: ids[4]}, anchor)
 	assert.NotContains(t, prompt, "new reply", "the answer the Retry reruns")
 	assert.NotContains(t, prompt, "old branch")
 	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\n")

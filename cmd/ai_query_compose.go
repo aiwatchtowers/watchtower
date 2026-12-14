@@ -133,11 +133,12 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 	return system, prompt, err
 }
 
-// composedAnchor is the tree row a composed turn's replay walked from (the
-// leaf, or a Retry's rerun owner); the start refuses the turn when the leaf
-// is no longer under it (chatstore.WithTreeAnchor, #3014 D3b). 0 until a
-// Watchman chat's turn is composed.
-var composedAnchor int64
+// composedAnchor is what a composed turn's replay read: the tree row it
+// walked from (the leaf, or a Retry's rerun owner) and the base of the
+// unlinked tail that row may sit in; the start refuses the turn when the
+// chat no longer reads that way (chatstore.WithTreeAnchor, #3014 D3b). Zero
+// until a Watchman chat's turn is composed.
+var composedAnchor db.ChatAnchor
 
 // composeFrom is the row a Watchman chat's replay walks from: a Retry's
 // rerun owner (chatstore.RetryOwner), so the answer it reruns stays out of
@@ -300,7 +301,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
-	composedAnchor = 0
+	composedAnchor = db.ChatAnchor{}
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)

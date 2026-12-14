@@ -183,6 +183,30 @@ func scanChatMessages(rows *sql.Rows) ([]ChatMessage, error) {
 	return out, rows.Err()
 }
 
+// watchmanChatPath is a Watchman chat's effective path (ChatPathTx), its
+// bounds and its rows read in one read-only transaction, so a link that
+// chains the unlinked tail between the two reads cannot drop the tail.
+func (db *DB) watchmanChatPath(conv int64) ([]ChatMessage, error) {
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("reading the path of conversation %d: %w", conv, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	p, err := ChatPathTx(ctx, tx, conv, 0)
+	if err != nil {
+		return nil, err
+	}
+	on, args := p.OnPathSQL()
+	// #nosec G202 -- chatMessageColumns and on are constant SQL; every value is an argument.
+	rows, err := tx.QueryContext(ctx, `SELECT `+chatMessageColumns+` FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id`, append([]any{conv}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the path of conversation %d: %w", conv, err)
+	}
+	return scanChatMessages(rows)
+}
+
 // ActiveChatPath returns the conversation's visible thread, root first: the
 // parent chain of active_leaf_message_id. When the leaf is NULL (a legacy or
 // Discuss conversation) or points at a deleted row, it falls back to every
@@ -201,17 +225,7 @@ func (db *DB) ActiveChatPath(conversationID int64) ([]ChatMessage, error) {
 		return nil, fmt.Errorf("reading active leaf of conversation %d: %w", conversationID, err)
 	}
 	if ChatBranches(contextType.String) {
-		p, err := ChatPathTx(context.Background(), db, conversationID, 0)
-		if err != nil {
-			return nil, err
-		}
-		on, args := p.OnPathSQL()
-		rows, err := db.Query(`SELECT `+chatMessageColumns+` FROM chat_messages m
-			WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id`, append([]any{conversationID}, args...)...)
-		if err != nil {
-			return nil, fmt.Errorf("reading the path of conversation %d: %w", conversationID, err)
-		}
-		return scanChatMessages(rows)
+		return db.watchmanChatPath(conversationID)
 	}
 	if leaf.Valid {
 		out, err := db.ChatPathFrom(conversationID, leaf.Int64)

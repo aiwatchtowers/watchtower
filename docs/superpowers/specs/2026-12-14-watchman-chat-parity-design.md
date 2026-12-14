@@ -203,7 +203,17 @@ row when the leaf's row is gone; rows with no parent newer than the base and eve
 appended them) are the unlinked tail and count as chained under the base in id order, so the effective leaf is the
 tail's newest row. A dangling leaf thus replays a tail's question with its answer, a new send's prompt holds the tail
 the link then puts above it, and a Retry of a tail answer is on the branch (`TestQueryCompose_WatchmanLegacyTail`,
-`TestChatPathTx_DanglingLeaf`, `TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked`).
+`TestChatPathTx_DanglingLeaf`, `TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked`). When the walked row sits
+in the tail, the anchor (`db.ChatAnchor`) also carries the base the compose walked and the tail's first row: the start
+refuses when that first row now hangs under another base — a branch picked meanwhile re-hangs an unchained tail
+under it, though the tail still holds the anchor (`TestQueryCompose_WatchmanLegacyTail` "another branch picked",
+`TestChatLeafUnderTx_TailBase`). The 14-day console sweep re-roots the survivors of a deleted row, and those roots
+are roots on purpose, not a tail: in its write transaction it first chains any unlinked tail of each chat it touches
+(the leaf moves to the tail's end, as a link would), then sets `chat_conversations.tail_floor` (00237) to the chat's
+newest id; a row with no parent at or below the floor is never a tail
+(`TestOrchestratorRetention_SiblingRootsAreNotATail`, `TestOrchestratorRetention_ChainsAnOlderBinarysTailFirst`).
+An older binary's own sweep sets no floor, so its re-rooted siblings still read as a tail until this binary sweeps.
+`ActiveChatPath` reads the path's bounds and its rows in one read-only transaction.
 
 **D4b. Two more turn forms of `ai query --persist --compose`.**
 

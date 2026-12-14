@@ -42,28 +42,28 @@ func ContextID(ctx context.Context, q interface {
 // anchor is the row it walked from, which the start checks the leaf is still
 // under (chatstore.WithTreeAnchor, #3014 D3b).
 func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry, withTools bool,
-	live Live) (system, prompt string, anchor int64, err error) {
+	live Live) (system, prompt string, anchor db.ChatAnchor, err error) {
 	raw, err := ContextID(ctx, d, conv)
 	if err != nil {
-		return "", "", 0, err
+		return "", "", db.ChatAnchor{}, err
 	}
 	wb, perr := strconv.ParseInt(raw, 10, 64)
 	if perr != nil || wb <= 0 {
-		return "", "", 0, ErrNotOrchestratorChat
+		return "", "", db.ChatAnchor{}, ErrNotOrchestratorChat
 	}
 	if _, err := d.GetWorkbench(wb); err != nil {
 		if errors.Is(err, db.ErrWorkbenchNotFound) {
-			return "", "", 0, ErrNotOrchestratorChat
+			return "", "", db.ChatAnchor{}, ErrNotOrchestratorChat
 		}
-		return "", "", 0, fmt.Errorf("reading workbench %d: %w", wb, err)
+		return "", "", db.ChatAnchor{}, fmt.Errorf("reading workbench %d: %w", wb, err)
 	}
 	rows, anchor, err := history(ctx, d, conv, turnID, from)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("reading the console chat: %w", err)
+		return "", "", db.ChatAnchor{}, fmt.Errorf("reading the console chat: %w", err)
 	}
 	brief, err := Brief(ctx, d, live, wb)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("reading the project's state: %w", err)
+		return "", "", db.ChatAnchor{}, fmt.Errorf("reading the project's state: %w", err)
 	}
 	prompt = "The project now:\n" + Fence("state brief", brief) + "\n\n" + chat.BuildEmbeddedReplayRunes(rows, text, retry, false) + text
 	return SystemPrompt(withTools), prompt, anchor, nil
@@ -75,19 +75,19 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, fro
 // with no leaf (flat, cleared) reads every row, end 0. An owner row is read only when a turn key names it (a
 // composed turn wrote it): any other owner row is never replayed as the
 // owner's words.
-func history(ctx context.Context, d *db.DB, conv int64, turnID string, from int64) (rows []chat.EmbeddedReplayRow, end int64, err error) {
+func history(ctx context.Context, d *db.DB, conv int64, turnID string, from int64) (rows []chat.EmbeddedReplayRow, anchor db.ChatAnchor, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, 0, err
+		return nil, db.ChatAnchor{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	path, err := db.ChatPathTx(ctx, tx, conv, from)
 	if err != nil {
-		return nil, 0, err
+		return nil, db.ChatAnchor{}, err
 	}
-	end = path.End
+	anchor = path.Anchor()
 	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID, conv}
-	if end != 0 {
+	if path.End != 0 {
 		on, onArgs := path.OnPathSQL()
 		onPath, order, args = " AND "+on, "m.id ASC", append(args, onArgs...)
 	}
@@ -97,15 +97,15 @@ func history(ctx context.Context, d *db.DB, conv int64, turnID string, from int6
 			(SELECT owner_message_id FROM orchestrator_turns WHERE conversation_id = ?))`+onPath+`
 		ORDER BY `+order, args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, db.ChatAnchor{}, err
 	}
 	defer q.Close()
 	for q.Next() {
 		var r chat.EmbeddedReplayRow
 		if err := q.Scan(&r.Role, &r.Status, &r.Text, &r.Files); err != nil {
-			return nil, 0, err
+			return nil, db.ChatAnchor{}, err
 		}
 		rows = append(rows, r)
 	}
-	return rows, end, q.Err()
+	return rows, anchor, q.Err()
 }

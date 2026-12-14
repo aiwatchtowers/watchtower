@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 )
@@ -79,32 +80,34 @@ type chatTree struct {
 	// newest linked row (a clear, a retention sweep), 0 when it has none.
 	base int64
 	// tailAbove and tailEnd bound the unlinked tail: the rows with no parent
-	// newer than base and than every linked row, which an older binary
+	// newer than base, every linked row and tail_floor, which an older binary
 	// appended with no link. Readers and LinkChatRowTx alike count them as
 	// chained under base in id order. tailEnd 0: no tail.
 	tailAbove, tailEnd int64
 }
 
 // chatTreeTx reads conv's tree from its rows older than below (0 = all). A
-// re-rooted retention survivor or a branch's root has a linked row newer than
-// it (its child, written in the same transaction), so it is never tail.
+// branch's root has a linked row newer than it (its child, written in the
+// same transaction), and a root the retention sweep left is at or below the
+// chat's tail_floor (00237), so neither is ever tail.
 func chatTreeTx(ctx context.Context, q Querier, conv, below int64) (t chatTree, err error) {
 	if below == 0 {
 		below = math.MaxInt64
 	}
-	var leaf, linked int64
+	var leaf, linked, floor int64
 	if err := q.QueryRowContext(ctx, `SELECT
 			COALESCE((SELECT m.id FROM chat_conversations c JOIN chat_messages m
 				ON m.id = c.active_leaf_message_id AND m.conversation_id = c.id WHERE c.id = ? AND m.id < ?), 0),
-			COALESCE((SELECT MAX(id) FROM chat_messages WHERE conversation_id = ? AND parent_id IS NOT NULL AND id < ?), 0)`,
-		conv, below, conv, below).Scan(&leaf, &linked); err != nil {
+			COALESCE((SELECT MAX(id) FROM chat_messages WHERE conversation_id = ? AND parent_id IS NOT NULL AND id < ?), 0),
+			COALESCE((SELECT tail_floor FROM chat_conversations WHERE id = ?), 0)`,
+		conv, below, conv, below, conv).Scan(&leaf, &linked, &floor); err != nil {
 		return t, fmt.Errorf("reading the leaf of chat %d: %w", conv, err)
 	}
 	t.base = leaf
 	if t.base == 0 {
 		t.base = linked
 	}
-	t.tailAbove = max(t.base, linked)
+	t.tailAbove = max(t.base, linked, floor)
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM chat_messages
 		WHERE conversation_id = ? AND parent_id IS NULL AND id > ? AND id < ?`, conv, t.tailAbove, below).Scan(&t.tailEnd); err != nil {
 		return t, fmt.Errorf("reading the unlinked rows of chat %d: %w", conv, err)
@@ -133,6 +136,24 @@ func chainUnlinkedTx(tx *sql.Tx, conv int64, t chatTree) (int64, error) {
 		last = s
 	}
 	return last, nil
+}
+
+// chainTailTx chains conv's unlinked tail (chatTreeTx) into the tree and
+// moves the leaf to its newest row, as LinkChatRowTx does before a link. No
+// tail: nothing changes.
+func chainTailTx(ctx context.Context, tx *sql.Tx, conv int64) error {
+	t, err := chatTreeTx(ctx, tx, conv, 0)
+	if err != nil || t.tailEnd == 0 {
+		return err
+	}
+	last, err := chainUnlinkedTx(tx, conv, t)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, last, conv); err != nil {
+		return fmt.Errorf("moving the leaf of chat %d: %w", conv, err)
+	}
+	return nil
 }
 
 // unlinkedRowsTx answers t's tail rows, oldest first.
@@ -184,6 +205,24 @@ func (db *DB) ChatPathFrom(conv, messageID int64) ([]ChatMessage, error) {
 type ChatPath struct {
 	End                             int64
 	conv, chain, tailAbove, tailEnd int64
+	// tailFirst is the tail's oldest row when the path ends in the tail.
+	tailFirst int64
+}
+
+// ChatAnchor is what a turn's compose read (ChatPath.Anchor), checked again
+// by its start (ChatLeafUnderTx). Row is the row it walked from; a Row in the
+// unlinked tail also carries the Base the tail hung under and the tail's
+// First row, since the tail still holds Row after a select moves the base.
+type ChatAnchor struct {
+	Row, Base, First int64
+}
+
+// Anchor is what a start checks of p.
+func (p ChatPath) Anchor() ChatAnchor {
+	if p.tailEnd == 0 {
+		return ChatAnchor{Row: p.End}
+	}
+	return ChatAnchor{Row: p.End, Base: p.chain, First: p.tailFirst}
 }
 
 // ChatPathTx is conv's effective path to from, or with from 0 to the chat's
@@ -195,6 +234,10 @@ func ChatPathTx(ctx context.Context, q Querier, conv, from int64) (ChatPath, err
 	if err != nil {
 		return ChatPath{}, err
 	}
+	return pathOfTree(ctx, q, conv, t, from)
+}
+
+func pathOfTree(ctx context.Context, q Querier, conv int64, t chatTree, from int64) (ChatPath, error) {
 	p := ChatPath{End: from, conv: conv}
 	if p.End == 0 {
 		p.End = t.tailEnd
@@ -205,6 +248,10 @@ func ChatPathTx(ctx context.Context, q Querier, conv, from int64) (ChatPath, err
 	p.chain = p.End
 	if t.tailEnd != 0 && p.End > t.tailAbove && p.End <= t.tailEnd {
 		p.chain, p.tailAbove, p.tailEnd = t.base, t.tailAbove, p.End
+		if err := q.QueryRowContext(ctx, `SELECT MIN(id) FROM chat_messages
+			WHERE conversation_id = ? AND parent_id IS NULL AND id > ?`, conv, t.tailAbove).Scan(&p.tailFirst); err != nil {
+			return ChatPath{}, fmt.Errorf("reading the unlinked rows of chat %d: %w", conv, err)
+		}
 	}
 	return p, nil
 }
@@ -218,21 +265,42 @@ func (p ChatPath) OnPathSQL() (string, []any) {
 		[]any{p.chain, p.conv, p.conv, p.tailAbove, p.tailEnd}
 }
 
-// ChatLeafUnderTx says whether conversation conv's effective leaf
-// (ChatPathTx) is anchor or a descendant of it: the check a turn's start makes
-// against the row its compose walked from (#3014 D3b). A note written under
-// the leaf meanwhile, or rows an older binary appended, keep it under; a
-// branch the owner picked meanwhile, a cleared chat or a gone anchor does not.
-func ChatLeafUnderTx(ctx context.Context, q Querier, conv, anchor int64) (bool, error) {
-	p, err := ChatPathTx(ctx, q, conv, 0)
+// ChatLeafUnderTx says whether conversation conv still reads as anchor's
+// compose read it: its effective leaf (ChatPathTx) is anchor.Row or a
+// descendant of it, and a Row in the unlinked tail still hangs under the same
+// base — the tail as it was, or as a link chained it meanwhile. It is the
+// check a turn's start makes (#3014 D3b). A note written under the leaf
+// meanwhile, or rows an older binary appended, keep it; a branch the owner
+// picked meanwhile, a cleared chat or a gone anchor does not.
+func ChatLeafUnderTx(ctx context.Context, q Querier, conv int64, anchor ChatAnchor) (bool, error) {
+	t, err := chatTreeTx(ctx, q, conv, 0)
+	if err != nil {
+		return false, err
+	}
+	p, err := pathOfTree(ctx, q, conv, t, 0)
 	if err != nil || p.End == 0 {
 		return false, err
 	}
 	on, args := p.OnPathSQL()
 	var under bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages m WHERE m.id = ? AND `+on+`)`,
-		append([]any{anchor}, args...)...).Scan(&under); err != nil {
+		append([]any{anchor.Row}, args...)...).Scan(&under); err != nil {
 		return false, fmt.Errorf("reading the branch of chat %d: %w", conv, err)
 	}
-	return under, nil
+	if !under || anchor.First == 0 {
+		return under, nil
+	}
+	var parent sql.NullInt64
+	err = q.QueryRowContext(ctx, `SELECT parent_id FROM chat_messages WHERE id = ? AND conversation_id = ?`,
+		anchor.First, conv).Scan(&parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the unlinked rows of chat %d: %w", conv, err)
+	}
+	if parent.Valid {
+		return parent.Int64 == anchor.Base, nil
+	}
+	return t.base == anchor.Base && p.tailFirst == anchor.First, nil
 }
