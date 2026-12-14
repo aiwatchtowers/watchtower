@@ -36,6 +36,10 @@ const shellKind = "shell"
 // errNotSessionAgent refuses a kind whose module runs no session.
 var errNotSessionAgent = errors.New("the harness runs no session")
 
+// errAppSessionIDMissing refuses a row of an agent whose session id the app
+// chooses (SessionCaps.AppSessionID) created without it.
+var errAppSessionIDMissing = errors.New("the harness's session id is chosen by the app and is missing")
+
 func init() {
 	harness.Order(shownFirst...)
 	db.RegisterKindValidator(validKind)
@@ -43,9 +47,11 @@ func init() {
 
 // validKind is the terminal_sessions kind check (spec
 // 2026-12-13-harness-modules-design §5): "shell", or the id of a registered
-// module with the SessionAgent facet. It reads the registry at call time, so
-// a module a test registers for a while counts too.
-func validKind(kind string) error {
+// module with the SessionAgent facet; a module whose agent's session id the
+// app chooses (Caps().Session.AppSessionID) also needs agentSessionID — the
+// rule 00231's CHECK held for claude, now by capability. It reads the
+// registry at call time, so a module a test registers for a while counts too.
+func validKind(kind, agentSessionID string) error {
 	if kind == shellKind {
 		return nil
 	}
@@ -55,6 +61,9 @@ func validKind(kind string) error {
 	}
 	if _, ok := harness.As[harness.SessionAgent](h); !ok {
 		return errNotSessionAgent
+	}
+	if agentSessionID == "" && h.Caps().Session.AppSessionID {
+		return errAppSessionIDMissing
 	}
 	return nil
 }

@@ -1107,12 +1107,12 @@ type NewTerminalSession struct {
 
 // CreateTerminalSession inserts a new session row with the same columns as
 // TerminalSessionQueries.create (every other column keeps its default) and
-// returns its id. The kind must pass the registered kind validator
-// (RegisterKindValidator): with none registered the write is refused with
-// ErrKindValidatorMissing, never let through unchecked. A row of an agent
-// whose session id the app chooses needs it (an empty id is stored as NULL);
-// the caller decides by the agent's capability
-// (sessionagent.Caps.AppSessionID), never this layer by name
+// returns its id. The kind and the session id must pass the registered kind
+// validator (RegisterKindValidator): with none registered the write is
+// refused with ErrKindValidatorMissing, never let through unchecked. A row
+// of an agent whose session id the app chooses needs it (an empty id is
+// stored as NULL); the validator refuses one without it by the agent's
+// capability (harness SessionCaps.AppSessionID), never this layer by name
 // (LLMTRANSPORT-01).
 func (db *DB) CreateTerminalSession(ctx context.Context, n NewTerminalSession) (int64, error) {
 	return createTerminalSession(ctx, db, n)
@@ -1134,14 +1134,16 @@ type contextExecer interface {
 var ErrKindValidatorMissing = errors.New("terminal session kind validator not registered")
 
 // kindValidator is the registered kind check; nil until RegisterKindValidator.
-var kindValidator atomic.Pointer[func(kind string) error]
+var kindValidator atomic.Pointer[func(kind, agentSessionID string) error]
 
 // RegisterKindValidator installs the check every terminal session insert
-// runs on its kind (spec 2026-12-13-harness-modules-design §5: the table
-// names no agent, Go does). internal/harness/all registers one backed by the
-// harness registry plus "shell"; a test main of this package registers its
-// own. The last registration wins; nil unregisters.
-func RegisterKindValidator(v func(kind string) error) {
+// runs on its kind and its agent session id ("" = none yet) (spec
+// 2026-12-13-harness-modules-design §5: the table names no agent, Go does;
+// it also replaces 00231's CHECK that a claude row carries its id).
+// internal/harness/all registers one backed by the harness registry plus
+// "shell"; a test main of this package registers its own. The last
+// registration wins; nil unregisters.
+func RegisterKindValidator(v func(kind, agentSessionID string) error) {
 	if v == nil {
 		kindValidator.Store(nil)
 		return
@@ -1149,20 +1151,21 @@ func RegisterKindValidator(v func(kind string) error) {
 	kindValidator.Store(&v)
 }
 
-// validateKind runs the registered kind validator on kind.
-func validateKind(kind string) error {
+// validateKind runs the registered kind validator on kind and
+// agentSessionID.
+func validateKind(kind, agentSessionID string) error {
 	v := kindValidator.Load()
 	if v == nil {
 		return ErrKindValidatorMissing
 	}
-	if err := (*v)(kind); err != nil {
+	if err := (*v)(kind, agentSessionID); err != nil {
 		return fmt.Errorf("terminal session kind %q: %w", kind, err)
 	}
 	return nil
 }
 
 func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSession) (int64, error) {
-	if err := validateKind(n.Kind); err != nil {
+	if err := validateKind(n.Kind, n.AgentSessionID); err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions

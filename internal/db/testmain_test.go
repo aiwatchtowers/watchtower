@@ -32,10 +32,16 @@ func TestMain(m *testing.M) {
 
 // testKindValidator stands in for the harness registry's validator
 // (internal/harness/all), which this package cannot import: the kinds this
-// package's tests write.
-func testKindValidator(kind string) error {
+// package's tests write, and claude — the one with the AppSessionID
+// capability among them — needs its session id.
+func testKindValidator(kind, agentSessionID string) error {
 	switch kind {
-	case "claude", "codex", "ollama", "shell":
+	case "claude":
+		if agentSessionID == "" {
+			return errors.New("the agent's session id is the app's to choose")
+		}
+		return nil
+	case "codex", "ollama", "shell":
 		return nil
 	}
 	return errors.New("unknown kind")

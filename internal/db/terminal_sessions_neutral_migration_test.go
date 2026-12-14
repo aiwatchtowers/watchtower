@@ -224,7 +224,7 @@ func TestCreateTerminalSessionRejectsUnknownKind(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	errUnknown := errors.New("no such harness")
-	RegisterKindValidator(func(kind string) error {
+	RegisterKindValidator(func(kind, _ string) error {
 		if kind == "shell" {
 			return nil
 		}
@@ -397,4 +397,31 @@ func TestMigration00232DownFailsWhole(t *testing.T) {
 	require.NoError(t, gooseDownTo(raw, "migrations", neutralSessionsPrev))
 	assert.True(t, tcHasColumn(t, raw, "terminal_sessions", "claude_session_id"))
 	assertNoFKViolations(t, raw)
+}
+
+// TestCreateTerminalSessionPassesTheSessionID: the validator sees the row's
+// agent session id ("" when none), so a harness whose id the app chooses
+// can refuse a row without it — the rule 00231's CHECK held for claude —
+// and nothing is written.
+func TestCreateTerminalSessionPassesTheSessionID(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	errNoID := errors.New("needs its session id")
+	var seen []string
+	RegisterKindValidator(func(kind, agentSessionID string) error {
+		seen = append(seen, kind+"|"+agentSessionID)
+		if kind == "appid" && agentSessionID == "" {
+			return errNoID
+		}
+		return nil
+	})
+	t.Cleanup(func() { RegisterKindValidator(testKindValidator) })
+	_, err := d.CreateTerminalSession(context.Background(),
+		NewTerminalSession{WorkbenchID: pid, Kind: "appid", Title: "T", FolderPath: "/tmp/acme"})
+	require.ErrorIs(t, err, errNoID)
+	_, err = d.CreateTerminalSession(context.Background(),
+		NewTerminalSession{WorkbenchID: pid, Kind: "appid", Title: "T", FolderPath: "/tmp/acme", AgentSessionID: "a-1"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"appid|", "appid|a-1"}, seen)
+	assert.Equal(t, []string{"a-1"}, dumpSQLRows(t, d.DB, `SELECT agent_session_id FROM terminal_sessions`))
 }
