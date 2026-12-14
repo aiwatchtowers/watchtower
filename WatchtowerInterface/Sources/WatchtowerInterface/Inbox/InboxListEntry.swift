@@ -78,7 +78,7 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// no `tool_class` (an older tower) before the connector-call names are
     /// known (`setConnectorCallToolNames`) must be seen too.
     static func contentMustBeSeen(_ approval: Approval) -> Bool {
-        approval.tool == "edit_confluence_page" || isConnectorCall(approval) ?? true
+        approval.tool == "edit_confluence_page" || !connectorCallKnown(approval) || isConnectorCall(approval)
     }
 
     /// The ref `inbox.act` request of `verb` on an exploded row's ref (P3b):
@@ -168,7 +168,7 @@ extension InboxListEntry {
     /// retries unless superseded.
     private static func failedStep(_ approval: Approval?) -> String? {
         guard let approval else { return nil }
-        if isConnectorCall(approval) == true {
+        if isConnectorCall(approval) {
             return approval.error == sessionEndedWhileRunning ? TowerText.dismiss : nil
         }
         if InboxApprovalModel.noRetryTools.contains(approval.tool) {
@@ -179,10 +179,17 @@ extension InboxListEntry {
 
     /// The approval records one assistant connector call: its `tool_class`
     /// says so (a current tower); without one, its stored name is among the
-    /// registry's connector-call names; nil when neither is known.
-    static func isConnectorCall(_ approval: Approval) -> Bool? {
+    /// registry's connector-call names; false when neither is known
+    /// (`connectorCallKnown`).
+    static func isConnectorCall(_ approval: Approval) -> Bool {
         if let toolClass = approval.toolClass { return toolClass == connectorCallClass }
-        return connectorCallToolNames()?.contains(approval.tool)
+        return connectorCallToolNames()?.contains(approval.tool) ?? false
+    }
+
+    /// Whether `isConnectorCall` can tell: the approval carries a class, or
+    /// the names are set.
+    static func connectorCallKnown(_ approval: Approval) -> Bool {
+        approval.toolClass != nil || connectorCallToolNames() != nil
     }
 
     /// The neutral class of a connector call's tool (Go's `harness.ToolClassConnectorCall`).

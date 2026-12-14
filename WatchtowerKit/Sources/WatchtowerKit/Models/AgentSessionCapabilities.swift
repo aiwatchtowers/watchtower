@@ -107,7 +107,7 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
                 for (name, cls) in row.toolClasses ?? [:] where cls == toolClass { names.insert(name) }
             }
             if toolClass == Self.connectorCallClass, names.isEmpty,
-               harnesses.contains(where: { $0.caps?.assistantConnectors == true }) {
+               harnesses.contains(where: { $0.caps?.assistantConnectors ?? false }) {
                 return nil
             }
             return names
@@ -125,8 +125,13 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
         public let toolClasses: [String: String]?
 
         public struct Caps: Decodable, Equatable, Sendable {
-            public let assistantConnectors: Bool?
+            public let assistantConnectors: Bool
             enum CodingKeys: String, CodingKey { case assistantConnectors = "assistant_connectors" }
+
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                assistantConnectors = try c.decodeIfPresent(Bool.self, forKey: .assistantConnectors) ?? false
+            }
         }
 
         enum CodingKeys: String, CodingKey {
