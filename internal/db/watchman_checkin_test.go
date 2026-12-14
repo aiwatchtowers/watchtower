@@ -769,3 +769,76 @@ func TestParseCheckinTriggerKey(t *testing.T) {
 		assert.False(t, ok, key)
 	}
 }
+
+// TestSkipWatchmanCheckin_NextIntervalNoFailure: a stale slot (the owner
+// chatted past its failed run) is skipped to the project's interval after
+// now, its failures cleared; a claim that lost its slot changes nothing.
+func TestSkipWatchmanCheckin_NextIntervalNoFailure(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	ctx := context.Background()
+	_, err := d.FailWatchmanCheckin(ctx, got[0], due)
+	require.NoError(t, err)
+	stale := got[0]
+	stale.Slot = due.Add(-2 * time.Hour)
+	before := readCheckin(t, d, goal)
+	require.NoError(t, d.SkipWatchmanCheckin(ctx, stale, due))
+	assert.Equal(t, before, readCheckin(t, d, goal))
+
+	setCheckinEvery(t, d, wb, "3h")
+	now := due.Add(time.Minute)
+	require.NoError(t, d.SkipWatchmanCheckin(ctx, got[0], now))
+	s := readCheckin(t, d, goal)
+	assert.Equal(t, nullTime(now.Add(3*time.Hour)), s.Due)
+	assert.False(t, s.Slot.Valid)
+	assert.Zero(t, s.Failures)
+	assert.False(t, s.At.Valid, "no report")
+}
+
+// TestCheckWatchmanCheckinHoldTx: a claim holds while its lease, the goal's
+// hand-over and the goal's open state stand.
+func TestCheckWatchmanCheckinHoldTx(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, d *DB, goal int64, due time.Time)
+		want   error
+	}{
+		{"holds", func(*testing.T, *DB, int64, time.Time) {}, nil},
+		{"reached", func(t *testing.T, d *DB, goal int64, _ time.Time) {
+			_, err := d.Exec(`UPDATE watchman_goals SET reached_at = '2026-12-14T09:00:00Z' WHERE target_id = ?`, goal)
+			require.NoError(t, err)
+		}, ErrWatchmanCheckinGone},
+		{"taken back", func(t *testing.T, d *DB, goal int64, _ time.Time) {
+			_, err := d.Exec(`DELETE FROM watchman_arming WHERE ref_id = ?`, goal)
+			require.NoError(t, err)
+		}, ErrWatchmanCheckinGone},
+		{"handed over again", func(t *testing.T, d *DB, goal int64, due time.Time) {
+			armCheckinTarget(t, d, goal, due.Add(time.Minute))
+		}, ErrWatchmanCheckinGone},
+		{"lease lost", func(t *testing.T, d *DB, goal int64, due time.Time) {
+			setCheckinDue(t, d, goal, due.Add(time.Hour))
+		}, ErrWatchmanCheckinLeaseLost},
+		{"goal gone", func(t *testing.T, d *DB, goal int64, _ time.Time) {
+			_, err := d.Exec(`DELETE FROM watchman_goals WHERE target_id = ?`, goal)
+			require.NoError(t, err)
+		}, ErrWatchmanCheckinGone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openTestDB(t)
+			_, goal := checkinGoal(t, d)
+			due := scheduled(t, d, goal)
+			got := claimCheckins(t, d, due)
+			require.Len(t, got, 1)
+			tc.change(t, d, goal, due)
+			err := d.WithTx(func(tx *sql.Tx) error { return CheckWatchmanCheckinHoldTx(context.Background(), tx, got[0]) })
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}

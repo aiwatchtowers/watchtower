@@ -29,6 +29,9 @@ const (
 	// CheckinGone: the goal was reached or taken back while in flight; the
 	// slot is dropped without a report.
 	CheckinGone
+	// CheckinStale: the slot went stale (the owner chatted past its failed
+	// run); it is skipped to the next interval, the failure not counted.
+	CheckinStale
 )
 
 // CheckinResult is one run's end.
@@ -158,6 +161,8 @@ func (d *Daemon) runWatchmanCheckin(ctx context.Context, c db.WatchmanCheckinCla
 		err = d.db.DeferWatchmanCheckin(ctx, c, now)
 	case CheckinGone:
 		err = d.db.DropWatchmanCheckin(ctx, c)
+	case CheckinStale:
+		err = d.db.SkipWatchmanCheckin(ctx, c, now)
 	default: // CheckinFailed, and an outcome the runner left unset
 		if stopping {
 			return

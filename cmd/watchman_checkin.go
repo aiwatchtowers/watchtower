@@ -69,15 +69,17 @@ type checkinSlotRows struct {
 }
 
 // runCheckin runs claim c's check-in (§3). Before the spawn one write
-// transaction checks that the goal is still handed over and not reached
-// (else CheckinGone, nothing written) and only then opens the goal chat
-// when it has none: goal reached deletes the chat in one transaction too, so
-// a reached goal's chat is never made again. A slot whose done reply is
-// already there takes no turn; a trigger without one reruns under the
-// trigger's turn id. The child's busy refusal is CheckinBusy; checkin_stale
-// (the owner chatted past a failed run) skips the slot to the next interval
-// without counting a failure; a done reply files its owner ask (fileCheckinAsk)
-// and is CheckinDone; anything else is an error (CheckinFailed).
+// transaction checks that c still holds its slot, under the hand-over it
+// was claimed for, and that the goal is not reached
+// (db.CheckWatchmanCheckinHoldTx: else CheckinGone, or the lost lease as the
+// error, nothing written), and only then opens the goal chat when it has
+// none: goal reached deletes the chat in one transaction too, so a reached
+// goal's chat is never made again. A slot whose done reply is already there
+// takes no turn; a trigger without one reruns under the trigger's turn id.
+// The child's busy refusal is CheckinBusy; checkin_stale (the owner chatted
+// past a failed run) is CheckinStale; a done reply files its owner ask
+// (fileCheckinAsk) and is CheckinDone, at the time the turn's reply was
+// read; anything else is an error (CheckinFailed).
 func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
 	s, gone, err := openCheckinSlot(ctx, d, c)
 	if err != nil {
@@ -87,7 +89,8 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 		return daemon.CheckinResult{Outcome: daemon.CheckinGone}, nil
 	}
 	if s.reply != 0 {
-		return finishCheckin(ctx, d, h, c, s)
+		// Landed under an earlier run: its row's time is the closest known.
+		return finishCheckin(ctx, d, h, c, s, s.replyAt)
 	}
 	turn := s.turn
 	if turn == "" {
@@ -105,7 +108,8 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 		return daemon.CheckinResult{}, err
 	}
 	if after.reply != 0 {
-		return finishCheckin(ctx, d, h, c, after)
+		// The reply row is written when the turn starts; it is done now.
+		return finishCheckin(ctx, d, h, c, after, h.now())
 	}
 	switch {
 	case spawnErr != nil:
@@ -113,7 +117,7 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 	case reason == chat.ReasonConversationBusy:
 		return daemon.CheckinResult{Outcome: daemon.CheckinBusy}, nil
 	case reason == chat.ReasonCheckinStale:
-		return daemon.CheckinResult{Outcome: daemon.CheckinGone}, skipStaleCheckin(ctx, d, c, h.now())
+		return daemon.CheckinResult{Outcome: daemon.CheckinStale}, nil
 	case reason != "":
 		return daemon.CheckinResult{}, fmt.Errorf("the check-in of goal %d: %s (exit %d): %w", c.TargetID, reason, code, errCheckinNoReply)
 	}
@@ -124,8 +128,8 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 // (a failure is logged; the report stands and is never doubled), and the
 // result is CheckinDone with the reply. A lost lease is the error: the run
 // that took the slot over files the ask.
-func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, s checkinSlotRows) (daemon.CheckinResult, error) {
-	done := daemon.CheckinResult{Outcome: daemon.CheckinDone, ReplyAt: s.replyAt, ReplyID: s.reply}
+func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, s checkinSlotRows, replyAt time.Time) (daemon.CheckinResult, error) {
+	done := daemon.CheckinResult{Outcome: daemon.CheckinDone, ReplyAt: replyAt, ReplyID: s.reply}
 	ask, rest, ok := parseOwnerAsk(s.replyText)
 	switch {
 	case ok:
@@ -143,32 +147,21 @@ func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCh
 }
 
 // openCheckinSlot is runCheckin's write transaction before the spawn: gone
-// when the goal has no row, is reached or is no longer handed over (nothing
-// written then); else the goal chat, opened when missing, and the slot's
-// rows in it.
+// when the goal has no row, is reached, or is not handed over as it was at
+// the claim; db.ErrWatchmanCheckinLeaseLost when another claim took the
+// slot (nothing written either way); else the goal chat, opened when
+// missing, and the slot's rows in it.
 func openCheckinSlot(ctx context.Context, d *db.DB, c db.WatchmanCheckinClaim) (s checkinSlotRows, gone bool, err error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return s, false, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var reached sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT reached_at FROM watchman_goals WHERE target_id = ?`, c.TargetID).Scan(&reached)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch err := db.CheckWatchmanCheckinHoldTx(ctx, tx, c); {
+	case errors.Is(err, db.ErrWatchmanCheckinGone):
 		return s, true, nil
-	}
-	if err != nil {
-		return s, false, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
-	}
-	if reached.Valid {
-		return s, true, nil
-	}
-	armed, err := db.WatchmanGoalArmed(ctx, tx, c.TargetID)
-	if err != nil {
-		return s, false, fmt.Errorf("opening the check-in of goal %d: %w", c.TargetID, err)
-	}
-	if !armed {
-		return s, true, nil
+	case err != nil:
+		return s, false, err
 	}
 	conv, err := watchmangoal.ConversationFor(tx, c.TargetID)
 	if err != nil {
@@ -209,24 +202,6 @@ func readCheckinSlot(ctx context.Context, q db.Querier, conv int64, c db.Watchma
 	s.replyAt = time.Unix(0, int64(at*1e9)).UTC()
 	return s, nil
 }
-
-// skipStaleCheckin skips claim c's slot without a failure (the owner chatted
-// past its failed run, ErrCheckinStale): the next one is due an interval
-// after now and writes a fresh trigger on the chat's current leaf. Fenced by
-// the claim, as every end of it; the daemon's Drop that follows the
-// CheckinGone then matches nothing.
-func skipStaleCheckin(ctx context.Context, d *db.DB, c db.WatchmanCheckinClaim, now time.Time) error {
-	_, err := d.ExecContext(context.WithoutCancel(ctx), `UPDATE watchman_goals SET checkin_slot = NULL, checkin_failures = 0, checkin_due_at = ?
-		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`,
-		checkinTime(now.Add(c.Interval)), c.TargetID, checkinTime(c.Slot), checkinTime(c.Lease))
-	if err != nil {
-		return fmt.Errorf("skipping the stale check-in of goal %d: %w", c.TargetID, err)
-	}
-	return nil
-}
-
-// checkinTime is watchman_goals' time format (RFC 3339, UTC).
-func checkinTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // checkinArgv is the check-in child's arguments (§3), without the host's
 // --workspace, --config and --db-path (the spawner adds them). withTools
@@ -284,17 +259,21 @@ func parseOwnerAsk(text string) (ask ownerAskBlock, rest string, ok bool) {
 		return ask, text, false
 	}
 	bodyAt := start + open + 1
-	end := strings.Index(text[bodyAt:], "```")
-	if end < 0 || (end > 0 && text[bodyAt+end-1] != '\n') {
-		return ask, text, false
+	body, after, closed := "", "", false
+	// The block ends at the first line that is the fence alone: three
+	// backticks inside a JSON string do not end it.
+	for at := bodyAt; at < len(text) && !closed; {
+		end := strings.IndexByte(text[at:], '\n')
+		next := len(text)
+		if end >= 0 {
+			next = at + end + 1
+		}
+		if strings.TrimSpace(text[at:next]) == "```" {
+			body, after, closed = text[bodyAt:at], text[next:], true
+		}
+		at = next
 	}
-	body := text[bodyAt : bodyAt+end]
-	after := text[bodyAt+end+3:]
-	closing := after
-	if nl := strings.IndexByte(after, '\n'); nl >= 0 {
-		closing = after[:nl]
-	}
-	if strings.TrimSpace(closing) != "" {
+	if !closed {
 		return ask, text, false
 	}
 	if err := json.Unmarshal([]byte(body), &ask); err != nil || len(ask.Options) < 2 || len(ask.Options) > 4 {
@@ -325,29 +304,42 @@ func parseOwnerAsk(text string) (ask ownerAskBlock, rest string, ok bool) {
 }
 
 // fileCheckinAsk files ask, the block of claim c's reply replyID, in one
-// write transaction (§5): a session-less question on the goal's workbench
-// with the goal as its target (origin agent), recorded as the check-in's
-// ask, and the reply's text rewritten to rest. While the last check-in's ask
-// is still open, or at the workbench's open-ask cap, no ask is filed and
-// the block becomes its readable fallback line. ErrWatchmanCheckinLeaseLost
-// when c lost its slot: nothing is written.
+// write transaction (§5): a session-less question on the workbench the goal
+// is on now (a merge may have moved it since the claim) with the goal as its
+// target (origin agent), recorded as the check-in's ask, and the reply's
+// text rewritten to rest. While the last check-in's ask is still open, or
+// at the workbench's open-ask cap, no ask is filed and the block becomes its
+// readable fallback line. A goal reached, taken back or handed over again
+// since the claim gets no question: the block just leaves the reply.
+// ErrWatchmanCheckinLeaseLost when c lost its slot: nothing is written.
 func fileCheckinAsk(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, replyID int64, ask ownerAskBlock, rest string) error {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("filing the check-in ask: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	gone := false
+	switch err := db.CheckWatchmanCheckinHoldTx(ctx, tx, c); {
+	case errors.Is(err, db.ErrWatchmanCheckinGone):
+		h.logf("watchman check-in of goal %d: the goal was reached or handed over again; its question is dropped", c.TargetID)
+		gone = true
+	case err != nil:
+		return err
+	}
 	var lastOpen bool
+	var workbench sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals g JOIN owner_asks a ON a.id = g.checkin_ask_id
-		WHERE g.target_id = ? AND a.status = 'open')`, c.TargetID).Scan(&lastOpen); err != nil {
+		WHERE g.target_id = ? AND a.status = 'open'), (SELECT project_id FROM targets WHERE id = ?)`, c.TargetID, c.TargetID).
+		Scan(&lastOpen, &workbench); err != nil {
 		return fmt.Errorf("reading the last check-in ask: %w", err)
 	}
 	text := rest
 	switch {
-	case lastOpen:
+	case gone:
+	case lastOpen || !workbench.Valid:
 		text = joinCheckinText(rest, ask.fallback())
 	default:
-		id, err := insertCheckinAsk(d, tx, c, ask)
+		id, err := insertCheckinAsk(d, tx, workbench.Int64, c.TargetID, ask)
 		if errors.Is(err, db.ErrTooManyOpenAsks) {
 			h.logf("watchman check-in of goal %d: the workbench is at its open-ask cap; the question stays in the reply", c.TargetID)
 			text = joinCheckinText(rest, ask.fallback())
@@ -371,13 +363,13 @@ func fileCheckinAsk(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanC
 
 // insertCheckinAsk inserts ask as the goal's open question (the
 // fileAutomationAsk shape without a run).
-func insertCheckinAsk(d *db.DB, tx *sql.Tx, c db.WatchmanCheckinClaim, ask ownerAskBlock) (int64, error) {
+func insertCheckinAsk(d *db.DB, tx *sql.Tx, workbench, goal int64, ask ownerAskBlock) (int64, error) {
 	payload, err := json.Marshal(ask.payload)
 	if err != nil {
 		return 0, fmt.Errorf("encoding the check-in ask: %w", err)
 	}
 	id, _, err := d.InsertOwnerAsk(tx, db.OwnerAsk{
-		WorkbenchID: c.WorkbenchID, TargetID: sql.NullInt64{Int64: c.TargetID, Valid: true},
+		WorkbenchID: workbench, TargetID: sql.NullInt64{Int64: goal, Valid: true},
 		Kind: asks.KindQuestion, Title: ask.Title, Payload: string(payload),
 		Level: asks.Level(asks.KindQuestion, ask.payload, asks.OriginAgent), Origin: asks.OriginAgent,
 	})
@@ -399,21 +391,21 @@ const checkinKillGrace = 10 * time.Second
 // as the hub's Tune children run: its own process group, the owner's
 // environment plus originEnv, checkinStdin on stdin, its stdout's events read
 // for the last error reason, its stderr dropped (it may carry content; the
-// result is logged by ids and reasons only). ctx's end sends the group
-// SIGTERM, SIGKILL after checkinKillGrace, and waits for the child.
-func execCheckinSpawner(exe, workspace, configPath, dbPath string) checkinSpawner {
+// result is logged by ids and reasons only). ctx's end sends the whole group
+// SIGTERM and, grace later, SIGKILL, apart from the stdout reader: a
+// descendant that ignores SIGTERM and holds stdout open dies with the group,
+// which ends the read. The group is killed once more after the child.
+func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Duration) checkinSpawner {
 	return func(ctx context.Context, argv []string, originEnv []string) (int, string, error) {
 		args := slices.Clone(argv)
 		if workspace != "" {
 			args = append(args, "--workspace", workspace)
 		}
 		args = append(args, "--config", configPath, "--db-path", dbPath)
-		c := exec.CommandContext(ctx, exe, args...)
+		c := exec.Command(exe, args...)
 		c.Env = append(aiconsent.OwnerEnv(os.Environ()), originEnv...)
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Stdin = strings.NewReader(checkinStdin)
-		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
-		c.WaitDelay = checkinKillGrace
 		out, err := c.StdoutPipe()
 		if err != nil {
 			return -1, "", err
@@ -422,6 +414,22 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string) checkinSpawne
 			return -1, "", err
 		}
 		pid := c.Process.Pid
+		exited := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-exited:
+				return
+			}
+			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			t := time.NewTimer(grace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+			case <-exited:
+			}
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}()
 		var reason string
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -432,6 +440,7 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string) checkinSpawne
 			}
 		}
 		waitErr := c.Wait()
+		close(exited)
 		// Whatever the child left in its group goes with it.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		code := c.ProcessState.ExitCode()
@@ -458,7 +467,7 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 	}
 	provider := daemonProvider(cfg, log.Default())
 	h := checkinHost{
-		spawn:     execCheckinSpawner(exe, cfg.ActiveWorkspace, flagConfig, cfg.DBPath()),
+		spawn:     execCheckinSpawner(exe, cfg.ActiveWorkspace, flagConfig, cfg.DBPath(), checkinKillGrace),
 		withTools: func() bool { return providers.RunsChild(provider()) },
 		now:       time.Now,
 		logf:      log.Printf,

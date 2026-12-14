@@ -185,6 +185,8 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"gone", CheckinResult{Outcome: CheckinGone}, nil,
 			checkinRow{Due: rfc(lease)}},
+		{"stale", CheckinResult{Outcome: CheckinStale}, nil,
+			checkinRow{Due: rfc(runAt.Add(2 * time.Hour))}},
 		{"error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt}, errors.New("exit status 1"),
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"unset outcome", CheckinResult{}, nil,

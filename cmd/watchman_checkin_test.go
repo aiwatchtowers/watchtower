@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,9 +36,13 @@ type checkinFixture struct {
 	wb    int64
 	goal  int64
 	claim db.WatchmanCheckinClaim
+	clock time.Time // the host's now
 	logs  []string
 }
 
+// newCheckinFixture hands a goal over (the project's default 2h interval),
+// schedules it through the claim and claims its slot checkinRunSlot at
+// checkinRunNow.
 func newCheckinFixture(t *testing.T) *checkinFixture {
 	t.Helper()
 	d, err := db.Open(filepath.Join(t.TempDir(), "watchtower.db"))
@@ -49,23 +54,34 @@ func newCheckinFixture(t *testing.T) *checkinFixture {
 	_, err = d.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Ship the search by Friday', '2026-12-10T09:00:00Z', 'owner_ui')`, goal)
 	require.NoError(t, err)
 	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: checkinRunSlot.Add(-4 * time.Hour), ArmedBy: "cli"}))
-	f := &checkinFixture{d: d, wb: wb, goal: goal}
-	f.claimSlot(t, checkinRunSlot)
+	f := &checkinFixture{d: d, wb: wb, goal: goal, clock: checkinRunNow}
+	got, err := d.ClaimWatchmanCheckins(context.Background(), checkinRunSlot.Add(-2*time.Hour))
+	require.NoError(t, err)
+	require.Empty(t, got, "the first pass schedules")
+	f.claimAt(t, checkinRunNow)
+	require.Equal(t, checkinRunSlot, f.claim.Slot)
 	return f
 }
 
-// claimSlot puts the goal's slot at slot, leased as the daemon's claim does.
-func (f *checkinFixture) claimSlot(t *testing.T, slot time.Time) {
+// claimAt claims the goal's due slot at now, as the daemon's pass does.
+func (f *checkinFixture) claimAt(t *testing.T, now time.Time) {
 	t.Helper()
-	f.claim = db.WatchmanCheckinClaim{TargetID: f.goal, WorkbenchID: f.wb, Slot: slot,
-		Lease: checkinRunNow.Add(db.WatchmanCheckinLease), Interval: 2 * time.Hour}
-	_, err := f.d.Exec(`UPDATE watchman_goals SET checkin_slot = ?, checkin_due_at = ? WHERE target_id = ?`,
-		checkinTime(slot), checkinTime(f.claim.Lease), f.goal)
+	got, err := f.d.ClaimWatchmanCheckins(context.Background(), now)
 	require.NoError(t, err)
+	require.Len(t, got, 1)
+	f.claim, f.clock = got[0], now
+}
+
+// finish ends the claim with res as the daemon does, and claims the next
+// slot when it is due.
+func (f *checkinFixture) finishAndClaimNext(t *testing.T, res daemon.CheckinResult) {
+	t.Helper()
+	require.NoError(t, f.d.FinishWatchmanCheckin(context.Background(), f.claim, res.ReplyAt, res.ReplyID))
+	f.claimAt(t, res.ReplyAt.Add(2*time.Hour))
 }
 
 func (f *checkinFixture) host(spawn checkinSpawner) checkinHost {
-	return checkinHost{spawn: spawn, withTools: func() bool { return true }, now: func() time.Time { return checkinRunNow },
+	return checkinHost{spawn: spawn, withTools: func() bool { return true }, now: func() time.Time { return f.clock },
 		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }}
 }
 
@@ -281,27 +297,25 @@ func TestRunCheckin_BusyIsBusy(t *testing.T) {
 	assert.Equal(t, daemon.CheckinBusy, res.Outcome)
 }
 
-// TestRunCheckin_StaleSkipsSlot: checkin_stale skips the slot to an interval
-// after now without counting a failure; the daemon's Drop then matches
-// nothing.
-func TestRunCheckin_StaleSkipsSlot(t *testing.T) {
+// TestRunCheckin_StaleIsStale: checkin_stale (the owner chatted past a
+// failed run) is CheckinStale; the runner writes nothing, the daemon skips
+// the slot (db.SkipWatchmanCheckin).
+func TestRunCheckin_StaleIsStale(t *testing.T) {
 	f := newCheckinFixture(t)
-	_, err := f.d.Exec(`UPDATE watchman_goals SET checkin_failures = 1 WHERE target_id = ?`, f.goal)
-	require.NoError(t, err)
+	var before string
+	read := func() string {
+		var due, slot sql.NullString
+		var failures int
+		require.NoError(t, f.d.QueryRow(`SELECT checkin_due_at, checkin_slot, checkin_failures FROM watchman_goals WHERE target_id = ?`, f.goal).
+			Scan(&due, &slot, &failures))
+		return fmt.Sprint(due, slot, failures)
+	}
+	before = read()
 	c := &fakeCompose{d: f.d, reason: chat.ReasonCheckinStale, exit: 1}
 	res, err := f.run(t, c.spawn)
 	require.NoError(t, err)
-	assert.Equal(t, daemon.CheckinGone, res.Outcome)
-	var slot, due sql.NullString
-	var failures int
-	require.NoError(t, f.d.QueryRow(`SELECT checkin_slot, checkin_due_at, checkin_failures FROM watchman_goals WHERE target_id = ?`, f.goal).
-		Scan(&slot, &due, &failures))
-	assert.False(t, slot.Valid)
-	assert.Equal(t, checkinTime(checkinRunNow.Add(2*time.Hour)), due.String)
-	assert.Zero(t, failures)
-	require.NoError(t, f.d.DropWatchmanCheckin(context.Background(), f.claim))
-	require.NoError(t, f.d.QueryRow(`SELECT checkin_due_at FROM watchman_goals WHERE target_id = ?`, f.goal).Scan(&due))
-	assert.Equal(t, checkinTime(checkinRunNow.Add(2*time.Hour)), due.String)
+	assert.Equal(t, daemon.CheckinStale, res.Outcome)
+	assert.Equal(t, before, read())
 }
 
 // TestRunCheckin_ConversationGoneIsFailure: the goal reached during the turn
@@ -352,11 +366,11 @@ func TestRunCheckin_FilesOwnerAsk(t *testing.T) {
 // check-in's ask is open, the next block stays in the reply as a line.
 func TestRunCheckin_FilesOwnerAsk_OpenAskKeepsQuestionAsText(t *testing.T) {
 	f := newCheckinFixture(t)
-	_, err := f.run(t, (&fakeCompose{d: f.d, reply: checkinAskReply}).spawn)
+	res0, err := f.run(t, (&fakeCompose{d: f.d, reply: checkinAskReply}).spawn)
 	require.NoError(t, err)
 	first := f.askID(t)
 
-	f.claimSlot(t, checkinRunSlot.Add(2*time.Hour))
+	f.finishAndClaimNext(t, res0)
 	res, err := f.run(t, (&fakeCompose{d: f.d, reply: checkinAskReply}).spawn)
 	require.NoError(t, err)
 	assert.Equal(t, daemon.CheckinDone, res.Outcome)
@@ -457,7 +471,7 @@ func TestExecCheckinSpawner_ReadsReasonAndExit(t *testing.T) {
 	script := "#!/bin/sh\n{ echo \"$@\"; echo \"$WATCHTOWER_AI_ORIGIN\"; cat; } > " + out + "\n" +
 		"echo '{\"type\":\"started\"}'\necho '{\"type\":\"error\",\"reason\":\"conversation_busy\"}'\nexit 3\n"
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
-	spawn := execCheckinSpawner(stub, "acme", "/cfg.yaml", "/w.db")
+	spawn := execCheckinSpawner(stub, "acme", "/cfg.yaml", "/w.db", time.Hour)
 	code, reason, err := spawn(context.Background(), []string{"ai", "query"}, []string{aiconsent.EnvOrigin + "=background"})
 	require.NoError(t, err)
 	assert.Equal(t, 3, code)
@@ -465,4 +479,149 @@ func TestExecCheckinSpawner_ReadsReasonAndExit(t *testing.T) {
 	seen, err := os.ReadFile(out)
 	require.NoError(t, err)
 	assert.Equal(t, "ai query --workspace acme --config /cfg.yaml --db-path /w.db\nbackground\n"+checkinStdin, strings.TrimSpace(string(seen)))
+}
+
+// TestExecCheckinSpawner_CancelKillsGroupHoldingStdout: a cancelled child
+// whose descendant ignores SIGTERM and keeps stdout open is killed with its
+// whole group once the grace is over; the spawner returns.
+func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "ready")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	stub := filepath.Join(dir, "watchtower")
+	// The subshell inherits stdout, ignores SIGTERM (and so does its
+	// sleep), and names the group (the stub's pid) on the fifo.
+	script := "#!/bin/sh\n( trap '' TERM; echo $$ > " + fifo + "; while :; do sleep 1; done ) &\nwait\n"
+	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		b, err := os.ReadFile(fifo) // blocks until the subshell is up
+		if err != nil {
+			return
+		}
+		var pgid int
+		if _, err := fmt.Sscan(string(b), &pgid); err == nil && pgid > 1 {
+			t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		}
+	}()
+	_, _, err := execCheckinSpawner(stub, "", "/cfg.yaml", "/w.db", 0)(ctx, nil, nil)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// TestRunCheckin_GoalReachedDuringTurnFilesNoAsk: the goal reached while
+// the turn ran (the judge posts into the same chat): the report stays, no
+// question is filed and the block leaves the reply.
+func TestRunCheckin_GoalReachedDuringTurnFilesNoAsk(t *testing.T) {
+	for name, change := range map[string]string{
+		"reached":    `UPDATE watchman_goals SET reached_at = '2026-12-14T11:00:30Z' WHERE target_id = ?`,
+		"taken back": `DELETE FROM watchman_arming WHERE ref_id = ?`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCheckinFixture(t)
+			c := &fakeCompose{d: f.d, reply: checkinAskReply, during: func() {
+				_, err := f.d.Exec(change, f.goal)
+				require.NoError(t, err)
+			}}
+			res, err := f.run(t, c.spawn)
+			require.NoError(t, err)
+			assert.Equal(t, daemon.CheckinDone, res.Outcome)
+			assert.Zero(t, f.count(t, `SELECT COUNT(*) FROM owner_asks`))
+			assert.False(t, f.askID(t).Valid)
+			assert.Equal(t, "All on track.", f.replyText(t, res.ReplyID))
+		})
+	}
+}
+
+// TestRunCheckin_RehandoverBeforeSpawnDrops: the goal handed over again
+// after its slot was claimed: the claim is the old hand-over's, nothing runs.
+func TestRunCheckin_RehandoverBeforeSpawnDrops(t *testing.T) {
+	f := newCheckinFixture(t)
+	require.NoError(t, f.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: f.goal, ArmedAt: checkinRunNow, ArmedBy: "cli"}))
+	c := &fakeCompose{d: f.d, reply: "x"}
+	res, err := f.run(t, c.spawn)
+	require.NoError(t, err)
+	assert.Equal(t, daemon.CheckinGone, res.Outcome)
+	assert.Zero(t, c.calls)
+}
+
+// TestRunCheckin_LostLeaseWritesNothing: a run whose slot was claimed again
+// while it ran writes neither an ask nor the reply's text, in each branch.
+func TestRunCheckin_LostLeaseWritesNothing(t *testing.T) {
+	for _, tc := range []string{"ask", "open ask", "cap"} {
+		t.Run(tc, func(t *testing.T) {
+			f := newCheckinFixture(t)
+			switch tc {
+			case "open ask":
+				res0, err := f.run(t, (&fakeCompose{d: f.d, reply: checkinAskReply}).spawn)
+				require.NoError(t, err)
+				f.finishAndClaimNext(t, res0)
+			case "cap":
+				fillAsks(t, f)
+			}
+			asksBefore := f.count(t, `SELECT COUNT(*) FROM owner_asks`)
+			askID := f.askID(t)
+			c := &fakeCompose{d: f.d, reply: checkinAskReply, during: func() {
+				// Another claimer took the slot after this lease ran out.
+				_, err := f.d.Exec(`UPDATE watchman_goals SET checkin_due_at = '2026-12-14T12:30:00Z' WHERE target_id = ?`, f.goal)
+				require.NoError(t, err)
+			}}
+			res, err := f.run(t, c.spawn)
+			require.ErrorIs(t, err, db.ErrWatchmanCheckinLeaseLost)
+			assert.Equal(t, daemon.CheckinDone, res.Outcome)
+			assert.Equal(t, checkinAskReply, f.replyText(t, res.ReplyID))
+			assert.Equal(t, asksBefore, f.count(t, `SELECT COUNT(*) FROM owner_asks`))
+			assert.Equal(t, askID, f.askID(t))
+		})
+	}
+}
+
+// TestRunCheckin_ReplyAtIsCompletion: the next check-in is scheduled from
+// when the turn's reply was read, not from the reply row's insert time.
+func TestRunCheckin_ReplyAtIsCompletion(t *testing.T) {
+	f := newCheckinFixture(t)
+	f.clock = checkinRunNow.Add(7 * time.Minute)
+	res, err := f.run(t, (&fakeCompose{d: f.d, reply: "All on track."}).spawn)
+	require.NoError(t, err)
+	assert.Equal(t, checkinRunNow.Add(7*time.Minute), res.ReplyAt)
+}
+
+// TestRunCheckin_FilesOwnerAsk_WorkbenchMovedFilesOnCurrent: the goal moved
+// to another workbench (a merge) while the turn ran: the ask lands on the
+// workbench the goal is on now.
+func TestRunCheckin_FilesOwnerAsk_WorkbenchMovedFilesOnCurrent(t *testing.T) {
+	f := newCheckinFixture(t)
+	other, err := f.d.CreateWorkbench("acme-2", t.TempDir())
+	require.NoError(t, err)
+	c := &fakeCompose{d: f.d, reply: checkinAskReply, during: func() {
+		_, err := f.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, f.goal)
+		require.NoError(t, err)
+	}}
+	res, err := f.run(t, c.spawn)
+	require.NoError(t, err)
+	require.Equal(t, daemon.CheckinDone, res.Outcome)
+	assert.Equal(t, 1, f.count(t, `SELECT COUNT(*) FROM owner_asks WHERE project_id = ? AND target_id = ?`, other, f.goal))
+	assert.Equal(t, "All on track.", f.replyText(t, res.ReplyID))
+}
+
+// TestParseOwnerAsk_BackticksInsideJSON: three backticks inside a JSON
+// string do not close the block; only a line of its own does.
+func TestParseOwnerAsk_BackticksInsideJSON(t *testing.T) {
+	text := "Status.\n\n```owner-ask\n{\"title\":\"Pick\",\"question\":\"Keep the ``` fence in docs?\",\"options\":[\"Yes\",\"No\"]}\n```\n"
+	ask, rest, ok := parseOwnerAsk(text)
+	require.True(t, ok)
+	assert.Equal(t, "Keep the ``` fence in docs?", ask.Question)
+	assert.Equal(t, "Status.", rest)
+}
+
+func fillAsks(t *testing.T, f *checkinFixture) {
+	t.Helper()
+	for i := range asks.MaxOpenPerWorkbench {
+		require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+			_, _, err := f.d.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: f.wb, Kind: asks.KindQuestion, Title: fmt.Sprint("ask ", i),
+				Payload: `{"questions":[{"id":"1","question":"q","options":[{"label":"a"},{"label":"b"}]}]}`, Level: "quick", Origin: asks.OriginAgent})
+			return err
+		}))
+	}
 }
