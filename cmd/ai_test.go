@@ -544,3 +544,28 @@ func TestAIQuery_UnknownSurfaceFailsBeforeProvider(t *testing.T) {
 	assert.Contains(t, ev["error"], `unknown chat surface "nope"`)
 	assert.Equal(t, "done", done["type"])
 }
+
+// An unknown --provider on `ai query` is an error event, then done — like
+// every other refusal of the command — not a CLI error.
+func TestAIQuery_UnknownProviderIsAnErrorEvent(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("active_workspace: test\nai: {provider: claude}\n"), 0o600))
+	origFlagConfig, origProvider := flagConfig, flagProvider
+	flagConfig, flagProvider = cfgPath, "no-such-provider"
+	t.Cleanup(func() { flagConfig, flagProvider = origFlagConfig, origProvider })
+	resetSystemPromptFlags(t)
+	oldTools, oldEvents := aiFlagTools, aiFlagEvents
+	t.Cleanup(func() { aiFlagTools, aiFlagEvents = oldTools, oldEvents })
+	aiFlagTools, aiFlagEvents = "", "v1"
+	setAIChatFlags(t, "main", 0, "", "", "")
+
+	out := captureStdout(t, func() {
+		require.NoError(t, runAIQuery(aiQueryCmd, []string{"hi"}))
+	})
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	require.Len(t, lines, 2, "one error event, then done: %s", out)
+	var ev map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &ev))
+	assert.Equal(t, "error", ev["type"])
+	assert.Contains(t, ev["error"], `--provider "no-such-provider": unknown AI provider`)
+}

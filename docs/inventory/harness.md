@@ -16,7 +16,7 @@
 
 **Status:** Enforced
 
-**Observable:** `harness.Register` panics — so the binary fails at start and the module's own unit test fails — when the id is already registered, when the id is outside `^[a-z][a-z0-9-]{1,31}$` or reserved (`shell`, the plain terminal kind), or when the module's `Caps` and its facets disagree: `Caps.LLM` set without the `LLM` facet or the facet with a zero row, `Caps.Session` set without the `SessionAgent` facet or the facet with a zero row, `Caps.Quota` without `LLM`, `Caps.LaunchViaCLI` without `SessionAgent`, `Caps.Quota` unequal to `Caps.LLM.Quota`. `All` and `With[T]` list modules in registration order (the display order).
+**Observable:** `harness.Register` panics — so the binary fails at start and the module's own unit test fails — when the id is already registered, when the id is outside `^[a-z][a-z0-9-]{1,31}$` or reserved (`shell`, the plain terminal kind), or when the module's `Caps` and its facets disagree: `Caps.LLM` set without the `LLM` facet or the facet with a zero row, `Caps.Session` set without the `SessionAgent` facet or the facet with a zero row, `Caps.Quota` without `LLM`, `Caps.LaunchViaCLI` without `SessionAgent`, `Caps.Quota` unequal to `Caps.LLM.Quota`. `All` and `With[T]` list modules in registration order (the display order). Only tests register a module for a while: `harness.RegisterTemporary` is named by no non-test file outside `internal/harness/harnesstest`.
 
 **Why locked:** A consumer reads the caps and then asks for the facet; a cap without its facet would be a silent no-op or a nil call deep in a session, and a duplicate id would make one harness shadow another.
 
@@ -26,6 +26,7 @@
 - `internal/harness/registry_test.go::TestHARNESS01_RegisterRejectsCapsFacetMismatch`
 - `internal/harness/registry_test.go::TestHARNESS01_AllKeepsOrder`
 - `internal/harness/registry_test.go::TestHARNESS01_WithAndAsFindFacets`
+- `internal/harness/guard_test.go::TestHARNESS01_RegisterTemporaryOnlyFromHarnesstest`
 
 ## HARNESS-02 — An unknown id never falls back to another harness
 
@@ -47,7 +48,7 @@
 
 **Status:** Enforced (Go half, phase-0 baseline)
 
-**Observable:** No non-test Go file of the whole repository (hidden directories, `testdata`, `vendor`, `DerivedData`, `node_modules` and nested Go modules aside) outside `internal/harness/<id>/` and `internal/harness/all` names a registered harness beyond what `internal/harness/guard_baseline.txt` lists: a string literal equal (any case) to a registered id, label, display, product or wire name; an identifier that is a registered id or has one as one of its words (`agent2`, `codexHome`, `ClaudeFailure`, `agentkind.Codex`, a struct field or map key); an import of a module package or of a package inside one. The baseline only shrinks: a site over its count and an entry with fewer hits than listed both fail, and the sum of its counts must equal `baselineCeiling`, a constant that may only be lowered, so an added line or a raised count fails even when the hits match; and against the baseline at the merge base with `origin/main`, an entry the base lacks or a count above the base's fails, so a swap at the same total does too (skipped, with the reason logged, when git or the base's file is unavailable). The last phase-0 task deletes the baseline, and the guard then allows nothing.
+**Observable:** No non-test Go file of the whole repository (hidden directories, `testdata`, `vendor`, `DerivedData`, `node_modules` and nested Go modules aside) outside `internal/harness/<id>/` and `internal/harness/all` names a registered harness beyond what `internal/harness/guard_baseline.txt` lists: a string literal equal (any case) to a registered id, label, display, product or wire name; an identifier that is a registered id or has one as one of its words (`agent2`, `codexHome`, `ClaudeFailure`, `agentkind.Codex`, a struct field or map key); an import of a module package or of a package inside one. The baseline only shrinks: a site over its count and an entry with fewer hits than listed both fail, and the sum of its counts must equal `baselineCeiling`, a constant that may only be lowered, so an added line or a raised count fails even when the hits match; and against the baseline at the merge base with a base branch (`$WATCHTOWER_HARNESS_GUARD_BASE`, else `feature/harness-modules` or `origin/feature/harness-modules`, else `origin/main`), an entry the base lacks or a count above the base's fails, so a swap at the same total does too (skipped, with the reason logged, when git or every base ref is unavailable, the merge base is HEAD, or the base has no baseline file). The last phase-0 task deletes the baseline, and the guard then allows nothing.
 
 **Why locked:** A name outside its module is a branch the next harness silently misses (spec D4); the old LLMTRANSPORT-01 scanner caught only comparisons.
 
@@ -67,4 +68,5 @@
 - 2026-12-14 — HARNESS-03 created with its phase-0 baseline (plan 2026-12-13-harness-modules-phase0, Task 7).
 - 2026-12-14 — HARNESS-03 tightened in Task 7's review round: whole-repo walk, imports of packages inside a module, `baselineCeiling` (2139).
 - 2026-12-14 — HARNESS-03 in Task 7's second review round: merge-base comparison (`TestHARNESS03_BaselineNoWiderThanBase`), whole-identifier id match, `docs` (Go packages such as `docs/guide`) scanned, `baselineCeiling` 2139 → 2141 for the two `internal/config/agent_paths.go` literals restored with the plain `legacyAgentPathKeys` map.
+- 2026-12-14 — Task 7's third review round: HARNESS-01 gains `TestHARNESS01_RegisterTemporaryOnlyFromHarnesstest`; HARNESS-03's merge-base comparison resolves its base branch (`WATCHTOWER_HARNESS_GUARD_BASE`, `feature/harness-modules`, `origin/main`) and skips when the merge base is HEAD.
 - 2026-12-14 — HARNESS-02 extended in Task 7's second review round: a known but unwired provider id is refused by every dispatch (`TestHARNESS02_TransportRefusesUnwiredModule`, `TestHARNESS02_UnwiredProviderRefusedByEveryDispatch`).

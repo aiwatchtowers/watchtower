@@ -85,3 +85,31 @@ func TestConfigSetFallbackPeersRefusesUnknown(t *testing.T) {
 	v, _ := configSetFile(t, "ai.fallback.peers", "claude,codex,ollama")
 	assert.Equal(t, []string{"claude", "codex", "ollama"}, v.GetStringSlice("ai.fallback.peers"))
 }
+
+// config set ai.fallback.peers refuses a list that would break the enabled
+// fallback pair, naming the way out; with fallback off it writes.
+func TestConfigSetFallbackPeersKeepsEnabledPair(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	const before = "active_workspace: test\nai:\n  provider: claude\n  fallback:\n    enabled: true\n    provider: codex\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(before), 0o600))
+	old := flagConfig
+	flagConfig = configPath
+	t.Cleanup(func() { flagConfig = old })
+	var out, errOut bytes.Buffer
+	configSetCmd.SetOut(&out)
+	configSetCmd.SetErr(&errOut)
+	t.Cleanup(func() { configSetCmd.SetOut(nil); configSetCmd.SetErr(nil) })
+
+	err := configSetCmd.RunE(configSetCmd, []string{"ai.fallback.peers", "claude"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "disable fallback")
+	assert.Contains(t, err.Error(), "change the reserve")
+	assert.Contains(t, err.Error(), "nothing was written")
+	got, rerr := os.ReadFile(configPath)
+	require.NoError(t, rerr)
+	assert.Equal(t, before, string(got))
+
+	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.fallback.peers", "claude,codex,ollama"}), "a list that keeps the pair")
+	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.fallback.enabled", "false"}))
+	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.fallback.peers", "claude"}), "fallback off: any known list")
+}

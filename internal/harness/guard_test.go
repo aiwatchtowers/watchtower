@@ -94,10 +94,13 @@ func TestHARNESS03_BaselineOnlyShrinks(t *testing.T) {
 }
 
 // TestHARNESS03_BaselineNoWiderThanBase compares the baseline with the one
-// at the merge base with origin/main: an entry the base does not list, or a
-// count above the base's, fails — so a swap (one site lowered, another
-// added at the same total) cannot pass the ceiling. It skips, naming why,
-// when git, the merge base or the base's baseline file is unavailable.
+// at the merge base with a base branch: an entry the base does not list, or
+// a count above the base's, fails — so a swap (one site lowered, another
+// added at the same total) cannot pass the ceiling. The base branch is
+// $WATCHTOWER_HARNESS_GUARD_BASE, else feature/harness-modules (local, then
+// origin/), else origin/main. It skips, naming why, when git or every base
+// ref is unavailable, when the merge base is HEAD itself, or when the base
+// has no baseline file.
 func TestHARNESS03_BaselineNoWiderThanBase(t *testing.T) {
 	root := repoRoot(t)
 	git := func(args ...string) ([]byte, error) {
@@ -108,15 +111,32 @@ func TestHARNESS03_BaselineNoWiderThanBase(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skipf("no git: %v", err)
 	}
-	mb, err := git("merge-base", "HEAD", "origin/main")
-	if err != nil {
-		t.Skipf("no merge base with origin/main: %v", err)
+	refs := []string{"feature/harness-modules", "origin/feature/harness-modules", "origin/main"}
+	if env := os.Getenv("WATCHTOWER_HARNESS_GUARD_BASE"); env != "" {
+		refs = []string{env}
 	}
-	baseRev := strings.TrimSpace(string(mb))
+	head, err := git("rev-parse", "HEAD")
+	if err != nil {
+		t.Skipf("no HEAD: %v", err)
+	}
+	var ref, baseRev string
+	for _, r := range refs {
+		if mb, err := git("merge-base", "HEAD", r); err == nil {
+			ref, baseRev = r, strings.TrimSpace(string(mb))
+			break
+		}
+	}
+	switch {
+	case baseRev == "":
+		t.Skipf("no merge base with any of %v", refs)
+	case baseRev == strings.TrimSpace(string(head)):
+		t.Skipf("the merge base with %s is HEAD itself: nothing to compare", ref)
+	}
 	raw, err := git("show", baseRev+":internal/harness/"+baselineFile)
 	if err != nil {
-		t.Skipf("%s has no internal/harness/%s: %v", baseRev, baselineFile, err)
+		t.Skipf("%s (merge base with %s) has no internal/harness/%s: %v", baseRev, ref, baselineFile, err)
 	}
+	t.Logf("comparing with %s at the merge base with %s", baselineFile, ref)
 	compareWithBase(t, parseBaseline(t, baseRev+":"+baselineFile, raw), readBaseline(t))
 }
 
@@ -544,5 +564,52 @@ func repoRoot(t *testing.T) string {
 			t.Fatal("no go.mod above the test's working directory")
 		}
 		dir = parent
+	}
+}
+
+// TestHARNESS01_RegisterTemporaryOnlyFromHarnesstest pins that only
+// internal/harness/harnesstest calls harness.RegisterTemporary from a
+// non-test file: a program that registered and removed modules at run time
+// would make the registry's answers depend on timing.
+func TestHARNESS01_RegisterTemporaryOnlyFromHarnesstest(t *testing.T) {
+	root := repoRoot(t)
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "node_modules" ||
+				d.Name() == "DerivedData" || rel == "internal/harness/harnesstest") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isSource(d.Name()) && rel != "internal/harness/registry.go" {
+			files = append(files, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, rel := range files {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte("RegisterTemporary")) {
+			found = append(found, rel)
+		}
+	}
+	if len(found) > 0 {
+		t.Errorf("harness.RegisterTemporary is named outside internal/harness/harnesstest in %v: only tests "+
+			"register a module for a while (HARNESS-01)", found)
 	}
 }

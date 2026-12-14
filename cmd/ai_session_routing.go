@@ -27,6 +27,11 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 		mode = "pinned"
 	}
 	pinProvider, pinModel := conv.Provider, conv.Model
+	// An unwired provider is refused before any pin or actual is written:
+	// the conversation keeps its routing.
+	if transport.Unwired(cfg.AI.Provider) {
+		return nil, transport.UnwiredError(cfg.AI.Provider)
+	}
 	if flagProvider != "" || cmd.Flags().Changed("model") || cmd.Flags().Changed("provider") {
 		mode = "pinned"
 		pinProvider, pinModel = cfg.AI.Provider, aiSessionFlagModel
@@ -127,6 +132,9 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 			return req, reason, nil
 		},
 		Selected: func(p, m, reason string) error {
+			if transport.Unwired(p) {
+				return transport.UnwiredError(p) // before the sticky actual is written
+			}
 			if err := database.SetChatActual(conv.ID, p, m, reason); err != nil {
 				return err
 			}

@@ -46,11 +46,14 @@ never picked (`TestRouterCustomPeersDriveTheReserve`). A custom list never
 fails Load, so a pair the Desktop writes cannot lock the owner out: a reserve
 outside the list, an enabled fallback without a reserve, or an entry no
 provider knows is reported by diagnostics as "reserve invalid"
-(`config.FallbackPeersProblem`), and the router refuses such a pair. The
-default list keeps today's validation refusals and their texts. Load and
+(`config.FallbackPeersProblem`), and the router runs the preferred provider
+alone, fallback off, so a narrowed list never stops AI
+(`TestRouterCustomPeersInvalidPairRunsPreferredAlone`). The default list keeps
+today's validation refusals and their texts. Load and
 diagnostics read the same value, `WATCHTOWER_AI_FALLBACK_PEERS` included.
 `watchtower config set ai.fallback.peers claude,codex` stores a list and
-refuses an entry no provider knows. The catalog's `reserve_peer` (chat engine
+refuses an entry no provider knows, and a list under which the enabled
+fallback pair would break (disable fallback or change the reserve first). The catalog's `reserve_peer` (chat engine
 and `ai models --json`) is the configured reserve when it pairs under the list
 and runs in this build, else the first runnable paired entry in list order
 (`providers.CatalogPeer`); an unwired entry is never published.

@@ -63,13 +63,46 @@ func TestRouterCustomPeersDriveTheReserve(t *testing.T) {
 	if err == nil || err.Error() != "fallback requires a Claude/Codex pair" || len(tried) != 0 {
 		t.Fatalf("default list: tried %v, err %v; want a refusal before any attempt", tried, err)
 	}
+}
+
+// A pair the custom list does not hold never stops AI: the preferred
+// provider runs alone, fallback off (diagnostics report the pair as
+// "reserve invalid"). Select and Check agree.
+func TestRouterCustomPeersInvalidPairRunsPreferredAlone(t *testing.T) {
+	withThirdLLM(t)
+	req := request()
+	req.Capable = func(string, providers.InvocationProfile) bool { return true }
+	req.Peers = []string{"claude"} // `config set ai.fallback.peers claude` with codex still the reserve
+	req.Reserve = "codex"
+
+	r := Router{Allowed: func(string) error { return nil }}
+	var tried []string
+	res, err := r.Run(context.Background(), req, func(_ context.Context, a Attempt) (Result, error) {
+		tried = append(tried, a.Provider)
+		return Result{Text: "from " + a.Provider}, nil
+	})
+	if err != nil || !slices.Equal(tried, []string{"claude"}) || res.Text != "from claude" {
+		t.Fatalf("healthy claude: tried %v, result %q, err %v", tried, res.Text, err)
+	}
+
+	tried, _, err = runQuotaThenOK(req)
+	if !slices.Equal(tried, []string{"claude"}) || !isQuota(err) {
+		t.Fatalf("claude out of quota: tried %v, err %v; want claude's quota error, no fallback", tried, err)
+	}
 
 	req.Peers = []string{"claude", "third"}
-	req.Reserve = "codex"
-	tried, _, err = runQuotaThenOK(req)
-	if err == nil || err.Error() != "fallback requires a Claude/Third pair" || len(tried) != 0 {
-		t.Fatalf("codex outside the custom list: tried %v, err %v", tried, err)
+	if got, err := r.Select(context.Background(), req); err != nil || got != "claude" {
+		t.Fatalf("Select = %q, %v; want claude", got, err)
 	}
+	if err := r.Check(context.Background(), req); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+}
+
+// isQuota reports a provider quota failure.
+func isQuota(err error) bool {
+	var f *providers.Failure
+	return errors.As(err, &f) && f.Category == providers.Quota
 }
 
 // The default list — absent, empty or spelled out — routes exactly as before

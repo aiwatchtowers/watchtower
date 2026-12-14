@@ -331,6 +331,9 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		if unknown := config.UnknownFallbackPeers(splitFallbackPeers(value)); len(unknown) > 0 {
 			return fmt.Errorf("ai.fallback.peers: unknown AI provider %q; nothing was written", strings.Join(unknown, ", "))
 		}
+		if err := checkPeersKeepFallbackPair(configPath, splitFallbackPeers(value)); err != nil {
+			return err
+		}
 	}
 
 	// A live hub would stay off on a malformed relay origin; "" unsets it
@@ -386,6 +389,21 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		if w := config.WorkspaceDatabaseWarning(value); w != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
 		}
+	}
+	return nil
+}
+
+// checkPeersKeepFallbackPair refuses a fallback list under which the
+// enabled fallback pair of the config at configPath would be no pair (the
+// router would then run the preferred provider alone). A config that does
+// not load is not judged here.
+func checkPeersKeepFallbackPair(configPath string, peers []string) error {
+	cfg, err := config.Load(configPath)
+	if err == nil && cfg.AI.Fallback.Enabled && config.FallbackPeersProblem(peers, cfg.AI.Provider, cfg.AI.Fallback.Provider, true) {
+		fb := cfg.AI.Fallback
+		return fmt.Errorf("ai.fallback.peers %s does not pair %s with the enabled fallback reserve %q: "+
+			"disable fallback (ai.fallback.enabled false) or change the reserve (ai.fallback.provider) first; nothing was written",
+			strings.Join(peers, ","), cfg.AI.Provider, fb.Provider)
 	}
 	return nil
 }

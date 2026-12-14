@@ -424,7 +424,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
 	if err := applyProviderOverride(cfg); err != nil {
-		return err
+		emitError(enc, err.Error())
+		return nil
 	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
@@ -611,8 +612,10 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	if err := applyProviderOverride(cfg); err != nil {
-		return err
+	if applyProviderOverride(cfg) != nil {
+		// The Desktop's onboarding parses this probe's JSON: an unknown
+		// --provider keeps its "Unknown AI provider" answer below.
+		cfg.AI.Provider = flagProvider
 	}
 	wireLLMUsage(cfg)
 

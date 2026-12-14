@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -298,6 +299,22 @@ func (r *Router) capability(req Request, p string) error {
 // fallback list (Request.Peers, the routing config's ai.fallback.peers).
 func validPair(req Request) bool { return providers.PairsFor(req.Peers, req.Preferred, req.Reserve) }
 
+// pairRequest is req as the router runs it. Providers that are no pair
+// under a custom fallback list run the preferred provider alone, fallback
+// off: a list the owner narrowed never stops AI, and diagnostics report the
+// pair as "reserve invalid". Under the default list such a request is
+// refused as before.
+func pairRequest(req Request) (Request, error) {
+	if req.Mode != PreferredReserve || validPair(req) {
+		return req, nil
+	}
+	if len(req.Peers) > 0 && !slices.Equal(req.Peers, config.DefaultFallbackPeers) {
+		req.Mode, req.Reserve = Pinned, ""
+		return req, nil
+	}
+	return req, pairError(req)
+}
+
 // pairError is the refusal of a request whose providers are not a pair; it
 // names the request's list ("Claude/Codex" for the default one).
 func pairError(req Request) error {
@@ -313,19 +330,20 @@ func (r *Router) Select(ctx context.Context, req Request) (string, error) {
 	if err := r.allowed(req.Preferred); err != nil {
 		return "", err
 	}
+	req, err := pairRequest(req)
+	if err != nil {
+		return "", err
+	}
 	if req.Mode != PreferredReserve {
 		if err := r.capability(req, req.Preferred); err != nil {
 			return "", err
 		}
 		return req.Preferred, nil
 	}
-	if !validPair(req) {
-		return "", pairError(req)
-	}
 	// A known-blocked candidate will not run this turn. Check its health before
 	// requiring turn capabilities, then validate the available selected candidate.
 	// Policy always precedes both health I/O and capability checks.
-	_, err := r.gate(ctx, req, req.Preferred, false)
+	_, err = r.gate(ctx, req, req.Preferred, false)
 	if err == nil {
 		if err := r.capability(req, req.Preferred); err != nil {
 			return "", err
@@ -355,8 +373,9 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 		ctx, cancel = context.WithDeadline(ctx, req.Deadline)
 		defer cancel()
 	}
-	if req.Mode == PreferredReserve && !validPair(req) {
-		return Result{}, pairError(req)
+	req, err := pairRequest(req)
+	if err != nil {
+		return Result{}, err
 	}
 	if req.OperationID == "" {
 		req.OperationID = operationID()
@@ -439,11 +458,12 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 // marker. It never acquires a recovery lease or invokes a model. A due safe
 // probe is allowed to proceed to Run, which arbitrates its lease atomically.
 func (r *Router) Check(ctx context.Context, req Request) error {
+	req, err := pairRequest(req)
+	if err != nil {
+		return err
+	}
 	if req.Mode != PreferredReserve {
 		return r.allowed(req.Preferred)
-	}
-	if !validPair(req) {
-		return pairError(req)
 	}
 	candidates := []string{req.Preferred}
 	if req.Retry == Isolated && req.Profile.ReplaySafe() && req.Reserve != "" {
