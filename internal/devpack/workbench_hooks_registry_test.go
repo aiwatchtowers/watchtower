@@ -101,11 +101,14 @@ func TestWorkbenchHooks_ConcurrentFirstUseBuildsOnce(t *testing.T) {
 	}
 }
 
-// TestWorkbenchHooks_NilRegistrationPanics: a registration with no hooks
-// panics naming the id, and a second registration after it still panics
+// TestWorkbenchHooks_NilRegistrationPanics: a registration with an empty id
+// panics and records nothing; one with no hooks panics naming the id, and a second registration after it still panics
 // naming both ids.
 func TestWorkbenchHooks_NilRegistrationPanics(t *testing.T) {
 	r := newWorkbenchHookRegistry()
+	if msg := panicText(t, func() { r.use("", fakeWorkbenchHooks{}) }); !strings.Contains(msg, "UseWorkbenchHooks with an empty id") {
+		t.Fatalf("panic = %q, want the empty id refused", msg)
+	}
 	if msg := panicText(t, func() { r.use("first-agent", nil) }); !strings.Contains(msg, `"first-agent"`) || !strings.Contains(msg, "no hooks") {
 		t.Fatalf("panic = %q, want the id and the missing hooks named", msg)
 	}
@@ -124,10 +127,16 @@ func TestWorkbenchHooks_RegistrationAfterBuildPanics(t *testing.T) {
 	built.spec()
 	failed := newWorkbenchHookRegistry()
 	panicText(t, func() { failed.spec() })
-	for name, r := range map[string]*workbenchHookRegistry{"built": built, "failed build": failed} {
-		msg := panicText(t, func() { r.use("late-agent", fakeWorkbenchHooks{}) })
-		if !strings.Contains(msg, `UseWorkbenchHooks("late-agent") after the hook table was built`) {
-			t.Errorf("%s: panic = %q, want the late registration refused", name, msg)
+	for name, c := range map[string]struct {
+		r    *workbenchHookRegistry
+		want string
+	}{
+		"built":        {built, `UseWorkbenchHooks("late-agent") after the hook table was built for "` + string(WorkbenchAgent()) + `"`},
+		"failed build": {failed, `UseWorkbenchHooks("late-agent") after the hook table was built`},
+	} {
+		msg := panicText(t, func() { c.r.use("late-agent", fakeWorkbenchHooks{}) })
+		if !strings.Contains(msg, c.want) {
+			t.Errorf("%s: panic = %q, want %q", name, msg, c.want)
 		}
 	}
 }

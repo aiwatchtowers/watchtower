@@ -195,13 +195,18 @@ func newWorkbenchHookRegistry() *workbenchHookRegistry {
 }
 
 // use records id's registration. Every misuse is a programming error and
-// panics naming the ids: a nil table, a second registration (even after a
+// panics naming the ids: an empty id (it would hide the registration from
+// the duplicate check), a nil table, a second registration (even after a
 // refused nil one) and a registration after the table was built, which the
 // cached table would otherwise silently ignore.
 func (r *workbenchHookRegistry) use(id harness.ID, h WorkbenchHooks) {
 	switch {
+	case r.built.Load() && r.id != "":
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after the hook table was built for %q", id, r.id))
 	case r.built.Load():
 		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after the hook table was built", id))
+	case id == "":
+		panic("devpack: UseWorkbenchHooks with an empty id")
 	case r.id != "":
 		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after UseWorkbenchHooks(%q): one module sets up workbench folders", id, r.id))
 	}
