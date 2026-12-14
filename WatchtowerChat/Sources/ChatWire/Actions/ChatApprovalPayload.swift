@@ -28,6 +28,9 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
     /// When the owner dismissed a session call whose outcome is unknown; "" while not dismissed or from a daemon one
     /// version behind (mobile Inbox spec §12.9).
     public let dismissedAt: String
+    /// The tool's neutral class from the harness registry ("connector_call"); nil when the engine sent none (a tool
+    /// with no class, or an engine one version behind).
+    public let toolClass: String?
 
     public init(
         id: Int64,
@@ -42,7 +45,8 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         result: [String: String] = [:],
         turnID: String = "",
         argsComplete: Bool = false,
-        dismissedAt: String = ""
+        dismissedAt: String = "",
+        toolClass: String? = nil
     ) {
         self.id = id
         self.tool = tool
@@ -57,13 +61,14 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         self.turnID = turnID
         self.argsComplete = argsComplete
         self.dismissedAt = dismissedAt
+        self.toolClass = toolClass
     }
 
     public init(action: ChatFeed.Action) {
         self.init(id: action.id, tool: action.tool, title: action.title, argsDisplay: action.argsDisplay,
                   argsSHA256: action.argsSHA256, status: action.status, reason: action.reason,
                   external: action.external, error: action.error, result: action.result, turnID: action.turnID,
-                  argsComplete: action.argsComplete, dismissedAt: action.dismissedAt)
+                  argsComplete: action.argsComplete, dismissedAt: action.dismissedAt, toolClass: action.toolClass)
     }
 
     public init(from decoder: Decoder) throws {
@@ -81,11 +86,12 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         turnID = try c.decodeIfPresent(String.self, forKey: .turnID) ?? ""
         argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
         dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
+        toolClass = try c.decodeIfPresent(String.self, forKey: .toolClass)
     }
 
     // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
     enum CodingKeys: String, CodingKey {
-        case id, tool, title, argsDisplay, status, reason, external, error, result, argsComplete, dismissedAt
+        case id, tool, title, argsDisplay, status, reason, external, error, result, argsComplete, dismissedAt, toolClass
         case argsSHA256 = "argsSha256"
         case turnID = "turnId"
     }

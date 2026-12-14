@@ -39,7 +39,10 @@ public enum ActionSummaryLines {
 
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
-        if action.argsClipped { return [clippedLine(for: action.tool) ?? action.argsJSON] }
+        if action.argsClipped {
+            let line = ConnectorCallProposal.isConnectorCall(action) ? ConnectorCallProposal.clippedNote : clippedLine(for: action.tool)
+            return [line ?? action.argsJSON]
+        }
         switch action.tool {
         case "create_target":
             var lines = [action.argString("text") ?? ""]

@@ -9,6 +9,10 @@ import Foundation
 public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     public let id: Int64
     public let tool: String
+    /// The tool's neutral class from the harness registry ("connector_call"), as the payload carried it; nil on a
+    /// row-built action and from an engine that sent none (`ConnectorCallProposal.isConnectorCall` then reads the
+    /// tool name).
+    public let toolClass: String?
     public let external: Bool
     /// Two different texts, told apart by `argsStored`: on a row-built action (the Mac's `agent_actions` row) the
     /// stored `args_json` bytes, which the approve digest is over; on a payload-built one the payload's
@@ -41,6 +45,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     public init(
         id: Int64,
         tool: String,
+        toolClass: String? = nil,
         external: Bool = false,
         argsJSON: String = "",
         argsStored: Bool = true,
@@ -63,6 +68,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     ) {
         self.id = id
         self.tool = tool
+        self.toolClass = toolClass
         self.external = external
         self.argsJSON = argsJSON
         self.argsStored = argsStored
@@ -90,6 +96,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         self.init(
             id: payload.id,
             tool: payload.tool,
+            toolClass: payload.toolClass,
             external: payload.external,
             argsJSON: payload.argsDisplay,
             argsStored: false,
@@ -179,7 +186,9 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// apply` is refused, and once failed it waits on nobody — except an
     /// unknown outcome, which waits for the owner's Dismiss
     /// (`ConnectorCallProposal.awaitsDismissal`, `AgentActionQueries`).
-    public var isSessionApplied: Bool { Self.sessionAppliedTools.contains(tool) }
+    public var isSessionApplied: Bool {
+        Self.sessionAppliedTools.contains(tool) || ConnectorCallProposal.isConnectorCall(self)
+    }
 
     /// Go's `Tool.AppliedBySession` tools (`internal/tools/testdata/session_applied_tools.json`): a claude.ai
     /// connector call and a chat's built-in call (`builtin_tool_call`, #2595) — only the chat whose CLI request waits runs them, so they are out of Approve all

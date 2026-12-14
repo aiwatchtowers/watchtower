@@ -8,7 +8,12 @@ import Foundation
 /// and runs it, and nothing else ever can — so the card offers no Retry and
 /// says when that session is gone instead of implying the call still runs.
 public struct ConnectorCallProposal: Equatable, Sendable {
+    /// The stored tool name today's Claude module registers. Only the last
+    /// fallback of `isConnectorCall` and the Mac's stored-row SQL read it;
+    /// everything else asks `isConnectorCall`.
     public static let tool = "claude_ai_connector_call"
+    /// The neutral class of a connector call's tool (Go's `harness.ToolClassConnectorCall`).
+    public static let connectorCallClass = "connector_call"
     public typealias Approval = SlackSendProposal.Approval
 
     /// Go `internal/tools` `sessionEndedBeforeApproval` /
@@ -40,7 +45,7 @@ public struct ConnectorCallProposal: Equatable, Sendable {
     /// object `input` (unreadable: the card falls back to the raw arguments
     /// and offers no Approve — a call the owner cannot read is never approved).
     public init?(action: ChatAgentAction) {
-        guard action.tool == Self.tool else { return nil }
+        guard Self.isConnectorCall(action) else { return nil }
         let args = action.args
         guard let server = args["server"] as? String, !server.isEmpty,
               let toolName = args["tool"] as? String, !toolName.isEmpty,
@@ -49,6 +54,39 @@ public struct ConnectorCallProposal: Equatable, Sendable {
         self.server = server
         self.toolName = toolName
         self.inputJSON = RawJSON.indented(raw)
+    }
+
+    /// The action is an assistant connector call: by its `tool_class` when
+    /// the engine sent one, else by the registry's connector-call names once
+    /// the app has set them (`setConnectorCallToolNames`), else by today's
+    /// stored name — the Mac builds its cards from stored rows, which carry
+    /// no class, until its registry loader sets the names.
+    public static func isConnectorCall(_ action: ChatAgentAction) -> Bool {
+        if let toolClass = action.toolClass, !toolClass.isEmpty { return toolClass == connectorCallClass }
+        return connectorCallToolNames()?.contains(action.tool) ?? (action.tool == tool)
+    }
+
+    private static let namesLock = NSLock()
+    nonisolated(unsafe) private static var names: Set<String>?
+
+    /// Sets the stored tool names of class `connector_call` (the harness
+    /// registry's `tool_classes`): the phone from the Kit's bundled file at
+    /// launch, the Mac from its registry. A later registry only adds names.
+    public static func setConnectorCallToolNames(_ toolNames: Set<String>) {
+        namesLock.lock(); defer { namesLock.unlock() }
+        names = (names ?? []).union(toolNames)
+    }
+
+    /// The names set so far; nil before any call.
+    public static func connectorCallToolNames() -> Set<String>? {
+        namesLock.lock(); defer { namesLock.unlock() }
+        return names
+    }
+
+    /// Forgets the names (tests only).
+    public static func resetConnectorCallToolNames() {
+        namesLock.lock(); defer { namesLock.unlock() }
+        names = nil
     }
 
     /// The `actions approve --patch` JSON for the owner's edited input —

@@ -206,7 +206,7 @@ public struct AgentActionCard: View {
     var editsSlack: Bool { Self.editsSlack(action, services: services) }
 
     static func statusLabel(for action: ChatAgentAction, sessionHolds: Bool) -> String {
-        if action.tool == ConnectorCallProposal.tool {
+        if ConnectorCallProposal.isConnectorCall(action) {
             return ConnectorCallProposal.statusLabel(for: action, sessionHolds: sessionHolds)
         }
         switch action.status {
