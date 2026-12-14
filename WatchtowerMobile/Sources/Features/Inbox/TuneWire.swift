@@ -80,10 +80,29 @@ struct TuneFeed: SliceMirror {
         let status: String
         /// The reply that proposed it.
         let messageID: Int64
+        /// A goal chat row's outcome line; "" for any other row and from a tower one version behind.
+        let line: String
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            actionID = try c.decode(Int64.self, forKey: .actionID)
+            tool = try c.decode(String.self, forKey: .tool)
+            status = try c.decode(String.self, forKey: .status)
+            messageID = try c.decode(Int64.self, forKey: .messageID)
+            line = try c.decodeIfPresent(String.self, forKey: .line) ?? ""
+        }
+
+        init(actionID: Int64, tool: String, status: String, messageID: Int64, line: String = "") {
+            self.actionID = actionID
+            self.tool = tool
+            self.status = status
+            self.messageID = messageID
+            self.line = line
+        }
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
-            case tool, status
+            case tool, status, line
             case messageID = "messageId"
         }
     }

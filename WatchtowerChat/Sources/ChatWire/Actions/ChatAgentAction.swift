@@ -96,6 +96,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             argsSHA256: payload.argsSHA256,
             argsComplete: payload.argsComplete,
             reason: payload.reason ?? "",
+            surface: payload.surface,
             turnID: payload.turnID,
             status: payload.status,
             resultJSON: Self.json(payload.result),
@@ -164,6 +165,9 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// word for word, so Approve shows only where the whole text does.
     public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
 
+    /// Go `tools.SurfaceWatchman`: the row's surface when the Watchman goal chat proposed it.
+    public static let watchmanSurface = "watchman"
+
     /// A failed row of a no-retry tool the owner has not dismissed: nothing runs it again, so its card offers Dismiss
     /// (`Registry.DismissFailed`), which takes it off the Inbox badge, beside `askAgainNote`.
     public var awaitsNoRetryDismissal: Bool {
@@ -171,12 +175,12 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     }
 
     /// Beside Dismiss on a failed no-retry row: the chat that does it again (Go `inboxfeed.noRetryReason`). The row's
-    /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload carries no
-    /// surface (the phone), so there the three `watchman_*` tools name Watchman.
+    /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload from an older
+    /// tower carries none, and then the three `watchman_*` tools name Watchman.
     public var askAgainNote: String {
-        surface == Self.watchmanSurface || Self.watchmanTools.contains(tool) ? Self.askWatchmanAgainNote : Self.askAgainNote
+        (surface.isEmpty ? Self.watchmanTools.contains(tool) : surface == Self.watchmanSurface)
+            ? Self.askWatchmanAgainNote : Self.askAgainNote
     }
-    public static let watchmanSurface = "watchman"
     public static let askAgainNote = "Ask Tune to propose it again."
     public static let askWatchmanAgainNote = "Ask Watchman to do it again."
 

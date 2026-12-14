@@ -18,7 +18,7 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
     public let external: Bool
     /// The row's error; "" when none.
     public let error: String
-    /// The result keys the card shows (`url`, `label`, `key`, `target_id`, `board_name`, `version`, `warning`, `rule`, `rule_error`, `previous`), each
+    /// The result keys the card shows (`url`, `label`, `key`, `target_id`, `board_name`, `version`, `warning`, `rule`, `rule_error`, `previous`, and a goal chat session tool's `line`), each
     /// value at most 512 bytes; empty when none.
     public let result: [String: String]
     /// The turn that proposed the action; "" when unknown.
@@ -28,6 +28,8 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
     /// When the owner dismissed a session call whose outcome is unknown; "" while not dismissed or from a daemon one
     /// version behind (mobile Inbox spec §12.9).
     public let dismissedAt: String
+    /// The chat surface that proposed the row ("watchman" for the goal chat); "" from a daemon one version behind.
+    public let surface: String
 
     public init(
         id: Int64,
@@ -42,7 +44,8 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         result: [String: String] = [:],
         turnID: String = "",
         argsComplete: Bool = false,
-        dismissedAt: String = ""
+        dismissedAt: String = "",
+        surface: String = ""
     ) {
         self.id = id
         self.tool = tool
@@ -57,13 +60,14 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         self.turnID = turnID
         self.argsComplete = argsComplete
         self.dismissedAt = dismissedAt
+        self.surface = surface
     }
 
     public init(action: ChatFeed.Action) {
         self.init(id: action.id, tool: action.tool, title: action.title, argsDisplay: action.argsDisplay,
                   argsSHA256: action.argsSHA256, status: action.status, reason: action.reason,
                   external: action.external, error: action.error, result: action.result, turnID: action.turnID,
-                  argsComplete: action.argsComplete, dismissedAt: action.dismissedAt)
+                  argsComplete: action.argsComplete, dismissedAt: action.dismissedAt, surface: action.surface)
     }
 
     public init(from decoder: Decoder) throws {
@@ -81,11 +85,12 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         turnID = try c.decodeIfPresent(String.self, forKey: .turnID) ?? ""
         argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
         dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
+        surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
     }
 
     // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
     enum CodingKeys: String, CodingKey {
-        case id, tool, title, argsDisplay, status, reason, external, error, result, argsComplete, dismissedAt
+        case id, tool, title, argsDisplay, status, reason, external, error, result, argsComplete, dismissedAt, surface
         case argsSHA256 = "argsSha256"
         case turnID = "turnId"
     }

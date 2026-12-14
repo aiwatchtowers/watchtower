@@ -378,6 +378,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// When the owner dismissed a session call whose outcome is unknown; "" while not dismissed or from an
         /// engine one version behind (mobile Inbox spec §12.9).
         public let dismissedAt: String
+        /// The chat surface that proposed the row; "" from an engine one version behind.
+        public let surface: String
 
         public init(
             id: Int64,
@@ -392,7 +394,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             result: [String: String] = [:],
             turnID: String = "",
             argsComplete: Bool = false,
-            dismissedAt: String = ""
+            dismissedAt: String = "",
+            surface: String = ""
         ) {
             self.id = id
             self.tool = tool
@@ -407,6 +410,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.turnID = turnID
             self.argsComplete = argsComplete
             self.dismissedAt = dismissedAt
+            self.surface = surface
         }
 
         public init(from decoder: Decoder) throws {
@@ -424,13 +428,14 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             turnID = try c.decodeIfPresent(String.self, forKey: .turnID) ?? ""
             argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
             dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
+            surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
         }
 
         // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
         enum CodingKeys: String, CodingKey {
             case id, tool, title, argsDisplay
             case argsSHA256 = "argsSha256"
-            case status, reason, external, error, result, argsComplete, dismissedAt
+            case status, reason, external, error, result, argsComplete, dismissedAt, surface
             case turnID = "turnId"
         }
     }
