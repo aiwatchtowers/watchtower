@@ -74,6 +74,22 @@ final class AppStateBackgroundAITests: XCTestCase {
         XCTAssertEqual(model.reserve, .codex)
     }
 
+    /// The reserve is left out only on a catalog read after the config was
+    /// written: a catalog read before it (its pairs may be the old ones)
+    /// lists the saved reserve — consent over-reports, never under.
+    func testAStaleCatalogDoesNotHideTheReserve() throws {
+        let (state, path) = try appState(config: nil)
+        let runner = FakeCLIRunner(stdout: Data())
+        try write("ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n", to: path)
+        AIModelCatalog.shared.replaceProviders(ProviderCatalogFixture.providers(), readAt: .distantFuture)
+        XCTAssertNil(state.makeBackgroundAIConsentModel(runner: runner)?.reserve,
+                     "a catalog read after the write: Claude does not pair with Ollama")
+
+        AIModelCatalog.shared.replaceProviders(ProviderCatalogFixture.providers(), readAt: .distantPast)
+        let model = try XCTUnwrap(state.makeBackgroundAIConsentModel(runner: runner))
+        XCTAssertNotNil(model.reserve, "a catalog read before the write may hold old pairs: the reserve is listed")
+    }
+
     /// The upgrade sheet waits for the What's New pass, and a re-entry while
     /// the sheet is marked open re-asserts it with its kind.
     func testUpgradeSheetWaitsForWhatsNewAndReentryReasserts() async throws {

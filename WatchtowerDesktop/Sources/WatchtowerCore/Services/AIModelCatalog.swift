@@ -118,10 +118,16 @@ package final class AIModelCatalog {
         self.providers = providers
     }
 
-    /// Replaces the rows as a read would (tests seed the shared catalog
-    /// with the Go-written fixture), and says so like a read.
-    package func replaceProviders(_ providers: [Provider]) {
+    /// When the read whose rows are shown started; nil before one. The rows
+    /// carry each provider's `reserve_peer` under the config as it was then
+    /// (`reflects(configModifiedAt:)`).
+    package private(set) var readStartedAt: Date?
+
+    /// Replaces the rows as a read started at `readAt` would (tests seed the
+    /// shared catalog with the Go-written fixture), and says so like a read.
+    package func replaceProviders(_ providers: [Provider], readAt: Date = Date()) {
         self.providers = providers
+        readStartedAt = readAt
         NotificationCenter.default.post(name: Self.didLoadNotification, object: self)
     }
 
@@ -200,6 +206,14 @@ package final class AIModelCatalog {
     /// Whether the catalog has been read (a row for any provider).
     package var isLoaded: Bool { !providers.isEmpty }
 
+    /// Whether the rows were read after the config was last written
+    /// (`configModifiedAt`, nil: no file), so their `reserve_peer`s are the
+    /// config's own. False before a read: a caller then over-reports.
+    package func reflects(configModifiedAt: Date?) -> Bool {
+        guard isLoaded, let readStartedAt else { return false }
+        return configModifiedAt.map { $0 <= readStartedAt } ?? true
+    }
+
     /// Model suggestions for one provider's picker/menu: the resolved tier
     /// models and registry defaults first, then the live server list, deduped
     /// in order.
@@ -261,6 +275,7 @@ package final class AIModelCatalog {
     private func performLoad() async {
         isLoading = true
         defer { isLoading = false }
+        let started = Date()
         guard let output = await fetch() else {
             fail("watchtower CLI not found", logged: "cli_not_found")
             return
@@ -274,7 +289,7 @@ package final class AIModelCatalog {
         do {
             let parsed = try Self.parse(Data(output.stdout.utf8))
             lastError = nil
-            replaceProviders(parsed.providers)
+            replaceProviders(parsed.providers, readAt: started)
         } catch {
             fail("parsing ai models output: \(error.localizedDescription)", logged: "unparsable output")
         }

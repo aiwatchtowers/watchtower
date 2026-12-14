@@ -80,7 +80,19 @@ extension AppState {
     /// the config error shows instead of the sheet. A sheet already on
     /// screen is only brought forward, never replaced (it may be saving);
     /// one that was wanted but never mounted is re-asserted with its model.
-    func presentBackgroundAIConsent() {
+    func presentBackgroundAIConsent(refreshStaleCatalog: Bool = true) {
+        // A catalog read before the config's last write may pair the old
+        // providers: read it again first, then open the sheet whether or
+        // not that read worked (a stale catalog lists the saved reserve).
+        if refreshStaleCatalog, aiModelCatalog.isLoaded, !isBackgroundAIConsentPresented,
+           !aiModelCatalog.reflects(configModifiedAt: Self.configModifiedAt(sharedConfig.connectionConfigPath)) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.aiModelCatalog.load()
+                self.presentBackgroundAIConsent(refreshStaleCatalog: false)
+            }
+            return
+        }
         bringMainWindowForward()
         backgroundAIConsentSheet.dismissCatalogRetry()
         let outcome = backgroundAIConsentSheet.present(
@@ -97,7 +109,7 @@ extension AppState {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if await self.readCatalogForConsent() {
-                    self.presentBackgroundAIConsent()
+                    self.presentBackgroundAIConsent(refreshStaleCatalog: false)
                 } else {
                     // Not when it was answered meanwhile (allowed elsewhere).
                     self.backgroundAIConsentSheet.showCatalogRetry(for: .reEntry, state: self.backgroundAI)
@@ -106,6 +118,12 @@ extension AppState {
         case .opened, .configError, .alreadyVisible:
             break
         }
+    }
+
+    /// config.yaml's modification time; nil when it cannot be read (no
+    /// file): nothing newer than a catalog read.
+    static func configModifiedAt(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
     /// One provider catalog read when none finished yet; whether the
@@ -191,10 +209,14 @@ extension AppState {
         case .unreadable: return nil
         }
         let catalog = AIModelCatalog.shared
+        // A reserve is left out only by a catalog read after the file was
+        // last written; an older read may pair the old providers, so the
+        // saved reserve is listed (over-report, never under).
+        let pairsCurrent = catalog.reflects(configModifiedAt: Self.configModifiedAt(path))
         // A key set twice in different case reads as unreadable (fail closed).
         guard let setup = try? BackgroundAIConsentSetup.read(
             yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:),
-            catalogLoaded: catalog.isLoaded
+            catalogLoaded: pairsCurrent
         ) else { return nil }
         return BackgroundAIConsentModel(runner: runner, configPath: path, setup: setup)
     }
