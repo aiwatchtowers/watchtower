@@ -28,7 +28,7 @@ type GeneratorOptions struct {
 // on Legacy until Task7 installs an explicit attempt meter via WithAttemptHook.
 // Factory is lazy construction only; it does not check auth or invoke a CLI.
 func WrapGenerator(cfg *config.Config, legacy digest.Generator, factory func(string) digest.Generator, opts GeneratorOptions) digest.Generator {
-	if !cfg.AI.Fallback.Enabled || opts.Pinned {
+	if !cfg.AI.FallbackOn() || opts.Pinned { // a pair a custom peers list breaks is fallback off
 		return legacy
 	}
 	if err := cfg.AI.Validate(); err != nil {

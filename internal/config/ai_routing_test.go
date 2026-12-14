@@ -200,3 +200,26 @@ func TestAIConfigFallbackOn(t *testing.T) {
 		}
 	}
 }
+
+// "claude, codex" (a space after the comma) is the default list: trimmed,
+// so FallbackOn equals Enabled and the routing stays the default one.
+func TestLoadFallbackPeersEnvSpaces(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("ai:\n  provider: claude\n  fallback:\n    enabled: true\n    provider: codex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WATCHTOWER_AI_FALLBACK_PEERS", "claude, codex")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.AI.Fallback.PeerList(); !slices.Equal(got, DefaultFallbackPeers) {
+		t.Fatalf("PeerList = %q, want the default list", got)
+	}
+	if !cfg.AI.FallbackOn() || cfg.AI.FallbackOn() != cfg.AI.Fallback.Enabled {
+		t.Fatalf("FallbackOn = %v, Enabled = %v", cfg.AI.FallbackOn(), cfg.AI.Fallback.Enabled)
+	}
+	if got := (AIFallbackConfig{Peers: []string{" ", ""}}).PeerList(); !slices.Equal(got, DefaultFallbackPeers) {
+		t.Fatalf("blank entries: PeerList = %q", got)
+	}
+}

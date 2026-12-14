@@ -49,8 +49,9 @@ provider knows is reported by diagnostics as "reserve invalid"
 (`config.FallbackPeersProblem`), and such a pair is fallback off
 (`AIConfig.FallbackOn`, `FallbackPairBroken`): the preferred provider runs
 alone, so a narrowed list never stops AI. The callers that choose a routed
-path (the query and tool wrapper, chat sessions, automations) ask
-`FallbackOn`, so an Ollama preference is never handed to the router and a
+path (the query and tool wrapper, chat sessions, automations, the
+generator wrapper `WrapGenerator`) ask `FallbackOn`, as do `ai routing status`
+(`enabled`) and the background-AI consent text, so an Ollama preference is never handed to the router and a
 chat's sticky reserve is never swapped in for such a pair; the router itself
 downgrades a request it still gets and reports "fallback off: <preferred>/<reserve>
 is not a pair under ai.fallback.peers" to its Diagnostic hook
@@ -58,7 +59,9 @@ is not a pair under ai.fallback.peers" to its Diagnostic hook
 `TestAISessionRoutingBrokenCustomPairIgnoresSticky`,
 `TestToolRoutingOffForBrokenCustomPair`). The default list keeps today's
 validation refusals and their texts. Load and
-diagnostics read the same value, `WATCHTOWER_AI_FALLBACK_PEERS` included.
+diagnostics read the same value, `WATCHTOWER_AI_FALLBACK_PEERS` included;
+`PeerList` trims each entry and drops blank ones, so "claude, codex" is the
+default list.
 `watchtower config set ai.fallback.peers claude,codex` stores a list and
 refuses an entry no provider knows. Setting any key of the pair
 (`ai.provider`, `ai.fallback.provider`, `ai.fallback.enabled`,

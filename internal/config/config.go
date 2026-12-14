@@ -47,13 +47,29 @@ type AIFallbackConfig struct {
 	Peers []string `mapstructure:"peers" json:"-"`
 }
 
-// PeerList is the effective fallback list: Peers, or DefaultFallbackPeers
-// when the key is absent or empty.
+// PeerList is the effective fallback list: Peers with each entry trimmed
+// and blank entries dropped (an env or YAML string "claude, codex" decodes
+// to [claude " codex"]), or DefaultFallbackPeers when nothing is left. Every
+// reader goes through it: Load, the staged file of `config set` and
+// diagnostics, which decodes the leaf on its own.
 func (f AIFallbackConfig) PeerList() []string {
-	if len(f.Peers) == 0 {
+	peers := f.Peers
+	for i, p := range f.Peers {
+		if t := strings.TrimSpace(p); t != p || t == "" {
+			peers = make([]string, 0, len(f.Peers))
+			peers = append(peers, f.Peers[:i]...)
+			for _, q := range f.Peers[i:] {
+				if q = strings.TrimSpace(q); q != "" {
+					peers = append(peers, q)
+				}
+			}
+			break
+		}
+	}
+	if len(peers) == 0 {
 		return DefaultFallbackPeers
 	}
-	return f.Peers
+	return peers
 }
 
 type AIConfig struct {
