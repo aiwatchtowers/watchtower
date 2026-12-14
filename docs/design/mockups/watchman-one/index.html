@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One Watchman</title>
+<meta name="claude:search" content="A design mockup for a desktop app: two screens that both say Watchman become one. Real app screenshots with the removed and moved parts marked, before and after, plus a table of where each feature goes.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#e8edf0);--mute:light-dark(#5b6670,#9fb0bb);--red:#e3120b;--slate:light-dark(#2e6f8e,#7fb6d1);--panel:light-dark(#e3ecf0,#1a2a33);--rule:light-dark(#c9d3d8,#2b3d47)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:24px 20px 64px}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:600;font-size:13px;padding:4px 10px}
+h1,h2{font-family:"Source Serif 4",Georgia,serif;font-weight:600;line-height:1.08}
+h1{font-size:clamp(32px,5vw,50px);margin:14px 0 10px}
+h2{font-size:26px;margin:40px 0 12px;padding-top:14px;border-top:1px solid var(--rule)}
+.lede{font-size:18px;max-width:70ch}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:20px;align-items:start}
+figure{margin:0;background:var(--panel);padding:12px}
+figure img{width:100%;height:auto;display:block;border:1px solid var(--rule)}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+.mark{position:relative}
+.x{position:absolute;border:3px solid var(--red);background:color-mix(in srgb,var(--red) 14%,transparent)}
+.x span{position:absolute;top:-24px;left:-3px;background:var(--red);color:#fff;font-size:12px;font-weight:600;padding:2px 6px;white-space:nowrap}
+.add{border-color:var(--slate);background:color-mix(in srgb,var(--slate) 14%,transparent)}.add span{background:var(--slate)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600}
+.gone{color:var(--red);font-weight:600}.stay{color:var(--slate);font-weight:600}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body><main>
+<span class="tab">#3058 · design</span>
+<h1>One Watchman: it lives on the session; the project console goes</h1>
+<p class="lede">Today the header tab <b>Watchman</b> (the project console) sits next to the session's <b>Watchman</b> button and view, with the same icon. Since #2986, both chats steer sessions. The proposal is to remove the console tab and the phone segment, and to move the few things only the console has into places that already exist. The screenshots are real renders from <code>make desktop-shots</code>; the red boxes mark what goes and the blue boxes mark what moves in.</p>
+
+<h2>Mac · the project console tab goes</h2>
+<div class="pair">
+<figure><div class="mark"><img src="console-before.png" alt="Project console today"><div class="x" style="inset:0"><span>Whole tab removed</span></div></div>
+<figcaption>Today: the Watchman tab, with the strip, Now, the feed and the orchestrator composer. The merge card, the setup card and the journal move (table below). Now, coach suggestions and the project chat are dropped.</figcaption></figure>
+<figure><div class="mark"><img src="session-after.png" alt="Session Watchman view"><div class="x add" style="left:1%;width:70%;top:1%;height:7%"><span>Setup card "Two things for …" here, until the project has a merge choice</span></div><div class="x add" style="left:93%;width:6%;top:39.5%;height:3.5%"><span style="left:auto;right:-3px">Journal › → this view's Progress</span></div><div class="x add" style="left:64%;width:8%;top:90%;height:4%"><span>Journal › → Progress</span></div></div>
+<figcaption>Stays as it is: the handed session's Watchman view, with its goal, criteria, goal chat and Progress. The only new thing is the first-run setup card on top, shown while the project has no merge choice. <b>Journal</b> in the chip menu and Home's <b>Journal ›</b> open this view's Progress.</figcaption></figure>
+</div>
+
+<h2>Mac · header capsule</h2>
+<p>The <b>Session | Board | Watchman</b> capsule becomes <b>Session | Board</b>. <b>Project Setup…</b> stays in the header ⋯ menu, where it already is. After this, the only "Watchman" on screen is the session strip's button and chip.</p>
+<figure><img src="strip.png" alt="Session strip with the Watchman button"><figcaption>Stays: the session strip, whose <b>Watchman</b> button hands the session over; once handed it becomes the "Watchman · since HH:MM" chip with Goal…, Instruction…, Journal and Take back. This is the one Watchman that is left.</figcaption></figure>
+
+<h2>Where each console-only thing goes</h2>
+<table class="stack"><thead><tr><th>Console thing</th><th>New place</th></tr></thead><tbody>
+<tr><td>Project setup (workflow, columns, Watchman settings)</td><td class="stay">Header ⋯ → Project Setup…, and the "Project" link in the session view; both already exist</td></tr>
+<tr><td>Setup card "Two things for …"</td><td class="stay">The top of a handed session's Watchman view</td></tr>
+<tr><td>Merge-is-yours card</td><td class="stay">The Inbox's Watchman entry ("waiting for you"). Phone: the top of the Sessions list</td></tr>
+<tr><td>Twin decisions, OK / Correct…</td><td class="stay">The session view's Progress (already there). A session handed without a goal gets the same list</td></tr>
+<tr><td>Now paragraph</td><td class="gone">Dropped: the goal chat's 2-hour report (#3048) replaces it</td></tr>
+<tr><td>Coach suggestions</td><td class="gone">Dropped here: the Analytics pane already lists them</td></tr>
+<tr><td>Project chat, Confirm cards, Undo</td><td class="gone">Dropped. Hand-over stays on the strip button, start / stop / message stay in the goal chat, settings stay in Project Setup</td></tr>
+<tr><td>iPhone Watchman segment</td><td class="gone">Removed. Project setup becomes a row on the workbench screen, and the merge card goes to the top of Sessions</td></tr>
+</tbody></table>
+
+<h2>Not chosen</h2>
+<p><b>Rename</b> ("Project" and "Watchman"): two chats would still steer the same sessions. <b>One tab with the project at the root and the goal as its focus</b>: a new list-and-chat layout over two chat engines, which adds more than it removes.</p>
+<p style="color:var(--mute);font-size:14px">Migration, guard tests and coordination: see README.md next to this page in <code>docs/design/mockups/watchman-one/</code>.</p>
+</main></body></html>
