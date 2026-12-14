@@ -315,7 +315,7 @@ func (a *applier) haltOnLiveUnreadable(err error) {
 // entry of any kind (a directory, a gitfile of a linked worktree or
 // submodule checkout, anything of that name) outside its kind's managed
 // folders, whose children it does not enter — in an added folder or a new
-// kind's (guardsProtected), for the first protected name (.superpowers,
+// kind's (guardsProtected), or a guarded find, for the first protected name (.superpowers,
 // .env*, .watchtower, …; spec §3.2): a path found keeps the find, whose
 // .git or ledger could be anyone's work.
 // Over budget, or on an unreadable entry, it fails, and the find is kept.
@@ -342,7 +342,7 @@ func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (s
 		if d.IsDir() && f.managedChild(path) {
 			return filepath.SkipDir // the tool's own clone or mirror of a package
 		}
-		if d.Name() == ".git" || f.kind.guardsProtected() && protectedName(d.Name()) {
+		if d.Name() == ".git" || (f.guarded || f.kind.guardsProtected()) && protectedName(d.Name()) {
 			found = path
 			return errFound
 		}
@@ -463,6 +463,11 @@ type foundBuild struct {
 	name  string
 	trash bool
 	kind  CacheKind
+	// guarded: the protected scan runs whatever the kind — a folder of any
+	// name but the five silent built-ins found as DerivedData by its
+	// content (fix round 2), and every W10 check of an added or new-kind
+	// folder.
+	guarded bool
 }
 
 // pruneOutcome is what pruneBuildDir did with one find.
@@ -681,7 +686,14 @@ func findBuilds(ctx context.Context, cs CacheSet, root string, budget time.Durat
 			if ok, err = derivedDataByContent(path, strict); err != nil {
 				return err
 			}
-			k = derivedDataKind
+			if ok {
+				// Only a real DerivedData (or another silent built-in)
+				// skips the protected scan: a shallow target with no marker
+				// that looks like DerivedData is still scanned.
+				found = append(found, foundBuild{path: path, name: name, kind: derivedDataKind,
+					guarded: !regenerableCaches[name]})
+				return filepath.SkipDir
+			}
 		}
 		if ok {
 			found = append(found, foundBuild{path: path, name: name, kind: k})

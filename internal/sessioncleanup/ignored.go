@@ -56,8 +56,8 @@ type ignoredJudge struct {
 	// caches is the worktree's cache set; the zero value is the default
 	// (every kind on, nothing added).
 	caches CacheSet
-	// protectedFree caches, per added or new-kind folder, whether it holds no protected
-	// name (holdsNoProtected).
+	// protectedFree caches, per kind and folder (an added, new-kind or
+	// renamed-DerivedData one), whether it holds no protected name (holdsNoProtected).
 	protectedFree map[string]bool
 }
 
@@ -249,8 +249,9 @@ func (j *ignoredJudge) abs(rel string) string { return filepath.Join(j.root, fil
 // git ignores as a whole (ignoredFrom), beside its marker
 // (cacheKindProven: target beside Cargo.toml) and holding no protected
 // name; a DerivedData folder of any name by its content within
-// derivedDataDepth of the root (#2402 §4) that git ignores as a whole,
-// unless DerivedData or the folder's own name's kind is off; or `build`
+// derivedDataDepth of the root (#2402 §4) that git ignores as a whole and,
+// unless its name is a silent built-in, holds no protected name (fix
+// round 2), unless DerivedData or the folder's own name's kind is off; or `build`
 // directly at a root (silent, never switched off).
 func (j *ignoredJudge) cacheAt(parts []string, i int) bool {
 	name := parts[i]
@@ -271,7 +272,7 @@ func (j *ignoredJudge) cacheAt(parts []string, i int) bool {
 		}
 	}
 	if i < derivedDataDepth && ignoredDir && j.caches.kindOn(derivedDataKind.Name) && j.caches.kindOn(name) &&
-		derivedDataAt(j.abs(rel)) {
+		derivedDataAt(j.abs(rel)) && (regenerableCaches[name] || j.holdsNoProtected(rel, derivedDataKind)) {
 		return true
 	}
 	if name != topLevelBuild {
@@ -286,23 +287,24 @@ func (j *ignoredJudge) cacheAt(parts []string, i int) bool {
 	return false
 }
 
-// holdsNoProtected: the folder at rel, of kind k (an added folder or a new
-// kind's), holds no protected name (.git, .superpowers, .env*, …) anywhere
-// inside, so it is a cache; one that does, or that cannot be walked, is
+// holdsNoProtected: the folder at rel, of kind k (an added folder, a new
+// kind's or a DerivedData of another name), holds no protected name (.git,
+// .superpowers, .env*, …) anywhere inside, so it is a cache; one that does, or that cannot be walked, is
 // not, and what it holds is judged file by file (a ledger in it keeps the
 // worktree). Walked once per judge, without following symlinks.
 func (j *ignoredJudge) holdsNoProtected(rel string, k CacheKind) bool {
-	if ok, seen := j.protectedFree[rel]; seen {
+	key := k.Name + "\x00" + rel
+	if ok, seen := j.protectedFree[key]; seen {
 		return ok
 	}
 	if j.protectedFree == nil {
 		j.protectedFree = map[string]bool{}
 	}
 	dir := j.abs(rel)
-	f := foundBuild{path: dir, name: filepath.Base(dir), kind: k}
+	f := foundBuild{path: dir, name: filepath.Base(dir), kind: k, guarded: true}
 	foreign, err := holdsForeignGit(j.ctx, f, time.Until(j.deadline))
 	ok := err == nil && foreign == ""
-	j.protectedFree[rel] = ok
+	j.protectedFree[key] = ok
 	return ok
 }
 

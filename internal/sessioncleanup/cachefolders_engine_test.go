@@ -766,3 +766,39 @@ func TestWorkbenchDiskUsage_SpentBudgetStopsBeforeTheNextWorktree(t *testing.T) 
 		t.Fatalf("usage %+v, err %v", u, err)
 	}
 }
+
+// TestProj18_AddedFolderOfDerivedDataContentHoldingAnEnvKeepsTheWorktree:
+// an added folder that fails the protected scan is no cache in W10 even
+// when its content looks like DerivedData (fix round 2).
+func TestProj18_AddedFolderOfDerivedDataContentHoldingAnEnvKeepsTheWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.store.cleanupRows = []db.CacheFolderRow{addedRow("xcout")}
+	root := f.doneWith("xcout/\n")
+	derivedData(t, filepath.Join(root, "xcout"), "Logs")
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionRemove, "")
+	writeFile(t, filepath.Join(root, "xcout", ".env.local"), "SECRET=1\n")
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+}
+
+// TestProj18_TargetOfDerivedDataContentHoldingAnEnvIsKeptByThePrune: a
+// shallow target with no marker beside it, found as DerivedData by its
+// content, still gets the protected scan; a real DerivedData folder keeps
+// today's behaviour (no scan).
+func TestProj18_TargetOfDerivedDataContentHoldingAnEnvIsKeptByThePrune(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("target/\nDerivedData/\n")
+	target := derivedData(t, filepath.Join(root, "target"), "Logs")
+	env := filepath.Join(target, ".env")
+	writeFile(t, env, "SECRET=1\n")
+	dd := derivedData(t, filepath.Join(root, "DerivedData"), "Logs")
+	writeFile(t, filepath.Join(dd, ".env"), "x\n")
+	it := f.pruned(root, Request{})
+	if !slices.Equal(it.BuildsKept, []string{target}) || !exists(env) {
+		t.Fatalf("item %+v; .env there: %v", it, exists(env))
+	}
+	if !slices.Equal(it.BuildsRemoved, []string{dd}) {
+		t.Fatalf("DerivedData (a silent built-in) not pruned: %+v", it)
+	}
+}
