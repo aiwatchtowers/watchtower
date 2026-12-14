@@ -30,8 +30,9 @@ var chatConnectorsCmd = &cobra.Command{
 (the harness whose caps carry assistant_connectors), as the chat last saw
 them. Reads the connector file beside the database; opens no database and
 starts no chat. No file yet, or no such harness: listed and available are
-false and the list is empty. A file that is not JSON or lacks updated_at or
-available is an error (non-zero exit), never an empty list.
+false and the list is empty. A file that is not JSON or lacks updated_at,
+available, servers, a server's name, status or tools, or a tool's name is an
+error (non-zero exit), never an empty list.
 
 --json is the only output (the flag is accepted for symmetry with the other
 data commands):
@@ -115,19 +116,43 @@ func runChatConnectors(cmd *cobra.Command, _ []string) error {
 }
 
 // decodeWrittenConnectors decodes a connector file that exists. The chat
-// writes updated_at (never zero) and available on every list, so a file
-// without either is broken, not "not listed yet": an error, as one that is
-// not JSON (the Desktop keeps its last list and says so).
+// writes updated_at (never zero), available and servers on every list, and
+// each server's name, status and tools, each tool's name, so a file without
+// one of them is broken, not "not listed yet": an error, as one that is not
+// JSON (the Desktop keeps its last list and says so).
 func decodeWrittenConnectors(data []byte) (chat.ConnectorSnapshot, error) {
 	var required struct {
 		UpdatedAt *time.Time `json:"updated_at"`
 		Available *bool      `json:"available"`
+		Servers   *[]struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+			Tools  *[]struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"servers"`
 	}
 	if err := json.Unmarshal(data, &required); err != nil {
 		return chat.ConnectorSnapshot{}, fmt.Errorf("decoding %s: %w", chat.ConnectorsFileName, err)
 	}
+	broken := func(what string) error {
+		return fmt.Errorf("decoding %s: %s", chat.ConnectorsFileName, what)
+	}
 	if required.UpdatedAt == nil || required.UpdatedAt.IsZero() || required.Available == nil {
-		return chat.ConnectorSnapshot{}, fmt.Errorf("decoding %s: updated_at and available are required", chat.ConnectorsFileName)
+		return chat.ConnectorSnapshot{}, broken("updated_at and available are required")
+	}
+	if required.Servers == nil {
+		return chat.ConnectorSnapshot{}, broken("servers is required")
+	}
+	for i, srv := range *required.Servers {
+		if srv.Name == "" || srv.Status == "" || srv.Tools == nil {
+			return chat.ConnectorSnapshot{}, broken(fmt.Sprintf("server %d needs a name, a status and tools", i))
+		}
+		for j, tool := range *srv.Tools {
+			if tool.Name == "" {
+				return chat.ConnectorSnapshot{}, broken(fmt.Sprintf("tool %d of server %d needs a name", j, i))
+			}
+		}
 	}
 	return chat.DecodeConnectorsFile(data)
 }

@@ -14,7 +14,9 @@ import (
 	"watchtower/internal/chat"
 )
 
-func runChatConnectorsFor(t *testing.T, dbPath string) chatConnectorsJSON {
+// runChatConnectorsRaw runs `chat connectors --json` for dbPath and returns
+// what it printed and its error.
+func runChatConnectorsRaw(t *testing.T, dbPath string) (string, error) {
 	t.Helper()
 	old := chatConnectorsFlagDBPath
 	chatConnectorsFlagDBPath = dbPath
@@ -22,12 +24,19 @@ func runChatConnectorsFor(t *testing.T, dbPath string) chatConnectorsJSON {
 	var buf bytes.Buffer
 	chatConnectorsCmd.SetOut(&buf)
 	t.Cleanup(func() { chatConnectorsCmd.SetOut(nil) })
-	if err := runChatConnectors(chatConnectorsCmd, nil); err != nil {
+	err := runChatConnectors(chatConnectorsCmd, nil)
+	return buf.String(), err
+}
+
+func runChatConnectorsFor(t *testing.T, dbPath string) chatConnectorsJSON {
+	t.Helper()
+	out, err := runChatConnectorsRaw(t, dbPath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var got chatConnectorsJSON
-	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
-		t.Fatalf("%v: %s", err, buf.String())
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 	return got
 }
@@ -59,6 +68,8 @@ func TestChatConnectorsJSON(t *testing.T) {
 // "listed" only when it decodes with its required fields; one without
 // updated_at or available, or one that is not JSON, is an error (non-zero
 // exit), never an empty unlisted list (review-rules missing vs undecodable).
+// So is one without what the writer always emits: the servers list, and
+// each server's name, status and tools list, each tool's name.
 func TestChatConnectorsJSONRefusesABrokenFile(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty object":      `{}`,
@@ -67,20 +78,28 @@ func TestChatConnectorsJSONRefusesABrokenFile(t *testing.T) {
 		"zero updated_at":   `{"updated_at": "0001-01-01T00:00:00Z", "available": false}`,
 		"not JSON":          `not json`,
 		"updated_at number": `{"updated_at": 5, "available": true}`,
+		"no servers":        `{"updated_at": "2026-12-01T09:30:00Z", "available": true}`,
+		"servers null":      `{"updated_at": "2026-12-01T09:30:00Z", "available": true, "servers": null}`,
+		"server without name": `{"updated_at": "2026-12-01T09:30:00Z", "available": true,
+			"servers": [{"status": "connected", "tools": []}]}`,
+		"server with empty name": `{"updated_at": "2026-12-01T09:30:00Z", "available": true,
+			"servers": [{"name": "", "status": "connected", "tools": []}]}`,
+		"server without status": `{"updated_at": "2026-12-01T09:30:00Z", "available": true,
+			"servers": [{"name": "Acme", "tools": []}]}`,
+		"server without tools": `{"updated_at": "2026-12-01T09:30:00Z", "available": true,
+			"servers": [{"name": "Acme", "status": "connected"}]}`,
+		"tool without name": `{"updated_at": "2026-12-01T09:30:00Z", "available": true,
+			"servers": [{"name": "Acme", "status": "connected", "tools": [{"read_only": true}]}]}`,
+		"tool with empty name": `{"updated_at": "2026-12-01T09:30:00Z", "available": true,
+			"servers": [{"name": "Acme", "status": "connected", "tools": [{"name": ""}]}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "watchtower.db")
 			require.NoError(t, os.WriteFile(connectorsFilePath(dbPath), []byte(body), 0o600))
-			old := chatConnectorsFlagDBPath
-			chatConnectorsFlagDBPath = dbPath
-			t.Cleanup(func() { chatConnectorsFlagDBPath = old })
-			var buf bytes.Buffer
-			chatConnectorsCmd.SetOut(&buf)
-			t.Cleanup(func() { chatConnectorsCmd.SetOut(nil) })
-			err := runChatConnectors(chatConnectorsCmd, nil)
+			out, err := runChatConnectorsRaw(t, dbPath)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), chat.ConnectorsFileName)
-			require.Empty(t, buf.String(), "no document on a broken file")
+			require.Empty(t, out, "no document on a broken file")
 		})
 	}
 }
