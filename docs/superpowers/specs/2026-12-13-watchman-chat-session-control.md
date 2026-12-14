@@ -15,6 +15,7 @@ restarts, closes, starts and answers asks inside that tree, right away, without 
 
 ## Decisions
 
+- **Superseded by ask #2543 (decision #141): no card per step for the goal chat's four session tool groups, `watchman_agent_line`, `watchman_instruction_set` and `watchman_goal_set`; all run as `execute` (migration 00233). Later rows, tests and notes that say the three `watchman_*` tools are `AlwaysAsk`, and the 2-minute `starting` grace, are superseded: the grace is 5 minutes, measured from `MAX(created_at, last_active_at)`.**
 - Session tools in the goal chat run as **execute** right away; Settings keeps a per-tool toggle back to a card — ask #2525.
 - **`close_session`** is added (stop + cleanup + drop the row, the phone's close) — ask #2525.
 - **`answer_ask`** and **`start_project_session`** are added too, scoped to the tree — ask #2525.
