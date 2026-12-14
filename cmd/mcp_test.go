@@ -245,7 +245,7 @@ func TestMCPWorkbenchMode_AgentFlagLabelsComments(t *testing.T) {
 	for _, bad := range []string{"shell", "Codex", "gemini"} {
 		mcpFlagAgent = bad
 		_, err = mcpModeOptions(cfg, database, "", nil)
-		assert.ErrorContains(t, err, "--agent must be claude or codex", bad)
+		assert.ErrorContains(t, err, "--agent must be claude, codex or copilot", bad)
 	}
 
 	mcpFlagAgent = "codex"

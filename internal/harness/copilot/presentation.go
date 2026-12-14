@@ -2,13 +2,23 @@ package copilot
 
 import "watchtower/internal/harness"
 
-// Presentation is Copilot's Swift-side row: no session profile until the
-// session agent (Task C2), and no plan usage, because the CLI has no
-// account-wide read-out of its limits (spec P6, C0 capture 0.7).
+// Presentation is the module's UI copy and the Desktop's terminal profile:
+// Enter (CR) submits once start-up finishes, no composer newline key was
+// captured, Backspace erases one character (capture 0.4); the transcript is
+// the session's events file under session-state (Task C3); the hook
+// processes carry COPILOT_CLI (capture 0.3).
 func (Module) Presentation() harness.Presentation {
 	return harness.Presentation{
+		Session: &harness.SessionProfile{
+			Input:            harness.InputProfile{Submit: "\r", SettleMS: 500, ExactDraft: true},
+			TranscriptLookup: "session_state",
+			SettingsDirs:     []string{},
+			EnvScrub:         []string{"COPILOT_CLI"},
+			PathProbeDirs:    []string{},
+		},
 		Copy: harness.Copy{
-			NotInstalled: "GitHub Copilot CLI is not installed. Install it with `brew install copilot-cli` or `npm install -g @github/copilot`, then run `copilot login`.",
+			NotInstalled:   "GitHub Copilot CLI is not installed. Install it with `brew install copilot-cli` or `npm install -g @github/copilot`, then run `copilot login`.",
+			NotFoundReason: adapter{}.NotFoundReason(),
 		},
 	}
 }

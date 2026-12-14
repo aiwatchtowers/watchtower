@@ -30,19 +30,21 @@ func (Module) ID() harness.ID { return ID }
 // belong to the session agent (Task C2).
 func (Module) Info() harness.Info {
 	return harness.Info{
+		Label:       "copilot-cli",
 		DisplayName: "Copilot",
 		ProductName: "GitHub Copilot CLI",
 		DocsURL:     "https://github.com/github/copilot-cli",
 		Tag:         "Copilot",
 		Icon:        "chevron.left.forwardslash.chevron.right",
 		Tint:        "blue",
+		WireAgent:   adapter{}.WireAgent(),
 	}
 }
 
-// Caps implements harness.Harness: no session and no transport row yet,
-// so only the conformance setup cells run on the module.
+// Caps implements harness.Harness: the session agent's caps (Task C2), no
+// transport row yet (Task C7).
 func (Module) Caps() harness.Caps {
-	return harness.Caps{Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
 }
 
 // Setup implements harness.Harness.

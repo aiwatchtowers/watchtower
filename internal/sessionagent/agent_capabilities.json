@@ -12,6 +12,12 @@
       "label": "codex-cli",
       "display_name": "Codex",
       "wire_agent": "codex_cli"
+    },
+    {
+      "kind": "copilot",
+      "label": "copilot-cli",
+      "display_name": "Copilot",
+      "wire_agent": "copilot"
     }
   ],
   "agents": {
@@ -71,6 +77,32 @@
       "launch_hooks": true,
       "background_tasks": false,
       "app_session_id": false,
+      "analytics_context": false,
+      "claude_session_files": false
+    },
+    "copilot": {
+      "state_events": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "PostToolUse",
+        "Interrupt",
+        "Stop"
+      ],
+      "failure_signal": "none",
+      "interrupt_signal": "none",
+      "idle_signal": false,
+      "permission_wait": false,
+      "midturn_input": false,
+      "phone_input": false,
+      "elicitation": false,
+      "registry_probe": false,
+      "compressed_transcript": false,
+      "subagent_feed": false,
+      "analytics": false,
+      "launch_hooks": true,
+      "background_tasks": false,
+      "app_session_id": true,
       "analytics_context": false,
       "claude_session_files": false
     }
@@ -383,19 +415,45 @@
     },
     {
       "id": "copilot",
-      "label": "",
+      "label": "copilot-cli",
       "display_name": "Copilot",
       "product_name": "GitHub Copilot CLI",
       "tag": "Copilot",
       "icon": "chevron.left.forwardslash.chevron.right",
       "tint": "blue",
       "docs_url": "https://github.com/github/copilot-cli",
-      "wire_agent": "",
+      "wire_agent": "copilot",
       "roles": {
-        "session": false,
+        "session": true,
         "llm": false
       },
       "caps": {
+        "session": {
+          "state_events": [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "PostToolUse",
+            "Interrupt",
+            "Stop"
+          ],
+          "failure_signal": "none",
+          "interrupt_signal": "none",
+          "idle_signal": false,
+          "permission_wait": false,
+          "midturn_input": false,
+          "phone_input": false,
+          "elicitation": false,
+          "registry_probe": false,
+          "compressed_transcript": false,
+          "subagent_feed": false,
+          "analytics": false,
+          "launch_hooks": true,
+          "background_tasks": false,
+          "app_session_id": true,
+          "analytics_context": false,
+          "claude_session_files": false
+        },
         "launch_via_cli": false,
         "assistant_connectors": false,
         "quota": false
@@ -414,6 +472,20 @@
           ]
         }
       },
+      "session": {
+        "input": {
+          "submit": "\r",
+          "settle_ms": 500,
+          "exact_draft": true
+        },
+        "transcript_lookup": "session_state",
+        "worktree_dir": "",
+        "settings_dirs": [],
+        "env_scrub": [
+          "COPILOT_CLI"
+        ],
+        "path_probe_dirs": []
+      },
       "plan_usage": {
         "has_usage": false,
         "notify": false
@@ -422,7 +494,7 @@
         "not_installed": "GitHub Copilot CLI is not installed. Install it with `brew install copilot-cli` or `npm install -g @github/copilot`, then run `copilot login`.",
         "delete": "",
         "permission_prompt": "",
-        "not_found_reason": ""
+        "not_found_reason": "copilot_not_found"
       }
     }
   ]

@@ -126,7 +126,7 @@ func TestConfigSet_DefaultAgentIsValidated(t *testing.T) {
 		require.Error(t, err, "%q", bad)
 		err = configSetCmd.RunE(configSetCmd, []string{"Workbench.Default_Agent", bad})
 		require.Error(t, err, "%q", bad)
-		assert.Contains(t, err.Error(), "must be claude or codex")
+		assert.Contains(t, err.Error(), "must be claude, codex or copilot")
 	}
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)

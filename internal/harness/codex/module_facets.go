@@ -62,6 +62,14 @@ func (module) HookConfigPaths(folder string) []string {
 	return []string{codexHooksJSONPath(folder), codexConfigTOMLPath(folder)}
 }
 
+// InstallUser, RemoveUser: Codex has no user-level setup (its hooks arrive
+// with the launch flags).
+func (module) InstallUser(harness.Env) error { return nil }
+func (module) RemoveUser(harness.Env) error  { return nil }
+
+// CleanupFiles: Codex keeps no per-session files.
+func (module) CleanupFiles(string, map[string]bool) []string { return nil }
+
 // SlackLiveBinary is the codex CLI the Slack Live probe runs ("" when none).
 func (module) SlackLiveBinary(e harness.Env) string {
 	bin, _ := setup{}.Binary(e)

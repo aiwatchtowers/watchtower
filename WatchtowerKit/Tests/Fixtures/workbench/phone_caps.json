@@ -12,6 +12,12 @@
       "input_while_working": false,
       "permission_answer": false,
       "interrupt": false
+    },
+    "copilot": {
+      "input": false,
+      "input_while_working": false,
+      "permission_answer": false,
+      "interrupt": false
     }
   }
 }

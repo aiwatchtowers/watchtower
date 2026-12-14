@@ -1,0 +1,255 @@
+{
+  "Notification.stdin.json": {
+    "hook_event_name": "Notification",
+    "session_id": "",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "permission_prompt",
+    "error": null,
+    "cwd": "example"
+  },
+  "PermissionRequest.stdin.json": {
+    "hook_event_name": "PermissionRequest",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "example"
+    },
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "PreToolUse.claude-settings.stdin.json": {
+    "hook_event_name": "PreToolUse",
+    "session_id": "00000000-0000-4000-8000-000000000033",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "example",
+      "description": "example"
+    },
+    "tool_use_id": "call_example",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "Stop.claude-settings.stdin.json": {
+    "hook_event_name": "Stop",
+    "session_id": "00000000-0000-4000-8000-000000000032",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "example",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "agentStop.blocked-again.stdin.json": {
+    "hook_event_name": "Stop",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "example",
+    "stop_hook_active": true,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "agentStop.stdin.json": {
+    "hook_event_name": "Stop",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "example",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "postToolUse.stdin.json": {
+    "hook_event_name": "PostToolUse",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "example",
+      "description": "example"
+    },
+    "tool_use_id": "call_example",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "preToolUse.stdin.json": {
+    "hook_event_name": "PreToolUse",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "example",
+      "description": "example"
+    },
+    "tool_use_id": "call_example",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "sessionEnd.stdin.json": {
+    "hook_event_name": "SessionEnd",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "sessionStart.stdin.json": {
+    "hook_event_name": "SessionStart",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "startup",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  },
+  "userPromptSubmitted.stdin.json": {
+    "hook_event_name": "UserPromptSubmit",
+    "session_id": "00000000-0000-4000-8000-000000000031",
+    "source": "",
+    "turn_id": "",
+    "tool_name": "",
+    "tool_input": null,
+    "tool_use_id": "",
+    "agent_id": "",
+    "agent_type": "",
+    "last_assistant_message": "",
+    "transcript_path": "",
+    "stop_hook_active": false,
+    "is_interrupt": false,
+    "background_tasks": {
+      "Present": false,
+      "List": null
+    },
+    "notification_type": "",
+    "error": null,
+    "cwd": "example"
+  }
+}

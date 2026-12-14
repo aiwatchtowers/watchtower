@@ -16,7 +16,8 @@ var authStates = []harness.AuthState{harness.AuthSignedIn, harness.AuthSignedOut
 
 // setupCells run on every module: setup/install-recipe (at least one
 // install way), setup/login (a sign-in argv) and setup/auth/<state>,
-// plus setup/auth/not-installed (no binary reads as not installed).
+// plus setup/auth/not-installed (no binary reads as not installed), and
+// for a module with a WorkbenchSetup setup/workbench-user-install.
 func setupCells(h harness.Harness, fx Fixtures, tmp string) []cell {
 	s := h.Setup()
 	var out []cell
@@ -49,7 +50,45 @@ func setupCells(h harness.Harness, fx Fixtures, tmp string) []cell {
 		out = append(out, authCell("setup/auth/"+string(want), s, overrideEnv(h.ID(), bin, home), want))
 	}
 	out = append(out, authCell("setup/auth/not-installed", s, overrideEnv(h.ID(), "", filepath.Join(tmp, "setup", "home-none")), harness.AuthNotInstalled))
+	if w, ok := harness.As[harness.WorkbenchSetup](h); ok {
+		out = append(out, userInstallCell(w, h.ID(), filepath.Join(tmp, "setup", "home-user-install")))
+	}
 	return out
+}
+
+// userInstallCell: InstallUser then RemoveUser on an empty home both
+// succeed, and RemoveUser leaves no file InstallUser wrote.
+func userInstallCell(w harness.WorkbenchSetup, id harness.ID, home string) cell {
+	c := cell{id: "setup/workbench-user-install"}
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		c.status = err.Error()
+		return c
+	}
+	e := overrideEnv(id, "", home)
+	if err := w.InstallUser(e); err != nil {
+		c.status = "InstallUser: " + err.Error()
+		return c
+	}
+	if err := w.RemoveUser(e); err != nil {
+		c.status = "RemoveUser: " + err.Error()
+		return c
+	}
+	var left []string
+	if err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			left = append(left, p)
+		}
+		return err
+	}); err != nil {
+		c.status = err.Error()
+		return c
+	}
+	if len(left) > 0 {
+		c.status = "RemoveUser left " + left[0]
+		return c
+	}
+	c.status = statusPass
+	return c
 }
 
 func overrideEnv(id harness.ID, bin, home string) harness.Env {
