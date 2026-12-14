@@ -730,6 +730,47 @@ func TestTuneArgv_NeverWatchmanOrigin(t *testing.T) {
 	}
 }
 
+// TestTuneTurn_ModesMapToFlags: an edit and a regenerate of a Watchman goal
+// chat name their message on argv by id only (#3014 D8b, CHAT-04); an edit's
+// new text rides stdin as owner_text, a regenerate's prompt rides stdin with
+// no owner_text (it writes no owner row); a send adds neither flag.
+func TestTuneTurn_ModesMapToFlags(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	for _, c := range []struct {
+		mode, flag string
+		owner      bool
+	}{
+		{"", "", true},
+		{handlers.TuneModeSend, "", true},
+		{handlers.TuneModeEdit, "--edit 41", true},
+		{handlers.TuneModeRegenerate, "--regenerate 41", false},
+	} {
+		text := "the owner's private words"
+		cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K",
+			Text: text, Mode: c.mode, MessageID: 41})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		if strings.Contains(argv, "private") {
+			t.Fatalf("%s: argv carries the text: %q", c.mode, argv)
+		}
+		if c.flag != "" && !strings.HasSuffix(argv, " "+c.flag) {
+			t.Errorf("%s: argv %q lacks %q", c.mode, argv, c.flag)
+		}
+		if c.flag == "" && (strings.Contains(argv, "--edit") || strings.Contains(argv, "--regenerate")) {
+			t.Errorf("a send: argv %q", argv)
+		}
+		var q struct {
+			Prompt    string  `json:"prompt"`
+			OwnerText *string `json:"owner_text"`
+		}
+		if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text || (q.OwnerText != nil) != c.owner {
+			t.Errorf("%s: stdin %s (%v)", c.mode, stdin, err)
+		}
+	}
+}
+
 func TestBGAI02_TuneChildIsOwner(t *testing.T) {
 	g := newTuneRunnerRig(t)
 	t.Setenv(aiconsent.EnvOrigin, "background")

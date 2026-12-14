@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"watchtower/internal/chatstore"
@@ -34,6 +35,11 @@ type TuneProposal struct {
 type TuneFeed struct {
 	Feed      Feed
 	Proposals []TuneProposal
+	// Branches says this tower handles the chat as a tree: tune_turn's
+	// edit/regenerate modes and tune_branch_select (#3014 D6b). Only a
+	// Watchman goal chat sets it. An older tower already sent siblings
+	// {1,1} on every row, so siblings alone cannot tell the phone.
+	Branches bool
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -44,7 +50,8 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
 		var meta FeedConversation
 		var ok bool
-		for _, contextType := range chatstore.ComposedContextTypes {
+		var contextType string
+		for _, contextType = range chatstore.ComposedContextTypes {
 			var err error
 			if meta, _, ok, err = chatFeedConversationTx(ctx, tx, conv, contextType, now); err != nil {
 				return err
@@ -56,7 +63,11 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		if !ok {
 			return chatstore.ErrConversationGone
 		}
-		path, more, err := tuneWindowTx(ctx, tx, conv)
+		window := tuneWindowTx
+		if contextType == db.WatchmanGoalContextType {
+			window, out.Branches = goalWindowTx, true
+		}
+		path, more, err := window(ctx, tx, conv)
 		if err != nil {
 			return err
 		}
@@ -83,7 +94,8 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 }
 
 // tuneWindowTx is a Tune chat's newest PageSize messages, oldest first, and
-// whether older ones exist: a Tune chat is linear (each composed turn
+// whether older ones exist (a Watchman goal chat reads goalWindowTx): an
+// Inbox Tune chat is linear (each composed turn
 // appends its rows, no branches), so only the newest PageSize+1 ids are
 // read, never the whole tree.
 func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
@@ -110,6 +122,139 @@ func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool
 	}
 	slices.Reverse(b.nodes)
 	return b, more, nil
+}
+
+// goalWindowTx is a Watchman goal chat's window (#3014 D6b): the newest
+// PageSize messages of its effective path (db.ChatPathTx: the active branch,
+// plus the unlinked tail an older binary appended), oldest first, each with
+// its siblings — the children of its parent, a root's the chat's other
+// roots. A tail row has none: it reads as chained, not as a branch.
+func goalWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
+	p, err := db.ChatPathTx(ctx, tx, conv, 0)
+	if err != nil {
+		return chatBranch{}, false, err
+	}
+	b := chatBranch{siblings: map[int64]FeedSiblings{}}
+	if p.End == 0 {
+		return b, false, nil
+	}
+	if b.nodes, err = goalPathNodesTx(ctx, tx, conv, p); err != nil {
+		return chatBranch{}, false, err
+	}
+	more := len(b.nodes) > PageSize
+	if more {
+		b.nodes = b.nodes[:PageSize]
+	}
+	slices.Reverse(b.nodes)
+	byParent, err := goalSiblingsTx(ctx, tx, conv, b.nodes, p)
+	if err != nil {
+		return chatBranch{}, false, err
+	}
+	for _, n := range b.nodes {
+		sibs := []int64{n.id}
+		switch {
+		case n.parent.Valid:
+			sibs = byParent[n.parent.Int64]
+		case !p.Unlinked(n.id):
+			sibs = byParent[0]
+		}
+		if !slices.Contains(sibs, n.id) {
+			sibs = []int64{n.id}
+		}
+		sib := FeedSiblings{Index: slices.Index(sibs, n.id) + 1, Count: len(sibs)}
+		if len(sibs) > 1 {
+			sib.IDs = sibs
+		}
+		b.siblings[n.id] = sib
+	}
+	return b, more, nil
+}
+
+// goalPathNodesTx reads the newest PageSize+1 rows of a Watchman goal
+// chat's effective path p, newest first.
+func goalPathNodesTx(ctx context.Context, tx *sql.Tx, conv int64, p db.ChatPath) ([]chatNode, error) {
+	on, args := p.OnPathSQL()
+	//nolint:gosec // G202: on is OnPathSQL's fixed condition with placeholders
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.parent_id FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id DESC LIMIT ?`, append(append([]any{conv}, args...), PageSize+1)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var nodes []chatNode
+	for rows.Next() {
+		var n chatNode
+		if err := rows.Scan(&n.id, &n.parent); err != nil {
+			return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+		}
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+	}
+	return nodes, nil
+}
+
+// goalSiblingsTx is the children of every parent the path nodes name, by
+// parent id, in id order, in one read; key 0 holds the chat's roots outside
+// p's unlinked tail, read only when a node on the path is such a root.
+func goalSiblingsTx(ctx context.Context, tx *sql.Tx, conv int64, nodes []chatNode, p db.ChatPath) (map[int64][]int64, error) {
+	var parents []int64
+	roots := false
+	for _, n := range nodes {
+		switch {
+		case n.parent.Valid:
+			if !slices.Contains(parents, n.parent.Int64) {
+				parents = append(parents, n.parent.Int64)
+			}
+		case !p.Unlinked(n.id):
+			roots = true
+		}
+	}
+	out := map[int64][]int64{}
+	if len(parents) == 0 && !roots {
+		return out, nil
+	}
+	q, args := goalSiblingsSQL(conv, parents, roots)
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, parent int64
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+		}
+		if parent == 0 && p.Unlinked(id) {
+			continue
+		}
+		out[parent] = append(out[parent], id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+	}
+	return out, nil
+}
+
+// goalSiblingsSQL is goalSiblingsTx's read: the parents' children through
+// idx_chat_messages_parent (the unary + keeps the conversation index from
+// driving it: with a plain conversation_id = ? SQLite walks the whole chat,
+// TestGoalSiblingsSQL_UsesTheParentIndex), and with roots the chat's rows
+// with no parent, through the conversation index, in one UNION ALL.
+func goalSiblingsSQL(conv int64, parents []int64, roots bool) (string, []any) {
+	var parts []string
+	var args []any
+	if len(parents) > 0 {
+		in, ids := inList(parents)
+		parts = append(parts, `SELECT id, parent_id FROM chat_messages WHERE parent_id IN (`+in+`) AND +conversation_id = ?`)
+		args = append(ids, conv)
+	}
+	if roots {
+		parts = append(parts, `SELECT id, 0 FROM chat_messages WHERE conversation_id = ? AND parent_id IS NULL`)
+		args = append(args, conv)
+	}
+	return strings.Join(parts, " UNION ALL ") + " ORDER BY 1", args
 }
 
 // rememberOutcomesTx is each owner message's recorded remember outcome

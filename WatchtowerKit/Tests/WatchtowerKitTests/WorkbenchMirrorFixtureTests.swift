@@ -54,10 +54,13 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(SessionTimeline.sliceKind, .sessionTimeline)
     }
 
-    func testWorkbenchActionKindsAreFrozen() {
+    func testWorkbenchActionKindsAreFrozen() throws {
+        // Anchored at ask_answer, so a kind appended after the chat kinds
+        // (the Tune and Watchman ones) does not shift the slice.
+        let start = try XCTUnwrap(ActionKind.allCases.firstIndex(of: .askAnswer))
         XCTAssertEqual(
             // 28 kinds plus session_close
-            ActionKind.allCases.dropLast(15).suffix(29).map(\.rawValue),
+            ActionKind.allCases[start...].prefix(29).map(\.rawValue),
             [
                 "ask_answer", "board_target_status", "board_target_priority", "board_comment_add",
                 "board_comment_reply", "board_target_create", "session_start", "session_input",

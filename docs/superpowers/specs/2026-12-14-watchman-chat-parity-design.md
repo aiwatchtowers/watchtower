@@ -277,9 +277,12 @@ function: tower command `chat.select_branch` (Mac; `refuseMainChatTx` like `chat
 
 - Go: `tuneWindowTx` (`chatengine/tune_feed.go:89`) windows the active path instead of the newest ids and fills
   siblings with `chatBranchTx` instead of the hard-coded 1/1; `orchestrator.Feed` filters its messages to the active
-  path and gives each `MessageEntry` `Siblings` (`json:"siblings,omitempty"`). A new tower so tells the phone it can
-  branch: an old tower's feed has no `siblings`, and the phone then shows no Edit, Regenerate or switcher (an old
-  tower would ignore `mode` and run an edit as a new message).
+  path and gives each `MessageEntry` `Siblings` (`json:"siblings,omitempty"`). A new tower tells the phone it can
+  branch with an explicit flag: the `tune_feed` record carries `"branches": true` (`TuneFeedPayload.Branches`,
+  omitempty) only for a `watchman_goal` chat (`TestTuneFeed_BranchesOnlyOnTheWatchmanChat`). Sibling presence cannot
+  be the signal: released towers (v0.29.12 and later) already send `siblings {1,1}` on every Watchman row. Without
+  the flag the phone shows no Edit, Regenerate or switcher (an old tower would ignore `mode` and run an edit as a new
+  message). The console part is dropped by ask #2622.
 - Mac goal chat: `EmbeddedChatStore.loadMessages` reads a Watchman chat through `ChatTreeQueries.thread` (the main
   chat's tree read, siblings included); every other embedded chat keeps `fetchByConversation`.
 - Mac console: `OrchestratorFeedQueries.messages` reads the active path through the same tree read.
@@ -406,7 +409,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D3b replay | a branch select or a clear commits between the turn's compose and its start | the start sees the leaf off the anchor, refuses with `branch_moved` and writes nothing; the owner sends again | `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestQueryCompose_ConsoleLeafMovedBeforeStart`, `TestEmbeddedTurn_RefusesALeafOffTheComposedBranch` |
 | D3b Retry | a Retry of a failed or partial answer | the prompt walks from the rerun owner, so that answer is not replayed | `TestQueryCompose_WatchmanGoalRetryLeavesTheRerunAnswerOut`, `TestCompose_RetryWalksFromTheRerunOwner` (goal, console) |
 | D5b branch select | a turn is running | the leaf moves; the running reply keeps writing into its own row on the old branch | `TestSelectEmbeddedBranch_MidTurnKeepsTheRunningReply` |
-| D6b | old tower, new phone | no `siblings` in the feed → no Edit, Regenerate, switcher; no `models` → no pill | `InboxTuneSessionBranchTests.testOldTowerFeedHidesBranchControls`, `…testOldTowerFeedHasNoPill` |
+| D6b | old tower, new phone | no `branches` flag in the `tune_feed` record (old towers send `siblings {1,1}` too) → no Edit, Regenerate, switcher; no `models` → no pill | `InboxTuneSessionBranchTests.testOldTowerFeedHidesBranchControls`, `…testOldTowerFeedHasNoPill` |
 | D-M2 | stored provider no longer offered | that turn runs Auto, class logged; pill shows Auto | `TestQueryCompose_UnknownStoredProviderRunsAuto` |
 | D-M2 | the pinned provider fails (not signed in, quota) | the turn fails like a pinned work-chat turn, error on the reply with Retry; no silent fallback | `TestQueryCompose_PinnedPickHasNoFallback` |
 | D-M5 | hub stores the pick, then the spawn fails | the pick stays (it is the owner's choice), the turn shows its error | `TestTuneTurn_RoutingStoredBeforeSpawn` |

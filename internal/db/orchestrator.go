@@ -233,7 +233,7 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		// would chain it: tail_floor below then freezes every row with no
 		// parent as a root on purpose.
 		for _, conv := range convs {
-			if err := chainTailTx(ctx, tx, conv); err != nil {
+			if err := ChainChatTailTx(ctx, tx, conv); err != nil {
 				return err
 			}
 		}

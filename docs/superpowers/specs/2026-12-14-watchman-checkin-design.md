@@ -27,7 +27,7 @@ goal chat; the phone gets a push while the owner is away. The only new UI is one
 | D1 | Interval: project setting `checkin_every` = off / 1h / 2h / 3h / 4h / 6h, default 2h, set from the Mac's and the phone's Watchman settings | ask #2597 (and #2596) |
 | D2 | Nothing changed since the last report: one line «стоим, потому что X». (#2596 answered "stay silent"; #2597, answered later, chose the line — the later answer wins.) | ask #2597 |
 | D3 | Round the clock: the owner's `sleep_window` does not pause check-ins | ask #2597 (and #2596) |
-| D4 | Rights: everything the goal chat can do (all ten tools, the Mac's grants) — this includes answering session permission requests and changing the goal — with no per-check-in action cap | ask #2597 |
+| D4 | Rights: everything the goal chat can do — its tool row (`watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line`, each an always-ask proposal the owner confirms), the Mac's grants — with no per-check-in action cap. (An earlier draft said "ten tools, incl. answering permission requests"; that was wrong — the goal chat never had those. Corrected in Task 3's review.) | ask #2597 |
 | D5 | When a check-in needs the owner, it files an ask at once | ask #2596 (owner's note: «если в рамках этого тика нужен я — аск сразу же») |
 | D6 | Model = the goal chat's (no separate tier); ledger purpose `watchman.checkin` | ask #2597 summary (stated as the default; the owner answered without changing it) |
 | D7 | No report while background AI is paused; after the pause one report, no catch-up of missed ones | ask #2597 summary (same) |
@@ -96,8 +96,8 @@ created if the goal has none (the helper the Mac's goal chat uses).
   compose write the trigger row through `beginEmbedded` with `client_key = watchman:checkin:<goal>:<slot>` and the
   text «Плановая проверка» (stdin carries no owner text). `beginEmbedded` already links every row it inserts
   (`db.LinkChatRowTx`, #3014), so `TestChatMessageInserts_AllLink` holds with no new insert site.
-- The prompt adds a check-in section: the digest (§4), D2's rule, "act on what is stuck with your tools, then
-  report what you did", D5's rule (§5) and "at most ~8 lines".
+- The prompt adds a check-in section: the digest (§4), D2's rule, "with tools: file a proposal for what is stuck (the owner confirms it); without: say what should be done", then
+  "report what you did", D5's rule (§5) and "at most ~8 lines".
 - **The slot's rows.** The trigger row is found by its key (unique per conversation, migration 00194); the slot's
   reply is the assistant row with the trigger row's `turn_id`. Before spawning, `RunCheckin` looks: a reply with
   status done → return done without a turn (a crash between the reply and step 3); a trigger row without a done
@@ -105,11 +105,14 @@ created if the goal has none (the helper the Mac's goal chat uses).
   A done reply counts only when its `turn_id` is the trigger's; a sibling from an owner Regenerate does not finish
   the slot.
 - **A rerun never hides newer owner turns.** A rerun goes ahead only while the chat's active leaf is the trigger or
-  one of its unfinished replies. If the owner chatted after the failed reply, the rerun refuses with
+  one of its unfinished replies — any other row past them, a Watchman note included, makes it stale. If the owner chatted after the failed reply, the rerun refuses with
   `ErrCheckinStale` and the daemon skips the slot (next due = the interval); the next slot writes a fresh trigger on
   the current leaf.
 - **Owner Retry/Regenerate on a check-in reply** reruns that check-in: the anchor is the trigger, the turn gets the
-  check-in section again (digest re-read, same since), the reply's turn id is new. The same leaf rule applies; off
+  check-in section again (digest re-read; since = `checkin_at` when it is before the slot, else the slot minus the
+  interval floored at the handover — a rerun after a later report may repeat a few old lines), the reply's turn id is
+  new. The owner-ask fence is processed only by the daemon's run, so this path's prompt tells the model to ask in
+  plain text instead. The same leaf rule applies; off
   the leaf it is refused like any Regenerate off the branch.
 - `NotWatchmanNoteSQL` already drops `watchman:` keyed rows from the replay, so later turns never read the trigger
   as owner text; the reply (unkeyed) stays in the replay.

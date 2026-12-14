@@ -206,6 +206,7 @@ var composedChats = map[string]composedChat{
 // conversation t.ConversationID with turn id t.TurnID on the hub's
 // workspace, database and config, with its chat's tools (composedChats) bound
 // to the conversation's context when withTools is true. The text is never on it: it goes on stdin (CHAT-04).
+// An edit or a regenerate adds --edit or --regenerate with its message id.
 // An orchestrator turn is always the phone's (--turn-origin phone, never the
 // Mac's) with its send time and, when they were read, its grants.
 func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools bool) []string {
@@ -236,6 +237,14 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 	for _, id := range t.AttachmentIDs {
 		args = append(args, "--attachment", strconv.FormatInt(id, 10))
 	}
+	// An edit or a regenerate of a Watchman goal chat names its message by
+	// id only (#3014 D8b).
+	switch t.Mode {
+	case handlers.TuneModeEdit:
+		args = append(args, "--edit", strconv.FormatInt(t.MessageID, 10))
+	case handlers.TuneModeRegenerate:
+		args = append(args, "--regenerate", strconv.FormatInt(t.MessageID, 10))
+	}
 	return args
 }
 
@@ -253,10 +262,15 @@ func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
 		}
 	}
 	text := t.Text
+	ownerText := &text
+	if t.Mode == handlers.TuneModeRegenerate {
+		// A regenerate writes no owner row: its text is the prompt only.
+		ownerText = nil
+	}
 	stdin, err := json.Marshal(struct {
 		Prompt    string  `json:"prompt"`
 		OwnerText *string `json:"owner_text"`
-	}{Prompt: text, OwnerText: &text})
+	}{Prompt: text, OwnerText: ownerText})
 	if err != nil {
 		return nil, nil, err
 	}

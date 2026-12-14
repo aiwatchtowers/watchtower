@@ -50,6 +50,11 @@ var (
 	// replaces (an owner message for an edit, a reply for a regenerate) or
 	// is a Watchman note; nothing was written (stale_retry, #3014 D4b).
 	ErrNotOnBranch = errors.New("chatstore: the message is not on the chat's branch")
+	// ErrNoOwner: a regenerate's reply has no owner message above it (a
+	// reply at the root, its owner gone); it wraps ErrNotOnBranch, so the
+	// child still answers stale_retry, and the hub refuses it with its own
+	// sentence (#3014 M5).
+	ErrNoOwner = fmt.Errorf("chatstore: the reply answers no owner message: %w", ErrNotOnBranch)
 	// ErrEditEmpty: an edit with no text of a message with no files, and no
 	// new files: nothing to send (#3014 D4b); nothing is written.
 	ErrEditEmpty = errors.New("chatstore: an edit needs text or files")

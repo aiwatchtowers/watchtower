@@ -191,7 +191,8 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	// replyParent is the reply's parent in a Watchman chat's tree: the
 	// turn's owner row, a Retry's rerun owner; nil = the leaf.
 	var replyParent *int64
-	if s.checkinKey != "" {
+	switch {
+	case s.checkinKey != "":
 		trigger, err := checkinTriggerQ(ctx, tx, conv, s.checkinKey, turnID)
 		if err != nil {
 			return nil, err
@@ -203,100 +204,14 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			et.OwnerID = trigger
 		}
 		replyParent = &trigger
-	} else if ownerText != nil {
-		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
-			conv, *ownerText, now, turnID)
-		if err != nil {
-			return nil, fmt.Errorf("inserting the owner message: %w", err)
-		}
-		if et.OwnerID, err = res.LastInsertId(); err != nil {
+	case ownerText != nil:
+		if err := s.writeOwnerRowTx(tx, et, *ownerText, newTurn{form: form, target: target, ct: ct, console: console, now: now},
+			attachmentIDs, files); err != nil {
 			return nil, err
 		}
-		// A Watchman chat's owner row hangs under the leaf (#3014 D1b); an
-		// edit's under the edited message's parent, its sibling (D4b).
-		var ownerParent *int64
-		if form.EditOf != 0 {
-			ownerParent = &target.parent
-		}
-		if err := db.LinkChatRowTx(tx, conv, et.OwnerID, ownerParent); err != nil {
+	case goal || console:
+		if replyParent, err = s.rerunOwnerTx(ctx, tx, et, newTurn{form: form, target: target, ct: ct, console: console, goal: goal}); err != nil {
 			return nil, err
-		}
-		if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
-			return nil, err
-		}
-		et.Attachments = files
-		if form.EditOf != 0 {
-			// The edited message's files are sent again: the new owner row
-			// gets rows of its own naming the same stored files (the
-			// originals stay linked to the edited message), so its replay,
-			// a Retry and a regenerate send them too. This send keeps the
-			// precheck's order (precheckQueryFiles): the edited message's
-			// files, then the new ones in request order. A later replay
-			// reads the rows by id, the new files first (their pending
-			// rows are older than the copies).
-			resent, err := messageAttachmentsTx(tx, form.EditOf)
-			if err != nil {
-				return nil, err
-			}
-			if err := inheritAttachmentsTx(tx, conv, form.EditOf, et.OwnerID, now); err != nil {
-				return nil, err
-			}
-			et.Attachments = append(resent, files...)
-			if strings.TrimSpace(*ownerText) == "" && len(et.Attachments) == 0 {
-				return nil, ErrEditEmpty
-			}
-		}
-		if console {
-			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
-				return nil, err
-			}
-		}
-	} else if goal || console {
-		// A Retry resends the files of the owner message it reruns: the
-		// goal chat's newest reply's owner, the console turn's own; a
-		// regenerate the owner of the reply it replaces. Its reply hangs
-		// under that owner, a sibling of the reply it reruns.
-		var owner int64
-		switch {
-		case form.RegenerateOf != 0:
-			owner = target.owner
-			if console {
-				err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
-			}
-		case goal:
-			owner, err = goalRetryOwnerTx(ctx, tx, conv)
-		default:
-			owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
-		}
-		if err != nil {
-			return nil, err
-		}
-		if owner != 0 {
-			replyParent = &owner
-		}
-		if form.RegenerateOf != 0 {
-			// The replaced reply's own parent: its owner, or in a chat an
-			// older binary wrote, the reply a Retry's reply was chained
-			// under (00235), so the two replies stay siblings.
-			replyParent = &target.parent
-		}
-		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
-			return nil, err
-		}
-		if s.retryWithoutText {
-			// A check-in's rerun has no owner words to lose: its text is
-			// the trigger's.
-			key, err := checkinKeyOfQ(ctx, tx, conv, owner)
-			if err != nil {
-				return nil, err
-			}
-			// Refused before the commit, so the copied console turn row
-			// rolls back.
-			if key == "" {
-				if err := retryWithoutTextTx(tx, owner, len(et.Attachments)); err != nil {
-					return nil, err
-				}
-			}
 		}
 	}
 	var swept []string
@@ -328,6 +243,125 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		removeOrphanConversationDirs(ctx, s.db, filesRoot(ctx, s.db))
 	}
 	return et, nil
+}
+
+// newTurn is what beginEmbedded settled before its writes: the turn's form
+// and its checked target, the console turn and the chat's kind.
+type newTurn struct {
+	form          TurnForm
+	target        formTarget
+	ct            *consoleTurn
+	console, goal bool
+	now           float64
+}
+
+// writeOwnerRowTx writes a turn's owner row (text, its files) into et.
+func (s *Store) writeOwnerRowTx(tx *sql.Tx, et *EmbeddedTurn, ownerText string, t newTurn,
+	attachmentIDs []int64, files []chat.Attachment) error {
+	conv, turnID, now, form, target, console, ct := et.conv, et.turnID, t.now, t.form, t.target, t.console, t.ct
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
+		conv, ownerText, now, turnID)
+	if err != nil {
+		return fmt.Errorf("inserting the owner message: %w", err)
+	}
+	if et.OwnerID, err = res.LastInsertId(); err != nil {
+		return err
+	}
+	// A Watchman chat's owner row hangs under the leaf (#3014 D1b); an
+	// edit's under the edited message's parent, its sibling (D4b).
+	var ownerParent *int64
+	if form.EditOf != 0 {
+		ownerParent = &target.parent
+	}
+	if err := db.LinkChatRowTx(tx, conv, et.OwnerID, ownerParent); err != nil {
+		return err
+	}
+	if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
+		return err
+	}
+	et.Attachments = files
+	if form.EditOf != 0 {
+		// The edited message's files are sent again: the new owner row
+		// gets rows of its own naming the same stored files (the
+		// originals stay linked to the edited message), so its replay,
+		// a Retry and a regenerate send them too. This send keeps the
+		// precheck's order (precheckQueryFiles): the edited message's
+		// files, then the new ones in request order. A later replay
+		// reads the rows by id, the new files first (their pending
+		// rows are older than the copies).
+		resent, err := messageAttachmentsTx(tx, form.EditOf)
+		if err != nil {
+			return err
+		}
+		if err := inheritAttachmentsTx(tx, conv, form.EditOf, et.OwnerID, now); err != nil {
+			return err
+		}
+		et.Attachments = append(resent, files...)
+		if strings.TrimSpace(ownerText) == "" && len(et.Attachments) == 0 {
+			return ErrEditEmpty
+		}
+	}
+	if console {
+		if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rerunOwnerTx is a Retry's or a regenerate's rerun owner: its files go into
+// et, and the reply's parent it answers (nil = the leaf).
+func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, t newTurn) (*int64, error) {
+	conv, turnID, form, target, console, goal, ct := et.conv, et.turnID, t.form, t.target, t.console, t.goal, t.ct
+	var replyParent *int64
+	var err error
+	// A Retry resends the files of the owner message it reruns: the
+	// goal chat's newest reply's owner, the console turn's own; a
+	// regenerate the owner of the reply it replaces. Its reply hangs
+	// under that owner, a sibling of the reply it reruns.
+	var owner int64
+	switch {
+	case form.RegenerateOf != 0:
+		owner = target.owner
+		if console {
+			err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
+		}
+	case goal:
+		owner, err = goalRetryOwnerTx(ctx, tx, conv)
+	default:
+		owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
+	}
+	if err != nil {
+		return nil, err
+	}
+	if owner != 0 {
+		replyParent = &owner
+	}
+	if form.RegenerateOf != 0 {
+		// The replaced reply's own parent: its owner, or in a chat an
+		// older binary wrote, the reply a Retry's reply was chained
+		// under (00235), so the two replies stay siblings.
+		replyParent = &target.parent
+	}
+	if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
+		return nil, err
+	}
+	if s.retryWithoutText {
+		// A check-in's rerun has no owner words to lose: its text is the
+		// trigger's.
+		key, err := checkinKeyOfQ(ctx, tx, conv, owner)
+		if err != nil {
+			return nil, err
+		}
+		// Refused before the commit, so the copied console turn row
+		// rolls back.
+		if key == "" {
+			if err := retryWithoutTextTx(tx, owner, len(et.Attachments)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return replyParent, nil
 }
 
 // removeOrphanConversationDirs removes every <root>/conversations/<id>
@@ -680,6 +714,24 @@ func pathRowsTx(ctx context.Context, tx db.Querier, conv, from, upTo int64) ([]p
 	return out, rows.Err()
 }
 
+// ReplyOwner is the owner message reply answers: the nearest owner row
+// (role 'user', no Watchman note) above it on its own path, whichever
+// branch shows; 0 when none is (its owner gone, a reply at the root). A
+// regenerate's resend reads it, since a regenerate writes no owner row and
+// its reply may sit under an older reply (a legacy Retry, #3014).
+func ReplyOwner(ctx context.Context, d *db.DB, conv, reply int64) (int64, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, fmt.Errorf("reading a reply's owner: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := pathRowsTx(ctx, tx, conv, reply, reply)
+	if err != nil || len(rows) == 0 || rows[0].id != reply {
+		return 0, err
+	}
+	return ownerAbove(rows), nil
+}
+
 // ownerAbove is the nearest owner message (role 'user', no note) above the
 // first of rows (pathRowsTx's order); 0 when there is none. A check-in's
 // trigger counts as one (#3048 §3): a Retry or a Regenerate of a check-in's
@@ -745,7 +797,7 @@ func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, co
 		return t, nil
 	}
 	if t.owner = ownerAbove(rows); t.owner == 0 {
-		return none, ErrNotOnBranch
+		return none, ErrNoOwner
 	}
 	t.from = t.owner
 	if console {
