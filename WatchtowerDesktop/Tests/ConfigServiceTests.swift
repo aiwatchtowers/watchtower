@@ -1310,6 +1310,55 @@ struct ConfigServiceTests {
         #expect(saved?["workbench"] == nil, "the Claude default writes nothing on a fresh config")
     }
 
+    /// `!!binary` is decoded as UTF-8 text, as Go does; bytes that are no
+    /// UTF-8 text are an unknown id, refused, never the primary agent (#2850).
+    @Test("Default agent as binary reads its UTF-8 text; invalid UTF-8 stays unknown")
+    func testDefaultAgentBinaryValue() throws {
+        let path = makeTempConfig("workbench:\n  default_agent: !!binary Y29kZXg=")
+        for agent in [ConfigService(configPath: path).workbenchDefaultAgent, ConfigService.readWorkbenchDefaultAgent(configPath: path)] {
+            #expect(agent == .codex)
+        }
+        let bad = makeTempConfig("workbench:\n  default_agent: !!binary //79")
+        for agent in [ConfigService(configPath: bad).workbenchDefaultAgent, ConfigService.readWorkbenchDefaultAgent(configPath: bad)] {
+            #expect(!agent.isKnown)
+            #expect(agent != .primary)
+        }
+    }
+
+    /// A save that did not edit the default agent leaves its node on disk
+    /// byte for byte — Go and Yams read `yes` or `!!binary` differently, so a
+    /// rewrite would change the agent Go starts — and keeps a value another
+    /// writer (`watchtower config set`, onboarding) put there since the load.
+    /// An edited value is written (#2850).
+    @Test("An unrelated save keeps the default agent's node; an edit writes it")
+    func testUnrelatedSaveKeepsDefaultAgentNode() throws {
+        for raw in ["yes", "3", "!!binary Y29kZXg=", "\"codex\"", "'gemini' # a comment"] {
+            let path = makeTempConfig("workbench:\n  default_agent: \(raw)\n  other_key: kept\nsync:\n  workers: 1\n")
+            let svc = ConfigService(configPath: path)
+            svc.syncWorkers = 2
+            try svc.save()
+            let text = try String(contentsOfFile: path, encoding: .utf8)
+            #expect(text.contains("  default_agent: \(raw)\n"), "\(raw): \(text)")
+            let saved = try Yams.load(yaml: text) as? [String: Any]
+            #expect((saved?["sync"] as? [String: Any])?["workers"] as? Int == 2, "\(raw)")
+            #expect((saved?["workbench"] as? [String: Any])?["other_key"] as? String == "kept", "\(raw)")
+        }
+
+        let path = makeTempConfig("workbench:\n  default_agent: yes\n")
+        let svc = ConfigService(configPath: path)
+        try "workbench:\n  default_agent: gemini\n".write(toFile: path, atomically: true, encoding: .utf8)
+        svc.syncWorkers = 2
+        try svc.save()
+        var text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(text.contains("  default_agent: gemini\n"), "another writer's value since the load is kept: \(text)")
+        #expect(svc.workbenchDefaultAgent.rawValue == "gemini", "the model adopts what is on disk")
+
+        svc.workbenchDefaultAgent = .claude
+        try svc.save()
+        text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(text.contains("  default_agent: claude\n"), "an edited value is written: \(text)")
+    }
+
     /// `privacy.purge_revoked_data` (board #601) is tri-state: absent stays
     /// absent on Save (the default applies), a set value round-trips
     /// and the section's other keys are kept.

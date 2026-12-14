@@ -55,6 +55,10 @@ final class ConfigService {
     /// wrong-case one) refuses the start, naming the id, and is never read as
     /// another agent. Go twin: `sessionstart.startAgent` and `harness.Resolve`.
     var workbenchDefaultAgent: AgentKind = .primary
+    /// `workbenchDefaultAgent` as last read from disk: Save writes the key
+    /// only when the owner changed it since (`applyWorkbenchSection`).
+    @ObservationIgnored private var loadedWorkbenchDefaultAgent: AgentKind = .primary
+    private var defaultAgentEdited: Bool { workbenchDefaultAgent != loadedWorkbenchDefaultAgent }
     var calendarEnabled: Bool = true
     /// Mirrors Go's `DefaultCalendarSyncDaysAhead` (internal/config/defaults.go).
     /// `save()` always writes `calendar.sync_days_ahead`, so a Swift default
@@ -523,6 +527,7 @@ final class ConfigService {
         claudePath = yaml["claude_path"] as? String
         codexPath = yaml["codex_path"] as? String
         workbenchDefaultAgent = Self.agent(fromYAML: yaml)
+        loadedWorkbenchDefaultAgent = workbenchDefaultAgent
     }
 
     private func resetProviderOperations() {
@@ -655,17 +660,23 @@ final class ConfigService {
     /// null or empty is the primary agent (Go's `harness.DefaultID`); an id
     /// no session row has stays that unknown kind, refused where it would
     /// start (spec P1, Go's `harness.ErrUnknown`), never read as another
-    /// agent. A number or a boolean is the string Go's config decoding
-    /// (viper's weakly typed unmarshal) makes of it — `3` → "3", `true` →
-    /// "1" — so it is unknown too, never the primary agent.
+    /// agent. A value that is no plain string reads through `goString`.
     nonisolated private static func agent(fromYAML yaml: [String: Any]) -> AgentKind {
         guard let workbench = yaml["workbench"] as? [String: Any],
               let raw = workbench["default_agent"].flatMap(goString), !raw.isEmpty else { return .primary }
         return AgentKind(registryID: raw)
     }
 
-    /// A YAML scalar as Go's weakly typed decode into a string reads it; nil
-    /// for null. Any other shape keeps its description: unknown, refused.
+    /// A non-string scalar as text, approximating viper's weakly typed
+    /// decode (`3` → "3", `true` → "1", `3.5` → "3.5") so the refusal names
+    /// roughly the value Go refuses; nil for null. Only an approximation, for
+    /// the refusal message: Yams reads YAML 1.1 (`yes`/`on` are booleans,
+    /// here "1") where Go's YAML 1.2 decoder reads the string "yes", and
+    /// other tags may name the value differently from Go. Any such value is
+    /// an id no row has either way, refused, never the primary agent — and
+    /// it is never written back (`applyWorkbenchSection`). `!!binary` is its
+    /// bytes as UTF-8 text, as Go decodes it; bytes that are no UTF-8 text
+    /// read as "binary <base64>", an unknown id, refused.
     nonisolated private static func goString(_ value: Any) -> String? {
         switch value {
         case let s as String: return s
@@ -674,14 +685,25 @@ final class ConfigService {
         case let i as Int: return String(i)
         case let d as Double:
             return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : String(d)
+        case let data as Data:
+            if let text = String(data: data, encoding: .utf8) { return text }
+            return "binary " + data.base64EncodedString()
         default: return String(describing: value)
         }
     }
 
-    /// `workbench.default_agent`: Claude Code, the default, is written only
-    /// over a value already on disk, so a fresh config gains no section.
+    /// `workbench.default_agent`, written only when the owner edited it here
+    /// since the load (`defaultAgentEdited`). Its writers are this Save, Go's
+    /// `watchtower config set workbench.default_agent` and onboarding (which
+    /// runs that command); the last writer wins only for an edited value: an
+    /// unedited one keeps what the file holds when Save re-reads it under the
+    /// lock, its node byte for byte (`dumpKeepingDefaultAgent`) — Yams reads
+    /// `yes` or `!!binary` otherwise than Go, so writing back what it read
+    /// would change the agent Go starts. Claude Code, the default, is written
+    /// only over a value already on disk, so a fresh config gains no section.
     /// Other `workbench` keys are kept.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) {
+        guard defaultAgentEdited else { return }
         var workbench = (yaml["workbench"] as? [String: Any]) ?? [:]
         if workbenchDefaultAgent == .primary, workbench["default_agent"] == nil { return }
         workbench["default_agent"] = workbenchDefaultAgent.rawValue
@@ -776,24 +798,105 @@ final class ConfigService {
     /// fallback only when the file is gone, without `ai.background_runs`. A file that exists but cannot be
     /// read or parsed throws `ConfigUnreadableError` and is not written: a
     /// snapshot would drop the keys only the file holds.
-    private func writeLocked(_ change: (inout [String: Any]) throws -> Void) throws -> [String: Any] {
+    /// `keepingDefaultAgentNode` (every writer but a Save that edited it):
+    /// `workbench.default_agent` is written as the re-read file's text of
+    /// it, byte for byte (`dumpKeepingDefaultAgent`).
+    private func writeLocked(
+        keepingDefaultAgentNode: Bool = true, _ change: (inout [String: Any]) throws -> Void
+    ) throws -> [String: Any] {
         var written: [String: Any] = [:]
         try fileAccess.withLock(configPath) { token in
-            var yaml = try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML)
+            let source = try lockedTextOnDisk()
+            var yaml = try source.map(Self.parseLocked) ?? Self.withoutBackgroundRuns(rawYAML)
             try change(&yaml)
-            try fileAccess.writeConfigFile(try Yams.dump(object: yaml, allowUnicode: true), configPath, token)
+            let text = if keepingDefaultAgentNode, let source {
+                try Self.dumpKeepingDefaultAgent(yaml, source: source)
+            } else {
+                try Yams.dump(object: yaml, allowUnicode: true)
+            }
+            try fileAccess.writeConfigFile(text, configPath, token)
             written = yaml
         }
         return written
+    }
+
+    /// `yaml` dumped with `workbench.default_agent` as `source` spells it:
+    /// a dump of the dictionary re-renders every value, which loses a tag
+    /// (`!!binary`) and turns a YAML 1.1 boolean (`yes`) into `true` — Go's
+    /// decoder reads both otherwise than before. The value's text runs from
+    /// its node's start to the end of its line, plus the lines indented
+    /// deeper than its key (a block or multi-line scalar). The result must
+    /// parse to the same `default_agent` node and the same rest; when it
+    /// does not (a flow mapping, an alias), the plain dump is written.
+    nonisolated private static func dumpKeepingDefaultAgent(_ yaml: [String: Any], source: String) throws -> String {
+        let plain = try Yams.dump(object: yaml, allowUnicode: true)
+        guard var workbench = yaml["workbench"] as? [String: Any], workbench["default_agent"] != nil,
+              case let .mapping(onDisk)? = (try? Yams.compose(yaml: source))?["workbench"],
+              let pair = onDisk.first(where: { $0.key.string == "default_agent" }),
+              let valueText = sourceText(of: pair, in: source) else { return plain }
+        let sentinel = "watchtower-default-agent-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var marked = yaml
+        workbench["default_agent"] = sentinel
+        marked["workbench"] = workbench
+        let dumped = try Yams.dump(object: marked, allowUnicode: true)
+        let parts = dumped.components(separatedBy: sentinel)
+        guard parts.count == 2 else { return plain }
+        let spliced = parts[0] + valueText + parts[1]
+        guard (try? Yams.compose(yaml: spliced))?["workbench"]?["default_agent"] == pair.value,
+              let reread = try? Yams.load(yaml: spliced) as? [String: Any],
+              try sortedDump(withoutDefaultAgent(reread)) == sortedDump(withoutDefaultAgent(yaml)) else {
+            NSLog("ConfigService: workbench.default_agent could not be kept as written; saved as read")
+            return plain
+        }
+        return spliced
+    }
+
+    /// The text of `pair`'s value in `source`; nil when the marks fall
+    /// outside it.
+    nonisolated private static func sourceText(of pair: (key: Node, value: Node), in source: String) -> String? {
+        guard let keyMark = pair.key.mark, let valueMark = pair.value.mark else { return nil }
+        let lines = source.components(separatedBy: "\n")
+        guard valueMark.line >= 1, valueMark.line <= lines.count else { return nil }
+        let first = Array(lines[valueMark.line - 1].unicodeScalars)
+        guard valueMark.column >= 1, valueMark.column - 1 <= first.count else { return nil }
+        var text = [String(String.UnicodeScalarView(first[(valueMark.column - 1)...]))]
+        var continuation: [String] = []
+        for line in lines[valueMark.line...] {
+            let blank = line.allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
+            guard blank || line.prefix(while: { $0 == " " }).count >= keyMark.column else { break }
+            continuation.append(line)
+        }
+        while let last = continuation.last, last.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+            continuation.removeLast()
+        }
+        text += continuation
+        return text.joined(separator: "\n")
+    }
+
+    nonisolated private static func withoutDefaultAgent(_ yaml: [String: Any]) -> [String: Any] {
+        guard var workbench = yaml["workbench"] as? [String: Any] else { return yaml }
+        var copy = yaml
+        workbench.removeValue(forKey: "default_agent")
+        copy["workbench"] = workbench
+        return copy
+    }
+
+    nonisolated private static func sortedDump(_ yaml: [String: Any]) throws -> String {
+        try Yams.dump(object: yaml, allowUnicode: true, sortKeys: true)
     }
 
     func save() throws {
         providerConnection.invalidate()
         providerHealth.invalidate()
         var purgeChanged = false
-        let yaml = try writeLocked { yaml in
+        let keepDefaultAgent = !defaultAgentEdited
+        let yaml = try writeLocked(keepingDefaultAgentNode: keepDefaultAgent) { yaml in
             purgeChanged = try applySettings(to: &yaml)
         }
+        // An unedited default agent shows what the file holds now (another
+        // writer's value since the load included).
+        if keepDefaultAgent { workbenchDefaultAgent = Self.agent(fromYAML: yaml) }
+        loadedWorkbenchDefaultAgent = workbenchDefaultAgent
         routingApplication.saved()
 
         rawYAML = yaml
@@ -906,7 +1009,8 @@ final class ConfigService {
         "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
         "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
-        "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider"
+        "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",
+        "loadedWorkbenchDefaultAgent"
     ]
 
     /// Every settings field (the stored properties, by reflection, so a new
@@ -966,9 +1070,9 @@ final class ConfigService {
         return yaml
     }
 
-    /// The file as `writeLocked` re-reads it: nil when there is no file; an
-    /// unreadable or unparsable file throws.
-    private func lockedYAMLOnDisk() throws -> [String: Any]? {
+    /// The file's text as `writeLocked` re-reads it: nil when there is no
+    /// file; an unreadable file throws.
+    private func lockedTextOnDisk() throws -> String? {
         let data: Data?
         do { data = try fileAccess.read(configPath) } catch {
             throw ConfigUnreadableError(reason: error.localizedDescription)
@@ -977,6 +1081,11 @@ final class ConfigService {
         guard let str = String(data: data, encoding: .utf8) else {
             throw ConfigUnreadableError(reason: "not UTF-8 text")
         }
+        return str
+    }
+
+    /// `lockedTextOnDisk`'s text as a mapping; an unparsable one throws.
+    private static func parseLocked(_ str: String) throws -> [String: Any] {
         let loaded: Any?
         do { loaded = try Yams.load(yaml: str) } catch {
             throw ConfigUnreadableError(reason: "invalid YAML")
