@@ -258,19 +258,19 @@ func sweepStalePendingTx(tx *sql.Tx, conv int64, cutoff float64) ([]string, erro
 	if err != nil {
 		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
 	}
+	defer func() { _ = rows.Close() }()
 	var paths []string
 	for rows.Next() {
 		var p string
 		if err := rows.Scan(&p); err != nil {
-			_ = rows.Close()
 			return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
 		}
 		paths = append(paths, p)
 	}
-	if err := rows.Close(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
 	}
 	if len(paths) == 0 {
