@@ -494,6 +494,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench git fetch":              true,
 	"workbench git status":             true,
 	"workbench git switch":             true,
+	"workbench hook":                   true, // the generic hook: the same output as the per-verb hook commands above
 	"workbench launch-args":            true,
 	"workbench list":                   true,
 	"workbench merge":                  true, // folder paths and names, counts
