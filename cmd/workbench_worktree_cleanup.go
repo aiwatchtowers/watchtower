@@ -159,7 +159,9 @@ func runWorkbenchWorktreeCleanup(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	_, database, err := openJiraCmdDB()
+	// A read opens the existing database read-only; only a write opens it
+	// read-write. Neither creates nor migrates it.
+	database, err := openCleanupDB(w.flag != "")
 	if err != nil {
 		return err
 	}
@@ -240,7 +242,8 @@ func worktreeCleanupWriteOf(cmd *cobra.Command, f worktreeCleanupFlags) (worktre
 		if w.flag == "on" {
 			raw = f.on
 		}
-		k, ok := cacheKindFolded(strings.TrimSpace(raw))
+		raw = strings.TrimSpace(raw)
+		k, ok := canonicalCacheKind(raw)
 		if !ok {
 			return w, usageError("--%s %q is not a cache kind: one of %s", w.flag, raw, strings.Join(cacheKindNames(), ", "))
 		}
@@ -276,11 +279,11 @@ func applyWorktreeCleanupWrite(ctx context.Context, database *db.DB, deps sessio
 	return nil, nil
 }
 
-// cacheKindFolded is the cache kind named name, ASCII case ignored (the
+// canonicalCacheKind is the cache kind named name, ASCII case ignored (the
 // stored path column compares without case), with its canonical name.
-func cacheKindFolded(name string) (sessioncleanup.CacheKind, bool) {
+func canonicalCacheKind(name string) (sessioncleanup.CacheKind, bool) {
 	for _, k := range sessioncleanup.CacheKinds() {
-		if asciiEqualFold(k.Name, name) {
+		if sessioncleanup.SameCacheFolderPath(k.Name, name) {
 			return k, true
 		}
 	}
@@ -293,26 +296,6 @@ func cacheKindNames() []string {
 		out = append(out, k.Name)
 	}
 	return out
-}
-
-// asciiEqualFold is a == b with ASCII letters compared without case, every
-// other byte exactly (SQLite's NOCASE).
-func asciiEqualFold(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	lower := func(c byte) byte {
-		if 'A' <= c && c <= 'Z' {
-			return c + 'a' - 'A'
-		}
-		return c
-	}
-	for i := 0; i < len(a); i++ {
-		if lower(a[i]) != lower(b[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // worktreeCleanupStateOf is the screen's state: the mode, the detected
@@ -346,7 +329,7 @@ func worktreeCleanupStateOf(ctx context.Context, git sessioncleanup.GitRunner, i
 		case r.State == db.CacheFolderAdded:
 			added = append(added, r)
 		case r.State == db.CacheFolderOff:
-			if k, ok := cacheKindFolded(r.Path); ok {
+			if k, ok := canonicalCacheKind(r.Path); ok {
 				off[k.Name] = true
 			} else {
 				offUnknown = append(offUnknown, r)

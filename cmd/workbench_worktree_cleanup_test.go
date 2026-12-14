@@ -452,3 +452,43 @@ func TestWorktreeCleanupCmd_UnknownWorkbenchIsExit1(t *testing.T) {
 	_, _, err := runWorktreeCleanup(t, 999, "--json")
 	require.ErrorIs(t, err, db.ErrWorkbenchNotFound)
 }
+
+// TestWorktreeCleanupCmd_AddRefusesAKindNameInAnyCase: a kind's name is
+// refused whatever its ASCII case (the rows compare NOCASE, so a stored
+// "Target" would drop a later --off target), and --off target then works.
+func TestWorktreeCleanupCmd_AddRefusesAKindNameInAnyCase(t *testing.T) {
+	f := newCleanupFixture(t)
+	f.commitAt(f.repo, ".gitignore")
+	for _, raw := range []string{"Target", "Node_Modules"} {
+		s := worktreeCleanupState(t, f.wb, "--add", raw)
+		require.NotNil(t, s.Refused, raw)
+		assert.Equal(t, sessioncleanup.RefusalAlreadyDetected, s.Refused.Code, raw)
+	}
+	assert.Empty(t, storedSettings(t, f.database, f.wb).Rows)
+
+	worktreeCleanupState(t, f.wb, "--off", "target")
+	rows := storedSettings(t, f.database, f.wb).Rows
+	require.Len(t, rows, 1)
+	assert.Equal(t, "target", rows[0].Path)
+	assert.Equal(t, db.CacheFolderOff, rows[0].State)
+}
+
+// TestWorktreeCleanupCmd_ReadNeverCreatesTheDatabase: a read (and --disk)
+// against a missing database fails without creating the file.
+func TestWorktreeCleanupCmd_ReadNeverCreatesTheDatabase(t *testing.T) {
+	f := newCleanupFixture(t)
+	cfg, err := loadWorkbenchCLIConfig()
+	require.NoError(t, err)
+	dbPath := cfg.DBPath()
+	require.NoError(t, f.database.Close())
+	require.NoError(t, os.Remove(dbPath))
+	for _, extra := range []string{"-wal", "-shm"} {
+		_ = os.Remove(dbPath + extra)
+	}
+	for _, args := range [][]string{nil, {"--disk"}, {"--mode", "leave"}} {
+		_, _, err := runWorktreeCleanup(t, f.wb, args...)
+		require.Error(t, err, args)
+		_, statErr := os.Stat(dbPath)
+		assert.True(t, os.IsNotExist(statErr), "%v created %s", args, dbPath)
+	}
+}
