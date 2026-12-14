@@ -126,6 +126,27 @@ public final class ChatAttachmentTray {
         setNotice(Self.expiredLine)
     }
 
+    /// A paste (or an Inbox card) as a file: written to a private temp folder (`attach` takes a path, spec §5.2),
+    /// attached, then removed (the engine keeps its own copy). Whether the engine took it; throws when the temp file
+    /// could not be written (the caller's line says so). The main chat and the Mac's Watchman chat share it.
+    public func attachPasted(_ data: Data, name: String) async throws -> Bool {
+        let fileManager = FileManager.default
+        let dir = fileManager.temporaryDirectory.appendingPathComponent("wt-chat-paste-\(UUID().uuidString)")
+        let file = dir.appendingPathComponent(name.isEmpty ? "pasted.txt" : name)
+        defer { try? fileManager.removeItem(at: dir) }
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try data.write(to: file, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let before = attachments.count
+        await attach(.path(file.path))
+        return attachments.count > before
+    }
+
+    /// The line of a paste whose temp file could not be written.
+    public static func pasteFailedLine(_ error: any Error) -> String {
+        "Couldn't attach the pasted text: \(error.localizedDescription)"
+    }
+
     /// Waits for the files dropped or pasted just before Send: they go with it. A refused one leaves its reason,
     /// which stays after the message went.
     public func waitForImports() async -> String? {

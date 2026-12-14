@@ -86,6 +86,27 @@ final class ChatAttachmentTrayTests: XCTestCase {
         XCTAssertNil(tray.notice)
     }
 
+    /// A paste becomes a temp file the engine copies, removed once attached.
+    func testAttachPastedWritesATempFileAndRemovesIt() async throws {
+        client.respond { _ in .applied(.attachment(id: 41)) }
+        let taken = try await tray.attachPasted(Data("notes".utf8), name: "pasted.md")
+        XCTAssertTrue(taken)
+        XCTAssertEqual(tray.attachments.map(\.name), ["pasted.md"])
+        guard case let .attach(conversationID: 7, source: .path(path))? = client.ops.first else {
+            return XCTFail("attached by path: \(client.ops)")
+        }
+        XCTAssertEqual(URL(fileURLWithPath: path).lastPathComponent, "pasted.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path), "the temp file is removed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: URL(fileURLWithPath: path).deletingLastPathComponent().path))
+    }
+
+    func testAttachPastedRefusedReportsNotTaken() async throws {
+        client.respond { _ in .refused(code: "invalid", message: "Too big.") }
+        let taken = try await tray.attachPasted(Data("x".utf8), name: "")
+        XCTAssertFalse(taken)
+        XCTAssertEqual(tray.notice?.hasPrefix("pasted.txt: "), true, "an unnamed paste is pasted.txt")
+    }
+
     func testSendWaitsForImportsAndGetsTheRefusal() async {
         let gate = Gate()
         client.respond { _ in
