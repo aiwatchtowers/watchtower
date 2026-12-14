@@ -426,17 +426,22 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
 
 **Files:**
 - Modify: `TuneChatClient.swift` (`.edit`, `.regenerate` with `mode`/`message_id`; `.branchSelect` →
-  `tune_branch_select`), `InboxTuneSession.swift` (edit, regenerate, switcher for Watchman when the feed carries
-  `siblings`), `WatchmanSegmentView.swift` / `WatchmanChatClient.swift` (console bubble context menu, `ChatBranchSwitcher`)
+  `tune_branch_select`), `InboxTuneSession.swift` (edit, regenerate, switcher for Watchman only when the
+  `tune_feed` record carries `"branches": true`; never on sibling presence, which old towers send as `{1,1}`), `WatchmanSegmentView.swift` / `WatchmanChatClient.swift` (console bubble context menu, `ChatBranchSwitcher`)
 - Tests: `TuneChatClientBranchTests`, `InboxTuneSessionBranchTests`, `WatchmanChatClientBranchTests`;
   check `InboxTuneSheetTests.testCopyAndArtifactsWork` (turn around only a Watchman "no edit" assertion)
 
 **Interfaces:**
-- Consumes: Task 6 (hub fields and action, feed `siblings`), Task 10 (`public ChatBranchSwitcher`).
+- Consumes: Task 6 (hub fields and action, feed `siblings`, the record's `branches` flag), Task 10
+  (`public ChatBranchSwitcher`).
+- Fixture: add a `tune_branch_select` case to `WatchtowerKit/Tests/Fixtures/chat/tune.json` (with its phone params
+  type in `TuneWire.swift` and `TuneWireTests`' kind set), and remove the `tune_branch_select` exception in
+  `TestTuneKinds_MatchTheKitFixture` (`internal/hub/actions/handlers/tune_test.go`), so it cannot outlive this task.
 
 - [ ] **Step 1: Failing tests** — `TuneChatClientBranchTests.testEditSendsModeAndMessageID`,
   `.testRegenerateSendsMode`, `.testBranchSelectUsesTuneBranchSelect`,
-  `InboxTuneSessionBranchTests.testWatchmanFeedWithSiblingsShowsControls`, `.testOldTowerFeedHidesBranchControls`,
+  `InboxTuneSessionBranchTests.testWatchmanFeedWithBranchesShowsControls`, `.testOldTowerFeedHidesBranchControls`
+  (a feed with `siblings {1,1}` and no `branches` hides them),
   `.testInboxTuneStaysWithoutEdit`, `WatchmanChatClientBranchTests.testConsoleEditGoesByConversationID`,
   `WatchmanChatClientBranchTests.testOutboxResendKeepsModeMessageAndKey` (an edit and a regenerate queued offline are
   stored with `mode`, `message_id` and their idempotency key, and the resend sends the same three).

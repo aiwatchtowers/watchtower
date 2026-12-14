@@ -138,10 +138,11 @@ func chainUnlinkedTx(tx *sql.Tx, conv int64, t chatTree) (int64, error) {
 	return last, nil
 }
 
-// chainTailTx chains conv's unlinked tail (chatTreeTx) into the tree and
+// ChainChatTailTx chains conv's unlinked tail (chatTreeTx) into the tree and
 // moves the leaf to its newest row, as LinkChatRowTx does before a link. No
-// tail: nothing changes.
-func chainTailTx(ctx context.Context, tx *sql.Tx, conv int64) error {
+// tail: nothing changes. The console's Clear and a goal chat's branch select
+// (chatstore.SelectEmbeddedBranch) run it before they read the tree.
+func ChainChatTailTx(ctx context.Context, tx *sql.Tx, conv int64) error {
 	t, err := chatTreeTx(ctx, tx, conv, 0)
 	if err != nil || t.tailEnd == 0 {
 		return err
@@ -223,6 +224,13 @@ func (p ChatPath) Anchor() ChatAnchor {
 		return ChatAnchor{Row: p.End}
 	}
 	return ChatAnchor{Row: p.End, Base: p.chain, First: p.tailFirst}
+}
+
+// Unlinked says whether row id is in the unlinked tail p ends in: a row with
+// no parent that reads as chained under the base, not a root. A path that
+// does not end in the tail has none.
+func (p ChatPath) Unlinked(id int64) bool {
+	return p.tailEnd != 0 && id > p.tailAbove && id <= p.tailEnd
 }
 
 // ChatPathNone is a from for ChatPathTx that reads no rows: the replay of an

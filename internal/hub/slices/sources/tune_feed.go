@@ -96,6 +96,9 @@ type TuneFeedPayload struct {
 	Proposals []TuneProposal  `json:"proposals"`
 	Notice    string          `json:"notice,omitempty"`
 	More      bool            `json:"more"`
+	// Branches is chatengine.TuneFeed.Branches: the phone offers Edit,
+	// Regenerate and the branch arrows only when it is set (#3014 D6b).
+	Branches bool `json:"branches,omitempty"`
 }
 
 // TuneProposal is one of the conversation's proposals; a pending one among
@@ -151,7 +154,7 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 	if err != nil {
 		return nil, false, err
 	}
-	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore}
+	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore, Branches: f.Branches}
 	if p.Running, err = s.held(conv); err != nil {
 		return nil, false, err
 	}

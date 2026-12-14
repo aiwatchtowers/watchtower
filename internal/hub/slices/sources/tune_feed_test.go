@@ -586,3 +586,46 @@ func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
 		}
 	}
 }
+
+// TestTuneFeed_BranchesOnlyOnTheWatchmanChat: the record says "branches":
+// true for a Watchman goal chat only (#3014 D6b). An Inbox Tune chat's
+// record has no such key, as an older tower's Watchman record has none:
+// the phone offers Edit, Regenerate and the arrows only on the flag, since
+// older towers already send siblings {1,1}.
+func TestTuneFeed_BranchesOnlyOnTheWatchmanChat(t *testing.T) {
+	r := newTuneRig(t)
+	goal := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, goal)
+	r.seed.turn(goal, "hub-K1", "How far?", "Two criteria left", "complete")
+	tune := r.seed.conversation("7")
+	r.seed.turn(tune, "hub-K2", "Why?", "Because", "complete")
+	r.watch(goal)
+	r.watch(tune)
+	items, err := r.source().Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, it := range items {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(it.Payload, &raw); err != nil {
+			t.Fatal(err)
+		}
+		branches, has := raw["branches"]
+		switch it.ID {
+		case idStr(goal):
+			seen++
+			if string(branches) != "true" {
+				t.Errorf("the Watchman record's branches: %q", branches)
+			}
+		case idStr(tune):
+			seen++
+			if has {
+				t.Errorf("the Inbox Tune record carries branches: %q", branches)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("%d of 2 records", seen)
+	}
+}
