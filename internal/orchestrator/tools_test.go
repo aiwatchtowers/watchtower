@@ -738,6 +738,26 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	assert.Equal(t, next, resultOf(t, rc).SessionID)
 }
 
+// TestOrchestratorAnswer_QueueFailureLineKeepsErrorText: a held line that
+// cannot be queued says so in a fixed phrase; the error's path never reaches
+// the phone's line.
+func TestOrchestratorAnswer_QueueFailureLineKeepsErrorText(t *testing.T) {
+	fx := newToolFx(t)
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	fx.running(s, 1)
+	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
+	exec(t, fx.d, `CREATE TRIGGER queue_fails BEFORE INSERT ON session_messages
+		BEGIN SELECT RAISE(ABORT, 'open /Users/x/My Project/.git: denied'); END`)
+	fx.fake.delivery = askanswer.DeliveryHeld
+	rc, err := fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "ship it"}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	line := resultOf(t, rc).Line
+	assert.Contains(t, line, fmt.Sprintf("the line for #%d was not queued", s))
+	assert.NotContains(t, line, "/")
+	assert.NotContains(t, line, "Project")
+}
+
 // TestOrchestratorAnswer_OwnerWasFirst: an ask the owner answered first is
 // refused and the owner's answer stays; an owner answer landing between the
 // proposal and the run loses nothing either (the Answerer's CAS).

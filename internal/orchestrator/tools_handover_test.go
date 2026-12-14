@@ -312,13 +312,15 @@ func TestOrchestratorStart_HandOverFailureKeepsSession(t *testing.T) {
 	fx := newToolFx(t)
 	fx.ready("off")
 	watch := map[string]any{"goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}
-	fx.fake.beforeWrite = func() error { return errors.New("the disk is full") }
+	fx.fake.beforeWrite = func() error { return errors.New("open /Users/x/My Project/.git: denied") }
 	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page", "watchman": watch})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	res := resultOf(t, rc)
 	require.Positive(t, res.SessionID)
-	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the disk is full", res.SessionID), res.Line)
+	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID), res.Line)
+	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
+	assert.NotContains(t, res.Line, "Project")
 	assert.False(t, fx.armed(res.SessionID))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM terminal_sessions WHERE id = ?`, res.SessionID))
 
@@ -806,7 +808,7 @@ func TestOrchestratorStart_TurnOnWriteFailsKeepsSession(t *testing.T) {
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	res := resultOf(t, rc)
 	require.Positive(t, res.SessionID)
-	assert.Regexp(t, fmt.Sprintf(`^#%d started, not handed over: .*the analytics write failed$`, res.SessionID), res.Line)
+	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID), res.Line)
 	assert.False(t, fx.armed(res.SessionID))
 	assert.Equal(t, [2]int{0, 0}, fx.switches(fx.wb))
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -467,18 +466,4 @@ func TestRestart_StartFailsAfterStop(t *testing.T) {
 	assert.Equal(t, fx.in, fx.fake.startIns[1].ParentSessionID)
 	assert.True(t, fx.inTree(res.SessionID))
 	assert.Len(t, fx.fake.stops, 1, "nothing stopped twice")
-}
-
-// TestLineCause: a result line reaches the phone, so an error's absolute
-// paths are replaced and its text is clipped.
-func TestLineCause(t *testing.T) {
-	err := errors.New("open /Users/someone/Library/db.sqlite: no such file; rename \"/tmp/x\" failed")
-	got := lineCause(err)
-	assert.NotContains(t, got, "/Users")
-	assert.NotContains(t, got, "/tmp")
-	assert.Contains(t, got, "<path>")
-	assert.Equal(t, "the disk is full", lineCause(errors.New("the disk is full")))
-	long := lineCause(errors.New(strings.Repeat("é", 500)))
-	assert.LessOrEqual(t, len([]rune(long)), maxLineCause)
-	assert.True(t, strings.HasSuffix(long, "…"))
 }
