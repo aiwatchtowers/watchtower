@@ -29,6 +29,17 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         )
     }
 
+    /// An untouched scalar with an explicit tag reads back as the same type:
+    /// `!!str 0123` stays a string, `!!int "12"` stays a number.
+    func testSettingKeepsExplicitlyTaggedScalarTypes() throws {
+        let existing = "codex_path: !!str 0123\nflag: !!str on\nport: !!int \"12\"\n"
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+        XCTAssertEqual(read["codex_path"] as? String, "0123", out)
+        XCTAssertEqual(read["flag"] as? String, "on", out)
+        XCTAssertEqual(read["port"] as? Int, 12, out)
+    }
+
     /// A path YAML would read as another type is written quoted.
     func testSettingQuotesAPathThatReadsAsAnotherType() throws {
         XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("on", for: .claude, in: nil), "agents:\n  claude:\n    path: 'on'\n")

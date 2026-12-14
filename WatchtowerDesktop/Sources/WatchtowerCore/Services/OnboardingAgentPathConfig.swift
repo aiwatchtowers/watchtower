@@ -10,7 +10,8 @@ package enum OnboardingAgentPathConfig {
     /// `agents.<id>.path` node is patched in the composed YAML tree: every
     /// other key keeps its place and every scalar its written form (`on`
     /// stays a bare `on`, a quoted string stays quoted, `0123` is not turned
-    /// into a number). Comments are not kept. Keys match case-insensitively,
+    /// into a number; an explicitly tagged scalar reads back as its type,
+    /// `keepingTagTypes`). Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
     /// not a YAML mapping, or a non-mapping on the way to the key throws. A
     /// null `agents:` or `agents.<id>:` is an absent mapping.
@@ -28,7 +29,39 @@ package enum OnboardingAgentPathConfig {
         let key = AgentPathConfig.key(for: agent.rawValue)
         let parts = key.split(separator: ".").map(String.init)
         let updated = try setting(path, at: parts[...], in: root, keyPath: "")
-        return try Yams.serialize(node: .mapping(updated), allowUnicode: true)
+        return try Yams.serialize(node: keepingTagTypes(.mapping(updated)), allowUnicode: true)
+    }
+
+    /// The serializer drops a scalar's explicit tag (`!!str 0123`). Such a
+    /// scalar is one whose tag disagrees with its written form (a plain one
+    /// whose text resolves to another type, a quoted one that is no string);
+    /// it is re-styled to read back as its type without the tag: plain when
+    /// its plain text resolves to its tag, single-quoted for a string. Every
+    /// other node, anchors included, stays as composed.
+    private static func keepingTagTypes(_ node: Node) -> Node {
+        switch node {
+        case var .scalar(scalar):
+            let tag = scalar.tag.rawValue
+            let str = Tag.Name.str.rawValue
+            let plainReads = Node(scalar.string).tag.rawValue
+            let plain = scalar.style == .plain || scalar.style == .any
+            if plain, tag != plainReads, tag == str {
+                scalar.style = .singleQuoted
+            } else if !plain, tag != str, plainReads == tag {
+                scalar.style = .plain
+            }
+            return .scalar(scalar)
+        case var .mapping(map):
+            for index in map.indices {
+                map[index] = (key: keepingTagTypes(map[index].key), value: keepingTagTypes(map[index].value))
+            }
+            return .mapping(map)
+        case var .sequence(seq):
+            for index in seq.indices { seq[index] = keepingTagTypes(seq[index]) }
+            return .sequence(seq)
+        default:
+            return node
+        }
     }
 
     private static func setting(
