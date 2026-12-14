@@ -1151,9 +1151,11 @@ func RegisterKindValidator(v func(kind, agentSessionID string) error) {
 	kindValidator.Store(&v)
 }
 
-// validateKind runs the registered kind validator on kind and
-// agentSessionID.
-func validateKind(kind, agentSessionID string) error {
+// ValidateKind runs the registered kind validator on kind and
+// agentSessionID: the check every terminal session insert makes
+// (ErrKindValidatorMissing with none registered). LLMTRANSPORT-01's
+// harness completeness guard asks it for every registered agent kind.
+func ValidateKind(kind, agentSessionID string) error {
 	v := kindValidator.Load()
 	if v == nil {
 		return ErrKindValidatorMissing
@@ -1165,7 +1167,7 @@ func validateKind(kind, agentSessionID string) error {
 }
 
 func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSession) (int64, error) {
-	if err := validateKind(n.Kind, n.AgentSessionID); err != nil {
+	if err := ValidateKind(n.Kind, n.AgentSessionID); err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions

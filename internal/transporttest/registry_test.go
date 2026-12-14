@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	_ "watchtower/internal/harness/all" // the real kind validator (db.ValidateKind)
 	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
@@ -61,38 +63,7 @@ var (
 	capsFixture      = filepath.Join("..", "sessionagent", "agent_capabilities.json")
 	kitCapsFixture   = filepath.Join("..", "..", "WatchtowerKit", "Sources", "WatchtowerKit", "Resources", "agent_capabilities.json")
 	phoneCapsFixture = filepath.Join("..", "..", "WatchtowerKit", "Tests", "Fixtures", "workbench", "phone_caps.json")
-	schemaFile       = filepath.Join("..", "db", "schema.sql")
 )
-
-var (
-	terminalSessionsTable = regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS terminal_sessions \((.*?)\n\);`)
-	kindCheck             = regexp.MustCompile(`\bkind\s+TEXT NOT NULL CHECK\s*\(\s*kind IN \(([^)]*)\)\s*\)`)
-)
-
-// schemaAgentKinds is the agent kinds terminal_sessions.kind's CHECK admits
-// in schema.sql (every value but shell).
-func schemaAgentKinds(t *testing.T) []string {
-	t.Helper()
-	raw, err := os.ReadFile(schemaFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	table := terminalSessionsTable.FindSubmatch(raw)
-	if table == nil {
-		t.Fatalf("%s: no terminal_sessions table", schemaFile)
-	}
-	check := kindCheck.FindSubmatch(table[1])
-	if check == nil {
-		t.Fatalf("%s: terminal_sessions has no kind CHECK", schemaFile)
-	}
-	var out []string
-	for v := range strings.SplitSeq(string(check[1]), ",") {
-		if v = strings.Trim(strings.TrimSpace(v), "'"); v != "shell" {
-			out = append(out, v)
-		}
-	}
-	return out
-}
 
 // suiteSession is the suite row of agent kind k with a session level.
 func suiteSession(k string) *Adapter {
@@ -106,8 +77,11 @@ func suiteSession(k string) *Adapter {
 
 // TestLLMTRANSPORT01_SessionHarnessComplete: every registered session
 // agent kind has every piece docs/features/adding-a-harness.md lists, and
-// every suite session row, fixture row and schema CHECK value is a
-// registered kind.
+// every suite session row, fixture row and session harness module is a
+// registered kind. terminal_sessions.kind has no CHECK since migration
+// 00232: the kind validator internal/harness/all installs (db.ValidateKind)
+// stands in for it, so every registered kind must pass it and a name no
+// module owns must not (owner decision, ask #2577).
 // BEHAVIOR LLMTRANSPORT-01 — see docs/inventory/llm-transport.md
 func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 	var p harnessProblems
@@ -125,8 +99,10 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 	if !bytes.Equal(goCaps, kitCaps) {
 		t.Errorf("%s is not a byte-for-byte copy of %s: copy it", kitCapsFixture, capsFixture)
 	}
-	schema := schemaAgentKinds(t)
 	registered := agentkind.Names()
+	if err := db.ValidateKind(unregisteredKind, "s-1"); err == nil {
+		p.add(unregisteredKind, "the terminal_sessions kind validator (db.ValidateKind) accepts a kind no harness module owns")
+	}
 
 	for _, d := range agentkind.Registry() {
 		k := string(d.Kind)
@@ -142,8 +118,8 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 		if _, ok := phone[k]; !ok {
 			p.add(k, "no row in %s", phoneCapsFixture)
 		}
-		if !slices.Contains(schema, k) {
-			p.add(k, "not in terminal_sessions.kind's CHECK in %s (a migration rebuilds the table)", schemaFile)
+		if err := db.ValidateKind(k, "s-1"); err != nil {
+			p.add(k, "the terminal_sessions kind validator refuses it (no session harness module of this id in internal/harness/all): %v", err)
 		}
 		a, ok := sessionagent.For(d.Kind)
 		if !ok {
@@ -172,7 +148,7 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 	}{
 		{capsFixture, keys(caps)},
 		{phoneCapsFixture, keys(phone)},
-		{"terminal_sessions.kind's CHECK in " + schemaFile, schema},
+		{"internal/harness/all (a session harness module, which the kind validator admits)", sessionModules()},
 	} {
 		for _, name := range rows.names {
 			if !slices.Contains(registered, name) {
@@ -181,6 +157,21 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 		}
 	}
 	p.report(t)
+}
+
+// unregisteredKind is a terminal_sessions kind no harness module owns: the
+// kind validator must refuse it.
+const unregisteredKind = "no-such-agent"
+
+// sessionModules is the id of every registered harness module that runs a
+// session: the kinds the terminal_sessions kind validator admits besides
+// shell.
+func sessionModules() []string {
+	var out []string
+	for _, h := range harness.With[harness.SessionAgent]() {
+		out = append(out, string(h.ID()))
+	}
+	return out
 }
 
 func keys(m map[string]json.RawMessage) []string {
