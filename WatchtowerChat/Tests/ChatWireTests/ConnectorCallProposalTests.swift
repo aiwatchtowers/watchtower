@@ -55,8 +55,12 @@ final class ConnectorCallProposalTests: XCTestCase {
     func testCatalogAndClippedLineGoByClass() {
         ConnectorCallProposal.resetConnectorCallToolNames()
         let renamed = classed(tool: "renamed_call", toolClass: "connector_call")
-        XCTAssertEqual(ActionToolCatalog.title(for: renamed), ActionToolCatalog.connectorCallInfo.title)
-        XCTAssertEqual(ActionToolCatalog.info(for: renamed), ActionToolCatalog.connectorCallInfo)
+        XCTAssertEqual(ActionToolCatalog.title(for: renamed), "Use a connector", "neutral copy for another harness's tool")
+        XCTAssertEqual(ActionToolCatalog.info(for: renamed)?.destination, "Connector")
+        let stored = classed(tool: ConnectorCallProposal.tool, toolClass: "connector_call")
+        XCTAssertEqual(ActionToolCatalog.title(for: stored), "Use a claude.ai connector", "the stored name keeps its copy")
+        XCTAssertEqual(ActionToolCatalog.info(for: stored)?.destination, "claude.ai")
+        XCTAssertEqual(ActionToolCatalog.title(for: ConnectorCallProposal.tool), "Use a claude.ai connector")
         XCTAssertNil(ActionToolCatalog.info(for: classed(tool: "renamed_call", toolClass: "")))
         let clipped = ChatAgentAction(id: 3, tool: "renamed_call", toolClass: "connector_call",
                                       argsJSON: #"{"server": "A", "inp"#, argsComplete: false)
