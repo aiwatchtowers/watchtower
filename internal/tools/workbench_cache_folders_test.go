@@ -57,7 +57,20 @@ func (f *fakeCacheRules) rules() CacheFolderRules {
 			}
 			return f.refuse[p]
 		},
-		IsKind:                isKind,
+		IsKind: isKind,
+		// The column's fold: ASCII letters only (the real rule and its
+		// cases are pinned in cmd's TestSetCacheFolder_* with the engine).
+		SamePath: func(a, b string) bool {
+			lower := func(s string) string {
+				return strings.Map(func(r rune) rune {
+					if 'A' <= r && r <= 'Z' {
+						return r + 'a' - 'A'
+					}
+					return r
+				}, s)
+			}
+			return lower(a) == lower(b)
+		},
 		DetectedRemoveRefusal: fakeDetectedRemove,
 		OwnerRowRemoveRefusal: func(p string) string { return fmt.Sprintf(fakeOwnerRowRemove, p) },
 	}

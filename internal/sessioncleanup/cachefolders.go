@@ -73,13 +73,44 @@ func CacheKinds() []CacheKind {
 	return out
 }
 
-// cacheKindNamed is the kind called name.
+// cacheKindNamed is the kind called name, in any ASCII case: the cache
+// folder rows compare their path COLLATE NOCASE (ASCII only), so a
+// "Node_Modules" row would shadow the owner's node_modules switch.
 func cacheKindNamed(name string) (CacheKind, bool) {
-	i := slices.IndexFunc(cacheKinds, func(k CacheKind) bool { return k.Name == name })
+	i := slices.IndexFunc(cacheKinds, func(k CacheKind) bool { return SameCacheFolderPath(k.Name, name) })
 	if i < 0 {
 		return CacheKind{}, false
 	}
 	return cacheKinds[i], true
+}
+
+// IsCacheKind reports whether name is a detected kind's name, in any ASCII
+// case.
+func IsCacheKind(name string) bool {
+	_, ok := cacheKindNamed(name)
+	return ok
+}
+
+// SameCacheFolderPath compares two cache folder paths as the rows' COLLATE
+// NOCASE column does: ASCII letters fold, nothing else ("caché" and "CACHÉ"
+// are two paths).
+func SameCacheFolderPath(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // cacheKindProven: the folder named name in dir is a real directory (no

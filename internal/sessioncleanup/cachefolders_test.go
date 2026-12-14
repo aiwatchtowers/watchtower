@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -388,5 +389,38 @@ func TestCacheFolderAdd_CheckoutRootEndingInASpace(t *testing.T) {
 	gitIn(t, repo, "commit", "-q", "-m", "init")
 	if r := CheckCacheFolderAdd(context.Background(), SystemGit{}, []string{repo}, ".cache"); r != nil {
 		t.Fatalf("a checkout root ending in a space was refused: %+v", r)
+	}
+}
+
+// A kind's name matches in any ASCII case, as the rows' NOCASE column
+// does: an agent's "Node_Modules" row would otherwise shadow the owner's
+// node_modules switch. Only ASCII folds, as in SQLite.
+func TestCacheFolderPath_KindNamesFoldASCIICase(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"Node_Modules", "./NODE_MODULES/", ".Build"} {
+		_, r := CleanCacheFolderPath(raw)
+		wantRefusal(t, r, RefusalAlreadyDetected)
+		if !IsCacheKind(path.Clean(raw)) {
+			t.Fatalf("IsCacheKind(%q) = false", raw)
+		}
+	}
+	if IsCacheKind("node_modules2") {
+		t.Fatal("node_modules2 is no kind")
+	}
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{".Cache", ".cache", true},
+		{"apps/WEB/.tmp", "apps/web/.TMP", true},
+		{".caché", ".CACHÉ", false}, // É is not ASCII: NOCASE leaves it
+		{".caché", ".cachÉ", false},
+		{".caché", ".CACHé", true},
+		{"Keep", "keep", false}, // KELVIN SIGN folds to k only in Unicode
+		{".cache", ".cache2", false},
+	} {
+		if got := SameCacheFolderPath(c.a, c.b); got != c.same {
+			t.Fatalf("SameCacheFolderPath(%q, %q) = %v, want %v", c.a, c.b, got, c.same)
+		}
 	}
 }

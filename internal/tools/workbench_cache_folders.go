@@ -41,8 +41,12 @@ type CacheFolderRules struct {
 	// folders are folders, else its refusal (CheckCacheFolderAdd: the path
 	// checks, then git in each folder).
 	CheckAdd func(ctx context.Context, folders []string, raw string) *CacheFolderRefusal
-	// IsKind reports whether name is a detected cache kind's name.
+	// IsKind reports whether name is a detected cache kind's name, in any
+	// ASCII case (sessioncleanup.IsCacheKind).
 	IsKind func(name string) bool
+	// SamePath compares two paths as the rows' COLLATE NOCASE column does,
+	// folding ASCII letters only (sessioncleanup.SameCacheFolderPath).
+	SamePath func(a, b string) bool
 	// DetectedRemoveRefusal refuses removing a detected kind.
 	DetectedRemoveRefusal string
 	// OwnerRowRemoveRefusal refuses removing the owner's row at path.
@@ -50,8 +54,8 @@ type CacheFolderRules struct {
 }
 
 func (r CacheFolderRules) complete() bool {
-	return r.Clean != nil && r.CheckAdd != nil && r.IsKind != nil && r.DetectedRemoveRefusal != "" &&
-		r.OwnerRowRemoveRefusal != nil
+	return r.Clean != nil && r.CheckAdd != nil && r.IsKind != nil && r.SamePath != nil &&
+		r.DetectedRemoveRefusal != "" && r.OwnerRowRemoveRefusal != nil
 }
 
 // setCacheFolderArgs has no mode: the agent changes only the added rows,
@@ -162,9 +166,10 @@ func NewSetCacheFolder(rules CacheFolderRules) *Tool {
 	}
 }
 
-// checkCacheFolder is a's refusal in b's workbench, or nil. Every refusal is a *ValidationError carrying the engine's
-// text. An add runs the engine's git checks over the workbench's live
-// folders; a remove refuses a detected kind and a row the owner added.
+// checkCacheFolder is a's refusal in b's workbench, or nil. Every refusal
+// is a *ValidationError carrying the engine's text. An add runs the
+// engine's git checks over the workbench's live folders; a remove refuses
+// a detected kind and a row the owner added.
 func checkCacheFolder(ctx context.Context, d *db.DB, b Binding, rules CacheFolderRules, a setCacheFolderArgs) error {
 	wb, err := workbenchOf(ctx, d, b)
 	if err != nil {
@@ -208,8 +213,8 @@ func checkCacheFolderRemove(ctx context.Context, d *db.DB, wbID int64, rules Cac
 		return err
 	}
 	for _, row := range settings.Rows {
-		// The column compares without case, as the delete does.
-		if row.State == db.CacheFolderAdded && row.AddedBy == db.CacheAddedByOwner && strings.EqualFold(row.Path, p) {
+		// The same ASCII-only fold the delete's NOCASE column applies.
+		if row.State == db.CacheFolderAdded && row.AddedBy == db.CacheAddedByOwner && rules.SamePath(row.Path, p) {
 			return &ValidationError{Msg: rules.OwnerRowRemoveRefusal(row.Path)}
 		}
 	}

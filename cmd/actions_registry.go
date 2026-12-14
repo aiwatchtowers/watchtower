@@ -310,10 +310,6 @@ func cacheFolderRules(git sessioncleanup.GitRunner) tools.CacheFolderRules {
 		}
 		return &tools.CacheFolderRefusal{Code: r.Code, Message: r.Message}
 	}
-	kinds := map[string]bool{}
-	for _, k := range sessioncleanup.CacheKinds() {
-		kinds[k.Name] = true
-	}
 	return tools.CacheFolderRules{
 		Clean: func(raw string) (string, *tools.CacheFolderRefusal) {
 			p, r := sessioncleanup.CleanCacheFolderPath(raw)
@@ -322,7 +318,8 @@ func cacheFolderRules(git sessioncleanup.GitRunner) tools.CacheFolderRules {
 		CheckAdd: func(ctx context.Context, folders []string, raw string) *tools.CacheFolderRefusal {
 			return refusal(sessioncleanup.CheckCacheFolderAdd(ctx, git, folders, raw))
 		},
-		IsKind:                func(name string) bool { return kinds[name] },
+		IsKind:                sessioncleanup.IsCacheKind,
+		SamePath:              sessioncleanup.SameCacheFolderPath,
 		DetectedRemoveRefusal: sessioncleanup.DetectedRemoveRefusal,
 		OwnerRowRemoveRefusal: sessioncleanup.OwnerRowRemoveRefusal,
 	}
