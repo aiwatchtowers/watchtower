@@ -1,0 +1,237 @@
+# GitHub Copilot CLI harness (`copilot`) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Add `internal/harness/copilot` so a workbench session can run on the live `copilot` TUI and every app-wide LLM role can run on `copilot --acp`, with analytics, plan limits (if the CLI exposes them) and the Settings/onboarding pickers, without changing Claude/Codex behaviour.
+
+**Architecture:** One module package `internal/harness/copilot` registered through `internal/harness/all` (after `opencode` and `agy`). Session side: native TUI + a user-level hook file `~/.copilot/hooks/watchtower.json` calling the generic `workbench hook --agent copilot <event>` + a Go reader of `session-state/<id>/events.jsonl`. LLM side: the shared `internal/harness/acpkit` (OpenCode K1–K4) with Copilot's argv, failure classifier, usage hook and the private `COPILOT_HOME` for background roles. Swift is data-driven since phase-0 Task 10; Copilot adds only fixtures, shots and test cases.
+
+**Tech Stack:** Go 1.26 (cgo SQLCipher), acpkit over `github.com/coder/acp-go-sdk`, SwiftUI/GRDB (WatchtowerDesktop, WatchtowerKit).
+
+**Spec:** `docs/superpowers/specs/2026-12-13-copilot-harness-design.md` (target #2855; implementation target #3035). Parent: `docs/superpowers/specs/2026-12-13-harness-modules-design.md` and its plan `docs/superpowers/plans/2026-12-13-harness-modules-phase0.md` ("phase-0 Task N"). Kit and pickers: `docs/superpowers/specs/2026-12-13-opencode-harness-design.md` (K1–K4, U1, S1).
+
+## Global Constraints
+
+- Claude/Codex UX does not get worse (spec D3): every existing claude/codex/ollama/opencode row, golden and inventory guard stays green with **no assertion relaxed**. A guard that must change meaning → stop, ask the owner (only `TestAIModels_JSONShape`'s literal count is pre-listed for owner review, spec "Guard tests touched").
+- Copilot code lives only in `internal/harness/copilot`; nothing outside the module and the registry names it (spec D4; `TestHARNESS03_NamesStayInModules` at zero allowlist after phase-0 Task 11). Fixtures, goldens and test tables are the only other places the string `copilot` appears.
+- Harness id `copilot`; wire agent `copilot`; not-found reason `copilot_not_found`; config key `agents.copilot.path`; model keys `ai.providers.copilot.models.light|strong`; private home `<workspace>/harness/copilot-home/`; plan-usage lockfile `.plan-usage-copilot.lock`; buckets `copilot:plan`, `copilot:session`, `copilot:weekly`.
+- Hooks: every command line is `"<watchtower> workbench hook --agent copilot <event> || true"`, `timeoutSec: 10`, exit 0 always; deny/block only as stdout JSON (P3). No `WATCHTOWER_TERMINAL_SESSION_ID` in the env (the terminal-session env var Watchtower sets today; use its existing constant) → exit 0, no output (P2).
+- Never read `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN` values, never strip them; presence only (P8). Never read Copilot's keychain item or call its HTTP API (P6).
+- Copilot is not a fallback peer by default (P7); `ai.fallback.peers` default stays `[claude, codex]`.
+- Public repo hygiene: captures reduced to schemas + synthetic samples; no prompt text, ids, repo names, account names, usage numbers, local paths. `TestCopilotGoldensRedacted` scans every file under `internal/harness/copilot/testdata/`.
+- Inner loop per task: `go test ./internal/harness/copilot` + the touched host packages, `make lint-diff`; Swift only in C8 (`make test-swift FILTER=…`, `make lint-swift`). Never Swift in a Go-only task and vice versa.
+- Guard suites every Go task also runs: `go test ./internal/transporttest/... ./internal/providers/... ./internal/inventory/... ./internal/harness/... ./cmd -run 'LLMTRANSPORT01|Wiring|SessionAgentEntry|HARNESS'`; Kit `make kit-test FILTER='AgentSessionCapabilities|WorkbenchMirrorFixture|GoHubInterop|PermissionAllowRule|ActionOutbox'` when wire values or `agent_capabilities.json` change.
+- Tests that spawn processes (fake `copilot` binary, fake ACP agent) kill their process group and wait in `t.Cleanup`, including on the timeout path. No wall-clock waits: timeouts are injected (`probeTimeout` var) and driven by a hanging fake that the test cancels.
+- No dev CLI on the live DB; C0 captures use a throw-away `COPILOT_HOME` copy wherever a capture would touch the owner's sessions.
+- Full gate (`make test`, `make test-swift`, `make lint-all`, `scripts/leak-check.sh`, every `.github/workflows/*.yml` job) once before each merge into `feature/harness-modules`; merges are local `git merge`, no PR per task.
+
+## Review Focus
+
+1. **The owner runs Claude Code in a workbench folder while a Copilot session runs in the same folder** — Claude hooks from `.claude/settings.json` fire for both; the Claude session must behave exactly as today and the Copilot row must not get Claude state. Pinned by `TestClaudeHookTwoSessionsOneFolder` (C2): two rows (kinds `claude`, `copilot`), same folder, one Claude hook payload per env var → only the claude row changes.
+2. **The owner's own `copilot` in a plain terminal after Watchtower installed the hook file** — nothing visible: no output, no delay beyond process start, no tool denied, even when the `watchtower` binary path in the file is stale (app moved/updated). Pinned by `TestCopilotHookStaleBinaryPathAllows` (C2): hook file rendered with a path that does not exist, run each event's command through `sh -c` with Copilot's stdin → exit 0, empty stdout.
+3. **Copilot auto-updates between sessions and changes `events.jsonl`** — the feed shows what it can, never a blank or crashing workchat, and the version change is visible. Pinned by `TestCopilotFeedNewerVersionKeepsKnownItems` (C3): a fixture mixing known events with renamed fields and a new `version` → known items rendered, unknown counted, `UnsupportedFormat` entry once.
+4. **Two Watchtower processes (Desktop + CLI `workbench repair`) install the hook file at the same time** — the file ends complete and valid JSON, never interleaved. Pinned by `TestCopilotHookFileConcurrentInstall` (C2): 8 goroutines call `InstallUser` against one temp home → file parses, equals the golden.
+5. **A background role runs on Copilot while the owner is signed in only through `GH_TOKEN` (classic PAT)** — the failure says which variable to fix, never "sign in" alone, and never retries with the global `~/.copilot`. Pinned by `TestCopilotBackgroundClassicTokenNamesVar` (C7): fake ACP agent returns the captured classic-token refusal under the private home with `GH_TOKEN` present → `auth` failure, message names `GH_TOKEN`, exactly one spawn.
+
+## Starting gate and lanes
+
+**Prerequisites (checked by C1 Step 0, not worked around):** on `origin/feature/harness-modules`: phase-0 Tasks 5–11 merged (conformance suite `conformance.Run`, generic hooks `workbench hook --agent`, registry lists/policy, migrations incl. `agentlogdb` 00004 and plan-usage `provider` column, `agents --json` + `make gen-agents`, Swift data-driven, HARNESS-03 at zero) and OpenCode K1–K4 (`internal/harness/acpkit`) + U1 (onboarding grid, Settings path rule) + S1 (registry-driven agent list text). Missing → C1 is blocked, the controller (#424) is told; nothing is stubbed inside the Copilot module.
+
+**Branches.** Track branch `wt/harness-copilot` off the umbrella. Each task on its own worktree/branch off `wt/harness-copilot`, merged back locally. The track merges into the umbrella **twice**: A+D together (C1–C4 + C7), then B (C5) and C (C6) each alone; C8 and C9 merge last (P1).
+
+| Task | Title | Depends on | Lane |
+|---|---|---|---|
+| C0 | Live capture | none (sign-in-free items at once) | own, starts now |
+| C1 | Module skeleton + Setup | prerequisites; C0 0.5 | A |
+| C2 | Session adapter, launch, MCP file, hook file, P4 | C1; C0 0.2/0.3/0.4 | A |
+| C3 | Feed reader | C1; C0 0.1 | A (may run beside C2) |
+| C4 | Registry rows, Coach, tuning, guards | C2, C3 | A |
+| C7 | LLM transport | C1; K1–K4; C0 0.6/0.8 | D (parallel to C2–C4) |
+| C5 | Analytics importer | C3; merges after A+D | B (parallel after C3) |
+| C6 | Plan limits | C0 0.7, C1; merges after A+D | C (parallel after C1) |
+| C8 | Swift fixtures, shots, tests | C4, C7, OpenCode U1 | own |
+| C9 | Docs, inventory, adding-a-harness lessons | all | own |
+
+## Writers of the same data and who wins
+
+Each task's tests pin its rows (spec "Writers of the same data").
+
+| Data | Writers | Winner | Task / test |
+|---|---|---|---|
+| `terminal_sessions` row (kind `copilot`) | launcher (create), generic hook handler (state), Claude legacy hooks | hook handler only after create; Claude hooks no-op on a known non-claude row; events apply in arrival order | C2 `TestClaudeHookNoopOnForeignRow`, `TestClaudeHookTwoSessionsOneFolder` |
+| `~/.copilot/hooks/watchtower.json` | `InstallUser` from Desktop and CLI | deterministic content, temp+rename, last writer wins with identical bytes; other files untouched | C2 `TestCopilotHookFileConcurrentInstall`, `TestProj04_CopilotHookFileKeepsOtherHookFiles` |
+| `<runtime>/copilot-mcp-<session>.json` | that session's launcher; delete + `workbench cleanup` | one creator per session id; remove only when the row is gone | C2 `TestCopilotMCPConfigOrphanCleanup` (live row's file kept) |
+| private `COPILOT_HOME` | background ACP calls only | created once (`MkdirAll`, 0700), Copilot owns its contents; never seeded from `~/.copilot` | C7 `TestCopilotBackgroundUsesPrivateHome` |
+| `workbench.default_agent`, `ai.provider`, `agents.copilot.path` | onboarding, Settings, `config set` | config writer lock, last write wins; onboarding writes `ai.provider` last | C8 `OnboardingGoalsModelTests` copilot pick |
+| plan-usage rows (provider `copilot`) | poller under `.plan-usage-copilot.lock` | one at a time; second process skips the round | C6 `TestCopilotPlanUsageLockSkips` |
+| `agentlogdb` rows (agent `copilot`) | importer under the existing importer lock | idempotent by (session id, offset); rows+offset in one tx | C5 `TestCopilotImportIdempotent`, `TestCopilotImportConcurrent` |
+| `llm_calls` | each ACP call | append-only | C7 (acpkit) |
+| `~/.copilot/session-state/**` | Copilot only | Watchtower read-only | C3 `TestFeed01_CopilotReaderLeavesTranscriptUntouched` |
+
+---
+
+### Task C0: Live capture
+
+**Depends on:** none. Items 0.4 (signed-out screen) and 0.5 (signed-out/offline probe) start at once; the rest after the owner's `copilot login` (one ask with the full instruction inline).
+
+**Files:**
+- Create: `internal/harness/copilot/testdata/capture-1.0.125/` (`events/*.jsonl`, `hooks/<event>.stdin.json`, `hooks/<event>.stdout.json`, `acp/*.json`, `statusline.json`, `ratelimit/*.txt`, `probe/*.txt`), `internal/harness/copilot/testdata/capture-1.0.125/CAPTURE.md`
+- Create: `internal/harness/copilot/redaction_test.go` (package `copilot`, the only Go file this task adds; the module package itself starts in C1 — this test file compiles alone with a `doc.go`)
+- Create: `internal/harness/copilot/doc.go` (package comment only)
+- Scratch (not committed): capture scripts under the session scratchpad; a throw-away `COPILOT_HOME` copy.
+
+- [ ] **Step 1: Sign-in-free captures.** With an empty temp `COPILOT_HOME`: 0.5 — run `copilot sessions list --remote --json` signed out and with network off (`networksetup` not touched: use `HTTPS_PROXY=http://127.0.0.1:9` for "offline"); record exit code, stderr class, time to answer. 0.4 — the signed-out TUI first screen text (shape only).
+- [ ] **Step 2: File the sign-in ask** (`ask_owner kind=check` is forbidden by owner rule — use `kind=question` with one option "done"): full instruction inline — `copilot login` in Terminal, browser/device code, needs a Copilot seat + org "Copilot CLI" policy; nothing else touched.
+- [ ] **Step 3: Signed-in captures 0.1–0.3, 0.6–0.8** in a scratch git folder (no real repo), synthetic prompts only. 0.2/0.3: a temp hook file logging stdin to scratch, in a trusted and an untrusted folder, plus a `.claude/settings.json` hook to see whether it fires and its env. 0.2 also: does `{"decision":"block","reason":…}` on `agentStop` stdout continue the turn; does `{"permissionDecision":"deny",…}` on `preToolUse` deny. 0.4: newline key, backspace exactness, prompt-ready marker, typing during a turn, permission-dialog answer keys. 0.6: a tiny ACP client run (`copilot --acp`) — `configOptions`, `usage_update`/`_meta`, `session/request_permission`, quota/signed-out errors, `interactive` effect, **and a second run with a fresh private `COPILOT_HOME`: signed in or not**. 0.7: `statusLine` stdin JSON, `--usage-output-file` shape. 0.8: rate-limit text from TUI, ACP, `-p` (only if hit naturally; otherwise record "not observed").
+- [ ] **Step 4: Reduce to synthetic fixtures**: keep keys and types, replace every value with a neutral sample (`"session-0001"`, `"example"`, `0`), keep the version string.
+- [ ] **Step 5: Write `TestCopilotGoldensRedacted`**: walks `testdata/`, fails on UUID-shaped values other than the fixed synthetic set, emails, `/Users/`, `ghp_`/`gho_`/`github_pat_` prefixes, any non-zero `nanoAiu`/credit numbers.
+- [ ] **Step 6: `CAPTURE.md`**: version, date, one line per row 0.1–0.8 (found / not found), and which proposal it changes (P4 frequency, P6 branch, P9 branch, `askguard_stop` supported or gap, Watchman deny, phone `permission_answer`). A row that kills a promise or changes a decision → new spec round (ask `doc_type=spec`, previous ask of the spec) before the affected task starts.
+- [ ] **Step 7:** `go test ./internal/harness/copilot -run Redacted` PASS; commit `test(copilot): capture 1.0.125 fixtures (#3035)`.
+
+**Failure paths:** owner never answers the sign-in ask → C1 (0.5 done) still starts; C2/C3/C7 wait. A capture item that cannot be produced is recorded "not observed" and its consumer takes the declared-gap branch.
+
+---
+
+### Task C1: Module skeleton and Setup
+
+**Depends on:** prerequisites gate; C0 Step 1 (0.5).
+
+**Files:**
+- Create: `internal/harness/copilot/module.go`, `setup.go`, `authstatus.go`, `presentation.go`, `module_test.go`, `authstatus_test.go`, `copilottest/fakebin.go` (fake `copilot` builder used by C1/C2/C6)
+- Modify: `internal/harness/all/all.go` (+ `all_test.go` `displayOrder`), every `register_test.go` importing the codex module, `internal/transporttest/adapters_test.go`, `matrix_test.go`, `internal/llmusage/leaves_test.go` (`knownNonLLMExec` rows for `--version` and the auth probe)
+
+**Interfaces:**
+- Produces: `copilot.ID harness.ID = "copilot"`; `Module` implementing `harness.Harness` + `Setup` (`Binary(e harness.Env) (string, error)` from `agents.copilot.path` else `PATH`; `InstallRecipe()` brew `copilot-cli` + npm `@github/copilot`; `LoginArgv() []string{"login"}`; `AuthStatus(ctx, e) harness.AuthState`); `homeDir(e) string` = `$COPILOT_HOME` else `~/.copilot` (used by C2/C3/C5); `var probeTimeout = 10 * time.Second`.
+- Caps: session facets only (`SessionAgent`, `Feed`, `WorkbenchSetup`, `Coach`) are declared in C2–C4; C1 registers with Setup only and `Caps.Unsupported` for every cell not yet built, each with reason `"not built yet: Task C<n>"` — removed by the task that builds it.
+
+- [ ] **Step 0: Prerequisites check.** `git log origin/feature/harness-modules` shows phase-0 Tasks 5–11 and OpenCode K1–K4/U1/S1 merges; `internal/harness/acpkit`, `internal/harness/conformance`, `cmd/workbench_hook.go`, `internal/agentlogdb/migrations/00004_agent_open.sql` exist; `internal/harness/guard_baseline.txt` is gone. Any missing → stop, tell #424.
+- [ ] **Step 1: Failing tests:** `TestCopilotAuthStatusProbe` table over the fake binary (exit 0 → SignedIn; the captured auth exit code → SignedOut; other exit → AuthUnknown; hang → AuthUnknown after the injected timeout, process group gone — assert with `syscall.Kill(-pgid, 0)` = ESRCH); stderr never appears in the returned state or logs. `TestCopilotBinaryOverride` (`agents.copilot.path` wins over PATH; missing file → not-found error). `TestAll_RegistersInDisplayOrder` with `copilot` after `agy`. `TestCopilotKindAccepted` (`db.RegisterKindValidator` from `harness/all` accepts `copilot`).
+- [ ] **Step 2:** run → FAIL. **Step 3:** implement. **Step 4:** `go test ./internal/harness/copilot ./internal/harness/all ./internal/llmusage` + guard suites PASS (expected red, recorded in the commit message: `TestLLMTRANSPORT01_SessionHarnessComplete` only once C2/C4 declare the session agent — it stays green here because no session facet is declared yet).
+- [ ] **Step 5:** commit `feat(copilot): module skeleton, setup and sign-in probe (#3035)`.
+
+**Failure tests:** host closes mid-probe → ctx cancel kills the group (`TestCopilotAuthStatusProbeCancel`); offline → AuthUnknown, never SignedIn; restart → probe is stateless (nothing cached on disk).
+
+---
+
+### Task C2: Session adapter, launch, MCP file, hook file, P4
+
+**Depends on:** C1; C0 0.2, 0.3, 0.4.
+
+**Files:**
+- Create: `internal/harness/copilot/session.go` (SessionAgent + Normalize), `launch.go`, `mcp_config.go`, `hooks_file.go`, `conformance.go`, tests `session_test.go`, `launch_test.go`, `mcp_config_test.go`, `hooks_file_test.go`, goldens `testdata/launch_argv.golden.json`, `testdata/hooks_file.golden.json`, `testdata/askguard_stop.golden.json`
+- Modify: `internal/harness/facets.go` (`WorkbenchSetup` gains `InstallUser(e Env) error`, `RemoveUser(e Env) error`; claude/codex/ollama/opencode implement as no-op returning nil — no assertion change) + conformance cell `workbench_user_install` in `internal/harness/conformance/setup_cells.go`
+- Modify: the shared legacy Claude hook entry (phase-0 Task 6's `LegacyHookCommands` dispatch in `cmd/workbench_hook.go`) — the P4 foreign-row check; `cmd/workbench_cleanup*.go` (orphan MCP files via the module's `CleanupFiles(runtimeDir string, liveIDs map[string]bool) []string` method on the `WorkbenchSetup` facet, generic name)
+- Tests in host: `cmd/workbench_hook_foreign_test.go`
+
+**Interfaces:**
+- Consumes: `harness.LegacyHook`, `Hook*` constants, `workbench hook --agent <id> <event>`; `copilottest.FakeBin`.
+- Produces: `LaunchRecipe(s harness.LaunchSpec) []string` → `copilot --session-id <uuid> --additional-mcp-config @<runtime>/copilot-mcp-<session>.json [--model <id>] [--allow-tool …|--deny-tool …|--allow-all]`; resume → `--resume <uuid>`; `writeMCPConfig(runtimeDir, sessionID string, cfg []byte) (path string, err error)` (temp+rename); `renderHookFile(binary string) []byte` (deterministic, events from CAPTURE.md 0.2); `copilotEventMap` Copilot event → generic `Hook*` (sessionStart→`session-state`+`brief`, userPromptSubmitted→`session-state`, preToolUse→`watchman-guard`,`ask-guard-pre-tool-use`, PermissionRequest→`permission-wait`, postToolUse/postToolUseFailure→`session-state`,`outside-touch`, agentStop→`session-state`,`ask-guard-stop`,`check`, subagentStart/Stop, Notification, sessionEnd, ErrorOccurred→`session-state`); `Caps.Unsupported["askguard_stop"]` set iff 0.2 found no block output.
+
+- [ ] **Step 1: Failing tests (module):** `TestCopilotLaunchArgvGolden` (new/model/approval modes), `TestCopilotResumeArgv`, `TestCopilotLaunchNotFound` (reason `copilot_not_found`, no row created), `TestCopilotNormalizeGolden` (every 0.2 stdin fixture → `harness.Event`; Claude-named payload too), `TestCopilotMCPConfigAtomicWrite` (injected rename failure → error, temp removed, no old file clobbered), `TestCopilotMCPConfigRemovedOnDelete`, `TestCopilotMCPConfigOrphanCleanup` (live id kept, dead removed), `TestCopilotHookFileAtomicWrite`, `TestCopilotHookFileConcurrentInstall`, `TestCopilotRemoveHookFile`, `TestProj04_CopilotHookFileKeepsOtherHookFiles`, `TestCopilotHookCommandAlwaysExitsZero` (renders the file, runs each command with a missing binary → exit 0, empty stdout), `TestCopilotHookStaleBinaryPathAllows`, `TestCopilotAskGuardStopSignal` (golden of stdout JSON) **or** `TestConformance_copilot` asserting `askguard_stop` declared with the C0 reason.
+- [ ] **Step 2: Failing tests (host, P4):** in `cmd/workbench_hook_foreign_test.go`: `TestClaudeHookNoRowRunsAsToday`, `TestClaudeHookClaudeRowRunsAsToday`, `TestClaudeHookLookupFailsRunsAsToday` (DB opened with an injected lookup error and with a busy lock past budget), `TestClaudeHookNoopOnForeignRow` (copilot row → exit 0, no output, row unchanged byte for byte), `TestClaudeHookTwoSessionsOneFolder`. `TestCopilotHookNoopOutsideWatchtower` (no env var), `TestCopilotHookBusyAllows` (write lock held → exit 0 allow, lockmetrics event recorded), `TestCopilotSessionReattachBySessionID` (row survives a fake "app quit": new handler instance finds it by `agent_session_id`). WATCHMAN-01 copilot case through `preToolUse` deny JSON if 0.2 proved deny, else `TestWatchmanRefusesToArmCopilotWithoutDeny`. Kit `PermissionAllowRuleTests`/`ActionOutboxTests`/`GoHubInteropTests` gain a `copilot_not_found` case (add only).
+- [ ] **Step 3:** FAIL → implement. P4 check: read the row by the env var only, before any command acts; `kind != "" && kind != "claude" && harness.Lookup(kind) ok` → return 0 silently; any error → today's path.
+- [ ] **Step 4:** `go test ./internal/harness/... ./cmd -run 'Hook|Workbench|Proj07|Proj11|Proj13|Watchman|Copilot'` + guard suites PASS. Unchanged and green, verified by name: `TestHookLegacyCommandAliases`, `TestProj07_*`, `TestProj13_*`, `TestHookCwdTable`, Claude hook goldens, `TestWATCHMAN05` (adds `internal/harness/copilot/hooks_file.go` only if its allow-list is still literal). `make kit-test FILTER='PermissionAllowRule|ActionOutbox|GoHubInterop'`.
+- [ ] **Step 5:** commit `feat(copilot): session agent, launch, hook file and Claude-hook foreign-row no-op (#3035)`.
+
+**Failure tests:** host closed mid-turn → `TestCopilotSessionReattachBySessionID`; mid-write failure → atomic MCP/hook file tests; restart → `TestCopilotResumeArgv`; binary gone → `TestCopilotHookCommandAlwaysExitsZero`. **Race winner:** hook handler is the only state writer; Claude hooks lose on a copilot row (Writers table).
+
+---
+
+### Task C3: Feed reader
+
+**Depends on:** C1; C0 0.1. May run in a parallel lane beside C2 (disjoint files except `facets.go` — C3 rebases on C2 for that file).
+
+**Files:**
+- Create: `internal/harness/copilot/feed_events.go`, `feed_events_test.go`, `testdata/feed/*.jsonl` + `feed.golden.json`
+- Modify: `internal/harness/facets.go` (`Feed` gains `ReadEntries(path string, cursor int64) (entries []FeedEntry, next int64, err error)`; codex/claude implement with today's readers, no assertion change) + conformance `feed_cells.go` cell `feed_read_entries`
+
+**Interfaces:**
+- Produces: `parseEvents(r io.Reader, cursor int64) ([]FeedEntry, int64, ParseStats)` — reused by C5 (`ParseStats{Unknown int; Version string}`); `TranscriptDir(e)` = `homeDir(e)/session-state`.
+
+- [ ] **Step 1: Failing tests:** `TestCopilotFeedGolden` (C0 0.1 fixtures → same item kinds Codex's rollout reader produces), `TestCopilotFeedPartialLine` (stops at last newline; next call from the returned cursor yields the rest once), `TestCopilotFeedUnknownEventSkipped`, `TestCopilotFeedNewerVersionKeepsKnownItems`, `TestCopilotFeedMissingFile` (empty, reason, no error panic), `TestCopilotFeedResumeOffset` (restart = new reader from stored cursor, no duplicates), `TestFeed01_CopilotReaderLeavesTranscriptUntouched` (mtime + bytes unchanged).
+- [ ] **Step 2–4:** FAIL → implement → `go test ./internal/harness/... ./internal/sessionfeed` PASS.
+- [ ] **Step 5:** commit `feat(copilot): events.jsonl feed reader (#3035)`.
+
+---
+
+### Task C4: Registry rows, Coach, tuning, guard edits
+
+**Depends on:** C2, C3.
+
+**Files:**
+- Modify: `internal/sessionagent/agent_capabilities.json` + Kit copy via `make gen-agents`; `WatchtowerKit/…/phone_caps.json` row (`input:true, input_while_working:false, permission_answer:<0.2+0.4>, interrupt:false`); `internal/hub/slices/sources/terminal_session_test.go` ids; `internal/transporttest` session row + `-update`; Kit `WorkbenchMirrorFixtureTests` wire list (+`copilot`, `copilot_not_found`); `internal/harness/copilot/coach.go`; `internal/harness/facets.go` (`Coach` gains `SkillFolders() []string`, claude/codex today's values) + conformance cell; `internal/tuning` skill-kind table if literal; `cmd/config_test.go`/`cmd/mcp_test.go` texts only if not registry-driven after S1; Desktop/Kit `AgentRegistryUnknownTests` fixtures gain `copilot`.
+
+**Interfaces:**
+- Produces: `InstructionFiles()` = `.github/copilot-instructions.md`, `AGENTS.md`; `SkillFolders()` = `.github/skills`, `~/.copilot/skills`; caps row `analytics:false` (flipped in C5), `elicitation:false`, `midturn_input`/`permission_wait` from C0.
+
+- [ ] **Step 1: Failing tests:** `TestSkillKinds_EveryAgent`, `TestSessionAgent_CapsFixtureMatchesAdapters`/`_AdaptersMatchAgentKindRegistry`/`_PhoneCapsMatchKitFixture`, `TestSessionPublishesItsPhoneCaps`, `TestCOACH01_NothingAppliedWithoutAccept` copilot case, `TestHARNESS02_UnknownIDNeverFallsBack` with a `copilot` row read by a build without the module (nomodule), `testOpenWireValuesAreFrozen` additions.
+- [ ] **Step 2–4:** FAIL → rows/regen → PASS. `TestLLMTRANSPORT01_SessionHarnessComplete` is **expected red** on the track branch until C7 (P1) — recorded in the commit message; no skip, no relaxation.
+- [ ] **Step 5:** commit `feat(copilot): registry rows, coach and skills (#3035)`.
+
+---
+
+### Task C7: LLM transport (merges with C1–C4 as A+D)
+
+**Depends on:** C1; OpenCode K1–K4 (`acpkit`); C0 0.6, 0.8. Parallel lane to C2–C4.
+
+**Files:**
+- Create: `internal/harness/copilot/llm.go`, `failure.go`, `usage.go`, `isolation.go`, tests + `testdata/acp/*`, `testdata/failures/*`
+- Modify (hand-written per spec D): `internal/providers` registry row (Kind `cli`, Subscription fields ×4, ReportName/ReportOption), caps row (17 keys), transport constructor, `cmd/transport_wiring.go`, diagnostics report name + `.github/ISSUE_TEMPLATE/bug_report.yml`, transporttest rows + goldens, `config.KnownAIProvider` if literal, `internal/policy/testdata/policy_cases.json`, `docs/mdm/keys.json` (`-update`), `cmd/ai_background_test.go` consent case, `daemon` `modelLeafImports` if literal, `cmd/ai_models_test.go` (count from registry — **owner review listed in spec**), `ai_models_capabilities.json` (`-update`).
+
+**Interfaces:**
+- Consumes: acpkit's client constructor and `Module` hooks (argv, auth choice, usage hook, failure classifier, env) as K1–K4 define them — the implementer reads `internal/harness/acpkit` and uses its names; nothing new added to acpkit except, if missing, an `Env func(role) []string` hook (added generically, with an OpenCode no-op).
+- Produces: argv `copilot --acp --disable-builtin-mcps`; `ClassifyFailure(err) providers.Failure` (auth, quota/rate limit with reset text, overload, unknown model, `isolation_unavailable`, crash → `transport_crashed`); `backgroundEnv(e) []string` sets `COPILOT_HOME=<workspace>/harness/copilot-home/` (0700, created once); `tokenVarHint(env []string) string` (names the first present of `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`; value never read).
+- P9 branch from CAPTURE.md: **keeps sign-in** → background uses the private home; **loses it** → background roles refuse with `isolation_unavailable`, consent copy "not available for background tasks", and C7 does not merge until the owner approves the new spec round.
+
+- [ ] **Step 1: Failing tests:** `TestCopilotClassifyFailure` (auth golden), `TestCopilotClassifyRateLimit` (every 0.8 message), `TestCopilotSignedOutNamesTokenVar`, `TestCopilotBackgroundClassicTokenNamesVar`, `TestCopilotIsolatedHomeRequired` (private home rejected → typed failure, exactly one spawn, never `~/.copilot`), `TestCopilotBackgroundUsesPrivateHome` (env of the spawned fake carries the private path; owner's home untouched), `TestCopilotInteractiveRoleUsesOwnerHome`, acpkit scenarios with the copilot row: `crash` (child dies mid-turn → `transport_crashed`, next call new `session/new`), `hang` + ctx cancel (host closes → process group gone), `usage` (credits → `llm_calls`); `TestLLMTRANSPORT01_LLMHarnessComplete`, `_SessionHarnessComplete` (now green), `_CapsTableMatchesRegistry`, `_ConstructorsCoverRegistry`, `_WiringCoversRegistry`, `TestRegistry_SubscriptionRowsComplete`, `TestCapabilities_*` want-map rows, `TestDiagnostics_ProviderNamesPinned`, `TestDiagnostics_FormOptions`, `TestPolicy02_SharedFixture`, `TestPolicyKeys_JSONEqualsDocsFile`, `TestAIBackground_ConsentTextSharedGolden`, `TestFallbackDefaultPairOnly` (copilot registered → never picked by default).
+- [ ] **Step 2–4:** FAIL → implement → `go test ./internal/harness/... ./internal/providers/... ./internal/transporttest/... ./internal/policy ./internal/diagnostics ./internal/llmusage ./internal/daemon ./cmd -run 'LLMTRANSPORT01|Wiring|Diagnostics|AIModels|AIBackground|PolicyKeys|ConfigSet'` PASS.
+- [ ] **Step 5:** commit `feat(copilot): LLM transport over acpkit (#3035)`.
+- [ ] **Step 6 (A+D merge):** controller merges C2, C3, C4, C7 into `wt/harness-copilot`, runs the full gate, merges into the umbrella, Swift `ProviderCatalogRegistryTests`/`AIProviderTests`/`LLMTransportGuardTests` additions run here (`make test-swift FILTER=…`) since the Swift catalog now sees the row.
+
+---
+
+### Task C5: Analytics importer
+
+**Depends on:** C3; merges after A+D.
+
+**Files:** Create `internal/harness/copilot/analytics.go`, `analytics_test.go`; modify `internal/harness/facets.go` (`Analytics` gains `Import(ctx context.Context, db *agentlogdb.DB, s SessionRef, offset int64) (next int64, err error)` — the exact parameter types follow the host's existing Codex importer seam; claude/codex keep today's path), conformance cell `analytics_import`; caps row `analytics:true` (+ `make gen-agents`).
+
+- [ ] **Step 1: Failing tests:** `TestCopilotImportGolden` (C3 parser, agent `copilot`), `TestCopilotImportIdempotent` (injected failure after rows, before commit → no rows, offset unchanged; re-run imports each line once), `TestCopilotImportConcurrent` (two importers under the lock → no duplicates), `TestCopilotImportSkipsForeignSessions` (session-state dir with an id not in `terminal_sessions` → untouched), tokens absent → rows without tokens + report text "tokens not reported by Copilot"; `TestLLMTRANSPORT01_SessionHarnessComplete` session-analytics scenario.
+- [ ] **Step 2–4:** FAIL → implement → `go test ./internal/harness/... ./internal/agentlog/... ./internal/agentreport ./internal/transporttest/...` PASS.
+- [ ] **Step 5:** commit; controller runs the full gate and merges B alone.
+
+---
+
+### Task C6: Plan limits
+
+**Depends on:** C0 0.7, C1; merges after A+D.
+
+**Branch A — CLI read-out exists:** create `internal/harness/copilot/plan_usage.go` (+ tests): pinned argv in a neutral temp folder, parse to `[]harness.UsageBucket{copilot:plan|session|weekly}`, child output never stored; poller schedule shared (10 s, 5 min, backoff 5→10→20→30), lockfile `.plan-usage-copilot.lock`; daemon spawn sets origin. Tests: `TestCopilotPlanUsageParse`, `TestCopilotPlanUsageNoChildOutputStored`, `TestCopilotPlanUsageBackoff` (fake clock), `TestCopilotPlanUsageLockSkips`, `TestCopilotPlanUsage_NoTokenRead` (static scan of the module: no keychain call, no `*_TOKEN` value read, no `net/http` to GitHub), `TestBGAI01_EveryDaemonSpawnSetsOrigin`, `knownNonLLMExec` row; Swift `PlanUsageNoticePolicyTests` `copilot:weekly` case (run in C8's Swift pass).
+**Branch B — none:** no `PlanUsage` facet, `Caps.Quota=false`; `TestCopilotQuotaCapsOff`; conformance plan-usage cell declared unsupported with reason; `CAPTURE.md` records it.
+
+- [ ] **Step 1–4:** tests → FAIL → implement → `go test ./internal/harness/... ./internal/planusage ./internal/daemon ./internal/llmusage` PASS. Failure paths: read-out hangs (ctx cancel kills group), unparseable (reason code, backoff), host closes mid-poll (lock released by fd close; next process takes it).
+- [ ] **Step 5:** commit; full gate; merge C alone.
+
+---
+
+### Task C8: Swift fixtures, shots, tests
+
+**Depends on:** C4, C7, OpenCode U1.
+
+**Files:** `WatchtowerDesktop/Tests/…/OnboardingAgentShotFixtures` (+`copilot` statuses), `DesignShotCatalog` (4 mockup scenes × light/dark), `OnboardingAgentChoiceTests` (ready, signed out, not installed, check failed `copilotCheckFailed`, Claude still preselected), `SystemSettingsWorkbenchPathTests` (default Copilot + preferred Claude → path shown; both Copilot → hidden), `SystemSettingsWorkbenchTests` (Default Agent lists Copilot; fake A-only row listed in Default Agent, not Preferred provider; `testDefaultAgentCopilotSavedWhenNotInstalled`), `OnboardingGoalsModelTests` copilot pick (save fails after `default_agent` → `ai.provider` not written), `PlanUsageNoticePolicyTests` (branch A only). No production Swift edit; one needed → stop, it means Task 10/U1 left a literal (tell #424).
+
+- [ ] **Step 1:** `make desktop-shots DESKTOP_SHOTS=<scratch>/before` on the track head. **Step 2:** tests → FAIL → fixtures → `make test-swift FILTER='OnboardingAgent|SystemSettingsWorkbench|OnboardingGoalsModel|DesignShots|PlanUsageNotice'` PASS, `make lint-swift`. **Step 3:** shots `after`: Claude/Codex scenes pixel-equal to `before`; Copilot scenes match the mockup. **Step 4:** commit.
+
+---
+
+### Task C9: Docs and inventory
+
+**Depends on:** all.
+
+**Files:** `docs/features/copilot-harness.md` + summary in `docs/features/README.md` + line in `CLAUDE.md` Feature Notes; `docs/guide` page (agents/harness choice) per `docs/guide/WRITING.md`; `docs/features/adding-a-harness.md` lessons (user-level hook file; Claude hooks firing in a foreign harness → P4); inventory entries for new guards in `harness.md`, `session-feed.md`, `workbench.md`, `plan-usage.md` (only for tests that exist).
+
+- [ ] **Step 1:** write; `go test ./docs/guide ./internal/inventory` PASS (`TestInventoryGuardsResolveGo/Swift`). **Step 2:** commit; final full gate; merge into the umbrella.
+
+## Promises → tasks (spec coverage)
+
+Every row of the spec's "Promises → tasks → tests" and "Failure modes" table maps to C0–C9 above with the same test names; added by this plan: `TestClaudeHookTwoSessionsOneFolder`, `TestCopilotHookStaleBinaryPathAllows`, `TestCopilotFeedNewerVersionKeepsKnownItems`, `TestCopilotHookFileConcurrentInstall`, `TestCopilotBackgroundClassicTokenNamesVar` (Review Focus), `TestCopilotAuthStatusProbeCancel`, `TestCopilotKindAccepted`, `TestCopilotInteractiveRoleUsesOwnerHome`, `TestCopilotPlanUsageLockSkips`, `TestCopilotImportConcurrent`.
