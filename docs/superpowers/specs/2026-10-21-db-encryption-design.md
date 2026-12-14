@@ -581,26 +581,52 @@ refused under an AI agent's markers (`refuseUnderAgent`), and while a daemon run
 the swapped state (some F encrypted beside a plaintext `F.encrypting`); otherwise `not_needed`.
 
 1. Take `dbencrypt.lock` (held by another run → `busy`).
-2. `PRAGMA quick_check` on each plaintext `F.encrypting`, read-only; anything but `ok` →
+2. **Prove the key still fails (spec review of ask #1281).** For each swapped F, load the key that
+   names F (`dbkey.json`, else the pending key) and `db.VerifyKey(F, key)`:
+   - the key opens F → refuse with `key_works`, exit 1, nothing changed: "This database opens with its
+     key, so there is nothing to restore. Watchtower finishes the encryption at its next launch." The
+     Desktop then re-runs its check and goes the normal way, with no Restore button;
+   - a **permanent** failure — `ErrKeyMissing`, `ErrWrongKey`, or neither `dbkey.json` nor
+     `dbkey.json.pending` — allows the restore;
+   - a **transient** one — `ErrLocked`, `ErrKeychain`, `ErrNoEntitlement`, `ErrCreateBusy`, an unknown
+     OSStatus — refuses with `key_unavailable`, exit 1, nothing changed: "Watchtower can't read its
+     database key right now. Unlock this Mac and try again."
+   Then no connection may hold F: an exclusive `fcntl` lock on the dead-man byte of F's `-shm` (the
+   byte every SQLite WAL connection holds a shared lock on while it is open) is taken without waiting
+   (held → `in_use`, exit 5, nothing changed: "Another process still has the database open. Quit it
+   and try again.") and kept until the swap-back is done. Frames already in F's `-wal` are set aside
+   with F (step 6): without the key nobody can read them, and they are kept, not deleted.
+3. `PRAGMA quick_check` on each plaintext `F.encrypting`, read-only; anything but `ok` →
    `copy_damaged`, nothing changed.
-3. Write the marker `<workspace>/dbencrypt.restore` (`{"state":"restoring","version":…,"stamp":…}`,
+4. Write the marker `<workspace>/dbencrypt.restore` (`{"state":"restoring","version":…,"stamp":…}`,
    temp file, fsync, rename).
-4. Swap F and `F.encrypting` back (`SwapFiles`), fsync the directory.
-5. Rename the encrypted file now at `F.encrypting`, with its `-wal`/`-shm`, to
+5. Swap F and `F.encrypting` back (`SwapFiles`), fsync the directory; release the `-shm` lock.
+6. Rename the encrypted file now at `F.encrypting`, with its `-wal`/`-shm`, to
    `F.unreadable-<stamp>` (`-wal`/`-shm` paired as Start fresh pairs them); never deleted.
-6. When no encrypted `watchtower.db` or `agentlog.db` is left, set `dbkey.json` and
+7. When no encrypted `watchtower.db` or `agentlog.db` is left, set `dbkey.json` and
    `dbkey.json.pending` aside as `<name>.unreadable-<stamp>` (the Keychain item stays: no prune, §11);
    with an encrypted file left (an `agentlog.db` restore beside a Stage 2 `watchtower.db`), the sidecar
    stays.
-7. Rewrite the marker with `"state":"restored"`. While its `version` is this CLI version the step is not
+8. Rewrite the marker with `"state":"restored"`. While its `version` is this CLI version the step is not
    due (`skipped: restored`, no notice), so the next launch does not encrypt again with no key it can
    read; a new version tries again, with a fresh key.
 
 A crash at any point is resumed from the files and the marker (`Inspect`): a `restoring` marker makes
-`--restore-plaintext` and `--if-due` both finish the restore before anything else — step 2 again while
-the swap is not done, steps 5–7 after it — and never read the encrypted file at `F.encrypting` as a
-leftover to delete. The exits: 0 `restored`; 1 `not_needed`, `copy_damaged`, `refused_under_agent`,
-`failed`; 3 `daemon_running`; 6 `busy`.
+`--restore-plaintext` and `--if-due` both finish the restore before anything else — steps 2–3 again
+while the swap is not done, steps 6–8 after it — and never read the encrypted file at `F.encrypting` as a
+leftover to delete. The exits: 0 `restored`; 1 `not_needed`, `key_works`, `key_unavailable`,
+`copy_damaged`, `refused_under_agent`, `failed`; 3 `daemon_running`; 5 `in_use`; 6 `busy`.
+
+**Why no write is lost.** Restoring sets F aside, so a write into F after the swap would be lost with
+it. Writing F needs its key: SQLCipher refuses every page without it. Step 2 runs under
+`dbencrypt.lock`, immediately before the swap-back, and allows the restore only when the key is proven
+gone for good (missing, wrong, or no key file at all), so no process that starts now can open F; the
+daemon is refused before the step; and the `-shm` lock, held from step 2 through the swap-back, proves
+that no process that loaded the key earlier and cached it (keys are cached per process) still has F
+open, so none can write between the proof and the swap-back. A transient failure is refused
+because the key may load a moment later. The `--check` of the launch reports `restore_offered: true`
+only after the same proof (without the lock), and the Desktop shows the button only then; the command
+proves it again under the lock.
 
 **Precedence.** Before any swap, §6.2 step 0 decides where the key comes from and a load failure ends
 the run with nothing written. After a swap (a file F encrypted beside a plaintext `F.encrypting`), this
@@ -683,13 +709,14 @@ the shot plan: [docs/design/mockups/db-encryption-stage3/index.html](../../desig
   writes key files, shows the "couldn't read its database key" variant (**Try Again**,
   **Report a Problem…**, **Quit**; no OSStatus line), never Start fresh, and **Try Again** runs the
   launch's database steps again, whose `db migrate` and `db encrypt` commit the pending key.
-  In the swapped state only (a plaintext `watchtower.db.encrypting` or `agentlog.db.encrypting` beside
-  its encrypted file) the variant also offers **Restore Unencrypted Copy…** next to Try Again
-  (§6.3.1). Its confirm: title "Restore the unencrypted copy?", message "Watchtower goes back to your
+  In the swapped state, and only when the launch's check reports `restore_offered` (the key fails
+  permanently, §6.3.1 step 2), the variant also offers **Restore Unencrypted Copy…** next to Try Again;
+  with a transient key failure it offers Try Again alone. Its confirm: title "Restore the unencrypted copy?", message "Watchtower goes back to your
   database as it was before encryption. The encrypted copy is kept as an unreadable file, and
   encryption is not tried again until the next update."; **Restore** and **Cancel** (default). Working:
   a spinner and "Restoring…", the buttons disabled. Done: the launch's database steps run again and the
-  app opens. A refusal or failure keeps the screen with the CLI's sentence under the buttons
+  app opens. `key_works`: the screen runs the launch's database steps again (Try Again's path), which
+  finish the encryption. A refusal or failure keeps the screen with the CLI's sentence under the buttons
   (`copy_damaged`: "The unencrypted copy is damaged and can't be restored. Send a report with Report a
   Problem… so we can look into it.").
 - **Start fresh is refused in the swapped state** (any caller, the CLI included): `db start-fresh`
@@ -718,6 +745,7 @@ Each has its test in the plan (Tasks 4–6, 8–10).
 | SIGTERM after the swap | held to the end of that file, then 4 `interrupted` | that file done, the next one due | — |
 | the key never loads after a swap | the run's key error each launch | swapped state kept, nothing written | R9 variant with Restore Unencrypted Copy… |
 | restore: copy fails `quick_check` / lock busy / daemon running / under an agent / crash mid-restore | 1 `copy_damaged` / 6 `busy` / 3 `daemon_running` / 1 `refused_under_agent` / resumed from the marker | nothing changed / nothing changed / nothing changed / nothing changed / §6.3.1 | the sentence under the buttons; a crash: the next launch finishes it |
+| restore: the key opens F now / the key fails transiently / F still open in another process (`-shm` lock) | 1 `key_works` / 1 `key_unavailable` / 5 `in_use` | nothing changed | `key_works`: the launch steps run again; the others: the sentence under the buttons |
 
 ## 7. Interaction with #601 (revoke purge, lease)
 
@@ -1196,5 +1224,5 @@ be read (§8.1 Stage 3 additions; m10 adds the `unreadable` value to `db key sta
 | Decision 15: the owner's half of the Stage 2 manual checks (G2 locked, second account, screens by eye, key loss and the phrase, Start fresh, G8, G9) runs on the release build; the release check also covers the real Secure Enclave status for a key wrapped on another Mac (expected `errSecParam`, -50, OSStatus domain) and `.currentHostOnly`; Stage 3's manual checks join it (§10) | owner, ask #1262 («Забей на релизе проверим») |
 | Ordering: Stage 3's launch step ships in no release before #1286 (incremental scans, channel-stats rewrite; ≤ 1.2× plaintext at 64 MiB) is merged (§6) | Stage 2 measurement (feature note: bar missed, 1.4× / 2.9×), raised in the spec review of ask #1277; recorded as a constraint, part of the plan-review ask (pending ask); *if refused:* existing installs get the slower scans from the Stage 3 release on |
 | After a swap, the rollback happens only on positive proof (a loaded key fails `VerifyKey`, or no sidecar and no pending file); any key-load error leaves the files and retries at the next launch; step 0 governs before a swap, the §6.3 table after it (§6.2, §6.3) | spec review of ask #1277 (round 1), part of R3, plan review (pending ask); *if refused:* the first R3 wording (roll back on `ErrKeyMissing`) stands, which a misread Secure Enclave status could turn into a rollback of a good encryption |
-| R13: in the swapped state the owner can restore the unencrypted copy (`db encrypt --restore-plaintext`, refused under an agent and while the daemon runs; the encrypted file and the new key's sidecar set aside, never deleted; not retried until the next CLI version; crash-safe through a marker) and Start fresh is refused there (`encryption_unfinished`); the Desktop shows the R9 variant whatever the key error (§6.3, §6.3.1, §6.5) | spec review of ask #1278 (round 2), plan review (pending ask); the button is part of O11; *if refused:* no way back but deleting files by hand, and the app stays on Try Again while the key never loads |
+| R13: in the swapped state the owner can restore the unencrypted copy (`db encrypt --restore-plaintext`, refused under an agent and while the daemon runs, refused unless the key is proven to fail permanently under the lock right before the swap-back — `key_works`, `key_unavailable` — and no connection holds F (spec review of ask #1281); the encrypted file and the new key's sidecar set aside, never deleted; not retried until the next CLI version; crash-safe through a marker) and Start fresh is refused there (`encryption_unfinished`); the Desktop shows the R9 variant whatever the key error (§6.3, §6.3.1, §6.5) | spec review of ask #1278 (round 2), plan review (pending ask); the button is part of O11; *if refused:* no way back but deleting files by hand, and the app stays on Try Again while the key never loads |
 | O11–O16 (§12.2) | pending ask (the Stage 3 plan review) |

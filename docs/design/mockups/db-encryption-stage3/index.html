@@ -261,13 +261,19 @@
 </div>
 
 <h2>4b. The swapped state: Restore Unencrypted Copy… (O11, R13, spec §6.3.1, §6.5)</h2>
-<p class="lead">Only when a plaintext <code>watchtower.db.encrypting</code> or <code>agentlog.db.encrypting</code> lies beside its encrypted file, whatever the key error. Never Start fresh here.</p>
+<p class="lead">In the swapped state (a plaintext <code>watchtower.db.encrypting</code> or <code>agentlog.db.encrypting</code> beside its encrypted file) the screen is always this variant, never Start fresh. Restore Unencrypted Copy… shows only when the launch's check proved the key fails for good (<code>restore_offered</code>); on a transient failure only Try Again (4b-0).</p>
 <div class="grid">
   <figure>
     <div class="win"><div class="bar"><i></i><i></i><i></i><span>Watchtower</span></div>
       <div class="key"><div class="h">Watchtower couldn't read its database key.</div>
+        <div class="btns"><span class="btn primary">Try Again</span><span class="btn">Report a Problem…</span><span class="btn">Quit</span></div></div></div>
+    <figcaption><b>4b-0. Swapped, the key fails transiently</b>No Restore button: the key may load a moment later.</figcaption>
+  </figure>
+  <figure>
+    <div class="win"><div class="bar"><i></i><i></i><i></i><span>Watchtower</span></div>
+      <div class="key"><div class="h">Watchtower couldn't read its database key.</div>
         <div class="btns"><span class="btn primary">Try Again</span><span class="btn">Restore Unencrypted Copy…</span><span class="btn">Report a Problem…</span><span class="btn">Quit</span></div></div></div>
-    <figcaption><b>4b-1. Swapped, the key does not load</b>Restore Unencrypted Copy… sits next to Try Again.</figcaption>
+    <figcaption><b>4b-1. Swapped, the key fails for good</b>Restore Unencrypted Copy… sits next to Try Again.</figcaption>
   </figure>
   <figure>
     <div class="win"><div class="bar"><i></i><i></i><i></i><span>Watchtower</span></div>
@@ -293,6 +299,13 @@
         <div class="btns"><span class="btn primary">Try Again</span><span class="btn">Restore Unencrypted Copy…</span><span class="btn">Report a Problem…</span><span class="btn">Quit</span></div>
         <div class="b" style="color:var(--red);font-size:12px">The unencrypted copy is damaged and can't be restored. Send a report with Report a Problem… so we can look into it.</div></div></div>
     <figcaption><b>4b-4. Refused or failed</b>The CLI's sentence under the buttons (here <code>copy_damaged</code>); the screen stays.</figcaption>
+  </figure>
+  <figure>
+    <div class="win"><div class="bar"><i></i><i></i><i></i><span>Watchtower</span></div>
+      <div class="key"><div class="h">Watchtower couldn't read its database key.</div>
+        <div class="btns"><span class="btn primary">Try Again</span><span class="btn">Restore Unencrypted Copy…</span><span class="btn">Report a Problem…</span><span class="btn">Quit</span></div>
+        <div class="b" style="color:var(--red);font-size:12px">Watchtower can't read its database key right now. Unlock this Mac and try again.</div></div></div>
+    <figcaption><b>4b-5. Refused: <code>key_unavailable</code></b>The key failed transiently between the check and the restore. (<code>in_use</code> shows its own sentence the same way; <code>key_works</code> shows nothing: the launch steps run again and finish the encryption.)</figcaption>
   </figure>
 </div>
 
@@ -346,7 +359,7 @@
 <tr><td><code>encrypt-notice-disk</code>, <code>-in-use</code>, <code>-failed</code>, <code>-gave-up</code>, <code>-unsupported-fs</code></td><td>2a–2e</td><td>B</td><td>9</td></tr>
 <tr><td><code>encrypt-done</code>, <code>encrypt-done-copies</code>, <code>encrypt-done-copies-confirm</code>, <code>encrypt-done-copies-refused</code></td><td>3a–3d</td><td>B</td><td>10</td></tr>
 <tr><td><code>key-screen-unfinished-sidecar</code></td><td>4</td><td>C, <code>DatabaseKeyView</code></td><td>9</td></tr>
-<tr><td><code>key-screen-swapped-restore</code>, <code>key-screen-restore-confirm</code>, <code>key-screen-restoring</code>, <code>key-screen-restore-damaged</code></td><td>4b-1 – 4b-4</td><td>C</td><td>9</td></tr>
+<tr><td><code>key-screen-swapped-transient</code>, <code>key-screen-swapped-restore</code>, <code>key-screen-restore-confirm</code>, <code>key-screen-restoring</code>, <code>key-screen-restore-damaged</code>, <code>key-screen-restore-key-unavailable</code></td><td>4b-0 – 4b-5</td><td>C</td><td>9</td></tr>
 <tr><td><code>key-screen-damaged</code></td><td>5 (only with O15 (a))</td><td>C</td><td>12</td></tr>
 <tr><td><code>settings-database-key-unreadable</code>, <code>settings-database-recovery-unreadable</code>, <code>prepare-sheet-cli-error</code></td><td>6a–6c (only with O16 (a))</td><td>D and the Prepare sheet</td><td>11</td></tr>
 </table>
