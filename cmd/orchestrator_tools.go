@@ -55,11 +55,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			return portOf().Live(ctx, sessionID)
 		},
 		Start: func(ctx context.Context, r orchestrator.StartRequest) (orchestrator.StartResult, error) {
-			req := handlers.StartRequest{Workbench: r.WorkbenchID, Brief: r.Brief, Agent: r.Agent, FolderID: r.FolderID}
-			if r.TargetID > 0 {
-				req.Target = &r.TargetID
-			}
-			res, err := portOf().Start(ctx, req)
+			res, err := portOf().Start(ctx, orchestratorStartRequest(r))
 			return orchestrator.StartResult{SessionID: res.SessionID, State: res.State}, err
 		},
 		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
@@ -79,4 +75,14 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
 		Now:             time.Now,
 	}
+}
+
+// orchestratorStartRequest is the chat's start as the session port's request.
+func orchestratorStartRequest(r orchestrator.StartRequest) handlers.StartRequest {
+	req := handlers.StartRequest{Workbench: r.WorkbenchID, Brief: r.Brief, Agent: r.Agent, FolderID: r.FolderID,
+		ParentSessionID: r.ParentSessionID}
+	if r.TargetID > 0 {
+		req.Target = &r.TargetID
+	}
+	return req
 }

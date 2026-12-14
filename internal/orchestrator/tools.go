@@ -27,12 +27,15 @@ import (
 
 // StartRequest is a session start the chat asks for: a target of the
 // workbench, or none with Brief as the session's prompt; Agent "" is the
-// default agent, FolderID 0 the home folder. (cmd maps it onto the session
-// port's own request: this package cannot import the hub's handlers.)
+// default agent, FolderID 0 the home folder, ParentSessionID 0 no parent
+// (else the new session is that session's sub-session). (cmd maps it onto
+// the session port's own request: this package cannot import the hub's
+// handlers.)
 type StartRequest struct {
 	WorkbenchID, TargetID int64
 	Brief, Agent          string
 	FolderID              int64
+	ParentSessionID       int64
 }
 
 // StartResult is the started row and its state; a failed start may still

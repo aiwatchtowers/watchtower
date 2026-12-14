@@ -95,6 +95,17 @@ func (f *fakeSessions) newSessionRowIn(wb, target int64, dir string) int64 {
 	return id
 }
 
+// setParent records the start's parent on its row, as sessionstart's
+// insert does.
+func (f *fakeSessions) setParent(id, parent int64) {
+	if parent == 0 {
+		return
+	}
+	if _, err := f.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id); err != nil {
+		panic(err)
+	}
+}
+
 // clock reads f.now at each call, so a test may set it after the tools are
 // built.
 func (f *fakeSessions) clock() func() time.Time {
@@ -120,6 +131,7 @@ func (f *fakeSessions) deps() ToolDeps {
 			f.hit("start")
 			f.starts = append(f.starts, r)
 			id := f.newSessionRow(r.WorkbenchID, r.TargetID)
+			f.setParent(id, r.ParentSessionID)
 			if f.startErr != nil {
 				// sessionstart's own recovery: the row it made is settled failed.
 				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, f.startErr.Error(), time.Now()); err != nil {
@@ -135,7 +147,9 @@ func (f *fakeSessions) deps() ToolDeps {
 			if f.startErr != nil {
 				return 0, f.startErr
 			}
-			return f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir), nil
+			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
+			f.setParent(id, p.ParentSessionID)
+			return id, nil
 		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")
