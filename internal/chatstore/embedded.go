@@ -191,7 +191,56 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
 	removeUnreferenced(swept)
+	if goal {
+		removeOrphanConversationDirs(ctx, s.db, filesRoot(ctx, s.db))
+	}
 	return et, nil
+}
+
+// removeOrphanConversationDirs removes every <root>/conversations/<id>
+// folder whose chat is gone: a file saved while its chat was being deleted
+// (the Mac's tray, a hub upload) lands after chatDelete removed the
+// folder, and a Watchman chat cleared with its target (watchmangoal.ClearTx,
+// in a package that cannot reach the files root) leaves its folder behind.
+// Run after a Watchman turn's sweep committed; that is the only sweep.
+// Only a folder named by a plain id no greater than the highest id ever
+// given (sqlite_sequence; AUTOINCREMENT never reuses one) and with no row
+// goes; any other name, a link (never followed) or a file stays. Best
+// effort: a failure is logged, the turn goes on.
+func removeOrphanConversationDirs(ctx context.Context, d *db.DB, root string) {
+	if root == "" {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "conversations"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("chatstore: listing chat file folders (%T)", err)
+		}
+		return
+	}
+	var top int64
+	if err := d.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'chat_conversations'), 0)`).
+		Scan(&top); err != nil {
+		log.Printf("chatstore: reading the chat id sequence (%T)", err)
+		return
+	}
+	for _, e := range entries {
+		id, err := strconv.ParseInt(e.Name(), 10, 64)
+		if !e.IsDir() || err != nil || id <= 0 || id > top || strconv.FormatInt(id, 10) != e.Name() {
+			continue
+		}
+		var live bool
+		if err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_conversations WHERE id = ?)`, id).Scan(&live); err != nil {
+			log.Printf("chatstore: reading chat %d for its folder (%T)", id, err)
+			return
+		}
+		if live {
+			continue
+		}
+		if err := RemoveConversationFiles(root, id); err != nil {
+			log.Printf("chatstore: a gone chat's file folder stayed on disk (%T)", err)
+		}
+	}
 }
 
 // stalePendingAge is how long a file attached and never sent stays

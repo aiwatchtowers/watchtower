@@ -3,6 +3,8 @@ package chatstore
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"watchtower/internal/db"
@@ -121,4 +123,56 @@ func TestEmbeddedTurn_SweepsStalePendingFiles(t *testing.T) {
 	assert.FileExists(t, sharedPath, "another row still points at it")
 	assert.FileExists(t, boundPath)
 	require.Len(t, et.Attachments, 1)
+}
+
+// TestEmbeddedTurn_RemovesGoneChatsFolders: after a Watchman turn's sweep
+// commits, a <root>/conversations/<id> folder whose chat is gone (a file
+// saved while the chat was deleted, or a chat cleared with its target)
+// goes; the folder of a live chat, of an id never given yet, a non-numeric
+// name, a zero-padded id and a link to a gone chat's id all stay, and the
+// link's target is never followed.
+func TestEmbeddedTurn_RemovesGoneChatsFolders(t *testing.T) {
+	d, s, _ := newStore(t)
+	ctx := context.Background()
+	root := filesRoot(ctx, d)
+	require.NotEmpty(t, root)
+	conv, file := goalChatWithFile(t, d)
+	gone, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, '8', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	goneID, _ := gone.LastInsertId()
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, goneID)
+	require.NoError(t, err)
+
+	dirs := filepath.Join(root, "conversations")
+	mk := func(name string) string {
+		p := filepath.Join(dirs, name)
+		require.NoError(t, os.MkdirAll(p, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(p, "f.png"), []byte("x"), 0o600))
+		return p
+	}
+	goneDir, liveDir := mk(fmt.Sprint(goneID)), mk(fmt.Sprint(conv))
+	futureDir, oddDir, paddedDir := mk(fmt.Sprint(goneID+50)), mk("notes"), mk(fmt.Sprintf("0%d", goneID))
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	require.NoError(t, os.MkdirAll(outside, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("x"), 0o600))
+	_, err = d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = (SELECT MAX(id) FROM chat_conversations)`)
+	require.NoError(t, err)
+	var linkID int64
+	require.NoError(t, d.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'chat_conversations'`).Scan(&linkID))
+	link := filepath.Join(dirs, fmt.Sprint(linkID))
+	require.NoError(t, os.Symlink(outside, link))
+
+	text := "look"
+	_, err = s.BeginEmbeddedWithFiles(ctx, conv, &text, "t1", "claude", []int64{file})
+	require.NoError(t, err)
+	assert.NoDirExists(t, goneDir)
+	for _, kept := range []string{liveDir, futureDir, oddDir, paddedDir} {
+		assert.DirExists(t, kept)
+	}
+	_, err = os.Lstat(link)
+	assert.NoError(t, err, "a link stays")
+	assert.FileExists(t, filepath.Join(outside, "keep"), "a link is never followed")
 }
