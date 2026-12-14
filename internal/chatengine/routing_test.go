@@ -256,7 +256,7 @@ func TestChatengine_RoutingCatalogCarriesPairCapsAndStatus(t *testing.T) {
 	require.NotNil(t, claude)
 	require.NotNil(t, codex)
 	assert.Equal(t, RoutingProvider{ID: "claude", DisplayName: "Claude", ReservePeer: "codex", Images: true, PDFs: true,
-		ReadFolder: true, ClaudeAI: true, ChatGate: true}, *claude)
+		ReadFolder: true, AssistantConnectors: true, ChatGate: true}, *claude)
 	assert.Equal(t, RoutingProvider{ID: "codex", DisplayName: "Codex", ReservePeer: "claude", Images: true,
 		ReadFolder: true}, *codex)
 	if ollama := catalogRow(c, "ollama"); ollama != nil {
@@ -367,5 +367,30 @@ func TestChatengine_RoutingCatalogSkipsUnwiredPeer(t *testing.T) {
 		require.NotNil(t, catalogRow(c, "codex"))
 		assert.Equal(t, "claude", catalogRow(c, "codex").ReservePeer, "reserve %s", reserve)
 		assert.Nil(t, catalogRow(c, id), "an unwired module is no catalog row")
+	}
+}
+
+// TestChatEventConnectorKeys: the chat_list record's routing rows carry the
+// neutral assistant_connectors key and the old claude_ai_tools one, same
+// value, for every provider (harness-modules P3 shim).
+func TestChatEventConnectorKeys(t *testing.T) {
+	for _, row := range []RoutingProvider{{ID: "a", AssistantConnectors: true}, {ID: "b"}} {
+		b, err := json.Marshal(row)
+		require.NoError(t, err)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(b, &m))
+		require.Contains(t, m, "assistant_connectors")
+		require.Contains(t, m, "claude_ai_tools")
+		assert.Equal(t, m["claude_ai_tools"], m["assistant_connectors"], row.ID)
+	}
+	var doc struct {
+		Providers []map[string]any `json:"providers"`
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "routing_catalog.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &doc))
+	require.NotEmpty(t, doc.Providers)
+	for _, p := range doc.Providers {
+		assert.Equal(t, p["claude_ai_tools"], p["assistant_connectors"], p["id"])
 	}
 }

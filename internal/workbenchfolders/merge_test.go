@@ -620,7 +620,7 @@ func TestMergeClosesOpenChatProposals(t *testing.T) {
 	assert.Equal(t, map[string]string{db.ActionRef(pending): "failed", db.ActionRef(approved): "failed"}, heard,
 		"the approval hook hears of each closed row after the commit")
 	var awaiting int
-	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id IN (?, ?) AND `+db.AwaitingOwnerClause,
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id IN (?, ?) AND `+db.AwaitingOwnerClause(),
 		pending, approved).Scan(&awaiting))
 	assert.Zero(t, awaiting, "a closed row waits on no one (Needs approval)")
 	for _, id := range []int64{pending, approved} {

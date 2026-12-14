@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -754,4 +755,46 @@ func hookSectionsByGroup(secs []tomlSection, event string) [][]int {
 		}
 	}
 	return out
+}
+
+// Part is the Codex part of a workbench's install in the uniform shape
+// (harness.WorkbenchPart), RepairArgv left to the caller. Its state
+// and summary are the Desktop's Codex rules: never set up is no failure,
+// an unknown trust is no break.
+func (s CodexStatus) Part() harness.WorkbenchPart {
+	p := harness.WorkbenchPart{ID: string(ID), Found: s.Found, Skill: s.Skill, GroupPrompt: s.GroupPrompt,
+		TrustError: s.TrustError}
+	outdated := s.SkillState == devpack.StateUpdated
+	switch {
+	case !s.Found:
+		p.State = harness.PartAbsent
+	case !s.Skill:
+		p.State = harness.PartNotSetUp
+	case (s.HooksTrusted != nil && !*s.HooksTrusted) || s.ImportedDuplicates || outdated:
+		p.State = harness.PartBroken
+	default:
+		p.State = harness.PartReady
+	}
+	if p.State == harness.PartNotSetUp {
+		p.Summary = "Codex: not set up"
+	} else {
+		trust := "trust unknown"
+		if s.HooksTrusted != nil {
+			trust = map[bool]string{true: "trusted", false: "not trusted"}[*s.HooksTrusted]
+		}
+		skill := "missing"
+		if outdated {
+			skill = "outdated"
+		} else if s.Skill {
+			skill = "on"
+		}
+		p.Summary = "Codex: skill " + skill + " · hooks " + trust
+		if s.ImportedDuplicates {
+			p.Summary += " · imported duplicate hooks in .codex"
+		}
+	}
+	if s.TrustError != "" {
+		p.Summary += "\nCodex trust check failed: " + s.TrustError
+	}
+	return p
 }

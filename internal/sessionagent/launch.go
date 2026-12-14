@@ -1,6 +1,10 @@
 package sessionagent
 
-import "strings"
+import (
+	"strings"
+
+	"watchtower/internal/harness"
+)
 
 // The environment names an agent's start command reads (TerminalLaunch's
 // twins on the Desktop).
@@ -17,11 +21,7 @@ const (
 // (Caps.LaunchHooks) starts for a workbench terminal session, as `workbench
 // launch-args` resolved it: Binary with Args, with PathPrepend put in front
 // of PATH so a node shim finds node next to it.
-type LaunchArgs struct {
-	Binary      string   `json:"binary"`
-	PathPrepend string   `json:"path_prepend"`
-	Args        []string `json:"args"`
-}
+type LaunchArgs = harness.LaunchArgs
 
 // Start is one agent start a workbench terminal launch runs.
 type Start struct {

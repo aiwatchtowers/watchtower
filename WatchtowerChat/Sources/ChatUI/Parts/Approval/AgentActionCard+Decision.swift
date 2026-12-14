@@ -37,7 +37,7 @@ extension AgentActionCard {
     }
 
     public static func pendingApproval(for action: ChatAgentAction, editsSlack: Bool) -> PendingApproval {
-        if action.tool == ConnectorCallProposal.tool { return .session }
+        if ConnectorCallProposal.isConnectorCall(action) { return .session }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
         guard action.approveDigest != nil, !watchmanCut(action) else { return .none }
@@ -216,7 +216,7 @@ extension AgentActionCard {
             // A claimed row is being executed by another process: there is nothing the owner can decide about it
             // until it lands. (A session call whose session is gone will not land: no spinner.)
             if action.isExecuting {
-                if action.tool != ConnectorCallProposal.tool || sessionHolds { ProgressView().controlSize(.small) }
+                if !ConnectorCallProposal.isConnectorCall(action) || sessionHolds { ProgressView().controlSize(.small) }
             } else {
                 if action.isPending {
                     if availability != .hidden {

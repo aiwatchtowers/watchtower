@@ -83,6 +83,19 @@ func TestSetup_BinaryConfigFileOverrideOrNone(t *testing.T) {
 	}
 }
 
+// The install ways: the vendor's installer, and the cask and npm package
+// the Desktop's updater upgrades; the sign-in argv names its command.
+func TestSetup_InstallAndLogin(t *testing.T) {
+	want := harness.Install{BrewCask: "codex", NPM: "@openai/codex",
+		Native: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}
+	if got := (setup{}).InstallRecipe(); got != want {
+		t.Errorf("InstallRecipe = %+v, want %+v", got, want)
+	}
+	if got := (setup{}).LoginArgv(); !slices.Equal(got, []string{"codex", "login"}) {
+		t.Errorf("LoginArgv = %v", got)
+	}
+}
+
 func TestSetup_AuthStatus(t *testing.T) {
 	found := func() (string, error) { return "/found/codex", nil }
 	missing := func() (string, error) { return "", errors.New("not found") }

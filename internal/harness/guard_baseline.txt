@@ -10,7 +10,6 @@
 # claude_path/codex_path, the agents.* legacy mapping, coach destinations,
 # integrate's codex{} block), and the agentkind/caps/providers tables that
 # are views over the registry until their moving task.
-cmd/actions_registry.go | ident NewClaudeAIConnectorCall | 1
 cmd/agents.go | ident ClaudeDir | 1
 cmd/agents.go | ident DefaultClaudeDir | 1
 cmd/agents.go | ident agentsClaudeDir | 2
@@ -31,13 +30,11 @@ cmd/ai_session.go | ident codexSlack | 1
 cmd/ai_session.go | import watchtower/internal/harness/claude | 1
 cmd/ai_session_gate.go | ident ClaudeAI | 3
 cmd/ai_session_gate.go | ident ClaudeAIAvailability | 1
-cmd/ai_session_gate.go | ident ClaudeAIConnectorCallTool | 1
 cmd/ai_session_gate.go | ident ClaudeAIMode | 2
 cmd/ai_session_gate.go | ident ClaudeAIPrompt | 6
 cmd/ai_session_gate.go | ident ClaudeAIPromptOn | 1
 cmd/ai_session_gate.go | ident ClaudeAIPromptOtherProvider | 1
 cmd/ai_session_gate.go | ident ClaudeAIPromptUnavailable | 3
-cmd/ai_session_gate.go | ident ClaudeAITools | 1
 cmd/ai_session_gate.go | ident ClaudeOptions | 4
 cmd/ai_session_gate.go | ident claudeAI | 1
 cmd/ai_session_gate.go | ident claudeAISetup | 9
@@ -104,7 +101,7 @@ cmd/integrate.go | ident runIntegrateClaudeCode | 2
 cmd/integrate.go | ident runIntegrateCodex | 2
 cmd/integrate.go | import watchtower/internal/harness/claude | 1
 cmd/integrate.go | literal "claude-code" | 1
-cmd/integrate_workbench.go | ident ClaudeFound | 5
+cmd/integrate_workbench.go | ident ClaudeFound | 2
 cmd/integrate_workbench.go | ident Codex | 2
 cmd/integrate_workbench.go | ident CodexAppServer | 1
 cmd/integrate_workbench.go | ident CodexStatus | 3
@@ -275,10 +272,8 @@ cmd/workbench_hook_row.go | ident codexHookRow | 2
 cmd/workbench_hook_row.go | ident noteForeignCodexSession | 1
 cmd/workbench_hook_row.go | ident readCodexHook | 1
 cmd/workbench_hook_row.go | ident resolveCodexHookRow | 2
-cmd/workbench_launch_args.go | ident CodexLaunchArgs | 1
-cmd/workbench_launch_args.go | ident ErrCodexNotFound | 1
-cmd/workbench_launch_args.go | ident codex | 2
-cmd/workbench_launch_args.go | ident codexFindBinary | 2
+cmd/workbench_launch_args.go | ident codex | 1
+cmd/workbench_launch_args.go | ident codexFindBinary | 1
 cmd/workbench_launch_args.go | import watchtower/internal/harness/codex | 1
 cmd/workbench_methodology.go | ident Claude | 1
 cmd/workbench_methodology.go | ident Codex | 1
@@ -505,7 +500,6 @@ internal/chat/claude_translate.go | import watchtower/internal/harness/claude | 
 internal/chat/claude_translate.go | literal "claude" | 1
 internal/chat/claudeai.go | ident ClaudeAIAvailability | 1
 internal/chat/claudeai.go | ident ClaudeAIMode | 2
-internal/chat/claudeai.go | ident ClaudeAITools | 1
 internal/chat/claudeai.go | ident ClaudeAIToolsAllowed | 1
 internal/chat/claudeai.go | ident claude | 1
 internal/chat/claudeai.go | ident claudeAIEnv | 1
@@ -546,8 +540,6 @@ internal/chat/prompt_sections.go | ident claudeAIPublishing | 2
 internal/chat/prompt_sections.go | ident otherProviderClaudeAILine | 2
 internal/chat/session.go | ident ClassifyClaudeError | 2
 internal/chat/stream_gate.go | ident claudeProc | 2
-internal/chatengine/routing.go | ident ClaudeAI | 2
-internal/chatengine/routing.go | ident ClaudeAITools | 1
 internal/chatstore/turn.go | ident ClaudeStepPrefix | 1
 internal/chatstore/turn.go | ident CodexStepPrefix | 1
 internal/coach/apply.go | ident CodexHome | 3
@@ -710,7 +702,6 @@ internal/devpack/methodology.go | ident Claude | 2
 internal/devpack/methodology.go | ident Codex | 2
 internal/devpack/methodology.go | ident CodexFlowExcludeLine | 2
 internal/devpack/methodology.go | ident CodexSkillsDir | 1
-internal/devpack/workbench.go | ident ClaudeFound | 3
 internal/devpack/workbench.go | ident CodexSkillsDir | 1
 internal/devpack/workbench.go | ident ErrClaudeNotFound | 5
 internal/devpack/workbench.go | ident ErrCodexNotFound | 1
@@ -796,7 +787,6 @@ internal/policy/policy.go | ident KeyAllowClaudeAITools | 4
 internal/pricing/pricing.go | ident CodexCost | 1
 internal/pricing/pricing.go | ident codexPrice | 2
 internal/pricing/pricing.go | ident codexPrices | 2
-internal/providers/caps/caps.go | ident ClaudeAITools | 2
 internal/providers/caps/caps.go | literal "claude" | 2
 internal/providers/caps/caps.go | literal "codex" | 2
 internal/providers/caps/caps.go | literal "ollama" | 1
@@ -985,8 +975,6 @@ internal/slacklive/usage.go | import watchtower/internal/harness/claude | 1
 internal/terminal/transcript.go | ident OpenClaudeTranscript | 1
 internal/terminal/transcript.go | ident claudeDir | 5
 internal/terminal/transcript.go | ident claudeTranscript | 3
-internal/tools/claude_ai_connector_call.go | ident ClaudeAIConnectorCallTool | 4
-internal/tools/claude_ai_connector_call.go | ident NewClaudeAIConnectorCall | 1
 internal/tools/workbench_docs.go | ident Claude | 1
 internal/tuning/tools_skills.go | ident Claude | 3
 internal/tuning/tools_skills.go | ident ClaudeSkillPath | 2

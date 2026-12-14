@@ -39,7 +39,10 @@ public enum ActionSummaryLines {
 
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
-        if action.argsClipped { return [clippedLine(for: action.tool) ?? action.argsJSON] }
+        if action.argsClipped {
+            let line = ConnectorCallProposal.isConnectorCall(action) ? ConnectorCallProposal.clippedNote : clippedLine(for: action.tool)
+            return [line ?? action.argsJSON]
+        }
         switch action.tool {
         case "create_target":
             var lines = [action.argString("text") ?? ""]
@@ -69,11 +72,11 @@ public enum ActionSummaryLines {
     }
 
     /// The line for a proposal whose args reached this device clipped (`ChatAgentAction.argsClipped`): too long to
-    /// show in full here, which is not unreadable. Nil for a tool with no such line (its clipped text is shown).
+    /// show in full here, which is not unreadable. Nil for a tool with no such line (its clipped text is shown). A
+    /// connector call's line goes by class (`summaryLines`), not by a tool name.
     public static func clippedLine(for tool: String) -> String? {
         switch tool {
         case SlackSendProposal.tool: SlackSendProposal.clippedNote
-        case ConnectorCallProposal.tool: ConnectorCallProposal.clippedNote
         case ConfluenceEdit.tool: ConfluenceEdit.clippedNote
         default: nil
         }

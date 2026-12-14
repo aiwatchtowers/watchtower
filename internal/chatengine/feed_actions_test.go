@@ -147,6 +147,19 @@ func TestChatengine_FeedActionCarriesDismissedAt(t *testing.T) {
 	assert.Equal(t, "2026-11-18T09:00:00Z", a.DismissedAt)
 	require.NoError(t, json.Unmarshal(approvalPart(a).Payload, &payload))
 	assert.Equal(t, "2026-11-18T09:00:00Z", payload["dismissed_at"])
+	// The connector call's class rides with its name (harness modules).
+	assert.Equal(t, "connector_call", a.ToolClass)
+	assert.Equal(t, "connector_call", payload["tool_class"])
+}
+
+// TestChatengine_FeedActionWithoutClassHasNoToolClass: a tool with no class
+// carries no tool_class key (the phone then reads the name, as today).
+func TestChatengine_FeedActionWithoutClassHasNoToolClass(t *testing.T) {
+	a := feedActionOf(t, 1, "", "", `{"summary":"x"}`)
+	assert.Empty(t, a.ToolClass)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(approvalPart(a).Payload, &payload))
+	assert.NotContains(t, payload, "tool_class")
 }
 
 // TestChatengine_FeedActionCarriesTheRuleOutcome: an Allow always press's

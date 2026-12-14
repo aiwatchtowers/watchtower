@@ -56,7 +56,8 @@ public struct InboxApprovalModel: Equatable, Sendable {
         // A failed row that waits on a Retry closes with Reject too (board #1237, Go `Registry.Reject`); Reject
         // needs no grant.
         let tool = card.approval?.tool ?? ""
-        let failureRejectable = failed && !Self.noRetryTools.contains(tool) && !Self.sessionAppliedTools.contains(tool)
+        let sessionApplied = card.approval.map(Self.isSessionApplied) ?? false
+        let failureRejectable = failed && !Self.noRetryTools.contains(tool) && !sessionApplied
         canReject = (pending || failureRejectable) && decidable
         canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
             && !Self.noRetryTools.contains(card.approval?.tool ?? "")
@@ -82,6 +83,12 @@ public struct InboxApprovalModel: Equatable, Sendable {
     /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's
     /// `ChatAgentAction.sessionAppliedTools`): a failed call is its session's or Dismiss's, never Reject's.
     public static let sessionAppliedTools: Set<String> = ["claude_ai_connector_call", "builtin_tool_call"]
+
+    /// The approval is session-applied: its tool is in `sessionAppliedTools` (Go's list, the stored names) or it is a
+    /// connector call by class or registry name (`InboxListEntry.isConnectorCall`), whatever the tool is named.
+    static func isSessionApplied(_ approval: Approval) -> Bool {
+        sessionAppliedTools.contains(approval.tool) || InboxListEntry.isConnectorCall(approval)
+    }
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {

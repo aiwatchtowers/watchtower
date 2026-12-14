@@ -64,6 +64,9 @@ type Envelope struct {
 	RefreshRequested  bool             `json:"refresh_requested"`
 	FeatureEnabled    bool             `json:"feature_enabled"`
 	Providers         []ProviderResult `json:"providers"`
+	// MenuBar is the Go-computed menu-bar text (MenuBar); "" when nothing
+	// shows. Set by `usage plans --json`, absent from older builds.
+	MenuBar string `json:"menu_bar,omitempty"`
 }
 
 type ReadStore interface {

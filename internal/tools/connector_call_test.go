@@ -24,13 +24,13 @@ func newSessionRegistry(t *testing.T) (*Registry, *db.DB) {
 	t.Helper()
 	database := openDB(t)
 	reg := New(database)
-	require.NoError(t, reg.Register(NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(NewConnectorCall(connectorCallName)))
 	return reg, database
 }
 
 func proposeConnectorCall(t *testing.T, reg *Registry, conversationID int64) int64 {
 	t.Helper()
-	rc, err := reg.ProposeSessionCall(context.Background(), ClaudeAIConnectorCallTool,
+	rc, err := reg.ProposeSessionCall(context.Background(), connectorCallName,
 		json.RawMessage(connectorCallArgsJSON), Binding{Surface: "main", ConversationID: conversationID, SessionToken: sessionToken})
 	require.NoError(t, err)
 	require.Equal(t, "pending", rc.Status)
@@ -57,7 +57,7 @@ func rowStatus(t *testing.T, database *db.DB, id int64) (string, string) {
 // registry's back still records it pending.
 func TestAgent03_ConnectorCallIsAlwaysAsk(t *testing.T) {
 	reg, database := newSessionRegistry(t)
-	tool, ok := reg.Get(ClaudeAIConnectorCallTool)
+	tool, ok := reg.Get(connectorCallName)
 	require.True(t, ok)
 	assert.True(t, tool.External)
 	assert.True(t, tool.AlwaysAsk)
@@ -65,9 +65,9 @@ func TestAgent03_ConnectorCallIsAlwaysAsk(t *testing.T) {
 	assert.Equal(t, []string{"main"}, tool.Surfaces)
 
 	for _, surface := range []string{"main", "target", "reaction", WorkbenchSurface, AutomationSurface, AutomationEditorSurface} {
-		assert.ErrorIs(t, reg.SetTrust(ClaudeAIConnectorCallTool, surface, TrustExecute), ErrExternalExecute, surface)
+		assert.ErrorIs(t, reg.SetTrust(connectorCallName, surface, TrustExecute), ErrExternalExecute, surface)
 	}
-	require.NoError(t, database.SetToolTrust(ClaudeAIConnectorCallTool, "main", "execute"))
+	require.NoError(t, database.SetToolTrust(connectorCallName, "main", "execute"))
 	id := proposeConnectorCall(t, reg, 7)
 	status, _ := rowStatus(t, database, id)
 	assert.Equal(t, "pending", status)
@@ -110,7 +110,7 @@ func TestAgent05_SessionCallClaimsOnce(t *testing.T) {
 func TestAgent05_ApplyRefusesASessionCall(t *testing.T) {
 	database := openDB(t)
 	reg := New(database)
-	tool := NewClaudeAIConnectorCall()
+	tool := NewConnectorCall(connectorCallName)
 	executed := 0
 	tool.Execute = func(context.Context, *db.DB, Call) (any, error) {
 		executed++
@@ -273,7 +273,7 @@ func TestAgent05_SessionCallBelongsToItsSessionProcess(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok, "its own process still claims it")
 
-	_, err = reg.ProposeSessionCall(context.Background(), ClaudeAIConnectorCallTool,
+	_, err = reg.ProposeSessionCall(context.Background(), connectorCallName,
 		json.RawMessage(connectorCallArgsJSON), Binding{Surface: "main", ConversationID: 7})
 	assert.Error(t, err, "no token, no row")
 	var rows int
@@ -287,7 +287,7 @@ func TestSessionCall_MethodsRefuseOtherTools(t *testing.T) {
 	reg := New(database)
 	var executed []Call
 	require.NoError(t, reg.Register(newEchoTool(t, false, &executed)))
-	require.NoError(t, reg.Register(NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(NewConnectorCall(connectorCallName)))
 	rc, err := reg.Propose(context.Background(), "echo", json.RawMessage(`{"text":"hi","reason":"r"}`), Binding{Surface: "main"})
 	require.NoError(t, err)
 	approveRow(t, database, rc.ActionID)
@@ -377,7 +377,7 @@ func TestSessionCall_ExpireLeavesOtherToolsAlone(t *testing.T) {
 	reg := New(database)
 	var executed []Call
 	require.NoError(t, reg.Register(newEchoTool(t, false, &executed)))
-	require.NoError(t, reg.Register(NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(NewConnectorCall(connectorCallName)))
 	rc, err := reg.Propose(context.Background(), "echo", json.RawMessage(`{"text":"hi","reason":"r"}`),
 		Binding{Surface: "main", ConversationID: 7})
 	require.NoError(t, err)
@@ -426,7 +426,7 @@ func TestSessionCall_ValidateRefusesBadArgs(t *testing.T) {
 		`{"server":"S","tool":"t","input":{},"reason":""}`,
 		`{"server":"S","tool":"t","input":{},"reason":"r","extra":1}`,
 	} {
-		_, err := reg.ProposeSessionCall(context.Background(), ClaudeAIConnectorCallTool, json.RawMessage(args),
+		_, err := reg.ProposeSessionCall(context.Background(), connectorCallName, json.RawMessage(args),
 			Binding{Surface: "main", SessionToken: sessionToken})
 		assert.Error(t, err, args)
 	}
@@ -441,10 +441,10 @@ func TestRegistry_ListNeverOffersSessionCalls(t *testing.T) {
 	reg, database := newSessionRegistry(t)
 	for _, surface := range []string{"", "main", "target", "reaction", WorkbenchSurface, AutomationSurface, AutomationEditorSurface} {
 		for _, tool := range reg.List(surface) {
-			assert.NotEqual(t, ClaudeAIConnectorCallTool, tool.Name, surface)
+			assert.NotEqual(t, connectorCallName, tool.Name, surface)
 		}
 	}
-	_, err := reg.Propose(context.Background(), ClaudeAIConnectorCallTool, json.RawMessage(connectorCallArgsJSON), Binding{Surface: "main"})
+	_, err := reg.Propose(context.Background(), connectorCallName, json.RawMessage(connectorCallArgsJSON), Binding{Surface: "main"})
 	var verr *ValidationError
 	assert.ErrorAs(t, err, &verr)
 	var rows int
@@ -489,4 +489,23 @@ func TestSessionCall_DismissOnlyAnUnknownOutcome(t *testing.T) {
 		assert.Empty(t, row.DismissedAt, id)
 	}
 	assert.ErrorIs(t, reg.DismissSessionCall(999999), ErrNotFound)
+}
+
+// connectorCallName is the stored name the Claude module registers for the
+// connector-call class: data, unchanged since #737.
+const connectorCallName = "claude_ai_connector_call"
+
+// The stored name keeps meaning a connector call through its class: the
+// module registers it, ClassOf finds it, and an ordinary tool has no class
+// (plan 2026-12-13-harness-modules-phase0, Task 9).
+func TestToolClassConnectorCall(t *testing.T) {
+	assert.Equal(t, "connector_call", ToolClassConnectorCall)
+	assert.Equal(t, ToolClassConnectorCall, ClassOf(connectorCallName))
+	assert.Equal(t, []string{connectorCallName}, ConnectorCallTools())
+	assert.Empty(t, ClassOf("builtin_tool_call"))
+	assert.Empty(t, ClassOf("create_target"))
+	assert.Empty(t, ClassOf(""))
+	tool := NewConnectorCall(connectorCallName)
+	assert.Equal(t, connectorCallName, tool.Name)
+	assert.True(t, tool.AppliedBySession && tool.AlwaysAsk && tool.External)
 }

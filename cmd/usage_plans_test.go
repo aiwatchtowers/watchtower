@@ -255,3 +255,33 @@ func TestUsagePlans_SignalPriorityOverDisabledAndStorage(t *testing.T) {
 		})
 	}
 }
+
+// TestUsagePlansJSON: `usage plans --json` keeps its provider-keyed shape
+// and adds the Go-computed menu_bar text from the modules' plan-usage rows
+// (go test ./cmd -run TestUsagePlansJSON -update rewrites the golden).
+func TestUsagePlansJSON(t *testing.T) {
+	d := writeActionsConfig(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	fetched := now.Add(-time.Minute)
+	oldNow := plansNow
+	plansNow = func() time.Time { return now }
+	t.Cleanup(func() { plansNow = oldNow })
+	limits := `[{"key":"session","label":"Session","group":"","percent":40,"window_duration_minutes":300,"resets_at":null,` +
+		`"projection":{"state":"safe","hit_at":null,"rate_per_hour":0}},` +
+		`{"key":"weekly_all","label":"Week","group":"","percent":12,"window_duration_minutes":10080,"resets_at":null,` +
+		`"projection":{"state":"safe","hit_at":null,"rate_per_hour":0}}]`
+	require.NoError(t, d.UpsertPlanUsageStatus(db.PlanUsageStatus{State: "ok", FetchedAt: &fetched, UpdatedAt: fetched,
+		LimitsJSON: limits, BreakdownJSON: "[]", PlotJSON: "{}"}))
+	e, out, err := runUsagePlansCmd(t, "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, "Claude 5h 40% · 7d 12%", e.MenuBar)
+	var pretty bytes.Buffer
+	require.NoError(t, json.Indent(&pretty, []byte(out), "", "  "))
+	golden := filepath.Join("testdata", "usage_plans.golden.json")
+	if *updateSessionReportGolden {
+		require.NoError(t, os.WriteFile(golden, pretty.Bytes(), 0o644))
+	}
+	want, err := os.ReadFile(golden)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), pretty.String())
+}

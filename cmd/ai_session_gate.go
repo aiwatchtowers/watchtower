@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/chat/connectorpolicy"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -67,7 +68,7 @@ func resolveClaudeAI(cfg *config.Config, surface string, convID int64, env []str
 	provider := providers.ByID(cfg.AI.Provider).ID
 	on, reason := chat.ClaudeAIAvailability(env, provider, surface)
 	switch {
-	case !providers.CapsOf(provider).ClaudeAITools:
+	case !providers.CapsOf(provider).AssistantConnectors:
 		// The provider is the conversation's own (the Desktop passes
 		// --provider per chat): Settings keeps what the Claude chats wrote.
 		return claudeAISetup{prompt: chat.ClaudeAIPrompt{Kind: chat.ClaudeAIPromptOtherProvider}}
@@ -212,7 +213,7 @@ func (s *registrySink) holdLease(dir string) (release func()) {
 
 var _ chat.ActionSink = (*registrySink)(nil)
 
-// connectorCallRecord is a claude_ai_connector_call row's args.
+// connectorCallRecord is a connector-call row's args.
 type connectorCallRecord struct {
 	Server string          `json:"server"`
 	Tool   string          `json:"tool"`
@@ -230,7 +231,13 @@ func (s *registrySink) ProposeConnectorCall(ctx context.Context, c chat.Connecto
 	if err := enc.Encode(connectorCallRecord{Server: c.Server, Tool: c.Tool, Input: c.Input, Reason: c.Reason}); err != nil {
 		return 0, fmt.Errorf("encoding the connector call: %w", err)
 	}
-	return s.proposePending(ctx, tools.ClaudeAIConnectorCallTool, buf.Bytes(), c.TurnID, "connector call")
+	// The module that reaches assistant connectors owns this gate, so the row
+	// carries its own connector tool, whatever else is registered.
+	tool, err := harness.AssistantConnectorCallTool()
+	if err != nil {
+		return 0, err
+	}
+	return s.proposePending(ctx, tool, buf.Bytes(), c.TurnID, "connector call")
 }
 
 // ProposeBuiltinCall records a built-in call as a pending session-applied

@@ -228,7 +228,7 @@ func WriteConnectorsFile(path string, s ConnectorSnapshot) error {
 		if !isAccountConnector(srv) {
 			continue
 		}
-		out := connectorFileServer{Name: strings.TrimPrefix(srv.Name, claudeAIServerPrefix),
+		out := connectorFileServer{Name: ConnectorDisplayName(srv.Name),
 			Status: fileStatus(srv.Status), Tools: []connectorFileTool{}}
 		for _, t := range srv.Tools {
 			out.Tools = append(out.Tools, connectorFileTool(t))
@@ -267,6 +267,12 @@ func ReadConnectorsFile(path string) (ConnectorSnapshot, error) {
 		s.Servers = append(s.Servers, srv)
 	}
 	return s, nil
+}
+
+// ConnectorDisplayName is a connector's display name, the server name
+// without the "claude.ai " prefix — the spelling the connector file holds.
+func ConnectorDisplayName(server string) string {
+	return strings.TrimPrefix(server, claudeAIServerPrefix)
 }
 
 // connectorServerName is the server name of a connector's display name

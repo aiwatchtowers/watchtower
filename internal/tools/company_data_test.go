@@ -25,7 +25,7 @@ func allReadCandidates() []*tools.Tool {
 		tools.NewListSlackChannels(),
 		tools.NewListInboxFolders(),
 		tools.NewListWorkbenches(),
-		tools.NewClaudeAIConnectorCall(),
+		tools.NewConnectorCall("claude_ai_connector_call"),
 		tools.NewApplyTrackAction(),
 		authoring.NewDraftAutomation(deps),
 		authoring.NewWorkbenchSkills(deps),

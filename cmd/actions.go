@@ -160,6 +160,7 @@ func init() {
 type actionJSON struct {
 	ID             int64           `json:"id"`
 	Tool           string          `json:"tool"`
+	ToolClass      string          `json:"tool_class,omitempty"` // the tool's neutral class; absent for none
 	External       bool            `json:"external"`
 	Status         string          `json:"status"`
 	Args           json.RawMessage `json:"args"`
@@ -176,7 +177,7 @@ type actionJSON struct {
 }
 
 func toActionJSON(a db.AgentAction) actionJSON {
-	out := actionJSON{ID: a.ID, Tool: a.Tool, External: a.External, Status: a.Status,
+	out := actionJSON{ID: a.ID, Tool: a.Tool, ToolClass: tools.ClassOf(a.Tool), External: a.External, Status: a.Status,
 		Args: json.RawMessage(a.ArgsJSON), Reason: a.Reason, Surface: a.Surface, ConversationID: a.ConversationID,
 		TurnID: a.TurnID, Result: json.RawMessage("null"), Error: a.Error,
 		CreatedAt: a.CreatedAt, DecidedAt: a.DecidedAt, AppliedAt: a.AppliedAt, DismissedAt: a.DismissedAt}

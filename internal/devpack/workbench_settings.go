@@ -300,9 +300,14 @@ func (h hookSpec) genericSuffix(workbenchID int64) string {
 	return genericMarker(h.genericEvent) + strconv.FormatInt(workbenchID, 10)
 }
 
+// WorkbenchAgent is the session agent this package sets a workbench folder
+// up for (its hooks, skill and MCP entry); other agents' setups live in
+// their own modules.
+const WorkbenchAgent = claude.ID
+
 // genericMarker is genericSuffix up to the workbench id.
 func genericMarker(event string) string {
-	return " workbench hook --agent " + string(claude.ID) + " " + event + " --workbench "
+	return " workbench hook --agent " + string(WorkbenchAgent) + " " + event + " --workbench "
 }
 
 // legacySuffix is "" for a hook with no pre-rename spelling, which no

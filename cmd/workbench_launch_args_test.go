@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 )
 
 const launchArgsTestBin = "/Users/example/Library/Application Support/Watchtower/bin/watchtower"
@@ -28,11 +29,11 @@ func setupLaunchArgs(t *testing.T, codexPath string, find func() (string, error)
 		body += "codex_path: " + codexPath + "\n"
 	}
 	require.NoError(t, os.WriteFile(cfgFile, []byte(body), 0o600))
-	origCfg, origExe, origFind := flagConfig, workbenchExecutable, codexFindBinary
+	origCfg, origExe, origOverrides := flagConfig, workbenchExecutable, launchArgsOverrides
 	flagConfig = cfgFile
 	workbenchExecutable = func() (string, error) { return launchArgsTestBin, nil }
-	codexFindBinary = find
-	t.Cleanup(func() { flagConfig, workbenchExecutable, codexFindBinary = origCfg, origExe, origFind })
+	launchArgsOverrides = map[harness.ID]harness.Override{"codex": {Binary: find}}
+	t.Cleanup(func() { flagConfig, workbenchExecutable, launchArgsOverrides = origCfg, origExe, origOverrides })
 }
 
 func runLaunchArgs(t *testing.T, args ...string) (string, int) {
@@ -144,4 +145,31 @@ func TestLaunchArgs_ClaudeAgentNotSupported(t *testing.T) {
 	out, code := runLaunchArgs(t, "--agent", "claude", "--workbench", "7", "--json")
 	assert.Equal(t, 2, code)
 	assert.Empty(t, out)
+}
+
+// TestLaunchArgs_codex: the generic command answers for the one module with
+// caps.launch_via_cli through its CLILauncher, with today's not-found JSON.
+func TestLaunchArgs_codex(t *testing.T) {
+	found := writeFakeCodex(t)
+	setupLaunchArgs(t, "", func() (string, error) { return found, nil })
+	out, code := runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
+	require.Equal(t, 0, code, out)
+	la := decodeLaunchArgs(t, out)
+	assert.Equal(t, found, la.Binary)
+	assert.Equal(t, filepath.Dir(found), la.PathPrepend)
+	assert.NotEmpty(t, la.Args)
+
+	setupLaunchArgs(t, "", func() (string, error) { return "codex", nil })
+	out, code = runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
+	assert.Equal(t, 3, code)
+	assert.JSONEq(t, `{"error":"codex_not_found"}`, out, "the reason the phone and the Kit read stays the module's own")
+}
+
+// Every module with caps.launch_via_cli answers launch-args, and no other
+// module does: the Desktop calls the CLI exactly for those.
+func TestLaunchArgs_EveryLaunchViaCLIModuleHasLauncher(t *testing.T) {
+	for _, h := range harness.All() {
+		_, ok := harness.As[harness.CLILauncher](h)
+		assert.Equal(t, h.Caps().LaunchViaCLI, ok, h.ID())
+	}
 }

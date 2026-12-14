@@ -1,0 +1,227 @@
+package harness
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+)
+
+// The data a module hands the Swift side (spec 2026-12-13 "Data to Swift"):
+// `watchtower agents --json` and the bundled agent_capabilities.json carry
+// it, so Swift reads a row instead of spelling a harness. Plan
+// 2026-12-13-harness-modules-phase0, Task 9.
+
+// Presenter is a module's Swift-side data. Every registered module
+// implements it; a module without a session leaves Session nil.
+type Presenter interface {
+	Presentation() Presentation
+}
+
+// Presentation is one module's row beyond Info and Caps.
+type Presentation struct {
+	// Session is the terminal-session profile; nil for a module without
+	// the SessionAgent facet.
+	Session *SessionProfile `json:"session,omitempty"`
+	// PlanUsage is how the Desktop shows the module's subscription usage.
+	PlanUsage PlanUsageCopy `json:"plan_usage"`
+	// Copy is the module's own UI text.
+	Copy Copy `json:"copy"`
+	// ToolClasses maps an agent_actions tool name the module records to
+	// its neutral class (ToolClassConnectorCall, …). The stored name is
+	// data and never changes; readers key on the class.
+	ToolClasses map[string]string `json:"tool_classes,omitempty"`
+}
+
+// ToolClassConnectorCall is the class of a tool row that records one write
+// through the owner's assistant connectors, held until the owner approves
+// it and applied by the session that asked.
+const ToolClassConnectorCall = "connector_call"
+
+// SessionProfile is how the Desktop drives the agent's terminal.
+type SessionProfile struct {
+	Input InputProfile `json:"input"`
+	// TranscriptLookup names the transcript reader the Desktop uses
+	// (a neutral value, never an id).
+	TranscriptLookup string `json:"transcript_lookup"`
+	// WorktreeDir is where the agent keeps its worktrees, relative to the
+	// folder; "" when it keeps none there.
+	WorktreeDir string `json:"worktree_dir"`
+	// SettingsDirs are the agent's per-folder settings directories.
+	SettingsDirs []string `json:"settings_dirs"`
+	// EnvScrub is the variables the agent's shell carries, which the app
+	// drops before it runs watchtower for the owner.
+	EnvScrub []string `json:"env_scrub"`
+	// PathProbeDirs are the install roots, relative to the home folder,
+	// the Desktop's binary lookup probes.
+	PathProbeDirs []string `json:"path_probe_dirs"`
+}
+
+// InputProfile is the agent's composer keys: Submit sends the prompt,
+// Newline (empty when the agent has none of its own) inserts a line break,
+// SettleMS is the wait before Submit, ExactDraft says a typed draft can be
+// erased rune by rune.
+type InputProfile struct {
+	Submit     string `json:"submit"`
+	Newline    string `json:"newline,omitempty"`
+	SettleMS   int    `json:"settle_ms"`
+	ExactDraft bool   `json:"exact_draft"`
+}
+
+// PlanUsageCopy is the plan-usage panel's row: whether the module reports
+// usage, its title, its layout (compact | grouped) and whether a limit
+// crossing notifies the owner.
+type PlanUsageCopy struct {
+	HasUsage bool   `json:"has_usage"`
+	Title    string `json:"title,omitempty"`
+	Layout   string `json:"layout,omitempty"`
+	Notify   bool   `json:"notify"`
+}
+
+// Copy is the module's UI text: the not-installed line, the delete
+// confirmation, the terminal permission-prompt hint (empty when the agent
+// shows none) and the phone's not-found reason.
+type Copy struct {
+	NotInstalled     string `json:"not_installed"`
+	Delete           string `json:"delete"`
+	PermissionPrompt string `json:"permission_prompt"`
+	NotFoundReason   string `json:"not_found_reason"`
+}
+
+// Launcher is a module whose session argv is a fixed recipe the Desktop
+// fills itself (no CLI call per start).
+type Launcher interface {
+	LaunchRecipe() LaunchRecipe
+}
+
+// CLILauncher is a module with Caps.LaunchViaCLI: `workbench launch-args
+// --agent <id>` prints its per-start argv.
+type CLILauncher interface {
+	// CLILaunchArgs resolves the agent's binary and launch flags for a
+	// session of workbenchID; bin is the watchtower binary its hooks call.
+	// No agent binary is ErrBinaryNotFound.
+	CLILaunchArgs(e Env, bin string, workbenchID int64) (LaunchArgs, error)
+}
+
+// LaunchArgs is a CLILauncher's answer: the binary, its directory to put
+// in front of PATH, and the flags the caller appends the prompt to.
+type LaunchArgs struct {
+	Binary      string   `json:"binary"`
+	PathPrepend string   `json:"path_prepend"`
+	Args        []string `json:"args"`
+}
+
+// ErrBinaryNotFound means no binary of the agent could be resolved.
+var ErrBinaryNotFound = errors.New("harness: agent binary not found")
+
+// ClassOf is the class a registered module gives the stored tool name, ""
+// for an ordinary tool.
+func ClassOf(tool string) string { return classOf(global, tool) }
+
+// ToolNames is every stored tool name of class, sorted.
+func ToolNames(class string) []string { return toolNames(global, class) }
+
+// ToolClasses is every registered tool name with its class.
+func ToolClasses() map[string]string { return maps.Clone(toolClasses(global)) }
+
+// toolClasses is the registry's tool-class map, built once per registry
+// state (a later module's name wins). The caller must not change it.
+func toolClasses(r *registry) map[string]string {
+	r.mu.RLock()
+	have, gen := r.classes, r.gen
+	r.mu.RUnlock()
+	if have != nil {
+		return have
+	}
+	// Built outside the lock: Presentation is the module's own code.
+	out := map[string]string{}
+	for _, h := range with[Presenter](r) {
+		p, _ := As[Presenter](h)
+		for name, class := range p.Presentation().ToolClasses {
+			out[name] = class
+		}
+	}
+	r.mu.Lock()
+	if r.gen == gen {
+		r.classes = out
+	}
+	r.mu.Unlock()
+	return out
+}
+
+// AssistantConnectorCallTool is the stored tool name a chat's assistant
+// connector gate records a held call under: the connector_call tool of the
+// one module whose Caps declare AssistantConnectors. No such module, two of
+// them, or a module declaring other than one such tool is an error (two
+// modules would need the chat's own harness to choose).
+func AssistantConnectorCallTool() (string, error) { return assistantConnectorCallTool(global) }
+
+func assistantConnectorCallTool(r *registry) (string, error) {
+	var owner *entry
+	for _, e := range r.entries() {
+		if !e.caps.AssistantConnectors {
+			continue
+		}
+		if owner != nil {
+			return "", fmt.Errorf("harness: %q and %q both reach assistant connectors", owner.h.ID(), e.h.ID())
+		}
+		owner = &e
+	}
+	if owner == nil {
+		return "", errors.New("harness: no module reaches assistant connectors")
+	}
+	p, ok := As[Presenter](owner.h)
+	if !ok {
+		return "", fmt.Errorf("harness: %q declares no connector call tool", owner.h.ID())
+	}
+	var names []string
+	for name, class := range p.Presentation().ToolClasses {
+		if class == ToolClassConnectorCall {
+			names = append(names, name)
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("harness: %q declares %d connector call tools, want 1", owner.h.ID(), len(names))
+	}
+	return names[0], nil
+}
+
+func classOf(r *registry, tool string) string { return toolClasses(r)[tool] }
+
+func toolNames(r *registry, class string) []string {
+	var out []string
+	for name, c := range toolClasses(r) {
+		if c == class {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Workbench part states (WorkbenchPart.State).
+const (
+	PartAbsent   = "absent"     // the agent's CLI is not there
+	PartNotSetUp = "not_set_up" // the CLI is there, the folder was never set up for it
+	PartReady    = "ready"
+	PartBroken   = "broken" // set up, and something broke since: Repair
+)
+
+// WorkbenchPart is one agent's part of a workbench folder's install, the
+// uniform row of `integrate status --json`'s agents[] (spec "Data to
+// Swift"). Each module's workbench setup builds its own.
+type WorkbenchPart struct {
+	ID          string `json:"id"`
+	Found       bool   `json:"found"`
+	Skill       bool   `json:"skill"`
+	MCP         *bool  `json:"mcp"` // nil: the agent has no MCP check, or it could not run
+	GroupPrompt bool   `json:"group_prompt"`
+	State       string `json:"state"`
+	TrustError  string `json:"trust_error,omitempty"`
+	// Summary is the install tooltip's line; Notice a longer warning ("" for
+	// none).
+	Summary string `json:"summary"`
+	Notice  string `json:"notice,omitempty"`
+	// RepairArgv is the watchtower argv (no binary) that repairs the part.
+	RepairArgv []string `json:"repair_argv"`
+}

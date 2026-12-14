@@ -320,14 +320,19 @@ type RefFacts struct {
 
 // Approval is an approval card's proposal.
 type Approval struct {
-	Tool       string `json:"tool"`
-	Title      string `json:"title"`
-	Summary    string `json:"summary"`
-	ArgsSHA256 string `json:"args_sha256"`
-	Status     string `json:"status"`
-	Error      string `json:"error"`
-	Proposer   string `json:"proposer"`
-	Reason     string `json:"reason"`
+	Tool string `json:"tool"`
+	// ToolClass is Tool's neutral class from the harness registry
+	// ("connector_call", …), "" for a tool with no class. This tower always
+	// sends it; only an older tower leaves it out, and a reader then falls
+	// back to the bundled tool_classes and fails closed without them.
+	ToolClass  *string `json:"tool_class"`
+	Title      string  `json:"title"`
+	Summary    string  `json:"summary"`
+	ArgsSHA256 string  `json:"args_sha256"`
+	Status     string  `json:"status"`
+	Error      string  `json:"error"`
+	Proposer   string  `json:"proposer"`
+	Reason     string  `json:"reason"`
 	// EditOnMac is set for a tool whose args the Mac's Edit… changes.
 	EditOnMac bool `json:"edit_on_mac"`
 	// Recipient is a send_slack_message draft's addressee label

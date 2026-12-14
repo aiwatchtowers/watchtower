@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/tools"
 )
 
@@ -217,7 +218,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 	database := db.OpenTestDB(t)
 	reg := tools.New(database)
-	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
 	ctx := context.Background()
 	conv := &db.ChatConversation{ID: 3, ContextType: "track", ContextID: "12"}
 	sink := newRegistrySink(reg, database, conv, io.Discard)
@@ -232,7 +233,7 @@ func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 
 	row, err := database.GetAgentAction(id)
 	require.NoError(t, err)
-	assert.Equal(t, tools.ClaudeAIConnectorCallTool, row.Tool)
+	assert.Equal(t, "claude_ai_connector_call", row.Tool)
 	assert.Equal(t, "pending", row.Status)
 	assert.Equal(t, sink.token, row.SessionToken)
 	assert.Equal(t, "turn-7", row.TurnID)
@@ -298,10 +299,28 @@ func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 
 // ExpireOrphans fails this conversation's open rows whatever their age and
 // another conversation's only past 20 minutes.
+// TestAISession_RegistrySinkStoresTheGateModulesConnectorTool: a second
+// module's connector tool, sorting first, never names the gate's row; it is
+// the tool of the module that reaches assistant connectors.
+func TestAISession_RegistrySinkStoresTheGateModulesConnectorTool(t *testing.T) {
+	harnesstest.RegisterConnectorCaller(t, "aaa_connector_call")
+	require.Equal(t, "aaa_connector_call", tools.ConnectorCallTools()[0], "the fake sorts first")
+	database := db.OpenTestDB(t)
+	reg := tools.New(database)
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
+	sink := newRegistrySink(reg, database, &db.ChatConversation{ID: 4}, io.Discard)
+	id, err := sink.ProposeConnectorCall(context.Background(), chat.ConnectorCall{TurnID: "turn-1",
+		Server: "claude.ai Gmail", Tool: "mcp__claude_ai_Gmail__send", Reason: "Send", Input: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "claude_ai_connector_call", row.Tool)
+}
+
 func TestAISession_RegistrySinkExpireOrphans(t *testing.T) {
 	database := db.OpenTestDB(t)
 	reg := tools.New(database)
-	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
 	ctx := context.Background()
 	propose := func(convID int64) int64 {
 		s := newRegistrySink(reg, database, &db.ChatConversation{ID: convID}, io.Discard)
@@ -546,11 +565,11 @@ func TestAISession_ClaudeAIGateEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { database.Close() })
 	reg := tools.New(database)
-	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
 	sessionRows := func() []db.AgentAction {
 		rows, err := database.ListAgentActions(db.AgentActionFilter{})
 		require.NoError(t, err)
-		return slices.DeleteFunc(rows, func(a db.AgentAction) bool { return a.Tool != tools.ClaudeAIConnectorCallTool })
+		return slices.DeleteFunc(rows, func(a db.AgentAction) bool { return a.Tool != "claude_ai_connector_call" })
 	}
 
 	// Turn 1: the read runs, the write waits for Approve, then runs once.

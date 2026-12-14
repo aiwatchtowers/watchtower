@@ -42,7 +42,7 @@ func TestPolicyShow_JSONKeys(t *testing.T) {
 	require.True(t, ok)
 	wantKeys(t, keys, "AllowedSources", "MobileSync", "AllowedQuickConnections", "AllowAutomationShell",
 		"AllowedAIProviders", "AllowClaudeAITools", "PurgeRevokedData", "PurgeGraceHours", "AllowBackgroundAI", "SlackApps",
-		"CompanyBundle", "AllowAtlassianAPIToken", "AllowOwnGoogleProject")
+		"CompanyBundle", "AllowAtlassianAPIToken", "AllowOwnGoogleProject", "AllowAssistantConnectors")
 	assert.Equal(t, true, m["managed"])
 	assert.Equal(t, "com.watchtower.desktop", m["domain"])
 	assert.Equal(t, "off", keys["MobileSync"])
@@ -113,4 +113,21 @@ func TestPolicyShow_PlainPurgeGraceHours(t *testing.T) {
 	assert.Contains(t, out, "Profile problems: PurgeGraceHours (unknown_value)\n")
 	policytest.Set(t, map[string]any{"PurgeGraceHours": "24"})
 	assert.Contains(t, runPolicyShow(t), "PurgeGraceHours: 72 hours (profile value ignored)\n")
+}
+
+// TestPolicyJSONConnectorKeys: the forced claude.ai-tools switch is in the
+// JSON under both keys, same value; unset is null under both (P3 shim).
+func TestPolicyJSONConnectorKeys(t *testing.T) {
+	for _, forced := range []any{false, true, nil} {
+		profile := map[string]any{}
+		if forced != nil {
+			profile["AllowClaudeAITools"] = forced
+		}
+		policytest.Set(t, profile)
+		keys, ok := policyShowJSON(t)["keys"].(map[string]any)
+		require.True(t, ok)
+		require.Contains(t, keys, "AllowAssistantConnectors")
+		assert.Equal(t, forced, keys["AllowClaudeAITools"])
+		assert.Equal(t, keys["AllowClaudeAITools"], keys["AllowAssistantConnectors"])
+	}
 }

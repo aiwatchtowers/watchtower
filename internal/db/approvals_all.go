@@ -59,7 +59,7 @@ type ApprovalBuiltinState struct {
 func ReadNeedsApprovalTx(ctx context.Context, tx *sql.Tx, now time.Time) (NeedsApprovalView, error) {
 	view := NeedsApprovalView{Cards: map[string]ApprovalCard{}, Builtin: ApprovalBuiltinState{FeatureOn: true, LastRunOK: true}}
 	var err error
-	if view.Open, err = openApprovals(ctx, tx, formatAutomationTime(now), inboxApprovalsQuery); err != nil {
+	if view.Open, err = openApprovals(ctx, tx, formatAutomationTime(now), inboxApprovalsQuery()); err != nil {
 		return view, err
 	}
 	if view.Builtin, err = needsApprovalBuiltin(ctx, tx); err != nil {

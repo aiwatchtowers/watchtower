@@ -243,10 +243,13 @@ func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchma
 	// The Inbox menu's folders (inbox builder B, Task 15): the editor chat
 	// only, so its folder suggestion reuses an existing folder.
 	regTools = append(regTools, tools.NewListInboxFolders())
-	// A claude.ai connector write held by the main chat's permission gate
+	// An assistant-connector write held by the main chat's permission gate
 	// (#737): recorded and run only by that chat session, never listed on any
-	// surface (Tool.AppliedBySession).
-	regTools = append(regTools, tools.NewClaudeAIConnectorCall())
+	// surface (Tool.AppliedBySession). One tool per stored name a harness
+	// module registers for the class (harness.Presentation.ToolClasses).
+	for _, name := range tools.ConnectorCallTools() {
+		regTools = append(regTools, tools.NewConnectorCall(name))
+	}
 	// A Claude Code built-in call (a command, an edit, a fetch) held by a
 	// chat's permission gate (#2595): recorded and run only by that chat
 	// process, never listed on any surface (Tool.AppliedBySession).

@@ -378,6 +378,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// When the owner dismissed a session call whose outcome is unknown; "" while not dismissed or from an
         /// engine one version behind (mobile Inbox spec §12.9).
         public let dismissedAt: String
+        /// The tool's neutral class from the harness registry ("connector_call"); nil when the engine sent none (a
+        /// tool with no class, or an engine one version behind).
+        public let toolClass: String?
 
         public init(
             id: Int64,
@@ -392,7 +395,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             result: [String: String] = [:],
             turnID: String = "",
             argsComplete: Bool = false,
-            dismissedAt: String = ""
+            dismissedAt: String = "",
+            toolClass: String? = nil
         ) {
             self.id = id
             self.tool = tool
@@ -407,6 +411,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.turnID = turnID
             self.argsComplete = argsComplete
             self.dismissedAt = dismissedAt
+            self.toolClass = toolClass
         }
 
         public init(from decoder: Decoder) throws {
@@ -424,13 +429,14 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             turnID = try c.decodeIfPresent(String.self, forKey: .turnID) ?? ""
             argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
             dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
+            toolClass = try c.decodeIfPresent(String.self, forKey: .toolClass)
         }
 
         // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
         enum CodingKeys: String, CodingKey {
             case id, tool, title, argsDisplay
             case argsSHA256 = "argsSha256"
-            case status, reason, external, error, result, argsComplete, dismissedAt
+            case status, reason, external, error, result, argsComplete, dismissedAt, toolClass
             case turnID = "turnId"
         }
     }

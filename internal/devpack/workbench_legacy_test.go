@@ -506,7 +506,7 @@ func TestInstallWorkbench_LegacyFolderWithoutClaudeNamesBothCommands(t *testing.
 	// Nothing legacy is left that status can see without claude, so the
 	// Desktop's Repair is not offered again for the same folder.
 	st, err := StatusWorkbench(context.Background(), legacyOpts(folder, f))
-	if err != nil || st.ClaudeFound || st.Legacy || st.Skill.State != StateUnchanged || !st.Hook || !st.StopHook {
+	if err != nil || st.CLIFound || st.Legacy || st.Skill.State != StateUnchanged || !st.Hook || !st.StopHook {
 		t.Fatalf("status after the resync without claude: %+v err=%v", st, err)
 	}
 }

@@ -16,7 +16,7 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 	want := map[string]Capabilities{
 		"claude": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "split",
 			CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: "tools", TurnCap: "native",
-			Interrupt: "in_turn", WarmSession: true, ClaudeAITools: true, ReservePeer: "codex", Quota: true,
+			Interrupt: "in_turn", WarmSession: true, AssistantConnectors: true, ReservePeer: "codex", Quota: true,
 			Connect: "browser", ChatGate: true},
 		"codex": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "message", Usage: "split",
 			Images: true, WebSearch: true, ReadFolder: "shell_sandbox", TurnCap: "counted", Interrupt: "kill_turn",
@@ -69,7 +69,8 @@ func TestCapabilities_JSONKeysPinned(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"tools", "tool_events", "text_stream", "usage", "cost_reported", "images",
 		"pdfs", "web_search", "read_folder", "turn_cap", "interrupt", "warm_session", "claude_ai_tools",
-		"reserve_peer", "quota", "connect", "chat_gate"}, keys)
+		"reserve_peer", "quota", "connect", "chat_gate", "assistant_connectors"}, keys)
+	assert.Equal(t, m["claude_ai_tools"], m["assistant_connectors"], "the P3 shim: both keys, same value")
 }
 
 // The chat gate (chat workbench parity, 2026-12-03): only claude holds each

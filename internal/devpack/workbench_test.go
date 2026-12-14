@@ -732,7 +732,7 @@ func TestStatusProjectReportsEachPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	if st.Skill.State != StateMissing || st.Hook || st.MCP || !st.ClaudeFound {
+	if st.Skill.State != StateMissing || st.Hook || st.MCP || !st.CLIFound {
 		t.Fatalf("before install: %+v", st)
 	}
 	if _, err := InstallWorkbench(context.Background(), o); err != nil {
@@ -745,7 +745,7 @@ func TestStatusProjectReportsEachPart(t *testing.T) {
 
 	f.missing = true
 	st, err = StatusWorkbench(context.Background(), o)
-	if err != nil || st.ClaudeFound || st.MCP {
+	if err != nil || st.CLIFound || st.MCP {
 		t.Fatalf("without claude, status must report it rather than fail: %+v err=%v", st, err)
 	}
 }

@@ -13,6 +13,8 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
@@ -199,4 +201,33 @@ func TestBuildToolRegistry_SessionAppliedToolsMatchFixture(t *testing.T) {
 	var want []string
 	require.NoError(t, json.Unmarshal(raw, &want))
 	assert.Equal(t, want, got)
+}
+
+// TestDBConnectorCallFloorIsTheStoredName pins db's floor to the registry:
+// the registry's connector_call names include the stored name every
+// existing row carries, and db's lists include it with nothing registered
+// (a process that reaches db without internal/harness/all).
+func TestDBConnectorCallFloorIsTheStoredName(t *testing.T) {
+	const stored = "claude_ai_connector_call"
+	assert.Contains(t, tools.ConnectorCallTools(), stored, "the registry still declares the stored name")
+	db.RegisterConnectorCallTools(nil)
+	t.Cleanup(func() {
+		db.RegisterConnectorCallTools(func() []string { return harness.ToolNames(harness.ToolClassConnectorCall) })
+	})
+	assert.Contains(t, db.ConnectorCallTools(), stored)
+	assert.Contains(t, db.SessionAppliedTools(), stored)
+	assert.Contains(t, db.AwaitingOwnerClause(), "'"+stored+"'")
+}
+
+// TestDBConnectorCallToolsFollowTheRegistry pins internal/harness/all's
+// wiring: a module registered after init reaches db's lists through the
+// production callback, on top of the stored-name floor.
+func TestDBConnectorCallToolsFollowTheRegistry(t *testing.T) {
+	const extra = "zz_test_connector_call"
+	assert.NotContains(t, db.ConnectorCallTools(), extra)
+	harnesstest.RegisterConnectorCaller(t, extra)
+	assert.Contains(t, db.ConnectorCallTools(), extra, "harness/all wires the registry into db")
+	assert.Contains(t, db.ConnectorCallTools(), "claude_ai_connector_call", "the floor stays")
+	assert.Contains(t, db.SessionAppliedTools(), extra)
+	assert.Contains(t, db.AwaitingOwnerClause(), "'"+extra+"'")
 }

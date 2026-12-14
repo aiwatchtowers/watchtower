@@ -510,7 +510,7 @@ func TestInboxRoute_NewFolderAtTheCapRefused(t *testing.T) {
 func (f *fixture) awaiting(t *testing.T, id int64) bool {
 	t.Helper()
 	var n int
-	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.AwaitingOwnerClause, id).Scan(&n))
+	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.AwaitingOwnerClause(), id).Scan(&n))
 	return n == 1
 }
 

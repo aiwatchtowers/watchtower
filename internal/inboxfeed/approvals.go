@@ -194,6 +194,8 @@ func (s *snapshot) approvalOf(a actionRow) *api.Approval {
 		Disclosure: t.Disclosure, RecipeText: t.RecipeText, Diff: t.Diff, External: a.External,
 		NeedsWorkspace: a.Status == "pending" && tools.SlackSendNeedsWorkspace(a.Tool, a.ArgsJSON),
 	}
+	class := tools.ClassOf(a.Tool)
+	ap.ToolClass = &class
 	ap.ArgsDisplay, ap.ArgsComplete = tools.ArgsDisplay(a.ArgsJSON)
 	if a.Tool == tools.BuiltinToolCallTool {
 		ap.RuleSaved, ap.RuleError = tools.RuleOutcomeOf(a.ResultJSON)

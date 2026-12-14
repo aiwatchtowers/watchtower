@@ -23,6 +23,7 @@ import (
 func TestMain(m *testing.M) {
 	RegisterKindValidator(testKindValidator)
 	RegisterCoachDestinationCodec(testCoachCodec)
+	RegisterConnectorCallTools(testConnectorCallTools)
 	if err := InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
@@ -105,3 +106,8 @@ var testCoachCodec = CoachDestinationCodec{
 		return "", false
 	},
 }
+
+// testConnectorCallTools stands in for the harness registry's connector-call
+// names (internal/harness/all), which this package cannot import: the one
+// stored name today's rows carry.
+func testConnectorCallTools() []string { return []string{"claude_ai_connector_call"} }

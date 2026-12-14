@@ -48,7 +48,12 @@ func init() {
 	// reader of the rows — the coach, the orchestrator feed, the hub — names
 	// it through this codec.
 	db.RegisterCoachDestinationCodec(coach.DestinationCodec())
+	db.RegisterConnectorCallTools(connectorCallTools)
 }
+
+// connectorCallTools is every stored tool name the registered modules put
+// in the connector_call class: db's "waits on the owner" SQL reads them.
+func connectorCallTools() []string { return harness.ToolNames(harness.ToolClassConnectorCall) }
 
 // validKind is the terminal_sessions kind check (spec
 // 2026-12-13-harness-modules-design §5): "shell", or the id of a registered

@@ -8,12 +8,21 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 )
 
-// ClaudeAIConnectorCallTool is the agent_actions tool name of a claude.ai
-// connector write the main chat's permission gate holds for the owner's
-// Approve (spec 2026-10-16-chat-claude-ai-tools-design D5).
-const ClaudeAIConnectorCallTool = "claude_ai_connector_call"
+// ToolClassConnectorCall is the class of a tool row that records one write
+// through the owner's assistant connectors (spec 2026-10-16-chat-claude-ai-
+// tools-design D5): the harness module whose chat reaches the connectors
+// names its stored tool (harness.Presentation.ToolClasses), and every
+// reader keys on the class, never on the name.
+const ToolClassConnectorCall = harness.ToolClassConnectorCall
+
+// ClassOf is the class of the stored tool name, "" for an ordinary tool.
+func ClassOf(tool string) string { return harness.ClassOf(tool) }
+
+// ConnectorCallTools is every registered connector-call tool name, sorted.
+func ConnectorCallTools() []string { return harness.ToolNames(ToolClassConnectorCall) }
 
 // connectorCallArgs is the schema shape only (jsonschema.For makes input an
 // object); Validate and Revise decode into storedConnectorCall.
@@ -40,17 +49,17 @@ type connectorCallPatch struct {
 	Input json.RawMessage `json:"input"`
 }
 
-// NewClaudeAIConnectorCall is the session-applied record of one claude.ai
-// connector write (AGENT-03 amendment, #737): External and AlwaysAsk, so no
+// NewConnectorCall is the session-applied record, stored as name, of one
+// assistant-connector write (AGENT-03 amendment, #737): External and AlwaysAsk, so no
 // trust row or grant ever executes it, and AppliedBySession, so no MCP
 // surface lists it and Apply refuses it — only the chat session whose CLI
 // request is waiting claims the approved row and runs the call itself.
-func NewClaudeAIConnectorCall() *Tool {
+func NewConnectorCall(name string) *Tool {
 	return &Tool{
-		Name: ClaudeAIConnectorCallTool,
+		Name: name,
 		Description: "A write through one of the owner's claude.ai connectors, held by the chat session until the " +
 			"owner approves it. Recorded by the session's permission gate; never offered to a model.",
-		InputSchema:      mustWriteSchema[connectorCallArgs](ClaudeAIConnectorCallTool),
+		InputSchema:      mustWriteSchema[connectorCallArgs](name),
 		Access:           AccessWrite,
 		External:         true,
 		AlwaysAsk:        true,
@@ -61,7 +70,7 @@ func NewClaudeAIConnectorCall() *Tool {
 		Execute: func(context.Context, *db.DB, Call) (any, error) {
 			// Unreachable through the registry (Apply refuses the tool before
 			// its claim); a direct caller gets the same refusal.
-			return nil, fmt.Errorf("%s %w", ClaudeAIConnectorCallTool, ErrSessionApplied)
+			return nil, fmt.Errorf("%s %w", name, ErrSessionApplied)
 		},
 	}
 }

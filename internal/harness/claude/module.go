@@ -39,6 +39,9 @@ func (module) Info() harness.Info {
 		DisplayName: "Claude Code",
 		ProductName: "Claude Code",
 		DocsURL:     "https://code.claude.com/docs/en/setup",
+		Tag:         "Claude",
+		Icon:        "sparkle",
+		Tint:        "purple",
 		WireAgent:   adapter{}.WireAgent(),
 	}
 }
@@ -138,15 +141,15 @@ func (setup) Binary(e harness.Env) (string, string) {
 // InstallRecipe is the vendor's installer, the command the Desktop's
 // onboarding shows.
 func (setup) InstallRecipe() harness.Install {
-	return harness.Install{
-		Command: "curl -fsSL https://claude.ai/install.sh | bash",
-		Update:  "curl -fsSL https://claude.ai/install.sh | bash",
-	}
+	// The cask and the npm package are the ones the Desktop's updater
+	// upgrades (ClaudeSessionAgent's update commands).
+	return harness.Install{BrewCask: "claude-code", NPM: "@anthropic-ai/claude-code",
+		Native: "curl -fsSL https://claude.ai/install.sh | bash"}
 }
 
 // LoginArgv is the sign-in the Desktop runs today (ClaudeSessionAgent's
 // signInArguments): `claude auth login`.
-func (setup) LoginArgv() []string { return []string{"auth", "login"} }
+func (setup) LoginArgv() []string { return []string{"claude", "auth", "login"} }
 
 // AuthStatus: no binary is not installed — FindBinary's last resort, the
 // bare name "claude" left for exec to report, counts as none; Claude Code

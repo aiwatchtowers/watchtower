@@ -41,6 +41,9 @@ func (module) Info() harness.Info {
 		DisplayName: "Codex",
 		ProductName: "Codex CLI",
 		DocsURL:     "https://github.com/openai/codex",
+		Tag:         "Codex",
+		Icon:        "terminal",
+		Tint:        "teal",
 		WireAgent:   adapter{}.WireAgent(),
 	}
 }
@@ -144,13 +147,13 @@ func (setup) Binary(e harness.Env) (string, string) {
 }
 
 func (setup) InstallRecipe() harness.Install {
-	return harness.Install{
-		Command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-		Update:  "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-	}
+	// The cask and the npm package are the ones the Desktop's updater
+	// upgrades (CodexSessionAgent's update commands).
+	return harness.Install{BrewCask: "codex", NPM: "@openai/codex",
+		Native: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}
 }
 
-func (setup) LoginArgv() []string { return []string{"login"} }
+func (setup) LoginArgv() []string { return []string{"codex", "login"} }
 
 // AuthStatus reads the Codex home's auth.json: no binary is not installed,
 // no file signed out, a file naming an auth mode signed in, anything else

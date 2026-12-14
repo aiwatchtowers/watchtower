@@ -96,7 +96,7 @@ func readRefState(ctx context.Context, tx *sql.Tx, refs []ref, now, olderThan ti
 			query = `SELECT id, status = 'pending' AND remind_at <= ?, message_ref, remind_at FROM reminders WHERE id IN (` + marks + `)`
 			args = append([]any{nowUTC}, args...)
 		case api.RefAction:
-			query = `SELECT id, ` + db.AwaitingOwnerClause + `, created_at FROM agent_actions WHERE id IN (` + marks + `)`
+			query = `SELECT id, ` + db.AwaitingOwnerClause() + `, created_at FROM agent_actions WHERE id IN (` + marks + `)`
 		case api.RefIdea:
 			query = `SELECT id, status NOT IN ('merged', 'superseded') AND NOT ` + ideaSnoozedClause + `,
 				(status = 'proposed' OR needs_review = 1) AND (kind != 'decision' OR chat_born = 1), kind, status,

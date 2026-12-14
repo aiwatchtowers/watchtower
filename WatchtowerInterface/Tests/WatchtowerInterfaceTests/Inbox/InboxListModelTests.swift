@@ -496,7 +496,7 @@ final class InboxListModelTests: XCTestCase {
     }
 
     func testConnectorCallHasNoInlineDecision() throws {
-        let card = try Fix.approval("a5", folder: 1) { $0.tool = "claude_ai_connector_call" }
+        let card = try Fix.approval("a5", folder: 1) { $0.tool = "claude_ai_connector_call"; $0.toolClass = "connector_call" }
         let entry = try XCTUnwrap(try model(Fix.feed(folders: [Fix.root], cards: [card])).groups.first?.entries.first)
         XCTAssertFalse(entry.canDecideInline)
         XCTAssertEqual(entry.nextStep, "Review the edit")
@@ -530,11 +530,13 @@ final class InboxListModelTests: XCTestCase {
     func testFailedConnectorCallIsDismissedNotRetried() throws {
         let unknown = try Fix.approval("a5", folder: 1) {
             $0.tool = "claude_ai_connector_call"
+            $0.toolClass = "connector_call"
             $0.status = "failed"
             $0.error = "session ended while the call ran; outcome unknown"
         }
         let other = try Fix.approval("a6", folder: 1) {
             $0.tool = "claude_ai_connector_call"
+            $0.toolClass = "connector_call"
             $0.status = "failed"
             $0.error = "stopped"
         }

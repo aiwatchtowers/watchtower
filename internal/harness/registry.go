@@ -24,6 +24,17 @@ var reserved = map[ID]bool{"shell": true}
 type registry struct {
 	mu   sync.RWMutex
 	list []entry
+	// classes is the tool-class map toolClasses built from list, nil until
+	// first read and after any change to list; gen counts those changes, so
+	// a map built from an older list is never stored.
+	classes map[string]string
+	gen     uint64
+}
+
+// changed drops the views built from list. Call it with mu held.
+func (r *registry) changed() {
+	r.classes = nil
+	r.gen++
 }
 
 // entry is a registered module with the rows it declared at Register. The
@@ -119,12 +130,14 @@ func (r *registry) register(h Harness) {
 		}
 	}
 	r.list = append(r.list, e)
+	r.changed()
 }
 
 func (r *registry) unregister(id ID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.list = slices.DeleteFunc(r.list, func(e entry) bool { return e.h.ID() == id })
+	r.changed()
 }
 
 func (r *registry) order(ids []ID) {
@@ -154,6 +167,7 @@ func (r *registry) order(ids []ID) {
 		}
 	}
 	r.list = out
+	r.changed()
 }
 
 // entries is a copy of the registered entries, in registration order.

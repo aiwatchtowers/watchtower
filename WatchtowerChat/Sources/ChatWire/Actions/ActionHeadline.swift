@@ -22,7 +22,7 @@ public enum ActionHeadline {
         }
         let reason = firstLine(action.reason)
         if !reason.isEmpty { return reason }
-        let base = title ?? ActionToolCatalog.title(for: action.tool)
+        let base = title ?? ActionToolCatalog.title(for: action)
         if action.tool == "remind_me", let at = action.argString("remind_at"), !at.isEmpty {
             return "\(base) · \(ActionDates.short(at))"
         }
@@ -56,7 +56,7 @@ public enum ActionHeadline {
     /// already dismissed.
     public static func isFailure(_ action: ChatAgentAction, proposal: BuiltinCallProposal?) -> Bool {
         guard action.status == "failed", action.dismissedAt.isEmpty else { return false }
-        if action.tool == ConnectorCallProposal.tool {
+        if ConnectorCallProposal.isConnectorCall(action) {
             return ![ConnectorCallProposal.sessionEndedBeforeApproval, ConnectorCallProposal.stopped].contains(action.error)
         }
         guard action.tool == BuiltinCallProposal.tool else { return true }

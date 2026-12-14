@@ -38,3 +38,29 @@ func RegisterUnwiredLLM(t testing.TB) string {
 	t.Cleanup(harness.RegisterTemporary(unwiredLLM{}))
 	return UnwiredLLMID
 }
+
+// ConnectorCallerID is the id of the fake module RegisterConnectorCaller
+// installs.
+const ConnectorCallerID = "connector-caller"
+
+// connectorCaller is a registered module that declares its own connector
+// call tool and does not reach assistant connectors.
+type connectorCaller struct{ tool string }
+
+func (connectorCaller) ID() harness.ID { return ConnectorCallerID }
+func (connectorCaller) Info() harness.Info {
+	return harness.Info{Label: "Connector caller", DisplayName: "Connector caller"}
+}
+func (connectorCaller) Setup() harness.Setup { return nil }
+func (connectorCaller) Caps() harness.Caps   { return harness.Caps{} }
+func (c connectorCaller) Presentation() harness.Presentation {
+	return harness.Presentation{ToolClasses: map[string]string{c.tool: harness.ToolClassConnectorCall}}
+}
+
+// RegisterConnectorCaller registers a fake module whose tool is of class
+// connector_call, for the test, and removes it when the test ends. Tests
+// using it must not run in parallel with tests that read the registry.
+func RegisterConnectorCaller(t testing.TB, tool string) {
+	t.Helper()
+	t.Cleanup(harness.RegisterTemporary(connectorCaller{tool: tool}))
+}

@@ -58,7 +58,7 @@ final class KitFixtureTests: XCTestCase {
                 "not_found", "not_on_board", "ask_not_open", "invalid_answer", "invalid_params", "conflict",
                 "device_not_allowed", "device_not_linked", "session_not_running", "agent_busy",
                 "needs_approval", "prompt_has_text",
-                "state_unknown", "cannot_type", "claude_not_found", "codex_not_found",
+                "state_unknown", "cannot_type", "claude_not_found", "codex_not_found", "agent_not_found",
                 "expired", "cancelled", "outcome_unknown",
                 "unsupported_in_poc", "wrong_hub", "write_failed", "not_pending", "not_working",
                 "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed",

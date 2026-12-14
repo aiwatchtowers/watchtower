@@ -250,7 +250,7 @@ func TestSettleAgentActionsTx_ClosesForGood(t *testing.T) {
 	h.take()
 	awaiting := func() int {
 		var n int
-		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE `+AwaitingOwnerClause).Scan(&n))
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE `+AwaitingOwnerClause()).Scan(&n))
 		return n
 	}
 	require.Equal(t, 2, awaiting())

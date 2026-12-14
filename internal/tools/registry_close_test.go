@@ -134,7 +134,7 @@ func TestApply_PermanentFailureIsSettled(t *testing.T) {
 	assert.NotEmpty(t, row.DismissedAt)
 
 	var n int
-	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.AwaitingOwnerClause, id).Scan(&n))
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.AwaitingOwnerClause(), id).Scan(&n))
 	assert.Zero(t, n, "it does not wait on the owner")
 	_, err = reg.Apply(context.Background(), id)
 	require.ErrorIs(t, err, ErrBadTransition, "a settled row is never run again")

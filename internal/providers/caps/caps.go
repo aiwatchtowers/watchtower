@@ -7,6 +7,7 @@
 package caps
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 )
@@ -50,9 +51,11 @@ type Capabilities struct {
 	// TurnCap: native | counted | none (unit: model turns).
 	TurnCap string `json:"turn_cap"`
 	// Interrupt: in_turn | kill_turn.
-	Interrupt     string `json:"interrupt"`
-	WarmSession   bool   `json:"warm_session"`
-	ClaudeAITools bool   `json:"claude_ai_tools"`
+	Interrupt   string `json:"interrupt"`
+	WarmSession bool   `json:"warm_session"`
+	// AssistantConnectors: the provider reaches the owner's account
+	// connectors (claude.ai tools); old wire key claude_ai_tools.
+	AssistantConnectors bool `json:"claude_ai_tools"`
 	// ReservePeer is the provider a fallback pairs this one with; "" =
 	// none, so this provider is never in a fallback pair (ask #937's rule).
 	ReservePeer string `json:"reserve_peer"`
@@ -69,11 +72,22 @@ type Capabilities struct {
 	ChatGate bool `json:"chat_gate"`
 }
 
+// MarshalJSON writes the row with the neutral assistant_connectors key
+// beside claude_ai_tools, same value (harness-modules P3 shim: Swift reads
+// the neutral key; the old one stays for older readers, no removal date).
+func (c Capabilities) MarshalJSON() ([]byte, error) {
+	type plain Capabilities
+	return json.Marshal(struct {
+		plain
+		Neutral bool `json:"assistant_connectors"`
+	}{plain(c), c.AssistantConnectors})
+}
+
 // table is every provider's row, by provider id.
 var table = map[string]Capabilities{
 	"claude": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "split",
 		CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: ReadFolderTools,
-		TurnCap: "native", Interrupt: "in_turn", WarmSession: true, ClaudeAITools: true,
+		TurnCap: "native", Interrupt: "in_turn", WarmSession: true, AssistantConnectors: true,
 		ReservePeer: "codex", Quota: true, Connect: ConnectBrowser, ChatGate: true},
 	// WebSearch: the chat session's codex runs search the cached index
 	// (codex.Client.SetWebSearch, ask #533); every other codex run has it off.

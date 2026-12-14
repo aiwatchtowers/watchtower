@@ -22,6 +22,63 @@ final class ConnectorCallProposalTests: XCTestCase {
                         conversationID: 1, turnID: turnID, status: status, error: error, dismissedAt: dismissedAt)
     }
 
+    override func tearDown() {
+        ConnectorCallProposal.resetConnectorCallToolNames()
+        super.tearDown()
+    }
+
+    private func classed(tool: String, toolClass: String?) -> ChatAgentAction {
+        ChatAgentAction(id: 9, tool: tool, toolClass: toolClass, external: true, argsJSON: Self.args, status: "pending")
+    }
+
+    /// Harness modules Task 9: a current engine's `tool_class` decides, under
+    /// any stored name; without one the registry's names do once set, else
+    /// today's stored name (the Mac's row-built cards until its loader runs).
+    func testConnectorCallByToolClassThenNames() throws {
+        ConnectorCallProposal.resetConnectorCallToolNames()
+        XCTAssertNotNil(ConnectorCallProposal(action: classed(tool: "renamed_call", toolClass: "connector_call")))
+        XCTAssertNil(ConnectorCallProposal(action: classed(tool: ConnectorCallProposal.tool, toolClass: "other")))
+        XCTAssertNotNil(ConnectorCallProposal(action: classed(tool: ConnectorCallProposal.tool, toolClass: nil)),
+                        "names unset: the stored name")
+        XCTAssertNil(ConnectorCallProposal(action: classed(tool: "renamed_call", toolClass: nil)))
+
+        ConnectorCallProposal.setConnectorCallToolNames(["renamed_call"])
+        XCTAssertNotNil(ConnectorCallProposal(action: classed(tool: "renamed_call", toolClass: nil)))
+        XCTAssertNil(ConnectorCallProposal(action: classed(tool: ConnectorCallProposal.tool, toolClass: nil)),
+                     "names set: only the registry's names")
+        XCTAssertTrue(classed(tool: "renamed_call", toolClass: nil).isSessionApplied)
+        ConnectorCallProposal.setConnectorCallToolNames(["other"])
+        XCTAssertEqual(ConnectorCallProposal.connectorCallToolNames(), ["renamed_call", "other"], "names only grow")
+    }
+
+    /// The catalog entry and the clipped line go by class, so a renamed connector tool reads as a connector call.
+    func testCatalogAndClippedLineGoByClass() {
+        ConnectorCallProposal.resetConnectorCallToolNames()
+        let renamed = classed(tool: "renamed_call", toolClass: "connector_call")
+        XCTAssertEqual(ActionToolCatalog.title(for: renamed), "Use a connector", "neutral copy for another harness's tool")
+        XCTAssertEqual(ActionToolCatalog.info(for: renamed)?.destination, "Connector")
+        let stored = classed(tool: ConnectorCallProposal.tool, toolClass: "connector_call")
+        XCTAssertEqual(ActionToolCatalog.title(for: stored), "Use a claude.ai connector", "the stored name keeps its copy")
+        XCTAssertEqual(ActionToolCatalog.info(for: stored)?.destination, "claude.ai")
+        XCTAssertEqual(ActionToolCatalog.title(for: ConnectorCallProposal.tool), "Use a claude.ai connector")
+        XCTAssertNil(ActionToolCatalog.info(for: classed(tool: "renamed_call", toolClass: "")))
+        let clipped = ChatAgentAction(id: 3, tool: "renamed_call", toolClass: "connector_call",
+                                      argsJSON: #"{"server": "A", "inp"#, argsComplete: false)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: clipped), [ConnectorCallProposal.clippedNote])
+        XCTAssertNil(ActionSummaryLines.clippedLine(for: ConnectorCallProposal.tool), "no name-keyed connector line")
+    }
+
+    func testPayloadCarriesToolClass() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let json = #"{"id": 9, "tool": "renamed_call", "tool_class": "connector_call", "args_display": "{}"}"#
+        let payload = try decoder.decode(ChatApprovalPayload.self, from: Data(json.utf8))
+        XCTAssertEqual(payload.toolClass, "connector_call")
+        XCTAssertEqual(ChatAgentAction(payload: payload).toolClass, "connector_call")
+        let old = try decoder.decode(ChatApprovalPayload.self, from: Data(#"{"id": 9, "tool": "x"}"#.utf8))
+        XCTAssertNil(old.toolClass, "an engine one version behind")
+    }
+
     func testConnectorProposalParsesArgs() throws {
         let p = try XCTUnwrap(ConnectorCallProposal(action: action()))
         XCTAssertEqual(p.server, "claude.ai Connector A")
