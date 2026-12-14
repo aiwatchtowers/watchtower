@@ -163,8 +163,11 @@ func digestTargets(ctx context.Context, tx *sql.Tx, goalID int64, since string, 
 // last_active_at), each cut to seconds.
 const sessionActivity = `max(substr(last_active_at, 1, 19), COALESCE(substr(finished_at, 1, 19), ''), COALESCE(substr(agent_state_at, 1, 19), ''))`
 
-// sessionActivityFull is the same moment with its fraction, for ordering.
-const sessionActivityFull = `max(last_active_at, COALESCE(finished_at, ''), COALESCE(agent_state_at, ''))`
+// sessionActivityFull is the same moment to the millisecond, for ordering.
+// Each stamp is put in one format first: as raw text '...:00Z' would sort
+// above '...:00.900Z'.
+const sessionActivityFull = `max(COALESCE(strftime('%Y-%m-%dT%H:%M:%f', last_active_at), ''), COALESCE(strftime('%Y-%m-%dT%H:%M:%f', finished_at), ''),
+	COALESCE(strftime('%Y-%m-%dT%H:%M:%f', agent_state_at), ''))`
 
 func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestSession, more int, err error) {
 	more, err = digestRows(ctx, tx, "sessions", ` SELECT id, title, target_id, COALESCE(agent_state, ''), finished_at IS NOT NULL,

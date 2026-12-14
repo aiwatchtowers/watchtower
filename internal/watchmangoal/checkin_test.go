@@ -277,11 +277,14 @@ func TestReadCheckinDigest_SessionsOrderBelowTheSecond(t *testing.T) {
 	d, wb := board(t)
 	goal := newTarget(t, d, wb, 0)
 	forgetCreation(t, d)
-	first, second := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", goal)
+	newer, older := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", goal)
 	base := digestSince.Add(time.Minute).Format("2006-01-02T15:04:05")
-	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, base+".200Z", first)
-	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, base+".900Z", second)
+	// The older session has the higher id and a whole-second stamp, which
+	// sorts above a fractional one of the same second as raw text.
+	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, base+".900Z", newer)
+	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, base+"Z", older)
 	c := readDigest(t, d, goal, 10)
 	require.Len(t, c.Sessions, 2)
-	assert.Equal(t, second, c.Sessions[0].ID)
+	assert.Equal(t, newer, c.Sessions[0].ID)
+	assert.Equal(t, newer, readDigest(t, d, goal, 1).Sessions[0].ID, "the cap keeps the newer one")
 }
