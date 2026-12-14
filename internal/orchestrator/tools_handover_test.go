@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
@@ -313,6 +314,7 @@ func TestOrchestratorStart_HandOverFailureKeepsSession(t *testing.T) {
 	fx.ready("off")
 	watch := map[string]any{"goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}
 	fx.fake.beforeWrite = func() error { return errors.New("open /Users/x/My Project/.git: denied") }
+	logs := logcanary.Capture(t)
 	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page", "watchman": watch})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
@@ -321,6 +323,7 @@ func TestOrchestratorStart_HandOverFailureKeepsSession(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID), res.Line)
 	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
 	assert.NotContains(t, res.Line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: start_project_session: #%d not handed over (", res.SessionID), "/Users/x/My Project")
 	assert.False(t, fx.armed(res.SessionID))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM terminal_sessions WHERE id = ?`, res.SessionID))
 

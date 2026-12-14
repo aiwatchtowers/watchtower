@@ -10,6 +10,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -516,9 +518,9 @@ func TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText(t *testin
 	bad := filepath.Join(t.TempDir(), "My Project")
 	require.NoError(t, os.MkdirAll(bad, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bad, ".git"), []byte("denied\n"), 0o600))
-	// Only the replacement, inserted after this, lands in that folder.
-	exec(t, fx.d, `CREATE TRIGGER bad_folder AFTER INSERT ON terminal_sessions
-		BEGIN UPDATE terminal_sessions SET folder_path = '`+bad+`' WHERE id = NEW.id; END`)
+	// The replacement starts in the stopped session's folder.
+	exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, bad, s)
+	logs := logcanary.Capture(t)
 	rc, err := fx.call("restart_session", map[string]any{"session_id": s})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
@@ -527,6 +529,18 @@ func TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText(t *testin
 		s, res.SessionID, s), res.Line)
 	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
 	assert.NotContains(t, res.Line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: restart_session: #%d's worktree not handed over to #%d (", s, res.SessionID), bad)
+}
+
+// assertFailureLogged: the failure is logged once, under its fixed prefix,
+// and the seeded error text (a path in "My Project") never reaches the log
+// (FILES-01).
+func assertFailureLogged(t *testing.T, logs *logcanary.Sink, prefix, path string) {
+	t.Helper()
+	out := logs.String()
+	assert.Equal(t, 1, strings.Count(out, prefix), "logged once: %s", out)
+	assert.NotContains(t, out, "Project")
+	assert.NotContains(t, out, path)
 }
 
 // TestOrchestratorRestart_InTheAgentsWorktree: the new session starts where
@@ -775,6 +789,7 @@ func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
 	exec(t, fx.d, `CREATE TRIGGER queue_fails BEFORE INSERT ON session_messages
 		BEGIN SELECT RAISE(ABORT, 'open /Users/x/My Project/.git: denied'); END`)
 	fx.fake.delivery = askanswer.DeliveryHeld
+	logs := logcanary.Capture(t)
 	rc, err := fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "ship it"}})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
@@ -782,6 +797,7 @@ func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
 	assert.Contains(t, line, fmt.Sprintf("the line for #%d was not queued", s))
 	assert.NotContains(t, line, "/")
 	assert.NotContains(t, line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: answer_ask: ask #%d's line for #%d was not queued (", ask, s), "/Users/x/My Project")
 }
 
 // TestOrchestratorAnswer_OwnerWasFirst: an ask the owner answered first is
