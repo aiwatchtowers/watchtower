@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -162,6 +163,26 @@ func TestPrecheckQueryFiles_DiscardedDuringTheCheckIsMissing(t *testing.T) {
 	}
 	require.ErrorAs(t, precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{}), &refusal)
 	assert.Equal(t, chat.ReasonAttachmentMissing, refusal.event.Reason)
+}
+
+// blocksProvider takes a turn's files as content blocks, as claude does.
+type blocksProvider struct{ ai.Provider }
+
+func (blocksProvider) SetUserBlocks([]json.RawMessage) {}
+
+// TestPrecheckQueryFiles_RepeatedFileCountsOnce: a 12 MiB PDF named twice
+// is sent once (16 MiB encoded), so the precheck passes it; counted twice
+// it would read 32 MiB against the 30 MiB cap and be refused
+// attachment_unsupported (#3014 D4b, codex re-review 3).
+func TestPrecheckQueryFiles_RepeatedFileCountsOnce(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	data := append(append([]byte{}, onePagePDF...), bytes.Repeat([]byte{'\n'}, 12<<20)...)
+	pdf, _ := e.pendingFile(t, "big.pdf", chatstore.AttachmentKind{Class: "pdf", Mime: "application/pdf"}, data)
+	saved, savedFiles := aiFlagConversation, aiFlagAttachments
+	t.Cleanup(func() { aiFlagConversation, aiFlagAttachments = saved, savedFiles })
+	aiFlagConversation, aiFlagAttachments = e.conv, []int64{pdf, pdf}
+
+	require.NoError(t, precheckQueryFiles(context.Background(), e.dbPath, blocksProvider{}))
 }
 
 // TestAIQuery_ClaudeAttachmentBlocksAndArgv: claude gets the owner's image

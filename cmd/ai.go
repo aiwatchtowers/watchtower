@@ -86,6 +86,12 @@ var (
 	// --conversation) the owner's new message binds (--persist only). Ids
 	// only: a file's path and bytes never ride argv (CHAT-04).
 	aiFlagAttachments []int64
+	// aiFlagEdit and aiFlagRegenerate make a Watchman chat's composed turn
+	// an edit of that owner message (its new text is stdin's owner_text) or
+	// a regenerate of that reply (no owner_text), as chatstore.TurnForm
+	// (#3014 D4b). Ids only (CHAT-04).
+	aiFlagEdit       int64
+	aiFlagRegenerate int64
 	// aiFlagConnectService and aiFlagConnectMode are --tools connect's
 	// service (a connectplay service id) and mode (browser|words).
 	aiFlagConnectService string
@@ -218,6 +224,10 @@ func init() {
 		"build the turn's prompts from the database ("+composeKindNames()+"; with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
 		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
+	aiQueryCmd.Flags().Int64Var(&aiFlagEdit, "edit", 0,
+		"with --compose watchman_goal|orchestrator: the owner message this turn edits (stdin's owner_text is the new text); refused (stale_retry, nothing written) when it is off the chat's branch")
+	aiQueryCmd.Flags().Int64Var(&aiFlagRegenerate, "regenerate", 0,
+		"with --compose watchman_goal|orchestrator: the reply this turn regenerates (no owner_text); refused (stale_retry, nothing written) when it is off the chat's branch")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
 		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat); exit 2 on any other value")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnOrigin, "turn-origin", "",
@@ -331,6 +341,12 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	if q.OwnerText != nil && !aiFlagPersist {
 		return "", "", errors.New("--prompt-stdin: owner_text is read with --persist only")
 	}
+	if aiFlagEdit != 0 && q.OwnerText == nil {
+		return "", "", errors.New("--prompt-stdin: --edit needs the message's new text in owner_text")
+	}
+	if aiFlagRegenerate != 0 && q.OwnerText != nil {
+		return "", "", errors.New("--prompt-stdin: --regenerate takes no owner_text")
+	}
 	aiQueryOwnerText = q.OwnerText
 	aiQueryRetryWithoutText = q.Prompt == "" && q.OwnerText == nil
 	return q.Prompt, q.SystemPrompt, nil
@@ -347,7 +363,9 @@ func filesOnlyQuery(ownerText *string) bool {
 		return false
 	}
 	if ownerText != nil {
-		return len(aiFlagAttachments) > 0 && strings.TrimSpace(*ownerText) == ""
+		// An edit of a message with files may drop its text: the store
+		// resends those files, or refuses an edit with nothing to send.
+		return (len(aiFlagAttachments) > 0 || aiFlagEdit != 0) && strings.TrimSpace(*ownerText) == ""
 	}
 	return len(aiFlagAttachments) == 0 && chatstore.TakesFiles(aiFlagCompose)
 }
