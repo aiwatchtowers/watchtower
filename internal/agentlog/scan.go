@@ -481,7 +481,7 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 		}
 		pr, err := parseTranscript(transcriptAgent(tf), fh, start, o)
 		if err != nil {
-			return err
+			return fmt.Errorf("reading %s: %w", tf.Path, err)
 		}
 		o.KnownSkills = pr.Skills // the next slice starts where this one ended
 		if pr.PriorLoaded {

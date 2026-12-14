@@ -81,7 +81,7 @@ var codexShellTools = map[string]bool{"exec_command": true, "shell": true, "shel
 // parseAnalytics reads complete lines of a Codex rollout from r (positioned at
 // startOffset in the rollout's text; a compressed file is decompressed by the
 // caller, rollout.Open) and returns the rows they produce for session
-// o.SessionUUID, the terminal session row's id. It mirrors ParseClaude: a
+// o.SessionUUID, the terminal session row's id. It mirrors the claude module's parseAnalytics: a
 // final line without '\n' waits for the next scan, a bad line never fails the
 // file, Consumed is the new offset minus startOffset.
 //
@@ -112,7 +112,7 @@ func parseAnalytics(r io.Reader, startOffset int64, o agentlog.ParseOptions) (*a
 	for {
 		raw, n, complete, err := agentlog.NextLine(br, agentlog.MaxLineBytes)
 		if !complete {
-			// Unlike ParseClaude, a read error here fails the file: a codex
+			// Unlike the claude module's parseAnalytics, a read error here fails the file: a codex
 			// rollout may be a zstd stream, whose decode errors surface here.
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("reading the rollout: %w", err)

@@ -21,7 +21,7 @@ const (
 // it through the harness registry instead of importing it.
 type CodexRollouts interface {
 	// ParseAnalytics reads complete lines of a rollout from r (positioned at
-	// startOffset) into rows, as ParseClaude does for a Claude transcript.
+	// startOffset) into rows, as TranscriptParser does for a Claude transcript.
 	ParseAnalytics(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, error)
 	// RolloutHead reads a rollout's head from r: the cwd of session id's own
 	// session_meta and the rollout's lineage (ParseOptions.CodexLineage).
