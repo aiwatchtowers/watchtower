@@ -8,14 +8,23 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. It acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …").
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool whose approval you set to **ask** in Settings, or that was already set that way, still waits for **Approve**.
 
 ### What the chat does to the goal's sessions
-It sees the goal's sessions, including their sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal. A line to an agent is typed in the session's prompt when the session can take one, and it is not submitted if you take the session back first. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+<!-- learn
+id: watchman-view-session-control
+title: Let Watchman run the goal's sessions
+text: Ask the chat to stop, restart, start or close a session under the goal, or to answer its question.
+area: development
+level: power
+kind: feature
+since: next
+-->
+It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal. A line to an agent is typed into the session and sent when the session can take it; if you take the session back first, the line stays typed and is not sent. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
 
-**Close** keeps unmerged work: it stops the session and cleans up, but a branch or worktree with unmerged work stays, with the reason in the answer. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
+**Close** never loses unmerged work: a branch or worktree with unmerged work stays, and so does the session's row until you close it again. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
 
-On the iPhone the chat needs the phone's grants: closing a session or sending the agent a line needs the typing grant, changing the goal or the instruction needs permissions. Without the grant that step is refused.
+On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
 
 ### Decisions in the chat
 Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
