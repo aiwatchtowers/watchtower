@@ -42,12 +42,16 @@ package final class AssistantConnectorsModel {
     /// re-read every few seconds, is logged here instead, once per error.
     @ObservationIgnored private let makeRunner: @Sendable (_ logsFailures: Bool) -> (any CLIRunnerProtocol)?
     /// Reads and parses config.yaml; called off the main actor.
-    @ObservationIgnored private let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
+    @ObservationIgnored private let readSwitches: @Sendable (String, AssistantConnectorsCopy) async throws
+        -> AssistantConnectorSwitches
     /// Writes run one after another, each from the state the previous one left.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
     /// Bumped by every reload start and every saved switch: a reload shows
     /// the switches it read only if nothing newer happened meanwhile.
     @ObservationIgnored private var generation = 0
+    /// The last read failure logged (with the CLI's exit status); nil after
+    /// a read without one.
+    @ObservationIgnored private var loggedReadError: String?
     @ObservationIgnored private let log: (String) -> Void
 
     /// `copy` and `dbPath` are resolved on every read: the registry can be
@@ -58,10 +62,10 @@ package final class AssistantConnectorsModel {
         copy: @escaping () -> AssistantConnectorsCopy? = { AssistantConnectorsCopy.current() },
         dbPath: @escaping () -> String?,
         configPath: String = Constants.configPath,
-        makeRunner: @escaping @Sendable (_ logsFailures: Bool) -> (any CLIRunnerProtocol)? = { logsFailures in
-            ProcessCLIRunner.makeDefault().map { logsFailures ? $0 : $0.quiet() }
+        makeRunner: @escaping @Sendable (_ logsFailures: Bool) -> (any CLIRunnerProtocol)? = {
+            defaultRunner(ProcessCLIRunner.makeDefault(), logsFailures: $0)
         },
-        readSwitches: @escaping @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
+        readSwitches: @escaping @Sendable (String, AssistantConnectorsCopy) async throws -> AssistantConnectorSwitches
             = { try AssistantConnectorSwitches.read(configPath: $0, copy: $1) },
         log: @escaping (String) -> Void = { print($0) }
     ) {
@@ -72,6 +76,14 @@ package final class AssistantConnectorsModel {
         self.makeRunner = makeRunner
         self.readSwitches = readSwitches
         self.log = log
+    }
+
+    /// The production runner: `base` (nil when there is no CLI), quiet when
+    /// the model logs the failure itself.
+    package nonisolated static func defaultRunner(
+        _ base: ProcessCLIRunner?, logsFailures: Bool
+    ) -> (any CLIRunnerProtocol)? {
+        base.map { logsFailures ? $0 : $0.quiet() }
     }
 
     /// The section's text and the switches' keys: the current registry row's
@@ -107,6 +119,7 @@ package final class AssistantConnectorsModel {
         generation += 1
         let started = generation
         var errors: [String] = []
+        var exitStatus: String?
         do {
             let read = try await Self.read(configPath, copy, readSwitches)
             if Task.isCancelled { return }
@@ -125,10 +138,13 @@ package final class AssistantConnectorsModel {
             return
         } catch {
             errors.append("\(copy.listError): \(error.localizedDescription)")
+            if case let CLIRunnerError.nonZeroExit(code, _) = error, code != -1 { exitStatus = "exit code \(code)" }
         }
         let error = errors.isEmpty ? nil : errors.joined(separator: "\n")
+        let logLine = error.map { error in exitStatus.map { "\(error) (\($0))" } ?? error }
         // The section re-reads every few seconds: log a failure once, not per read.
-        if let error, error != readError { _ = logged(error) }
+        if let logLine, logLine != loggedReadError { log("[AssistantConnectors] \(logLine)") }
+        loggedReadError = logLine
         readError = error
     }
 
@@ -207,9 +223,9 @@ package final class AssistantConnectorsModel {
     nonisolated private static func read(
         _ path: String,
         _ copy: AssistantConnectorsCopy,
-        _ readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
+        _ readSwitches: @Sendable (String, AssistantConnectorsCopy) async throws -> AssistantConnectorSwitches
     ) async throws -> AssistantConnectorSwitches {
-        try readSwitches(path, copy)
+        try await readSwitches(path, copy)
     }
 
     /// Finds the CLI and runs `watchtower <args>`, both off the main actor.

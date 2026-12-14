@@ -44,6 +44,8 @@ final class AssistantConnectorsModelTests: XCTestCase {
         }
     }
 
+    typealias ReadSwitches = @Sendable (String, AssistantConnectorsCopy) async throws -> AssistantConnectorSwitches
+
     private var dir: URL!
     private var configPath: String { dir.appendingPathComponent("config.yaml").path }
 
@@ -159,7 +161,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         let threads = Threads()
         let runner = ConfigSetRunner(configPath: configPath)
         let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
-        let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches = { path, copy in
+        let readSwitches: ReadSwitches = { path, copy in
             threads.record()
             return try AssistantConnectorSwitches.read(configPath: path, copy: copy)
         }
@@ -374,28 +376,49 @@ final class AssistantConnectorsModelTests: XCTestCase {
     /// A reload whose switch read started before a switch was saved does not
     /// put the older values back when it resumes.
     func testAReloadOlderThanAWriteKeepsTheWrittenSwitches() async throws {
-        /// Holds the first switch read (a blocking call, as the real one is)
-        /// until opened, and says when it is held.
+        /// Holds the first switch read until opened, and says when it is
+        /// held. It suspends rather than blocks: the strict one-thread pool
+        /// (`make test-swift-strict-pool`) has no second thread for the write.
         final class Gate: @unchecked Sendable {
             let lock = NSLock()
             var reads = 0
-            let release = DispatchSemaphore(value: 0)
+            var release: CheckedContinuation<Void, Never>?
+            var opened = false
             let asked: AsyncStream<Void>
             let askedContinuation: AsyncStream<Void>.Continuation
             init() { (asked, askedContinuation) = AsyncStream.makeStream() }
             /// True for the first read only.
             func isFirst() -> Bool { lock.lock(); defer { lock.unlock() }; reads += 1; return reads == 1 }
-            func hold() { askedContinuation.yield(); release.wait() }
-            func open() { release.signal() }
+            func hold() async {
+                await withCheckedContinuation { continuation in
+                    lock.lock()
+                    if opened {
+                        lock.unlock()
+                        continuation.resume()
+                        return
+                    }
+                    release = continuation
+                    lock.unlock()
+                    askedContinuation.yield()
+                }
+            }
+            func open() {
+                lock.lock()
+                opened = true
+                let release = self.release
+                self.release = nil
+                lock.unlock()
+                release?.resume()
+            }
         }
         let gate = Gate()
         let runner = ConfigSetRunner(configPath: configPath)
         let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
-        let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches = { path, copy in
+        let readSwitches: ReadSwitches = { path, copy in
             let switches = try AssistantConnectorSwitches.read(configPath: path, copy: copy)
             guard gate.isFirst() else { return switches }
             // Read before the write lands, returned after it.
-            gate.hold()
+            await gate.hold()
             return switches
         }
         let model = AssistantConnectorsModel(
@@ -409,6 +432,58 @@ final class AssistantConnectorsModelTests: XCTestCase {
         await reload.value
         XCTAssertTrue(model.switchesKnown)
         XCTAssertFalse(model.switches.connectors, "the older read does not undo the write")
+    }
+
+    /// The model's own log line names the CLI's exit status, and a new
+    /// status is a new error to log; the message on screen stays the CLI's.
+    func testTheListFailureLogLineNamesTheExitStatus() async throws {
+        final class Lines: @unchecked Sendable {
+            let lock = NSLock()
+            var all: [String] = []
+            func add(_ line: String) { lock.lock(); all.append(line); lock.unlock() }
+        }
+        let lines = Lines()
+        let runner = ConfigSetRunner(
+            configPath: configPath, list: .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "connector file is broken")))
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let log: (String) -> Void = { lines.add($0) }
+        let model = AssistantConnectorsModel(dbPath: { nil }, configPath: configPath, makeRunner: makeRunner, log: log)
+        await model.reload()
+        let shown = try XCTUnwrap(model.readError)
+        XCTAssertEqual(lines.all.count, 1)
+        XCTAssertTrue(lines.all[0].contains("exit code 1"), lines.all[0])
+        XCTAssertFalse(shown.contains("exit code"), "the message on screen is unchanged: \(shown)")
+        runner.list = .failure(CLIRunnerError.nonZeroExit(code: 2, stderr: "connector file is broken"))
+        await model.reload()
+        XCTAssertEqual(model.readError, shown)
+        XCTAssertEqual(lines.all.count, 2, "\(lines.all)")
+        XCTAssertTrue(lines.all[1].contains("exit code 2"), lines.all[1])
+        await model.reload()
+        XCTAssertEqual(lines.all.count, 2, "the same status again is not logged again")
+    }
+
+    /// The production runner choice: the list's runner leaves a failure to
+    /// the model (no `CLILog` line), `config set`'s logs it as every caller's.
+    /// The binary is missing, so no child starts; the launch failure is logged.
+    func testTheDefaultRunnerIsQuietForTheListAndLogsTheWrite() async throws {
+        final class Failures: @unchecked Sendable {
+            let lock = NSLock()
+            var args: [[String]] = []
+            func add(_ args: [String]) { lock.lock(); self.args.append(args); lock.unlock() }
+        }
+        let failures = Failures()
+        let base = ProcessCLIRunner(binaryPath: dir.appendingPathComponent("missing-watchtower").path) { args, _, _ in
+            failures.add(args)
+        }
+        let list = try XCTUnwrap(AssistantConnectorsModel.defaultRunner(base, logsFailures: false))
+        let listRun = try? await list.run(args: ["chat", "connectors", "--json"])
+        XCTAssertNil(listRun)
+        XCTAssertEqual(failures.args, [], "the list's failure is not logged by the runner")
+        let write = try XCTUnwrap(AssistantConnectorsModel.defaultRunner(base, logsFailures: true))
+        let writeRun = try? await write.run(args: ["config", "set", "k", "v"])
+        XCTAssertNil(writeRun)
+        XCTAssertEqual(failures.args, [["config", "set", "k", "v"]])
+        XCTAssertNil(AssistantConnectorsModel.defaultRunner(nil, logsFailures: true), "no CLI: no runner")
     }
 
     /// `config set` splits on commas: such a name is refused, visibly, and nothing runs.
