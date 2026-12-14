@@ -1,0 +1,18 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "error": {
+   "code": -32602,
+   "message": "Unknown model ID: no-such-model"
+  },
+  "id": 3
+ },
+ {
+  "jsonrpc": "2.0",
+  "error": {
+   "code": -32602,
+   "message": "Unknown model ID: no-such-model"
+  },
+  "id": 4
+ }
+]

@@ -1,0 +1,301 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 0,
+    "size": 1048576
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "title": "Wt Ping Tool Execution"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 10524,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 10291,
+       "outputTokens": 233,
+       "cachedReadTokens": 0,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 189,
+       "totalTokens": 10524
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_332",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/.gemini/antigravity-cli/mcp/wtprobe/wt_ping.json"
+    },
+    "status": "completed",
+    "kind": "read",
+    "title": "File ../../../../../../../../Users/user/.gemini/antigravity-cli/mcp/wtprobe/wt_ping.json",
+    "locations": [
+     {
+      "path": "/Users/user/.gemini/antigravity-cli/mcp/wtprobe/wt_ping.json"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/.gemini/antigravity-cli/mcp/wtprobe/wt_ping.json"
+    },
+    "rawOutput": "Showing lines 1-1 of 1\n1: {\"name\":\"wt_ping\",\"description\":\"Returns pong\",\"parameters\":{\"properties\":{},\"type\":\"object\"}}\n(no newline at end of file)",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Showing lines 1-1 of 1\n1: {\"name\":\"wt_ping\",\"description\":\"Returns pong\",\"parameters\":{\"properties\":{},\"type\":\"object\"}}\n(no newline at end of file)"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 10656,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 12635,
+       "outputTokens": 303,
+       "cachedReadTokens": 8242,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 224,
+       "totalTokens": 21180
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_936",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    },
+    "status": "pending",
+    "kind": "execute",
+    "title": "MCP Tool wt_ping",
+    "rawInput": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/request_permission",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "toolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_936",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    },
+    "status": "pending",
+    "kind": "execute",
+    "title": "MCP Tool wt_ping",
+    "rawInput": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow",
+     "name": "Allow",
+     "kind": "allow_once"
+    },
+    {
+     "optionId": "deny",
+     "name": "Deny",
+     "kind": "reject_once"
+    }
+   ]
+  },
+  "id": "1"
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_936",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    },
+    "status": "in_progress",
+    "kind": "execute",
+    "title": "MCP Tool wt_ping",
+    "rawInput": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_936",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    },
+    "status": "completed",
+    "kind": "execute",
+    "title": "MCP Tool wt_ping",
+    "rawInput": {
+     "Arguments": {},
+     "ServerName": "wtprobe",
+     "ToolName": "wt_ping"
+    },
+    "rawOutput": "pong-7731",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "pong-7731"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "pong-7"
+    },
+    "messageId": "step-5"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "731"
+    },
+    "messageId": "step-5"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 10737,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 14782,
+       "outputTokens": 356,
+       "cachedReadTokens": 16779,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 270,
+       "totalTokens": 31917
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 14782,
+    "outputTokens": 356,
+    "cachedReadTokens": 16779,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 270,
+    "totalTokens": 31917
+   }
+  },
+  "id": 3
+ }
+]
