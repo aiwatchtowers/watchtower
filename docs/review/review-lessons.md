@@ -3787,3 +3787,16 @@ Entry format:
 - rule-gap (candidate, dim 6): *a design whose trigger rides an existing write ("every hook moves column X") cites the writer's guard clause; a writer that skips unchanged values is the tell that the trigger does not fire.*
 - rule-gap (candidate, dim 6): *a transient row drawn outside the feed's `rows` (a provisional bubble, a footer) needs its own scroll trigger; `onChange(of: rows.last?.id)` does not see it.*
 - outcome: TBD
+
+## 2026-12-14 — wt/3001-watchman-attachments (files in the Watchman goal chat: Mac tray on EmbeddedChatEngine, phone TuneChatClient → hub tune_turn attachment_ids, `ai query --attachment`, handTurnFiles, 7-day stale-pending sweep; 54 files +2035/−167; panel: prosecutor (11) + codex (5); pr-review-toolkit unavailable; judge verified by reading plus `go test ./internal/db -run TestLIVE01`) — verdict: changes-needed
+
+- contested: F2/C1 (a file the provider cannot take fails a turn whose rows are already written). Upheld as major: spec G3 says the no-image-caps case is "refused before the turn starts" and P1's "any other refusal keeps the pills" is tested on both clients against a refusal Go never sends on this path. The routed-leaf case is spec-sanctioned as a failed turn, so only the non-routed refusal diverges. [6]
+- contested: C5 (attachment_missing drops every pill of the field, also a queued message's next draft). Held as minor: the spec's "dropping all pills is the simple rule" accepts it, but the inventory's "each part comes back" for queued messages was not weighed in the spec. [6]
+- false-positive: none dismissed outright; F9 (Send during an import does nothing) cut to a nit, since `sendBlocked` already holds the button. [6]
+- miss: only codex traced chat deletion (C2): `watchmangoal.ClearTx` and `targets_watchman_chat_ad` cascade rows but never call `RemoveConversationFiles`, so the spec's own "file stays until the chat is deleted" fallback never runs for this context. And only codex checked the composer's file-only Send against the engine's and hub's blank-text guards (C4). [6/9]
+- miss: the LIVE-01 reader-list guard (`TestLIVE01_ReaderList`) failed on HEAD; a filtered inner loop never ran `./internal/db`, though the change added chat-table readers in `chatstore`. [7]
+- weak-dimension: 7 — the spec's failure table names four tests that do not exist (two `TestAIQuery_*`, a CHAT-04 `ai query` argv guard, a persist-retry test); no end-to-end `runAIQuery` test with files.
+- rule-gap (candidate, dim 7): *a change that adds a function reading `chat_messages`/`chat_conversations` runs `go test ./internal/db -run TestLIVE01` (the reader list is keyed by function name, so renames break it too).*
+- rule-gap (candidate, dim 6/9): *a context_type that newly takes files checks every delete path of that context (Go triggers, `*.ClearTx`, Swift deletes) for `RemoveConversationFiles`, and every `AFTER INSERT ON chat_attachments` trigger (media describe) for whether its output has a reader in that context.*
+- rule-gap (candidate, dim 6): *a composer whose Send enables on files alone is checked against every downstream blank-text guard (engine `send`, hub handler) on that surface.*
+- outcome: TBD
