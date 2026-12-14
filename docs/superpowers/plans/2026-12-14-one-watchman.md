@@ -231,16 +231,16 @@ Depends on: Task 3. It runs in parallel with Task 4.
   - The `WorkbenchRoute` pane `.watchman` (a stored route or a deep link) maps to the Board pane plus the setup sheet, the same way.
   - The workbench header ⋯ menu (`WorkbenchHeaderControls.swift`) keeps `Project Setup…`.
   - `ProjectSetupScreen` drops the first-run "Two things for …" card if it lives there.
-- Test: `ProjectSetupScreenTests`, `WorkbenchHeaderControlsTests`, `WorkbenchesViewModelRouteTests`, `WatchmanCenterTests` (or the suite that owns `openProjectSettings`).
+- Test: `ProjectSetupScreenTests`, `WorkbenchHeaderControlsTests`, `WorkbenchesViewModelRouteTests`, and a new `WatchmanProjectLinkTests` (`WatchtowerDesktop/Tests/WatchmanProjectLinkTests.swift`).
 
 - [ ] **Step 1: Write the failing tests.**
-  - `testProjectLinkOpensSetupSheet`: calling the wired `openProjectSettings(wb)` leaves the selected pane as it was (not a console/watchman pane) and sets the page screen to Project setup with section `.watchman`. Fails today (it routes to `.watchman`).
+  - `WatchmanProjectLinkTests.testProjectLinkOpensSetupSheet`: calling the wired `openProjectSettings(wb)` leaves the selected pane as it was (not a console/watchman pane) and sets the page screen to Project setup with section `.watchman`. Fails today (it routes to `.watchman`).
   - `WorkbenchesViewModelRouteTests.testWatchmanRouteOpensSetup`: a route with pane `.watchman` shows Board and opens the setup sheet. Fails today (it shows the console).
   - `WorkbenchHeaderControlsTests.testMoreMenuHasProjectSetup`: the ⋯ menu has `Project Setup…` and its action opens the setup sheet. It may already pass — it is a regression pin, not a red test.
 - [ ] **Step 2: Write the failing test** `ProjectSetupScreenTests.testNoFirstRunCard`: the first-run card is never produced, whatever the setup state.
-- [ ] **Step 3: Run them.** `make test-swift FILTER='ProjectSetupScreenTests|WorkbenchHeaderControlsTests'`. Expected: the two routing tests and `testNoFirstRunCard` FAIL; `testMoreMenuHasProjectSetup` may PASS (pin).
+- [ ] **Step 3: Run them.** `make test-swift FILTER='ProjectSetupScreenTests|WorkbenchHeaderControlsTests|WorkbenchesViewModelRouteTests|WatchmanProjectLinkTests'`. Expected: the two routing tests and `testNoFirstRunCard` FAIL; `testMoreMenuHasProjectSetup` may PASS (pin).
 - [ ] **Step 4: Implement** the routing above, then remove the first-run card and any strip-gear leftovers.
-- [ ] **Step 5: Run the tests** again, then `make lint-swift`. Expected: PASS.
+- [ ] **Step 5: Run the tests** again with Step 3's filter (all four suites), then `make lint-swift`. Expected: PASS.
 - [ ] **Step 6: Commit** `refactor(watchman): Project setup lives in the ⋯ menu only (#3058)`.
 
 ### Task 6: Phone — drop the Watchman segment, merge cards on Sessions, gear into the switcher
