@@ -25,6 +25,15 @@ type TuneProposal struct {
 	Tool      string `json:"tool"`
 	Status    string `json:"status"`
 	MessageID int64  `json:"message_id"`
+	// Line is a goal chat row's outcome line ("Closed #12: worktree
+	// removed"), which the phone's strip shows under a row the Inbox does
+	// not hold; omitted for any other row.
+	Line string `json:"line,omitempty"`
+	// Previous is what an applied goal chat watchman_goal_set or
+	// watchman_instruction_set replaced, as the Mac card's "Was:" row shows
+	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
+	// any other row and when nothing was replaced.
+	Previous string `json:"previous,omitempty"`
 }
 
 // TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
@@ -151,7 +160,7 @@ func rememberOutcomesTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage) (ma
 // tuneProposalsTx is conv's newest limit agent_actions rows, oldest first,
 // each with the reply of the turn that proposed it.
 func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]TuneProposal, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status,
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status, a.surface, a.result_json,
 		       COALESCE((SELECT MIN(m.id) FROM chat_messages m
 		                 WHERE a.turn_id <> '' AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id AND m.role = 'assistant'), 0)
 		FROM agent_actions a
@@ -165,8 +174,13 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 	out := []TuneProposal{}
 	for rows.Next() {
 		var p TuneProposal
-		if err := rows.Scan(&p.ActionID, &p.Tool, &p.Status, &p.MessageID); err != nil {
+		var surface, result string
+		if err := rows.Scan(&p.ActionID, &p.Tool, &p.Status, &surface, &result, &p.MessageID); err != nil {
 			return nil, fmt.Errorf("reading Tune proposals: %w", err)
+		}
+		if p.Status == "applied" {
+			p.Line = ResultLine(p.Tool, surface, result)
+			p.Previous = ResultPrevious(p.Tool, surface, result)
 		}
 		out = append(out, p)
 	}

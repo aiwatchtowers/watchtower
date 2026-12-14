@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -44,8 +46,8 @@ func DatabaseDir(ctx context.Context, d *db.DB) (string, error) {
 	return filepath.Dir(filepath.Dir(path)), nil
 }
 
-// SettleInterrupted settles the executing rows of every orchestrator
-// conversation whose turn is gone: failed, InterruptedReason. A
+// SettleInterrupted settles the executing rows (settledRowsWhere) of every
+// orchestrator or Watchman goal conversation whose turn is gone: failed, InterruptedReason. A
 // conversation is settled only while its turn lock is free and its apply
 // lock is taken without waiting, and the apply lock is held while its rows
 // are settled — an action running (a Confirm applied with no turn, or a
@@ -56,8 +58,9 @@ func SettleInterrupted(ctx context.Context, d *db.DB, dbDir string) (int, error)
 	if !filepath.IsAbs(dbDir) {
 		return 0, fmt.Errorf("settling interrupted actions: %q is not an absolute directory", dbDir)
 	}
+	q, args := settledRowsWhere()
 	convs, err := queryIDs(ctx, d, `SELECT DISTINCT conversation_id FROM agent_actions
-		WHERE status = 'executing' AND context_type = ? AND conversation_id <> 0`, db.OrchestratorContextType)
+		WHERE status = 'executing' AND conversation_id <> 0 AND `+q, args...)
 	if err != nil {
 		return 0, fmt.Errorf("listing interrupted orchestrator actions: %w", err)
 	}
@@ -70,6 +73,25 @@ func SettleInterrupted(ctx context.Context, d *db.DB, dbDir string) (int, error)
 		total += n
 	}
 	return total, nil
+}
+
+// settledRowsWhere is the agent_actions condition of the rows a settle may
+// close: every console row, and a Watchman goal chat's rows of the tools in
+// ToolGrants and GoalToolGrants (its session tools and, since ask #2543, its
+// three watchman_* tools), which all run under the conversation's apply lock
+// and finish inside their Execute (a line is one queued session_messages
+// row, typed later by the deliverer), so a row still executing once the lock
+// is free really was interrupted.
+func settledRowsWhere() (string, []any) {
+	args := []any{db.OrchestratorContextType, db.WatchmanGoalContextType}
+	marks := make([]string, 0, len(ToolGrants)+len(GoalToolGrants))
+	for _, grants := range []map[string]Grant{ToolGrants, GoalToolGrants} {
+		for _, name := range slices.Sorted(maps.Keys(grants)) {
+			marks = append(marks, "?")
+			args = append(args, name)
+		}
+	}
+	return `(context_type = ? OR (context_type = ? AND tool IN (` + strings.Join(marks, ", ") + `)))`, args
 }
 
 // SettleConversation is SettleInterrupted for one conversation, called by a
@@ -107,8 +129,9 @@ func settle(ctx context.Context, d *db.DB, dbDir string, conv int64, probeTurn b
 	var ids []int64
 	var notify func()
 	err = withTxContext(ctx, d, func(tx *sql.Tx) error {
+		q, args := settledRowsWhere()
 		open, err := queryIDs(ctx, tx, `SELECT id FROM agent_actions
-			WHERE status = 'executing' AND context_type = ? AND conversation_id = ?`, db.OrchestratorContextType, conv)
+			WHERE status = 'executing' AND conversation_id = ? AND `+q, append([]any{conv}, args...)...)
 		if err != nil {
 			return fmt.Errorf("listing executing actions of conversation %d: %w", conv, err)
 		}
@@ -146,7 +169,10 @@ func AfterInterrupted(ctx context.Context, d *db.DB, a db.AgentAction) (string, 
 	if err := json.Unmarshal([]byte(a.ArgsJSON), &t); err != nil {
 		return "", nil //nolint:nilerr // a row with unreadable args has nothing to show
 	}
-	wb, _ := strconv.ParseInt(a.ContextID, 10, 64)
+	wb, err := actionWorkbench(ctx, d, a)
+	if err != nil {
+		return "", err
+	}
 	switch a.Tool {
 	case "start_project_session":
 		return startedSince(ctx, d, wb, t.TargetID, a.CreatedAt)
@@ -225,6 +251,25 @@ func AfterInterrupted(ctx context.Context, d *db.DB, a db.AgentAction) (string, 
 		return "Board columns now: " + clipLine(columnsLine(cols)) + " — change them in Project setup → Board", nil
 	}
 	return "", nil
+}
+
+// actionWorkbench is the workbench an action ran on: a console row's
+// context id, or a Watchman goal chat row's target's workbench now (0 for a
+// target that is gone or has none).
+func actionWorkbench(ctx context.Context, d *db.DB, a db.AgentAction) (int64, error) {
+	id, _ := strconv.ParseInt(a.ContextID, 10, 64)
+	if a.ContextType != db.WatchmanGoalContextType {
+		return id, nil
+	}
+	var wb int64
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(project_id, 0) FROM targets WHERE id = ?`, id).Scan(&wb)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the workbench of target #%d: %w", id, err)
+	}
+	return wb, nil
 }
 
 func firstLine(s string) string {

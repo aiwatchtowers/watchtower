@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,11 @@ import (
 // one agent action of that turn, inserted with the given columns.
 func feedActionOf(t *testing.T, external int, errText, resultJSON, argsJSON string) FeedAction {
 	t.Helper()
+	return feedActionRow(t, "create_jira_issue", "main", external, errText, resultJSON, argsJSON)
+}
+
+func feedActionRow(t *testing.T, tool, surface string, external int, errText, resultJSON, argsJSON string) FeedAction {
+	t.Helper()
 	d := openDB(t)
 	conv := newConversation(t, d)
 	res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id)
@@ -28,7 +34,7 @@ func feedActionOf(t *testing.T, external int, errText, resultJSON, argsJSON stri
 	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, msg, conv)
 	require.NoError(t, err)
 	_, err = d.Exec(`INSERT INTO agent_actions (tool, external, args_json, surface, conversation_id, turn_id, status, result_json, error)
-		VALUES ('create_jira_issue', ?, ?, 'main', ?, 't1', 'applied', ?, ?)`, external, argsJSON, conv, resultJSON, errText)
+		VALUES (?, ?, ?, ?, ?, 't1', 'applied', ?, ?)`, tool, external, argsJSON, surface, conv, resultJSON, errText)
 	require.NoError(t, err)
 	return onlyAction(t, d, conv)
 }
@@ -157,4 +163,78 @@ func TestChatengine_FeedActionCarriesTheRuleOutcome(t *testing.T) {
 	assert.Equal(t, map[string]string{"rule_error": "adding chat tool rule: disk full"}, a.Result)
 	a = feedActionOf(t, 1, "", `{"rule":"saved"}`, `{}`)
 	assert.Equal(t, map[string]string{"rule": "saved"}, a.Result)
+}
+
+// TestChatengine_FeedActionCarriesWhatWasReplaced: a Watchman goal chat
+// write's card on the phone shows what it overwrote (#2986) — the
+// instruction as is, the goal and its criteria as one line; nothing when
+// nothing was replaced.
+func TestChatengine_FeedActionCarriesWhatWasReplaced(t *testing.T) {
+	a := feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"keep the tests green"}`, `{}`)
+	assert.Equal(t, map[string]string{"previous": "keep the tests green"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"revision":2,"previous":{"goal":"Ship billing","criteria":["tests pass","lint clean"]}}`, `{}`)
+	assert.Equal(t, map[string]string{"target_id": "3", "previous": "Ship billing — done when: tests pass; lint clean"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"revision":1,"previous":{"goal":"","criteria":[]}}`, `{}`)
+	assert.Equal(t, map[string]string{"target_id": "3"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"scope":"target","ref_id":3,"previous":""}`, `{}`)
+	assert.Nil(t, a.Result)
+}
+
+// TestChatengine_FeedActionCarriesTheCloseLine: a done close's result line
+// reaches the phone's card (spec 2026-12-13-watchman-chat-session-control §7).
+func TestChatengine_FeedActionCarriesTheCloseLine(t *testing.T) {
+	for _, tool := range []string{"close_session", "stop_session", "restart_session", "start_project_session",
+		"message_session", "answer_ask"} {
+		a := feedActionRow(t, tool, "watchman", 0, "", `{"line":"Closed #12: worktree removed"}`, `{}`)
+		assert.Equal(t, map[string]string{"line": "Closed #12: worktree removed"}, a.Result, tool)
+		assert.Equal(t, "watchman", a.Surface, "the phone names the retry note by the row's surface")
+	}
+}
+
+// TestChatengine_FeedActionKeepsLineToTheGoalChat: a connector tool's or
+// another surface's `line` never reaches a card.
+func TestChatengine_FeedActionKeepsLineToTheGoalChat(t *testing.T) {
+	a := feedActionRow(t, "claude_ai_connector_call", "main", 0, "", `{"line":"from outside"}`, `{}`)
+	assert.Empty(t, a.Result)
+	a = feedActionRow(t, "close_session", "orchestrator", 0, "", `{"line":"from the console"}`, `{}`)
+	assert.Empty(t, a.Result)
+	a = feedActionRow(t, "create_jira_issue", "watchman", 0, "", `{"line":"not a session tool"}`, `{}`)
+	assert.Empty(t, a.Result)
+}
+
+// TestChatengine_FeedActionClipsALongPrevious: a long previous is clipped as
+// text at maxResultValueBytes on a rune boundary; a goal object is rendered
+// to text before the clip, so no half of its JSON reaches the card.
+func TestChatengine_FeedActionClipsALongPrevious(t *testing.T) {
+	long := strings.Repeat("é", maxResultValueBytes) // 2 bytes a rune
+	a := feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"`+long+`"}`, `{}`)
+	got := a.Result["previous"]
+	assert.LessOrEqual(t, len(got), maxResultValueBytes)
+	assert.True(t, utf8.ValidString(got))
+	assert.True(t, strings.HasSuffix(got, "…"), "a cut value is marked")
+	assert.Equal(t, long[:len(got)-len("…")]+"…", got)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"previous":{"goal":"`+long+`","criteria":["tests pass"]}}`, `{}`)
+	got = a.Result["previous"]
+	assert.LessOrEqual(t, len(got), maxResultValueBytes)
+	assert.True(t, utf8.ValidString(got))
+	assert.True(t, strings.HasSuffix(got, "…"))
+	exact := strings.Repeat("a", maxResultValueBytes)
+	a = feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"`+exact+`"}`, `{}`)
+	assert.Equal(t, exact, a.Result["previous"], "a value that fits is not marked")
+	assert.NotContains(t, got, `{`, "text, not cut JSON")
+	assert.True(t, strings.HasPrefix(got, "éé"))
+}
+
+// TestChatengine_ApprovalPartCarriesTheRowsSurface: the phone names the retry
+// note by the part's surface; an empty one is left out (an older client).
+func TestChatengine_ApprovalPartCarriesTheRowsSurface(t *testing.T) {
+	for _, surface := range []string{"watchman", "orchestrator"} {
+		a := feedActionRow(t, "message_session", surface, 0, "", `{}`, `{}`)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(approvalPart(a).Payload, &payload))
+		assert.Equal(t, surface, payload["surface"])
+	}
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(approvalPart(FeedAction{ID: 1, Tool: "x"}).Payload, &payload))
+	assert.NotContains(t, payload, "surface")
 }

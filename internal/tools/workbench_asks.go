@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/kb"
@@ -24,7 +25,7 @@ import (
 // TerminalSessionEnv names the terminal_sessions row a Desktop-launched
 // claude runs in (TerminalCenter sets it; a dual path with Swift
 // `TerminalLaunch.sessionRowEnv`). The MCP server inherits it from claude.
-const TerminalSessionEnv = "WATCHTOWER_TERMINAL_SESSION_ID"
+const TerminalSessionEnv = aiconsent.TerminalSessionEnv
 
 // maxListedAsks caps one list_asks call.
 const maxListedAsks = 50

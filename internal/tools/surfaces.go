@@ -39,7 +39,13 @@ const SurfaceOrchestrator = "orchestrator"
 // Every check asks for a row here, never for one surface by name.
 // AGENT-04 pins the rows; a new one needs the owner's approval.
 var narrowSurfaces = map[string][]string{
-	SurfaceWatchman: {"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"},
+	// The goal chat's three cards, then its session control over the goal's
+	// session tree (spec 2026-12-13-watchman-chat-session-control §3.1).
+	SurfaceWatchman: {
+		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line",
+		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
+		"answer_ask", "close_session",
+	},
 	SurfaceOrchestrator: {
 		"list_sessions", "get_agent_session", "list_targets", "get_target", "workbench_board", "list_asks", "get_ask",
 		"search_knowledge", "get_action",
