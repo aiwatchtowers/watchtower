@@ -286,7 +286,7 @@ package final class DaemonManager {
             path: path, arguments: arguments
         ) { path, arguments in
             let process = processFactory(path, arguments)
-            process.environment = daemonEnvironment(base: ProcessInfo.processInfo.environment, login: login)
+            process.environment = daemonEnvironment(base: Constants.appEnvironment(), login: login)
             return process
         }
     }

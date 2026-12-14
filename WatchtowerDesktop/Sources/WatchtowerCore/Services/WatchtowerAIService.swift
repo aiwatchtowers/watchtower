@@ -225,6 +225,7 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         process.executableURL = URL(fileURLWithPath: binary)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         process.arguments = ["ai", "which", "--provider", provider, "--json"]
+        process.environment = Self.ownerEnvironment
         return decodeWhich(await ProcessPipes.run(process))
     }
 
@@ -499,9 +500,11 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
 extension WatchtowerAIService {
     /// The app's environment for the `ai query` / `ai test` children: each
     /// serves the owner's own chat turn or connection test (#1886), so an
-    /// inherited background marker never reaches them.
+    /// inherited background marker never reaches them — nor an AI agent's
+    /// marker from the shell that launched the app, which the CLI would read
+    /// as an agent's turn and refuse (the project console, #3057).
     static var ownerEnvironment: [String: String] {
-        CLIOrigin.owner.environment(ProcessInfo.processInfo.environment)
+        CLIOrigin.owner.environment(Constants.appEnvironment())
     }
 
     /// `ownerEnvironment` with `extra` over it: one child's own entries
