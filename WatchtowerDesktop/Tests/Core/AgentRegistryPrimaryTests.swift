@@ -86,6 +86,22 @@ final class AgentRegistryPrimaryTests: XCTestCase {
         XCTAssertTrue(changed.withLock { $0 }, "a picker reading the rows re-renders")
     }
 
+    /// A replace with the snapshot the registry already holds changes
+    /// nothing: no version bump, no observer told (every foreground reloads).
+    func testReplacingWithAnEqualSnapshotChangesNothing() {
+        let registry = AgentRegistry(.bundled(defaultAgent: "codex"))
+        let before = registry.version
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = registry.version
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        registry.replace(.bundled(defaultAgent: "codex"))
+        XCTAssertEqual(registry.version, before)
+        XCTAssertFalse(changed.withLock { $0 }, "no re-render for the same rows")
+    }
+
     // MARK: - Lookup by id
 
     func testLookupsUseTheSnapshotsIndex() {

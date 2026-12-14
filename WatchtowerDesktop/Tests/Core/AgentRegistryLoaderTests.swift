@@ -235,4 +235,54 @@ final class AgentRegistryLoaderTests: XCTestCase {
         XCTAssertNil(loader.inFlight)
         XCTAssertEqual(runner.calls.count, 2)
     }
+
+    /// `stop` cancels the load in flight: an answer that arrives after it
+    /// replaces nothing and hands no tool names, and a load started after
+    /// `stop` is not cleared by the stopped one ending.
+    func testALoadThatEndsAfterStopChangesNothing() async throws {
+        let registry = AgentRegistry()
+        let runner = HangingRunner()
+        var handed = 0
+        let loader = loader(registry, runner: runner) { _ in handed += 1 }
+        let stopped = loader.foreground()
+        await waitUntilHanging(runner)
+        loader.stop()
+        XCTAssertNil(loader.inFlight)
+        let next = loader.foreground()
+        XCTAssertNotNil(next, "a stopped load holds no later activation")
+        while runner.hanging < 2 { await Task.yield() }
+        runner.answer(.success(try answer { self.editRow("codex", &$0) { $0["display_name"] = "Late" } }))
+        await stopped?.value
+        await next?.value
+        XCTAssertEqual(runner.calls, 2)
+        XCTAssertEqual(registry.row("codex")?.displayName, "Late", "the load after stop applies")
+        XCTAssertEqual(handed, 1, "only the live load hands tool names")
+        XCTAssertNil(loader.inFlight)
+    }
+
+    func testAStoppedLoadNeverReplaces() async throws {
+        let registry = AgentRegistry()
+        let runner = HangingRunner()
+        let loader = loader(registry, runner: runner)
+        let stopped = loader.foreground()
+        await waitUntilHanging(runner)
+        loader.stop()
+        runner.answer(.success(try answer { self.editRow("codex", &$0) { $0["display_name"] = "Late" } }))
+        await stopped?.value
+        XCTAssertEqual(registry.rows, AgentRegistry.bundled.rows)
+        XCTAssertEqual(registry.version, 0)
+        XCTAssertTrue(logged.isEmpty, "a stopped load is no failure")
+    }
+
+    /// A success re-arms the failure log: a failure after one is logged again.
+    func testAFailureAfterASuccessIsLoggedAgain() async throws {
+        let registry = AgentRegistry()
+        var answers: [Result<Data, Error>] = [.failure(Crash()), .success(try answer()), .failure(Crash()), .failure(Crash())]
+        let loader = AgentRegistryLoader(
+            registry: registry, runner: { AgentsRunner(answers.removeFirst()) },
+            setToolNames: { _ in }, log: { [weak self] in self?.logged.append($0) }
+        )
+        for _ in 0..<4 { await loader.load() }
+        XCTAssertEqual(logged.count, 2)
+    }
 }

@@ -9,7 +9,8 @@ import WatchtowerInterface
 /// Claude Code start reads its recipe from whatever snapshot is current.
 ///
 /// A missing CLI, a crash, a timeout, output that is not a registry or a
-/// newer `v` keeps the snapshot it had; the first such failure is logged.
+/// newer `v` keeps the snapshot it had; the first such failure since the
+/// last CLI answer is logged. `stop` cancels the load in flight.
 /// Every app foreground loads again, after a CLI answer too, so a default
 /// agent changed in Settings or on the command line arrives; one load runs
 /// at a time. A CLI answer replaces the snapshot at once on the main actor
@@ -27,6 +28,8 @@ package final class AgentRegistryLoader {
         case cli
         /// The bundled rows stay; the reason is the log line's.
         case bundled(String)
+        /// `stop` came first: nothing replaced, nothing logged.
+        case stopped
     }
 
     /// `agents --json` reads no database and no network: far below this.
@@ -40,7 +43,10 @@ package final class AgentRegistryLoader {
     /// The load an activation started, until it ends; set before its task
     /// runs, so a second activation meanwhile starts none.
     package private(set) var inFlight: Task<Void, Never>?
+    /// Logged since the last CLI answer; a success re-arms it.
     private var loggedFailure = false
+    /// Bumped by `stop`: a load begun before it changes nothing.
+    private var generation = 0
     private var observer: Observer?
 
     package init(
@@ -73,9 +79,13 @@ package final class AgentRegistryLoader {
         foreground()
     }
 
-    /// Stops loading on activations (the observer goes with the loader too).
+    /// Stops loading on activations (the observer goes with the loader too)
+    /// and cancels the load in flight: one that still ends replaces nothing.
     package func stop() {
         observer = nil
+        inFlight?.cancel()
+        inFlight = nil
+        generation += 1
     }
 
     /// One activation: starts a load unless one runs; returns its task, nil
@@ -83,10 +93,11 @@ package final class AgentRegistryLoader {
     @discardableResult
     package func foreground() -> Task<Void, Never>? {
         guard inFlight == nil else { return nil }
+        let started = generation
         let task = Task { [weak self] in
             guard let self else { return }
             await load()
-            inFlight = nil
+            if generation == started { inFlight = nil }
         }
         inFlight = task
         return task
@@ -95,23 +106,36 @@ package final class AgentRegistryLoader {
     /// One load; returns how it ended.
     @discardableResult
     package func load() async -> Outcome {
-        let outcome = await read()
-        handToolNames()
-        if case let .bundled(reason) = outcome, !loggedFailure {
-            loggedFailure = true
-            log("agent registry: `watchtower agents --json` failed (\(reason)); using the bundled registry")
+        let started = generation
+        let outcome = await read(started)
+        switch outcome {
+        case .stopped:
+            return outcome
+        case .cli:
+            loggedFailure = false
+        case let .bundled(reason):
+            if !loggedFailure {
+                loggedFailure = true
+                log("agent registry: `watchtower agents --json` failed (\(reason)); using the bundled registry")
+            }
         }
+        handToolNames()
         return outcome
     }
 
-    private func read() async -> Outcome {
+    private func read(_ started: Int) async -> Outcome {
         guard let cli = runner() else { return .bundled("CLI not found") }
         let data: Data
+        let failure: Error?
         do {
             data = try await cli.run(args: Self.args, timeout: Self.timeout)
+            failure = nil
         } catch {
-            return .bundled("\(error)")
+            data = Data()
+            failure = error
         }
+        if generation != started || Task.isCancelled { return .stopped }
+        if let failure { return .bundled("\(failure)") }
         do {
             registry.replace(try AgentRegistry.decode(data))
         } catch {

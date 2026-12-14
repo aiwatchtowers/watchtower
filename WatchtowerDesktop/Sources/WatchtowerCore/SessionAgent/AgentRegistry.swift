@@ -132,9 +132,12 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
         return snapshot.rows.first { $0.roles.llm }?.id ?? ""
     }
 
-    /// Swaps the whole snapshot at once and tells observers.
+    /// Swaps the whole snapshot at once and tells observers; the snapshot
+    /// it already holds changes nothing (every foreground reloads it).
     @MainActor
     package func replace(_ snapshot: Snapshot) {
+        let same: Bool = { lock.lock(); defer { lock.unlock() }; return current == snapshot }()
+        if same { return }
         registrar.withMutation(of: self, keyPath: \.version) {
             lock.lock(); defer { lock.unlock() }
             current = snapshot
