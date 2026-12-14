@@ -39,8 +39,9 @@ private struct BottomAnchoredScroll: ViewModifier {
 enum FitShift {
     /// A shorter move is taken for a reader's scroll step: a chat that nearly filled its view is left alone.
     static let minimum: CGFloat = 44
-    /// How many updates after the overflow are watched (traced: the move came on the third).
-    static let updates = 6
+    /// How long after the overflow a move is watched (traced: it came within the same burst of layouts, after the
+    /// feed's own scroll to its bottom, on the third update in a plain feed and the seventh in a following one).
+    static let window: TimeInterval = 1
 
     /// Whether a move of `move` points, the first with the content unchanged since the feed overflowed, is the
     /// system's: the view sat at the bottom and moved up by the whole offset it had while the content fitted.
@@ -55,9 +56,9 @@ private struct SplitRoles: ViewModifier {
     /// The content is taller than the view: read after a layout, so the initial offset is applied by then.
     @State private var overflows = false
     @State private var position = ScrollPosition()
-    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and how
-    /// many more updates after the overflow may still carry the system's move.
-    @State private var fitWatch: (offset: CGFloat, updatesLeft: Int)?
+    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and until
+    /// when, once the content overflowed, a move may still be the system's.
+    @State private var fitWatch: (offset: CGFloat, until: Date?)?
 
     /// What the modifier reads off the scroll view's geometry. The container already leaves out a bottom inset (a
     /// composer laid over the bottom: measured, a 400 pt view with a 108 pt inset reports a 292 pt container).
@@ -89,14 +90,17 @@ private struct SplitRoles: ViewModifier {
             .onScrollGeometryChange(for: Metrics.self, of: Metrics.init) { old, new in
                 if overflows != new.overflows { overflows = new.overflows }
                 if !new.overflows {
-                    fitWatch = (new.offset, FitShift.updates)
+                    fitWatch = (new.offset, nil)
                 } else if let watch = fitWatch {
-                    // The watch ends at the first move with the content unchanged, or a few updates after the
-                    // overflow (the system's move comes right after it): a reader's later scroll is never taken for it.
+                    // The watch ends at the first move with the content unchanged, or shortly after the overflow (the
+                    // system's move comes in the same burst of layouts): a reader's later scroll is never taken for it.
+                    let now = Date()
+                    let until = watch.until ?? now.addingTimeInterval(FitShift.window)
                     let settled = old.overflows && new.content == old.content && new.offset != old.offset
-                    fitWatch = settled || watch.updatesLeft <= 1 ? nil : (watch.offset, watch.updatesLeft - 1)
-                    if settled, FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom,
-                                                      by: new.offset - old.offset) {
+                    fitWatch = settled || now > until ? nil : (watch.offset, until)
+                    let move = new.offset - old.offset
+                    if settled, now <= until,
+                       FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom, by: move) {
                         position.scrollTo(edge: .bottom)
                         return
                     }
