@@ -148,8 +148,22 @@ var swiftKeywords = map[string]bool{
 	"throws": true, "true": true, "try": true, "package": true, "any": true, "some": true,
 }
 
+// swiftReservedMembers are the static members and enum cases AgentKind and
+// TerminalSession.Kind declare in the Desktop's sources (the types the
+// fixture extends): a fixture constant with one of these names would not
+// compile. TestSwiftReservedMembersCoverTheExtendedTypes reads them from the
+// sources and fails on one missing here.
+var swiftReservedMembers = map[string]bool{
+	// AgentKind
+	"allCases": true, "defaultAgent": true, "primary": true, "sqlKinds": true, "unknownLabel": true,
+	"unsupportedRefusal": true,
+	// TerminalSession.Kind
+	"agent": true, "shell": true, "unsupported": true, "unsupportedMessage": true,
+}
+
 // swiftMemberNames is each row's id as a Swift member name: a Go id
 // (`[a-z][a-z0-9-]*`) in lower camel case, `sample-agent` → `sampleAgent`,
+// a production member's name (swiftReservedMembers) with `Agent` added,
 // a keyword in backticks. Two ids that would share a name are an error.
 func swiftMemberNames(rows []Row) ([]string, error) {
 	out := make([]string, len(rows))
@@ -170,6 +184,9 @@ func swiftMemberNames(rows []Row) ([]string, error) {
 			upper = false
 		}
 		name := b.String()
+		if swiftReservedMembers[name] {
+			name += "Agent"
+		}
 		if other, ok := seen[name]; ok {
 			return nil, fmt.Errorf("agentsjson: ids %q and %q share the Swift name %s", other, r.ID, name)
 		}

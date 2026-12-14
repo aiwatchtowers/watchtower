@@ -3,8 +3,10 @@ package agentsjson
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -249,4 +251,102 @@ func TestSwiftFixtureNamesAreSwiftIdentifiers(t *testing.T) {
 	out, err = swiftFixture(Doc{Harnesses: []Row{{ID: "default", Roles: Roles{Session: true}}}})
 	require.NoError(t, err)
 	assert.True(t, strings.Contains(string(out), "package static let `default` = AgentKind"), string(out))
+}
+
+// An id that spells a member the production types already have (`primary`,
+// `allCases`, …) gets its own name, never a redeclaration that does not
+// compile.
+func TestSwiftFixtureNamesAvoidProductionMembers(t *testing.T) {
+	out, err := swiftFixture(Doc{Harnesses: []Row{
+		{ID: "primary", Roles: Roles{Session: true}}, {ID: "all-cases", Roles: Roles{Session: true}},
+		{ID: "shell", Roles: Roles{Session: true}},
+	}})
+	require.NoError(t, err)
+	src := string(out)
+	assert.Contains(t, src, `package static let primaryAgent = AgentKind(registryID: "primary")`)
+	assert.Contains(t, src, `package static let allCasesAgent = AgentKind(registryID: "all-cases")`)
+	assert.Contains(t, src, `package static let shellAgent = TerminalSession.Kind.agent(.shellAgent)`)
+	for _, name := range []string{"primary", "allCases", "shell"} {
+		assert.NotContains(t, src, "package static let "+name+" =")
+	}
+	// The renamed member may still meet another id's name: an error.
+	_, err = swiftFixture(Doc{Harnesses: []Row{
+		{ID: "primary", Roles: Roles{Session: true}}, {ID: "primary-agent", Roles: Roles{Session: true}},
+	}})
+	assert.Error(t, err)
+}
+
+// swiftReservedMembers holds every static member and enum case the types
+// the fixture extends declare in the Desktop's sources, read from them.
+func TestSwiftReservedMembersCoverTheExtendedTypes(t *testing.T) {
+	declared := swiftDeclaredMembers(t, filepath.Join("..", "..", "..", "WatchtowerDesktop", "Sources"))
+	require.NotEmpty(t, declared["AgentKind"], "AgentKind's declaration was found")
+	require.NotEmpty(t, declared["TerminalSession.Kind"], "TerminalSession.Kind's declaration was found")
+	for typ, names := range declared {
+		for _, name := range names {
+			assert.True(t, swiftReservedMembers[name], "%s.%s is not in swiftReservedMembers", typ, name)
+		}
+	}
+}
+
+// swiftDeclaredMembers reads the static members and enum cases of AgentKind
+// and TerminalSession.Kind (their declarations and extensions) under root.
+func swiftDeclaredMembers(t *testing.T, root string) map[string][]string {
+	t.Helper()
+	opens := map[string]*regexp.Regexp{
+		"AgentKind":            regexp.MustCompile(`(?m)^\s*(?:package |public )?(?:struct|extension) AgentKind\b[^{]*\{`),
+		"TerminalSession.Kind": regexp.MustCompile(`(?m)^\s*(?:package |public )?(?:enum Kind\b|extension TerminalSession\.Kind\b)[^{]*\{`),
+	}
+	member := regexp.MustCompile(`(?m)^\s*(?:@\w+\s+)*(?:package |public |internal |private |fileprivate )?static (?:let|var|func) (\w+)`)
+	enumCase := regexp.MustCompile(`(?m)^\s*case (\w+)\s*(?:\(|,|$)`)
+	out := map[string][]string{}
+	dir, err := os.OpenRoot(root)
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	sources := dir.FS()
+	err = fs.WalkDir(sources, ".", func(path string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || !strings.HasSuffix(path, ".swift") {
+			return err
+		}
+		data, err := fs.ReadFile(sources, path)
+		if err != nil {
+			return err
+		}
+		src := string(data)
+		for typ, open := range opens {
+			if typ == "TerminalSession.Kind" && !strings.Contains(src, "struct TerminalSession") &&
+				!strings.Contains(src, "extension TerminalSession.Kind") {
+				continue
+			}
+			for _, loc := range open.FindAllStringIndex(src, -1) {
+				body := swiftBlock(src, loc[1]-1)
+				for _, m := range member.FindAllStringSubmatch(body, -1) {
+					out[typ] = append(out[typ], m[1])
+				}
+				for _, m := range enumCase.FindAllStringSubmatch(body, -1) {
+					out[typ] = append(out[typ], m[1])
+				}
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	return out
+}
+
+// swiftBlock is src's braced block opening at open, its outer braces kept.
+func swiftBlock(src string, open int) string {
+	depth := 0
+	for i := open; i < len(src); i++ {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[open : i+1]
+			}
+		}
+	}
+	return src[open:]
 }
