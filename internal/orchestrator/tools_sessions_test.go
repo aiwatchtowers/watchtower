@@ -207,7 +207,7 @@ func TestStartFromGoal_LivenessUnknownRefused(t *testing.T) {
 	fx.fake.runErr = errors.New("session host socket timed out")
 	for _, args := range []map[string]any{{"prompt": "go"}, {"target_id": fx.goal}} {
 		fx.refusedOnGoal("start_project_session", args,
-			"can't tell which sessions run now; give parent_session_id or a target under the goal")
+			"can't tell which sessions run now; try again once the session host is up")
 	}
 	assert.Empty(t, fx.fake.starts)
 }
@@ -228,6 +228,33 @@ func TestStartFromGoal_FallsBackToLiveChild(t *testing.T) {
 	res := resultOf(t, rc)
 	assert.Equal(t, child, fx.parentOf(res.SessionID))
 	assert.True(t, fx.inTree(res.SessionID))
+}
+
+// TestStartFromGoal_TargetStartNoLiveRootNoParent: the root finished, six
+// of its sub-sessions run. A start on a target under the goal takes no
+// parent (its target keeps it in the tree), so the limit does not apply; a
+// prompt-only start falls back to the oldest live sub-session and is
+// refused by the limit, nothing started.
+func TestStartFromGoal_TargetStartNoLiveRootNoParent(t *testing.T) {
+	fx := newGoalFx(t)
+	for i := range tools.MaxLiveSubSessions {
+		id := fx.subSession(fmt.Sprintf("sub %d", i), 0, fx.in)
+		exec(t, fx.d, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, id)
+		fx.running(id, 1)
+	}
+	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-02T00:00:00Z' WHERE id = ?`, fx.in)
+
+	rc, err := fx.callGoal(fx.reg, "start_project_session", map[string]any{"target_id": fx.childTarget("feature/billing-ui")})
+	appliedOn(t, rc, err, "a target under the goal, no live root")
+	assert.Zero(t, fx.lastStartParent())
+	res := resultOf(t, rc)
+	assert.Zero(t, fx.parentOf(res.SessionID))
+	assert.True(t, fx.inTree(res.SessionID), "its target puts it in the tree")
+
+	starts := len(fx.fake.starts)
+	fx.refusedOnGoal("start_project_session", map[string]any{"prompt": "go"},
+		fmt.Sprintf("limit: %d sub-sessions are live under #%d", tools.MaxLiveSubSessions, fx.in))
+	assert.Len(t, fx.fake.starts, starts)
 }
 
 // TestStartFromGoal_SubSessionLimits: the goal chat's start keeps

@@ -311,7 +311,9 @@ func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tool
 
 // goalParent is the parent of a start from goal chat b (spec §3.4): the
 // parent_session_id asked for, which must be in the goal's tree, else the
-// tree's oldest live session (liveParent), else none. A start with no
+// tree's oldest live root (liveParent), else none for a target-bound start
+// (its target keeps it in the tree) and the oldest live session for a
+// prompt-only one. A start with no
 // parent joins the tree only by its target: a prompt-only start then has
 // nothing to put it there, so it is refused rather than started outside the
 // goal's reach. Either parent passes start_session's sub-session limits
@@ -343,36 +345,42 @@ func goalParentIn(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b t
 	}
 	// The host is asked after the read: no host call inside the transaction.
 	_ = tx.Rollback()
-	parent, err := liveParent(ctx, deps.liveFunc(), tree)
+	root, oldest, err := liveParent(ctx, deps.liveFunc(), tree)
 	if err != nil {
-		return 0, &tools.ValidationError{Msg: "can't tell which sessions run now; give parent_session_id or a target under the goal"}
+		return 0, &tools.ValidationError{Msg: "can't tell which sessions run now; try again once the session host is up"}
 	}
-	if parent == 0 && a.TargetID <= 0 {
-		return 0, &tools.ValidationError{Msg: "this goal has no running session to start under; give a target under the goal"}
+	switch {
+	case root != 0:
+		return root, nil
+	case a.TargetID > 0:
+		// No live root: the target keeps the session in the tree (spec §3.4).
+		return 0, nil
+	case oldest != 0:
+		return oldest, nil
 	}
-	return parent, nil
+	return 0, &tools.ValidationError{Msg: "this goal has no running session to start under; give a target under the goal"}
 }
 
-// liveParent is the default parent in the goal's tree: its oldest (lowest
-// id) live root, else its oldest live session (a finished root's running
-// child), 0 when nothing in the tree is live. Live is the tree's own state
+// liveParent reads the default parents in the goal's tree: root is its
+// oldest (lowest id) live root, oldest its oldest live session (a finished
+// root's running child; a prompt-only start's parent when no root is live),
+// each 0 when there is none. Live is the tree's own state
 // (starting or running: not finished, not failed; rows being deleted are
 // not in the tree) and the host's run (live): a row the host does not run
 // is stale, never a parent. A root is a row whose parent is none or not in
 // the tree. A host read that fails is the error.
-func liveParent(ctx context.Context, live sessionmsg.LiveFunc, tree []db.GoalTreeSession) (int64, error) {
+func liveParent(ctx context.Context, live sessionmsg.LiveFunc, tree []db.GoalTreeSession) (root, oldest int64, err error) {
 	in := make(map[int64]bool, len(tree))
 	for _, s := range tree {
 		in[s.ID] = true
 	}
-	var root, oldest int64
 	for _, s := range tree {
 		if s.State != "running" && s.State != "starting" {
 			continue
 		}
 		ok, err := live(ctx, s.ID)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if !ok {
 			continue
@@ -384,10 +392,7 @@ func liveParent(ctx context.Context, live sessionmsg.LiveFunc, tree []db.GoalTre
 			root = s.ID
 		}
 	}
-	if root != 0 {
-		return root, nil
-	}
-	return oldest, nil
+	return root, oldest, nil
 }
 
 func stopSessionTool(deps ToolDeps) *tools.Tool {
