@@ -77,11 +77,20 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 // its own access: retryReply is the reply it retries (`--expect-reply`,
 // checked to be the newest under the turn lock; 0 = not given), see
 // copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount. attachmentIDs are the owner's pending files,
-// bound to the owner row as BeginEmbeddedWithFiles binds them (#3014); a
-// Retry sends none of its own and resends the files of the owner message
-// whose turn it reruns.
+// and its tools do not mount. A Watchman goal chat's turn is keyed the same
+// way (its tools' write gate reads the key); BeginEmbedded still starts one
+// with no key, whose session tools then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
+	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, retryReply, nil)
+}
+
+// BeginOrchestratorTurnWithFiles is BeginOrchestratorTurn for a keyed turn
+// that sends the owner's pending files, under BeginEmbeddedWithFiles' rules
+// (#3001, #3014): bound to the owner row; a Retry sends none of its own
+// (ErrInvalid) and resends the files of the owner message whose turn it
+// reruns; only a Watchman chat takes them (ErrNotAttachable).
+func (s *Store) BeginOrchestratorTurnWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	access db.OrchestratorTurnAccess, retryReply int64, attachmentIDs []int64) (*EmbeddedTurn, error) {
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, attachmentIDs)
 }
@@ -111,7 +120,8 @@ var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start on
 // a Watchman chat's turns send files (TakesFiles; #3001, #3014).
 var ErrNotAttachable = errors.New("this chat takes no files")
 
-// ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
+// ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
+// project console or a Watchman goal chat.
 var ErrNotConsole = errors.New("not a project console chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
@@ -152,7 +162,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	switch {
 	case console && ct == nil:
 		return nil, ErrConsoleNeedsCompose
-	case !console && ct != nil:
+	case ct != nil && !console && !goal:
 		return nil, ErrNotConsole
 	}
 	form := s.form
@@ -242,7 +252,7 @@ type newTurn struct {
 // writeOwnerRowTx writes a turn's owner row (text, its files) into et.
 func (s *Store) writeOwnerRowTx(tx *sql.Tx, et *EmbeddedTurn, ownerText string, t newTurn,
 	attachmentIDs []int64, files []chat.Attachment) error {
-	conv, turnID, now, form, target, console, ct := et.conv, et.turnID, t.now, t.form, t.target, t.console, t.ct
+	conv, turnID, now, form, target, ct := et.conv, et.turnID, t.now, t.form, t.target, t.ct
 	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 		conv, ownerText, now, turnID)
 	if err != nil {
@@ -285,7 +295,10 @@ func (s *Store) writeOwnerRowTx(tx *sql.Tx, et *EmbeddedTurn, ownerText string, 
 			return ErrEditEmpty
 		}
 	}
-	if console {
+	// A keyed turn records its key with its access: the console's, and a
+	// Watchman goal chat's (spec 2026-12-13-watchman-chat-session-control
+	// §4), whose session tools read it the same way.
+	if ct != nil {
 		if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 			return err
 		}
@@ -307,11 +320,22 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	switch {
 	case form.RegenerateOf != 0:
 		owner = target.owner
-		if console {
+		switch {
+		case console:
 			err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
+		case ct != nil:
+			err = keyGoalRerunTx(tx, conv, turnID, form.RegenerateOf, owner, s.orchestratorTurnTime())
 		}
 	case goal:
 		owner, err = goalRetryOwnerTx(ctx, tx, conv)
+		if err == nil && ct != nil {
+			// A keyed goal chat Retry keeps the access of the turn it
+			// reruns, as the console's does (copyRetriedTurnTx); its
+			// files and its place in the tree stay goalRetryOwnerTx's.
+			if _, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); errors.Is(err, ErrNothingToResend) {
+				err = nil
+			}
+		}
 	default:
 		owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
 	}
@@ -324,7 +348,7 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if form.RegenerateOf != 0 {
 		// The replaced reply's own parent: its owner, or in a chat an
 		// older binary wrote, the reply a Retry's reply was chained
-		// under (00235), so the two replies stay siblings.
+		// under (00236), so the two replies stay siblings.
 		replyParent = &target.parent
 	}
 	if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
@@ -687,6 +711,22 @@ func copyRegeneratedTurnTx(tx *sql.Tx, conv int64, turnID string, reply int64, a
 		return err
 	}
 	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, rec.Access, at)
+}
+
+// keyGoalRerunTx records a keyed goal chat regenerate's turn key: the
+// replaced reply's turn's access, when that turn is keyed and names the
+// reply's owner; otherwise none, and the turn's session tools only read
+// (spec 2026-12-13-watchman-chat-session-control §4). It never borrows
+// another turn's grants.
+func keyGoalRerunTx(tx *sql.Tx, conv int64, turnID string, reply, owner int64, at time.Time) error {
+	rec, named, found, err := retriedConsoleTurnTx(tx, conv, reply)
+	if errors.Is(err, ErrNothingToResend) || err == nil && (!found || !named || rec.OwnerMessageID != owner) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return db.InsertOrchestratorTurnTx(tx, turnID, conv, owner, rec.Access, at)
 }
 
 // FormStart is what an edit's or a regenerate's compose reads, before its

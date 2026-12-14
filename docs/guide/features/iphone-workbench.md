@@ -68,6 +68,15 @@ level: next
 kind: tip
 since: 0.28.3
 -->
+<!-- learn
+id: iphone-workchat-live
+title: See the agent work from your phone
+text: A session's chat on the phone shows the agent's current tool with a timer, and **Agent took it** under your line.
+area: iphone
+level: next
+kind: feature
+since: 0.32.0
+-->
 
 Tap a session in **Inbox** or a workbench. The top shows the workbench, title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits for you. **Brief** opens the session's start prompt. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
@@ -75,7 +84,7 @@ While the agent works, a line above the field or its hint shows its tool and wha
 
 ### Answer what waits at the bottom
 
-A permission prompt and the session's open asks sit at the chat's end. **Allow once** and **Deny** answer the prompt (see [prompts and interrupts](iphone-agent-prompts.md)). A question with suggested answers takes one tap; other asks have **Open** for the full form.
+A permission prompt and the session's open asks sit at the chat's end. **Allow once** and **Deny** answer the prompt ([more](iphone-agent-prompts.md)). Suggested answers take one tap, other asks **Open** the full form; a failed answer says why.
 
 The full form has **Open session** (the chat that asked) and **Task #N** (its board target), each only when the phone has it. If you opened that chat lately, the agent's last message shows above it.
 

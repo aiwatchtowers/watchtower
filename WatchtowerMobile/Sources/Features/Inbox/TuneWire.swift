@@ -93,16 +93,31 @@ struct TuneFeed: SliceMirror {
         let status: String
         /// The reply that proposed it.
         let messageID: Int64
+        /// A goal chat row's outcome line; "" for any other row and from a tower one version behind.
+        let line: String
+        /// What an applied goal chat goal or instruction write replaced, as the Mac card's "Was:" row (Go clips it to
+        /// 512 bytes, "…" when cut); "" for any other row, when nothing was replaced and from a tower one version behind.
+        let previous: String
         /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON in the record's
         /// `card` string, `folder_id` 0), so the strip can approve it before the phone's Inbox holds that card
         /// (#2985); nil once decided, past the newest ten, dropped for the record's budget, or undecodable.
         let carriedCard: InboxCard?
 
-        init(actionID: Int64, tool: String, status: String, messageID: Int64, card: String? = nil) {
+        init(
+            actionID: Int64,
+            tool: String,
+            status: String,
+            messageID: Int64,
+            line: String = "",
+            previous: String = "",
+            card: String? = nil
+        ) {
             self.actionID = actionID
             self.tool = tool
             self.status = status
             self.messageID = messageID
+            self.line = line
+            self.previous = previous
             carriedCard = Self.decodeCard(card, actionID: actionID)
         }
 
@@ -113,6 +128,8 @@ struct TuneFeed: SliceMirror {
                 tool: c.decode(String.self, forKey: .tool),
                 status: c.decode(String.self, forKey: .status),
                 messageID: c.decode(Int64.self, forKey: .messageID),
+                line: c.decodeIfPresent(String.self, forKey: .line) ?? "",
+                previous: c.decodeIfPresent(String.self, forKey: .previous) ?? "",
                 card: c.decodeIfPresent(String.self, forKey: .card)
             )
         }
@@ -131,7 +148,7 @@ struct TuneFeed: SliceMirror {
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
-            case tool, status
+            case tool, status, line, previous
             case messageID = "messageId"
             case card
         }

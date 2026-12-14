@@ -446,10 +446,11 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
-	if aiFlagCompose == db.OrchestratorContextType {
-		// The console chat acts without a card, so only the owner starts
-		// its turn: never an agent's shell (spec §6.2, Binding).
-		if err := refuseUnderAgent("start a project console turn"); err != nil {
+	if ownerTurnCompose(aiFlagCompose) {
+		// The console chat and the goal chat's session tools act without a
+		// card, so only the owner starts their turn: never an agent's shell
+		// (spec §6.2, Binding; 2026-12-13-watchman-chat-session-control §4).
+		if err := refuseUnderAgent("start an owner's chat turn"); err != nil {
 			return err
 		}
 	}
@@ -552,10 +553,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
-	if aiFlagCompose == db.OrchestratorContextType && aiFlagTools == "chat" {
-		// The console chat's MCP child checks this turn and reads its
-		// access from the turn's row (checkOrchestratorBinding); only the
-		// turn id rides the environment.
+	if ownerTurnCompose(aiFlagCompose) && aiFlagTools == "chat" {
+		// The console's or goal chat's MCP child checks this turn and reads
+		// its access from the turn's row (checkOrchestratorBinding); only
+		// the turn id rides the environment.
 		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
 			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))
 			return nil

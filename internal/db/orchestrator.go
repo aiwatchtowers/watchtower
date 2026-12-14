@@ -210,9 +210,10 @@ func NewestOrchestratorTurn(q Querier, conv int64) (string, error) {
 	return id, nil
 }
 
-// DeleteOrchestratorHistoryBefore is the retention sweep, one transaction: the
-// messages of orchestrator conversations older than cutoff, then the turn keys
-// older than cutoff. chat_messages.parent_id cascades, and real messages form a
+// DeleteOrchestratorHistoryBefore is the retention sweep, one transaction:
+// the messages of orchestrator conversations older than cutoff, then their
+// turn keys older than cutoff (a goal chat's keys stay with their
+// conversation). chat_messages.parent_id cascades, and real messages form a
 // chain (each reply's parent is the message before it), so the old rows are
 // detached and the children that stay are re-rooted (parent_id NULL) before
 // the old rows go. agent_actions rows (the audit) and every other chat stay.
@@ -238,7 +239,7 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 			}
 		}
 		// Every old row is detached too, not only the children that stay:
-		// since 00235 the old rows chain to each other, and a cascade down a
+		// since 00236 the old rows chain to each other, and a cascade down a
 		// chain deeper than SQLite's trigger depth (1000) fails the DELETE.
 		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
 			WHERE parent_id IS NOT NULL AND (id IN (`+old+`) OR parent_id IN (`+old+`))`,
@@ -254,7 +255,7 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		}
 		// The sweep's survivors that lost their parent are roots on purpose:
 		// a sibling reply re-rooted newer than every linked row must not read
-		// as an older binary's unlinked tail (#3014 D3b, 00237). A leaf that
+		// as an older binary's unlinked tail (#3014 D3b, 00238). A leaf that
 		// no longer names a row of the chat (the sweep deleted it) moves to
 		// the newest row that stays, so the path, the replay and the next
 		// link all go on from it instead of from nothing; a leaf that stays
@@ -269,8 +270,11 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 				return fmt.Errorf("marking the roots of orchestrator chat %d: %w", conv, err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE julianday(created_at) < julianday(?)`,
-			cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
+		// Console keys only: a Watchman goal chat's keys (its turns record
+		// here too) live as long as its conversation, whose delete cascades.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE julianday(created_at) < julianday(?)
+			AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`,
+			cutoff.UTC().Format(time.RFC3339Nano), OrchestratorContextType); err != nil {
 			return fmt.Errorf("deleting old orchestrator turns: %w", err)
 		}
 		return nil

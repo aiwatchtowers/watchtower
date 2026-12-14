@@ -121,6 +121,14 @@ final class AppRoot {
     @ObservationIgnored private let upgradeClock: @MainActor () -> Date
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "AppRoot")
 
+    /// The iOS notification permission now; tests replace it.
+    @ObservationIgnored var notificationStatus: @MainActor () async -> UNAuthorizationStatus = {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// The running permission read (a test awaits it).
+    @ObservationIgnored private(set) var notificationNote: Task<Void, Never>?
+
     init(
         env: AppEnvironment,
         registry: HubRegistry,
@@ -396,6 +404,7 @@ final class AppRoot {
     func becameActive() -> Task<Void, Never> {
         env.relayAccount?.foreground()
         relayPush?.foreground()
+        noteNotificationPermission()
         if let farewellRetry { return farewellRetry }
         let retry = Task {
             await launched?.value
@@ -413,6 +422,20 @@ final class AppRoot {
         }
         farewellRetry = retry
         return retry
+    }
+
+    /// Reads the iOS notification permission (each activation, the first one is the launch's) and tells every hub's
+    /// settings, which send it when it changed. The demo has no Mac to tell. A read that has not finished when the next
+    /// activation starts is replaced: the newer read is the one that counts.
+    private func noteNotificationPermission() {
+        guard !isDemo else { return }
+        notificationNote?.cancel()
+        notificationNote = Task { [weak self] in
+            guard let self else { return }
+            let status = await notificationStatus()
+            guard !Task.isCancelled else { return }
+            await env.noteNotificationPermission(status)
+        }
     }
 
     /// The term of every relay-only link the relay refuses (relay client Phase 5, Task 17), in the foreground only
@@ -1079,15 +1102,21 @@ extension AppRoot: LinkHost {
         // The new link supersedes an old unlink this hub never heard.
         dropFarewell(record.hubID)
         env.nameHubs(linkedHubs())
-        session.deviceSettings.adoptUnlinkedChoices()
+        let settings = session.deviceSettings
+        settings.adoptUnlinkedChoices()
+        settings.linkResetTheHubsCopy()
         // The held recordings of this hub are in its replica before the
         // device goes on: the upload of the waiting ones starts at once.
         _ = await session.adoption?.value
         await session.setLinkedDevice(device, writesAllowed: true)
         env.activate(record.hubID)
-        // The hub's switch starts on with every link, and the hello carries none it keeps. The link screen waits on
-        // this function, so only the save is awaited: a dead network holds the send, not the screen.
-        if !session.deviceSettings.workAlerts, await session.deviceSettings.sendWorkAlertsChange() {
+        // The hub's switch starts on and its notifications_off false with every link, and the hello carries neither.
+        // A switch that is off, or notifications already denied, is written now. The link screen waits on this
+        // function, so only the saves are awaited: a dead network holds the send, not the screen.
+        let wroteAlerts = settings.workAlerts ? false : await settings.sendWorkAlertsChange()
+        // Skipped when the alerts write carried the permission.
+        let wrotePermission = await settings.saveNotificationChange()
+        if wroteAlerts || wrotePermission {
             Task { [sendLinkedQueue] in await sendLinkedQueue(session) }
         }
     }
@@ -1425,6 +1454,8 @@ extension AppRoot: TransportFollowerHost {
         do {
             guard let fresh = try registry.row(hubID), fresh.state == .linked, env.session(hubID) === old else { return }
             old.closeDatabases()
+            // The old route's queue may still hold the last device record: the new route writes it again.
+            old.deviceSettings.forgetTheLastWrite()
             let session = try AppEnvironment.makeSession(for: fresh, factory: factory, identity: identity)
             wire(session)
             env.add(session)

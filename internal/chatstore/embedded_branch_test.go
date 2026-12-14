@@ -32,7 +32,7 @@ func formChats(ctx context.Context) map[string]struct {
 		},
 		db.OrchestratorContextType: {
 			begin: func(s *Store, conv int64, text *string, turn string, files []int64) (*EmbeddedTurn, error) {
-				return s.BeginOrchestratorTurn(ctx, conv, text, turn, "claude", consoleAccess, 0, files)
+				return s.BeginOrchestratorTurnWithFiles(ctx, conv, text, turn, "claude", consoleAccess, 0, files)
 			},
 			chat: func(t *testing.T, d *db.DB) (int64, int64) {
 				conv := newConsole(t, d)
@@ -183,7 +183,7 @@ func TestEmbeddedTurn_RegenerateIsASiblingReply(t *testing.T) {
 			assert.Equal(t, one.OwnerID, owner)
 			var retry *EmbeddedTurn
 			if name == db.OrchestratorContextType {
-				retry, err = s.BeginOrchestratorTurn(ctx, conv, nil, "t4", "claude", consoleAccess, et.MessageID, nil)
+				retry, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t4", "claude", consoleAccess, et.MessageID, nil)
 			} else {
 				retry, err = c.begin(s, conv, nil, "t4", nil)
 			}
@@ -360,7 +360,7 @@ func TestEmbeddedTurn_FileOnlyEditKeepsItsFiles(t *testing.T) {
 			rs := New(d, db.ChatLeaseHub, "hub-1", WithRetryWithoutText())
 			var retry *EmbeddedTurn
 			if name == db.OrchestratorContextType {
-				retry, err = rs.BeginOrchestratorTurn(ctx, conv, nil, "t3", "claude", consoleAccess, edit.MessageID, nil)
+				retry, err = rs.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t3", "claude", consoleAccess, edit.MessageID, nil)
 			} else {
 				retry, err = c.begin(rs, conv, nil, "t3", nil)
 			}
@@ -372,7 +372,7 @@ func TestEmbeddedTurn_FileOnlyEditKeepsItsFiles(t *testing.T) {
 }
 
 // TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling: in a chat an older
-// binary wrote, a Retry's reply was chained under the first reply (00235
+// binary wrote, a Retry's reply was chained under the first reply (00236
 // chains by id). Its regenerate hangs under the same parent as the reply it
 // replaces, so the two are siblings (#3014 D4b, codex round 1).
 func TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling(t *testing.T) {
@@ -405,7 +405,7 @@ func TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent(t *testing.T) {
 	d, s, _ := newStore(t)
 	conv := newConsole(t, d)
 	for i, text := range []string{"first", "second"} {
-		et, err := s.BeginOrchestratorTurn(ctx, conv, ptrTo(text), "t"+text, "claude", consoleAccess, 0, nil)
+		et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, ptrTo(text), "t"+text, "claude", consoleAccess, 0, nil)
 		require.NoError(t, err)
 		require.NoError(t, et.Finalize("complete", nil))
 		if i == 0 {
@@ -425,7 +425,7 @@ func TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent(t *testing.T) {
 	require.EqualValues(t, 2, n)
 	before, keys := convRows(t, d, conv), turnKeys(t, d, conv)
 	_, err = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor)).
-		BeginOrchestratorTurn(ctx, conv, ptrTo("second, better"), "t3", "claude", consoleAccess, 0, nil)
+		BeginOrchestratorTurnWithFiles(ctx, conv, ptrTo("second, better"), "t3", "claude", consoleAccess, 0, nil)
 	require.ErrorIs(t, err, ErrBranchMoved)
 	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
 	assert.Equal(t, keys, turnKeys(t, d, conv), "no turn key")

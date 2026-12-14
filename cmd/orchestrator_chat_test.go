@@ -238,10 +238,10 @@ func TestOrchestratorMCP_RetryKeepsItsOriginal(t *testing.T) {
 			fx := newOrchestratorFx(t)
 			store := chatstore.New(fx.d, db.ChatLeaseDesktop, "")
 			text := "stop the billing session"
-			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access, 0, nil)
+			first, err := store.BeginOrchestratorTurnWithFiles(context.Background(), fx.conv, &text, "t2", "", c.access, 0, nil)
 			require.NoError(t, err)
 			require.NoError(t, first.Finalize("error", nil))
-			_, err = store.BeginOrchestratorTurn(context.Background(), fx.conv, nil, "r1", "",
+			_, err = store.BeginOrchestratorTurnWithFiles(context.Background(), fx.conv, nil, "r1", "",
 				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, first.MessageID, nil)
 			require.NoError(t, err)
 			fx.holdLock(t, fx.conv)
@@ -359,6 +359,26 @@ func TestOrchestratorQuery_RefusedUnderAgent(t *testing.T) {
 			e := newOrchestratorComposeEnv(t, "")
 			t.Setenv(marker, "1")
 			p := startCLI(t, e.orchestratorArgs("k1")...)
+			_, _ = p.stdin.Write(query(t, "Hi", ptr("Hi"), "")) // it may exit before reading
+			_ = p.stdin.Close()
+			for range p.lines {
+			}
+			require.Error(t, p.wait(), "exits non-zero")
+			assert.Contains(t, p.stderr.String(), marker)
+			assert.Zero(t, rowCount(t, e.d, e.conv))
+			assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "the provider never ran")
+		})
+	}
+}
+
+// TestWatchmanGoalQuery_RefusedUnderAgent: a goal-chat turn, whose session
+// tools act without a card, never starts from an agent's shell either.
+func TestWatchmanGoalQuery_RefusedUnderAgent(t *testing.T) {
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			e, target := newGoalComposeEnv(t)
+			t.Setenv(marker, "1")
+			p := startCLI(t, e.goalArgs("k1", "--context-type", db.WatchmanGoalContextType, "--context-id", target)...)
 			_, _ = p.stdin.Write(query(t, "Hi", ptr("Hi"), "")) // it may exit before reading
 			_ = p.stdin.Close()
 			for range p.lines {
@@ -580,7 +600,7 @@ func TestOrchestratorTurn_StoreKeepsTheRealClock(t *testing.T) {
 	store := chatstore.New(fx.d, db.ChatLeaseDesktop, "",
 		append([]chatstore.Option{chatstore.WithClock(func() time.Time { return clock })}, orchestratorStoreOptions()...)...)
 	text := "status?"
-	et, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "",
+	et, err := store.BeginOrchestratorTurnWithFiles(context.Background(), fx.conv, &text, "t2", "",
 		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0, nil)
 	require.NoError(t, err)
 	require.NoError(t, et.Apply(chat.Event{Type: chat.EventTextDelta, TurnID: "t2", Text: "one "}))

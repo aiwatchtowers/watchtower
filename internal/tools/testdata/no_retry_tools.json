@@ -2,6 +2,7 @@
   "add_hard_limit",
   "answer_ask",
   "builtin_tool_call",
+  "close_session",
   "hand_over",
   "message_session",
   "move_target",
