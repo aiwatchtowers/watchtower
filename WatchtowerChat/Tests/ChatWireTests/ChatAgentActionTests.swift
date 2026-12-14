@@ -202,4 +202,13 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(lines.last, "Was: keep the tests green")
         XCTAssertEqual(lines.count, 2, "the clipped preview, then what it replaced")
     }
+
+    /// The Watchman goal chat's close_session (Go `Tool.NoRetry`) is never run twice: a failed close offers no Retry
+    /// and no Reject, only Dismiss.
+    func testFailedCloseSessionIsNeverRetried() {
+        let action = ChatAgentAction(id: 1, tool: "close_session", status: "failed")
+        XCTAssertFalse(action.canRetry)
+        XCTAssertFalse(action.canRejectFailure)
+        XCTAssertTrue(action.awaitsNoRetryDismissal)
+    }
 }

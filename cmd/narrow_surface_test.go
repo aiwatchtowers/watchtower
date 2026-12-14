@@ -74,7 +74,7 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	require.Len(t, cards, 3)
 	want := maps.Clone(cards)
 	want["get_agent_session"] = true
-	for _, name := range goalSessionTools {
+	for _, name := range append(goalSessionTools, "close_session") {
 		want[name] = true
 	}
 	assert.Equal(t, want, names)
@@ -108,7 +108,7 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	// with none the turn only reads, and a stale phone turn only reads too.
 	stale := b
 	stale.TurnGate = orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(orchestrator.OriginStale, ""))
-	for _, name := range append(slices.Sorted(maps.Keys(cards)), goalSessionTools...) {
+	for _, name := range append(append(slices.Sorted(maps.Keys(cards)), goalSessionTools...), "close_session") {
 		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), b)
 		assert.ErrorContains(t, err, "only reads", name)
 		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), stale)
