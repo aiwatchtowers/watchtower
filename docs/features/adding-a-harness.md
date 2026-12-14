@@ -145,7 +145,12 @@ undeclared gap, a declared cell that passes and an unknown name all fail.
 
 `watchtower agents --json` (`internal/harness/agentsjson`, `cmd/agents_registry.go`;
 spec "Data to Swift") prints one document `{v, default_agent, default_provider,
-harnesses[]}` built from the registered modules only: descriptive row, roles, caps,
+primary_agent, primary_provider, harnesses[]}` built from the registered modules only.
+`default_agent`/`default_provider` are the owner's configured defaults (`workbench.default_agent`,
+`ai.provider`; an unknown configured id stays as written, refused where it would start);
+`primary_agent`/`primary_provider` are the registry's first session agent and first LLM
+provider, whatever is configured — what the Desktop reads where it once named Claude Code
+(`AgentKind.primary`, `AgentRegistry.primaryProvider`). Each row: descriptive row, roles, caps,
 `setup`, session profile, launch recipe, plan-usage row, copy and `tool_classes`
 (tool name → neutral class). The bare `agents` command skips the root's schema check
 and opens no database. `setup` is `{found, path, version, install {brew_cask, npm,
