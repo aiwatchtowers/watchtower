@@ -193,7 +193,8 @@ extension AppState {
         let catalog = AIModelCatalog.shared
         // A key set twice in different case reads as unreadable (fail closed).
         guard let setup = try? BackgroundAIConsentSetup.read(
-            yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:)
+            yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:),
+            catalogLoaded: catalog.isLoaded
         ) else { return nil }
         return BackgroundAIConsentModel(runner: runner, configPath: path, setup: setup)
     }

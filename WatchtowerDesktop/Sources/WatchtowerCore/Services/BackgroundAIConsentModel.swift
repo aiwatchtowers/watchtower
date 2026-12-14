@@ -147,12 +147,20 @@ package struct BackgroundAIConsentSetup: Equatable, Sendable {
     /// match without regard to case, as Go's viper and `aiconsent` read them
     /// (`ConfigService.foldKey`'s twin); a key set twice in different case
     /// throws `AmbiguousKey`. `displayName`, `subscription` and
-    /// `reservePeer` come from the provider catalog.
+    /// `reservePeer` come from the provider catalog; `catalogLoaded` tells
+    /// whether its `reserve_peer`s are known yet.
+    ///
+    /// The reserve is the one Go routes to (`AIConfig.FallbackOn`): with the
+    /// catalog read, a saved reserve the preferred provider does not pair
+    /// with under the effective `ai.fallback.peers` list (its `reserve_peer`
+    /// names another provider or none) is left out. Before the read the
+    /// saved reserve is listed: consent over-reports, never under.
     package static func read(
         _ yaml: [String: Any],
         displayName: (String) -> String,
         subscription: (String) -> AIModelCatalog.Subscription?,
-        reservePeer: (String) -> String?
+        reservePeer: (String) -> String?,
+        catalogLoaded: Bool
     ) throws -> Self {
         let ai = try fold(yaml, "ai") as? [String: Any] ?? [:]
         let sync = try fold(yaml, "sync") as? [String: Any] ?? [:]
@@ -161,9 +169,16 @@ package struct BackgroundAIConsentSetup: Equatable, Sendable {
         func agent(_ id: String) -> BackgroundAIConsentCopy.Agent {
             BackgroundAIConsentCopy.Agent(provider: id, displayName: displayName(id), subscription: subscription)
         }
-        let reserveID = (try fold(fallback, "enabled") as? Bool ?? false)
-            ? (try fold(fallback, "provider") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? reservePeer(provider)
-            : nil
+        let saved = (try fold(fallback, "provider") as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let enabled = try fold(fallback, "enabled") as? Bool ?? false
+        let reserveID: String?
+        if !enabled {
+            reserveID = nil
+        } else if let saved {
+            reserveID = !catalogLoaded || reservePeer(provider) == saved ? saved : nil
+        } else {
+            reserveID = reservePeer(provider)
+        }
         let poll = try fold(sync, "poll_interval").map { "\($0)" }
         return Self(
             agent: agent(provider),
