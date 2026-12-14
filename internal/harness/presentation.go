@@ -2,6 +2,7 @@ package harness
 
 import (
 	"errors"
+	"maps"
 	"slices"
 )
 
@@ -120,9 +121,18 @@ func ClassOf(tool string) string { return classOf(global, tool) }
 func ToolNames(class string) []string { return toolNames(global, class) }
 
 // ToolClasses is every registered tool name with its class.
-func ToolClasses() map[string]string { return toolClasses(global) }
+func ToolClasses() map[string]string { return maps.Clone(toolClasses(global)) }
 
+// toolClasses is the registry's tool-class map, built once per registry
+// state (a later module's name wins). The caller must not change it.
 func toolClasses(r *registry) map[string]string {
+	r.mu.RLock()
+	have, gen := r.classes, r.gen
+	r.mu.RUnlock()
+	if have != nil {
+		return have
+	}
+	// Built outside the lock: Presentation is the module's own code.
 	out := map[string]string{}
 	for _, h := range with[Presenter](r) {
 		p, _ := As[Presenter](h)
@@ -130,6 +140,11 @@ func toolClasses(r *registry) map[string]string {
 			out[name] = class
 		}
 	}
+	r.mu.Lock()
+	if r.gen == gen {
+		r.classes = out
+	}
+	r.mu.Unlock()
 	return out
 }
 
