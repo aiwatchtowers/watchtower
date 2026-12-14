@@ -711,11 +711,12 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// Repair runs the legacy dispatch.
     var hasAgentRows: Bool { wireAgents != nil }
 
-    /// The Codex part was set up and broke since (`Codex.State.broken`):
+    /// The Codex part was set up and broke since (`isBroken`: broken, or a
+    /// state this build does not know that the older fields call broken):
     /// Repair, with the orange install icon. A part never set up is no
     /// repair — see `codexNeedsSetup`.
     var codexNeedsRepair: Bool {
-        codexPart?.state == .broken
+        codexPart.map(isBroken) ?? false
     }
 
     /// Codex is installed but this folder's Codex part was never set up (or

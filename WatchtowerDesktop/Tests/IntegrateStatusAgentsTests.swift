@@ -109,6 +109,21 @@ final class IntegrateStatusAgentsTests: XCTestCase {
         XCTAssertEqual(status.repairParts.map(\.id), ["claude"])
     }
 
+    /// The Codex part in a state this build does not know, whose older
+    /// `codex` object calls it broken, still asks for Repair (the shared
+    /// `isBroken` rule), never "Set up Codex".
+    func testAnUnknownCodexStateKeepsTheLegacyCodexRepair() throws {
+        let brokenCodex = #"{"found":true,"skill":true,"hooks_trusted":false,"imported_duplicates":false}"#
+        let odd = #"{"id":"codex","found":true,"skill":true,"mcp":null,"group_prompt":true,"state":"warming_up","summary":"","#
+            + #""repair_argv":["integrate","codex","--workbench","7"]}"#
+        let status = try decode(newShape(codex: brokenCodex, agents: "[\(claudePart),\(odd)]"))
+        XCTAssertTrue(status.codexNeedsRepair)
+        XCTAssertFalse(status.codexNeedsSetup)
+
+        let readyCodex = #"{"found":true,"skill":true,"hooks_trusted":true,"imported_duplicates":false}"#
+        XCTAssertFalse(try decode(newShape(codex: readyCodex, agents: "[\(claudePart),\(odd)]")).codexNeedsRepair)
+    }
+
     /// A broken part without a repair argv (or with one that is not an
     /// `integrate` command) does not turn Repair on; the install help says why.
     func testABrokenPartRepairCannotRunIsNoRepair() throws {
