@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -388,5 +389,60 @@ func TestCacheFolderAdd_CheckoutRootEndingInASpace(t *testing.T) {
 	gitIn(t, repo, "commit", "-q", "-m", "init")
 	if r := CheckCacheFolderAdd(context.Background(), SystemGit{}, []string{repo}, ".cache"); r != nil {
 		t.Fatalf("a checkout root ending in a space was refused: %+v", r)
+	}
+}
+
+// A kind's name matches in any ASCII case, as the rows' NOCASE column
+// does: an agent's "Node_Modules" row would otherwise shadow the owner's
+// node_modules switch. Only ASCII folds, as in SQLite.
+func TestCacheFolderPath_KindNamesFoldASCIICase(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"Node_Modules", "./NODE_MODULES/", ".Build"} {
+		_, r := CleanCacheFolderPath(raw)
+		wantRefusal(t, r, RefusalAlreadyDetected)
+		if !IsCacheKind(path.Clean(raw)) {
+			t.Fatalf("IsCacheKind(%q) = false", raw)
+		}
+	}
+	if IsCacheKind("node_modules2") {
+		t.Fatal("node_modules2 is no kind")
+	}
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{".Cache", ".cache", true},
+		{"apps/WEB/.tmp", "apps/web/.TMP", true},
+		{".caché", ".CACHÉ", false}, // É is not ASCII: NOCASE leaves it
+		{".caché", ".cachÉ", false},
+		{".caché", ".CACHé", true},
+		{"Keep", "keep", false}, // KELVIN SIGN folds to k only in Unicode
+		{".cache", ".cache2", false},
+	} {
+		if got := SameCacheFolderPath(c.a, c.b); got != c.same {
+			t.Fatalf("SameCacheFolderPath(%q, %q) = %v, want %v", c.a, c.b, got, c.same)
+		}
+	}
+}
+
+// Fix round 2: only settings paths fold. A folder on disk is its kind by
+// its exact name, as the owner's on/off choices are keyed, so a
+// "Node_Modules" folder beside a package.json is no kind (and is never
+// pruned under node_modules' switch).
+func TestCacheKindProven_OnDiskNameIsExact(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "Node_Modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "package.json"), "{}\n")
+	if k, ok := cacheKindProven(dir, "Node_Modules"); ok {
+		t.Fatalf("Node_Modules on disk was proven as %+v", k)
+	}
+	if _, ok := cacheKindNamed("Node_Modules"); ok {
+		t.Fatal("cacheKindNamed folded the case of an on-disk name")
+	}
+	if !IsCacheKind("Node_Modules") {
+		t.Fatal("the settings path Node_Modules must still be the kind")
 	}
 }

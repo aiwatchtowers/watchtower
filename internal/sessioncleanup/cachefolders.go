@@ -122,6 +122,37 @@ func cacheKindNamed(name string) (CacheKind, bool) {
 	return cacheKinds[i], true
 }
 
+// IsCacheKind reports whether the settings path name is a detected kind's
+// name in any ASCII case: the cache folder rows compare their path COLLATE
+// NOCASE, so a "Node_Modules" row would shadow the owner's node_modules
+// switch. Only settings paths fold; a folder on disk is its kind by its
+// exact name (cacheKindNamed), as the owner's on/off map is keyed.
+func IsCacheKind(name string) bool {
+	return slices.ContainsFunc(cacheKinds, func(k CacheKind) bool { return SameCacheFolderPath(k.Name, name) })
+}
+
+// SameCacheFolderPath compares two cache folder paths as the rows' COLLATE
+// NOCASE column does: ASCII letters fold, nothing else ("caché" and "CACHÉ"
+// are two paths).
+func SameCacheFolderPath(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
 // cacheKindProven: the folder named name in dir is a real directory (no
 // symlink), holds no .git entry (a repository of that name is never a
 // cache), and is its kind's by the kind's proof — a marker beside it, or
@@ -278,7 +309,7 @@ func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 			return "", refuse(RefusalProtected, fmt.Sprintf(textProtected, el))
 		}
 	}
-	if _, ok := cacheKindNamed(p); ok {
+	if IsCacheKind(p) {
 		return "", refuse(RefusalAlreadyDetected, fmt.Sprintf(textAlreadyDetected, p))
 	}
 	if !trashableName(path.Base(p)) {
