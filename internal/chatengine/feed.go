@@ -705,8 +705,8 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 // outcome link, "Task #N created", "Board X connected", the Confluence
 // version, the warning, and a built-in call's Allow always outcome — rule
 // saved or rule_error, #2595, and the text a Watchman goal chat write
-// replaced, previous, #2986); nothing else leaves the Mac.
-var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
+// replaced, previous, #2986, and a goal chat close's result line); nothing else leaves the Mac.
+var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous", "line"}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
 // clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a

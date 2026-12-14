@@ -40,7 +40,11 @@ public enum ActionSummaryLines {
     /// The card's lines: the proposal's own, then, for a done Watchman write, what it replaced ("Was: …"), which the
     /// result carries whole even when the args reached this device clipped.
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
-        let lines = argLines(for: action)
+        var lines = argLines(for: action)
+        if action.tool == "close_session", action.status == "applied", let line = action.result["line"] as? String,
+           !line.isEmpty {
+            lines.append(line)
+        }
         guard watchmanWrites.contains(action.tool),
               let was = previousText(action.result["previous"]), !was.isEmpty else { return lines }
         return lines + ["Was: \(was)"]

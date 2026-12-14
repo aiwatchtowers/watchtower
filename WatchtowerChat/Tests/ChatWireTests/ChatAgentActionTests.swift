@@ -211,4 +211,31 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertFalse(action.canRejectFailure)
         XCTAssertTrue(action.awaitsNoRetryDismissal)
     }
+
+    /// The note beside Dismiss follows the row's surface (Go `inboxfeed.noRetryReason`): the goal chat's rows ask
+    /// Watchman, the console's keep the Tune note; the phone's payload has no surface, so only the three `watchman_*`
+    /// tools name Watchman there.
+    func testAskAgainNoteFollowsTheRowsSurface() {
+        let goalChat = ChatAgentAction(id: 1, tool: "message_session", surface: "watchman", status: "failed")
+        XCTAssertEqual(goalChat.askAgainNote, "Ask Watchman to do it again.")
+        let console = ChatAgentAction(id: 2, tool: "message_session", surface: "orchestrator", status: "failed")
+        XCTAssertEqual(console.askAgainNote, ChatAgentAction.askAgainNote)
+        let phone = ChatAgentAction(id: 3, tool: "watchman_goal_set", status: "failed")
+        XCTAssertEqual(phone.askAgainNote, "Ask Watchman to do it again.")
+    }
+
+    /// A done close on the goal chat shows its result line under the card (spec 2026-12-13 §7); a failed or
+    /// line-less one adds nothing.
+    func testDoneGoalChatRowShowsResultLine() {
+        let done = ChatAgentAction(id: 1, tool: "close_session", argsJSON: #"{"session_id":12}"#, surface: "watchman",
+                                   status: "applied", resultJSON: #"{"line":"Closed #12: worktree removed"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: done).last, "Closed #12: worktree removed")
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 2, tool: "close_session", title: "", argsDisplay: #"{"session_id":12}"#, argsSHA256: "abc",
+            status: "applied", result: ["line": "Closed #12: worktree removed"], argsComplete: true
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone).last, "Closed #12: worktree removed")
+        let bare = ChatAgentAction(id: 3, tool: "close_session", argsJSON: #"{"session_id":12}"#, status: "applied")
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: bare), [#"{"session_id":12}"#])
+    }
 }

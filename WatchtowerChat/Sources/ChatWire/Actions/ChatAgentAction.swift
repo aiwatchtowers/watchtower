@@ -170,10 +170,15 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         status == "failed" && dismissedAt.isEmpty && Self.noRetryTools.contains(tool)
     }
 
-    /// Beside Dismiss on a failed no-retry row: the chat that proposes again (Go `inboxfeed.noRetryReason`).
-    public var askAgainNote: String { Self.watchmanTools.contains(tool) ? Self.askWatchmanAgainNote : Self.askAgainNote }
+    /// Beside Dismiss on a failed no-retry row: the chat that does it again (Go `inboxfeed.noRetryReason`). The row's
+    /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload carries no
+    /// surface (the phone), so there the three `watchman_*` tools name Watchman.
+    public var askAgainNote: String {
+        surface == Self.watchmanSurface || Self.watchmanTools.contains(tool) ? Self.askWatchmanAgainNote : Self.askAgainNote
+    }
+    public static let watchmanSurface = "watchman"
     public static let askAgainNote = "Ask Tune to propose it again."
-    public static let askWatchmanAgainNote = "Ask Watchman to propose it again."
+    public static let askWatchmanAgainNote = "Ask Watchman to do it again."
 
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an

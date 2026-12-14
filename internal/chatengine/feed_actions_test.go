@@ -175,6 +175,13 @@ func TestChatengine_FeedActionCarriesWhatWasReplaced(t *testing.T) {
 	assert.Nil(t, a.Result)
 }
 
+// TestChatengine_FeedActionCarriesTheCloseLine: a done close's result line
+// reaches the phone's card (spec 2026-12-13-watchman-chat-session-control §7).
+func TestChatengine_FeedActionCarriesTheCloseLine(t *testing.T) {
+	a := feedActionOf(t, 1, "", `{"line":"Closed #12: worktree removed"}`, `{}`)
+	assert.Equal(t, map[string]string{"line": "Closed #12: worktree removed"}, a.Result)
+}
+
 // TestChatengine_FeedActionClipsALongPrevious: a long previous is clipped as
 // text at maxResultValueBytes on a rune boundary; a goal object is rendered
 // to text before the clip, so no half of its JSON reaches the card.
