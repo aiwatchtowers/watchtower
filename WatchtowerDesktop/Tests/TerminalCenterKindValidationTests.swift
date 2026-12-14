@@ -60,7 +60,7 @@ final class TerminalCenterKindValidationTests: XCTestCase {
                 XCTFail("\(kind.rawValue) was accepted")
             } catch let error as TerminalSessionQueryError {
                 XCTAssertEqual(error, .unsupportedKind(kind.rawValue))
-                XCTAssertEqual(error.errorDescription, TerminalSession.Kind.unsupportedMessage(kind.rawValue))
+                XCTAssertEqual(error.errorDescription, AgentKind.unsupportedRefusal(kind.rawValue), "the registry's one refusal")
             }
         }
         let count = try await rowCount()
