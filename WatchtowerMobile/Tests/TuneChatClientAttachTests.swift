@@ -144,6 +144,34 @@ final class TuneChatClientAttachTests: XCTestCase {
         XCTAssertEqual(made.composer.line, TuneChatClient.filesExpiredLine)
     }
 
+    /// #3015: an applied turn takes only its own files out of the draft; a pill added while it was on its way stays.
+    func testAnAppliedTurnKeepsAPillAddedDuringTheSend() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: Self.chat))
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["owner_message_id": .integer(40)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(Self.chat).attachments.map(\.name), ["later.md"], "the later pill stays")
+    }
+
+    /// #3015: the Watchman chat takes at most 32 files a send, as the hub's `tune_turn` does.
+    func testAWatchmanDraftOverTheCapIsRefusedAtSend() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let files = (0...ComposerAttachment.fileLimit).map {
+            ComposerAttachment(id: "f\($0)", name: "f\($0).md", mime: "text/markdown", size: 1, file: URL(fileURLWithPath: "/nonexistent/f\($0).md"))
+        }
+        center.drafts.update(Self.chat) { $0.attachments = files }
+        made.composer.hasShellAttachments = true
+        made.composer.draft = "Read these"
+        let sent = try await finished(Task { await made.composer.send() })
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.line, ComposerAttachment.fileLimitNotice)
+        XCTAssertTrue(uploaded.isEmpty)
+        XCTAssertTrue(try recorder.params(TuneTurnParams.self).isEmpty)
+    }
+
     /// A queued message's refusal drops its own frozen files, never the pills of the next message in the field.
     func testMissingFilesOfAQueuedMessageLeaveTheFieldsPills() async throws {
         let center = center()
