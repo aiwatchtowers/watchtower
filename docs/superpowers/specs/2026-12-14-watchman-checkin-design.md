@@ -109,7 +109,10 @@ created if the goal has none (the helper the Mac's goal chat uses).
   `ErrCheckinStale` and the daemon skips the slot (next due = the interval); the next slot writes a fresh trigger on
   the current leaf.
 - **Owner Retry/Regenerate on a check-in reply** reruns that check-in: the anchor is the trigger, the turn gets the
-  check-in section again (digest re-read, same since), the reply's turn id is new. The same leaf rule applies; off
+  check-in section again (digest re-read; since = `checkin_at` when it is before the slot, else the slot minus the
+  interval floored at the handover — a rerun after a later report may repeat a few old lines), the reply's turn id is
+  new. The owner-ask fence is processed only by the daemon's run, so this path's prompt tells the model to ask in
+  plain text instead. The same leaf rule applies; off
   the leaf it is refused like any Regenerate off the branch.
 - `NotWatchmanNoteSQL` already drops `watchman:` keyed rows from the replay, so later turns never read the trigger
   as owner text; the reply (unkeyed) stays in the replay.
