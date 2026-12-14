@@ -92,4 +92,3 @@ final class ChatRoutingCatalogTests: XCTestCase {
         XCTAssertFalse(try provider("").assistantConnectors)
     }
 }
-
