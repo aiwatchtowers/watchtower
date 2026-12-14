@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -13,9 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -100,7 +103,7 @@ func TestWatchmanTurn_MacWrites(t *testing.T) {
 
 // TestWatchmanTurn_NoOriginReadsOnly: a turn with no origin, or one whose
 // MCP child fails the owner-turn checks, mounts with a gate that refuses
-// every session tool — the binding itself never fails, so its cards stay.
+// every session tool — the binding itself never fails, so its tools stay mounted.
 func TestWatchmanTurn_NoOriginReadsOnly(t *testing.T) {
 	t.Run("no origin", func(t *testing.T) {
 		fx, target := newWatchmanTurnFx(t)
@@ -166,23 +169,22 @@ func TestWatchmanTurn_StalePhoneReadsOnly(t *testing.T) {
 	}
 }
 
-// TestWatchmanTurn_CardToolsUngated: the three card tools pass on any turn
-// — a phone turn with no grants, a stale one, one with no origin, one whose
-// owner-turn checks fail — as before the gate: each only files a card the
-// owner approves.
-func TestWatchmanTurn_CardToolsUngated(t *testing.T) {
-	sent := time.Now().UTC().Format(time.RFC3339)
-	stale := time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339)
+// watchmanOwnCalls are the goal chat's three own tools with the grant a
+// phone turn needs for each (ask #2543: they act at once, gated like the
+// session tools).
+var watchmanOwnCalls = []struct {
+	tool, args, grants string
+}{
+	{"watchman_goal_set", `{"text":"x"}`, "permissions"},
+	{"watchman_instruction_set", `{"text":"x"}`, "permissions"},
+	{"watchman_agent_line", `{"text":"x"}`, "typing"},
+}
+
+// TestWatchmanTurn_NoGateRefusesAll: a turn with no origin, one with no turn
+// row, and a binding with no gate at all only read — the three own tools
+// included, which no longer pass on any turn (ask #2543).
+func TestWatchmanTurn_NoGateRefusesAll(t *testing.T) {
 	gates := map[string]func(*testing.T) func(string, json.RawMessage) error{
-		"phone none": func(t *testing.T) func(string, json.RawMessage) error {
-			fx, target := newWatchmanTurnFx(t)
-			return fx.watchmanGate(t, target, "t1", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "none", SentAt: sent})
-		},
-		"stale": func(t *testing.T) func(string, json.RawMessage) error {
-			fx, target := newWatchmanTurnFx(t)
-			return fx.watchmanGate(t, target, "t1", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone,
-				Grants: "typing,start_sessions,permissions", SentAt: stale})
-		},
 		"no origin": func(t *testing.T) func(string, json.RawMessage) error {
 			fx, target := newWatchmanTurnFx(t)
 			return fx.watchmanGate(t, target, "t1", db.OrchestratorTurnAccess{})
@@ -195,42 +197,136 @@ func TestWatchmanTurn_CardToolsUngated(t *testing.T) {
 	for name, gateOf := range gates {
 		t.Run(name, func(t *testing.T) {
 			gate := gateOf(t)
-			for _, tool := range []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"} {
-				require.NoError(t, gate(tool, json.RawMessage(`{"text":"x"}`)), tool)
+			for _, c := range watchmanOwnCalls {
+				require.ErrorContains(t, gate(c.tool, json.RawMessage(c.args)), "only reads", c.tool)
 			}
-			require.Error(t, gate("stop_session", json.RawMessage(`{"session":1}`)), "a session tool is still gated")
-			require.Error(t, gate("some_new_write", json.RawMessage(`{}`)), "a write with no grant entry is refused off the Mac")
 		})
 	}
+	t.Run("no gate", func(t *testing.T) {
+		fx, target := newWatchmanTurnFx(t)
+		reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+		b := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: fx.conv, TurnID: "t1",
+			ContextType: db.WatchmanGoalContextType, ContextID: strconv.FormatInt(target, 10)}
+		for _, c := range watchmanOwnCalls {
+			_, err := reg.Propose(context.Background(), c.tool, json.RawMessage(`{}`), b)
+			require.ErrorContains(t, err, "only reads", c.tool)
+		}
+		var rows int
+		require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+		assert.Zero(t, rows, "no row, no card")
+	})
 }
 
-// TestWatchmanTurn_CardFiledThroughRegistry: on a phone turn with no grants
-// and on a stale one, the real registry behind the binding's gate files a
-// card (pending, for the owner's Approve) and refuses a session tool's write
-// before it reaches the tool.
-func TestWatchmanTurn_CardFiledThroughRegistry(t *testing.T) {
-	sent := time.Now().UTC().Format(time.RFC3339)
+// TestWatchmanTurn_StaleTurnOnlyReads: a phone turn sent over ten minutes
+// before its compose only reads, with every grant: the own tools too, and
+// through the real registry nothing is filed.
+func TestWatchmanTurn_StaleTurnOnlyReads(t *testing.T) {
+	fx, target := newWatchmanTurnFx(t)
 	stale := time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339)
-	for name, access := range map[string]db.OrchestratorTurnAccess{
-		"phone none": {Origin: orchestrator.OriginPhone, Grants: "none", SentAt: sent},
-		"stale":      {Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions", SentAt: stale},
-	} {
-		t.Run(name, func(t *testing.T) {
-			fx, target := newWatchmanTurnFx(t)
-			fx.turnWith(t, "t1", "user", access)
-			unlock := fx.holdLock(t, fx.conv)
-			t.Setenv(orchestrator.TurnEnv, "t1")
-			b := fx.watchmanBinding(t, target, "t1")
-			unlock()
-			reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
-			rc, err := reg.Propose(context.Background(), "watchman_instruction_set",
-				json.RawMessage(`{"scope":"target","ref_id":`+strconv.FormatInt(target, 10)+`,"text":"be careful","reason":"asked"}`), b)
-			require.NoError(t, err)
-			assert.Equal(t, "pending", rc.Status, "a card waits for the owner's Approve")
-			var rows int
-			require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE tool = 'watchman_instruction_set'`).Scan(&rows))
-			assert.Equal(t, 1, rows)
-			require.Error(t, b.TurnGate("stop_session", json.RawMessage(`{"session_id":1}`)), "a session tool only reads")
-		})
+	fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone,
+		Grants: "typing,start_sessions,permissions", SentAt: stale})
+	unlock := fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t1")
+	b := fx.watchmanBinding(t, target, "t1")
+	unlock()
+	for _, c := range watchmanOwnCalls {
+		require.ErrorContains(t, b.TurnGate(c.tool, json.RawMessage(c.args)), "say it again to act", c.tool)
 	}
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	_, err := reg.Propose(context.Background(), "watchman_instruction_set",
+		json.RawMessage(`{"scope":"target","ref_id":`+strconv.FormatInt(target, 10)+`,"text":"be careful","reason":"asked"}`), b)
+	require.ErrorContains(t, err, "say it again to act")
+	var rows int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+	assert.Zero(t, rows)
+}
+
+// TestWatchmanTurn_GoalSetRefusedOnPhoneWithoutPermissions: a fresh phone
+// turn with typing only may queue a line but not change the goal or an
+// instruction; with permissions the goal is written at once.
+func TestWatchmanTurn_GoalSetRefusedOnPhoneWithoutPermissions(t *testing.T) {
+	sent := time.Now().UTC().Format(time.RFC3339)
+	goal := func(target int64) json.RawMessage {
+		return json.RawMessage(`{"target_id":` + strconv.FormatInt(target, 10) + `,"goal":"Ship it","criteria":["Tests pass"],"revision":0,"reason":"asked"}`)
+	}
+	fx, target := newWatchmanTurnFx(t)
+	gate := fx.watchmanGate(t, target, "t1", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "typing", SentAt: sent})
+	require.ErrorIs(t, gate("watchman_goal_set", goal(target)), orchestrator.ErrPhoneNotAllowed)
+	require.ErrorIs(t, gate("watchman_instruction_set", json.RawMessage(`{}`)), orchestrator.ErrPhoneNotAllowed)
+	require.NoError(t, gate("watchman_agent_line", json.RawMessage(`{}`)), "typing is the line's grant")
+
+	fx.turnWith(t, "t2", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "permissions", SentAt: sent})
+	unlock := fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t2")
+	b := fx.watchmanBinding(t, target, "t2")
+	unlock()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	rc, err := reg.Propose(context.Background(), "watchman_goal_set", goal(target), b)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", rc.Status, rc.Error)
+	g, err := watchmangoal.Get(context.Background(), fx.d, target)
+	require.NoError(t, err)
+	assert.Equal(t, "Ship it", g.Goal)
+}
+
+// TestWatchmanTurn_AgentLineExecutesOnMacTurn: on a Mac turn the real tool
+// set (the registry buildToolRegistry mounts, over orchestratorToolDeps;
+// only the session host's answer "this session runs" is faked) queues the
+// line at once as one session_messages row with the plain text and no
+// header, and the row is applied. Without a running session the real
+// registry fails it and queues nothing.
+func TestWatchmanTurn_AgentLineExecutesOnMacTurn(t *testing.T) {
+	fx, target := newWatchmanTurnFx(t)
+	session := newGoalSession(t, fx, target)
+	fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+	unlock := fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t1")
+	b := fx.watchmanBinding(t, target, "t1")
+	unlock()
+	args := json.RawMessage(`{"session_id":` + strconv.FormatInt(session, 10) + `,"text":"run the billing tests","reason":"asked"}`)
+	// The machine's own session host and data root stay out of sight: a
+	// socket nothing listens on (short: a unix path has ~104 bytes), a
+	// temporary home.
+	sockDir, err := os.MkdirTemp("", "wtsock")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(sockDir, "h.sock"))
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+
+	rc, err := buildToolRegistry(cfg, fx.d).Propose(context.Background(), "watchman_agent_line", args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status, "no session host runs it")
+	assert.Contains(t, rc.Error, "nothing was queued")
+
+	deps := orchestratorToolDeps(cfg, fx.d)
+	deps.Run = func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
+		return askanswer.LiveRun{SessionID: id, Run: 1, Agent: "claude"}, id == session, nil
+	}
+	reg := tools.New(fx.d)
+	for _, tool := range watchmangoal.ChatTools(deps.GoalChatDeps()) {
+		require.NoError(t, reg.Register(tool))
+	}
+	rc, err = reg.Propose(context.Background(), "watchman_agent_line", args, b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	var text string
+	var from sql.NullInt64
+	require.NoError(t, fx.d.QueryRow(`SELECT text, from_session_id FROM session_messages WHERE to_session_id = ?`, session).Scan(&text, &from))
+	assert.Equal(t, "run the billing tests", text, "the owner's words, no header")
+	assert.False(t, from.Valid)
+}
+
+// newGoalSession is an agent session of target on fx's workbench, handed
+// to Watchman.
+func newGoalSession(t *testing.T, fx *orchestratorFx, target int64) int64 {
+	t.Helper()
+	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, fx.wb, target)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = fx.d.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now().UTC(), ArmedBy: "desktop"})
+	require.NoError(t, err)
+	return id
 }

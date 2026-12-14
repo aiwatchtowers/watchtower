@@ -195,10 +195,14 @@ func TestWatchmanCompose_ToolsOnlyWhenMounted(t *testing.T) {
 	conv := goalChat(t, d, newTarget(t, d, wb, 0))
 	with, _, _ := composed(t, d, conv, "t1", "Hi", true)
 	without, _, _ := composed(t, d, conv, "t1", "Hi", false)
-	for _, tool := range ChatTools(nil) {
+	for _, tool := range ChatTools(ChatDeps{}) {
 		assert.Contains(t, with, tool.Name)
 		assert.NotContains(t, without, tool.Name)
 	}
+	// Ask #2543: the tools act at once; the model reports their result.
+	assert.Contains(t, with, "act at once unless the owner's trust setting for one asks for a card")
+	assert.Contains(t, with, "Report what its result says happened")
+	assert.NotContains(t, with, "only files a proposal")
 }
 
 func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {

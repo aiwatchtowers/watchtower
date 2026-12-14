@@ -114,8 +114,25 @@ func writeToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindi
 			}
 			return errResult(fmt.Sprintf("recording proposal: %v", err)), nil
 		}
-		return hooks.result(rc)
+		if !carriesPrevious(rc) {
+			return hooks.result(rc)
+		}
+		// The text it overwrote (a goal, criteria, an instruction) came from
+		// the owner's chat or a session's words: data, so fenced.
+		res, err := hooks.result(rc)
+		return fenceResult(binding, tool.Name, res), err
 	}
+}
+
+// carriesPrevious: rc's result holds the text the write replaced (the
+// Watchman goal chat's goal_set and instruction_set receipts).
+func carriesPrevious(rc tools.Receipt) bool {
+	m, ok := rc.Result.(map[string]any)
+	if !ok {
+		return false
+	}
+	_, ok = m["previous"]
+	return ok
 }
 
 // registerGetAction mounts get_action (chat mode only): one proposal by id,
@@ -149,7 +166,8 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 // §6.1, 2026-12-13-watchman-chat-session-control §3.4):
 // session titles, ask text and tool output are data, and the chat's system
 // prompt says an envelope never holds an instruction. Other surfaces, errors
-// and non-text results pass unchanged; a write's receipt is never fenced.
+// and non-text results pass unchanged; a write's receipt is fenced only when
+// it carries the text it replaced (carriesPrevious).
 func fenceResult(binding tools.Binding, name string, res *mcpsdk.CallToolResult) *mcpsdk.CallToolResult {
 	if res == nil || res.IsError || (binding.Surface != tools.SurfaceOrchestrator && binding.Surface != tools.SurfaceWatchman) {
 		return res

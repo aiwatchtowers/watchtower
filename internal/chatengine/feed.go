@@ -704,12 +704,14 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 // cardResultKeys are the result_json keys the approval card shows (the
 // outcome link, "Task #N created", "Board X connected", the Confluence
 // version, the warning, and a built-in call's Allow always outcome — rule
-// saved or rule_error, #2595); nothing else leaves the Mac.
-var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error"}
+// saved or rule_error, #2595, and the text a Watchman goal chat write
+// replaced, previous, #2986); nothing else leaves the Mac.
+var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// clipped to maxResultValueBytes (a longer url is dropped, never cut); nil
-// when none is present or resultJSON is not an object.
+// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a
+// goal's previous object is rendered as text first, previousText); nil when
+// none is present or resultJSON is not an object.
 func cardResult(resultJSON string) map[string]string {
 	if resultJSON == "" {
 		return nil
@@ -730,8 +732,16 @@ func cardResult(resultJSON string) map[string]string {
 			v = x.String()
 		case bool:
 			v = strconv.FormatBool(x)
+		case map[string]any:
+			if k != "previous" {
+				continue
+			}
+			v = previousText(x) // text, so the clip below never cuts JSON in half
 		default:
 			continue
+		}
+		if k == "previous" && v == "" {
+			continue // nothing was replaced
 		}
 		if k == "url" && len(v) > maxResultValueBytes {
 			continue // a cut link would still open, somewhere else
@@ -739,9 +749,40 @@ func cardResult(resultJSON string) map[string]string {
 		if out == nil {
 			out = map[string]string{}
 		}
+		if k == "previous" {
+			out[k] = clipMarked(v, maxResultValueBytes)
+			continue
+		}
 		out[k] = ClipBytes(v, maxResultValueBytes)
 	}
 	return out
+}
+
+// previousText is a Watchman goal write's previous object, the goal and its
+// criteria, as one line; ActionSummaryLines.previousText renders the Mac's
+// stored object the same way.
+func previousText(goal map[string]any) string {
+	text, _ := goal["goal"].(string)
+	list, _ := goal["criteria"].([]any)
+	var criteria []string
+	for _, c := range list {
+		if s, ok := c.(string); ok {
+			criteria = append(criteria, s)
+		}
+	}
+	if len(criteria) == 0 {
+		return text
+	}
+	return text + " — done when: " + strings.Join(criteria, "; ")
+}
+
+// clipMarked is s within limit bytes, ending "…" when it was cut, so a cut
+// value never reads as complete.
+func clipMarked(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return ClipBytes(s, limit-len("…")) + "…"
 }
 
 // ClipBytes is s cut to at most limit bytes on a rune boundary.

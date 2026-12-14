@@ -91,6 +91,21 @@ func (d ToolDeps) liveFunc() sessionmsg.LiveFunc {
 	}
 }
 
+// GoalChatDeps are the goal chat's own tools' deps (watchmangoal.ChatTools):
+// a line queued as message_session queues one, but as the owner's own words
+// (sessionmsg.SendOwnerLine, no header), and the conversation's apply lock.
+func (d ToolDeps) GoalChatDeps() watchmangoal.ChatDeps {
+	return watchmangoal.ChatDeps{
+		SendLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string) (int64, error) {
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, sessionmsg.SendOwnerLine)
+		},
+		CheckText: checkHardLimit,
+		ApplyLock: func(ctx context.Context, database *db.DB, row *db.AgentAction) (func(), error) {
+			return lockApply(ctx, database, row.ConversationID)
+		},
+	}
+}
+
 func wake(f func()) {
 	if f != nil {
 		f()

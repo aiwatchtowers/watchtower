@@ -302,11 +302,11 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		}
 		binding.TurnGate = orchestrator.ParseAccess(ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants).Allows
 	case tools.SurfaceWatchman:
-		// A goal chat's session tools write as the console's do, inside the
-		// owner's running turn and by its access (spec
-		// 2026-12-13-watchman-chat-session-control §4); its card tools pass
-		// on any turn (orchestrator.WatchmanTurnGate). A turn that fails
-		// the checks still mounts its cards: its session tools only read.
+		// A goal chat's tools write as the console's do, inside the owner's
+		// running turn and by its access (spec
+		// 2026-12-13-watchman-chat-session-control §4; its three watchman_*
+		// tools too since ask #2543). A turn that fails the checks still
+		// mounts its tools, which then only read.
 		origin, grants := "", ""
 		if access, err := checkTurnBinding(database, binding.Surface, binding.ConversationID, turn, os.Getenv); err != nil {
 			fmt.Fprintf(mcpStderr, "watchtower: %v; this turn's session tools only read\n", err)

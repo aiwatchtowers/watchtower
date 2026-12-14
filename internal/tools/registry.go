@@ -211,13 +211,6 @@ type Tool struct {
 	// RetryAction) refuses such a row and no card offers it; the tool's own
 	// Execute refuses Call.Retry, which covers `actions apply`.
 	NoRetry bool
-	// DeliversHere marks a tool that only the process which owns the delivery
-	// into terminal sessions may run (Watchtower's daemon), and reports
-	// whether this process is it now. While it is false, an approve and an
-	// Apply are refused before the row changes (ErrNoDelivery) and no trust
-	// applies the proposal; Reject and Dismiss work in every process. nil:
-	// any process runs the tool.
-	DeliversHere func() bool
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string
@@ -407,9 +400,6 @@ var (
 	// such a row as a settled failure (failed and dismissed), so it never
 	// waits on the owner. Wrap the cause with Permanent.
 	ErrPermanentFailure = errors.New("a failure no retry can fix")
-	// ErrNoDelivery: a Tool.DeliversHere row was approved or applied in a
-	// process that cannot deliver into a session now. The row did not change.
-	ErrNoDelivery = errors.New("only Watchtower's daemon can run this, while its Watchman worker runs: nothing was typed and the action did not change")
 )
 
 // permanentError is Permanent's wrapper: its text is the cause's own.
@@ -426,17 +416,6 @@ func Permanent(err error) error {
 		return nil
 	}
 	return permanentError{err: err}
-}
-
-func (t *Tool) runsHere() bool { return t.DeliversHere == nil || t.DeliversHere() }
-
-// deliverable is ErrNoDelivery, as the approver reads it, for a tool this
-// process may not run now.
-func (t *Tool) deliverable() error {
-	if t.runsHere() {
-		return nil
-	}
-	return &ValidationError{Msg: ErrNoDelivery.Error(), Err: ErrNoDelivery}
 }
 
 // Registry holds the tools and the DB the proposal rows live in.
@@ -838,11 +817,6 @@ func (r *Registry) approveSeen(ctx context.Context, id int64, patch json.RawMess
 			ErrBadTransition, ErrArgsChanged, id)
 	}
 	t, known := r.Get(row.Tool)
-	if known {
-		if err := t.deliverable(); err != nil {
-			return false, err
-		}
-	}
 	hasPatch := len(bytes.TrimSpace(patch)) > 0
 	args, err := r.revisedArgs(ctx, row, t, known, hasPatch, patch)
 	if err != nil {
@@ -970,11 +944,11 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 		if err := b.TurnGate(t.Name, args); err != nil {
 			return nil, b, &ValidationError{Msg: err.Error()}
 		}
-	} else if b.Surface == SurfaceOrchestrator || (b.Surface == SurfaceWatchman && !WatchmanCardTool(t.Name)) {
+	} else if b.Surface == SurfaceOrchestrator || b.Surface == SurfaceWatchman {
 		// The console chat writes only inside an owner's turn whose origin
 		// was read (cmd's checkOrchestratorBinding sets the gate); the goal
-		// chat likewise, except for its three card tools (cmd's
-		// checkedChatBinding sets its gate).
+		// chat likewise, its three watchman_* tools included (ask #2543;
+		// cmd's checkedChatBinding sets its gate).
 		return nil, b, &ValidationError{Msg: "this turn's origin is unknown, so it only reads"}
 	}
 	if t.ValidateBinding != nil {
@@ -1106,9 +1080,6 @@ func directApplyGate(t *Tool, b Binding) error {
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
 func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
-	if !t.runsHere() {
-		return TrustAsk, false, nil // pending, for the process that delivers
-	}
 	if t.AskFirst != nil {
 		// An error asks too: a write that cannot tell whether it loosens
 		// waits for the owner rather than running.
@@ -1433,11 +1404,6 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 			return nil, fmt.Errorf("%w: #%d failed and %s is never retried; a fresh proposal is", ErrBadTransition, id, row.Tool)
 		}
 		claimFrom = []string{"approved"}
-	}
-	if known, ok := r.Get(row.Tool); ok {
-		if err := known.deliverable(); err != nil {
-			return nil, fmt.Errorf("#%d: %w", id, err)
-		}
 	}
 	if known, ok := r.Get(row.Tool); ok && known.ApplyLock != nil {
 		unlock, err := known.ApplyLock(ctx, r.db, row)

@@ -119,8 +119,6 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 		return api.ActResult{}, a.refuse(api.CodeArgsChanged, "")
 	case errors.Is(err, tools.ErrNotFound):
 		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
-	case errors.Is(err, tools.ErrNoDelivery):
-		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoDelivery)
 	case errors.As(err, &v):
 		return api.ActResult{}, a.refuse(api.CodeChanged, lowerFirst(v.Msg))
 	case err != nil:
@@ -216,10 +214,6 @@ func noRetryReason(t *tools.Tool) string {
 	return reasonNoRetry
 }
 
-// reasonNoDelivery refuses to run a tools.Tool.DeliversHere row while this
-// process cannot deliver into a session (the twin is off or stopping).
-const reasonNoDelivery = "Watchtower's daemon has to type it, and its Watchman worker is not running. Nothing was typed."
-
 // RetryAction is the one retry rule of an approval row for the owner,
 // shared by inbox.act's approval retry and the hub's chat_action_answer
 // retry (mobile Inbox spec §12.9): a failed or approved row is ready to run
@@ -228,8 +222,7 @@ const reasonNoDelivery = "Watchtower's daemon has to type it, and its Watchman w
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
 // row, a session-applied call, a failed row of a NoRetry tool and a settled
-// (dismissed) failed row are refused (*ActionRefusal), as is a row of a
-// tools.Tool.DeliversHere tool while this process cannot deliver. A missing
+// (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := d.GetAgentAction(id)
@@ -261,9 +254,6 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	}
 	switch row.Status {
 	case "approved", "failed":
-		if known && t.DeliversHere != nil && !t.DeliversHere() {
-			return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoDelivery}
-		}
 	case "executing":
 		if !stuck(row, now) {
 			return row, api.ActResult{Already: true, Status: statusApplying}, false, nil
