@@ -376,6 +376,41 @@ final class WorktreeCleanupSettingsTests: XCTestCase {
         XCTAssertNil(vm.worktreeCleanupRefusals[1], "an old refusal never sits under an empty field")
     }
 
+    func testAFailedWritesRereadNeverReplacesANewerLoad() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.failNextWrite(CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked\n"))
+        runner.holdNextSettingsRead()
+        let failing = Task { await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave")) }
+        await runner.readStarted.wait()
+        // The owner reopens the screen after an agent added a folder.
+        runner.settings = Self.json(folders: [Self.build, Self.agentRow])
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.releaseRead()
+        _ = await failing.value
+        XCTAssertEqual(vm.worktreeCleanup[1]?.folders.map(\.path), [".build", ".derived-mobile"],
+                       "the older re-read, answered after the newer load, is dropped")
+    }
+
+    func testTheLatestFailedWritesErrorStaysWhenAnOlderFailedWriteFinishesLater() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.holdNextWrite()
+        runner.failNextWrite(CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked\n"))
+        let older = Task { await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave")) }
+        await runner.writeStarted.wait()
+        runner.failNextWrite(CLIRunnerError.nonZeroExit(code: 1, stderr: "disk I/O error\n"))
+        let applied = await vm.setWorktreeCleanup(projectID: 1, change: .mode("caches_only"))
+        XCTAssertFalse(applied)
+        XCTAssertEqual(vm.worktreeCleanupErrors[1], "disk I/O error")
+        runner.releaseWrite()
+        _ = await older.value
+        XCTAssertEqual(vm.worktreeCleanupErrors[1], "disk I/O error",
+                       "the older failure's re-read does not clear the newer write's error")
+    }
+
     // MARK: Clean Up…
 
     func testCleanUpButtonOpensTheCleanupScreen() async throws {
@@ -419,7 +454,7 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
 
     func setDisk(_ json: String) { lock.withLock { disk = json } }
 
-    /// The next write call fails with `error` (reads are untouched).
+    /// The next write call fails with `error` (after its hold, if held; reads are untouched).
     func failNextWrite(_ error: Error) { lock.withLock { _writeFailure = error } }
 
     /// The next write call waits for `releaseWrite`; its answer is taken after the wait.
@@ -493,11 +528,11 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
                 }
                 return (_writeFailure, holdWrite, _writeStarted, _writeGate)
             }
-            if let fail { throw fail }
             if hold {
                 started.fire()
                 await gate.wait()
             }
+            if let fail { throw fail }
             return Data(settings.utf8)
         }
         let answer = settings
