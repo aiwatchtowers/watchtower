@@ -1,6 +1,6 @@
 # Watchman check-in — a short progress report in the goal chat every few hours
 
-**Target:** #3048. **Status:** draft for review, round 2.
+**Target:** #3048. **Status:** draft for review, round 3.
 **Base:** the #3014 umbrella (`wt/3014-watchman-chat-parity`): the Watchman chats become a tree there
 (`db.LinkChatRowTx`, migrations 00235–00237, `ChatPathTx` feed). This work branches from that umbrella, rebases
 on it while #3014 is open, and its PR into main follows #3014's.
@@ -40,8 +40,10 @@ goal chat; the phone gets a push while the owner is away. The only new UI is one
 
 `watchman_goals` gains:
 
-- `checkin_due_at TEXT` — when the next check-in is due (RFC 3339 UTC), NULL = not scheduled. Each handover sets it
-  to `now + interval`. Reached or disarmed goals are filtered out by the claim; nothing else clears it.
+- `checkin_due_at TEXT` — when the next check-in is due (RFC 3339 UTC). NULL = not scheduled yet: each handover sets
+  it to `now + interval`, and the claim (§2 step 0) schedules any armed goal still NULL the same way — the goals
+  already handed over when 00238 lands get their first report one interval later. Reached or disarmed goals are
+  filtered out by the claim; nothing else clears it.
 - `checkin_slot TEXT` — the due time the claim in flight is for (the slot id), NULL when none.
 - `checkin_failures INTEGER NOT NULL DEFAULT 0` — failed runs of the current slot (§2 step 5).
 - `checkin_at TEXT` — when the last check-in reply landed (the digest's "since", the push's stamp).
@@ -59,9 +61,13 @@ A goroutine of its own, the judge's shape (`startWatchmanJudge`): a 60 s ticker,
 `watchmanCheckinAllowed()` reads `aiconsent.Current().Allowed()` on every pass (D7), the context is admitted as
 `phase:watchman-checkin` and routed through `d.routingJob`. Each pass:
 
+0. In the same write transaction as step 1, two schedule fixes for armed, unreached goals whose interval is not
+   `off`: `checkin_due_at IS NULL` → `now + interval`; and, only while no slot is in flight (`checkin_slot IS NULL`),
+   an answered `checkin_ask_id` → `checkin_due_at = now, checkin_ask_id = NULL` (the early check-in, §5). Clearing
+   the ask id consumes the trigger once, so the early check-in then goes through the ordinary claim, lease, busy
+   back-off and failure count like any other slot.
 1. `db.ClaimWatchmanCheckins(ctx, now)` — one write transaction: pick goals that are armed (`WatchmanGoalArmed`),
-   not reached, whose project's `checkin_every` is not `off`, and that are due — `checkin_due_at <= now`, or the
-   ask in `checkin_ask_id` was answered after `checkin_at` (an early check-in, §5). For each:
+   not reached, whose project's `checkin_every` is not `off`, and with `checkin_due_at <= now`. For each:
    `UPDATE … SET checkin_slot = COALESCE(checkin_slot, checkin_due_at), checkin_due_at = now + 15 min
    WHERE target_id = ? AND checkin_due_at = <read value>`. The compare on the old value lets only one daemon take a
    pass at a slot; the 15-minute lease makes a lost run fire again.
@@ -74,8 +80,9 @@ A goroutine of its own, the judge's shape (`startWatchmanJudge`): a 60 s ticker,
    (fires again in 15 min with the same slot). On the third failure: `checkin_slot = NULL`, `checkin_failures = 0`,
    `checkin_due_at = now + interval`, and the failure is logged. Stored in the DB, so a restart neither resets
    nor repeats the count.
-6. `interval = off` set while a slot is in flight: the run finishes; the claim never picks the goal again until the
-   setting changes (`checkin_due_at` is then `now + interval` on the next pass that sees it NULL or past).
+6. `interval = off` set while a slot is in flight: the run finishes and step 3 schedules the next due as usual; the
+   claim skips the goal while the setting is `off`. Switched back on, a due time already past fires on the next
+   pass (one report, as after a pause: D7).
 
 ### 3. The turn (cmd/watchman_checkin.go)
 
@@ -115,8 +122,11 @@ After a done reply, `RunCheckin`:
 2. in one write transaction inserts a session-less owner ask on the goal's workbench, target = the goal
    (the `fileAutomationAsk` shape), sets `checkin_ask_id`, and rewrites the reply's text without the block
    (one `UPDATE chat_messages SET text` on the reply's id; the turn that wrote it has ended, no other writer);
-3. skips filing while the previous `checkin_ask_id` is still open (one open check-in ask per goal), and on the
-   open-ask cap (`db.ErrTooManyOpenAsks`) leaves the block's question in the reply as text and logs.
+3. does not file while the previous `checkin_ask_id` is still open (one open check-in ask per goal), nor at the
+   open-ask cap (`db.ErrTooManyOpenAsks`, logged). In both cases the block is still replaced in the reply, by
+   readable text — «Вопрос: <question> (<option> / <option>)» — so the question stays visible to the owner and no
+   raw JSON is left; the prompt's digest shows the open ask, so the model normally asks nothing new while one is
+   open.
 
 A malformed block is left in the reply as is and logged. The answer reaches Watchman through the next check-in,
 which the claim fires early once the ask is answered (§2 step 1); its digest carries the answer.
@@ -174,8 +184,9 @@ the owner's. Only the daemon's spawn passes it: the hub's `TuneArgv` passes `pho
 | Restart | the due time is in the DB; the loop picks it up | `TestWatchmanCheckin_OwnLoop`, `_StopWaits` |
 | Goal reached / taken back | the claim skips it | `TestClaimWatchmanCheckins_SkipsReachedAndDisarmed` |
 | Interval off | never claimed | `TestClaimWatchmanCheckins_OffNeverClaims` |
-| Owner-ask block | filed once, block removed; second while open skipped; at the cap left as text; malformed left | `TestRunCheckin_FilesOwnerAsk*` |
-| Ask answered | next pass claims early | `TestClaimWatchmanCheckins_AnsweredAskClaimsEarly` |
+| Owner-ask block | filed once, block removed; while one is open or at the cap: not filed, block replaced by readable text; malformed: left as is | `TestRunCheckin_FilesOwnerAsk`, `_OpenAskKeepsQuestionAsText`, `_CapKeepsQuestionAsText`, `_MalformedLeftAsIs` |
+| Ask answered | next pass claims early, once: the ask id is cleared, a busy or failed early run backs off like any slot | `TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce`, `TestClaimWatchmanCheckins_AnsweredAskWaitsForSlotInFlight` |
+| Goal armed before 00238 (NULL due) | scheduled `now + interval` on the first pass, then reported | `TestClaimWatchmanCheckins_SchedulesNullDue` |
 | `--checkin` misuse | refused without the watchman compose and origin | `TestCheckQueryCompose_CheckinFlagNeedsWatchmanOrigin` |
 | Trigger row hidden | Mac feed and phone feed leave it out | `WatchmanFeedTests.testCheckinTriggerHidden`, `TestReadTuneFeed_DropsCheckinTrigger` |
 | Push | a fresh `checkin_at` makes one alert | `TestWorkAlert_CheckinPushesOnce` |
