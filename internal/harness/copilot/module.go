@@ -18,9 +18,10 @@ func init() { harness.Register(New()) }
 // New is the Copilot harness module. internal/harness/all registers it.
 func New() harness.Harness { return Module{} }
 
-// Module is the Copilot harness. Task C1 gives it Setup only: the session
-// agent, its feed and the LLM transport come with the later tasks of plan
-// 2026-12-14-copilot-harness, each declaring its facets and caps.
+// Module is the Copilot harness. Task C1 gives it Setup, Task C3 the feed
+// (feed_events.go); the session agent and the LLM transport come with the
+// later tasks of plan 2026-12-14-copilot-harness, each declaring its facets
+// and caps.
 type Module struct{}
 
 // ID implements harness.Harness.
@@ -55,6 +56,7 @@ const probeNotHome = "the sign-in state comes from the exit of `copilot sessions
 // unsupported are the conformance cells Copilot cannot pass, with why.
 // Each later task adds the cells of the facet it builds.
 var unsupported = map[string]string{
+	"feed/format-version":   "the session feed checks no transcript format version; Copilot's reader reads on through another events.jsonl format and shows a notice instead (TestCopilotFeedNewerVersionKeepsKnownItems)",
 	"setup/auth/signed_out": probeNotHome + " (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)",
 	"setup/auth/unknown":    probeNotHome,
 }
