@@ -35,16 +35,16 @@ different from the work chat (the main AI chat):
   dictation already works in every phone chat, the Watchman ones included. Source: conversation (the owner, 2026-12-14:
   «нахуя этот микрофон? … Есть же диктовка на айфонах?»), overriding ask #2567's «во всех чатах телефона»; mockup ask
   #2572 withdrawn.
-- D11 — The model pill of a Watchman chat offers only runtimes that run the tool child (`providers.RunsChild`, a
-  capability, LLMTRANSPORT-01), plus Auto. My call: a Watchman chat on a runtime without tools is refused today ("the
-  %s chat's tools need Claude or Codex", `cmd/generator.go:261`), so offering one would be a pick that always fails; it
-  also keeps the tool gates (#438's area, D9) out of this change except for reading the chat's pick (D-M4).
+- D11 — The model pill of a Watchman chat offers Auto and the runtimes that run the tool child — today Claude and
+  Codex — and nothing else; the three tool gates (D-M4) read the chat's pick instead of the configured provider, with
+  their rules unchanged. Source: ask #2574 («Только Claude и Codex + Auto»). The filter is the `providers.RunsChild`
+  capability, never a provider name (LLMTRANSPORT-01), so a future runtime with tools shows up by itself.
 - D8 — Files of a deleted Watchman chat (goal cleared, target deleted, workbench deleted, console cleared) are removed
   at once; the import cycle that kept `watchmangoal` from calling `chatstore` is broken. Source: #436's brief (scope 5).
 - D9 — The rules of the Watchman chats' tools and approval (narrow surfaces, trust, AGENT-04) are untouched: session
   #438 / target #2986 owns them. Source: #436's brief. The only change near them is the input of three tool gates
   (D-M4: the chat's picked provider instead of the configured one); #438 confirmed it touches none of those lines
-  (message from #438, 2026-12-14). Whether the pick is limited to tool runtimes is ask #2574.
+  (message from #438, 2026-12-14). The pick is limited to tool runtimes (D11, ask #2574).
 - D9b — A turn reads the chat's history once, at its start; a branch switch during a running turn does not change
   that turn (same as the work chat). Source: conversation (parity, D5).
 - D9c — A message of files only is replayed to later turns as `[files: a.png, notes.pdf]` (B5): the file names go
