@@ -48,9 +48,10 @@ struct ProfileSettings: View {
                     .id(SettingsAnchor.instructions)
                 AssistantToolsSettingsSection()
                 ChatToolRulesSection()
-                if let connectors = appState.assistantConnectors {
+                if let copy = appState.assistantConnectors.copy {
                     AssistantConnectorsSection(
-                        model: connectors, lockedOff: !appState.managedPolicy.policy.assistantConnectorsAllowed
+                        model: appState.assistantConnectors, copy: copy,
+                        lockedOff: !appState.managedPolicy.policy.assistantConnectorsAllowed
                     )
                 }
                 onboardingSection

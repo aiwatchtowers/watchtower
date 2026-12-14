@@ -61,8 +61,9 @@ final class AssistantConnectorsModelTests: XCTestCase {
         configPath: String,
         runner: CLIRunnerProtocol
     ) throws -> AssistantConnectorsModel {
-        AssistantConnectorsModel(copy: try XCTUnwrap(AssistantConnectorsCopy.current()), dbPath: { dbPath },
-                                 configPath: configPath, cliRunner: runner)
+        _ = try XCTUnwrap(AssistantConnectorsCopy.current())
+        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = { runner }
+        return AssistantConnectorsModel(dbPath: { dbPath }, configPath: configPath, makeRunner: makeRunner)
     }
 
     static func makeModel(list: Result<Data, Error>, configPath: String) throws -> AssistantConnectorsModel {
@@ -78,7 +79,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         let listed = Data(Self.listedA.utf8)
         let runner = ConfigSetRunner(configPath: configPath, list: .success(listed))
         let model = try Self.makeModel(dbPath: "/tmp/ws/watchtower.db", configPath: configPath, runner: runner)
-        await await model.reload()
+        await model.reload()
         XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
         XCTAssertNil(model.readError)
         let bare = try Self.makeModel(configPath: configPath, runner: runner)
@@ -95,12 +96,78 @@ final class AssistantConnectorsModelTests: XCTestCase {
         let listed = Data(Self.listedA.utf8)
         let runner = ConfigSetRunner(configPath: configPath, list: .success(listed))
         let model = try Self.makeModel(configPath: configPath, runner: runner)
-        await await model.reload()
+        await model.reload()
         runner.list = .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "boom"))
-        await await model.reload()
+        await model.reload()
         XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
         let error = try XCTUnwrap(model.readError)
         XCTAssertTrue(error.hasPrefix("Couldn't read the claude.ai connector list: "), error)
+    }
+
+    /// A cancelled read (the section left the screen) changes nothing: no
+    /// error, the list and the switches as they were.
+    func testCancelledReloadTouchesNothing() async throws {
+        let runner = ConfigSetRunner(configPath: configPath, list: .success(Data(Self.listedA.utf8)))
+        let model = try Self.makeModel(configPath: configPath, runner: runner)
+        await model.reload()
+        try "ai:\n  claude_ai:\n    connectors: false\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        runner.list = .failure(CancellationError())
+        await model.reload()
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+        XCTAssertNil(model.readError)
+        XCTAssertTrue(model.switches.connectors, "the switches are not re-read either")
+    }
+
+    /// The CLI is found and run off the main actor: the section's 5 s loop
+    /// never stats the filesystem or spawns on main.
+    func testTheCLIIsFoundAndRunOffTheMainActor() async throws {
+        final class Threads: @unchecked Sendable {
+            let lock = NSLock()
+            var onMain: [Bool] = []
+            func record() { lock.lock(); onMain.append(Thread.isMainThread); lock.unlock() }
+        }
+        let threads = Threads()
+        final class RecordingRunner: CLIRunnerProtocol, @unchecked Sendable {
+            let inner: ConfigSetRunner
+            let threads: Threads
+            init(_ inner: ConfigSetRunner, _ threads: Threads) { self.inner = inner; self.threads = threads }
+            func run(args: [String]) async throws -> Data {
+                threads.record()
+                return try await inner.run(args: args)
+            }
+        }
+        let runner = RecordingRunner(ConfigSetRunner(configPath: configPath), threads)
+        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = {
+            threads.record()
+            return runner
+        }
+        let model = AssistantConnectorsModel(dbPath: { nil }, configPath: configPath, makeRunner: makeRunner)
+        await model.reload()
+        await model.setAllEnabled(false)
+        XCTAssertEqual(threads.onMain, [false, false, false, false], "find + list, find + config set")
+    }
+
+    /// The copy is the registry's at each read: a replaced registry changes
+    /// the words of the next reload, and one without the harness hides the
+    /// section (no copy).
+    func testTheCopyFollowsTheRegistry() async throws {
+        let registry = AgentRegistry()
+        let runner = ConfigSetRunner(configPath: configPath, list: .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "x")))
+        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = { runner }
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath, makeRunner: makeRunner)
+        await model.reload()
+        XCTAssertTrue(try XCTUnwrap(model.readError).hasPrefix("Couldn't read the claude.ai connector list: "))
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors?.listError = "Couldn't read the other list"
+        registry.replace(snapshot)
+        await model.reload()
+        XCTAssertTrue(try XCTUnwrap(model.readError).hasPrefix("Couldn't read the other list: "))
+        XCTAssertEqual(model.copy?.listError, "Couldn't read the other list")
+        snapshot.rows[index].connectors = nil
+        registry.replace(snapshot)
+        XCTAssertNil(model.copy, "no harness with the copy: no section")
     }
 
     func testToggleWritesSortedCSVAndRetires() async throws {

@@ -99,18 +99,39 @@ package struct AssistantConnectorsList: Decodable, Equatable, Sendable {
     }
 
     /// The CLI's answer; nil when the chat has listed no connectors yet
-    /// (`listed` false). An answer that can't be decoded throws — it is not
+    /// (`listed` false; from an older CLI without `listed`, Go's zero
+    /// `updated_at`). An answer that can't be decoded throws — it is not
     /// "no list".
     package static func decode(_ data: Data) throws -> Self? {
         do {
-            guard try JSONDecoder().decode(Listed.self, from: data).listed else { return nil }
+            guard try JSONDecoder().decode(Listed.self, from: data).isListed else { return nil }
             return try JSONDecoder().decode(Self.self, from: data)
         } catch let error as DecodingError {
             throw AssistantConnectorsReadError(message: "the list is not in the expected shape: \(error.detail)")
         }
     }
 
-    private struct Listed: Decodable { let listed: Bool }
+    /// `listed`; from an older CLI without it, a non-zero `updated_at`.
+    private struct Listed: Decodable {
+        let isListed: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case listed
+            case updatedAt = "updated_at"
+        }
+
+        /// Go's zero `time.Time`, as an older CLI printed "no file yet".
+        private static let goZeroTime = "0001-01-01T00:00:00Z"
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if c.contains(.listed) {
+                isListed = try c.decode(Bool.self, forKey: .listed)
+            } else {
+                isListed = try c.decodeIfPresent(String.self, forKey: .updatedAt).map { $0 != Self.goZeroTime } ?? false
+            }
+        }
+    }
 }
 
 /// What the connectors section reads is there but can't be used; the

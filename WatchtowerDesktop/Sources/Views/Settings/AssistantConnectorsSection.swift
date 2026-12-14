@@ -4,16 +4,15 @@ import WatchtowerCore
 /// Settings → Profile → assistant connectors (#737): the account's
 /// connectors the main chat can use and the owner's switches. State lives in
 /// `AppState.assistantConnectors`; its text is the registry row's
-/// (`model.copy`); this view only shows it.
+/// (`model.copy`, read by the caller at render); this view only shows it.
 struct AssistantConnectorsSection: View {
     let model: AssistantConnectorsModel
+    let copy: AssistantConnectorsCopy
     /// The organization's policy turns the connectors off (#608): the
     /// switches show off and are locked; the owner's stored choice is kept.
     var lockedOff = false
 
     private static let refreshInterval: Duration = .seconds(5)
-
-    private var copy: AssistantConnectorsCopy { model.copy }
 
     var body: some View {
         Section {

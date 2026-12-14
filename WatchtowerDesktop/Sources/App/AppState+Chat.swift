@@ -75,13 +75,13 @@ extension AppState {
         return ConnectorCallProposal.sessionHolds(action, runningTurnID: running)
     }
 
-    /// The assistant connectors of the harness that has them (nil: none,
-    /// so no section); the list is asked of the CLI for the open database. A
-    /// written switch retires the main chat's idle sessions so the next turn
-    /// starts with it. Embedded chats get none of these tools.
-    func makeAssistantConnectors() -> AssistantConnectorsModel? {
-        guard let copy = AssistantConnectorsCopy.current() else { return nil }
-        let model = AssistantConnectorsModel(copy: copy) { [weak self] in
+    /// The assistant connectors of the harness that has them (its copy is
+    /// the registry's at each read; none: no section); the list is asked of
+    /// the CLI for the open database. A written switch retires the main
+    /// chat's idle sessions so the next turn starts with it. Embedded chats
+    /// get none of these tools.
+    func makeAssistantConnectors() -> AssistantConnectorsModel {
+        let model = AssistantConnectorsModel { [weak self] in
             self?.databaseManager?.dbPool.path
         }
         // The engine reads the list when it starts a session: every warm one

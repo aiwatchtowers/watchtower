@@ -64,6 +64,17 @@ final class AssistantConnectorsListTests: XCTestCase {
                        "everything is on by default (ask #236)")
     }
 
+    /// An older CLI on PATH prints no `listed`: a non-zero updated_at is a
+    /// written list, Go's zero time is none yet.
+    func testListedAbsentReadsTheStamp() throws {
+        let older = Data((#"{"agent":"a","updated_at":"0001-01-01T00:00:00Z","available":false,"#
+            + #""unavailable_reason":"","servers":[]}"#).utf8)
+        XCTAssertNil(try AssistantConnectorsList.decode(older))
+        let written = Data((#"{"agent":"a","updated_at":"2026-10-17T09:30:00Z","available":true,"#
+            + #""servers":[{"name":"Acme","status":"connected"}]}"#).utf8)
+        XCTAssertEqual(try AssistantConnectorsList.decode(written)?.servers.map(\.name), ["Acme"])
+    }
+
     /// An answer that can't be decoded is a third state, never "no list".
     func testUndecodableListThrowsAndTheModelReportsIt() async throws {
         let bad = Data("{\"servers\": [".utf8)
@@ -201,6 +212,37 @@ final class AssistantConnectorsListTests: XCTestCase {
         XCTAssertEqual(copy.switchesError, "Couldn't read the claude.ai switches")
         XCTAssertEqual(copy.configKey, "ai.claude_ai")
         XCTAssertEqual(copy.serverPrefix, "claude.ai ")
+    }
+
+    /// Every key of the row's copy is required, and a config key that is
+    /// empty or has an empty part is refused: the row then has no connectors
+    /// copy (no section), never a read or a write at the YAML root.
+    func testCopyDecodesStrictly() throws {
+        let full: [String: Any] = [
+            "title": "t", "footer": "f", "empty": "e", "off": "o", "connect_label": "c",
+            "connect_url": "https://example.com", "list_error": "l", "switches_error": "s",
+            "config_key": "ai.x", "server_prefix": "x "
+        ]
+        func decode(_ body: [String: Any]) -> AssistantConnectorsCopy? {
+            try? JSONDecoder().decode(AssistantConnectorsCopy.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+        XCTAssertEqual(decode(full)?.configKey, "ai.x")
+        for key in full.keys {
+            var body = full
+            body[key] = nil
+            XCTAssertNil(decode(body), "without \(key)")
+        }
+        for bad in ["", "ai..x", ".ai", "ai."] {
+            var body = full
+            body["config_key"] = bad
+            XCTAssertNil(decode(body), "config_key \(bad)")
+        }
+        func row(_ connectors: [String: Any]) throws -> AgentRow {
+            let json: [String: Any] = ["id": "x", "caps": ["assistant_connectors": true], "connectors": connectors]
+            return try JSONDecoder().decode(AgentRow.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        XCTAssertNotNil(try row(full).connectors)
+        XCTAssertNil(try row(["title": "t"]).connectors, "a partial copy is no copy")
     }
 
     /// No harness with assistant connectors: no copy, so no section.
