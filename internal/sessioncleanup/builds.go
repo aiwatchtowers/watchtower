@@ -308,11 +308,15 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 // when they cannot be read before a batch. A real occupant is a keep, not
 // an error, and never gets here. A switch to leave (errSettingChanged, an
 // automatic apply only) stops any apply the same way (#2987 spec §4.2): the
-// rest is not attempted and the next pass runs under the new setting.
+// rest is not attempted and the next pass runs under the new setting; so
+// do settings that cannot be read (errSettingsUnreadable, F6).
 func (a *applier) haltOnLiveUnreadable(err error) {
 	// The repository pass only (R4-4): a session-end or owner apply keeps
 	// recording the BuildError and goes on, as before.
-	stop := a.req.repoPass && errors.Is(err, errLiveUnreadable) || errors.Is(err, errSettingChanged)
+	// Settings that cannot be read stop an automatic apply too (F6:
+	// nothing more is removed or pruned; the next pass retries).
+	stop := a.req.repoPass && errors.Is(err, errLiveUnreadable) || errors.Is(err, errSettingChanged) ||
+		a.req.keepWorktrees && errors.Is(err, errSettingsUnreadable)
 	if stop && a.halt == nil {
 		a.halt = err
 	}

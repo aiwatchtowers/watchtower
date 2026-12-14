@@ -120,8 +120,18 @@ type Request struct {
 	// repoWorkbenches, in the repository pass, are every workbench whose
 	// live folders are in the repository: a worktree no session recorded
 	// follows the strictest of their modes and the union of their cache
-	// lists (#2987 D12). nil = the request's workbench alone.
+	// lists (#2987 D12). nil = the request's workbench alone (the
+	// owner's sweep adds the workbenches of the repository's recorded
+	// worktrees, loadSettings).
 	repoWorkbenches []int64
+	// repoIncomplete: discovery could not read every workbench, so
+	// repoWorkbenches may miss one; a worktree or branch that follows the
+	// repository's workbenches is left alone (mode leave, fail closed).
+	repoIncomplete bool
+	// settingsRoots are worktree roots, listed no more, whose settings a
+	// re-check must read too: the worktrees this apply removed, whose
+	// branches follow them (branchMode).
+	settingsRoots []string
 	// liveNow, when set, re-reads the session host's live runs for every
 	// re-check (applier.fresh): a session the host started since
 	// LiveSessions was read counts. An error fails the re-check. The
@@ -228,6 +238,15 @@ type builder struct {
 	// removedRoots, in a branch's re-check, are the worktrees of the apply
 	// by their branch: a branch whose worktree went follows its mode.
 	removedRoots map[string]string
+	// settingsOwners, in a sweep, are the sessions of every workbench that
+	// recorded each root (resolved): rootOwners in the repository pass,
+	// read across workbenches in the owner's sweep, whose rootOwners are
+	// its own workbench's alone.
+	settingsOwners map[string][]int64
+	// sweepBenches, in the owner's sweep, are the repository's workbenches
+	// as far as it can tell: its own and those of the sessions that
+	// recorded a listed worktree.
+	sweepBenches []int64
 }
 
 // cacheSet is the cache set worktree w follows (spec §3.1–§3.2).
@@ -249,11 +268,14 @@ func (b *builder) settingsOf(w worktree) (db.WorktreeCleanupMode, CacheSet) {
 	if !b.req.Sweep {
 		return effectiveMode(b.settings.Mode), cacheSetOf(b.settings)
 	}
-	ids := b.settingsIDs(w.Root)
+	ids, viaRepo := b.settingsIDs(w.Root)
 	if len(ids) == 0 {
 		return db.CleanupRemoveMerged, CacheSet{}
 	}
 	mode := db.CleanupRemoveMerged
+	if viaRepo && b.req.repoIncomplete {
+		mode = db.CleanupLeave // a workbench of the repository may be missing
+	}
 	var all []db.WorktreeCleanupSettings
 	for _, id := range ids {
 		s, ok := b.wbSettings[id]
@@ -270,16 +292,21 @@ func (b *builder) settingsOf(w worktree) (db.WorktreeCleanupMode, CacheSet) {
 }
 
 // settingsIDs are the workbench ids whose settings root follows in a sweep
-// (settingsOf), each once.
-func (b *builder) settingsIDs(root string) []int64 {
+// (settingsOf), each once, and whether the repository's workbenches are
+// among them.
+func (b *builder) settingsIDs(root string) ([]int64, bool) {
 	var ids []int64
 	add := func(id int64) {
 		if id != 0 && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
-	unknown := len(b.rootOwners[root]) == 0
-	for _, sid := range b.rootOwners[root] {
+	owners := b.settingsOwners
+	if owners == nil {
+		owners = b.rootOwners
+	}
+	unknown := len(owners[root]) == 0
+	for _, sid := range owners[root] {
 		a, ok := b.activity[sid]
 		if !ok || b.goneWorkbenches[a.WorkbenchID] {
 			unknown = true // its row or its workbench is gone: not known
@@ -287,12 +314,13 @@ func (b *builder) settingsIDs(root string) []int64 {
 		}
 		add(a.WorkbenchID)
 	}
-	if unknown || len(ids) == 0 {
+	viaRepo := unknown || len(ids) == 0
+	if viaRepo {
 		for _, id := range b.repoWorkbenchIDs() {
 			add(id)
 		}
 	}
-	return ids
+	return ids, viaRepo
 }
 
 // repoWorkbenchIDs are the workbenches of the repository (repoWorkbenches),
@@ -300,6 +328,9 @@ func (b *builder) settingsIDs(root string) []int64 {
 func (b *builder) repoWorkbenchIDs() []int64 {
 	if len(b.req.repoWorkbenches) > 0 {
 		return b.req.repoWorkbenches
+	}
+	if len(b.sweepBenches) > 0 {
+		return b.sweepBenches
 	}
 	if b.req.WorkbenchID != 0 {
 		return []int64{b.req.WorkbenchID}
@@ -322,23 +353,80 @@ func (b *builder) loadSettings(ctx context.Context) error {
 	for _, w := range b.repo.worktrees {
 		roots = append(roots, w.Root)
 	}
+	for _, r := range b.req.settingsRoots {
+		roots = append(roots, resolvePath(r))
+	}
+	if err := b.loadSweepOwners(ctx, roots); err != nil {
+		return err
+	}
 	for _, root := range roots {
-		for _, id := range b.settingsIDs(root) {
+		ids, _ := b.settingsIDs(root)
+		for _, id := range ids {
 			if _, ok := b.wbSettings[id]; ok {
 				continue
 			}
 			s, err := b.deps.DB.WorktreeCleanup(ctx, id)
-			if errors.Is(err, db.ErrWorkbenchNotFound) && !slices.Contains(b.repoWorkbenchIDs(), id) {
+			if errors.Is(err, db.ErrWorkbenchNotFound) && id != b.req.WorkbenchID &&
+				!slices.Contains(b.req.repoWorkbenches, id) {
 				b.goneWorkbenches[id] = true
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("reading workbench %d worktree cleanup settings: %w", id, err)
+				return settingsReadError(id, err)
 			}
 			b.wbSettings[id] = s
 		}
 	}
+	// A workbench deleted since its session ran is none of the repository's.
+	b.sweepBenches = slices.DeleteFunc(b.sweepBenches, func(id int64) bool { return b.goneWorkbenches[id] })
 	return nil
+}
+
+// loadSweepOwners, in the owner's sweep (its rootOwners are its own
+// workbench's sessions only), reads the sessions of every workbench that
+// recorded each root, and takes the repository's workbenches as its own
+// and those of the sessions that recorded a listed worktree (D12; a
+// workbench of the repository no session of which recorded one is not
+// seen). The repository pass reads the owners across workbenches already.
+func (b *builder) loadSweepOwners(ctx context.Context, roots []string) error {
+	if b.req.allOwners {
+		return nil
+	}
+	owners, err := b.deps.DB.SessionWorktreeOwners(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the session worktree owners: %w", err)
+	}
+	b.settingsOwners = map[string][]int64{}
+	for root, ids := range owners {
+		key := resolvePath(root)
+		for _, id := range ids {
+			if !slices.Contains(b.settingsOwners[key], id) {
+				b.settingsOwners[key] = append(b.settingsOwners[key], id)
+			}
+		}
+	}
+	b.sweepBenches = nil
+	if b.req.WorkbenchID != 0 {
+		b.sweepBenches = append(b.sweepBenches, b.req.WorkbenchID)
+	}
+	for _, root := range roots {
+		for _, sid := range b.settingsOwners[root] {
+			if wb := b.activity[sid].WorkbenchID; wb != 0 && !slices.Contains(b.sweepBenches, wb) {
+				b.sweepBenches = append(b.sweepBenches, wb)
+			}
+		}
+	}
+	return nil
+}
+
+// errSettingsUnreadable: a workbench's worktree cleanup settings could not
+// be read. The evaluation fails (F6/F7), and a prune's re-check that meets
+// it stops an automatic apply (haltPrune).
+var errSettingsUnreadable = errors.New("could not be read")
+
+// settingsReadError is the failed read of workbench id's settings.
+func settingsReadError(id int64, err error) error {
+	return fmt.Errorf("workbench %d worktree cleanup settings %w: %w", id, errSettingsUnreadable, err)
 }
 
 // effectiveMode is a stored mode as the engine obeys it: none (a
@@ -548,7 +636,7 @@ func (b *builder) loadFacts(ctx context.Context) error {
 	// off kind).
 	if b.req.WorkbenchID != 0 {
 		if b.settings, err = b.deps.DB.WorktreeCleanup(ctx, b.req.WorkbenchID); err != nil {
-			return fmt.Errorf("reading workbench %d worktree cleanup settings: %w", b.req.WorkbenchID, err)
+			return settingsReadError(b.req.WorkbenchID, err)
 		}
 	}
 	if b.req.Sweep {

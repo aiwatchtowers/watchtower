@@ -292,6 +292,31 @@ func TestProj18_UnownedWorktreeUsesTheUnionOfLists(t *testing.T) {
 			}
 		})
 	}
+	// A folder one workbench added is a cache in a worktree that follows
+	// both (fix round 1).
+	t.Run("added on one", func(t *testing.T) {
+		t.Parallel()
+		a := newRepoPassFixture(t)
+		a.store.folders[otherWorkbench] = a.repo
+		a.benches = []int64{testWorkbench, otherWorkbench}
+		root := a.claudeWorktree("agent-1", "worktree-agent-1")
+		a.commit(root, ".gitignore", "dist/\n")
+		a.commit(root, "agent-1.txt", "work\n")
+		gitIn(t, root, "push", "-q", "origin", "worktree-agent-1")
+		gitIn(t, a.repo, "merge", "-q", "--no-ff", "-m", "merge worktree-agent-1", "worktree-agent-1")
+		gitIn(t, a.repo, "push", "-q", "origin", "main")
+		dist := filepath.Join(root, "dist")
+		writeFile(t, filepath.Join(dist, "app.js"), "js\n")
+		a.setMode(testWorkbench, db.CleanupCachesOnly)
+		a.setMode(otherWorkbench, db.CleanupCachesOnly)
+		a.store.cleanupRowsOf = map[int64][]db.CacheFolderRow{testWorkbench: {addedRow("dist")}}
+		if res, err := a.run(time.Now()); err != nil || res.RepoFailed != 0 {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+		if !a.listsWorktree(root) || exists(dist) || len(trashIn(t, root)) > 0 {
+			t.Fatalf("worktree %v, dist kept %v", a.listsWorktree(root), exists(dist))
+		}
+	})
 }
 
 // TestProj18_OwnersInTwoWorkbenchesTakeTheStrictest (§3.5): a worktree
@@ -401,23 +426,51 @@ func TestProj18_ModeChangedMidApplyStopsTheNextStep(t *testing.T) {
 	if err := json.Unmarshal([]byte(a.results.body), &saved); err != nil {
 		t.Fatal(err)
 	}
-	stopped := false
-	for _, it := range saved.Items {
-		if it.Done || it.Action == ActionRemove {
-			continue
-		}
-		if it.Reason == ReasonCheckFailed && it.Detail == errSettingChanged.Error() {
-			stopped = true
+	// The apply halted there: everything after the stopped item that did
+	// not run is not_attempted (fix round 1, M1).
+	stopped, after := -1, 0
+	for i, it := range saved.Items {
+		switch {
+		case it.Done || it.Action == ActionRemove:
+		case stopped < 0 && it.Reason == ReasonCheckFailed && it.Detail == errSettingChanged.Error():
+			stopped = i
+		case stopped >= 0 && it.Kind == KindBranch:
+			if it.Reason != ReasonNotAttempted {
+				t.Fatalf("item %+v after the stop ran", it)
+			}
+			after++
 		}
 	}
-	if !stopped {
-		t.Fatalf("no item stopped on the setting change: %s", a.results.body)
+	if stopped < 0 || after == 0 {
+		t.Fatalf("stopped at %d, %d items not attempted after: %s", stopped, after, a.results.body)
 	}
+}
+
+// unpushedBuildIn is a second kept worktree of the session (unpushed work)
+// with one SwiftPM build.
+func (a *autoFixture) unpushedBuildIn(name, branch string) string {
+	a.t.Helper()
+	root := a.worktree(name, branch)
+	a.commit(root, ".gitignore", ".build/\n")
+	a.record(root, branch)
+	return swiftBuild(a.t, filepath.Join(root, ".build"))
+}
+
+// prunedCount is how many of builds went.
+func prunedCount(builds []string) int {
+	n := 0
+	for _, b := range builds {
+		if !exists(b) {
+			n++
+		}
+	}
+	return n
 }
 
 // TestProj18_ModeChangedMidApplyStopsTheNextPrune (F6): leave set while a
 // build is moved aside keeps the worktree's next build, with the change as
-// its build error; caches_only set instead lets both go.
+// its build error, and the apply halts: the other worktree's build stays
+// too; caches_only set instead lets every build go.
 func TestProj18_ModeChangedMidApplyStopsTheNextPrune(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -428,6 +481,7 @@ func TestProj18_ModeChangedMidApplyStopsTheNextPrune(t *testing.T) {
 			t.Parallel()
 			a := newAutoFixture(t)
 			root, builds := a.unpushedWithBuild()
+			other := a.unpushedBuildIn("wt-2", "feat/y")
 			now := time.Now()
 			a.quietSession(now.Add(-30 * time.Hour))
 			g := &flipOnGit{match: lsFilesOfABuild, flip: func() { a.setMode(testWorkbench, tc.mode) }}
@@ -451,7 +505,54 @@ func TestProj18_ModeChangedMidApplyStopsTheNextPrune(t *testing.T) {
 			if wantErr := tc.wantKept > 0; strings.Contains(it.BuildError, errSettingChanged.Error()) != wantErr {
 				t.Fatalf("build error %q", it.BuildError)
 			}
+			// Halted (M1): under leave exactly the one build moved aside
+			// before the switch went, in either worktree.
+			all := append(slices.Clone(builds), other)
+			if want := len(all) - tc.wantKept; tc.wantKept > 0 && prunedCount(all) != 1 || tc.wantKept == 0 && prunedCount(all) != want {
+				t.Fatalf("%d of %d builds went", prunedCount(all), len(all))
+			}
 		})
+	}
+}
+
+// TestProj18_SettingsUnreadableMidPruneHalts (F6, fix round 1 C4): the
+// settings cannot be read on one prune re-check; that build stays with the
+// failure as its build error, and the apply halts: no later build goes,
+// although a later read would succeed.
+func TestProj18_SettingsUnreadableMidPruneHalts(t *testing.T) {
+	t.Parallel()
+	a := newAutoFixture(t)
+	root, builds := a.unpushedWithBuild()
+	other := a.unpushedBuildIn("wt-2", "feat/y")
+	now := time.Now()
+	a.quietSession(now.Add(-30 * time.Hour))
+	failNext := false
+	a.store.onCleanupRead = func(_ int, s *fakeStore) {
+		s.cleanupErr = nil
+		if failNext {
+			failNext, s.cleanupErr = false, errors.New("database is locked")
+		}
+	}
+	g := &flipOnGit{match: lsFilesOfABuild, flip: func() { failNext = true }}
+	a.git = g
+	if _, err := a.run(now); err != nil {
+		t.Fatal(err)
+	}
+	if !g.done {
+		t.Fatal("no build reached ls-files")
+	}
+	all := append(slices.Clone(builds), other)
+	if n := prunedCount(all); n != 1 {
+		t.Fatalf("%d of %d builds went, want only the one before the failure", n, len(all))
+	}
+	broken := 0
+	for _, key := range []string{"worktree:" + root, "worktree:" + filepath.Dir(other)} {
+		if strings.Contains(savedItem(t, a, key).BuildError, errSettingsUnreadable.Error()) {
+			broken++
+		}
+	}
+	if broken != 1 {
+		t.Fatalf("%d items carry the settings failure, want 1: %s", broken, a.results.body)
 	}
 }
 
@@ -546,5 +647,91 @@ func TestLeftWork_CleanupSettingIsRetried(t *testing.T) {
 	}
 	if !leftWork(string(body)) {
 		t.Fatal("a cleanup_setting keep counts as settled")
+	}
+}
+
+// TestProj18_SweepJudgesAWorktreeByItsOwnersWorkbench (§3.1, D12, fix
+// round 1 I1): two workbenches share the repository; a session of the
+// other one owns a worktree whose ignored node_modules that workbench
+// switched off. The owner's sweep of this workbench keeps it for its
+// ignored files instead of offering it under this workbench's list.
+func TestProj18_SweepJudgesAWorktreeByItsOwnersWorkbench(t *testing.T) {
+	t.Parallel()
+	f, root := ignoredFixture(t)
+	writeFile(t, filepath.Join(root, "node_modules", "pkg", "index.js"), "js\n")
+	wantItem(t, f.plan(Request{Sweep: true}), "worktree:"+root, ActionRemove, "")
+
+	f.store.ledgerOwners = map[string][]int64{root: {41}}
+	f.store.activity = append(f.store.activity, SessionActivity{ID: 41, WorkbenchID: otherWorkbench,
+		Title: "owner", Finished: true, LastActive: time.Now().Add(-30 * 24 * time.Hour)})
+	f.store.cleanupRowsOf = map[int64][]db.CacheFolderRow{otherWorkbench: {offRow("node_modules")}}
+	wantItem(t, f.plan(Request{Sweep: true}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+}
+
+// TestProj18_SweepUnownedWorktreeFollowsTheOwnersWorkbenches (D12, fix
+// round 1 I1): a worktree no session recorded follows every workbench the
+// sweep sees in the repository — its own and those of the sessions that
+// recorded another worktree of it: a kind both switched off is an ignored
+// file.
+func TestProj18_SweepUnownedWorktreeFollowsTheOwnersWorkbenches(t *testing.T) {
+	t.Parallel()
+	f, root := ignoredFixture(t)
+	writeFile(t, filepath.Join(root, "node_modules", "pkg", "index.js"), "js\n")
+	other := f.worktree("wt-2", "feat/y")
+	f.store.ledgerOwners = map[string][]int64{other: {41}}
+	f.store.activity = append(f.store.activity, SessionActivity{ID: 41, WorkbenchID: otherWorkbench,
+		Title: "owner", Finished: true, LastActive: time.Now().Add(-30 * 24 * time.Hour)})
+	f.store.cleanupRowsOf = map[int64][]db.CacheFolderRow{testWorkbench: {offRow("node_modules")}}
+	// Off in this workbench alone: the union keeps it a cache.
+	wantItem(t, f.plan(Request{Sweep: true}), "worktree:"+root, ActionRemove, "")
+	f.store.cleanupRowsOf[otherWorkbench] = []db.CacheFolderRow{offRow("node_modules")}
+	wantItem(t, f.plan(Request{Sweep: true}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+}
+
+// TestProj18_IncompleteDiscoveryLeavesTheRepositoryAlone (fix round 1 C2):
+// the other workbench's folders cannot be read, so the repository's list of
+// workbenches may miss one (here a leave one); an unowned worktree, which
+// follows them all, stays, while one owned by this workbench's session
+// still goes. The failure is counted.
+func TestProj18_IncompleteDiscoveryLeavesTheRepositoryAlone(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	a.store.folders[otherWorkbench] = a.repo
+	a.benches = []int64{testWorkbench, otherWorkbench}
+	owned := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	unowned := a.mergedClaudeWork("agent-2", "worktree-agent-2")
+	a.ownedBy(owned, 41, testWorkbench)
+	a.setMode(otherWorkbench, db.CleanupLeave)
+	a.store.benchErrOf = map[int64]error{otherWorkbench: errors.New("database is locked")}
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoFailed != 1 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !a.listsWorktree(unowned) || !a.branchExists("worktree-agent-2") {
+		t.Fatal("the unowned worktree went with a workbench of the repository unread")
+	}
+	if !a.gone(owned) || a.branchExists("worktree-agent-1") {
+		t.Fatal("the owned worktree stayed")
+	}
+}
+
+// TestProj18_RemovedWorktreesBranchFollowsItsOwnerWorkbench (fix round 1
+// C3): the repository pass removes a worktree a session of a workbench with
+// no folder in the repository owns; its branch's re-check reads that
+// workbench's settings too, so the branch goes as well instead of falling
+// back to leave.
+func TestProj18_RemovedWorktreesBranchFollowsItsOwnerWorkbench(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.mergedClaudeWork("agent-1", "worktree-agent-1")
+	a.ownedBy(root, 41, 99)
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoFailed != 0 || res.Failed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !a.gone(root) || a.branchExists("worktree-agent-1") {
+		t.Fatalf("worktree gone %v, branch left %v", a.gone(root), a.branchExists("worktree-agent-1"))
 	}
 }

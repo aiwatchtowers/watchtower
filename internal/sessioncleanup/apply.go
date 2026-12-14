@@ -635,6 +635,15 @@ func (a *applier) fresh(ctx context.Context) (*builder, error) {
 		return nil, fmt.Errorf("re-checking: %w", err)
 	}
 	r := a.req
+	// A worktree this apply removed is listed no more, but its branch
+	// follows its owner's mode (branchMode): that owner's settings are read
+	// too, or the branch would fall back to leave (#2987 fix round 1).
+	r.settingsRoots = nil
+	for _, w := range a.items {
+		if w.Kind == KindWorktree {
+			r.settingsRoots = append(r.settingsRoots, strings.TrimPrefix(w.Key, "worktree:"))
+		}
+	}
 	if r.liveNow != nil {
 		live, err := r.liveNow(ctx)
 		if err != nil {

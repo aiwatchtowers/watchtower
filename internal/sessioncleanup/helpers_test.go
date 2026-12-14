@@ -200,8 +200,9 @@ type fakeStore struct {
 	// bench is the workbench's live folders (BenchFolders), home first;
 	// nil = its home folder alone.
 	bench []string
-	// benchErr fails BenchFolders.
+	// benchErr fails BenchFolders; benchErrOf fails it for one workbench.
 	benchErr   error
+	benchErrOf map[int64]error
 	activity   []SessionActivity
 	rootOwners map[string][]int64
 	// ledgerOwners are the owners of every workbench's ledger
@@ -324,6 +325,9 @@ func (s *fakeStore) WorkbenchFolders(context.Context) ([]string, error) {
 func (s *fakeStore) BenchFolders(_ context.Context, id int64) ([]string, error) {
 	if s.benchErr != nil {
 		return nil, s.benchErr
+	}
+	if err := s.benchErrOf[id]; err != nil {
+		return nil, err
 	}
 	if s.bench == nil {
 		return []string{s.folders[id]}, nil

@@ -56,6 +56,10 @@ type passRepo struct {
 	// follows all of them (Request.repoWorkbenches, #2987 D12).
 	folder       string
 	workbenchIDs []int64
+	// incomplete: a workbench's folders, or a folder's repository, could
+	// not be read at discovery, so workbenchIDs may miss one of this
+	// repository (Request.repoIncomplete).
+	incomplete bool
 	// id is the common dir's directory as Stat saw it at discovery: every
 	// hold of the lock checks the repository is still that one (#2414 fix
 	// round 4).
@@ -189,6 +193,7 @@ func passFailure(items []Item) string {
 func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) []passRepo {
 	var repos []passRepo
 	seen := map[string]int{} // key → its index in repos, -1 = left out
+	incomplete := false      // a workbench may be missing from some repository's list
 	for _, wb := range wbs {
 		folders, err := ad.Deps.DB.BenchFolders(ctx, wb)
 		if ctx.Err() != nil {
@@ -196,6 +201,7 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 		}
 		if err != nil {
 			out.RepoFailed++
+			incomplete = true
 			ad.logf("session cleanup: workbench %d: reading its folders: %v", wb, err)
 			continue
 		}
@@ -210,6 +216,7 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 				folder := resolvePath(f)
 				if note, ok := unlocked[folder]; ok && unsweptNote(folder) == "" {
 					out.RepoFailed++
+					incomplete = true
 					ad.logf("session cleanup: workbench %d: %s", wb, note)
 				}
 				continue
@@ -230,6 +237,11 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 			seen[keys[0]] = len(repos)
 			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchIDs: []int64{wb}, id: id})
 		}
+	}
+	// Which repository a failed workbench or folder belongs to is unknown:
+	// every one is marked (fail closed, #2987).
+	for i := range repos {
+		repos[i].incomplete = incomplete
 	}
 	return repos
 }
@@ -290,7 +302,7 @@ func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st 
 	ctx = withBackgroundWrites(ctx, rp.key)
 	d := ad.tryingDeps()
 	r := Request{Sweep: true, WorkbenchID: rp.workbenchIDs[0], repoWorkbenches: rp.workbenchIDs,
-		keepWorktrees: true, LiveSessions: live, NoSize: true, NoTerminate: true,
+		repoIncomplete: rp.incomplete, keepWorktrees: true, LiveSessions: live, NoSize: true, NoTerminate: true,
 		PruneBuilds: true, repoPass: true, folder: rp.folder, allOwners: true, liveNow: ad.liveIDs,
 		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key},
 			keyID: map[string]os.FileInfo{rp.key: rp.id}},
