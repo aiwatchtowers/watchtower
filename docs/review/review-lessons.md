@@ -3800,3 +3800,12 @@ Entry format:
 - rule-gap (candidate, dim 6/9): *a context_type that newly takes files checks every delete path of that context (Go triggers, `*.ClearTx`, Swift deletes) for `RemoveConversationFiles`, and every `AFTER INSERT ON chat_attachments` trigger (media describe) for whether its output has a reader in that context.*
 - rule-gap (candidate, dim 6): *a composer whose Send enables on files alone is checked against every downstream blank-text guard (engine `send`, hub handler) on that surface.*
 - outcome: TBD
+
+## 2026-12-14 — wt/3056-send-to-session-not-running-list (927c67aaa + uncommitted doc/errno fixes: darwin `sessionhost.DefaultSocket` reads its folder as `NSTemporaryDirectory()` does, $TMPDIR → confstr(_CS_DARWIN_USER_TEMP_DIR) → os.TempDir(); 7 files +133/−3; panel: prosecutor (5) + codex (2); pr-review-toolkit unavailable; judge verified by reading plus `go test ./internal/sessionhost -run 'TestSocketTempDir|TestDefaultSocket'` and `go vet`) — verdict: approve
+
+- contested: codex C1 (a live /tmp host is stranded on upgrade, PROJ-20). The orchestrator's rejection rested on "no LaunchAgent exists", which is false: `watchtower service install` writes `~/Library/LaunchAgents/<label>.plist` (`internal/service/launchd.go`) whose EnvironmentVariables carry PATH only. Whether C1 bites therefore turns on whether launchd gives a user agent TMPDIR, which could not be settled by reading. Sent to Needs human, not blocking: the Desktop path, the main path, is unaffected either way. [8]
+- false-positive: prosecutor F5 (the TMPDIR pin in TestDefaultSocket weakens it). The pin keeps its exact-path assertion valid without TMPDIR, and the new darwin test covers the unset branch. [7]
+- miss: none of the lanes noted that the F3 errno fix has no reader. `socketTempDir` drops `user()`'s error, so the richer message never reaches a log, and a confstr failure silently brings #3056 back. [9]
+- weak-dimension: 8. A "who else starts this process, with what env" sweep (the app, a terminal, a LaunchAgent, a hosted session) was argued from memory instead of grepping for `LaunchAgents`.
+- rule-gap (candidate, dim 8): *a fix keyed on an environment variable lists every launcher of the affected processes (Desktop spawn, terminal, `service install` LaunchAgent/systemd unit, hosted-session env) and says what each one passes. A disposition that says "no launcher X exists" cites the grep.*
+- outcome: TBD
