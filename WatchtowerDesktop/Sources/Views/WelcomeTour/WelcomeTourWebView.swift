@@ -22,15 +22,11 @@ private let welcomeTourLog = Logger(subsystem: Constants.bundleID, category: "we
 /// `data` is read once, when the view is made. `mode` goes to the page
 /// through `WT.setMode`, except a mode the page reported itself. Once the
 /// page is ready the web view takes the keyboard through `keyboard`, so Esc
-/// and the arrow keys reach the page without a click. While not
-/// `interactive` (hidden, before ready) the page takes no click, scroll,
-/// mouse movement, cursor change or keyboard (`WelcomeTourPageWebView`);
-/// its `ready` makes it interactive before it takes the keyboard.
+/// and the arrow keys reach the page without a click.
 struct WelcomeTourWebView: NSViewRepresentable {
     let data: WelcomeTourInjected
     let mode: WelcomeTourMode
     var keyboard: WelcomeTourKeyboard?
-    var interactive = true
     let onMessage: @MainActor (WelcomeTourMessage) -> Void
 
     /// The message handler's name, the page's `window.webkit.messageHandlers.tour`.
@@ -40,23 +36,21 @@ struct WelcomeTourWebView: NSViewRepresentable {
         Coordinator(data: data, mode: mode, onMessage: onMessage)
     }
 
-    func makeNSView(context: Context) -> WelcomeTourPageWebView {
+    func makeNSView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
         let webView = Self.makeWebView(coordinator: coordinator)
-        webView.inert = !interactive
         coordinator.keyboard = keyboard
         coordinator.startTask = Task { await coordinator.start(rules: WelcomeTourRules.list) }
         return webView
     }
 
-    func updateNSView(_ webView: WelcomeTourPageWebView, context: Context) {
-        webView.inert = !interactive
+    func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onMessage = onMessage
         context.coordinator.keyboard = keyboard
         context.coordinator.update(mode: mode)
     }
 
-    static func dismantleNSView(_ webView: WelcomeTourPageWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.startTask?.cancel()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
@@ -77,7 +71,7 @@ struct WelcomeTourWebView: NSViewRepresentable {
 
     /// A web view with the whole configuration but the rule list (`load`
     /// installs it), driven by `coordinator`; nothing is loaded yet.
-    static func makeWebView(coordinator: Coordinator) -> WelcomeTourPageWebView {
+    static func makeWebView(coordinator: Coordinator) -> WKWebView {
         let config = WKWebViewConfiguration()
         if let failure = SandboxedHTMLView.lockDown(config.preferences) {
             welcomeTourLog.error("WebRTC stays on in the preferences (\(failure, privacy: .public)); the page script removes it")
@@ -94,7 +88,7 @@ struct WelcomeTourWebView: NSViewRepresentable {
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         config.userContentController.add(coordinator, name: handlerName)
-        let webView = WelcomeTourPageWebView(frame: .zero, configuration: config)
+        let webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsLinkPreview = false
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
@@ -196,34 +190,13 @@ struct WelcomeTourWebView: NSViewRepresentable {
                 welcomeTourLog.error("Welcome tour posted a message the app does not take")
                 return
             }
-            if case .ready = parsed, let hold = Self.readyHold {
-                Task { @MainActor [weak self] in
-                    await hold()
-                    self?.deliver(parsed)
-                }
-                return
-            }
-            deliver(parsed)
-        }
-
-        /// Test seam, nil in the app: awaited before the page's `ready` is
-        /// acted on, so a test can look at the screen while the page is
-        /// loaded but has not yet answered.
-        static var readyHold: (@MainActor () async -> Void)?
-
-        private func deliver(_ parsed: WelcomeTourMessage) {
             switch parsed {
             case .ready:
                 shown = .explore
                 if requested != .explore { setPageMode(requested) }
-                // Interactive before the take: an inert page refuses the
-                // keyboard. The screen's next update agrees (phase ready).
-                (webView as? WelcomeTourPageWebView)?.inert = false
                 if let webView, let window = webView.window { keyboard?.take(in: window, for: webView) }
             case let .mode(mode):
                 shown = mode
-            case let .error(text):
-                welcomeTourLog.error("Welcome tour page reported an error: \(text, privacy: .public)")
             default:
                 break
             }
@@ -284,49 +257,6 @@ struct WelcomeTourWebView: NSViewRepresentable {
         ) {
             completionHandler(nil)
         }
-    }
-}
-
-/// The tour's web view, which can go inert: hidden under the slow fallback
-/// the page still loads, but SwiftUI's opacity and hit-testing do not stop
-/// WebKit's own tracking areas, so mouse movement would still reach the
-/// page (hover states, cursor changes) through the fallback, nor keep Tab
-/// from landing in it.
-final class WelcomeTourPageWebView: WKWebView {
-    /// No click, scroll, mouse movement, cursor update or keyboard reaches
-    /// the page; it is out of the key-view loop.
-    var inert = false
-
-    override var acceptsFirstResponder: Bool {
-        inert ? false : super.acceptsFirstResponder
-    }
-
-    override var canBecomeKeyView: Bool {
-        inert ? false : super.canBecomeKeyView
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        inert ? false : super.becomeFirstResponder()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        inert ? nil : super.hitTest(point)
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        if !inert { super.mouseMoved(with: event) }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        if !inert { super.mouseEntered(with: event) }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if !inert { super.mouseExited(with: event) }
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        if !inert { super.cursorUpdate(with: event) }
     }
 }
 

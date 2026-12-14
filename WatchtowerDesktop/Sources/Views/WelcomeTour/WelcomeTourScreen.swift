@@ -6,8 +6,7 @@ import WatchtowerCore
 /// native toolbar — the title, the mode picker, **Don't show again** and
 /// **Start using Watchtower** — over the map page (`WelcomeTourWebView`),
 /// or over a native fallback when the page cannot show (its data does not
-/// load or it reports an error) or is not ready within 3 s — then the page
-/// goes on loading under the fallback and replaces it once ready. The toolbar
+/// load, it is not ready within 3 s, or it reports an error). The toolbar
 /// works whatever the page does. The tour takes the keyboard while it is up
 /// (`WelcomeTourKeyboard`): the page once ready, the screen itself before
 /// and in the fallback. Esc closes for this launch: natively, and through
@@ -35,7 +34,7 @@ struct WelcomeTourScreen: View {
         VStack(spacing: 0) {
             WelcomeTourToolbar(
                 mode: $model.mode,
-                modeEnabled: !model.showsFallback,
+                modeEnabled: model.phase != .failed,
                 onDontShowAgain: { appState.closeWelcomeTour(dontShowAgain: true) },
                 onStart: { appState.closeWelcomeTour(dontShowAgain: false) }
             )
@@ -52,29 +51,19 @@ struct WelcomeTourScreen: View {
         .onAppear(perform: load)
     }
 
-    /// The page stays mounted, hidden, under the fallback of a page that
-    /// missed its deadline (`.slow`), so a late `ready` still shows the map;
-    /// only a failure takes it down.
-    private var content: some View {
-        ZStack {
-            if model.phase != .failed, let page {
-                WelcomeTourWebView(
-                    data: page.injected, mode: model.mode, keyboard: keyboard, interactive: model.phase == .ready
-                ) { message in
-                    guard let module = model.handle(message) else { return }
-                    appState.openTourModule(module, in: page.modules)
-                }
-                // The page draws its dark map once ready; until then nothing
-                // white flashes in, and no click reaches it.
-                .opacity(model.phase == .ready ? 1 : 0)
-                .allowsHitTesting(model.phase == .ready)
-                .overlay {
-                    if model.phase == .loading { ProgressView().controlSize(.small) }
-                }
+    @ViewBuilder private var content: some View {
+        if model.phase == .failed {
+            WelcomeTourFallback { appState.closeWelcomeTour(dontShowAgain: false) }
+        } else if let page {
+            WelcomeTourWebView(data: page.injected, mode: model.mode, keyboard: keyboard) { message in
+                guard let module = model.handle(message) else { return }
+                appState.openTourModule(module, in: page.modules)
             }
-            if model.showsFallback {
-                WelcomeTourFallback { appState.closeWelcomeTour(dontShowAgain: false) }
-                    .background(Surface.window)
+            // The page draws its dark map once ready; until then nothing
+            // white flashes in.
+            .opacity(model.phase == .ready ? 1 : 0)
+            .overlay {
+                if model.phase == .loading { ProgressView().controlSize(.small) }
             }
         }
     }
