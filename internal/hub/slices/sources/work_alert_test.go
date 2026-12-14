@@ -57,6 +57,7 @@ type alertRig struct {
 	enabledAt time.Time
 	kr        *identity.Keyring
 	tr        *memfake.Fake
+	chatText  bool // the phone may read goal-chat text (WorkAlertConfig.ChatText)
 }
 
 func newAlertRig(t *testing.T) *alertRig {
@@ -118,6 +119,7 @@ func (r *alertRig) setLive(ids ...int64) {
 func (r *alertRig) source() slices.Source {
 	return WorkAlert(WorkAlertConfig{
 		DB: r.d, Store: r.st, Away: r.away, Now: r.clock,
+		ChatText: func() (bool, error) { return r.chatText, nil },
 		Live: func() Liveness {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -1095,6 +1097,7 @@ func TestWorkAlertGoalReachedFailedPushIsRetried(t *testing.T) {
 // message (replyID 0 = the reply's row is missing).
 func (r *alertRig) checkin(goal int64, at time.Time, text string) {
 	r.t.Helper()
+	r.chatText = true
 	conv := execID(r.t, r.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
 		db.WatchmanGoalContextType, strconv.FormatInt(goal, 10))
 	reply := execID(r.t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'assistant', ?, 1)`, conv, text)
@@ -1131,5 +1134,40 @@ func TestWorkAlert_CheckinWithoutItsReplyIsNoAlert(t *testing.T) {
 	execID(t, r.d, `DELETE FROM chat_messages`)
 	if got := r.keys(); len(got) != 0 {
 		t.Fatalf("alerts %v of a deleted chat", got)
+	}
+}
+
+// The report's text reaches the push only where the phone may read the goal
+// chat (the chat grant, chat on, MobileSync allowed); otherwise, with a
+// whitespace-only reply, or a Live Slack reply, the body is generic.
+func TestWorkAlert_CheckinBodyIsGatedLikeTheGoalChat(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, _ := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	r.checkin(target, r.clock(), "secret first line\nmore")
+	body := func() string {
+		t.Helper()
+		got := r.alerts()
+		if len(got) != 1 {
+			t.Fatalf("alerts %+v", got)
+		}
+		return got[0].Body
+	}
+	if b := body(); b != "secret first line" {
+		t.Fatalf("allowed: body %q", b)
+	}
+	r.chatText = false
+	if b := body(); b != checkinGenericBody {
+		t.Fatalf("gated: body %q", b)
+	}
+	r.chatText = true
+	execID(t, r.d, `UPDATE chat_messages SET text = ' ' || char(10) || '  '`)
+	if b := body(); b != checkinGenericBody {
+		t.Fatalf("blank reply: body %q", b)
+	}
+	execID(t, r.d, `UPDATE chat_messages SET text = 'live text'`)
+	execID(t, r.d, `UPDATE chat_conversations SET live_slack_since = (SELECT MIN(id) FROM chat_messages)`)
+	if b := body(); b != checkinGenericBody {
+		t.Fatalf("live slack reply: body %q", b)
 	}
 }
