@@ -586,10 +586,33 @@ final class TargetsViewModel {
         } != nil
     }
 
+    /// Deletes through Go's `targets delete` (#3014): Go removes the target's
+    /// Watchman chat folders and stored images after its commit, which a
+    /// GRDB delete here would leave on disk. A failed file cleanup still
+    /// deletes and says so; an unreadable reply after exit 0 is a delete.
     @discardableResult
     func deleteTarget(_ target: Target) async -> Bool {
-        let id = target.id
-        return await perform("delete") { db in try TargetQueries.delete(db, id: id) } != nil
+        let id = Int64(target.id)
+        do {
+            let runner = try resolveCLIRunner()
+            var filesFailure: String?
+            do {
+                let result = try await writes.runThrowing {
+                    try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                }
+                if !result.filesOK { filesFailure = result.filesError.isEmpty ? "unknown error" : result.filesError }
+            } catch is DecodingError {
+                // The command exited 0: the target is gone, its reply unreadable.
+            }
+            load()
+            if let filesFailure {
+                errorMessage = "Deleted the target, but could not remove its stored files: \(filesFailure)"
+            }
+            return true
+        } catch {
+            reportWriteFailure("delete", error)
+            return false
+        }
     }
 
     func fetchJiraIssue(key: String) -> JiraIssue? {

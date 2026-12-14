@@ -207,7 +207,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
-	removeUnreferenced(swept)
+	RemoveUnreferenced(swept)
 	if takesFiles {
 		removeOrphanConversationDirs(ctx, s.db, filesRoot(ctx, s.db))
 	}
@@ -309,12 +309,14 @@ func sweepStalePendingTx(tx *sql.Tx, conv int64, cutoff float64) ([]string, erro
 	return orphans, nil
 }
 
-// removeUnreferenced removes swept files; a failure leaves the file to the
+// RemoveUnreferenced removes attachment files whose last row a committed
+// transaction deleted (a Watchman turn's stale sweep, a console Clear —
+// orchestrator.CommandDeps.FilesGone); a failure leaves the file to the
 // chat's delete and is only logged, by class (never the path).
-func removeUnreferenced(paths []string) {
+func RemoveUnreferenced(paths []string) {
 	for _, p := range paths {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("chatstore: a swept chat attachment stayed on disk (%T)", err)
+			log.Printf("chatstore: a chat attachment no row names stayed on disk (%T)", err)
 		}
 	}
 }
