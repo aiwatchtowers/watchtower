@@ -167,6 +167,27 @@ struct ManagedPolicyTests {
                 "the bundled registry has no such row")
     }
 
+    /// Go's `caps.Known` is the LLM modules (and the legacy table, whose ids
+    /// are all LLM rows): a session-only agent a policy names is dropped from
+    /// the list and refused, an LLM row is kept (POLICY-02/03, #2850).
+    @Test("the allowlist keeps LLM rows and drops a session-only agent")
+    func allowlistDropsASessionOnlyAgent() throws {
+        var registry = AgentRegistry.Snapshot.bundled(adding: "sample-llm", displayName: "Sample LLM")
+        var sessionOnly = try #require(registry.row("sample-llm"))
+        sessionOnly.id = "sample-session"
+        sessionOnly.roles.llm = false
+        sessionOnly.roles.session = true
+        registry.rows.append(sessionOnly)
+        let reg = AgentRegistry(registry)
+        #expect(!ManagedPolicy.knownProviders(in: reg).contains("sample-session"))
+        #expect(ManagedPolicy.knownProviders(in: reg).contains("sample-llm"))
+        let p = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "sample-llm", "sample-session"]], registry: reg)
+        #expect(p.allowedAIProviders == ["claude", "sample-llm"])
+        #expect(p.problems == [.init(key: "AllowedAIProviders", problem: "unknown_value")])
+        #expect(p.providerAllowed("sample-llm", registry: reg))
+        #expect(!p.providerAllowed("sample-session", registry: reg))
+    }
+
     @Test("closed sets compare bytes, never canonical equivalence")
     func closedSetsCompareBytes() {
         // U+212A KELVIN SIGN is canonically equivalent to "K"; "slac\u{212A}" must not read as a known source.

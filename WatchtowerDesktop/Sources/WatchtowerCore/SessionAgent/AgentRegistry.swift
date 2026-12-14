@@ -132,6 +132,12 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
         return snapshot.rows.first { $0.roles.llm }?.id ?? ""
     }
 
+    /// Posted on `NotificationCenter.default`, on the main thread, with the
+    /// registry as its object, after a replace changed the snapshot: what a
+    /// non-view reader that derives state from the rows observes (the
+    /// managed policy's provider check).
+    package static let didReplace = Notification.Name("AgentRegistry.didReplace")
+
     /// Swaps the whole snapshot at once and tells observers; the snapshot
     /// it already holds changes nothing (every foreground reloads it).
     @MainActor
@@ -143,6 +149,7 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
             current = snapshot
             replaces += 1
         }
+        NotificationCenter.default.post(name: Self.didReplace, object: self)
     }
 
     // MARK: - Decoding

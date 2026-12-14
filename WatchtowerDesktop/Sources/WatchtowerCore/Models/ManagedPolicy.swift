@@ -49,10 +49,13 @@ package struct ManagedPolicy: Equatable, Sendable {
     }
 
     package static let knownSources = ["slack", "google", "imap", "caldav", "jira", "linear"]
-    /// The provider ids a policy may name: the registry's LLM providers and
-    /// session agents (Go's `caps.Known`), never a fixed list (#2850).
+    /// The provider ids a policy may name: the registry's rows with the LLM
+    /// role, exactly Go's `caps.Known` (the registered LLM modules plus the
+    /// legacy capability table, whose ids are all LLM rows), never a fixed
+    /// list (#2850). A session-only agent is no provider: a policy naming it
+    /// drops it as an unknown value, and a restricting policy refuses it.
     package static func knownProviders(in registry: AgentRegistry) -> [String] {
-        registry.rows.filter { $0.roles.llm || $0.roles.session }.map(\.id)
+        registry.rows.filter(\.roles.llm).map(\.id)
     }
 
     package static var knownProviders: [String] { knownProviders(in: .shared) }
