@@ -80,50 +80,40 @@ extension AppState {
     /// the config error shows instead of the sheet. A sheet already on
     /// screen is only brought forward, never replaced (it may be saving);
     /// one that was wanted but never mounted is re-asserted with its model.
-    func presentBackgroundAIConsent(refreshStaleCatalog: Bool = true) {
-        // A catalog read before the config's last write may pair the old
-        // providers: read it again first, then open the sheet whether or
-        // not that read worked (a stale catalog lists the saved reserve).
-        if refreshStaleCatalog, aiModelCatalog.isLoaded, !isBackgroundAIConsentPresented,
-           !aiModelCatalog.reflects(configModifiedAt: Self.configModifiedAt(sharedConfig.connectionConfigPath)) {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.aiModelCatalog.load()
-                self.presentBackgroundAIConsent(refreshStaleCatalog: false)
-            }
+    func presentBackgroundAIConsent() {
+        bringMainWindowForward()
+        // A sheet already up, or the config error: no read needed.
+        if (isBackgroundAIConsentPresented && aiModelCatalog.isLoaded) || backgroundAIConfigUnreadable {
+            openBackgroundAIConsent(catalogRead: false)
             return
         }
-        bringMainWindowForward()
+        // The reserve pairs follow the config as saved now: read the catalog
+        // once, then open whether or not that read worked (a failed read
+        // lists the saved reserve: over-report, never under).
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let read = await self.consentCatalogReload()
+            self.openBackgroundAIConsent(catalogRead: read)
+        }
+    }
+
+    private func openBackgroundAIConsent(catalogRead: Bool) {
         backgroundAIConsentSheet.dismissCatalogRetry()
         let outcome = backgroundAIConsentSheet.present(
             configUnreadable: backgroundAIConfigUnreadable, catalogLoaded: aiModelCatalog.isLoaded
-        ) { makeBackgroundAIConsentModel() }
+        ) { makeBackgroundAIConsentModel(reservePairsRead: catalogRead) }
         switch outcome {
         case let .retry(kind, model):
             backgroundAIConsentSheet.close()
             Task { @MainActor [weak self] in self?.backgroundAIConsentSheet.reopen(kind, model: model) }
         case .needsCatalog:
-            // The plan and usage-limit lines come from the provider catalog:
-            // read it first; a read that fails shows Try again instead of a
-            // disclosure without them.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if await self.readCatalogForConsent() {
-                    self.presentBackgroundAIConsent(refreshStaleCatalog: false)
-                } else {
-                    // Not when it was answered meanwhile (allowed elsewhere).
-                    self.backgroundAIConsentSheet.showCatalogRetry(for: .reEntry, state: self.backgroundAI)
-                }
-            }
+            // The read just made gave no rows: the plan and usage-limit lines
+            // come from them, so Try again shows instead of a disclosure
+            // without them (not when it was answered meanwhile).
+            backgroundAIConsentSheet.showCatalogRetry(for: .reEntry, state: backgroundAI)
         case .opened, .configError, .alreadyVisible:
             break
         }
-    }
-
-    /// config.yaml's modification time; nil when it cannot be read (no
-    /// file): nothing newer than a catalog read.
-    static func configModifiedAt(_ path: String) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
     /// One provider catalog read when none finished yet; whether the
@@ -199,7 +189,8 @@ extension AppState {
     /// when the file is there but cannot be read: the host shows the config
     /// error instead (defaults stand only for a missing or empty file).
     func makeBackgroundAIConsentModel(
-        runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+        runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner(),
+        reservePairsRead: Bool = false
     ) -> BackgroundAIConsentModel? {
         let path = sharedConfig.connectionConfigPath
         let yaml: [String: Any]
@@ -209,14 +200,13 @@ extension AppState {
         case .unreadable: return nil
         }
         let catalog = AIModelCatalog.shared
-        // A reserve is left out only by a catalog read after the file was
-        // last written; an older read may pair the old providers, so the
-        // saved reserve is listed (over-report, never under).
-        let pairsCurrent = catalog.reflects(configModifiedAt: Self.configModifiedAt(path))
+        // A reserve is left out only when this opening read the catalog
+        // (`reservePairsRead`): an older read may pair the old providers, so
+        // the saved reserve is listed (over-report, never under).
         // A key set twice in different case reads as unreadable (fail closed).
         guard let setup = try? BackgroundAIConsentSetup.read(
             yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:),
-            catalogLoaded: pairsCurrent
+            catalogLoaded: reservePairsRead && catalog.isLoaded
         ) else { return nil }
         return BackgroundAIConsentModel(runner: runner, configPath: path, setup: setup)
     }

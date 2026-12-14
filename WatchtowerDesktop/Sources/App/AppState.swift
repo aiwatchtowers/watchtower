@@ -251,6 +251,12 @@ final class AppState {
     @ObservationIgnored private(set) lazy var transcriptionModelAutoDownloader = makeTranscriptionModelAutoDownloader()
 
     @ObservationIgnored var modelCatalogLaunchOverride: (@MainActor () async -> Void)? // tests: no CLI at launch
+    /// The provider catalog read each opening of the consent sheet makes
+    /// (its reserve pairs); whether it worked. Tests replace it.
+    @ObservationIgnored var consentCatalogReload: @MainActor () async -> Bool = {
+        await AIModelCatalog.shared.load()
+        return AIModelCatalog.shared.lastError == nil
+    }
 
     /// The main chat's window state — survives tab switches. The chat itself
     /// runs in the daemon's engine (unified chat spec §6.2).

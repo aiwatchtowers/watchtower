@@ -10,7 +10,7 @@ import WatchtowerCore
 package enum ProviderCatalogFixture {
     @MainActor
     package static func seedShared() {
-        AIModelCatalog.shared.replaceProviders(providers(), readAt: .distantFuture) // newer than any test config
+        AIModelCatalog.shared.replaceProviders(providers())
     }
 
     /// The fixture's rows as `ai models --json` providers.

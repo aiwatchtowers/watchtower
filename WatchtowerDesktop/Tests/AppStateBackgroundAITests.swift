@@ -74,20 +74,35 @@ final class AppStateBackgroundAITests: XCTestCase {
         XCTAssertEqual(model.reserve, .codex)
     }
 
-    /// The reserve is left out only on a catalog read after the config was
-    /// written: a catalog read before it (its pairs may be the old ones)
-    /// lists the saved reserve — consent over-reports, never under.
-    func testAStaleCatalogDoesNotHideTheReserve() throws {
-        let (state, path) = try appState(config: nil)
-        let runner = FakeCLIRunner(stdout: Data())
-        try write("ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n", to: path)
-        AIModelCatalog.shared.replaceProviders(ProviderCatalogFixture.providers(), readAt: .distantFuture)
-        XCTAssertNil(state.makeBackgroundAIConsentModel(runner: runner)?.reserve,
-                     "a catalog read after the write: Claude does not pair with Ollama")
+    /// Opening the sheet reads the provider catalog once, then opens it: a
+    /// read that worked leaves out a saved reserve the preferred provider
+    /// does not pair with (Go routes to none).
+    func testOpeningReadsTheCatalogOnceThenLeavesAnUnpairedReserveOut() async throws {
+        let (state, _) = try appState(config: "ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n")
+        var reads = 0
+        state.consentCatalogReload = { reads += 1; return true }
 
-        AIModelCatalog.shared.replaceProviders(ProviderCatalogFixture.providers(), readAt: .distantPast)
-        let model = try XCTUnwrap(state.makeBackgroundAIConsentModel(runner: runner))
-        XCTAssertNotNil(model.reserve, "a catalog read before the write may hold old pairs: the reserve is listed")
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
+
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(state.backgroundAIConsentSheet.opened, .reEntry)
+        XCTAssertNil(state.backgroundAIConsentSheet.model?.reserve, "Claude does not pair with Ollama")
+    }
+
+    /// A read that fails still opens the sheet, with the saved reserve
+    /// listed: consent over-reports, never under.
+    func testAFailedCatalogReadStillOpensWithTheSavedReserve() async throws {
+        let (state, _) = try appState(config: "ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n")
+        var reads = 0
+        state.consentCatalogReload = { reads += 1; return false }
+
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
+
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(state.backgroundAIConsentSheet.opened, .reEntry)
+        XCTAssertNotNil(state.backgroundAIConsentSheet.model?.reserve, "the saved reserve is listed")
     }
 
     /// The upgrade sheet waits for the What's New pass, and a re-entry while
