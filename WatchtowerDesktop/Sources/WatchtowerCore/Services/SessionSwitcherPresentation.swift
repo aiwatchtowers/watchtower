@@ -172,7 +172,7 @@ package enum SessionSwitcherPresentation {
         /// carry no tag, so a default-only list looks as before.
         package var agentTag: String? {
             if session.kind.isUnsupported { return AgentKind.unknownLabel(session.kind.rawValue) }
-            guard let agent = session.kind.agent, agent != .defaultAgent else { return nil }
+            guard let agent = session.kind.agent, agent != .primary else { return nil }
             return agent.displayName
         }
     }

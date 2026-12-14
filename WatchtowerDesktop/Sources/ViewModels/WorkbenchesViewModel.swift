@@ -85,12 +85,12 @@ final class WorkbenchesViewModel {
     /// The default agent (Settings → Workbench → Default agent, D1) as last
     /// read: menus label themselves with it. A launch reads it afresh
     /// (`currentDefaultAgent`), since Settings saves from another window.
-    private(set) var defaultAgent: AgentKind = .defaultAgent
+    private(set) var defaultAgent: AgentKind = .primary
     /// Opens only a confined, decoded raster mockup selected in an ask.
     @ObservationIgnored var openAskImage: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     /// Reads `workbench.default_agent`; AppState wires the config file. A
     /// test VM launches Claude Code unless it sets this.
-    @ObservationIgnored var readDefaultAgent: @MainActor () -> AgentKind = { .defaultAgent }
+    @ObservationIgnored var readDefaultAgent: @MainActor () -> AgentKind = { .primary }
     /// The organization policy (#608); AppState wires its center. An agent
     /// whose provider it forbids is neither offered nor started.
     @ObservationIgnored var managedPolicy: @MainActor () -> ManagedPolicy = { .none }
@@ -1340,11 +1340,12 @@ final class WorkbenchesViewModel {
 
     /// The first-run session's agent: the default one, unless its part is
     /// not in the folder (its CLI missing, or its setup failed: Codex's
-    /// `integrate codex`) — then Claude Code, whose install just succeeded.
+    /// `integrate codex`) — then the primary agent (Claude Code), whose
+    /// install (`integrate`) just succeeded; never the failed default again.
     private func setupAgent(projectID: Int64) -> AgentKind {
         let agent = currentDefaultAgent()
         let part = installStatus[projectID]?.agentParts[agent]
-        return part?.found == true && part?.skill == true ? agent : .defaultAgent
+        return part?.found == true && part?.skill == true ? agent : .primary
     }
 
     /// `integrate codex`: Setup's, Set up Codex's and Repair's Codex step.

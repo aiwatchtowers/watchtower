@@ -752,13 +752,13 @@ final class TerminalCenter {
     }
 
     /// The pause between a hand-off's paste and its Return in a session of
-    /// the registry's default agent (`AgentInputProfile.pasteSettle`).
-    nonisolated static var submitDelay: Duration { defaultAgentInput.pasteSettle }
+    /// the registry's primary agent (`AgentInputProfile.pasteSettle`).
+    nonisolated static var submitDelay: Duration { primaryAgentInput.pasteSettle }
     /// The same pause for an ask's answer (`AgentInputProfile.submitSettle`).
-    nonisolated static var answerSubmitDelay: Duration { defaultAgentInput.submitSettle }
-    /// The default agent's composer profile; `.unidentified` without one.
-    nonisolated static var defaultAgentInput: AgentInputProfile {
-        AgentInputProfile.for(.defaultAgent)
+    nonisolated static var answerSubmitDelay: Duration { primaryAgentInput.submitSettle }
+    /// The primary agent's composer profile; `.unidentified` without one.
+    nonisolated static var primaryAgentInput: AgentInputProfile {
+        AgentInputProfile.for(.primary)
     }
 
     /// The agent a session runs, from its row; nil for a shell or a session

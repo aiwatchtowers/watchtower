@@ -1284,14 +1284,21 @@ struct ConfigServiceTests {
         #expect(ConfigService(configPath: path).workbenchDefaultAgent == .codex)
     }
 
-    /// Missing, empty, unknown or wrong-case values read Claude Code (Go's
-    /// `WorkbenchConfig.Agent()`), and a fresh config gains no section.
-    @Test("Default agent degenerate values read Claude Code")
+    /// Missing, empty or non-string values read Claude Code, the primary
+    /// agent (Go's `harness.DefaultID`), and a fresh config gains no section.
+    /// An id no session row has (unknown or wrong-case) stays that unknown
+    /// kind, refused where it would start (spec P1, Go's `harness.ErrUnknown`):
+    /// never read as Claude Code (#2850).
+    @Test("Default agent degenerate values read Claude Code, unknown ids stay unknown")
     func testDefaultAgentDegenerateValuesReadClaude() throws {
         for yaml in ["sync:\n  workers: 1", "workbench: {}", "workbench:\n  default_agent: \"\"",
-                     "workbench:\n  default_agent: Codex", "workbench:\n  default_agent: gemini",
                      "workbench:\n  default_agent: 3", "workbench: codex"] {
             #expect(ConfigService(configPath: makeTempConfig(yaml)).workbenchDefaultAgent == .claude, "\(yaml)")
+        }
+        for raw in ["Codex", "gemini"] {
+            let agent = ConfigService(configPath: makeTempConfig("workbench:\n  default_agent: \(raw)")).workbenchDefaultAgent
+            #expect(agent.rawValue == raw)
+            #expect(!agent.isKnown, "\(raw) is no session agent")
         }
         let path = makeTempConfig("sync:\n  workers: 1")
         try ConfigService(configPath: path).save()

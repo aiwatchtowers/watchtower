@@ -773,6 +773,23 @@ final class WorkbenchesViewModelTests: XCTestCase {
     /// stdin; its argv is pinned by Go's launch fixtures) and the pane attaches
     /// to Go's run: the same session, running and focused, as before.
     func testInstalledProjectStartsTheSetupSessionFresh() async throws {
+        try await assertSetupSessionStartsFresh(defaultAgent: nil)
+    }
+
+    /// An owner whose default agent is Codex, with no Codex part in the new
+    /// folder: the setup session falls back to the agent whose install just
+    /// succeeded, Claude Code (the primary agent), never to the configured
+    /// default again (#2850).
+    func testTheSetupFallsBackToThePrimaryAgentNotTheConfiguredDefault() async throws {
+        let saved = AgentRegistry.shared.snapshot
+        AgentRegistry.shared.replace(.bundled(defaultAgent: "codex"))
+        defer { AgentRegistry.shared.replace(saved) }
+        try await assertSetupSessionStartsFresh(defaultAgent: .codex)
+    }
+
+    private func assertSetupSessionStartsFresh(
+        defaultAgent: AgentKind?, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-create-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -795,13 +812,14 @@ final class WorkbenchesViewModelTests: XCTestCase {
             sessionNotifier: RecordingSessionNotifier()
         )
         let vm = try XCTUnwrap(appState.workbenchesViewModel)
+        if let defaultAgent { vm.readDefaultAgent = { defaultAgent } }
 
         await vm.createWorkbench(folder: folder)
 
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
         let row = try XCTUnwrap(rows.first)
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(row.kind, .claude)
+        XCTAssertEqual(row.kind, .claude, file: file, line: line)
         XCTAssertEqual(row.title, TerminalSessionNaming.setupTitle)
         let uuid = try XCTUnwrap(row.agentSessionID)
         XCTAssertTrue(TerminalLaunch.isValidSessionID(uuid))

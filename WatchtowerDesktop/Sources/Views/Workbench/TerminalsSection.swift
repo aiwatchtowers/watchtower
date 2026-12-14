@@ -39,10 +39,11 @@ private struct NewTerminalMenu: View {
 
     var body: some View {
         Menu {
-            let agent = AgentKind.defaultAgent
-            Button("\(agent.displayName) in Home") { start(.agent(agent)) }
-            Button("\(agent.displayName) in Folder…") { chooseFolder(.agent(agent)) }
-            Divider()
+            if let agent = AgentChoicePresentation.standaloneAgent {
+                Button("\(agent.displayName) in Home") { start(.agent(agent)) }
+                Button("\(agent.displayName) in Folder…") { chooseFolder(.agent(agent)) }
+                Divider()
+            }
             Button("Shell in Home") { start(.shell) }
             Button("Shell in Folder…") { chooseFolder(.shell) }
         } label: {

@@ -51,12 +51,31 @@ package enum AgentChoicePresentation {
         return "\(agent.displayName) was not found. Install it, or set \(key) in Watchtower's config."
     }
 
+    /// The agent the standalone terminal menu starts: the primary agent when
+    /// it runs without a workbench, else the first that does (a
+    /// `launch_via_cli` agent resolves each start through its workbench);
+    /// nil when none does. Never the owner's configured default.
+    package static var standaloneAgent: AgentKind? {
+        let runsStandalone = { (agent: AgentKind) in agent.row?.caps.launchViaCLI == false }
+        if runsStandalone(.primary) { return .primary }
+        return AgentKind.allCases.first(where: runsStandalone)
+    }
+
+    /// Whether Settings → Workbench shows the default agent's CLI path field
+    /// beside a local AI server (the cloud AI settings show both paths, a
+    /// local server none): for an agent whose row saves its path under
+    /// `codex_path`, the one key that field edits. Read from the row, never
+    /// from which agent the registry calls the default.
+    package static func showsWorkbenchPathField(_ agent: AgentKind) -> Bool {
+        agent.row?.setup.pathKey == "codex_path"
+    }
+
     /// Delete Session's confirmation: the agent's own record stays, in its
-    /// row's words. A shell keeps the default agent's wording it always had.
+    /// row's words. A shell keeps the primary agent's wording it always had.
     package static func deleteSessionMessage(_ kind: TerminalSession.Kind) -> String {
         switch kind {
         case let .agent(agent): agent.row?.copy.delete ?? unsupportedDeleteMessage
-        case .shell: AgentKind.defaultAgent.row?.copy.delete ?? unsupportedDeleteMessage
+        case .shell: AgentKind.primary.row?.copy.delete ?? unsupportedDeleteMessage
         case .unsupported: unsupportedDeleteMessage
         }
     }

@@ -48,7 +48,7 @@ final class ConfigService {
     /// session, Work on It and a phone start launch unless the owner picks
     /// the other one. Go twin: `config.WorkbenchConfig.Agent()` — a missing,
     /// empty, unknown or wrong-case value reads Claude Code.
-    var workbenchDefaultAgent: AgentKind = .defaultAgent
+    var workbenchDefaultAgent: AgentKind = .primary
     var calendarEnabled: Bool = true
     /// Mirrors Go's `DefaultCalendarSyncDaysAhead` (internal/config/defaults.go).
     /// `save()` always writes `calendar.sync_days_ahead`, so a Swift default
@@ -598,20 +598,23 @@ final class ConfigService {
     }
 
     /// `workbench.default_agent` straight from the file, off the main actor
-    /// (the phone hub's slice reads it while publishing): Claude Code when
-    /// the file is missing or unreadable.
+    /// (the phone hub's slice reads it while publishing): the primary agent
+    /// (Claude Code) when the file is missing or unreadable.
     nonisolated static func readWorkbenchDefaultAgent(configPath: String = Constants.configPath) -> AgentKind {
         guard let data = FileManager.default.contents(atPath: configPath),
               let str = String(data: data, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: str) as? [String: Any] else { return .defaultAgent }
+              let yaml = try? Yams.load(yaml: str) as? [String: Any] else { return .primary }
         return agent(fromYAML: yaml)
     }
 
-    /// Go reads the value exactly (no trimming, no case folding).
+    /// Go reads the value exactly (no trimming, no case folding). Absent or
+    /// empty is the primary agent (Go's `harness.DefaultID`); an id no session
+    /// row has stays that unknown kind, refused where it would start (spec
+    /// P1, Go's `harness.ErrUnknown`), never read as another agent.
     nonisolated private static func agent(fromYAML yaml: [String: Any]) -> AgentKind {
         guard let workbench = yaml["workbench"] as? [String: Any],
-              let raw = workbench["default_agent"] as? String else { return .defaultAgent }
-        return AgentKind(rawValue: raw) ?? .defaultAgent
+              let raw = workbench["default_agent"] as? String, !raw.isEmpty else { return .primary }
+        return AgentKind(registryID: raw)
     }
 
     /// `workbench.default_agent`: Claude Code, the default, is written only
@@ -619,7 +622,7 @@ final class ConfigService {
     /// Other `workbench` keys are kept.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) {
         var workbench = (yaml["workbench"] as? [String: Any]) ?? [:]
-        if workbenchDefaultAgent == .defaultAgent, workbench["default_agent"] == nil { return }
+        if workbenchDefaultAgent == .primary, workbench["default_agent"] == nil { return }
         workbench["default_agent"] = workbenchDefaultAgent.rawValue
         yaml["workbench"] = workbench
     }

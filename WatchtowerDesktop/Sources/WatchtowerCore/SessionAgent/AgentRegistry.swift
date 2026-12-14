@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// The app's agent registry (spec 2026-12-13-harness-modules-design "Data to
 /// Swift"): the harness rows of `watchtower agents --json`, or of the bundled
@@ -8,17 +9,57 @@ import Foundation
 ///
 /// Writers: only `replace`, on the main actor (the loader, once per load).
 /// Readers on any thread see one whole snapshot: the lock guards a single
-/// value, swapped at once.
-package final class AgentRegistry: @unchecked Sendable {
+/// value, swapped at once. A view that reads the registry (a picker over
+/// `AgentKind.allCases`) observes `version` and re-renders after a replace.
+package final class AgentRegistry: Observable, @unchecked Sendable {
     /// One whole registry.
     package struct Snapshot: Equatable, Sendable {
-        package var rows: [AgentRow]
-        /// The configured default agent's id (`default_agent`).
+        package var rows: [AgentRow] {
+            didSet { index = Index(rows) }
+        }
+        /// The owner's configured default agent's id (`default_agent`).
         package var defaultAgent: String
+        /// The registry's first session agent's id (`primary_agent`), whatever
+        /// the owner configured.
+        package var primaryAgent: String
+        /// The registry's first LLM provider's id (`primary_provider`).
+        package var primaryProvider: String
+        private var index: Index
 
-        package init(rows: [AgentRow], defaultAgent: String) {
+        package init(rows: [AgentRow], defaultAgent: String, primaryAgent: String = "", primaryProvider: String = "") {
             self.rows = rows
             self.defaultAgent = defaultAgent
+            self.primaryAgent = primaryAgent
+            self.primaryProvider = primaryProvider
+            index = Index(rows)
+        }
+
+        /// The rows with the workbench session role, in the registry's order.
+        package var sessionRows: [AgentRow] { index.sessionRows }
+
+        package func row(_ id: String) -> AgentRow? { index.byID[id] }
+
+        /// The session row of `id`; nil for an id no session row has.
+        package func sessionRow(_ id: String) -> AgentRow? {
+            index.byID[id].flatMap { Index.isSession($0) ? $0 : nil }
+        }
+
+        package static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.rows == rhs.rows && lhs.defaultAgent == rhs.defaultAgent
+                && lhs.primaryAgent == rhs.primaryAgent && lhs.primaryProvider == rhs.primaryProvider
+        }
+
+        /// The rows by id and the session rows, built once per set of rows.
+        private struct Index: Sendable {
+            var byID: [String: AgentRow] = [:]
+            var sessionRows: [AgentRow] = []
+
+            init(_ rows: [AgentRow]) {
+                for row in rows where byID[row.id] == nil { byID[row.id] = row }
+                sessionRows = rows.filter(Self.isSession)
+            }
+
+            static func isSession(_ row: AgentRow) -> Bool { row.roles.session && row.session != nil }
         }
     }
 
@@ -36,12 +77,22 @@ package final class AgentRegistry: @unchecked Sendable {
 
     private let lock = NSLock()
     private var current: Snapshot
+    private var replaces = 0
+    private let registrar = ObservationRegistrar()
 
     package init(_ snapshot: Snapshot = AgentRegistry.bundled) {
         current = snapshot
     }
 
+    /// Bumped by every `replace`; what an observing view tracks.
+    package var version: Int {
+        registrar.access(self, keyPath: \.version)
+        lock.lock(); defer { lock.unlock() }
+        return replaces
+    }
+
     package var snapshot: Snapshot {
+        registrar.access(self, keyPath: \.version)
         lock.lock(); defer { lock.unlock() }
         return current
     }
@@ -49,26 +100,46 @@ package final class AgentRegistry: @unchecked Sendable {
     package var rows: [AgentRow] { snapshot.rows }
 
     /// The rows with the workbench session role, in the registry's order.
-    package var sessionRows: [AgentRow] { rows.filter { $0.roles.session && $0.session != nil } }
+    package var sessionRows: [AgentRow] { snapshot.sessionRows }
 
-    package func row(_ id: String) -> AgentRow? { rows.first { $0.id == id } }
+    package func row(_ id: String) -> AgentRow? { snapshot.row(id) }
 
     /// The session row of `id`; nil for an id no session row has.
-    package func sessionRow(_ id: String) -> AgentRow? { sessionRows.first { $0.id == id } }
+    package func sessionRow(_ id: String) -> AgentRow? { snapshot.sessionRow(id) }
 
-    /// The default agent: `default_agent` when it is a session row, else the
-    /// first session row.
+    /// The owner's default agent: `default_agent` when it is a session row,
+    /// else the first session row.
     package var defaultAgent: AgentRow? {
         let snapshot = snapshot
-        let sessions = snapshot.rows.filter { $0.roles.session && $0.session != nil }
-        return sessions.first { $0.id == snapshot.defaultAgent } ?? sessions.first
+        return snapshot.sessionRow(snapshot.defaultAgent) ?? snapshot.sessionRows.first
     }
 
-    /// Swaps the whole snapshot at once.
+    /// The registry's primary agent, the one every place that named Claude
+    /// Code before the registry means: `primary_agent` when it is a session
+    /// row, else the first session row. Never the owner's configured default.
+    package var primaryAgent: AgentRow? {
+        let snapshot = snapshot
+        return snapshot.sessionRow(snapshot.primaryAgent) ?? snapshot.sessionRows.first
+    }
+
+    /// The registry's primary LLM provider: `primary_provider` when a row has
+    /// it, else the first row with the LLM role.
+    package var primaryProvider: String {
+        let snapshot = snapshot
+        if !snapshot.primaryProvider.isEmpty, snapshot.row(snapshot.primaryProvider) != nil {
+            return snapshot.primaryProvider
+        }
+        return snapshot.rows.first { $0.roles.llm }?.id ?? ""
+    }
+
+    /// Swaps the whole snapshot at once and tells observers.
     @MainActor
     package func replace(_ snapshot: Snapshot) {
-        lock.lock(); defer { lock.unlock() }
-        current = snapshot
+        registrar.withMutation(of: self, keyPath: \.version) {
+            lock.lock(); defer { lock.unlock() }
+            current = snapshot
+            replaces += 1
+        }
     }
 
     // MARK: - Decoding
@@ -104,8 +175,11 @@ package final class AgentRegistry: @unchecked Sendable {
             return try? decoder.decode(AgentRow.self, from: json)
         }
         guard rows.contains(where: { $0.roles.session && $0.session != nil }) else { throw DecodeError.noSessionRow }
-        let defaultAgent = top["default_agent"] as? String ?? fallback?["default_agent"] as? String ?? ""
-        return Snapshot(rows: rows, defaultAgent: defaultAgent)
+        func text(_ key: String) -> String { top[key] as? String ?? fallback?[key] as? String ?? "" }
+        return Snapshot(
+            rows: rows, defaultAgent: text("default_agent"),
+            primaryAgent: text("primary_agent"), primaryProvider: text("primary_provider")
+        )
     }
 
     /// An id is lowercase letters, digits, `_` and `-` (Go's harness ids): it

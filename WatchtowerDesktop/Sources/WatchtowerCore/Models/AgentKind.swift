@@ -24,10 +24,19 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
         AgentRegistry.shared.sessionRows.map { Self(registryID: $0.id) }
     }
 
-    /// The registry's default agent: the one a new session, Work on It and
-    /// a phone start run unless the owner picked another.
+    /// The owner's configured default agent (`default_agent`, Go's
+    /// `harness.Resolve("", cfg)` once `agents --json` answers). Use it only
+    /// where the owner's choice is meant; a place that means "the agent the
+    /// app is built around" reads `primary`.
     package static var defaultAgent: Self {
         Self(registryID: AgentRegistry.shared.defaultAgent?.id ?? "")
+    }
+
+    /// The registry's primary agent (`primary_agent`, the first session
+    /// agent Go registers): Claude Code today, whatever the owner configured.
+    /// Every place that named Claude Code before the registry reads this.
+    package static var primary: Self {
+        Self(registryID: AgentRegistry.shared.primaryAgent?.id ?? "")
     }
 
     /// The kind's session row; nil for an unknown agent.
