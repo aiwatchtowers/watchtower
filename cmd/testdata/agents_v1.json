@@ -1,0 +1,313 @@
+{
+  "v": 1,
+  "default_agent": "claude",
+  "default_provider": "claude",
+  "harnesses": [
+    {
+      "id": "claude",
+      "label": "claude-code",
+      "display_name": "Claude Code",
+      "product_name": "Claude Code",
+      "tag": "Claude",
+      "icon": "sparkle",
+      "tint": "purple",
+      "docs_url": "https://code.claude.com/docs/en/setup",
+      "wire_agent": "claude_code",
+      "roles": {
+        "session": true,
+        "llm": true
+      },
+      "caps": {
+        "session": {
+          "state_events": [
+            "SessionStart",
+            "UserPromptSubmit",
+            "Notification",
+            "PermissionRequest",
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "StopFailure",
+            "SubagentStart",
+            "SubagentStop",
+            "Stop"
+          ],
+          "failure_signal": "hook",
+          "interrupt_signal": "hook",
+          "idle_signal": true,
+          "permission_wait": true,
+          "midturn_input": true,
+          "phone_input": true,
+          "elicitation": true,
+          "registry_probe": true,
+          "compressed_transcript": false,
+          "subagent_feed": true,
+          "analytics": true,
+          "launch_hooks": false,
+          "background_tasks": true,
+          "app_session_id": true,
+          "analytics_context": true,
+          "claude_session_files": true
+        },
+        "llm": {
+          "tools": "watchtower+quick_connections",
+          "tool_events": true,
+          "text_stream": "token",
+          "usage": "split",
+          "cost_reported": true,
+          "images": true,
+          "pdfs": true,
+          "web_search": true,
+          "read_folder": "tools",
+          "turn_cap": "native",
+          "interrupt": "in_turn",
+          "warm_session": true,
+          "claude_ai_tools": true,
+          "reserve_peer": "codex",
+          "quota": true,
+          "connect": "browser",
+          "chat_gate": true
+        },
+        "launch_via_cli": false,
+        "assistant_connectors": true,
+        "quota": true
+      },
+      "setup": {
+        "found": false,
+        "install": {
+          "command": "curl -fsSL https://claude.ai/install.sh | bash",
+          "update": "curl -fsSL https://claude.ai/install.sh | bash"
+        },
+        "login": {
+          "argv": [
+            "claude",
+            "auth",
+            "login"
+          ]
+        },
+        "auth": {
+          "state": "not_installed"
+        }
+      },
+      "session": {
+        "input": {
+          "submit": "\r",
+          "settle_ms": 500,
+          "exact_draft": true
+        },
+        "transcript_lookup": "session_file",
+        "worktree_dir": ".claude/worktrees",
+        "settings_dirs": [
+          ".claude"
+        ],
+        "env_scrub": [
+          "CLAUDECODE"
+        ],
+        "path_probe_dirs": [
+          ".claude/local/",
+          ".local/share/claude/"
+        ]
+      },
+      "launch": {
+        "binary": "claude",
+        "args": [
+          "--session-id",
+          "{session_id}"
+        ]
+      },
+      "plan_usage": {
+        "has_usage": true,
+        "title": "Claude",
+        "layout": "compact",
+        "notify": true
+      },
+      "copy": {
+        "not_installed": "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart.",
+        "delete": "",
+        "permission_prompt": "",
+        "not_found_reason": "claude_not_found"
+      },
+      "tool_classes": {
+        "claude_ai_connector_call": "connector_call"
+      }
+    },
+    {
+      "id": "codex",
+      "label": "codex-cli",
+      "display_name": "Codex",
+      "product_name": "Codex CLI",
+      "tag": "Codex",
+      "icon": "terminal",
+      "tint": "teal",
+      "docs_url": "https://github.com/openai/codex",
+      "wire_agent": "codex_cli",
+      "roles": {
+        "session": true,
+        "llm": true
+      },
+      "caps": {
+        "session": {
+          "state_events": [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "PostToolUse",
+            "SubagentStart",
+            "SubagentStop",
+            "Interrupt",
+            "Stop"
+          ],
+          "failure_signal": "pull",
+          "interrupt_signal": "pull",
+          "idle_signal": false,
+          "permission_wait": false,
+          "midturn_input": true,
+          "phone_input": true,
+          "elicitation": false,
+          "registry_probe": true,
+          "compressed_transcript": true,
+          "subagent_feed": true,
+          "analytics": true,
+          "launch_hooks": true,
+          "background_tasks": false,
+          "app_session_id": false,
+          "analytics_context": false,
+          "claude_session_files": false
+        },
+        "llm": {
+          "tools": "watchtower+quick_connections",
+          "tool_events": true,
+          "text_stream": "message",
+          "usage": "split",
+          "cost_reported": false,
+          "images": true,
+          "pdfs": false,
+          "web_search": true,
+          "read_folder": "shell_sandbox",
+          "turn_cap": "counted",
+          "interrupt": "kill_turn",
+          "warm_session": false,
+          "claude_ai_tools": false,
+          "reserve_peer": "claude",
+          "quota": true,
+          "connect": "words",
+          "chat_gate": false
+        },
+        "launch_via_cli": true,
+        "assistant_connectors": false,
+        "quota": true
+      },
+      "setup": {
+        "found": false,
+        "install": {
+          "command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+          "update": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+        },
+        "login": {
+          "argv": [
+            "codex",
+            "login"
+          ]
+        },
+        "auth": {
+          "state": "not_installed"
+        }
+      },
+      "session": {
+        "input": {
+          "submit": "\r",
+          "newline": "\n",
+          "settle_ms": 500,
+          "exact_draft": false
+        },
+        "transcript_lookup": "rollout",
+        "worktree_dir": ".codex/worktrees",
+        "settings_dirs": [
+          ".codex"
+        ],
+        "env_scrub": [
+          "CODEX_THREAD_ID",
+          "CODEX_SANDBOX"
+        ],
+        "path_probe_dirs": [
+          ".codex/packages/standalone/"
+        ]
+      },
+      "plan_usage": {
+        "has_usage": true,
+        "title": "Codex",
+        "layout": "grouped",
+        "notify": false
+      },
+      "copy": {
+        "not_installed": "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
+        "delete": "",
+        "permission_prompt": "Codex is waiting for your answer in its terminal.",
+        "not_found_reason": "codex_not_found"
+      }
+    },
+    {
+      "id": "ollama",
+      "label": "",
+      "display_name": "Ollama / Local",
+      "product_name": "Ollama",
+      "tag": "",
+      "icon": "",
+      "tint": "",
+      "docs_url": "",
+      "wire_agent": "",
+      "roles": {
+        "session": false,
+        "llm": true
+      },
+      "caps": {
+        "llm": {
+          "tools": "watchtower+quick_connections",
+          "tool_events": true,
+          "text_stream": "token",
+          "usage": "totals",
+          "cost_reported": false,
+          "images": false,
+          "pdfs": false,
+          "web_search": false,
+          "read_folder": "none",
+          "turn_cap": "native",
+          "interrupt": "kill_turn",
+          "warm_session": false,
+          "claude_ai_tools": false,
+          "reserve_peer": "",
+          "quota": false,
+          "connect": "none",
+          "chat_gate": false
+        },
+        "launch_via_cli": false,
+        "assistant_connectors": false,
+        "quota": false
+      },
+      "setup": {
+        "found": false,
+        "install": {
+          "command": "",
+          "update": ""
+        },
+        "login": {
+          "argv": null
+        },
+        "auth": {
+          "state": "unknown"
+        }
+      },
+      "plan_usage": {
+        "has_usage": false,
+        "notify": false
+      },
+      "copy": {
+        "not_installed": "",
+        "delete": "",
+        "permission_prompt": "",
+        "not_found_reason": ""
+      }
+    }
+  ]
+}
+

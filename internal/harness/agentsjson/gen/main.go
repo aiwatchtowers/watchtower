@@ -1,0 +1,28 @@
+// Command gen writes the bundled agent_capabilities.json from the harness
+// registry (`make gen-agents`); -check compares instead and exits 1 when
+// a copy is out of date (`make gen-interface-check`).
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"watchtower/internal/harness/agentsjson"
+	_ "watchtower/internal/harness/all"
+)
+
+func main() {
+	root := flag.String("root", ".", "the repository root")
+	check := flag.Bool("check", false, "compare instead of writing; exit 1 when a copy differs")
+	flag.Parse()
+	stale, err := agentsjson.Sync(*root, !*check)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gen-agents:", err)
+		os.Exit(1)
+	}
+	if *check && len(stale) > 0 {
+		fmt.Fprintf(os.Stderr, "gen-agents: %v out of date; run make gen-agents\n", stale)
+		os.Exit(1)
+	}
+}
