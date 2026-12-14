@@ -12,8 +12,8 @@
 | D2 | Claude and Codex behave exactly as today for the owner; the move is no visible change. | ask #2489 (owner note), parent D7 |
 | D3 | Harness code lives only in its own module; the program reaches it through the interface/registry, never by name. | decisions #125, #126 |
 | D4 | Guard tests are not weakened; a guard changes only by a path/key update for a moved file (parent Global Constraints) or with the owner's approval through an ask. | ask #2489, parent Global Constraints, decision #129 |
-| D6 | *Proposed here, for the owner's approval in this review:* of `chat/claudeai.go` only the Claude process half (`claudeAIEnv`) moves now; the claude.ai mode switch (`ClaudeAIMode`, `ClaudeAIAvailability`) that `cmd` consults stays in `chat` until Task 11 renames it, because moving it now needs a new import line in `cmd` (against D5) or a `chat` → module cycle. | this spec (to be approved) |
 | D5 | The HARNESS-03 baseline (`internal/harness/guard_baseline.txt`) only shrinks: no new line, no raised count. | parent spec "Phase-0 ramp", session brief from #424 |
+| D6 | *Proposed here, for the owner's approval in this review:* of `chat/claudeai.go` only the Claude process half (`claudeAIEnv`) moves now; the claude.ai mode switch (`ClaudeAIMode`, `ClaudeAIAvailability`) that `cmd` consults stays in `chat` until Task 11 renames it, because moving it now needs a new import line in `cmd` (against D5) or a `chat` → module cycle. | this spec (to be approved) |
 
 Besides D6 no new owner decision is proposed here: every behaviour stays as it is, and the only guard edits are path/key updates for moved files and the `adapterDirs` entry decision #129 already approved.
 
