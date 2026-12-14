@@ -173,5 +173,47 @@ from the registry (<code>agents --json</code>) instead of a fixed Claude/Codex l
   <div class="list" style="margin-left:auto;margin-right:120px"><div>Claude Code</div><div>Codex</div><div class="on">Antigravity CLI</div></div>
   <p class="diff">Changes: list from the registry (phase 0 Task 10); the path field's show rule as above, writing <code>agents.agy.path</code>.</p>
 </section>
+<section class="scene" id="onboarding-agy-no-background">
+  <h2>6 · Onboarding: Antigravity CLI ready, but it can't run background tasks on this Mac</h2>
+  <p class="note">Spec P4: when Task L0-8 cannot prove a private config root, background roles on agy are refused. The tile keeps
+  today's status line and gains one muted line under it, taken from the provider row's unavailable reason (data, no <code>agy</code> literal).
+  Continue stays enabled: chat and Workbench work on agy; background AI pauses with the same reason in Settings → AI → Background AI.</p>
+  <div class="card">
+    <div class="head"><span class="icon">✦</span><div><div class="title">AI agent</div>
+      <div class="cap">Chat, briefings and Workbench run on it. You can change it later in Settings → AI.</div></div></div>
+    <div class="tiles">
+      <div class="tile"><div class="row"><span class="radio"></span>Claude Code</div><div class="status"><span class="dot"></span>Not installed</div></div>
+      <div class="tile"><div class="row"><span class="radio"></span>Codex CLI</div><div class="status"><span class="dot"></span>Not installed</div></div>
+      <div class="tile sel"><div class="row"><span class="radio"></span>Antigravity CLI</div><div class="status"><span class="dot ok"></span>Ready · signed in</div>
+        <div class="status"><span class="muted">Background tasks need another provider</span></div></div>
+    </div>
+  </div>
+  <div class="btns" style="justify-content:flex-end"><span class="btn primary">Continue</span></div>
+  <p class="diff">Changes: one optional muted line under a tile's status, filled from the provider row; empty for every provider that can run background tasks (Claude, Codex today).</p>
+</section>
+
+<section class="scene" id="onboarding-agy-no-plan">
+  <h2>7 · Onboarding: signed in to Antigravity CLI with a Google account that has no plan</h2>
+  <p class="note">Gemini CLI's free tier for individuals closed on 2026-06-18. If agy refuses such an account (Task L0-14), the check
+  (<code>ai test --json</code>) fails with error code <code>capability</code> and the module's reason. Today's failed-check state shows it:
+  tile "Check failed", the panel "Couldn’t check …" with the reason as its detail and "Choose the executable…", Continue disabled with
+  today's hint. No sign-in button: signing in again does not help. Picking Claude or Codex (when ready) enables Continue.</p>
+  <div class="card">
+    <div class="head"><span class="icon">✦</span><div><div class="title">AI agent</div>
+      <div class="cap">Chat, briefings and Workbench run on it. You can change it later in Settings → AI.</div></div></div>
+    <div class="tiles">
+      <div class="tile"><div class="row"><span class="radio"></span>Claude Code</div><div class="status"><span class="dot ok"></span>Ready · signed in</div></div>
+      <div class="tile"><div class="row"><span class="radio"></span>Codex CLI</div><div class="status"><span class="dot"></span>Not installed</div></div>
+      <div class="tile sel"><div class="row"><span class="radio"></span>Antigravity CLI</div><div class="status"><span class="dot" style="background:#ff3b30"></span>Check failed</div></div>
+    </div>
+    <div class="panel">
+      <div class="title">Couldn’t check Antigravity CLI</div>
+      <div class="muted" style="margin-top:4px">This Google account has no Antigravity plan. Sign in with an account that has one, or pick another agent.</div>
+      <div class="btns"><span class="btn">Check again</span><span class="btn">Choose the executable…</span></div>
+    </div>
+  </div>
+  <div class="btns" style="justify-content:flex-end"><span class="muted">Continue unlocks once Antigravity CLI is ready</span><span class="btn" style="opacity:.5">Continue</span></div>
+  <p class="diff">Changes: <code>failureMessage</code> gains the <code>capability</code> code, whose words come from the module's reason; layout unchanged.</p>
+</section>
 </body>
 </html>

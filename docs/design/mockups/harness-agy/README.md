@@ -18,6 +18,8 @@ Drawn from: `Views/Onboarding/OnboardingAgentSection.swift` (the "AI agent" card
 | `onboarding-signin-agy` | Antigravity installed but signed out: `agy login` runs in the panel's terminal with Stop, as Claude's sign-in does today |
 | `settings-ai` | Settings → AI, Preferred provider = Antigravity: today's controls (picker, connection label, model fields, CLI path, Check/Test connection, Workers, Saved provider limits); no Reserve |
 | `settings-workbench` | Settings → Workbench, Default Agent = Antigravity CLI while Watchtower AI runs on Claude: the list comes from the registry; the path field shows because Settings → AI shows none for agy |
+| `onboarding-agy-no-background` | agy ready but its private config root is not proven (spec P4): the tile's extra line "Background tasks need another provider"; Continue stays enabled |
+| `onboarding-agy-no-plan` | agy signed in on a Google account with no plan (L0-14): today's failed-check state with the module's reason, Continue disabled with today's hint, no sign-in button |
 
 What changes against today (blue bars in the drawing):
 
