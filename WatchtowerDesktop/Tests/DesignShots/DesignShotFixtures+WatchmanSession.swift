@@ -1,3 +1,4 @@
+import ChatUI
 import GRDB
 import SwiftUI
 @testable import WatchtowerDesktop
@@ -25,6 +26,7 @@ enum WatchmanSessionShotFixtures {
     static var shots: [DesignShot] {
         [
             DesignShot(name: "watchman-view", prepare: { try await view(.chat) }, size: size),
+            DesignShot(name: "watchman-view-files", prepare: { try await view(.files) }, size: size),
             DesignShot(name: "watchman-progress", prepare: { try await view(.progress) }, size: size),
             DesignShot(name: "watchman-goal-reached", prepare: { try await view(.reached) }, size: size)
         ]
@@ -32,7 +34,7 @@ enum WatchmanSessionShotFixtures {
 
     private static let size = NSSize(width: 1100, height: 720)
 
-    private enum Frame { case chat, progress, reached }
+    private enum Frame { case chat, files, progress, reached }
 
     nonisolated private static func date(_ text: String) -> Date { AutomationDates.parse(text) ?? .distantPast }
     private static let now = date("2026-12-10T16:05:00Z")
@@ -51,13 +53,23 @@ enum WatchmanSessionShotFixtures {
         let ai = ScriptedAIService()
         services.append(ai)
         let center = EmbeddedChatCenter(idleTTL: 3600, clock: Date.init) { spec, gate in
-            makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
+            let engine = makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
+            if frame == .files, spec.attachments, case .database(let conversationID) = spec.persistence {
+                // As EmbeddedChatWiring hands it in the app: the goal chat takes files (#3001).
+                engine.attachmentTray = ChatAttachmentTray(client: ComposerShotClient(), conversationID: conversationID)
+            }
+            return engine
         }
         let chat = WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center,
                                 decide: { _, _ in nil }, decideTools: { true }, lockHeld: { _ in false })
         chat.appeared()
         chats.append(chat)
         await chat.follow()
+        if frame == .files, let tray = chat.engine.chatAttachmentTray {
+            await tray.attach(.path("/tmp/acme/export-dialog.png"))
+            await tray.attach(.path("/tmp/acme/import-log.txt"))
+            chat.engine.draft = "The import fails on this file — see the log"
+        }
         let item = try await pool.read { try WatchmanJournalQueries.items($0, ids: [itemID]) }
         let snapshot = snapshot(reached: frame == .reached, items: item)
         let progress = try JSONDecoder().decode(WatchmanProgress.self, from: Data(progressJSON(reached: frame == .reached).utf8))
