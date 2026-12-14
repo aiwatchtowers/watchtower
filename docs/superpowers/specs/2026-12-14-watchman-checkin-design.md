@@ -1,6 +1,6 @@
 # Watchman check-in — a short progress report in the goal chat every few hours
 
-**Target:** #3048. **Status:** draft (decisions pending ask #2597).
+**Target:** #3048. **Status:** draft for review.
 
 ## Problem
 
@@ -12,20 +12,19 @@ judge reads criteria, drive.go starts the next leaf, but nobody asks "what moved
 
 Every N hours (default 2, per project) while a goal is handed over, the daemon runs one **check-in turn** in the
 goal's existing chat. The turn gets a digest of what changed since the last check-in (targets, sessions, PRs, asks)
-plus the goal chat's read tools, and may take up to three session actions (message, restart, start, stop) to unstick
-work. It writes a short report as a normal Watchman reply. The Mac shows it in the goal chat; the phone gets a push
+and every tool the goal chat has, so it can unstick work the way the owner's turn would. It writes a short report as a normal Watchman reply. The Mac shows it in the goal chat; the phone gets a push
 while the owner is away. No new screen.
 
 ## Decisions
 
-Filled from ask #2597 (interval, nothing-changed, night, rights) and the session brief:
+From ask #2597 (interval, nothing-changed, night, rights) and the session brief:
 
 | # | Decision | Source |
 |---|---|---|
-| D1 | Interval: project setting `checkin_every` = off / 1h / 2h / 3h / 4h / 6h, default 2h | ask #2597 (pending) |
-| D2 | Nothing changed: one line «стоим, потому что X» | ask #2597 (pending) |
-| D3 | Night: silent inside the owner's `sleep_window`; the first check-in after it covers the night | ask #2597 (pending) |
-| D4 | Rights: message / restart / start / stop sessions, at most 3 actions per check-in; never close, answer an ask or change the goal | ask #2597 (pending) |
+| D1 | Interval: project setting `checkin_every` = off / 1h / 2h / 3h / 4h / 6h, default 2h | ask #2597 |
+| D2 | Nothing changed: one line «стоим, потому что X» | ask #2597 |
+| D3 | Round the clock: the owner's `sleep_window` does not pause check-ins | ask #2597 |
+| D4 | Rights: everything the goal chat can do (all ten tools), no per-check-in action cap | ask #2597 |
 | D5 | Model = the goal chat's; ledger purpose `watchman.checkin`; at most 12 check-ins per goal per day | conversation (brief), ask #2597 summary |
 | D6 | No report while background AI is paused; after the pause one report, no catch-up | ask #2597 summary |
 | D7 | Check-ins stop when the goal is reached or taken back | ask #2597 summary |
@@ -57,8 +56,8 @@ A goroutine of its own, the judge's shape (`startWatchmanJudge`): a 60 s ticker,
 `phase:watchman-checkin` and routed through `d.routingJob`. Each pass:
 
 1. `db.ClaimWatchmanCheckin(ctx, now)` — one `BEGIN IMMEDIATE` transaction: pick goals that are armed
-   (`WatchmanGoalArmed`), not reached, `checkin_due_at <= now`, interval not `off`, under the daily cap, and not
-   inside the owner's sleep window; for each, `UPDATE … SET checkin_slot = checkin_due_at, checkin_due_at = now +
+   (`WatchmanGoalArmed`), not reached, `checkin_due_at <= now`, interval not `off` and under the daily cap
+   (no sleep-window filter: D3); for each, `UPDATE … SET checkin_slot = checkin_due_at, checkin_due_at = now +
    lease (15 min), checkin_runs = … WHERE target_id = ? AND checkin_due_at = <read value>`. The compare on the old
    value makes two daemons claim a slot at most once each lease.
 2. For each claim, call the wired `RunCheckin(ctx, goal, slot)` (cmd side, below).
@@ -78,7 +77,7 @@ goal has none (same helper the Mac uses).
 
 - `--checkin <slot>` makes compose (`composeWatchmanGoal`) write the owner row with
   `client_key = watchman:checkin:<goal>:<slot>` and the text «Плановая проверка» (no owner text from stdin), and add a
-  check-in section to the prompt: the digest (§4), the "nothing changed" rule (D2), the action rules (D4), and
+  check-in section to the prompt: the digest (§4), the "nothing changed" rule (D2), "act on what is stuck with your tools, then report what you did", and
   "reply in at most ~8 lines".
 - The key is unique per conversation (migration 00194). If the row already exists (a retry after a crash), the turn
   reruns as a retry of that row (the `ownerText == nil` path of `beginEmbedded`) — never a second trigger row.
@@ -95,11 +94,11 @@ decision lines written. Bounded (top N per kind). Facts only; the model reads mo
 
 ### 5. Rights (internal/orchestrator/access.go)
 
-New origin `OriginWatchman = "watchman"`: `ParseAccess` reads it; `Allows` lets through `message_session`,
-`restart_session`, `start_project_session`, `stop_session` and refuses every other write (close_session,
-answer_ask, the three `watchman_*` tools). A per-turn counter in the gate refuses the 4th write
-(«at most 3 actions per check-in»). The turn origin is never accepted from the phone or the Mac path (the hub's
-`TuneArgv` and the Desktop never pass it).
+New origin `OriginWatchman = "watchman"`: `ParseAccess` gives it the Mac's grants (Typing, StartSessions,
+Permissions), so `Allows` lets every goal-chat tool through (D4). It is a separate origin, not `mac`, so the
+journal and the ledger can tell a check-in's actions from the owner's. Only the daemon's spawn passes it: the
+hub's `TuneArgv` builds its own `--turn-origin phone`, and the Desktop passes `mac`. Test:
+`TestParseAccess_WatchmanHasMacGrants`, `TestTuneArgv_NeverWatchmanOrigin`.
 
 ### 6. Show and push
 
@@ -135,9 +134,7 @@ answer_ask, the three `watchman_*` tools). A per-turn counter in the gate refuse
 | Background AI paused | no claim; after resume one report | `TestWatchmanCheckin_PausedNoClaim`, `TestCheckin_AfterPauseOneReport` |
 | Restart | due time is in the DB; loop picks it up | `TestWatchmanCheckin_OwnLoop` |
 | Goal reached / taken back mid-turn | the reply lands (the turn was already running); the claim filters on armed and `reached_at IS NULL`, so no further check-in; a later handover resets `checkin_due_at` | `TestClaimWatchmanCheckin_SkipsReachedAndDisarmed` |
-| Sleep window | no claim inside it | `TestClaimWatchmanCheckin_SleepWindowSkips` |
 | Daily cap | 13th claim refused | `TestClaimWatchmanCheckin_DailyCap` |
-| A 4th action | refused by the gate | `TestWatchmanAccess_CheckinCapsActions` |
 
 All tests use a test clock (`now` passed in) or `synctest`; none waits on wall-clock time.
 
@@ -166,4 +163,4 @@ All tests use a test clock (`now` passed in) or `synctest`; none waits on wall-c
 
 ## Out of scope
 
-Adaptive intervals, a separate quiet-hours setting, check-ins outside a handover.
+Adaptive intervals, quiet hours (D3), an action cap (D4), check-ins outside a handover.
