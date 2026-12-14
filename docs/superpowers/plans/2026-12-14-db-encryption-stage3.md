@@ -6,7 +6,7 @@
 the Stage 3 revision, O11–O16 and R1–R12 go to the owner with this plan's review; no task that depends
 on an open question starts before it is answered (each task names its question). Stage 2 as built:
 `docs/features/db-encryption.md` ("Seams Stage 3 needs"). Mockups:
-`docs/design/mockups/db-encryption-stage3/index.html`.
+`docs/design/mockups/db-encryption-stage3/index.html` (on this branch).
 
 Goal: an existing plaintext install is encrypted once, at a Desktop launch, with the Mac-bound key of
 Stage 2: `watchtower.db`, then `agentlog.db`, through `sqlcipher_export`, verified, swapped in
@@ -15,6 +15,15 @@ copies beside the database are listed and can be deleted. The six items parked d
 folded in or dropped with a reason (below).
 
 ## Global Constraints
+
+- **Hard ordering: #1286 before the launch step ships (spec §6, §13).** Stage 2's measurement missed
+  the `cache_size` bar (inbox-mentions and linkscan about 1.4×, channel stats about 2.9× slower at
+  64 MiB). The Stage 3 launch step — Task 9's wiring of `db encrypt` into `migrateCompactOpen` and
+  Task 10's done notice — ships in **no release** before board target #1286 (incremental scans plus a
+  channel-stats rewrite; done = ≤ 1.2× plaintext at 64 MiB) is merged into main. The Go engine and
+  commands (Tasks 1–7) and the Desktop core (Task 8) may merge earlier; the branch that carries Tasks
+  9–10 merges into main only after #1286, and the controller checks this before the PR. #1286 has its
+  own plan; this plan does not plan it.
 
 - **Inner loop only, per task.** Go: `go test ./internal/<pkg>` for the touched packages (plus any a
   task names) and `make lint-diff`. Swift: `make test-swift FILTER=<Class>` (a regex alternation works),
@@ -80,8 +89,9 @@ ask (pending ask); each §13 row says what happens on refusal.
    `SQLITE_NOTADB` on an unkeyed connection re-classifies and retries once.
 3. **The retire (R3).** After the swap, `Commit`, and `db.VerifyKey`, the source connection (still
    holding SQLite's EXCLUSIVE lock on the old inode, now named `<file>.encrypting`) zeroes page 1 and
-   truncates to one page, fsyncs, closes, then the file is unlinked. A key that no longer loads after a
-   crash between swap and retire swaps back (the rollback).
+   truncates to one page, fsyncs, closes, then the file is unlinked. After a crash between swap and retire,
+   the step swaps back only on positive proof (a loaded key fails `VerifyKey`, or no sidecar and no
+   pending file); any key-load error leaves the files and retries next launch.
 4. **The copy carries its record, and its WAL is gone before the swap (R4).**
 5. **SIGTERM is held from the swap to the end of that file (R5).**
 6. **No atomic swap → `unsupported_fs` (R6).** `fsutil.SwapFiles` returns `fsutil.ErrSwapUnsupported`.
@@ -374,18 +384,26 @@ error returned), releases the lock and closes. Counted toward the cap (O12 (a)):
 verification, `WriteCopyRecord`, the swap (other than unsupported) and the retire; **not** counted:
 busy, in use, disk, interrupted, unsupported, any `dbkey` error.
 
-`ActionRetire` on a re-run (spec §6.3 row 3/4 of the refined table): the key (sidecar, else pending
-via `Resume` + `Commit`); `db.VerifyKey(F, key)` passes → retire `F.encrypting`: it is opened as a
+**Precedence (spec §6.2 step 0, §6.3):** step 0's key rules apply only when no file is in the
+swapped state (F encrypted beside a plaintext `F.encrypting`); once one is, the refined §6.3 table
+decides and step 0 is not consulted for that file.
+
+`ActionRetire` on a re-run (spec §6.3, the swapped rows): the key (sidecar, else pending via
+`Resume` + `Commit`); `db.VerifyKey(F, key)` passes → retire `F.encrypting`: it is opened as a
 SQLite file with `locking_mode=EXCLUSIVE` and an empty write transaction (waiting up to `inUseBusy`,
 so a process that was waiting on the crashed run's lock finishes or fails first), then zeroed,
 truncated, closed and removed as in step 6. Known limit (feature note): a process that waited on the
 crashed run's lock, then wrote into the old file and itself crashed mid-transaction would leave a hot
 `watchtower.db-journal` beside the new file; three crashes in a row inside milliseconds, not handled
-beyond this note. The key
-is `ErrKeyMissing` or `db.ErrWrongKey` → rollback: `swapFiles(F, F.encrypting)` back, remove the now
-encrypted `F.encrypting`, for `watchtower.db` `Store.DropPending(dir, id)`; then the run continues as
-a fresh one (the file is due). `ErrLocked`/`ErrKeychain`/`ErrNoEntitlement` → returned, nothing
-changes.
+beyond this note. **Rollback only on positive proof:** a key
+that loads and fails `db.VerifyKey(F, key)` with `db.ErrWrongKey`, or neither `dbkey.json` nor
+`dbkey.json.pending` in `dir` → `swapFiles(F, F.encrypting)` back, remove the now encrypted
+`F.encrypting`, for `watchtower.db` `Store.DropPending(dir, id)` when a pending file names the key;
+then the run continues as a fresh one (the file is due). **Any key-load error** — `ErrKeyMissing`,
+`ErrLocked`, `ErrKeychain`, `ErrNoEntitlement`, an unknown `OSStatus` — is not proof (the real Secure
+Enclave status for a lost key is unverified, Decision 15): the files stay exactly as found, nothing is
+written (no counter either), the run returns that error, and the next launch retries. `VerifyKey`
+failing with anything other than `ErrWrongKey` (an I/O error) is treated the same way.
 
 Tests (`internal/dbencrypt`, plaintext fixtures built by `db.Open` with no key source; a `dbkeytest`
 store; every one runs on Linux):
@@ -411,11 +429,25 @@ store; every one runs on Linux):
   that simulates a crash (the test then closes everything as a dead process would), then a second
   `Run` → expected: both files encrypted with the **first** key id (never a second mint: the fake
   counts one `CreateSEKey`), no leftovers, data intact.
-- `TestRun_RollbackWhenKeyLostAfterSwap`: crash at `afterSwapHook` (watchtower.db encrypted,
-  `.encrypting` plaintext, pending sidecar), then `FakeKeychain.Wipe()` → second `Run` swaps back:
-  `watchtower.db` plaintext with all rows, `.encrypting` gone, pending gone (`DropPending`), then
-  (capability still `mac`) mints a new key and encrypts → done; with a store that fails `ErrLocked`
-  instead → `ErrLocked`, nothing changed.
+- `TestRun_SwappedStateTable`, one sub-test per row of the refined §6.3 table after a swap (a crash at
+  `afterSwapHook`: `watchtower.db` encrypted, `.encrypting` plaintext), each asserting the whole
+  directory (names, headers, bytes of the plaintext) after the second `Run`:
+  - key loads, `VerifyKey` passes → retired, committed, done;
+  - key loads but is another key (the fake returns a different 32-byte key) → `ErrWrongKey` proof →
+    rollback: `watchtower.db` plaintext with all rows, `.encrypting` gone, the pending file dropped,
+    then a new key minted once and the file encrypted;
+  - no `dbkey.json` and no pending file (both removed by the test) → rollback, then minted and encrypted;
+  - `FakeKeychain.Wipe()` (`ErrKeyMissing` from the load) → **no rollback**: `ErrKeyMissing` returned,
+    the directory byte-identical, no `CreateSEKey`, no counter;
+  - `GetWrapped` fails `ErrLocked` → the same: nothing changed, `ErrLocked`;
+  - an `*OSStatusError{-50}` (`ErrKeychain`) and an unknown status → the same, nothing changed;
+  - `NoEntitlement()` store → the same, `ErrNoEntitlement`;
+  - `VerifyKey` fails with an I/O error (seam) → nothing changed;
+  - the same rows for `agentlog.db` (its sidecar from an earlier run) → the same outcomes, `watchtower.db`
+    untouched.
+- `TestRun_Step0BeforeSwap`, one sub-test per step 0 case with no swapped file: sidecar key fails to
+  load → that error, nothing written; pending resumed; nothing → minted; and a workspace with a
+  swapped file **and** a failing sidecar key → the table's row (no step 0 error path, no mint).
 - `TestRun_RetireWithSidecarCommittedEarly`: another store's `Existing` promotes the pending file
   between swap and `Commit` (in `afterSwapHook`) → `Commit` is a no-op, the run completes.
 - `TestRun_InUse`: a second connection (another process: the test re-execs itself through `TestMain`
@@ -672,7 +704,8 @@ Interfaces:
   else compaction's notice; dismissing the encryption notice reveals the next.
 - `DatabaseKeyFailure.encryptionUnfinished` (offers Start fresh: no; retryable: yes), thrown by
   `DatabaseKeyStore.key(forDatabaseAt:)` for an encrypted file with no `dbkey.json` and a
-  `dbkey.json.pending`; `DatabaseKeyScreenModel` shows the "couldn't read its database key" variant
+  `dbkey.json.pending`, and for an encrypted file beside a plaintext `<file>.encrypting` whatever the
+  key does (spec §6.3: a load error there is never proof, so Start fresh is never offered); `DatabaseKeyScreenModel` shows the "couldn't read its database key" variant
   with no OSStatus line. `DatabaseKeyStore.status` reports it as a failure too.
 
 Tests:
@@ -688,7 +721,8 @@ Tests:
   - `testNoticePrecedence` (banner hides both; encryption notice over compaction's; dismiss reveals
     compaction's).
 - `DatabaseKeyStoreTests.testPendingSidecarBesideEncryptedFileIsUnfinished` and
-  `testNoSidecarNoPendingIsKeyMissing` (unchanged behaviour); `DatabaseKeyScreenModelTests.testUnfinishedNeverOffersStartFresh`.
+  `testSwappedPlaintextBesideIsUnfinishedEvenWhenKeyMissing`, `testNoSidecarNoPendingIsKeyMissing`
+  (unchanged behaviour); `DatabaseKeyScreenModelTests.testUnfinishedNeverOffersStartFresh`.
 - `ProcessEncryptionCLITests`: `/bin/sh` stubs for each exit, stderr captured, the phase line read as
   it arrives, process groups reaped in `tearDown`.
 - DesignShots: `launch-encrypting`, `launch-encrypting-skip`, `encrypt-notice-disk`, `-in-use`,
@@ -714,6 +748,9 @@ Interfaces:
   `static func make(pendingKeyID: String?, sidecar: DatabaseKeySidecar?, copies: [PlaintextCopy],
   deleteError: String?) -> Self?` — shown when a pending key id is stored and equals the current
   sidecar's.
+- If the owner refuses O11's "kept across launches" (it changes Q3's one-time notice): no UserDefaults
+  key; the notice lives in `AppState` for the launch that encrypted and is gone after it; the
+  persistence tests are dropped.
 - `@MainActor final class EncryptionDoneCenter` (`init(defaults:cli:)`): UserDefaults
   `database.encryptionDone.keyID` (String; a wrong type reads as nil); `record(_ done: EncryptionDone)`
   from the step's `done`; `refreshCopies()` runs `db plaintext-copies --json`; `prepare()` →
@@ -890,6 +927,15 @@ Commands: `make test-scripts`, `bash scripts/tests/<the filter test>.sh`.
 
 Depends on: Task 9, Task 10, Task 11 (and Task 12 with O15 (a)).
 
+**These join the release check (Decision 15, owner, ask #1262):** like Stage 2's owner half (G2 locked,
+the second account, the screens by eye, key loss and the phrase, Start fresh, G8, G9), Stage 3's manual
+checks run on the release build that carries the launch step (after #1286, Global Constraints). The same
+release check also runs the two Stage 2 final-review items: the status the Secure Enclave really returns
+for a key wrapped on another Mac (expected `errSecParam`, -50, OSStatus domain; if it differs, Task 4's
+rollback rule is unaffected — any load error leaves the files — but the key screen mapping is fixed
+forward) and `.currentHostOnly` keeping a copied phrase off Universal Clipboard. The agent-side items
+below may run earlier on a signed scratch build.
+
 The owner, or an agent with the owner watching for dialogs, on a Developer ID + profile build
 (`make app-dev`), always on `--workspace stage3-check-<n>`, never the live workspace. A plaintext
 scratch workspace is made with a repo-built CLI (no key source → plaintext) or copied from a fixture;
@@ -936,6 +982,9 @@ Controller, per CLAUDE.md:
   ./internal/dbencrypt` locally;
 - every other `.github/workflows/*.yml` job by its own command; one that cannot run locally is named.
 
+- #1286 merged into main before the PR that carries Tasks 9–10 (Global Constraints); otherwise that PR
+  waits.
+
 Then `local-review`, and `debate-review` on the branch before its PR into main, with the owner's
 approval.
 
@@ -955,7 +1004,10 @@ approval.
 - **O15 (Task 12).** A damaged database gets its own key-screen body and CLI code.
 - **O16 (Task 11).** Wording on three rare failures (m8–m10), with `recovery: "unreadable"` in
   `db key status --json`.
-- **R1–R12** (Decisions fixed by this plan, 1–9).
+- **R1–R12** (Decisions fixed by this plan, 1–9), including R2's per-process effect and the
+  positive-proof rollback (spec §13).
+- **Recorded, not asked again:** Decision 15 (ask #1262) — manual checks at the release check; the
+  #1286 ordering constraint (spec §6, §13).
 
 Not an owner decision (compliance with an approved contract): the Codex `PreToolUse` silence (parked
 item 4) matches PROJ-13's text; the Home card fix (parked item 1) matches §8.1's text.
@@ -999,7 +1051,8 @@ Visible changes:
 | §6.1 SIGTERM | 4 (`TestRun_InterruptDuringExport`, `TestRun_InterruptAfterSwapIsHeld`), 6 (`TestDBEncrypt_InterruptExit4`) |
 | §6.1 R6 unsupported, R7 busy | 4 (`TestRun_UnsupportedFS`, `TestRun_Busy`) |
 | §6.2 steps 0–6 | 4 (`TestRun_EncryptsBothFiles`, `TestRun_NoEncryptingWALLeft`, `TestRun_OpenedBeforeTheSwap`), 1, 3 |
-| §6.3 every row, rollback | 4 (`TestRun_CrashStates`, `TestRun_RollbackWhenKeyLostAfterSwap`, `TestRun_RetireWithSidecarCommittedEarly`), 1 (`TestExisting_PromotesPendingBesideEncryptedDB`) |
+| §6.3 every row, rollback on positive proof only, step 0 vs table precedence | 4 (`TestRun_CrashStates`, `TestRun_SwappedStateTable`, `TestRun_Step0BeforeSwap`, `TestRun_RetireWithSidecarCommittedEarly`), 1 (`TestExisting_PromotesPendingBesideEncryptedDB`) |
+| §6 ordering: #1286 before the launch step ships | Global Constraints; Task 17 (the controller checks #1286 is merged before the PR that carries Tasks 9–10) |
 | §6.4 races | 2 (MCP pools), 4 (`InUse`, `OpenedBeforeTheSwap`, `Busy`), 9 (daemon gate) |
 | §6.5 UI text | 8 (`DatabaseEncryptionCopyTests`), 9, 10, mockups |
 | §6.6 failure exits | 4, 6, 8 (one test per row) |
