@@ -166,6 +166,18 @@ var displayOnlyReadersAt = map[string]string{
 	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
+	// The Watchman chats' tree (#3014 D1b-D3b).
+	"db/chat_tree.go:LinkChatRowTx":      "links a just-inserted Watchman chat row under its parent (or the leaf) and moves the leaf; reads ids and context_type, no text",
+	"db/chat_tree.go:OnChatPathSQL":      "a constant path clause the Watchman replays add to their own reads; reads nothing itself",
+	"db/chat_tree.go:ChatPathFrom":       "the root-to-row walk ActiveChatPath reads: the chat engine's own history for its next turn",
+	"db/chat_tree.go:chatTreeTx":         "ids only: a Watchman chat's leaf, newest linked row and unlinked tail, the effective path every reader and LinkChatRowTx share",
+	"db/chat_tree.go:chainUnlinkedTx":    "ids only: chains a Watchman chat's unlinked tail under its base, in id order",
+	"db/chat_tree.go:unlinkedRowsTx":     "ids only: the rows chainUnlinkedTx chains (the unlinked tail)",
+	"db/chat_tree.go:chainTailTx":        "ids only: the retention sweep chains a console chat's unlinked tail before it freezes its roots",
+	"db/chat_tree.go:pathOfTree":         "ids only: the effective path's bounds and the tail's first row",
+	"db/chat.go:watchmanChatPath":        "ActiveChatPath for a Watchman chat (its effective path): the chat engine's own history for its next turn",
+	"db/orchestrator.go:sweptConsolesTx": "ids only: the console chats the retention sweep touches",
+	"db/chat_tree.go:ChatLeafUnderTx":    "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",
 	"hub/chat_turn_watch.go:pendingActions": "the chat_answer push: pending action ids of main chats, no text",
@@ -195,7 +207,7 @@ var displayOnlyReadersAt = map[string]string{
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack
 	// connectors (main surface only).
-	"chatstore/embedded.go:beginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply",
+	"chatstore/embedded.go:beginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply, linked into a Watchman chat's tree (LinkChatRowTx)",
 	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
 	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
@@ -237,7 +249,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:refuseMainChatTx":              "reads a conversation's context_type by id (main chat or not), no text",
 	"chatstore/commands.go:chatDelete":                    "deletes an embedded chat of a context type, no read",
 	"chatstore/commands.go:requireEmbeddedTx":             "reads a conversation's context_type by id (embedded or not), no text",
-	"chatstore/commands.go:chatMessageAppend":             "inserts an embedded chat's notice row; reads no chat text",
+	"chatstore/commands.go:chatMessageAppend":             "inserts an embedded chat's notice row, linked under a Watchman chat's leaf; reads no chat text",
 	"chatstore/commands.go:chatReplyFinish":               "writes an embedded chat's reply end and updated_at; reads no chat text",
 	"chatstore/commands.go:chatNew":                       "finds a context's chat id and inserts a conversation row",
 	"chatstore/commands.go:insertContextChatTx":           "inserts an empty conversation row",
@@ -264,10 +276,11 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
 	"chatstore/embedded.go:contextTypeTx":            "reads the turn's conversation context_type (console, Watchman goal chat); no text",
 	"chatstore/embedded.go:retriedTurnTx":            "a console Retry reads the named (or newest) reply's turn_id; ids only, no text",
+	"chatstore/embedded.go:retriedConsoleTurnTx":     "a console Retry reads the rerun turn's key and whether its owner row is still in the chat; ids only, no text",
 	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
-	"orchestrator/compose.go:history":                "a console turn's own conversation rows replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
+	"orchestrator/compose.go:history":                "a console turn's own conversation rows (its active path) replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
 	"orchestrator/commands.go:RegisterCommands":      "names chat_messages and chat_conversations as the commands' change tables (invalidation keys); reads no row",
-	"orchestrator/commands.go:clear":                 "orchestrator.clear: reads the chat's context_id (its workbench) and deletes its messages; no text read",
+	"orchestrator/commands.go:clear":                 "orchestrator.clear: reads the chat's context_id (its workbench), deletes its messages and resets its leaf; no text read",
 	"orchestrator/commands.go:confirm":               "orchestrator.confirm: an existence count of the action's conversation; no text",
 	"hub/slices/sources/orchestrator.go:Read":        "the orchestrator_chat timer's signature: the orchestrator conversations' ids, no text",
 	"watchmangoal/goal.go:ClearTx":                   "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
@@ -295,11 +308,11 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:dropSessionsTx":          "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment": "inserts a project file row and clears the project chats' session ids, no text read",
 	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
-	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat, no chat text read",
+	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat under its leaf, no chat text read",
 	"watchmangoal/compose.go:ContextID":              "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/detail.go:DecisionsTx":             "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
 	"watchmangoal/compose.go:loadChat":               "reads a Watchman chat's context_type and context_id (its target); no text",
-	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows replayed into its next turn (the embedded replay), like tuneHistory",
+	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows (its active path) replayed into its next turn (the embedded replay), like tuneHistory",
 }
 
 // TestLIVE01_ReaderList fails when a non-test function in internal/ mentions

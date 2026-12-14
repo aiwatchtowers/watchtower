@@ -301,7 +301,17 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 		if gone, err = deleteSentFilesTx(ctx, tx, conv); err != nil {
 			return nil, err
 		}
+		// Detached first: a parent_id chain deeper than SQLite's trigger
+		// depth would fail the delete's cascade (#3014).
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
+			WHERE conversation_id = ? AND parent_id IS NOT NULL`, conv); err != nil {
+			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE conversation_id = ?`, conv); err != nil {
+			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
+		}
+		// No row left to be the leaf (#3014 D1b): the next row is a root.
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, conv); err != nil {
 			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
 		}
 		return api.OrchestratorDone{}, nil

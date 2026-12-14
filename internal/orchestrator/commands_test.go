@@ -125,15 +125,32 @@ func TestOrchestratorClear(t *testing.T) {
 	otherConv := newChat(t, fx.d, other)
 	newMessage(t, fx.d, otherConv, "user", "keep me", "o1", time.Now())
 	require.Equal(t, 2, fx.messages())
+	exec(t, fx.d, `UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) WHERE id = ?`, fx.conv, fx.conv)
 
 	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
 	assert.Equal(t, 0, fx.messages())
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND active_leaf_message_id IS NULL`, fx.conv),
+		"a cleared chat has no leaf (#3014 D1b)")
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, fx.conv), "the chat stays")
 
 	// Twice is fine, and a workbench with no chat yet clears nothing.
 	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
 	requireOK(t, fx.do(cmdPhone("chat"), "orchestrator.clear", map[string]any{"workbench_id": newWorkbench(t, fx.d)}))
+}
+
+// TestOrchestratorClear_ChainLongerThanTheTriggerDepth: a console chat
+// whose rows chain deeper than SQLite's trigger depth (1000) clears: its
+// rows are detached before the delete, so no cascade walks the chain.
+func TestOrchestratorClear_ChainLongerThanTheTriggerDepth(t *testing.T) {
+	fx := newCmdFx(t)
+	exec(t, fx.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id)
+		WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 1100)
+		SELECT ?, 'assistant', 'x', 1, '' FROM k`, fx.conv)
+	exec(t, fx.d, `UPDATE chat_messages SET parent_id = (SELECT MAX(p.id) FROM chat_messages p
+		WHERE p.conversation_id = chat_messages.conversation_id AND p.id < chat_messages.id) WHERE conversation_id = ?`, fx.conv)
+	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
+	assert.Equal(t, 0, fx.messages())
 }
 
 // attach plants a chat_attachments row of conv at path, bound to message

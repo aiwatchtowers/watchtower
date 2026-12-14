@@ -21,7 +21,9 @@ import (
 // meeting, tuning, the automation editor) saved by its own `ai query
 // --events v2 --persist` process: the Go twin of the Desktop's
 // DatabaseEmbeddedChatStore as EmbeddedChatEngine drives it. An embedded
-// chat is a linear thread: no parent ids, no active leaf, no lease, no
+// chat is a linear thread — no parent ids, no active leaf — except the two
+// Watchman chats (db.ChatBranches), whose rows are linked into a tree like
+// the main chat's in the start transaction (#3014 D1b). No lease, no
 // artifacts. Apply and Finalize run on one goroutine.
 type EmbeddedTurn struct {
 	s         *Store
@@ -148,6 +150,20 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	case !console && ct != nil:
 		return nil, ErrNotConsole
 	}
+	// The branch the compose read must still hold the leaf (#3014 D3b): a
+	// note under the leaf keeps it, another branch picked does not.
+	if s.anchor.Row != 0 && db.ChatBranches(contextType) {
+		under, err := db.ChatLeafUnderTx(ctx, tx, conv, s.anchor)
+		if err != nil {
+			return nil, err
+		}
+		if !under {
+			return nil, ErrBranchMoved
+		}
+	}
+	// replyParent is the reply's parent in a Watchman chat's tree: the
+	// turn's owner row, a Retry's rerun owner; nil = the leaf.
+	var replyParent *int64
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -155,6 +171,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, fmt.Errorf("inserting the owner message: %w", err)
 		}
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
+			return nil, err
+		}
+		// A Watchman chat's owner row hangs under the leaf (#3014 D1b).
+		if err := db.LinkChatRowTx(tx, conv, et.OwnerID, nil); err != nil {
 			return nil, err
 		}
 		if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
@@ -168,7 +188,8 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 	} else if goal || console {
 		// A Retry resends the files of the owner message it reruns: the
-		// goal chat's newest, the console turn's own.
+		// goal chat's newest, the console turn's own. Its reply hangs
+		// under that owner, a sibling of the reply it reruns.
 		var owner int64
 		if goal {
 			owner, err = newestOwnerTx(tx, conv)
@@ -177,6 +198,9 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		if err != nil {
 			return nil, err
+		}
+		if owner != 0 {
+			replyParent = &owner
 		}
 		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 			return nil, err
@@ -202,6 +226,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, fmt.Errorf("inserting the reply: %w", err)
 	}
 	if et.MessageID, err = res.LastInsertId(); err != nil {
+		return nil, err
+	}
+	if replyParent == nil && et.OwnerID != 0 {
+		replyParent = &et.OwnerID
+	}
+	if err := db.LinkChatRowTx(tx, conv, et.MessageID, replyParent); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -387,11 +417,7 @@ func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, 
 	if turnID == "" {
 		return 0, nil
 	}
-	of, named, err := retriedTurnTx(tx, conv, retryReply)
-	if err != nil || of == "" {
-		return 0, err
-	}
-	rec, found, err := db.OrchestratorTurn(tx, conv, of)
+	rec, named, found, err := retriedConsoleTurnTx(tx, conv, retryReply)
 	if err != nil || !found {
 		return 0, err
 	}
@@ -403,6 +429,65 @@ func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, 
 		return 0, err
 	}
 	return rec.OwnerMessageID, nil
+}
+
+// retriedConsoleTurnTx is the console turn a Retry of reply reruns
+// (retriedTurnTx's rule) and whether reply named it; found is false when
+// there is none. A turn whose owner message is gone — the retention sweep
+// took it and kept the newer reply, re-rooted — is ErrNothingToResend:
+// there is no message left to rerun, and the Retry's reply would have no
+// parent to hang under (#3014).
+func retriedConsoleTurnTx(tx *sql.Tx, conv, reply int64) (rec db.OrchestratorTurnRecord, named, found bool, err error) {
+	of, named, err := retriedTurnTx(tx, conv, reply)
+	if err != nil || of == "" {
+		return rec, false, false, err
+	}
+	rec, found, err = db.OrchestratorTurn(tx, conv, of)
+	if err != nil || !found {
+		return rec, false, false, err
+	}
+	var kept bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE id = ? AND conversation_id = ?)`,
+		rec.OwnerMessageID, conv).Scan(&kept); err != nil {
+		return rec, false, false, fmt.Errorf("reading the retried turn's message: %w", err)
+	}
+	if !kept {
+		return rec, false, false, ErrNothingToResend
+	}
+	return rec, named, true, nil
+}
+
+// RetryOwner is the owner message a Retry of conversation conv reruns, read
+// before its start so the turn's compose walks its replay from it (#3014
+// D3b): a goal chat's newest owner message, a console turn's own (the turn
+// retryReply names, else the newest reply's). 0 when there is none or the
+// chat is no Watchman chat; ErrNothingToResend when the console turn's owner
+// message is gone. The start resolves it again in its transaction, under the
+// same turn lock, so the two agree.
+func RetryOwner(ctx context.Context, d *db.DB, conv, retryReply int64) (int64, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, fmt.Errorf("reading the retried message: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	contextType, err := contextTypeTx(tx, conv)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrConversationGone
+		}
+		return 0, err
+	}
+	switch contextType {
+	case db.WatchmanGoalContextType:
+		return newestOwnerTx(tx, conv)
+	case db.OrchestratorContextType:
+		rec, _, found, err := retriedConsoleTurnTx(tx, conv, retryReply)
+		if err != nil || !found {
+			return 0, err
+		}
+		return rec.OwnerMessageID, nil
+	}
+	return 0, nil
 }
 
 // RetriedTurnAccess is the access a console Retry of retryReply will record

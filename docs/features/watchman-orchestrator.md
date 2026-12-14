@@ -53,7 +53,7 @@ The orchestrator acts only on the owner's message, by itself, without cards, exc
 - **Now build fails**: the old body is kept, with `error`/`error_at`. "Dirty" is computed from events newer than `built_at`, so a restart loses nothing. The phone gets that test as the chat record's `now.stale` (`orchestrator.NowStale`), with `now.trigger` for its header. Background AI paused → no rebuild; Refresh still works.
 - **Phone tap older than 10 minutes** (`watchmanActMaxAge`): `expired`, nothing written. A stored `orchestrator.*` outcome carries no project data.
 - **Workbench deleted**: its rows go. **Workbenches merged**: the target keeps its chat, and the other chat moves only when the target has none.
-- **Retention**: messages and `orchestrator_turns` older than 14 days are deleted (compared with `julianday`, so a fractional-second key is never pruned before its message); Clear keeps the action rows (shown as "Earlier actions (chat cleared)").
+- **Retention**: messages and `orchestrator_turns` older than 14 days are deleted (compared with `julianday`, so a fractional-second key is never pruned before its message; survivors of a deleted parent become roots, and `chat_conversations.tail_floor` (00237) marks them roots on purpose rather than an older binary's unlinked tail); Clear keeps the action rows (shown as "Earlier actions (chat cleared)").
 
 ## Contracts
 

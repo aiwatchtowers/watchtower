@@ -41,6 +41,10 @@ var (
 	// ErrRetryTextMissing: a Retry with no text reruns an owner message that
 	// has text, so its words did not arrive (WithRetryWithoutText).
 	ErrRetryTextMissing = fmt.Errorf("%w: the Retry carries no text for a message with text", ErrInvalid)
+	// ErrBranchMoved: a Watchman chat's leaf left the branch the turn's
+	// compose walked (another branch picked, the chat cleared) between the
+	// compose and the start (WithTreeAnchor); nothing was written.
+	ErrBranchMoved = errors.New("chatstore: the chat moved to another branch since the turn was composed")
 	// ErrDuplicateClientKey: the request's client key is already on a row of
 	// the conversation (the unique index refused the insert); nothing was
 	// written, and the caller answers with the existing turn.
@@ -80,6 +84,8 @@ type Store struct {
 	preferred string
 	// retryWithoutText: a Retry carries no text, so it must resend files.
 	retryWithoutText bool
+	// anchor: what a Watchman turn's compose read (WithTreeAnchor).
+	anchor db.ChatAnchor
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -120,6 +126,13 @@ func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferre
 // refused with ErrRetryTextMissing, one with neither with ErrNothingToResend,
 // and nothing is written (#3014 A1, B2).
 func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
+
+// WithTreeAnchor is what a Watchman chat turn's compose read: the row it
+// walked its replay from (the leaf, or a Retry's rerun owner; #3014 D3b),
+// with the base of the unlinked tail that row may sit in. The start refuses
+// with ErrBranchMoved, writing nothing, when the chat no longer reads that
+// way (db.ChatLeafUnderTx). A zero Row checks nothing.
+func WithTreeAnchor(anchor db.ChatAnchor) Option { return func(s *Store) { s.anchor = anchor } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

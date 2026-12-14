@@ -205,8 +205,8 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
   `INSERT INTO chat_messages`; each file must call `LinkChatRowTx`, allow-list `insertMessageTx`),
   `TestMigration00235_ChainsWatchmanChats` (up: parents chained by id, leaf = max id, a flat chat's `ActiveChatPath`
   equals its id order — Review Focus 1; other chats untouched; down: NULLs back), `TestChatHistory_WalksTheActiveBranch`
-  and `TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch` (goal and console: move the leaf after begin,
-  history still ends at the turn's owner row), `TestOrchestratorClear_ResetsTheLeaf`.
+  and `TestCompose_RetryWalksFromTheRerunOwner` (goal and console), `TestQueryCompose_WatchmanLeafMovedBeforeStart`
+  (move the leaf between compose and start: `branch_moved`, nothing written), `TestOrchestratorClear_ResetsTheLeaf`.
 - [ ] **Step 2: Run** `go test ./internal/db ./internal/chatstore ./internal/watchmangoal ./internal/watchmanact ./internal/orchestrator` — FAIL.
 - [ ] **Step 3: Implement** per spec D1b–D3b. 00235 is data only (00076's `MAX(p.id) … p.id < id` limited to the two
   context types and NULL parents); no schema diff.
