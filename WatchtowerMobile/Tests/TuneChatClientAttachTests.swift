@@ -235,7 +235,7 @@ final class TuneChatClientAttachTests: XCTestCase {
     func testSealedUploadAttachesThroughTheRelay() async throws {
         let center = center()
         let made = try await openedWatchman(center)
-        let upload = ChatSealedUpload(uploadID: "u-1", name: "a.txt", mime: "text/plain", size: 1, file: URL(fileURLWithPath: "/dev/null"))
+        let upload = ChatSealedUpload(uploadID: "u-1", name: "a.txt", mime: "text/plain", size: 1, file: try sealedFile())
         let answer = Task { try await made.client.send(.attach(conversationID: Self.chat, source: .sealedUpload(upload))) }
         try await pollBounded({ self.uploaded.count == 1 }, "upload sent")
         XCTAssertEqual(uploaded.first?.uploadID, "u-1")
@@ -247,6 +247,15 @@ final class TuneChatClientAttachTests: XCTestCase {
         let echoed = try await answer.value
         XCTAssertEqual(echoed, .applied(.attachment(id: 77)))
     }
+}
+
+/// A one-byte file in its own temp folder: a sealed upload's file, which the attach removes with its folder.
+private func sealedFile() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("a.txt")
+    try Data("a".utf8).write(to: file)
+    return file
 }
 
 /// The Tune chat pane: only the Watchman chat's takes files.
@@ -262,7 +271,7 @@ final class TuneChatPaneTests: XCTestCase {
         let pane = TuneChatPane(session: session, chats: center, inbox: InboxCenter(transport: FakeInboxHub().transport), shot: nil)
         XCTAssertFalse(pane.takesFiles, "the Inbox Tune sheet draws no paperclip")
         XCTAssertNil(session.composer.shellFileHooks, "nor freezes pills with a queued message")
-        let upload = ChatSealedUpload(uploadID: "u", name: "a.txt", mime: "text/plain", size: 1, file: URL(fileURLWithPath: "/dev/null"))
+        let upload = ChatSealedUpload(uploadID: "u", name: "a.txt", mime: "text/plain", size: 1, file: try sealedFile())
         let answer = try await session.client.send(.attach(conversationID: 3, source: .sealedUpload(upload)))
         guard case let .refused(code, _) = answer else { return XCTFail("an Inbox Tune attach is refused: \(answer)") }
         XCTAssertEqual(code, "unsupported")

@@ -1023,7 +1023,11 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 	errCh := make(chan error, 1)
 	sidCh := make(chan string, 1)
 	blocks := c.userBlocks
-	c.userBlocks = nil // this run's only (SetUserBlocks)
+	if blocks != nil {
+		// This run's only (SetUserBlocks). Written only when set: a Client
+		// shared by concurrent queries without files only reads it.
+		c.userBlocks = nil
+	}
 
 	go func() {
 		defer close(textCh)

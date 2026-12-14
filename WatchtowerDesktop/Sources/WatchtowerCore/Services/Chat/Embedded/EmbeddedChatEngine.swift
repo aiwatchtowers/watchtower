@@ -156,6 +156,12 @@ package final class EmbeddedChatEngine {
     /// Busy, or holding follow-ups for a later turn — the center keeps such
     /// an engine even when no view has shown it for a while.
     package var hasPendingWork: Bool { isBusy || !queuedFollowUps.isEmpty }
+    /// Files attached for the next owner turn (or attaching): the tray holds them in memory only, so the idle sweep
+    /// keeps the engine (#3001).
+    package var holdsFiles: Bool {
+        guard let tray = attachmentTray else { return false }
+        return tray.isBusy || !tray.sendableIDs.isEmpty
+    }
 
     @ObservationIgnored private let store: EmbeddedChatStore
     @ObservationIgnored private let aiService: any AIServiceProtocol
