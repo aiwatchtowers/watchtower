@@ -450,10 +450,13 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// The codex part (board #399, spec §4.5); nil from a CLI older than
     /// Codex support, which has no codex part to repair.
     let codex: Codex?
+    /// `agents[]` as the CLI sent it; nil from a CLI that predates it, whose
+    /// parts `agents` builds from the fields above.
+    private let wireAgents: [AgentPart]?
 
     /// `integrate status --json`'s `codex` object.
     struct Codex: Decodable, Equatable {
-        /// A codex binary was found (`codex_path`, then PATH).
+        /// A codex binary was found (`agents.codex.path`, then the legacy key, then PATH).
         let found: Bool
         /// The skill copy in `.agents/skills` is there (current or not).
         let skill: Bool
@@ -566,6 +569,7 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         case legacySkill = "legacy_skill"
         case currentMCP = "current_mcp"
         case groupPrompt = "group_prompt"
+        case agents
     }
 
     /// Without `currentMCP`: the current registration is taken to be `mcp`,
@@ -613,6 +617,7 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         codex: Codex? = nil
     ) {
         self.codex = codex
+        wireAgents = nil
         self.groupPrompt = groupPrompt
         self.legacy = legacy
         self.currentMCP = currentMCP
@@ -659,12 +664,13 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         groupPrompt = try c.decodeIfPresent(Bool.self, forKey: .groupPrompt) ?? true
         // A CLI older than Codex support has no codex part.
         codex = try c.decodeIfPresent(Codex.self, forKey: .codex)
+        // A CLI older than agents[] (#2850): the parts come from the fields above.
+        wireAgents = try c.decodeIfPresent([AgentPart].self, forKey: .agents)
     }
 
-    /// Whether Repair can fix something: the Claude Code part or the Codex
-    /// part.
+    /// Whether Repair can fix something: any agent's part is broken.
     var needsRepair: Bool {
-        claudeNeedsRepair || codexNeedsRepair
+        agents.contains { $0.state == .broken }
     }
 
     /// The Codex part was set up and broke since (`Codex.State.broken`):
@@ -681,30 +687,127 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         codex?.state == .notSetUp
     }
 
-    /// One agent's part of the folder's install.
-    struct AgentPart: Equatable {
+    /// One agent's part of the folder's install: a row of `integrate status
+    /// --json`'s `agents[]` (Go `harness.WorkbenchPart`).
+    struct AgentPart: Decodable, Equatable {
+        /// The registry id; an id this build does not know stays its own
+        /// agent (P1), never another.
+        let id: String
         /// The agent's CLI is there to launch.
         let found: Bool
         /// The agent's skill copy is in the folder (current or not).
         let skill: Bool
+        /// nil: the agent has no MCP check, or it could not run.
+        let mcp: Bool? // swiftlint:disable:this discouraged_optional_boolean
         /// The skill copy knows the group first prompt (board #476).
         let groupPrompt: Bool
+        let state: State
+        let trustError: String?
+        /// The install tooltip's line, and a longer warning.
+        let summary: String
+        let notice: String?
+        /// The watchtower argv (no binary) that repairs the part.
+        let repairArgv: [String]
+
+        init(
+            id: String,
+            found: Bool,
+            skill: Bool,
+            mcp: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+            groupPrompt: Bool,
+            state: State,
+            trustError: String? = nil,
+            summary: String = "",
+            notice: String? = nil,
+            repairArgv: [String] = []
+        ) {
+            self.id = id
+            self.found = found
+            self.skill = skill
+            self.mcp = mcp
+            self.groupPrompt = groupPrompt
+            self.state = state
+            self.trustError = trustError
+            self.summary = summary
+            self.notice = notice
+            self.repairArgv = repairArgv
+        }
+
+        enum State: Equatable, Decodable {
+            case absent, notSetUp, ready, broken
+
+            /// A state a newer CLI adds is no break: read as ready, so it
+            /// never turns Repair on.
+            init(from decoder: Decoder) throws {
+                self = switch try decoder.singleValueContainer().decode(String.self) {
+                case "absent": .absent
+                case "not_set_up": .notSetUp
+                case "broken": .broken
+                default: .ready
+                }
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, found, skill, mcp, state, summary, notice
+            case groupPrompt = "group_prompt"
+            case trustError = "trust_error"
+            case repairArgv = "repair_argv"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            found = try c.decode(Bool.self, forKey: .found)
+            skill = try c.decode(Bool.self, forKey: .skill)
+            mcp = try c.decodeIfPresent(Bool.self, forKey: .mcp)
+            groupPrompt = try c.decodeIfPresent(Bool.self, forKey: .groupPrompt) ?? true
+            state = try c.decode(State.self, forKey: .state)
+            trustError = try c.decodeIfPresent(String.self, forKey: .trustError).flatMap { $0.isEmpty ? nil : $0 }
+            summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+            notice = try c.decodeIfPresent(String.self, forKey: .notice).flatMap { $0.isEmpty ? nil : $0 }
+            repairArgv = try c.decodeIfPresent([String].self, forKey: .repairArgv) ?? []
+        }
     }
 
-    /// Each agent's part, decoded from the status's shape: Claude Code's is
-    /// the top level (`claude_found`, `skill`, `group_prompt`; the format
-    /// predates Codex), Codex's the `codex` object. A CLI older than Codex
-    /// support has no codex part. This is the decoder of the CLI's per-agent
-    /// JSON (an LLMTRANSPORT-01 `permanent:` kind of mapping, written as a
-    /// table the guard does not scan): consumers read a part, never the kind.
-    var agentParts: [AgentKind: AgentPart] {
-        var parts: [AgentKind: AgentPart] = [
-            AgentKind(registryID: "claude"): AgentPart(found: claudeFound, skill: skill != "missing", groupPrompt: groupPrompt)
-        ]
+    /// Each agent's part, in the CLI's order: `agents[]`, or from a CLI that
+    /// predates it, the older shape — the session agent the format was
+    /// built for at the top level (`claude_found`, `skill`, `group_prompt`;
+    /// the format predates Codex) and the `codex` object, which a CLI older
+    /// than Codex support does not send.
+    var agents: [AgentPart] {
+        wireAgents ?? legacyParts
+    }
+
+    /// The older shape's parts, with Go's state rules (`devpack.Part`,
+    /// `codex.CodexStatus.Part`). The top level is the registry's first
+    /// session agent, as the shape had it.
+    private var legacyParts: [AgentPart] {
+        var parts: [AgentPart] = []
+        if let top = AgentRegistry.shared.sessionRows.first?.id {
+            let state: AgentPart.State = claudeNeedsRepair ? .broken : claudeFound ? .ready : .absent
+            parts.append(AgentPart(id: top, found: claudeFound, skill: skill != "missing",
+                                   mcp: claudeFound ? mcp : nil, groupPrompt: groupPrompt, state: state))
+        }
         if let codex {
-            parts[AgentKind(registryID: "codex")] = AgentPart(found: codex.found, skill: codex.skill, groupPrompt: codex.groupPrompt)
+            let state: AgentPart.State = switch codex.state {
+            case .absent: .absent
+            case .notSetUp: .notSetUp
+            case .ready: .ready
+            case .broken: .broken
+            }
+            parts.append(AgentPart(id: CodingKeys.codex.stringValue, found: codex.found, skill: codex.skill,
+                                   groupPrompt: codex.groupPrompt, state: state, trustError: codex.trustError,
+                                   summary: codex.summary))
         }
         return parts
+    }
+
+    /// Each agent's part by kind (an LLMTRANSPORT-01 `permanent:` kind of
+    /// mapping, keyed by the wire's own id): consumers read a part, never
+    /// the kind.
+    var agentParts: [AgentKind: AgentPart] {
+        Dictionary(agents.map { (AgentKind(registryID: $0.id), $0) }) { first, _ in first }
     }
 
     /// Whether the skill the agent's session reads knows the group first
