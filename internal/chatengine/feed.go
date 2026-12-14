@@ -742,6 +742,16 @@ func ResultLine(tool, surface, resultJSON string) string {
 	return ClipBytes(r.Line, maxResultValueBytes)
 }
 
+// ResultPrevious is what a goal chat watchman_goal_set or
+// watchman_instruction_set replaced, as the card's "Was:" row shows it
+// (cardResult's previous); "" for any other surface or tool.
+func ResultPrevious(tool, surface, resultJSON string) string {
+	if surface != tools.SurfaceWatchman || (tool != "watchman_goal_set" && tool != "watchman_instruction_set") {
+		return ""
+	}
+	return cardResult(resultJSON)["previous"]
+}
+
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
 // clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a
 // goal's previous object is rendered as text first, previousText); nil when

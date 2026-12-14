@@ -29,6 +29,11 @@ type TuneProposal struct {
 	// removed"), which the phone's strip shows under a row the Inbox does
 	// not hold; omitted for any other row.
 	Line string `json:"line,omitempty"`
+	// Previous is what an applied goal chat watchman_goal_set or
+	// watchman_instruction_set replaced, as the Mac card's "Was:" row shows
+	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
+	// any other row and when nothing was replaced.
+	Previous string `json:"previous,omitempty"`
 }
 
 // TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
@@ -175,6 +180,7 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 		}
 		if p.Status == "applied" {
 			p.Line = ResultLine(p.Tool, surface, result)
+			p.Previous = ResultPrevious(p.Tool, surface, result)
 		}
 		out = append(out, p)
 	}

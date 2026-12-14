@@ -38,10 +38,12 @@ enum TuneText {
         }
     }
 
-    /// "Route rule · Done"; a goal chat row's outcome line under it.
+    /// "Route rule · Done"; a goal chat row's outcome line under it, then what a goal or instruction write replaced
+    /// as the Mac card's "Was:" row (`ActionSummaryLines`).
     static func proposalLine(_ proposal: TuneFeed.Proposal) -> String {
         let head = "\(tool(proposal.tool)) · \(status(proposal.status))"
-        return proposal.line.isEmpty ? head : "\(head)\n\(proposal.line)"
+        let was = proposal.previous.isEmpty ? "" : "Was: \(proposal.previous)"
+        return [head, proposal.line, was].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
