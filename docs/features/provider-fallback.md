@@ -86,14 +86,23 @@ Since Task 10 every writer of the path writes the new key: the Desktop's
 Settings and onboarding write `agents.<id>.path` (taken from the agent's id;
 a registry `path_key` naming a legacy key is read only as a fallback), and
 `config set claude_path|codex_path` stores `agents.<id>.path` and prints the
-key it stored. No writer changes or removes a legacy key (P3). The daemon runs
+key it stored. Under the write lock it refuses a file whose `agents` or
+`agents.<id>` is there and not a mapping (a null one is an absent mapping),
+as the migration skips such a file. No writer changes or removes a legacy key (P3). The daemon runs
 `config.MigrateAgentPaths` once per start: under the config write lock it
 copies a legacy key into an absent `agents.<id>.path` and never overwrites an
 existing one, so an explicit write, before or after it, wins.
 
-A Settings save re-reads the file under the config write lock and writes only
-the fields edited since the load. An unedited preferred provider or reserve
-keeps the value on disk, even one another writer set after the load. The pair
+A Settings save re-reads the file under the config write lock. These fields
+are edit-gated, written only when edited since the load: `ai.provider`,
+`ai.fallback.enabled`, `ai.fallback.provider`, the model tiers (`ai.model`,
+`ai.models.light|strong` and `ai.providers.<id>.models.light|strong`) and
+`agents.<id>.path`. Every other field the form shows is written from the form.
+An unedited gated field keeps the value on disk, even one another writer set
+after the load. An edited model tier goes to the bucket of the provider the
+form showed, never to the bucket of a provider another writer switched to
+after the load; the flat `ai.model` / `ai.models` keys take it only while that
+provider's values still live there. The pair
 check runs on the pair as staged under the lock and only when the save edits
 it. A stale or invalid pair on disk is left as it is and never changed into
 another pair. A saved reserve that no longer pairs reads as off; Settings shows
