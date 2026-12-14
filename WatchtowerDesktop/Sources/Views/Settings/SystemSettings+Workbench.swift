@@ -22,7 +22,10 @@ extension SystemSettings {
                 LabeledContent(ProviderSettingsCopy.path(id)) {
                     TextField(ProviderSettingsCopy.path(id), text: Binding(
                     get: { config.agentPath(id) ?? "" }, set: { config.setAgentPath(id, $0) }
-                    ), prompt: Text(ProviderSettingsCopy.autoDetect)).textFieldStyle(.kit)
+                    ), prompt: Text(config.agentPathError(id) == nil ? ProviderSettingsCopy.autoDetect : "")).textFieldStyle(.kit)
+                }
+                if let error = config.agentPathError(id) {
+                    Text(ProviderSettingsCopy.unreadablePath(error)).font(.caption).foregroundStyle(Tone.warning)
                 }
             }
             HStack {

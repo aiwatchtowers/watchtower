@@ -1,10 +1,9 @@
 import Foundation
 
 /// A session agent's executable path in `config.yaml`, as Go's
-/// `config.AgentPath` reads it: the row's `setup.pathKey`
-/// (`agents.<id>.path`) wins, even as an explicit empty string; the row's
-/// `setup.legacyPathKey` (`claude_path`, …) is read only when the new key is
-/// absent. The legacy key is never written or removed (P3) — the daemon copies
+/// `config.AgentPath` reads it: `agents.<id>.path` wins, even as an explicit
+/// empty string; the row's `setup.legacyPathKey` (`claude_path`, …) is read
+/// only when the new key is absent. The legacy key is never written or removed (P3) — the daemon copies
 /// it into the new key once per start (`config.MigrateAgentPaths`).
 ///
 /// Keys match without regard to case, as viper reads them; a key present
@@ -16,13 +15,30 @@ package enum AgentPathConfig {
         package var errorDescription: String? { reason }
     }
 
-    /// The path `yaml` holds under `key` (dotted), else under `legacyKey`
-    /// (top level); nil when neither is set. A non-mapping on the way to
-    /// `key` reads as absent, as viper reads it.
-    package static func path(key: String, legacyKey: String, in yaml: [String: Any]) throws -> String? {
-        if let value = try lookup(key, in: yaml) { return value }
-        guard !legacyKey.isEmpty, let found = try fold(yaml, legacyKey) else { return nil }
-        return yaml[found] as? String
+    /// The key every writer writes for agent `id`: `agents.<id>.path`, as
+    /// Go's `config.AgentPathKey` spells it. A registry row's `path_key` is
+    /// not trusted for the write: an older CLI may name a legacy key there.
+    package static func key(for id: String) -> String { "agents.\(id).path" }
+
+    /// The path agent `id` has in `yaml`: `agents.<id>.path` (an explicit ""
+    /// included), else the row's `pathKey` when it names another key (an
+    /// older CLI's registry), else `legacyKey`; nil when none is set. A
+    /// non-mapping on the way to a key reads as absent, as viper reads it.
+    package static func path(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) throws -> String? {
+        for key in [key(for: id)] + fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
+            if let value = try lookup(key, in: yaml) { return value }
+        }
+        return nil
+    }
+
+    /// The keys read only when `agents.<id>.path` is absent, in order.
+    private static func fallbackKeys(id: String, pathKey: String, legacyKey: String) -> [String] {
+        var keys: [String] = []
+        for key in [pathKey, legacyKey] where !key.isEmpty
+            && !(keys + [Self.key(for: id)]).contains(where: { $0.caseInsensitiveCompare(key) == .orderedSame }) {
+            keys.append(key)
+        }
+        return keys
     }
 
     /// Whether `yaml` holds a string under the dotted `key`.
@@ -38,17 +54,19 @@ package enum AgentPathConfig {
         return nil
     }
 
-    /// `yaml` with `path` under the dotted `key`. An empty `path` clears the
-    /// setting: the key is removed (and the maps it leaves empty), unless
-    /// `legacyKey` is set in `yaml` — then it is written as an explicit empty
-    /// string, which wins over the legacy key, so the legacy value does not
-    /// come back. Throws when a map on the way is not a mapping.
+    /// `yaml` with `path` under `agents.<id>.path`; the fallback keys are
+    /// never written or removed. An empty `path` clears the setting: the key
+    /// is removed (and the maps it leaves empty), unless a fallback key is set
+    /// in `yaml` — then it is written as an explicit empty string, which wins,
+    /// so the old value does not come back. A null map on the way is an
+    /// absent one; any other non-mapping throws.
     package static func setting(
-        _ path: String, key: String, legacyKey: String, in yaml: [String: Any]
+        _ path: String, id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]
     ) throws -> [String: Any] {
-        let legacySet = try !legacyKey.isEmpty && fold(yaml, legacyKey).flatMap { yaml[$0] as? String } != nil
-        let value: String? = path.isEmpty && !legacySet ? nil : path
-        return try setting(value, at: components(key)[...], in: yaml, keyPath: "")
+        let fallbackSet = try fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey)
+            .contains { try lookup($0, in: yaml) != nil }
+        let value: String? = path.isEmpty && !fallbackSet ? nil : path
+        return try setting(value, at: components(key(for: id))[...], in: yaml, keyPath: "")
     }
 
     private static func setting(
@@ -67,6 +85,7 @@ package enum AgentPathConfig {
         let current = found.map { node[$0] }
         switch current {
         case nil, .some(nil): child = [:]
+        case .some(.some(is NSNull)): child = [:] // `agents:` with no value
         case let .some(.some(existing)):
             guard let map = existing as? [String: Any] else {
                 throw Unreadable(reason: "\(name) is not a mapping")

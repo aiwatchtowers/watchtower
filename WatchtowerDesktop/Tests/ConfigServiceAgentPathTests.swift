@@ -46,6 +46,29 @@ struct ConfigServiceAgentPathTests {
         #expect(ConfigService(configPath: path).agentPath("claude") == "/opt/new", "the new key wins")
     }
 
+    /// An unreadable path (the key twice in different cases) is no
+    /// Auto-detect: the field carries the error, an unrelated save keeps the
+    /// file's keys and the error, and a save of that path fails with it.
+    @Test("An unreadable path shows its error, never Auto-detect")
+    func unreadablePathIsAnError() throws {
+        let path = makeTempConfig("agents:\n  claude:\n    path: /a\n  Claude:\n    path: /b\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.agentPath("claude") == nil)
+        let error = try #require(svc.agentPathError("claude"))
+        #expect(error.contains("more than once"))
+        #expect(svc.agentPathError("codex") == nil)
+
+        svc.syncWorkers = 4
+        try svc.save()
+        let agents = try onDisk(path)["agents"] as? [String: Any]
+        #expect(Set(agents?.keys.map { $0 } ?? []) == ["claude", "Claude"], "an unrelated save leaves both keys")
+        #expect(svc.agentPathError("claude") == error, "the error stays after the save")
+
+        svc.setAgentPath("claude", "/c")
+        #expect(throws: (any Error).self) { try svc.save() }
+        #expect(svc.agentPathError("claude") == error)
+    }
+
     @Test("The new key wins over the legacy one; the legacy one is read when the new one is absent")
     func readsTheFallback() {
         let path = makeTempConfig("""

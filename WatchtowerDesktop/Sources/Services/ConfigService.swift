@@ -49,6 +49,10 @@ final class ConfigService {
     /// `agentPaths` as the last load or save left it: save writes only the
     /// ids edited since, so an untouched legacy-only path is not copied.
     @ObservationIgnored private var loadedAgentPaths: [String: String] = [:]
+    /// Why an agent's path could not be read (a key present twice in
+    /// different cases), by registry id: the field shows it instead of
+    /// Auto-detect. Re-read from the file at each load and save.
+    private(set) var agentPathErrors: [String: String] = [:]
     /// `workbench.default_agent` (board #399, D1): the agent a new workbench
     /// session, Work on It and a phone start launch unless the owner picks
     /// the other one. Go twin: `config.WorkbenchConfig.Agent()` — a missing,
@@ -508,14 +512,31 @@ final class ConfigService {
         agentPaths[id] = value?.isEmpty != false && loadedAgentPaths[id] == nil ? nil : value
     }
 
+    /// Why the agent `id`'s path could not be read; nil when it could.
+    func agentPathError(_ id: String) -> String? { agentPathErrors[id] }
+
     private func loadCLIPaths(_ yaml: [String: Any]) {
-        var paths: [String: String] = [:]
-        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
-            paths[row.id] = try? AgentPathConfig.path(key: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml)
-        }
+        let (paths, errors) = Self.agentPaths(in: yaml)
         agentPaths = paths
         loadedAgentPaths = paths
+        agentPathErrors = errors
         workbenchDefaultAgent = Self.agent(fromYAML: yaml)
+    }
+
+    /// Each registry agent's path in `yaml`, and why one could not be read:
+    /// an unreadable path is an error, never an absent one (Auto-detect).
+    private static func agentPaths(in yaml: [String: Any]) -> (paths: [String: String], errors: [String: String]) {
+        var paths: [String: String] = [:], errors: [String: String] = [:]
+        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
+            do {
+                paths[row.id] = try AgentPathConfig.path(
+                    id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
+                )
+            } catch {
+                errors[row.id] = error.localizedDescription
+            }
+        }
+        return (paths, errors)
     }
 
     private func resetProviderOperations() {
@@ -790,6 +811,7 @@ final class ConfigService {
         lastSaveChangedPurge = purgeChanged
         diskPurgeRevokedData = purgeRevokedData
         loadedAgentPaths = agentPaths
+        agentPathErrors = Self.agentPaths(in: yaml).errors
         // Adopt what is on disk now, so a switch the CLI turned on behind this
         // instance also shows as on.
         adoptGoogleSyncSwitches(from: yaml)
@@ -858,7 +880,7 @@ final class ConfigService {
         // Executable path overrides: only the ones edited since the load.
         for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty && agentPaths[row.id] != loadedAgentPaths[row.id] {
             yaml = try AgentPathConfig.setting(
-                agentPaths[row.id] ?? "", key: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
+                agentPaths[row.id] ?? "", id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
             )
         }
 

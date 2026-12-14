@@ -9,11 +9,37 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
     // MARK: - agents.<id>.path
 
     /// The new key is written and wins; the legacy `claude_path` stays (P3).
+    /// Only that node changes: the other keys keep their order and form.
     func testSettingWritesTheNewKeyAndKeepsTheLegacyOneAndOtherKeys() throws {
         let existing = "digest:\n  language: English\nclaude_path: '/old'\nsync:\n  poll_interval: 15m"
         XCTAssertEqual(
             try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
-            "agents:\n  claude:\n    path: /new\nclaude_path: /old\ndigest:\n  language: English\nsync:\n  poll_interval: 15m\n"
+            "digest:\n  language: English\nclaude_path: '/old'\nsync:\n  poll_interval: 15m\nagents:\n  claude:\n    path: /new\n"
+        )
+    }
+
+    /// No native round-trip (#2850): a scalar that YAML would read as a bool,
+    /// a quoted string and a number-looking string keep their form, so
+    /// `active_workspace: on` never becomes `true`.
+    func testSettingKeepsScalarForms() throws {
+        let existing = "active_workspace: on\nname: \"quoted\"\ncode: '0123'\nport: 0123\n"
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
+            existing + "agents:\n  claude:\n    path: /new\n"
+        )
+    }
+
+    /// A path YAML would read as another type is written quoted.
+    func testSettingQuotesAPathThatReadsAsAnotherType() throws {
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("on", for: .claude, in: nil), "agents:\n  claude:\n    path: 'on'\n")
+    }
+
+    /// `agents:` or `agents.claude:` with no value is an absent mapping.
+    func testSettingIntoANullAgentsMapping() throws {
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents:\n"), "agents:\n  claude:\n    path: /c\n")
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents:\n  claude:\n"),
+            "agents:\n  claude:\n    path: /c\n"
         )
     }
 
@@ -21,7 +47,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         let existing = "agents:\n  Claude:\n    path: /old\n    extra: kept\n"
         XCTAssertEqual(
             try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
-            "agents:\n  Claude:\n    extra: kept\n    path: /new\n",
+            "agents:\n  Claude:\n    path: /new\n    extra: kept\n",
             "a key in another case is the same key, as viper reads it"
         )
     }
@@ -35,7 +61,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
     func testSettingQuotesWhatYAMLWouldRead() throws {
         let text = try OnboardingAgentPathConfig.settingPath("/it's: {x}", for: .claude, in: nil)
         let yaml = try XCTUnwrap(try Yams.load(yaml: text) as? [String: Any])
-        XCTAssertEqual(try AgentPathConfig.path(key: "agents.claude.path", legacyKey: "", in: yaml), "/it's: {x}")
+        XCTAssertEqual(try AgentPathConfig.path(id: "claude", pathKey: "agents.claude.path", legacyKey: "", in: yaml), "/it's: {x}")
     }
 
     func testSettingRefusesANonMappingAgentsKey() {
@@ -71,7 +97,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         XCTAssertEqual(
             try String(contentsOfFile: configPath, encoding: .utf8),
-            "active_workspace: acme\nagents:\n  claude:\n    path: /new\nclaude_path: /old\n"
+            "active_workspace: acme\nclaude_path: '/old'\nagents:\n  claude:\n    path: /new\n"
         )
         let mode = try FileManager.default.attributesOfItem(atPath: configPath)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600, "a rewrite locks a loose config down")
@@ -172,7 +198,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         XCTAssertEqual(
             try String(contentsOfFile: configPath, encoding: .utf8),
-            "active_workspace: acme\nagents:\n  claude:\n    path: /opt/claude\nai:\n  background_runs: allowed\n"
+            "active_workspace: acme\nai:\n  background_runs: allowed\nagents:\n  claude:\n    path: /opt/claude\n"
         )
     }
 
@@ -180,7 +206,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         let existing = "agents:\n  claude:\n    path: /c\ncodex_path: '/old'\nsync:\n  poll_interval: 15m"
         XCTAssertEqual(
             try OnboardingAgentPathConfig.settingPath("/new", for: .codex, in: existing),
-            "agents:\n  claude:\n    path: /c\n  codex:\n    path: /new\ncodex_path: /old\nsync:\n  poll_interval: 15m\n"
+            "agents:\n  claude:\n    path: /c\n  codex:\n    path: /new\ncodex_path: '/old'\nsync:\n  poll_interval: 15m\n"
         )
     }
 

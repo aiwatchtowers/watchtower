@@ -29,4 +29,9 @@ package enum ProviderSettingsCopy {
         "Reserve \(ProviderConnection.name(id)) no longer pairs with the preferred provider, so automatic switching is off."
     }
     package static let clearReserve = "Clear"
+    /// An executable path the config holds but cannot be read
+    /// (`ConfigService.agentPathError`): shown instead of Auto-detect.
+    package static func unreadablePath(_ reason: String) -> String {
+        "Can't read this path from config.yaml: \(reason). Fix the file; saving this field fails until then."
+    }
 }

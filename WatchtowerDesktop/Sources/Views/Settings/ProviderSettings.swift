@@ -135,7 +135,10 @@ struct ProviderSettings: View {
             Text(ProviderSettingsCopy.path(provider)).font(.caption).foregroundStyle(.secondary)
             TextField(ProviderSettingsCopy.path(provider), text: Binding(
                 get: { config.agentPath(provider) ?? "" }, set: { config.setAgentPath(provider, $0) }
-            ), prompt: Text(ProviderSettingsCopy.autoDetect)).textFieldStyle(.kit)
+            ), prompt: Text(config.agentPathError(provider) == nil ? ProviderSettingsCopy.autoDetect : "")).textFieldStyle(.kit)
+            if let error = config.agentPathError(provider) {
+                Text(ProviderSettingsCopy.unreadablePath(error)).font(.caption).foregroundStyle(Tone.warning)
+            }
         }
     }
     private func selection(_ provider: String) -> ProviderConnection.Selection {
