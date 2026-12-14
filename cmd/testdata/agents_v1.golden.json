@@ -91,13 +91,36 @@
         "auth": {
           "state": "not_installed",
           "detail": null
+        },
+        "path_key": "claude_path",
+        "login_help": {
+          "argv": [
+            "claude",
+            "auth",
+            "--help"
+          ],
+          "indented_row": "login"
+        },
+        "updates": {
+          "brew_cask": {
+            "command": "brew upgrade --cask claude-code"
+          },
+          "native": {
+            "args": [
+              "update"
+            ]
+          },
+          "npm": {
+            "command": "npm install -g @anthropic-ai/claude-code@latest"
+          }
         }
       },
       "session": {
         "input": {
           "submit": "\r",
           "settle_ms": 500,
-          "exact_draft": true
+          "exact_draft": true,
+          "paste_settle_ms": 150
         },
         "transcript_lookup": "session_file",
         "worktree_dir": ".claude/worktrees",
@@ -117,13 +140,31 @@
         "args": [
           "--session-id",
           "{session_id}"
-        ]
+        ],
+        "resume_args": [
+          "--resume",
+          "{resume_id}"
+        ],
+        "prompt": "positional"
       },
       "plan_usage": {
         "has_usage": true,
         "title": "Claude",
         "layout": "compact",
-        "notify": true
+        "notify": true,
+        "storage": "legacy",
+        "surface_breakdown": true,
+        "messages": {
+          "cli_missing": "Install Claude Code, then retry.",
+          "unsupported_cli": "Update Claude Code to read plan limits, then retry.",
+          "no_credentials": "Sign in to Claude Code with your Claude plan, then retry.",
+          "unsupported_auth": "Claude Code is using an API key here, so plan limits don't apply.",
+          "cloud_providers": {
+            "cloud_bedrock": "Claude Code is using Bedrock here, so plan limits don't apply.",
+            "cloud_foundry": "Claude Code is using Foundry here, so plan limits don't apply.",
+            "cloud_vertex": "Claude Code is using Vertex here, so plan limits don't apply."
+          }
+        }
       },
       "copy": {
         "not_installed": "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart.",
@@ -219,6 +260,26 @@
         "auth": {
           "state": "not_installed",
           "detail": null
+        },
+        "path_key": "codex_path",
+        "login_help": {
+          "argv": [
+            "codex",
+            "login",
+            "--help"
+          ],
+          "text": "Usage: codex login"
+        },
+        "updates": {
+          "brew_cask": {
+            "command": "brew upgrade --cask codex"
+          },
+          "native": {
+            "command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+          },
+          "npm": {
+            "command": "npm install -g @openai/codex@latest"
+          }
         }
       },
       "session": {
@@ -226,7 +287,8 @@
           "submit": "\r",
           "newline": "\n",
           "settle_ms": 500,
-          "exact_draft": false
+          "exact_draft": false,
+          "paste_settle_ms": 150
         },
         "transcript_lookup": "rollout",
         "worktree_dir": ".codex/worktrees",
@@ -245,7 +307,17 @@
         "has_usage": true,
         "title": "Codex",
         "layout": "grouped",
-        "notify": false
+        "notify": false,
+        "storage": "identity_scoped",
+        "default_bucket": "codex",
+        "surface_breakdown": false,
+        "messages": {
+          "cli_missing": "Install Codex, then retry.",
+          "unsupported_cli": "Update Codex to read subscription limits, then retry.",
+          "no_credentials": "Open Codex and sign in, then retry.",
+          "unsupported_auth": "Sign in to Codex with a ChatGPT account, then retry.",
+          "cloud_providers": {}
+        }
       },
       "copy": {
         "not_installed": "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
@@ -311,7 +383,8 @@
       },
       "plan_usage": {
         "has_usage": false,
-        "notify": false
+        "notify": false,
+        "surface_breakdown": false
       },
       "copy": {
         "not_installed": "",

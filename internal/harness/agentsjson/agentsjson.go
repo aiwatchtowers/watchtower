@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
@@ -85,6 +86,12 @@ type Setup struct {
 	Install Install `json:"install"`
 	Login   Login   `json:"login"`
 	Auth    *Auth   `json:"auth,omitempty"`
+	// PathKey, LoginHelp and Updates are harness.SetupCopy: how the
+	// Desktop's onboarding saves a picked binary, checks the sign-in
+	// command and updates the CLI.
+	PathKey   string                    `json:"path_key,omitempty"`
+	LoginHelp *harness.LoginHelp        `json:"login_help,omitempty"`
+	Updates   map[string]harness.Update `json:"updates,omitempty"`
 }
 
 // Install is the ways the CLI installs; null for a way the module does not
@@ -109,8 +116,10 @@ type Auth struct {
 
 // Launch is a harness.LaunchRecipe on the wire.
 type Launch struct {
-	Binary string   `json:"binary"`
-	Args   []string `json:"args"`
+	Binary     string   `json:"binary"`
+	Args       []string `json:"args"`
+	ResumeArgs []string `json:"resume_args,omitempty"`
+	Prompt     string   `json:"prompt,omitempty"`
 }
 
 // Static is the registry with no machine state: the bundled file's rows.
@@ -172,10 +181,11 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 		if p, ok := harness.As[harness.Presenter](h); ok {
 			pr := p.Presentation()
 			r.Session, r.PlanUsage, r.Copy, r.ToolClasses = pr.Session, pr.PlanUsage, pr.Copy, pr.ToolClasses
+			r.Setup.PathKey, r.Setup.LoginHelp, r.Setup.Updates = pr.Setup.PathKey, pr.Setup.LoginHelp, pr.Setup.Updates
 		}
 		if l, ok := harness.As[harness.Launcher](h); ok && !c.LaunchViaCLI {
 			rec := l.LaunchRecipe()
-			r.Launch = &Launch{Binary: rec.Binary, Args: rec.Args}
+			r.Launch = &Launch{Binary: rec.Binary, Args: rec.Args, ResumeArgs: rec.ResumeArgs, Prompt: rec.Prompt}
 		}
 		out = append(out, r)
 	}
@@ -246,15 +256,40 @@ var CapabilitiesFiles = []string{
 	filepath.Join("WatchtowerKit", "Sources", "WatchtowerKit", "Resources", "agent_capabilities.json"),
 }
 
-// Sync compares every bundled copy under root with Capabilities and
-// returns the stale ones; write rewrites them. A copy is written whole to a
-// temporary file and renamed, so a failure part-way leaves the old bytes.
-func Sync(root string, write bool) (stale []string, err error) {
-	want, err := Capabilities()
+// GeneratedFiles is every file `make gen-agents` writes, by its path under
+// the repository root: both bundled JSON copies and the Desktop's two Swift
+// files.
+func GeneratedFiles() (map[string][]byte, error) {
+	capabilities, err := Capabilities()
 	if err != nil {
 		return nil, err
 	}
+	bundled, err := swiftBundled(capabilities)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{SwiftBundledFile: bundled, SwiftFixtureFile: swiftFixture(Static())}
 	for _, rel := range CapabilitiesFiles {
+		out[rel] = capabilities
+	}
+	return out, nil
+}
+
+// GeneratedPaths is GeneratedFiles' paths in Sync's order.
+func GeneratedPaths() []string {
+	return append(slices.Clone(CapabilitiesFiles), SwiftBundledFile, SwiftFixtureFile)
+}
+
+// Sync compares every generated file under root with GeneratedFiles and
+// returns the stale ones; write rewrites them. A file is written whole to a
+// temporary file and renamed, so a failure part-way leaves the old bytes.
+func Sync(root string, write bool) (stale []string, err error) {
+	files, err := GeneratedFiles()
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range GeneratedPaths() {
+		want := files[rel]
 		p := filepath.Join(root, rel)
 		got, err := os.ReadFile(p)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {

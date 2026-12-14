@@ -9,8 +9,8 @@ import (
 )
 
 // Info's presentation fields and the row `agents --json` carries for Codex:
-// the values CodexSessionAgent and AgentInputProfile.codex spell in Swift
-// today (plan 2026-12-13-harness-modules-phase0, Task 9).
+// the values the Desktop's session agent, setup, composer and plan-usage
+// panel read (plan 2026-12-13-harness-modules-phase0, Tasks 9 and 10).
 
 // Presentation is Codex's Swift-side row.
 func (module) Presentation() harness.Presentation {
@@ -18,18 +18,37 @@ func (module) Presentation() harness.Presentation {
 		Session: &harness.SessionProfile{
 			// CR submits a bracketed paste as one prompt; Ctrl+J (LF)
 			// inserts a line break; a draft is never erased rune by rune.
-			Input:            harness.InputProfile{Submit: "\r", Newline: "\n", SettleMS: 500, ExactDraft: false},
+			Input:            harness.InputProfile{Submit: "\r", Newline: "\n", SettleMS: 500, ExactDraft: false, PasteSettleMS: 150},
 			TranscriptLookup: "rollout",
 			WorktreeDir:      ".codex/worktrees",
 			SettingsDirs:     []string{".codex"},
 			EnvScrub:         []string{"CODEX_THREAD_ID", "CODEX_SANDBOX"},
 			PathProbeDirs:    []string{".codex/packages/standalone/"},
 		},
-		PlanUsage: harness.PlanUsageCopy{HasUsage: true, Title: "Codex", Layout: "grouped", Notify: false},
+		PlanUsage: harness.PlanUsageCopy{
+			HasUsage: true, Title: "Codex", Layout: "grouped", Notify: false,
+			Storage: "identity_scoped", DefaultBucket: "codex", SurfaceBreakdown: false,
+			Messages: &harness.PlanUsageMessages{
+				CLIMissing:      "Install Codex, then retry.",
+				UnsupportedCLI:  "Update Codex to read subscription limits, then retry.",
+				NoCredentials:   "Open Codex and sign in, then retry.",
+				UnsupportedAuth: "Sign in to Codex with a ChatGPT account, then retry.",
+				CloudProviders:  map[string]string{},
+			},
+		},
 		Copy: harness.Copy{
 			NotInstalled:     adapter{}.NotFoundMessage(),
 			PermissionPrompt: "Codex is waiting for your answer in its terminal.",
 			NotFoundReason:   adapter{}.NotFoundReason(),
+		},
+		Setup: harness.SetupCopy{
+			PathKey:   "codex_path",
+			LoginHelp: &harness.LoginHelp{Argv: []string{"codex", "login", "--help"}, Text: "Usage: codex login"},
+			Updates: map[string]harness.Update{
+				"native":    {Command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"},
+				"brew_cask": {Command: "brew upgrade --cask codex"},
+				"npm":       {Command: "npm install -g @openai/codex@latest"},
+			},
 		},
 	}
 }

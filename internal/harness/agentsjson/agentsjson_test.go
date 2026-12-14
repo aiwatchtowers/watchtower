@@ -14,9 +14,9 @@ import (
 	_ "watchtower/internal/harness/all"
 )
 
-// The bundled agent_capabilities.json (both copies) is what the registry
-// generates: `make gen-agents` rewrites it, `make gen-interface-check`
-// fails on a stale one.
+// The bundled agent_capabilities.json (both copies) and the Desktop's two
+// generated Swift files are what the registry generates: `make gen-agents`
+// rewrites them, `make gen-interface-check` fails on a stale one.
 func TestGenAgentsUpToDate(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	stale, err := Sync(root, false)
@@ -28,14 +28,13 @@ func TestGenAgentsUpToDate(t *testing.T) {
 // nothing to do.
 func TestGenAgentsSyncWrites(t *testing.T) {
 	root := t.TempDir()
-	for _, rel := range CapabilitiesFiles[:1] {
+	for _, rel := range GeneratedPaths() {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(root, rel), []byte("{}"), 0o644))
 	}
-	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, CapabilitiesFiles[1])), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, CapabilitiesFiles[0]), []byte("{}"), 0o644))
 	stale, err := Sync(root, true)
 	require.NoError(t, err)
-	assert.Equal(t, CapabilitiesFiles, stale)
+	assert.Equal(t, GeneratedPaths(), stale)
 	stale, err = Sync(root, false)
 	require.NoError(t, err)
 	assert.Empty(t, stale)
@@ -61,6 +60,34 @@ func TestStaticRowsFromModules(t *testing.T) {
 		assert.Nil(t, r.Setup.Auth, r.ID)
 		if r.Caps.AssistantConnectors {
 			assert.Contains(t, r.ToolClasses, ConnectorCallToolOf(r), r.ID)
+		}
+	}
+}
+
+// Every session row carries what the Desktop's setup, composer and launch
+// read from it (plan Task 10: Swift names no harness), and a row with plan
+// usage carries its panel's storage and messages.
+func TestStaticRowsCarryTheDesktopsData(t *testing.T) {
+	for _, r := range Static().Harnesses {
+		if r.Roles.Session {
+			assert.NotEmpty(t, r.Setup.PathKey, r.ID)
+			if assert.NotNil(t, r.Setup.LoginHelp, r.ID) {
+				assert.NotEmpty(t, r.Setup.LoginHelp.Argv, r.ID)
+				assert.True(t, (r.Setup.LoginHelp.IndentedRow == "") != (r.Setup.LoginHelp.Text == ""), r.ID)
+			}
+			assert.Contains(t, r.Setup.Updates, "native", r.ID)
+			assert.Positive(t, r.Session.Input.PasteSettleMS, r.ID)
+			assert.GreaterOrEqual(t, r.Session.Input.SettleMS, r.Session.Input.PasteSettleMS, r.ID)
+		}
+		if r.Launch != nil {
+			assert.NotEmpty(t, r.Launch.ResumeArgs, r.ID)
+			assert.Equal(t, harness.PromptPositional, r.Launch.Prompt, r.ID)
+		}
+		if r.PlanUsage.HasUsage {
+			assert.Contains(t, []string{"legacy", "identity_scoped"}, r.PlanUsage.Storage, r.ID)
+			if assert.NotNil(t, r.PlanUsage.Messages, r.ID) {
+				assert.NotEmpty(t, r.PlanUsage.Messages.CLIMissing, r.ID)
+			}
 		}
 	}
 }
