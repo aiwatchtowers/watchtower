@@ -28,7 +28,10 @@ final class ConfigService {
     var digestLanguage: String?
     private var providerBuckets: [String: [String: Any]] = [:]
     private var editedProviderBuckets: [String: [String: Any]] = [:]
-    var aiModel: String?
+    /// Legacy flat `ai.model`; its edits are tracked as the tier "model".
+    var aiModel: String? { didSet { editedModelTiers.insert("model") } }
+    /// The model fields edited since the load ("light", "strong", "model"):
+    /// a save writes only these, for the provider the form shows.
     @ObservationIgnored private var editedModelTiers: Set<String> = []
     var aiModelLight: String? { didSet { editedModelTiers.insert("light") } }
     var aiModelStrong: String? { didSet { editedModelTiers.insert("strong") } }
@@ -631,46 +634,73 @@ final class ConfigService {
         }
     }
 
+    /// The model fields edited since the load, by tier, as a save writes them.
+    private var editedTierValues: [String: String] {
+        var values: [String: String] = [:]
+        if modelTierEdited("light") { values["light"] = aiModelLight ?? "" }
+        if modelTierEdited("strong") { values["strong"] = aiModelStrong ?? "" }
+        return values
+    }
+
+    /// `buckets[id]` with `edits` over its models and both tiers present.
+    private static func bucket(_ id: String, in buckets: [String: [String: Any]], edits: [String: String] = [:]) -> [String: Any] {
+        var bucket = buckets[id] ?? [:]
+        var models = bucket["models"] as? [String: Any] ?? [:]
+        for (tier, value) in edits { models[tier] = value }
+        models["light"] = models["light"] as? String ?? ""
+        models["strong"] = models["strong"] as? String ?? ""
+        bucket["models"] = models
+        return bucket
+    }
+
     private func applyAISection(to yaml: inout [String: Any]) throws {
         let (aiKey, section) = try Self.aiSectionForWrite(yaml)
         var ai = section
         var buckets = ai["providers"] as? [String: [String: Any]] ?? [:]
         let selected = aiProviderEdited ? aiProvider ?? "claude" : ai["provider"] as? String ?? "claude"
+        // The provider whose models the form showed: its tier edits are its
+        // own, even when another writer switched `ai.provider` since the load.
+        let shown = aiProvider ?? "claude"
         applyFallback(to: &ai)
         try validateAISelection(selected, ai: ai)
         let original = ai["provider"] as? String ?? "claude"
         captureLegacyModels(ai, original: original, selected: selected, buckets: &buckets)
         mergeEditedBuckets(into: &buckets)
-        if buckets[selected] != nil || !editedProviderBuckets.isEmpty || original != selected {
-            var bucket = buckets[selected] ?? [:]
-            var models = bucket["models"] as? [String: Any] ?? [:]
-            if modelTierEdited("light") {
-                models["light"] = aiModelLight ?? ""
-            }
-            if modelTierEdited("strong") {
-                models["strong"] = aiModelStrong ?? ""
-            }
-            models["light"] = models["light"] as? String ?? ""
-            models["strong"] = models["strong"] as? String ?? ""
-            bucket["models"] = models
-            buckets[selected] = bucket
+        // Flat `ai.models`/`ai.model` hold the shown provider's values only
+        // while it is the provider on disk and has no bucket.
+        let flat = buckets[shown] == nil && shown == original && shown == selected
+        let tiers = editedTierValues
+        if !flat && !tiers.isEmpty {
+            buckets[shown] = Self.bucket(shown, in: buckets, edits: tiers)
             ai["providers"] = buckets
         }
-        if buckets[selected] == nil {
-            if let val = aiModel, !val.isEmpty { ai["model"] = val } else { ai.removeValue(forKey: "model") }
+        if buckets[selected] != nil || !editedProviderBuckets.isEmpty || original != selected {
+            buckets[selected] = Self.bucket(selected, in: buckets)
+            ai["providers"] = buckets
+        }
+        if flat {
+            applyFlatModels(tiers, to: &ai)
         }
         if let val = aiWorkers { ai["workers"] = val } else { ai.removeValue(forKey: "workers") }
         if aiProviderEdited {
             if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
         }
         if let val = aiOllamaURL, !val.isEmpty { ai["ollama_url"] = val } else { ai.removeValue(forKey: "ollama_url") }
-        if buckets[selected] == nil {
-            var aiModels = (ai["models"] as? [String: Any]) ?? [:]
-            if let val = aiModelLight, !val.isEmpty { aiModels["light"] = val } else { aiModels.removeValue(forKey: "light") }
-            if let val = aiModelStrong, !val.isEmpty { aiModels["strong"] = val } else { aiModels.removeValue(forKey: "strong") }
-            if !aiModels.isEmpty { ai["models"] = aiModels } else { ai.removeValue(forKey: "models") }
-        }
         if !ai.isEmpty { yaml[aiKey] = ai } else { yaml.removeValue(forKey: aiKey) }
+    }
+
+    /// The edited flat fields (`ai.model`, `ai.models.<tier>`); an empty
+    /// value removes its key, an unedited one keeps the file's.
+    private func applyFlatModels(_ tiers: [String: String], to ai: inout [String: Any]) {
+        if modelTierEdited("model") {
+            if let val = aiModel, !val.isEmpty { ai["model"] = val } else { ai.removeValue(forKey: "model") }
+        }
+        guard !tiers.isEmpty else { return }
+        var aiModels = (ai["models"] as? [String: Any]) ?? [:]
+        for (tier, value) in tiers {
+            if value.isEmpty { aiModels.removeValue(forKey: tier) } else { aiModels[tier] = value }
+        }
+        if !aiModels.isEmpty { ai["models"] = aiModels } else { ai.removeValue(forKey: "models") }
     }
 
     /// `workbench.default_agent` straight from the file, off the main actor
@@ -917,7 +947,7 @@ final class ConfigService {
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
         "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
-        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths",
+        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider"
     ]

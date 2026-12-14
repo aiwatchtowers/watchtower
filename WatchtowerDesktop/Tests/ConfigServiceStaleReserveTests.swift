@@ -149,6 +149,77 @@ struct ConfigServiceStaleReserveTests {
         #expect(fb?["enabled"] as? Bool == true)
     }
 
+    private func aiSection(_ path: String) throws -> [String: Any]? {
+        try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])["ai"]
+            as? [String: Any]
+    }
+
+    private func models(_ ai: [String: Any]?, _ provider: String) -> [String: Any]? {
+        ((ai?["providers"] as? [String: Any])?[provider] as? [String: Any])?["models"] as? [String: Any]
+    }
+
+    @Test("A tier edit lands in the bucket of the provider the form showed, not the one another writer switched to")
+    func tierEditLandsInTheShownProvidersBucket() throws {
+        let path = makeTempConfig(
+            "ai: {provider: claude, providers: {claude: {models: {strong: opus}}, codex: {models: {strong: gpt-x}}}}\n")
+        let svc = ConfigService(configPath: path)
+        try "ai: {provider: codex, providers: {claude: {models: {strong: opus}}, codex: {models: {strong: gpt-x}}}}\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        svc.aiModelStrong = "sonnet"
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect(ai?["provider"] as? String == "codex")
+        #expect(models(ai, "codex")?["strong"] as? String == "gpt-x", "the codex bucket is untouched")
+        #expect(models(ai, "claude")?["strong"] as? String == "sonnet")
+    }
+
+    @Test("A tier edit for a provider whose models were flat goes to its bucket once another writer switched away")
+    func flatTierEditAfterASwitchGoesToTheShownBucket() throws {
+        let path = makeTempConfig("ai: {provider: claude, models: {strong: opus}}\n")
+        let svc = ConfigService(configPath: path)
+        try "ai: {provider: codex, models: {strong: gpt-x}}\n".write(toFile: path, atomically: true, encoding: .utf8)
+        svc.aiModelStrong = "sonnet"
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect(ai?["provider"] as? String == "codex")
+        #expect((ai?["models"] as? [String: Any])?["strong"] as? String == "gpt-x", "codex's flat models are untouched")
+        #expect(models(ai, "claude")?["strong"] as? String == "sonnet")
+    }
+
+    @Test("An unrelated save writes no model field, flat or bucketed")
+    func unrelatedSaveWritesNoModels() throws {
+        let path = makeTempConfig("ai: {provider: claude, model: opus, models: {light: haiku}}\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        try "ai: {provider: claude, model: sonnet, models: {light: fresh-light}}\nsync: {workers: 2}\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        svc.syncWorkers = 4
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect(ai?["model"] as? String == "sonnet")
+        #expect((ai?["models"] as? [String: Any])?["light"] as? String == "fresh-light")
+        #expect(ai?["providers"] == nil)
+    }
+
+    @Test("A flat tier edit stays flat while its provider is the one on disk")
+    func flatTierEditStaysFlat() throws {
+        let path = makeTempConfig("ai: {provider: claude, models: {light: haiku}}\n")
+        let svc = ConfigService(configPath: path)
+        svc.aiModelStrong = "opus"
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect((ai?["models"] as? [String: Any])?["strong"] as? String == "opus")
+        #expect((ai?["models"] as? [String: Any])?["light"] as? String == "haiku")
+        #expect(ai?["providers"] == nil)
+    }
+
     @Test("Turning a stale reserve on again is still refused")
     func editingToAStaleReserveIsRefused() {
         let path = makeTempConfig("ai: {provider: claude}\n")
