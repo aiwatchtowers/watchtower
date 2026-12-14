@@ -166,7 +166,8 @@ struct OrchestratorEntryView: View {
 
     var body: some View {
         if let message = entry.message {
-            OrchestratorMessageView(message: message, note: model.note(message), attachments: entry.attachments)
+            OrchestratorMessageView(message: message, note: model.note(message), attachments: entry.attachments,
+                                    onQuote: model.quote)
         } else if let action = entry.action {
             OrchestratorActionView(model: model, action: action)
         } else if let group = model.group(entry) {
@@ -188,6 +189,12 @@ struct OrchestratorMessageView: View {
     var note: String?
     /// The owner message's files (#3014 A5); a message of files only has no bubble.
     var attachments: [ChatFeed.Attachment] = []
+    /// Quote on Watchman's reply (hover button and context menu): hands its text to the composer's batch (#3014 C2).
+    /// Nil draws neither.
+    var onQuote: ((String) -> Void)?
+    @State private var hovering = false
+
+    static let quoteTitle = "Quote"
 
     var body: some View {
         let owner = message.role == "user"
@@ -217,9 +224,22 @@ struct OrchestratorMessageView: View {
                 if let note {
                     Text(note).font(.caption).foregroundStyle(Tone.warning)
                 }
+                if let onQuote, !message.text.isEmpty {
+                    Button(Self.quoteTitle) { onQuote(message.text) }
+                        .buttonStyle(.kitQuiet)
+                        .font(.caption)
+                        .opacity(hovering ? 1 : 0)
+                }
             }
             .padding(.vertical, Spacing.regular)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .contextMenu {
+                if let onQuote, !message.text.isEmpty {
+                    Button(Self.quoteTitle) { onQuote(message.text) }
+                }
+            }
         }
     }
 

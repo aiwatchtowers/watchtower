@@ -121,6 +121,10 @@ struct OrchestratorSessionGroup: Equatable {
 /// `AgentActionFeed` (the shown args' digest), never `orchestrator.confirm`.
 @MainActor @Observable
 final class OrchestratorFeedViewModel {
+    /// "Quote" on Watchman's replies: hands the text to the chat composer's quote batch (#3014 C2); nil until the
+    /// chat's engine exists.
+    @ObservationIgnored var quote: ((String) -> Void)?
+
     struct Snapshot: Equatable, Sendable {
         var entries: [OrchestratorFeedEntry]
         var now: OrchestratorNowRow?

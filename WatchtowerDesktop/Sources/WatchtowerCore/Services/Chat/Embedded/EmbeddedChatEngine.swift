@@ -1,6 +1,7 @@
 import ChatWire
 import Foundation
 import Observation
+import WatchtowerChatText
 
 /// Keeps a queued owner message across an app restart: it comes back as an
 /// unsent draft in that chat's composer.
@@ -68,6 +69,9 @@ package final class EmbeddedChatEngine {
     package private(set) var isQueued = false
     /// Survives navigation along with the engine.
     package var draft = ""
+    /// The quoted passages waiting for the next owner message (#3014 C1): they join it through
+    /// `ChatQuoteReply.compose` and go once that turn started, so a refused send keeps them.
+    package private(set) var quotes: [ChatQuoteDraft] = []
     /// A failure not tied to a row (history load, a send that could not be
     /// saved, a deleted context). Cleared by the next turn that completes.
     package private(set) var bannerError: String?
@@ -236,6 +240,11 @@ package final class EmbeddedChatEngine {
         /// text still runs, and the process copies the owner's text and files
         /// server side (no `--attachment` on the Retry's argv).
         var retriesFiles = false
+        /// What the owner typed, quotes left out: what a refused send gives back to the draft (the quotes stay in
+        /// the batch). Nil: the whole `ownerText`.
+        var typedText: String?
+        /// The quotes this turn folded into its text; they leave the batch once it started.
+        var quoteIDs: [UUID] = []
 
         /// Something to send: text, or files a Retry resends.
         var hasContent: Bool { !promptText.isEmpty || retriesFiles }
@@ -313,11 +322,32 @@ package final class EmbeddedChatEngine {
     package func sendDraft() -> Bool {
         let text = draft
         draft = ""
-        guard send(text) else {
+        guard send(text, withQuotes: true) else {
             draft = text
             return false
         }
         return true
+    }
+
+    /// Adds a quoted passage of a reply ("Quote"): it goes with the next message. A blank passage is no quote.
+    package func addQuote(_ passage: String) {
+        let trimmed = passage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        quotes.append(ChatQuoteDraft(quote: trimmed, comment: ""))
+    }
+
+    /// The turn took its quotes; one added while it started stays for the next message.
+    private func dropSentQuotes(_ request: TurnRequest) {
+        quotes.removeAll { request.quoteIDs.contains($0.id) }
+    }
+
+    package func removeQuote(id: UUID) {
+        quotes.removeAll { $0.id == id }
+    }
+
+    package func editQuoteComment(id: UUID, comment: String) {
+        guard let index = quotes.firstIndex(where: { $0.id == id }) else { return }
+        quotes[index].comment = comment
     }
 
     /// An owner turn. Ignored while a turn is busy. Blank text goes only with
@@ -325,8 +355,12 @@ package final class EmbeddedChatEngine {
     /// (`ChatSurfaceSpec.filesNeedText` false, #3014 B1): its owner row is
     /// stored with empty text, as the main chat stores one.
     @discardableResult
-    package func send(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    package func send(_ text: String, withQuotes: Bool = false) -> Bool {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = trimmed
+        let taken = withQuotes ? quotes : []
+        // The quotes lead the typed words, as in the main chat; quotes alone make a message.
+        if !taken.isEmpty, let composed = ChatQuoteReply.compose(quotes: taken, typed: trimmed) { trimmed = composed }
         let filesOnly = !spec.filesNeedText && !(attachmentTray?.sendableIDs.isEmpty ?? true)
         // A file still attaching or being removed would be missed or sent
         // discarded: the send waits for the tray.
@@ -336,6 +370,10 @@ package final class EmbeddedChatEngine {
         var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: previous)
         request.attachmentIDs = attachmentTray?.sendableIDs ?? []
+        if !taken.isEmpty {
+            request.typedText = typed
+            request.quoteIDs = taken.map(\.id)
+        }
         start(request)
         return true
     }
@@ -386,7 +424,7 @@ package final class EmbeddedChatEngine {
 
     package func cancelQueued() {
         guard let request = withdrawQueued() else { return }
-        if let text = request.ownerText, !text.isEmpty {
+        if let text = request.typedText ?? request.ownerText, !text.isEmpty {
             draft = draft.isEmpty ? text : "\(text)\n\(draft)"
         }
         draftMirror?.clear(for: spec.key)
@@ -707,7 +745,7 @@ package final class EmbeddedChatEngine {
             // Nothing was sent: the owner's text goes back to the composer
             // (ahead of anything typed meanwhile), its follow-ups back to the queue.
             gate.release(request.slot)
-            if let text = request.ownerText {
+            if let text = request.typedText ?? request.ownerText {
                 // A message of files only gives back no text (its files stay in the tray).
                 if !text.isEmpty { draft = draft.isEmpty ? text : "\(text)\n\(draft)" }
                 draftMirror?.clear(for: spec.key)  // back in the composer: an ordinary draft
@@ -749,7 +787,7 @@ package final class EmbeddedChatEngine {
         if request.ownerText != nil { draftMirror?.clear(for: spec.key) }
         // An owner turn takes its files and ends the tray's last line (a
         // refused file, expired files), files or not.
-        if request.ownerText != nil { attachmentTray?.turnStarted(request.attachmentIDs) }
+        if request.ownerText != nil { attachmentTray?.turnStarted(request.attachmentIDs); dropSentQuotes(request) }
         if let text = request.ownerText, let ownerID = ids.ownerID, spec.showsRememberMarks,
            case .database(let conversationID) = spec.persistence {
             onOwnerMessageStored?(text, conversationID, ownerID)

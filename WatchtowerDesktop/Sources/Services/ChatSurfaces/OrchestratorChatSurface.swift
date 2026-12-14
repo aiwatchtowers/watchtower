@@ -35,7 +35,8 @@ enum OrchestratorChatSurface {
             starterPrompts: [],
             runOptions: runOptions,
             attachments: true,
-            filesNeedText: false
+            filesNeedText: false,
+            quotes: true
         )
     }
 
