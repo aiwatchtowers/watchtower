@@ -69,19 +69,22 @@ func TestCopilotGoldensRedacted(t *testing.T) {
 
 func checkText(t *testing.T, path, text string) {
 	t.Helper()
+	// Failures name the rule, never the matched value: a live secret must
+	// not reach a CI log.
 	for _, id := range uuidShape.FindAllString(text, -1) {
 		if !syntheticUUID.MatchString(id) {
-			t.Errorf("%s: live-looking id %q", path, id)
+			t.Errorf("%s: non-synthetic UUID", path)
 		}
 	}
-	for _, re := range []*regexp.Regexp{email, token} {
-		if m := re.FindString(text); m != "" {
-			t.Errorf("%s: live value %q", path, m)
-		}
+	if email.MatchString(text) {
+		t.Errorf("%s: email address", path)
+	}
+	if token.MatchString(text) {
+		t.Errorf("%s: GitHub token", path)
 	}
 	for _, h := range longHex.FindAllString(text, -1) {
 		if strings.Trim(h, "0123456789") != "" {
-			t.Errorf("%s: hash-like value %q", path, h)
+			t.Errorf("%s: hash-like hex value", path)
 		}
 	}
 	for _, p := range localPaths {

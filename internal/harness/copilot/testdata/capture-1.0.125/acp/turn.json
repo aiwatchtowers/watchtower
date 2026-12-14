@@ -53,7 +53,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
@@ -165,7 +165,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
@@ -227,7 +227,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
@@ -239,7 +239,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
@@ -251,7 +251,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
@@ -281,7 +281,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
@@ -300,7 +300,7 @@
  {
   "jsonrpc": "2.0",
   "id": 0,
-  "method": "example",
+  "method": "session/request_permission",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "toolCall": {
@@ -336,7 +336,7 @@
  },
  {
   "jsonrpc": "2.0",
-  "method": "example",
+  "method": "session/update",
   "params": {
    "sessionId": "00000000-0000-4000-8000-000000000001",
    "update": {
