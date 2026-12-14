@@ -785,7 +785,7 @@ final class TerminalCenter {
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
-        codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) async -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
@@ -819,7 +819,7 @@ final class TerminalCenter {
         }
         guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
-        return start(session, fresh: fresh, prompt: prompt, launchArgs: args, codexResume: codexResume, setup: setup)
+        return start(session, fresh: fresh, prompt: prompt, launchArgs: args, resume: resume, setup: setup)
     }
 
     /// Shows `session` as `.unavailable(reason)` without launching it: a
@@ -853,7 +853,7 @@ final class TerminalCenter {
         fresh: Bool,
         prompt: String? = nil,
         launchArgs: AgentLaunchArgs? = nil,
-        codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) -> TerminalLaunch.Mode? {
         let id = session.id
@@ -877,7 +877,7 @@ final class TerminalCenter {
             states[id] = .unavailable("The folder \(session.folderPath) no longer exists.")
             return nil
         }
-        guard let mode = mode(for: session, fresh: fresh, prompt: prompt, codexResume: codexResume) else { return nil }
+        guard let mode = mode(for: session, fresh: fresh, prompt: prompt, resume: resume) else { return nil }
         if let agent = mode.agent, agent.row?.caps.launchViaCLI == true, launchArgs == nil {
             states[id] = .unavailable("\(agent.displayName) cannot be launched without its launch arguments.")
             return nil
@@ -893,11 +893,11 @@ final class TerminalCenter {
     /// The launch `start` makes for the row; nil (the row `.unavailable`)
     /// for the row of an agent whose id the app chooses
     /// (`AgentSessionCaps.appSessionID`) without a valid id. The row of an
-    /// agent that mints its own resumes as `codexResume` says when the caller
+    /// agent that mints its own resumes as `resume` says when the caller
     /// decided it (`resumesStoredID`, one walk of the transcript tree); else
     /// it looks for the transcript here.
     private func mode(
-        for session: TerminalSession, fresh: Bool, prompt: String?, codexResume: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        for session: TerminalSession, fresh: Bool, prompt: String?, resume: Bool? // swiftlint:disable:this discouraged_optional_boolean
     ) -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent else { return .shell }
         if agent.session.caps.appSessionID {
@@ -909,7 +909,7 @@ final class TerminalCenter {
             return hasTranscript(session) ? .resumeAgent(agent, sessionID: uuid) : .newAgent(agent, sessionID: uuid, prompt: nil)
         }
         if !fresh, let id = session.agentSessionID, TerminalLaunch.isValidSessionID(id),
-           codexResume ?? hasTranscript(session) {
+           resume ?? hasTranscript(session) {
             return .resumeAgent(agent, sessionID: id)
         }
         return .newAgent(agent, sessionID: nil, prompt: fresh ? prompt : nil)

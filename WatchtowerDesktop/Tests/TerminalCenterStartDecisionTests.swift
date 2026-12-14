@@ -341,7 +341,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     func testCodexResumeDecisionPassedInWins() async throws {
         let row = try await codexRow(try await workbench(), id: storedID)
         rollouts = [storedID]
-        let mode = await center.launch(row, fresh: false, codexResume: false)
+        let mode = await center.launch(row, fresh: false, resume: false)
         XCTAssertEqual(mode, .newAgent(.codex, sessionID: nil, prompt: nil))
     }
 
