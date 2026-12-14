@@ -105,9 +105,7 @@ func TestSessionAgent_CapsFixtureMatchesAdapters(t *testing.T) {
 		// TestGenAgentsUpToDate pins them).
 		switch name {
 		case "agents", "comment", "kinds", "v", "default_agent", "default_provider", "harnesses":
-			continue
-		}
-		{
+		default:
 			t.Errorf("unknown top-level key %q", name)
 		}
 	}

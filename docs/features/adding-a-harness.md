@@ -140,3 +140,32 @@ undeclared gap, a declared cell that passes and an unknown name all fail.
 3. Declare what it cannot pass in `Caps.Unsupported`, then
    `go test ./internal/harness/conformance -update` and review the
    `cells.golden` diff.
+
+## The registry on the Swift side
+
+`watchtower agents --json` (`internal/harness/agentsjson`, `cmd/agents_registry.go`;
+spec "Data to Swift") prints one document `{v, default_agent, default_provider,
+harnesses[]}` built from the registered modules only: descriptive row, roles, caps,
+`setup`, session profile, launch recipe, plan-usage row, copy and `tool_classes`
+(tool name → neutral class). The bare `agents` command skips the root's schema check
+and opens no database. `setup` is `{found, path, version, install {brew_cask, npm,
+native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.InstallRecipe`
+(null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
+module declares it, command name first, with no binary lookup; `version` and
+`auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
+live document's only: one `Setup.Binary` and one `AuthStatus` per module. The same
+document without them is bundled as `agent_capabilities.json`
+(`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
+stale copy).
+
+Tool classes replace tool-name checks. The Inbox approval wire (`api.Approval.tool_class`)
+always carries the class (`""` for none); only an older tower omits it, and the reader
+then falls back to the bundled `tool_classes` and fails closed (a must-see row with no
+Retry). The chat feed's `FeedAction.tool_class` is omitted for a tool with no class.
+The stored SQL that singles out connector calls (`db.AwaitingOwnerClause`, the stale
+sweep, the approvals queries) reads the names `internal/harness/all` registers into
+`db.RegisterConnectorCallTools` at init; with nothing registered a connector row is an
+ordinary row. `ai session`'s gate stores the tool of the one module whose caps carry
+`AssistantConnectors` (`harness.AssistantConnectorCallTool`). JSON rows that carried
+`claude_ai_tools` also carry the neutral `assistant_connectors` with the same value
+(`caps.Capabilities`, `chatengine.RoutingProvider`); the old key stays for older readers.
