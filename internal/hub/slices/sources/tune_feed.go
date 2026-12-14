@@ -99,6 +99,13 @@ type TuneFeedPayload struct {
 	// Branches is chatengine.TuneFeed.Branches: the phone offers Edit,
 	// Regenerate and the branch arrows only when it is set (#3014 D6b).
 	Branches bool `json:"branches,omitempty"`
+	// RunningMessageID is the reply the running turn writes
+	// (chatengine.RunningReply), set only while Running and once the reply
+	// is written: the phone marks only it live, so a stopped reply at the
+	// end of the shown branch keeps its Stopped mark while another branch
+	// streams (#3014 F-485-1). Omitted otherwise; an older tower never
+	// sends it.
+	RunningMessageID int64 `json:"running_message_id,omitempty"`
 }
 
 // TuneProposal is one of the conversation's proposals; a pending one among
@@ -163,6 +170,11 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 			p.Stoppable, p.TurnID, p.StartedBy = true, turn, device
 		}
 		p.Notice = chatengine.ClipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
+	}
+	if p.Running {
+		if p.RunningMessageID, err = chatengine.RunningReply(ctx, s.d, conv, p.TurnID); err != nil {
+			return nil, false, err
+		}
 	}
 	b, err := encodeTuneFeed(p)
 	return b, err == nil, err

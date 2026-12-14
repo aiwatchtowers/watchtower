@@ -124,7 +124,9 @@ type tuneFeedWire struct {
 	Stoppable bool            `json:"stoppable"`
 	TurnID    string          `json:"turn_id"`
 	StartedBy string          `json:"started_by"`
-	Proposals []struct {
+	// RunningMessageID is a pointer so a test tells an omitted key from 0.
+	RunningMessageID *int64 `json:"running_message_id"`
+	Proposals        []struct {
 		ActionID  int64  `json:"action_id"`
 		Tool      string `json:"tool"`
 		Status    string `json:"status"`
@@ -702,5 +704,66 @@ func TestTuneFeed_GoalChatProposalCarriesWhatItReplaced(t *testing.T) {
 		if got[id] != previous {
 			t.Errorf("proposal %d previous = %q, want %q", id, got[id], previous)
 		}
+	}
+}
+
+// TestTuneFeed_RunningReplyOffTheVisibleBranch: the owner selected a branch
+// ending in a stopped reply while a regenerate streams on the other branch
+// (spec D5b). The record names the streaming reply, not the stopped one at
+// the end of the shown branch, by the hub turn's id or, for a Mac turn, as
+// the chat's newest reply; with no turn running it names none (#3014
+// F-485-1).
+func TestTuneFeed_RunningReplyOffTheVisibleBranch(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	owner, stopped := r.seed.turn(conv, "hub-K1", "How far?", "Two crit", "partial")
+	exec(t, r.d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, owner, stopped)
+	streaming := execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id)
+		VALUES (?, 'assistant', 'Three', 4, 'hub-K2', 'partial', ?)`, conv, owner)
+	exec(t, r.d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, stopped, conv)
+	r.watch(conv)
+
+	if got := r.records(t)[idStr(conv)]; got.Running || got.RunningMessageID != nil {
+		t.Fatalf("no lock: running %v, running reply %v", got.Running, got.RunningMessageID)
+	}
+	path, _ := r.lockPath(conv)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := fsutil.LockFile(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	shown := func(got tuneFeedWire) (ids []int64) {
+		for _, m := range got.Feed.Messages {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+	for _, hubTurn := range []string{"", "hub-K2"} {
+		if hubTurn != "" {
+			r.turns.hub[conv] = hubTurn
+		}
+		got := r.records(t)[idStr(conv)]
+		if !got.Running || got.RunningMessageID == nil || *got.RunningMessageID != streaming {
+			t.Fatalf("hub turn %q: running %v, running reply %v, want %d", hubTurn, got.Running, got.RunningMessageID, streaming)
+		}
+		if ids := shown(got); len(ids) != 2 || ids[1] != stopped {
+			t.Fatalf("hub turn %q: the shown branch %v ends in the stopped reply %d", hubTurn, ids, stopped)
+		}
+	}
+	// The hub's turn has not written its reply yet: none is named, not
+	// the stopped one.
+	r.turns.hub[conv] = "hub-K3"
+	if got := r.records(t)[idStr(conv)]; got.RunningMessageID != nil {
+		t.Fatalf("a reply not written yet is named: %d", *got.RunningMessageID)
+	}
+	// A Mac turn whose newest reply has ended names none.
+	delete(r.turns.hub, conv)
+	exec(t, r.d, `UPDATE chat_messages SET status = 'complete' WHERE id = ?`, streaming)
+	if got := r.records(t)[idStr(conv)]; got.RunningMessageID != nil {
+		t.Fatalf("an ended reply is named: %d", *got.RunningMessageID)
 	}
 }

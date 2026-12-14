@@ -77,9 +77,10 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 // its own access: retryReply is the reply it retries (`--expect-reply`,
 // checked to be the newest under the turn lock; 0 = not given), see
 // copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount. A Watchman goal chat's turn is keyed the same
-// way (its tools' write gate reads the key); BeginEmbedded still starts one
-// with no key, whose session tools then only read.
+// and its tools do not mount. A Watchman goal chat's turn is keyed too (its
+// tools' write gate reads the key), but its Retry and regenerate record
+// their own access (keyGoalRerunTx); BeginEmbedded still starts one with no
+// key, whose session tools then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
 	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, retryReply, nil)
@@ -324,17 +325,14 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 		case console:
 			err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
 		case ct != nil:
-			err = keyGoalRerunTx(tx, conv, turnID, form.RegenerateOf, owner, s.orchestratorTurnTime())
+			err = keyGoalRerunTx(tx, conv, turnID, owner, ct.access, s.orchestratorTurnTime())
 		}
 	case goal:
 		owner, err = goalRetryOwnerTx(ctx, tx, conv)
 		if err == nil && ct != nil {
-			// A keyed goal chat Retry keeps the access of the turn it
-			// reruns, as the console's does (copyRetriedTurnTx); its
-			// files and its place in the tree stay goalRetryOwnerTx's.
-			if _, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); errors.Is(err, ErrNothingToResend) {
-				err = nil
-			}
+			// A keyed goal chat Retry runs with its own access; its files
+			// and its place in the tree stay goalRetryOwnerTx's.
+			err = keyGoalRerunTx(tx, conv, turnID, owner, ct.access, s.orchestratorTurnTime())
 		}
 	default:
 		owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
@@ -713,20 +711,18 @@ func copyRegeneratedTurnTx(tx *sql.Tx, conv int64, turnID string, reply int64, a
 	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, rec.Access, at)
 }
 
-// keyGoalRerunTx records a keyed goal chat regenerate's turn key: the
-// replaced reply's turn's access, when that turn is keyed and names the
-// reply's owner; otherwise none, and the turn's session tools only read
-// (spec 2026-12-13-watchman-chat-session-control §4). It never borrows
-// another turn's grants.
-func keyGoalRerunTx(tx *sql.Tx, conv int64, turnID string, reply, owner int64, at time.Time) error {
-	rec, named, found, err := retriedConsoleTurnTx(tx, conv, reply)
-	if errors.Is(err, ErrNothingToResend) || err == nil && (!found || !named || rec.OwnerMessageID != owner) {
+// keyGoalRerunTx records a keyed goal chat Retry's or regenerate's turn
+// key: the owner message it reruns, with the access of the turn that asks
+// for the rerun (its origin, the pairing's grants, its send time; spec
+// 2026-12-13-watchman-chat-session-control §4), never the access of the
+// turn it reruns: the phone regenerating a Mac reply runs as the phone. A
+// rerun with no owner message (0) records none and its session tools only
+// read.
+func keyGoalRerunTx(tx *sql.Tx, conv int64, turnID string, owner int64, access db.OrchestratorTurnAccess, at time.Time) error {
+	if owner == 0 || turnID == "" {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return db.InsertOrchestratorTurnTx(tx, turnID, conv, owner, rec.Access, at)
+	return db.InsertOrchestratorTurnTx(tx, turnID, conv, owner, access, at)
 }
 
 // FormStart is what an edit's or a regenerate's compose reads, before its
