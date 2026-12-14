@@ -2,11 +2,13 @@ package copilot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +127,15 @@ func TestCopilotFeedUnknownEventSkipped(t *testing.T) {
 	assert.Equal(t, map[string]int{"x.future_event": 1, "<invalid>": 1}, res.Unknown)
 	assert.Equal(t, 2, stats.Unknown)
 	assert.Equal(t, int64(len(in)), res.Offset)
+
+	// Types of Copilot's own event schema that capture 1.0.125 did not
+	// record are known, not counted.
+	schema := []byte(`{"type":"session.resume","data":{},"id":"00000000-0000-4000-8000-000000000097","timestamp":"2026-01-01T00:00:01.000Z"}` + "\n" +
+		`{"type":"subagent.started","data":{},"id":"00000000-0000-4000-8000-000000000096","timestamp":"2026-01-01T00:00:01.000Z"}` + "\n" +
+		`{"type":"session.compaction_complete","data":{},"id":"00000000-0000-4000-8000-000000000095","timestamp":"2026-01-01T00:00:01.000Z"}` + "\n")
+	res, stats = parseAll(t, append(append([]byte{}, b...), schema...))
+	assert.Empty(t, res.Unknown)
+	assert.Zero(t, stats.Unknown)
 }
 
 // TestCopilotFeedNewerVersionKeepsKnownItems: a transcript in another
@@ -136,13 +147,13 @@ func TestCopilotFeedNewerVersionKeepsKnownItems(t *testing.T) {
 	newer := bytes.Replace(b, []byte(`"version": 1`), []byte(`"version": 2`), 1)
 	newer = bytes.Replace(newer, []byte(`"copilotVersion": "1.0.125"`), []byte(`"copilotVersion": "9.0.0"`), 1)
 	newer = bytes.Replace(newer, []byte(`"content": "example answer"`), []byte(`"text": "example answer"`), 1)
-	newer = append(newer, []byte(`{"type":"assistant.reasoning_delta","data":{},"id":"00000000-0000-4000-8000-000000000098","timestamp":"2026-01-01T00:00:20.000Z"}`+"\n")...)
+	newer = append(newer, []byte(`{"type":"x.newer_event","data":{},"id":"00000000-0000-4000-8000-000000000098","timestamp":"2026-01-01T00:00:20.000Z"}`+"\n")...)
 	require.NotEqual(t, b, newer)
 
 	res, stats := parseAll(t, newer)
 	assert.Equal(t, "9.0.0", stats.Version)
 	assert.Equal(t, 2, stats.Unknown)
-	assert.Equal(t, map[string]int{"assistant.message": 1, "assistant.reasoning_delta": 1}, res.Unknown)
+	assert.Equal(t, map[string]int{"assistant.message": 1, "x.newer_event": 1}, res.Unknown)
 
 	var notices []sessionfeed.Entry
 	var texts []string
@@ -159,6 +170,16 @@ func TestCopilotFeedNewerVersionKeepsKnownItems(t *testing.T) {
 	assert.Contains(t, notices[0].Text, "Copilot CLI 9.0.0")
 	assert.Contains(t, notices[0].Text, "format 2")
 	assert.Equal(t, []string{"Watchtower workbench #1 example brief", "example question"}, texts)
+
+	// A version that is no number is another format too.
+	for _, v := range []string{`"version": "1", `, `"version": {}, `} {
+		odd := bytes.Replace(b, []byte(`"version": 1, `), []byte(v), 1)
+		require.NotEqual(t, b, odd)
+		res, _ = parseAll(t, odd)
+		require.NotEmpty(t, res.Entries)
+		assert.Equal(t, eventUnsupportedFormat, res.Entries[0].EventType, v)
+		assert.Contains(t, res.Entries[0].Text, "a format it does not number")
+	}
 
 	// No version at all is another format too.
 	none := bytes.Replace(b, []byte(`"version": 1, `), nil, 1)
@@ -219,6 +240,12 @@ func TestFeed01_CopilotReaderLeavesTranscriptUntouched(t *testing.T) {
 // abort's time (the lines Copilot writes after it, turn_end included, do
 // not undo it); a new turn clears it; a half-written last line is not read.
 func TestCopilotLastTurn(t *testing.T) {
+	turnFromTail := func(b []byte) sessionfeed.Turn {
+		t.Helper()
+		turn, err := lastTurn(bytes.NewReader(b), int64(len(b)), turnWindowBytes)
+		require.NoError(t, err)
+		return turn
+	}
 	b := sessionFixture(t)
 	abortAt := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)
 	turn := turnFromTail(b)
@@ -237,6 +264,31 @@ func TestCopilotLastTurn(t *testing.T) {
 	assert.True(t, turnFromTail(bad).Aborted)
 
 	assert.Equal(t, sessionfeed.Turn{}, turnFromTail(nil))
+	assert.Equal(t, sessionfeed.Turn{}, turnFromTail([]byte(`{"type":"abort"`)), "no complete line")
+}
+
+// TestCopilotLastTurnPastWindow: a closing record longer than the read
+// window after the abort does not hide it — LastTurn reads earlier windows
+// until it meets the abort — and a line cut by a window boundary is read
+// whole, at every window size.
+func TestCopilotLastTurnPastWindow(t *testing.T) {
+	abortAt := time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)
+	b := sessionFixture(t)
+	big := `{"type":"session.usage_checkpoint","data":{"pad":"` + strings.Repeat("x", turnWindowBytes+1024) +
+		`"},"id":"00000000-0000-4000-8000-000000000030","timestamp":"2026-01-01T00:00:30.000Z"}` + "\n"
+	long := append(append([]byte{}, b...), big...)
+	p := filepath.Join(t.TempDir(), eventsFile)
+	require.NoError(t, os.WriteFile(p, long, 0o600))
+	turn, err := LastTurn(p)
+	require.NoError(t, err)
+	assert.Equal(t, sessionfeed.Turn{Aborted: true, At: abortAt}, turn)
+
+	// The abort line itself cut by every boundary of a small window.
+	for window := int64(1); window <= 300; window++ {
+		turn, err := lastTurn(bytes.NewReader(b), int64(len(b)), window)
+		require.NoError(t, err)
+		require.Equal(t, sessionfeed.Turn{Aborted: true, At: abortAt}, turn, "window %d", window)
+	}
 }
 
 // TestCopilotPuller: the pull reader turns only an aborted turn into the
@@ -285,7 +337,7 @@ func TestCopilotLocateEvents(t *testing.T) {
 	assert.Equal(t, resolved, got)
 	got, ok = LocateEvents("", id, p)
 	assert.True(t, ok)
-	assert.Equal(t, p, got)
+	assert.Equal(t, resolved, got)
 	_, ok = LocateEvents("", "00000000-0000-4000-8000-000000000101", p)
 	assert.False(t, ok, "a stored path of another session")
 	_, ok = LocateEvents(home, "00000000-0000-4000-8000-000000000101", "")
@@ -301,15 +353,65 @@ func TestCopilotLocateEvents(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(outside, other), filepath.Join(home, "session-state", other)))
 	_, ok = LocateEvents(home, other, "")
 	assert.False(t, ok)
+
+	// A session folder that links to another session's folder is not this
+	// session's, found under home or as the stored path.
+	alias := "00000000-0000-4000-8000-000000000103"
+	link := filepath.Join(home, "session-state", alias)
+	require.NoError(t, os.Symlink(dir, link))
+	_, ok = LocateEvents(home, alias, "")
+	assert.False(t, ok)
+	_, ok = LocateEvents("", alias, filepath.Join(link, eventsFile))
+	assert.False(t, ok)
 }
 
-// TestCopilotTranscriptDir: the feed facet's folder is session-state under
-// the Copilot home, and empty when no home is known.
+// TestCopilotTranscriptDir: the feed facet's root is the Copilot home (as
+// Codex's), empty when no home is known; the session feed, handed that
+// root, finds a session's events.jsonl without a stored path.
 func TestCopilotTranscriptDir(t *testing.T) {
 	home := t.TempDir()
-	assert.Equal(t, filepath.Join(home, "session-state"), Module{}.TranscriptDir(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return home }}}}))
+	env := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return home }}}}
+	assert.Equal(t, home, Module{}.TranscriptDir(env))
 	noHome := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return "" }}}}
 	assert.Empty(t, Module{}.TranscriptDir(noHome))
+
+	sid := "00000000-0000-4000-8000-000000000100"
+	dir := filepath.Join(home, "session-state", sid)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, eventsFile), sessionFixture(t), 0o600))
+	d := db.OpenTestDB(t)
+	// A codex row: copilot becomes a terminal-session kind with Task C2;
+	// the lookup goes by the harness passed, not the row's kind.
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id)
+		VALUES ('codex', 's', ?, ?)`, t.TempDir(), sid)
+	require.NoError(t, err)
+	row, err := res.LastInsertId()
+	require.NoError(t, err)
+	convs, err := sessionfeed.SessionConversations(context.Background(), d, row, ID, "", "", Module{}.TranscriptDir(env))
+	require.NoError(t, err)
+	require.Len(t, convs, 1)
+	want, err := filepath.EvalSymlinks(filepath.Join(dir, eventsFile))
+	require.NoError(t, err)
+	assert.Equal(t, want, convs[0].Path)
+	f, err := sessionfeed.Build(convs, nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, f.Entries, 3)
+}
+
+// TestCopilotFeedFallbackID: a line without an envelope id gets an id from
+// its conversation and its offset, the same on every read.
+func TestCopilotFeedFallbackID(t *testing.T) {
+	b := sessionFixture(t)
+	lines := bytes.SplitAfter(b, []byte{'\n'})
+	at := int64(len(bytes.Join(lines[:4], nil)))
+	noID := bytes.Replace(lines[4], []byte(`"id": "00000000-0000-4000-8000-000000000005", `), nil, 1)
+	require.NotEqual(t, lines[4], noID)
+	in := append(append(bytes.Join(lines[:4], nil), noID...), bytes.Join(lines[5:], nil)...)
+	res, _ := parseAll(t, in)
+	require.Len(t, res.Entries, 3)
+	assert.Equal(t, "c@"+strconv.FormatInt(at, 10), res.Entries[1].ID)
+	again, _ := parseAll(t, in)
+	assert.Equal(t, res.Entries, again.Entries)
 }
 
 // TestCopilotFeedReadsCapture: the C0 capture (CAPTURE.md row 0.1) reads

@@ -58,7 +58,7 @@ func copilotPull(t *testing.T, state string, stateAt time.Time) (*db.DB, db.Code
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), src, 0o600))
 
-	pull := db.CodexWatchRow{ID: row, WorkbenchID: pid, Kind: string(copilot.ID), SessionID: copilotSession}
+	pull := db.CodexWatchRow{ID: row, WorkbenchID: pid, Kind: string(copilot.ID), SessionID: copilotSession, State: state}
 	record := func() error {
 		p, ok := pullerOf(pull.Kind)
 		require.True(t, ok)
@@ -92,18 +92,14 @@ func TestCopilotStatusIdleAfterAbort(t *testing.T) {
 }
 
 // TestCopilotAbortOlderThanHookLoses: a hook that wrote the row after the
-// abort (a new prompt's working, or an approval) wins: the pull of the
+// abort (a new prompt's working) wins: the pull of the
 // older abort writes nothing.
 func TestCopilotAbortOlderThanHookLoses(t *testing.T) {
-	for _, state := range []string{agentStateWorking, agentStateApproval} {
-		t.Run(state, func(t *testing.T) {
-			database, pull, record := copilotPull(t, state, copilotAbortAt.Add(time.Second))
-			writes := countStateWrites(t, database, pull.ID)
-			require.NoError(t, record())
-			assert.Equal(t, state, codexRow(t, database, pull.ID).AgentState.String)
-			assert.Zero(t, writes())
-		})
-	}
+	database, pull, record := copilotPull(t, agentStateWorking, copilotAbortAt.Add(time.Second))
+	writes := countStateWrites(t, database, pull.ID)
+	require.NoError(t, record())
+	assert.Equal(t, agentStateWorking, codexRow(t, database, pull.ID).AgentState.String)
+	assert.Zero(t, writes())
 }
 
 // TestCopilotAbortLeavesApproval: the pull ends only a working turn. An

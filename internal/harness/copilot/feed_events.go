@@ -44,19 +44,71 @@ type eventLine struct {
 	Timestamp string          `json:"timestamp"`
 }
 
-// knownEvents are the event types capture 1.0.125 recorded. Only
-// user.message and assistant.message become entries; the rest are read and
-// passed over. A type outside the list is counted (ParseStats.Unknown).
-// hook.start, hook.end, session.context_changed and session.shutdown were
-// seen in the capture's hook-file runs and carry nothing the feed shows.
+// knownEvents are the event types Copilot writes: every type of the
+// session-event schema of @github/copilot-sdk 1.0.34
+// (dist/generated/session-events.d.ts, Copilot runtime 1.0.112), plus
+// session.tool_baseline and session.usage_record, which capture 1.0.125
+// recorded and the schema does not list. Only user.message,
+// assistant.message and session.start are read for the feed (abort by
+// LastTurn); the rest are passed over. A type outside the list is counted
+// (ParseStats.Unknown).
 var knownEvents = map[string]bool{
-	"session.start": true, "session.model_change": true, "session.auto_mode_resolved": true,
-	"session.info": true, "instruction.update": true, "user.message": true, "system.message": true,
-	"assistant.turn_start": true, "session.tool_baseline": true, "session.usage_record": true,
-	"assistant.message": true, "assistant.turn_end": true, "session.usage_checkpoint": true,
-	"tool.execution_start": true, "permission.requested": true, "permission.completed": true,
-	"tool.execution_complete": true, "abort": true,
-	"hook.start": true, "hook.end": true, "session.context_changed": true, "session.shutdown": true,
+	"abort": true, "assistant.fusion_phase_activity": true, "assistant.fusion_phase_completed": true,
+	"assistant.fusion_phase_failed": true, "assistant.fusion_phase_started": true, "assistant.idle": true,
+	"assistant.intent": true, "assistant.message_delta": true, "assistant.message_start": true,
+	"assistant.message": true, "assistant.reasoning_delta": true, "assistant.reasoning": true,
+	"assistant.server_tool_progress": true, "assistant.streaming_delta": true,
+	"assistant.tool_call_delta": true, "assistant.turn_end": true, "assistant.turn_start": true,
+	"assistant.usage": true, "auto_mode_recovery_consent.completed": true,
+	"auto_mode_recovery_consent.requested": true, "auto_mode_recovery.outcome": true,
+	"auto_mode_switch.completed": true, "auto_mode_switch.requested": true, "capabilities.changed": true,
+	"command.completed": true, "command.execute": true, "command.queued": true, "commands.changed": true,
+	"elicitation.completed": true, "elicitation.requested": true, "exit_plan_mode.completed": true,
+	"exit_plan_mode.requested": true, "external_tool.completed": true, "external_tool.requested": true,
+	"hook.end": true, "hook.progress": true, "hook.start": true, "human_response.recorded": true,
+	"ide.add_file_reference": true, "ide.connection_changed": true, "ide.elicitation_complete": true,
+	"ide.selection_changed": true, "instruction.update": true, "mcp_app.tool_call_complete": true,
+	"mcp.headers_refresh_completed": true, "mcp.headers_refresh_required": true, "mcp.oauth_completed": true,
+	"mcp.oauth_recovery_completed": true, "mcp.oauth_required": true, "mcp.prompts.list_changed": true,
+	"mcp.resources.list_changed": true, "mcp.tools.list_changed": true, "model.call_failure": true,
+	"model.call_finished": true, "pending_messages.modified": true, "permission.assentDetected": true,
+	"permission.carriedForward": true, "permission.completed": true, "permission.contextualAuthorization": true,
+	"permission.messageAuthorization": true, "permission.messageAuthorizationDegraded": true,
+	"permission.messageAuthorizationRead": true, "permission.requested": true, "sampling.completed": true,
+	"sampling.requested": true, "session_limits_exhausted.completed": true,
+	"session_limits_exhausted.requested": true, "session.auto_mode_resolved": true,
+	"session.auto_tier_recommendation": true, "session.auto_tier_switch_failed": true,
+	"session.autopilot_objective_changed": true, "session.autopilot_stopped": true,
+	"session.background_tasks_changed": true, "session.binary_asset": true, "session.canvas.closed": true,
+	"session.canvas.opened": true, "session.canvas.recorded": true, "session.canvas.registry_changed": true,
+	"session.canvas.removed": true, "session.canvas.unavailable": true, "session.compaction_complete": true,
+	"session.compaction_start": true, "session.compaction_summarized": true, "session.completion_receipt": true,
+	"session.context_changed": true, "session.context_cleared": true, "session.custom_agents_updated": true,
+	"session.custom_notification": true, "session.error": true, "session.extensions_loaded": true,
+	"session.extensions.attachments_pushed": true, "session.fusion_completed": true,
+	"session.fusion_resolved": true, "session.fusion_route_failed": true, "session.fusion_route_started": true,
+	"session.handoff": true, "session.idle": true, "session.indexed_search": true, "session.info": true,
+	"session.journal_link": true, "session.managed_plugin_progress": true,
+	"session.managed_settings_enforced": true, "session.managed_settings_resolved": true,
+	"session.mcp_server_needs_reconnect": true, "session.mcp_server_removed": true,
+	"session.mcp_server_status_changed": true, "session.mcp_server_tools_loaded": true,
+	"session.mcp_servers_loaded": true, "session.mode_changed": true, "session.mode_notice_delivered": true,
+	"session.model_change": true, "session.model_deselected": true, "session.permission_recovery": true,
+	"session.permissions_changed": true, "session.plan_changed": true, "session.quota_observation": true,
+	"session.remote_steerable_changed": true, "session.resume": true, "session.schedule_cancelled": true,
+	"session.schedule_created": true, "session.schedule_rearmed": true, "session.session_limits_changed": true,
+	"session.shutdown": true, "session.skills_loaded": true, "session.snapshot_rewind": true,
+	"session.start": true, "session.task_complete": true, "session.title_changed": true,
+	"session.todos_changed": true, "session.tool_baseline": true, "session.tools_updated": true,
+	"session.truncation": true, "session.usage_checkpoint": true, "session.usage_info": true,
+	"session.usage_record": true, "session.warning": true, "session.workspace_file_changed": true,
+	"skill.invoked": true, "subagent.completed": true, "subagent.configured": true, "subagent.deselected": true,
+	"subagent.failed": true, "subagent.selected": true, "subagent.started": true, "system.message": true,
+	"system.notification": true, "tool_search.activated": true, "tool.execution_complete": true,
+	"tool.execution_partial_result": true, "tool.execution_progress": true, "tool.execution_start": true,
+	"tool.shell_output": true, "tool.user_requested": true, "ui.ephemeral_query": true,
+	"user_input.completed": true, "user_input.requested": true, "user.message": true,
+	"workflow.run_settled": true, "workflow.run_started": true, "workflow.run_updated": true,
 }
 
 // ParseStats is what a read saw beside its entries: Unknown counts the lines
@@ -84,6 +136,7 @@ func parseEvents(r io.Reader, start int64, conv string) (*sessionfeed.Result, Pa
 			}
 			break
 		}
+		lineStart := res.Offset
 		res.Offset += n
 		if raw == nil {
 			res.Skipped++
@@ -94,6 +147,11 @@ func parseEvents(r io.Reader, start int64, conv string) (*sessionfeed.Result, Pa
 			res.Unknown["<invalid>"]++
 			stats.Unknown++
 			continue
+		}
+		if l.ID == "" {
+			// A stable id for a line without one: every re-read of the
+			// file finds the line at the same offset.
+			l.ID = conv + "@" + strconv.FormatInt(lineStart, 10)
 		}
 		e, ok, readable := eventEntry(l, &stats)
 		if !readable {
@@ -148,19 +206,23 @@ func eventEntry(l eventLine, stats *ParseStats) (e sessionfeed.Entry, ok, readab
 // same entry.
 func formatNotice(l eventLine, stats *ParseStats) (sessionfeed.Entry, bool) {
 	var d struct {
-		Version        *int   `json:"version"`
-		CopilotVersion string `json:"copilotVersion"`
+		Version        json.RawMessage `json:"version"`
+		CopilotVersion string          `json:"copilotVersion"`
 	}
 	if json.Unmarshal(l.Data, &d) != nil {
 		return sessionfeed.Entry{}, false
 	}
 	stats.Version = d.CopilotVersion
-	if d.Version != nil && *d.Version == eventsFormat {
-		return sessionfeed.Entry{}, false
-	}
 	format := "an unnamed format"
-	if d.Version != nil {
-		format = "format " + strconv.Itoa(*d.Version)
+	if len(d.Version) > 0 && string(d.Version) != "null" {
+		var v int
+		if json.Unmarshal(d.Version, &v) != nil {
+			format = "a format it does not number"
+		} else if v == eventsFormat {
+			return sessionfeed.Entry{}, false
+		} else {
+			format = "format " + strconv.Itoa(v)
+		}
 	}
 	cli := "This Copilot CLI"
 	if d.CopilotVersion != "" {
@@ -196,18 +258,20 @@ func stampOf(timestamp string) time.Time {
 var sessionIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // LocateEvents finds a Copilot session's events.jsonl: the stored path when
-// it is an absolute regular file <…>/<sessionID>/events.jsonl, else
+// it is an absolute <…>/<sessionID>/events.jsonl, else
 // home/session-state/<sessionID>/events.jsonl, which must resolve inside
-// home's session-state folder. ok is false when none exists or sessionID is
-// no session id.
+// home's session-state folder. Either is returned resolved, and only when
+// the resolved file is a regular events.jsonl in a folder named sessionID:
+// a session folder linked to another session's is not this session's. ok
+// is false when none exists or sessionID is no session id.
 func LocateEvents(home, sessionID, storedPath string) (string, bool) {
 	if !sessionIDRe.MatchString(sessionID) {
 		return "", false
 	}
 	if filepath.IsAbs(storedPath) && filepath.Base(storedPath) == eventsFile &&
 		filepath.Base(filepath.Dir(storedPath)) == sessionID {
-		if st, err := os.Stat(storedPath); err == nil && st.Mode().IsRegular() {
-			return storedPath, true
+		if p, ok := sessionEvents(storedPath, sessionID); ok {
+			return p, true
 		}
 	}
 	if home == "" {
@@ -217,8 +281,18 @@ func LocateEvents(home, sessionID, storedPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	p, err := filepath.EvalSymlinks(filepath.Join(root, sessionID, eventsFile))
-	if err != nil || !strings.HasPrefix(p, root+string(filepath.Separator)) {
+	p, ok := sessionEvents(filepath.Join(root, sessionID, eventsFile), sessionID)
+	if !ok || !strings.HasPrefix(p, root+string(filepath.Separator)) {
+		return "", false
+	}
+	return p, true
+}
+
+// sessionEvents resolves path and reports it when it is a regular
+// events.jsonl inside a folder named sessionID.
+func sessionEvents(path, sessionID string) (string, bool) {
+	p, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.Base(p) != eventsFile || filepath.Base(filepath.Dir(p)) != sessionID {
 		return "", false
 	}
 	if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
@@ -241,15 +315,10 @@ func (Module) LocateRollout(home, sessionID, storedPath string) (string, bool) {
 	return LocateEvents(home, sessionID, storedPath)
 }
 
-// TranscriptDir implements harness.Feed: the session-state folder under the
-// Copilot home ("" when the home is unknown).
-func (Module) TranscriptDir(e harness.Env) string {
-	h := homeDir(e)
-	if h == "" {
-		return ""
-	}
-	return filepath.Join(h, "session-state")
-}
+// TranscriptDir implements harness.Feed: the Copilot home ("" when it is
+// unknown), the root LocateRollout searches (session-state/<id>), as the
+// session feed passes it.
+func (Module) TranscriptDir(e harness.Env) string { return homeDir(e) }
 
 var (
 	_ harness.Feed         = Module{}

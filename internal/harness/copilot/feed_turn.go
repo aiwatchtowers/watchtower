@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,49 +24,86 @@ import (
 // only over `working`, and only when the abort is newer than the row's last
 // state change — any later hook wins.
 
-// turnTailBytes is how much of events.jsonl's end LastTurn reads: an abort
-// is followed only by its turn's closing lines.
-const turnTailBytes = 256 << 10
+// turnWindowBytes is how much of events.jsonl LastTurn reads at a time,
+// from the end backward, until it meets a line that starts or aborts a turn.
+const turnWindowBytes = 256 << 10
 
-// LastTurn reads the end of the events.jsonl at path and reports how its last
-// turn ended: Aborted, stamped with the abort line's time, when an abort
+// LastTurn reads the events.jsonl at path from its end and reports how its
+// last turn ended: Aborted, stamped with the abort line's time, when an abort
 // follows the last user.message or assistant.turn_start; otherwise neither
 // failed nor aborted (a failed turn has its own hook). A line still being
-// written is not read. A read failure is a *sessionfeed.WatchIssueError
-// naming its class.
+// written is not read. It reads window by window backward until such a line
+// or the file's start, so a long closing record after the abort cannot hide
+// it; memory stays one window plus one line. A read failure is a
+// *sessionfeed.WatchIssueError naming its class.
 func LastTurn(path string) (sessionfeed.Turn, error) {
-	tail, err := sessionfeed.ReadTail(path, turnTailBytes)
+	f, err := os.Open(path)
 	if err != nil {
 		return sessionfeed.Turn{}, &sessionfeed.WatchIssueError{Issue: watchIssueOf(err), Err: err}
 	}
-	return turnFromTail(tail), nil
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return sessionfeed.Turn{}, &sessionfeed.WatchIssueError{Issue: watchIssueOf(err), Err: err}
+	}
+	turn, err := lastTurn(f, st.Size(), turnWindowBytes)
+	if err != nil {
+		return sessionfeed.Turn{}, &sessionfeed.WatchIssueError{Issue: watchIssueOf(err), Err: err}
+	}
+	return turn, nil
 }
 
-func turnFromTail(tail []byte) sessionfeed.Turn {
-	// Only newline-terminated lines are written whole.
-	if last := bytes.LastIndexByte(tail, '\n'); last >= 0 {
-		tail = tail[:last]
-	} else {
-		tail = nil
-	}
+// lastTurn is LastTurn over the first size bytes of r, read window bytes at
+// a time from the end.
+func lastTurn(r io.ReaderAt, size, window int64) (sessionfeed.Turn, error) {
 	var turn sessionfeed.Turn
-	lines := bytes.Split(tail, []byte{'\n'})
-	for _, line := range lines {
-		var l eventLine
-		if json.Unmarshal(line, &l) != nil {
-			continue
+	// carry is the start of a line whose rest the later window held; it is
+	// dropped past MaxLineBytes (the line is then read as no JSON).
+	var carry []byte
+	trimmed, first := false, true
+	for end := size; end > 0; {
+		start := max(0, end-window)
+		data := make([]byte, end-start, end-start+int64(len(carry)))
+		if n, err := r.ReadAt(data, start); n < len(data) {
+			return sessionfeed.Turn{}, fmt.Errorf("reading copilot events: %w", err)
 		}
-		switch l.Type {
-		case "user.message", "assistant.turn_start":
-			turn = sessionfeed.Turn{}
-		case "abort":
-			turn = sessionfeed.Turn{Aborted: true, At: stampOf(l.Timestamp)}
+		data = append(data, carry...)
+		carry = nil
+		end = start
+		if !trimmed {
+			// Only newline-terminated lines are written whole.
+			i := bytes.LastIndexByte(data, '\n')
+			if i < 0 {
+				continue
+			}
+			data, trimmed = data[:i], true
+		}
+		lines := bytes.Split(data, []byte{'\n'})
+		if start > 0 {
+			if len(lines[0]) <= sessionfeed.MaxLineBytes {
+				carry = bytes.Clone(lines[0])
+			}
+			lines = lines[1:]
+		}
+		for j := len(lines) - 1; j >= 0; j-- {
+			if first {
+				first = false
+				turn.TailUndecodable = !json.Valid(lines[j])
+			}
+			var l eventLine
+			if json.Unmarshal(lines[j], &l) != nil {
+				continue
+			}
+			switch l.Type {
+			case "user.message", "assistant.turn_start":
+				return turn, nil
+			case "abort":
+				turn.Aborted, turn.At = true, stampOf(l.Timestamp)
+				return turn, nil
+			}
 		}
 	}
-	if last := lines[len(lines)-1]; len(tail) > 0 && !json.Valid(last) {
-		turn.TailUndecodable = true
-	}
-	return turn
+	return turn, nil
 }
 
 // watchIssueOf classes a read failure of events.jsonl (never compressed).
