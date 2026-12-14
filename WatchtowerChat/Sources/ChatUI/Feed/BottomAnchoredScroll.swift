@@ -39,6 +39,8 @@ private struct SplitRoles: ViewModifier {
     /// The content is taller than the view: read after a layout, so the initial offset is applied by then.
     @State private var overflows = false
     @State private var position = ScrollPosition()
+    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom).
+    @State private var fitOffset: CGFloat?
 
     /// What the modifier reads off the scroll view's geometry. The container already leaves out a bottom inset (a
     /// composer laid over the bottom: measured, a 400 pt view with a 108 pt inset reports a 292 pt container).
@@ -69,6 +71,18 @@ private struct SplitRoles: ViewModifier {
             .scrollPosition($position)
             .onScrollGeometryChange(for: Metrics.self, of: Metrics.init) { old, new in
                 if overflows != new.overflows { overflows = new.overflows }
+                if !new.overflows {
+                    fitOffset = new.offset
+                } else if let shift = fitOffset, old.overflows, new.content == old.content, new.offset != old.offset {
+                    // macOS 26 moves a feed that just grew from fitting to overflowing once more, by the offset it
+                    // had while it fitted (measured: -776 pt in an 800 pt view), leaving the open of a chat whose
+                    // messages arrived late short of its bottom. Undo that one move; any other scroll ends the watch.
+                    fitOffset = nil
+                    if shift < -1, old.atBottom, abs(new.offset - old.offset - shift) <= 1 {
+                        position.scrollTo(edge: .bottom)
+                        return
+                    }
+                }
                 // A lazy stack's size-change role alone lets a growing last row push the bottom out of view (it is
                 // the initial-offset role that held it): a view that sat at the bottom follows the growth. Only
                 // when the view itself did not move in the same update, so a reader's scroll (or a jump to a row)

@@ -288,6 +288,8 @@ final class ChatFeedScrollCostTests: XCTestCase {
         // A first pass warms the text caches the feeds then share, so the baseline is not inflated by them.
         _ = scrollCost(try open(bareRows))
         let bareCost = scrollCost(try open(bareRows))
+        // A virtual machine (the CI runners) reports no retired instructions: nothing to compare there.
+        guard bareCost > 0 else { throw XCTSkip("this machine does not count retired instructions") }
         for context in [plainContext(), followContext()] {
             let feed = try open(ChatFeedView(messages: messages, context: context))
             let feedCost = scrollCost(feed)
