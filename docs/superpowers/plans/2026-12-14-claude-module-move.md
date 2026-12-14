@@ -51,7 +51,7 @@
 - Modify `internal/devpack/workbench_settings.go`: declare `WorkbenchHooks` and `UseWorkbenchHooks(id harness.ID, h WorkbenchHooks)` (spec "Cycle breaks"; a second call panics naming both ids); one lazily built hook table (`sync.OnceValues`) from the registered hooks, legacy lines read through `harness.Lookup(id)`'s `SessionAgent`; the package vars become table fields read through one accessor; `WorkbenchAgent` → `WorkbenchAgent() harness.ID`; drop the module import.
 - Modify `internal/devpack/workbench.go`, `cleanup_judge.go`, `workbench_part.go`, `cmd/integrate_workbench_test.go`: use the accessor / `WorkbenchAgent()`.
 - Modify `internal/harness/claude/module.go`: `init` calls `devpack.UseWorkbenchHooks(ID, …)` with today's `HookSpecs`.
-- Create `internal/devpack/registry_ext_test.go` (`package devpack_test`, blank-import `internal/harness/all`) so the internal devpack tests see a registered module; if internal tests need the module before `TestMain`, add a `TestMain` in the external file.
+- Create `internal/devpack/modules_ext_test.go` (`package devpack_test`, blank-import `internal/harness/all`) so the internal devpack tests see a registered module; if internal tests need the module before `TestMain`, add a `TestMain` in the external file.
 - Tests: `TestWorkbenchHooks_NoneRegisteredPanics`, `TestWorkbenchHooks_SecondRegistrationPanics` (reset hook for tests); devpack goldens and `TestHookLegacyCommandAliases` unchanged.
 
 - [ ] Step 1: write the two panic tests → FAIL.
@@ -68,6 +68,7 @@
 - Move `internal/agentlog/claude.go`, `claude_tools.go` and their tests into `internal/harness/claude/` (file names: `analytics.go`, `analytics_tools.go`, tests alongside). Generic helpers they use stay in agentlog and are exported only if needed, with neutral names.
 - Modify `internal/agentlog/scan.go`: `ClaudeTranscripts` seam + `ErrNoClaudeModule` beside `CodexRollouts`/`ErrNoCodexModule` in `rollout_dialect.go` (or a sibling file); the call at today's `scan.go:478` goes through `harness.Lookup` of the transcript's agent id.
 - Module: implement `ParseAnalytics` on the harness value.
+- Create `internal/agentlog/modules_ext_test.go` (`package agentlog_test`, blank import of `internal/harness/all`) if the scanner's internal tests read Claude transcripts (check whether agentlog's existing Codex external test file already does this; reuse it).
 - Modify `docs/inventory/agent-analytics.md` (moved test paths).
 - Tests: `TestScan_NoClaudeModuleLeavesCursor`; moved parser tests unchanged.
 
@@ -113,6 +114,7 @@
 - Move `internal/chat/claude_backend.go`, `claude_translate.go`, `connectors.go` and their tests (`claude_*_test.go`, `claudeai_test.go`, `connectors_test.go`, `claude_ai_live_test.go`, the Claude parts of `gate_test.go`, `prompt_test.go`, `fake_claude_test.go`, `usage_event_test.go`, `controlproto_test.go`) into the module (`chat_backend.go`, `chat_translate.go`, `chat_connectors.go`).
 - Export, with neutral names, the chat helpers the backend needs (or copy a helper of a few lines); `chat.NewClaudeBackend` → `claude.NewChatBackend(opts chat.ProcessOptions)`.
 - The generic session reaches the connector catalog through an optional interface on `chat.Backend`.
+- Create `internal/chat/modules_ext_test.go` (`package chat_test`, blank import of `internal/harness/all`): the staying `ClaudeAIAvailability` cases and session/gate tests see the module.
 - Modify `cmd/transport_wiring.go`, `internal/transporttest/guard_test.go` (`adapterFiles` drops the two moved files), `internal/llmusage/leaves_test.go` (`chat.startClaudeProcess` → `claude.startClaudeProcess`), `docs/inventory/chat.md`.
 
 - [ ] Step 1: gate writer interface + `TestGate_ClosedWriterDenies` while the backend is still in chat; `go test ./internal/chat/...`; commit.
