@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -687,4 +688,55 @@ func TestFinishWatchmanCheckin_WorkbenchGoneUsesClaimedInterval(t *testing.T) {
 		now = now.Add(WatchmanCheckinLease)
 	}
 	assert.Equal(t, nullTime(now.Add(-WatchmanCheckinLease).Add(2*time.Hour)), readCheckin(t, d, goal).Due, "the third failure skips with the claimed interval")
+}
+
+func TestCheckinTriggerKey(t *testing.T) {
+	slot := time.Date(2026, 12, 14, 12, 0, 0, 0, time.FixedZone("x", 2*3600))
+	assert.Equal(t, "watchman:checkin:31:2026-12-14T10:00:00Z", CheckinTriggerKey(31, slot))
+	assert.True(t, strings.HasPrefix(CheckinTriggerKey(31, slot), WatchmanChatKeyPrefix), "a keyed note: out of the replay")
+}
+
+// TestWatchmanCheckinSince: the digest of a slot reads since the last report;
+// the first one an interval back from the slot, never before the goal's target
+// was made or its hand-over (#3048 §4).
+func TestWatchmanCheckinSince(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	created := checkinT0.Add(-24 * time.Hour)
+	_, err := d.Exec(`UPDATE targets SET created_at = ? WHERE id = ?`, wmTime(created), goal)
+	require.NoError(t, err)
+	slot := checkinT0.Add(5 * time.Hour)
+	setArmed := func(v any) {
+		_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, v, goal)
+		require.NoError(t, err)
+	}
+	since := func() time.Time {
+		got, err := WatchmanCheckinSince(ctx, d, goal, slot)
+		require.NoError(t, err)
+		return got
+	}
+
+	setArmed(nil)
+	assert.Equal(t, slot.Add(-2*time.Hour), since(), "the first report: one interval (the default 2h) back")
+	setCheckinEvery(t, d, wb, "4h")
+	assert.Equal(t, slot.Add(-4*time.Hour), since())
+	setArmed(wmTime(slot.Add(-time.Hour)))
+	assert.Equal(t, slot.Add(-time.Hour), since(), "never before the hand-over")
+	setArmed(watchmanCheckinSessionsKey)
+	assert.Equal(t, slot.Add(-4*time.Hour), since(), "a sessions arming has no time")
+	setCheckinEvery(t, d, wb, "off")
+	assert.Equal(t, created, since(), "off: from the goal's making")
+	_, err = d.Exec(`UPDATE targets SET created_at = ? WHERE id = ?`, wmTime(slot.Add(-time.Minute)), goal)
+	require.NoError(t, err)
+	setCheckinEvery(t, d, wb, "1h")
+	assert.Equal(t, slot.Add(-time.Minute), since(), "never before the target was made")
+
+	last := slot.Add(-90 * time.Minute)
+	_, err = d.Exec(`UPDATE watchman_goals SET checkin_at = ? WHERE target_id = ?`, wmTime(last), goal)
+	require.NoError(t, err)
+	assert.Equal(t, last, since(), "since the last report")
+
+	_, err = WatchmanCheckinSince(ctx, d, goal+1000, slot)
+	assert.ErrorIs(t, err, sql.ErrNoRows)
 }

@@ -97,6 +97,8 @@ type Store struct {
 	// form: a Watchman turn's edit or regenerate (WithTurnForm).
 	form     TurnForm
 	formFrom int64
+	// checkinKey: a Watchman check-in's trigger key (WithCheckin).
+	checkinKey string
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -154,6 +156,14 @@ func WithTreeAnchor(anchor db.ChatAnchor) Option { return func(s *Store) { s.anc
 func WithTurnForm(form TurnForm, from int64) Option {
 	return func(s *Store) { s.form, s.formFrom = form, from }
 }
+
+// WithCheckin makes a Watchman goal chat turn the check-in of the slot whose
+// trigger key (db.CheckinTriggerKey) is key (#3048 §3): it sends no owner text,
+// no files and no form. The slot's first turn writes the trigger row
+// (db.CheckinTriggerText, keyed, under the leaf) and its reply under it; a
+// rerun of the slot reuses the trigger's turn id and adds a new reply under
+// that row, never a second trigger (CheckinTrigger's refusals).
+func WithCheckin(key string) Option { return func(s *Store) { s.checkinKey = key } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

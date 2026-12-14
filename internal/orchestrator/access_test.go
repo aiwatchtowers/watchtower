@@ -142,3 +142,19 @@ func TestOrchestratorStaleNote_NamesTheSendTime(t *testing.T) {
 	assert.Contains(t, StaleNote(sent), "only reads")
 	assert.Contains(t, StaleNote("yesterday"), `"this message waited too long to reach the Mac — say it again to act"`)
 }
+
+// TestParseAccess_WatchmanHasMacGrants: a check-in turn (origin watchman,
+// #3048 §6) gets the Mac's grants and writes what the Mac may, but keeps its
+// own origin, so the journal and the ledger tell it from the owner's turn.
+func TestParseAccess_WatchmanHasMacGrants(t *testing.T) {
+	watchman, mac := ParseAccess("watchman", ""), ParseAccess("mac", "")
+	assert.Equal(t, mac.Grants, watchman.Grants)
+	assert.Equal(t, OriginWatchman, watchman.Origin)
+	assert.Equal(t, "watchman", OriginWatchman)
+	assert.Equal(t, mac.Grants, ParseAccess("watchman", "none").Grants, "a check-in reads no phone grants")
+	for _, name := range writeNames(t) {
+		assert.NoError(t, watchman.Allows(name, json.RawMessage(`{"watchman":{}}`)), name)
+	}
+	assert.NoError(t, watchman.Allows("not_in_the_table", nil), "as the Mac's, its writes are the registry's to refuse")
+	assert.Equal(t, OriginWatchman, TurnOrigin(OriginWatchman, "", time.Now()), "a check-in never ages into stale")
+}

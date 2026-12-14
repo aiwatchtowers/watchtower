@@ -421,3 +421,45 @@ func SetWatchmanCheckinAskTx(tx *sql.Tx, c WatchmanCheckinClaim, askID int64) er
 	}
 	return nil
 }
+
+// WatchmanCheckinSince is where the digest of goalID's check-in for slot
+// starts (#3048 §4): the last report (checkin_at); before the first one, an
+// interval of the project's checkin_every back from the slot, but never before
+// the goal's target was made nor before its hand-over (checkin_armed_at, when
+// that is a time). With checkin_every off, or no project, the floor. A goal
+// with no row answers sql.ErrNoRows.
+func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot time.Time) (time.Time, error) {
+	var last, armed sql.NullString
+	var created string
+	var workbench sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT g.checkin_at, g.checkin_armed_at, t.created_at, t.project_id
+		FROM watchman_goals g JOIN targets t ON t.id = g.target_id WHERE g.target_id = ?`, goalID).
+		Scan(&last, &armed, &created, &workbench)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the check-in of goal %d: %w", goalID, err)
+	}
+	if last.Valid {
+		if at, err := time.Parse(time.RFC3339, last.String); err == nil {
+			return at.UTC(), nil
+		}
+	}
+	floor, err := time.Parse(time.RFC3339, created)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("goal %d: reading its target's created_at: %w", goalID, err)
+	}
+	if at, err := time.Parse(time.RFC3339, armed.String); armed.Valid && err == nil && at.After(floor) {
+		floor = at
+	}
+	floor = floor.UTC()
+	if !workbench.Valid {
+		return floor, nil
+	}
+	interval, err := watchmanCheckinIntervalOf(q, workbench.Int64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if since := slot.UTC().Add(-interval); interval > 0 && since.After(floor) {
+		return since, nil
+	}
+	return floor, nil
+}

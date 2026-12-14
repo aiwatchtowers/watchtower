@@ -18,11 +18,16 @@ const ChatPurpose = "orchestrator.chat"
 const TurnEnv = "WATCHTOWER_ORCHESTRATOR_TURN"
 
 // The origins of a turn. OriginStale is a phone turn that waited too long to
-// run (PhoneTurnMaxAge): it reads, it acts on nothing.
+// run (PhoneTurnMaxAge): it reads, it acts on nothing. OriginWatchman is a
+// Watchman check-in (#3048 §6): the daemon's own turn in a goal chat, with
+// the Mac's grants, kept apart from the Mac so the ledger and the journal
+// tell it from the owner's turn. Only the daemon's check-in spawn passes it
+// (`ai query --checkin`); the hub never does.
 const (
-	OriginMac   = "mac"
-	OriginPhone = "phone"
-	OriginStale = "stale"
+	OriginMac      = "mac"
+	OriginPhone    = "phone"
+	OriginStale    = "stale"
+	OriginWatchman = "watchman"
 )
 
 // The grant names of a phone turn (--turn-grants), as the device record
@@ -112,14 +117,14 @@ type Access struct {
 }
 
 // ParseAccess reads a turn's origin and grants (the env of the MCP child).
-// `mac` may do everything; `phone` what its comma list of grant names allows
+// `mac` and `watchman` may do everything; `phone` what its comma list of grant names allows
 // (`none` = nothing); anything else — missing, unknown, `stale`, a phone with
 // missing or unreadable grants (one unknown name spoils the list) — is
 // read-only: absence never means the Mac.
 func ParseAccess(origin, grants string) Access {
 	switch origin {
-	case OriginMac:
-		return Access{Origin: OriginMac, Grants: Grants{Typing: true, StartSessions: true, Permissions: true}}
+	case OriginMac, OriginWatchman:
+		return Access{Origin: origin, Grants: Grants{Typing: true, StartSessions: true, Permissions: true}}
 	case OriginPhone:
 		g, ok := parseGrants(grants)
 		if !ok {
@@ -162,7 +167,7 @@ func parseGrants(list string) (Grants, bool) {
 // the refusal the tool returns before it changes anything.
 func (a Access) Allows(tool string, args json.RawMessage) error {
 	switch a.Origin {
-	case OriginMac:
+	case OriginMac, OriginWatchman:
 		return nil
 	case OriginPhone:
 	case OriginStale:

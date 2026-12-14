@@ -159,6 +159,9 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := form.check(contextType, ownerText); err != nil {
 		return nil, err
 	}
+	if s.checkinKey != "" && (!goal || ownerText != nil || len(attachmentIDs) > 0 || form != (TurnForm{})) {
+		return nil, fmt.Errorf("%w: a check-in is a Watchman goal chat's turn with no text, files or form", ErrInvalid)
+	}
 	// The branch the compose read must still hold the leaf (#3014 D3b): a
 	// note under the leaf keeps it, another branch picked does not.
 	if s.anchor.Row != 0 && db.ChatBranches(contextType) {
@@ -187,7 +190,19 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	// replyParent is the reply's parent in a Watchman chat's tree: the
 	// turn's owner row, a Retry's rerun owner; nil = the leaf.
 	var replyParent *int64
-	if ownerText != nil {
+	if s.checkinKey != "" {
+		trigger, err := checkinTriggerQ(ctx, tx, conv, s.checkinKey, turnID)
+		if err != nil {
+			return nil, err
+		}
+		if trigger == 0 {
+			if trigger, err = insertCheckinTriggerTx(tx, conv, s.checkinKey, turnID, now); err != nil {
+				return nil, err
+			}
+			et.OwnerID = trigger
+		}
+		replyParent = &trigger
+	} else if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
 		if err != nil {
@@ -442,6 +457,62 @@ func retryWithoutTextTx(tx *sql.Tx, owner int64, files int) error {
 		return ErrNothingToResend
 	}
 	return nil
+}
+
+// ErrCheckinDone refuses a check-in of a slot that has its reply: a reply
+// under its trigger row that is complete.
+var ErrCheckinDone = errors.New("this check-in already has its reply")
+
+// ErrCheckinTurn refuses a rerun of a check-in under another turn id than its
+// trigger row's: the slot's reply is found by that id.
+var ErrCheckinTurn = errors.New("a check-in's rerun keeps its slot's turn id")
+
+// CheckinTrigger is the trigger row of the check-in keyed key in goal chat
+// conv, 0 when none was written yet: ErrCheckinDone when the slot has its
+// reply, ErrCheckinTurn when the trigger's turn id is not turnID. A composed
+// check-in reads it under the turn lock; the start reads it again in its
+// transaction. It reads ids only.
+func CheckinTrigger(ctx context.Context, d *db.DB, conv int64, key, turnID string) (int64, error) {
+	return checkinTriggerQ(ctx, d, conv, key, turnID)
+}
+
+func checkinTriggerQ(ctx context.Context, q db.Querier, conv int64, key, turnID string) (int64, error) {
+	var trigger int64
+	var turn string
+	err := q.QueryRowContext(ctx, `SELECT id, turn_id FROM chat_messages WHERE conversation_id = ? AND client_key = ?`, conv, key).
+		Scan(&trigger, &turn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the check-in's trigger: %w", err)
+	}
+	var done bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages
+		WHERE conversation_id = ? AND parent_id = ? AND role = 'assistant' AND status = 'complete')`, conv, trigger).Scan(&done); err != nil {
+		return 0, fmt.Errorf("reading the check-in's reply: %w", err)
+	}
+	switch {
+	case done:
+		return 0, ErrCheckinDone
+	case turn != turnID:
+		return 0, fmt.Errorf("%w (%s)", ErrCheckinTurn, turn)
+	}
+	return trigger, nil
+}
+
+// insertCheckinTriggerTx writes a check-in's trigger row under the leaf.
+func insertCheckinTriggerTx(tx *sql.Tx, conv int64, key, turnID string, now float64) (int64, error) {
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key) VALUES (?, 'user', ?, ?, ?, ?)`,
+		conv, db.CheckinTriggerText, now, turnID, key)
+	if err != nil {
+		return 0, fmt.Errorf("inserting the check-in's trigger: %w", err)
+	}
+	trigger, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return trigger, db.LinkChatRowTx(tx, conv, trigger, nil)
 }
 
 // goalRetryOwnerTx is the owner message a goal chat's Retry reruns: the
@@ -992,10 +1063,12 @@ const embeddedTitleLimit = 60
 // setTitleIfEmptyTx is TuningChatSurface.setTitleIfEmpty: an untitled
 // conversation gets its first owner message's text, its lines joined with a
 // space and cut to embeddedTitleLimit; a blank one titles nothing. It reads
-// the first owner row only, for the title.
+// the first owner row only, for the title; a Watchman note (a check-in's
+// trigger) is no owner's words and titles nothing.
 func setTitleIfEmptyTx(tx *sql.Tx, conv int64) error {
 	var text string
-	err := tx.QueryRow(`SELECT text FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id LIMIT 1`, conv).Scan(&text)
+	err := tx.QueryRow(`SELECT text FROM chat_messages m WHERE m.conversation_id = ? AND m.role = 'user' AND `+db.NotWatchmanNoteSQL+`
+		ORDER BY m.id LIMIT 1`, conv).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

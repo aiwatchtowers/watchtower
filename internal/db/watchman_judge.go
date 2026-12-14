@@ -297,6 +297,17 @@ func WatchmanItemChatKey(itemID int64) string {
 	return fmt.Sprintf("%sitem:%d", WatchmanChatKeyPrefix, itemID)
 }
 
+// CheckinTriggerText is the text of a Watchman check-in's trigger row: the
+// owner message the check-in's reply answers (#3048 §3).
+const CheckinTriggerText = "Плановая проверка"
+
+// CheckinTriggerKey is the client_key of the trigger row of goal goalID's
+// check-in for slot: one per slot (the key is unique per conversation), and a
+// Watchman note, so no replay reads it as the owner's words.
+func CheckinTriggerKey(goalID int64, slot time.Time) string {
+	return fmt.Sprintf("%scheckin:%d:%s", WatchmanChatKeyPrefix, goalID, slot.UTC().Format(time.RFC3339))
+}
+
 // roundFolderSQL is the workbench folder of round alias's session (0 = the
 // home folder); NULL when the session is gone.
 func roundFolderSQL(alias string) string {
