@@ -179,11 +179,12 @@ func TestConfigSetFallbackPairJudgedOnStagedFile(t *testing.T) {
 // write lock, a file whose agents or agents.<id> is there and no mapping:
 // writing would replace the owner's node. A null one is an absent mapping.
 func TestConfigSet_AgentPathRefusesANonMappingParent(t *testing.T) {
+	old := flagConfig
+	t.Cleanup(func() { flagConfig = old })
 	for _, body := range []string{"agents: oops\n", "agents:\n  claude: /opt/claude\n", "agents:\n  - claude\n"} {
 		configPath := filepath.Join(t.TempDir(), "config.yaml")
 		before := "active_workspace: test\n" + body
 		require.NoError(t, os.WriteFile(configPath, []byte(before), 0o600))
-		old := flagConfig
 		flagConfig = configPath
 		for _, key := range []string{"claude_path", "agents.claude.path"} {
 			err := configSetCmd.RunE(configSetCmd, []string{key, "/opt/new"})
@@ -193,7 +194,6 @@ func TestConfigSet_AgentPathRefusesANonMappingParent(t *testing.T) {
 			require.NoError(t, readErr)
 			assert.Equal(t, before, string(got), "nothing was written")
 		}
-		flagConfig = old
 	}
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")

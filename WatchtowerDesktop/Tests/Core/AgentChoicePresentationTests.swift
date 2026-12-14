@@ -51,6 +51,24 @@ final class AgentChoicePresentationTests: XCTestCase {
         }
     }
 
+    /// A row from an older CLI whose `path_key` is the legacy `claude_path`:
+    /// the hint still names `agents.claude.path`. The rest of the registry
+    /// is the bundled one, restored after.
+    @MainActor
+    func testALegacyPathKeyRowHintNamesTheAgentsKey() {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        var legacy = saved
+        guard let index = legacy.rows.firstIndex(where: { $0.id == "claude" }) else { return XCTFail("no claude row") }
+        legacy.rows[index].setup.pathKey = "claude_path"
+        AgentRegistry.shared.replace(legacy)
+        XCTAssertEqual(AgentKind.claude.row?.setup.pathKey, "claude_path")
+
+        let hint = AgentChoicePresentation.notInstalledHint(.claude)
+        XCTAssertTrue(hint.contains("agents.claude.path"), hint)
+        XCTAssertFalse(hint.contains("claude_path"), hint)
+    }
+
     /// Strings per agent: nothing on a Codex path names Claude Code, and the
     /// Claude Code wording is what it always was.
     func testNoClaudeCodeStringOnCodexPaths() {
