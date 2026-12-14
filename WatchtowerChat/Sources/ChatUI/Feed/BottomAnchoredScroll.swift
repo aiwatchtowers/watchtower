@@ -33,14 +33,31 @@ private struct BottomAnchoredScroll: ViewModifier {
     }
 }
 
+/// macOS 26 moves a feed that just grew from fitting to overflowing once more, by the offset it had while it fitted
+/// (measured on a macOS 26 runner: -776 pt in an 800 pt view, with no content change), leaving the open of a chat
+/// whose messages arrived late short of its bottom. The feed undoes that one move.
+enum FitShift {
+    /// A shorter move is taken for a reader's scroll step: a chat that nearly filled its view is left alone.
+    static let minimum: CGFloat = 44
+    /// How many updates after the overflow are watched (traced: the move came on the third).
+    static let updates = 6
+
+    /// Whether a move of `move` points, the first with the content unchanged since the feed overflowed, is the
+    /// system's: the view sat at the bottom and moved up by the whole offset it had while the content fitted.
+    static func isSystemMove(fitOffset: CGFloat, wasAtBottom: Bool, by move: CGFloat) -> Bool {
+        wasAtBottom && fitOffset <= -minimum && abs(move - fitOffset) <= 1
+    }
+}
+
 @available(macOS 15, iOS 18, *)
 private struct SplitRoles: ViewModifier {
     let followsGrowth: Bool
     /// The content is taller than the view: read after a layout, so the initial offset is applied by then.
     @State private var overflows = false
     @State private var position = ScrollPosition()
-    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom).
-    @State private var fitOffset: CGFloat?
+    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and how
+    /// many more updates after the overflow may still carry the system's move.
+    @State private var fitWatch: (offset: CGFloat, updatesLeft: Int)?
 
     /// What the modifier reads off the scroll view's geometry. The container already leaves out a bottom inset (a
     /// composer laid over the bottom: measured, a 400 pt view with a 108 pt inset reports a 292 pt container).
@@ -72,13 +89,14 @@ private struct SplitRoles: ViewModifier {
             .onScrollGeometryChange(for: Metrics.self, of: Metrics.init) { old, new in
                 if overflows != new.overflows { overflows = new.overflows }
                 if !new.overflows {
-                    fitOffset = new.offset
-                } else if let shift = fitOffset, old.overflows, new.content == old.content, new.offset != old.offset {
-                    // macOS 26 moves a feed that just grew from fitting to overflowing once more, by the offset it
-                    // had while it fitted (measured: -776 pt in an 800 pt view), leaving the open of a chat whose
-                    // messages arrived late short of its bottom. Undo that one move; any other scroll ends the watch.
-                    fitOffset = nil
-                    if shift < -1, old.atBottom, abs(new.offset - old.offset - shift) <= 1 {
+                    fitWatch = (new.offset, FitShift.updates)
+                } else if let watch = fitWatch {
+                    // The watch ends at the first move with the content unchanged, or a few updates after the
+                    // overflow (the system's move comes right after it): a reader's later scroll is never taken for it.
+                    let settled = old.overflows && new.content == old.content && new.offset != old.offset
+                    fitWatch = settled || watch.updatesLeft <= 1 ? nil : (watch.offset, watch.updatesLeft - 1)
+                    if settled, FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom,
+                                                      by: new.offset - old.offset) {
                         position.scrollTo(edge: .bottom)
                         return
                     }

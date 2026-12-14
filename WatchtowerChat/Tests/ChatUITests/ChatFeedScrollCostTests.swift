@@ -170,6 +170,17 @@ final class ChatFeedScrollCostTests: XCTestCase {
         }
     }
 
+    /// Only the system's move after the overflow is undone: a reader's step up from the bottom, or any move of a
+    /// view that was not at the bottom, stays.
+    func testFitShiftUndoesOnlyTheSystemMove() {
+        XCTAssertTrue(FitShift.isSystemMove(fitOffset: -776, wasAtBottom: true, by: -776))
+        XCTAssertTrue(FitShift.isSystemMove(fitOffset: -774, wasAtBottom: true, by: -774.6))
+        XCTAssertFalse(FitShift.isSystemMove(fitOffset: -776, wasAtBottom: false, by: -776), "a reader above the bottom")
+        XCTAssertFalse(FitShift.isSystemMove(fitOffset: -776, wasAtBottom: true, by: -24), "a reader's scroll step")
+        XCTAssertFalse(FitShift.isSystemMove(fitOffset: -20, wasAtBottom: true, by: -20), "a chat that nearly fitted")
+        XCTAssertFalse(FitShift.isSystemMove(fitOffset: 0, wasAtBottom: true, by: 0))
+    }
+
     /// A chat whose last message grows after it opened (a reply streams in) keeps its bottom in view: the last row
     /// stays the same, so only the size-change role holds the bottom.
     func testFeedThatGrowsAfterTheOpenStaysAtBottom() throws {
