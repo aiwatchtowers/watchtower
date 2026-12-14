@@ -238,6 +238,29 @@ func TestAsksJSONRefusesAnOlderSchema(t *testing.T) {
 	assert.False(t, has, "the verb migrated the database")
 }
 
+// A database from before 00160 passes the 00107 check yet lacks
+// spec_reviews.loop, which the list filters on: it answers ok: false naming
+// the migration, never a raw SQL error, and is not migrated.
+func TestAsksJSONRefusesAPre00160Database(t *testing.T) {
+	database := writeActionsConfig(t)
+	for _, q := range []string{
+		`DROP TABLE spec_reviews`,
+		`CREATE TABLE spec_reviews (id INTEGER PRIMARY KEY, ask_id INTEGER NOT NULL)`,
+	} {
+		_, err := database.Exec(q)
+		require.NoError(t, err, q)
+	}
+
+	got := runAsksJSON(t)
+
+	assert.Equal(t, false, got["ok"])
+	assert.Contains(t, got["error"], "00160")
+	assert.Contains(t, got["error"], "open the Watchtower app to upgrade it")
+	has, err := database.HasColumns("spec_reviews", "loop")
+	require.NoError(t, err)
+	assert.False(t, has, "the verb migrated the database")
+}
+
 // A database from before 00232 (the session id still claude_session_id) is
 // listed as usual: the verb never migrates and reads only the title of an
 // ask's session, which every accepted schema has.

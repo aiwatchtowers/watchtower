@@ -156,10 +156,23 @@ func listAsksForClients(workbenchID int64, open bool) ([]askListJSON, error) {
 // write lock.
 const asksBusyTimeout = 2 * time.Second
 
+// asksSchema is every column the verb's reads name that a migration added
+// after owner_asks itself, oldest first; each carries the migration that
+// added it. doc_folder_id is not here: askCols reads NULL without it.
+var asksSchema = []struct {
+	table, migration string
+	cols             []string
+}{
+	{"owner_asks", "00107, the ask levels", []string{"level", "origin", "chat_asked_at", "withdrawn_at"}},
+	{"owner_asks", "00122, automation asks", []string{"automation_run_id"}},
+	{"owner_asks", "00158, spec reviews", []string{"doc_type"}},
+	{"spec_reviews", "00160, the spec review loop", []string{"loop"}},
+}
+
 // openAsksDB opens the active workspace's database read-only: it never
-// creates the file and never migrates (db.OpenExisting). A schema without the
-// 00107 ask columns is refused, so an older database fails clearly instead
-// of on the first query.
+// creates the file and never migrates (db.OpenExisting). A schema missing a
+// column of asksSchema is refused with the migration that adds it, so an
+// older database fails clearly instead of on the first query.
 func openAsksDB() (*db.DB, error) {
 	cfg, err := loadWorkbenchCLIConfig()
 	if err != nil {
@@ -169,9 +182,15 @@ func openAsksDB() (*db.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	ok, err := database.HasColumns("owner_asks", "level", "origin", "chat_asked_at", "withdrawn_at")
-	if err == nil && !ok {
-		err = errors.New("the database predates the ask levels (migration 00107): open the Watchtower app to upgrade it")
+	for _, need := range asksSchema {
+		var ok bool
+		ok, err = database.HasColumns(need.table, need.cols...)
+		if err == nil && !ok {
+			err = fmt.Errorf("the database predates migration %s: open the Watchtower app to upgrade it", need.migration)
+		}
+		if err != nil {
+			break
+		}
 	}
 	if err != nil {
 		database.Close()
