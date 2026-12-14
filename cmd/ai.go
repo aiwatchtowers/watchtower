@@ -337,15 +337,17 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 }
 
 // filesOnlyQuery reports whether a --prompt-stdin query may have an empty
-// prompt (#3014 B2): a persisted owner message that sends files
-// (--attachment), or a persisted Retry of a chat that takes files, which
-// must find files on the message it reruns.
+// prompt (#3014 B2): a persisted owner message of files only — it sends
+// files (--attachment) and its text is blank, since a prompt lost on the way
+// would otherwise save the owner's text the model never saw — or a
+// persisted Retry of a chat that takes files, which must find files and no
+// text on the message it reruns.
 func filesOnlyQuery(ownerText *string) bool {
 	if !aiFlagPersist {
 		return false
 	}
 	if ownerText != nil {
-		return len(aiFlagAttachments) > 0
+		return len(aiFlagAttachments) > 0 && strings.TrimSpace(*ownerText) == ""
 	}
 	return len(aiFlagAttachments) == 0 && chatstore.TakesFiles(aiFlagCompose)
 }

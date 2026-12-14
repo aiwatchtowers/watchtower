@@ -37,7 +37,7 @@ func item(t *testing.T, d *db.DB, wb, session int64, n int, question string) {
 // composed runs Compose and returns the prompts and the decoded data block.
 func composed(t *testing.T, d *db.DB, conv int64, turn, text string, withTools bool) (system, prompt string, data goalData) {
 	t.Helper()
-	system, prompt, err := Compose(context.Background(), d, conv, turn, text, withTools, nil, t.Logf)
+	system, prompt, err := Compose(context.Background(), d, conv, turn, text, false, withTools, nil, t.Logf)
 	require.NoError(t, err)
 	return system, prompt, dataOf(t, prompt)
 }
@@ -182,7 +182,7 @@ func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
 			conv := goalChat(t, d, target)
 			composed(t, d, conv, "t1", "Hi", true)
 			exec(t, d, `DROP TABLE `+table)
-			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", true, nil, t.Logf)
+			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", false, true, nil, t.Logf)
 			require.ErrorContains(t, err, "no such table")
 			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
 			assert.Empty(t, system+prompt)
@@ -212,7 +212,7 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (91, '', 1, 1)`)
 	require.NoError(t, d.DeleteTarget(int(target))) // its chat goes too
 	for _, c := range []int64{conv, 90, 91, 999} {
-		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, nil, nil)
+		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", false, true, nil, nil)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 		_, err = ContextID(context.Background(), d, c)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)

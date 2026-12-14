@@ -100,7 +100,7 @@ var orchestratorTurnNow = time.Now
 // to say it again.
 func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
+	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, !ownerRow, withTools, composeLive)
 	if err != nil {
 		return system, prompt, err
 	}
@@ -118,9 +118,9 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 	return system, prompt, nil
 }
 
-func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
+func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	return watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), logf)
+	return watchmangoal.Compose(ctx, d, conv, turnID, text, !ownerRow, withTools, sessionActivity(d, os.Stderr), logf)
 }
 
 func composeKindNames() string {

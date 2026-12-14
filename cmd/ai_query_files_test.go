@@ -197,11 +197,18 @@ func TestQueryInput_EmptyPromptNeedsFiles(t *testing.T) {
 		"no --attachment":          func() { aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, nil, db.WatchmanGoalContextType },
 		"retry of a fileless chat": func() { aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, nil, inboxtune.ContextType },
 		"retry outside compose":    func() { aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, nil, "" },
+		"owner text with files": func() {
+			aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, []int64{7}, db.WatchmanGoalContextType
+		},
 	} {
 		set()
 		in := files
-		if strings.HasPrefix(name, "retry") {
+		switch {
+		case strings.HasPrefix(name, "retry"):
 			in = retry
+		case name == "owner text with files":
+			// The owner wrote text: an empty prompt lost it on the way.
+			in = `{"prompt":"","owner_text":"look at this"}`
 		}
 		_, _, err := queryInput(nil, strings.NewReader(in))
 		assert.ErrorContains(t, err, "the query has no prompt", name)
@@ -214,6 +221,8 @@ func TestQueryInput_EmptyPromptNeedsFiles(t *testing.T) {
 	require.NotNil(t, aiQueryOwnerText)
 	assert.Empty(t, *aiQueryOwnerText)
 	assert.False(t, aiQueryRetryWithoutText, "a new message is no Retry")
+	_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"","owner_text":" \n "}`))
+	require.NoError(t, err, "files only, the owner's text blank")
 	_, _, err = queryInput(nil, strings.NewReader(retry))
 	assert.Error(t, err, "a Retry sends no new files")
 

@@ -127,9 +127,13 @@ const ChatNotLiveSlack = `(c.live_slack_since IS NULL OR m.id < c.live_slack_sin
 
 // ChatMessageFileNamesSQL is the names of message m's files, joined by ", "
 // in the order they were attached ("" for none): an embedded chat's replay
-// shows an owner message of files only by them (#3014 B5).
-const ChatMessageFileNamesSQL = `COALESCE((SELECT group_concat(a.name, ', ' ORDER BY a.id) FROM chat_attachments a
-		WHERE a.conversation_id = m.conversation_id AND a.message_id = m.id), '')`
+// shows an owner message of files only by them (#3014 B5). Only an owner row
+// with blank text reads them (every other row is "" without the subquery);
+// the lookup goes through idx_chat_attachments_conversation, the files of
+// m's own conversation.
+const ChatMessageFileNamesSQL = `CASE WHEN m.role = 'user' AND TRIM(m.text, ' '||char(9, 10, 13)) = ''
+		THEN COALESCE((SELECT group_concat(a.name, ', ' ORDER BY a.id) FROM chat_attachments a
+		WHERE a.conversation_id = m.conversation_id AND a.message_id = m.id), '') ELSE '' END`
 
 // activeBranchCTE yields active_path(id, parent_id): every message on its
 // conversation's active branch (root → active_leaf_message_id). Paired with

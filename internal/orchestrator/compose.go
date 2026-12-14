@@ -35,8 +35,9 @@ func ContextID(ctx context.Context, q interface {
 // Compose builds one console chat turn: the system prompt and the prompt —
 // the fresh state brief, fenced, then the replay of the earlier messages (the
 // running turn's own rows left out) and the owner's text, which is never
-// fenced. Every turn reads the brief anew (spec §6.1, D8).
-func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, withTools bool, live Live) (system, prompt string, err error) {
+// fenced. Every turn reads the brief anew (spec §6.1, D8). retry says the
+// turn is a Retry, which leaves the message it sends again out of the replay.
+func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, retry, withTools bool, live Live) (system, prompt string, err error) {
 	raw, err := ContextID(ctx, d, conv)
 	if err != nil {
 		return "", "", err
@@ -59,7 +60,7 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, wit
 	if err != nil {
 		return "", "", fmt.Errorf("reading the project's state: %w", err)
 	}
-	prompt = "The project now:\n" + Fence("state brief", brief) + "\n\n" + chat.BuildEmbeddedReplayRunes(rows, text, false) + text
+	prompt = "The project now:\n" + Fence("state brief", brief) + "\n\n" + chat.BuildEmbeddedReplayRunes(rows, text, retry, false) + text
 	return SystemPrompt(withTools), prompt, nil
 }
 
