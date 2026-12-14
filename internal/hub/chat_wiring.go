@@ -26,12 +26,15 @@ import (
 // chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed and
 // the orchestrator chat are dropped and republished with them (a grant
 // change, a watch lapse).
-//
-// The work alert is among them: a check-in alert carries the report's text
-// only while every phone holds the chat grant, so a grant change re-renders it.
 var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed, hubslices.KindChatPage, hubslices.KindChatSearch,
 	hubslices.KindTuneFeed,
-	hubslices.KindOrchestratorChat, hubslices.KindAskAlert}
+	hubslices.KindOrchestratorChat}
+
+// grantKinds are the kinds a chat-grant change republishes: the chat kinds
+// and the work alert, whose check-in alert carries the report's text only
+// while every phone holds the grant. A watch-driven chat event leaves the
+// alert alone (no visible change, and a pass writes the alert ledger).
+var grantKinds = append(slices.Clone(chatKinds), hubslices.KindAskAlert)
 
 // chatTickEvery is how often the chat timer looks at what time alone
 // changes (a watch or request ending, a lease going stale, a grant or the
@@ -211,7 +214,7 @@ func (c *chatTimer) check() {
 		}
 		switch {
 		case grant != c.lastGrant && c.grantMoved != nil:
-			c.grantMoved(chatKinds...)
+			c.grantMoved(grantKinds...)
 		case chat != c.lastChat:
 			c.publish(chatKinds...)
 		}

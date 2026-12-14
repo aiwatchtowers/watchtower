@@ -213,6 +213,9 @@ func TestChatTimer_RepublishesTimeOnlyChanges(t *testing.T) {
 	// A feed watch ends.
 	r.w.set.ChatWatches.Watch(7, "open", r.now.Add(time.Minute))
 	tm.check()
+	if slices.ContainsFunc(r.published, func(k []hubslices.Kind) bool { return slices.Contains(k, hubslices.KindAskAlert) }) {
+		t.Fatalf("a watch moved: ask_alert republished with it (%v)", r.published)
+	}
 	if !r.publishedChat() {
 		t.Fatal("a new watch: no publish")
 	}
