@@ -95,7 +95,7 @@ Once a deleted session's **Undo** bar goes away, the merged or pushed worktrees 
 <!-- learn
 id: worktrees-auto-cleanup-sweep
 title: Idle worktrees clean up by themselves
-text: By default, merged or pushed worktrees under .claude/worktrees/ go when a session ends or after 3 idle days; idle builds go too.
+text: By default, merged or pushed worktrees go when a session ends or after 3 idle days; idle builds go too.
 area: development
 level: next
 kind: feature

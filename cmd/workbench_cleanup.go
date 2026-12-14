@@ -29,7 +29,7 @@ var workbenchCleanupCmd = &cobra.Command{
 		"session (result_saved / result_error). --workbench N --sweep lists every worktree and\n" +
 		"branch of the workbench repository with an owner hint; a sweep applies only named\n" +
 		"--item keys and never signals a process. --automatic (with --session) marks a cleanup no\n" +
-		"owner asked for: it keeps what the workbench's worktree cleanup mode keeps. git is never\n" +
+		"owner asked for: it keeps what the workbench's worktree cleanup mode keeps; --apply with it needs --item. git is never\n" +
 		"fetched: fetch first. It also lists the coach's pull-request scratch folders\n" +
 		"(<workspace>/coach-pr/*) older than a day; an --apply without --item, outside a\n" +
 		"terminal session, removes them.\n" +
