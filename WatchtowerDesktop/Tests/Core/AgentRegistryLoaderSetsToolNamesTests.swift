@@ -1,5 +1,5 @@
 import ChatWire
-import WatchtowerInterface
+@testable import WatchtowerInterface
 import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
@@ -8,6 +8,25 @@ import XCTest
 /// `tool_classes`; none when no row maps one (fail closed).
 @MainActor
 final class AgentRegistryLoaderSetsToolNamesTests: XCTestCase {
+    private var inboxNames: Set<String>?
+    private var chatNames: Set<String>?
+
+    /// The names are process-wide and only ever grow: a test that sets them
+    /// puts back what it found.
+    override func setUp() {
+        super.setUp()
+        inboxNames = InboxListEntry.connectorCallToolNames()
+        chatNames = ConnectorCallProposal.connectorCallToolNames()
+    }
+
+    override func tearDown() {
+        InboxListEntry.resetConnectorCallToolNames()
+        ConnectorCallProposal.resetConnectorCallToolNames()
+        if let inboxNames { InboxListEntry.setConnectorCallToolNames(inboxNames) }
+        if let chatNames { ConnectorCallProposal.setConnectorCallToolNames(chatNames) }
+        super.tearDown()
+    }
+
     private func load(_ registry: AgentRegistry) async -> [Set<String>] {
         var handed: [Set<String>] = []
         let loader = AgentRegistryLoader(registry: registry, runner: { nil }, setToolNames: { handed.append($0) }, log: { _ in })

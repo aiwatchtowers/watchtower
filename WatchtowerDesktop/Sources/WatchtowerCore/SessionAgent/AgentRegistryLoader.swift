@@ -9,10 +9,12 @@ import WatchtowerInterface
 /// Claude Code start reads its recipe from whatever snapshot is current.
 ///
 /// A missing CLI, a crash, a timeout, output that is not a registry or a
-/// newer `v` keeps the bundled rows; the first such failure is logged, and
-/// the next app foreground tries again. A CLI answer replaces the snapshot at
-/// once on the main actor (`AgentRegistry.replace`); its rows take only the
-/// keys they lack from the bundled row of the same id.
+/// newer `v` keeps the snapshot it had; the first such failure is logged.
+/// Every app foreground loads again, after a CLI answer too, so a default
+/// agent changed in Settings or on the command line arrives; one load runs
+/// at a time. A CLI answer replaces the snapshot at once on the main actor
+/// (`AgentRegistry.replace`); its rows take only the keys they lack from the
+/// bundled row of the same id.
 ///
 /// Every load, CLI or bundled, hands the connector-call tool names
 /// (`tool_classes` → `connector_call`) to the Inbox rows and the chat cards;
@@ -35,10 +37,11 @@ package final class AgentRegistryLoader {
     private let runner: @MainActor () -> (any CLIRunnerProtocol)?
     private let setToolNames: @MainActor (Set<String>) -> Void
     private let log: @MainActor (String) -> Void
-    private var loading = false
-    private var loadedFromCLI = false
+    /// The load an activation started, until it ends; set before its task
+    /// runs, so a second activation meanwhile starts none.
+    package private(set) var inFlight: Task<Void, Never>?
     private var loggedFailure = false
-    private var observer: (any NSObjectProtocol)?
+    private var observer: Observer?
 
     package init(
         registry: AgentRegistry = .shared,
@@ -61,25 +64,37 @@ package final class AgentRegistryLoader {
         ConnectorCallProposal.setConnectorCallToolNames(names)
     }
 
-    /// Loads now, then again on each `activation` until a load reads the CLI.
+    /// Loads now, then again on each `activation`, until `stop`.
     package func start(center: NotificationCenter, activation: Notification.Name) {
         guard observer == nil else { return }
-        observer = center.addObserver(forName: activation, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.foreground() }
-        }
+        observer = Observer(center: center, token: center.addObserver(forName: activation, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.foreground() }
+        })
         foreground()
     }
 
-    private func foreground() {
-        guard !loadedFromCLI, !loading else { return }
-        Task { await load() }
+    /// Stops loading on activations (the observer goes with the loader too).
+    package func stop() {
+        observer = nil
+    }
+
+    /// One activation: starts a load unless one runs; returns its task, nil
+    /// when one already ran.
+    @discardableResult
+    package func foreground() -> Task<Void, Never>? {
+        guard inFlight == nil else { return nil }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await load()
+            inFlight = nil
+        }
+        inFlight = task
+        return task
     }
 
     /// One load; returns how it ended.
     @discardableResult
     package func load() async -> Outcome {
-        loading = true
-        defer { loading = false }
         let outcome = await read()
         handToolNames()
         if case let .bundled(reason) = outcome, !loggedFailure {
@@ -102,7 +117,6 @@ package final class AgentRegistryLoader {
         } catch {
             return .bundled("\(error)")
         }
-        loadedFromCLI = true
         return .cli
     }
 
@@ -111,5 +125,19 @@ package final class AgentRegistryLoader {
             row.toolClasses.filter { $0.value == ConnectorCallProposal.connectorCallClass }.map(\.key)
         })
         if !names.isEmpty { setToolNames(names) }
+    }
+
+    /// An activation observer that removes itself when dropped (`stop`, or
+    /// the loader's deinit).
+    private final class Observer {
+        private let center: NotificationCenter
+        private let token: any NSObjectProtocol
+
+        init(center: NotificationCenter, token: any NSObjectProtocol) {
+            self.center = center
+            self.token = token
+        }
+
+        deinit { center.removeObserver(token) }
     }
 }

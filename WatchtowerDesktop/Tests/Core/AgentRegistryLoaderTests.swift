@@ -28,6 +28,33 @@ private final class AgentsRunner: CLIRunnerProtocol, @unchecked Sendable {
 
 private struct Crash: Error {}
 
+/// A CLI double that hangs until the test answers it, as a CLI stuck past
+/// its timeout does until the runner kills it.
+private final class HangingRunner: CLIRunnerProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Data, Error>] = []
+    private var count = 0
+
+    var calls: Int { lock.withLock { count } }
+    var hanging: Int { lock.withLock { waiting.count } }
+
+    func run(args: [String]) async throws -> Data { try await hang() }
+    func run(args: [String], timeout _: TimeInterval) async throws -> Data { try await hang() }
+    func run(args: [String], stdin _: Data) async throws -> Data { try await hang() }
+
+    private func hang() async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { count += 1; waiting.append(continuation) }
+        }
+    }
+
+    /// Ends every hanging call with `result`.
+    func answer(_ result: Result<Data, Error>) {
+        let all = lock.withLock { defer { waiting = [] }; return waiting }
+        all.forEach { $0.resume(with: result) }
+    }
+}
+
 /// The registry loader (spec "Failure modes"): the CLI's answer wins, every
 /// failure keeps the bundled rows, logs once and retries on the next load.
 @MainActor
@@ -129,5 +156,83 @@ final class AgentRegistryLoaderTests: XCTestCase {
         XCTAssertEqual(runs, 3)
         XCTAssertEqual(logged.count, 1, "the failure is logged once")
         XCTAssertEqual(registry.row("codex")?.displayName, "Later")
+    }
+
+    // MARK: - Foreground
+
+    private func waitUntilHanging(_ runner: HangingRunner) async {
+        while runner.hanging == 0 { await Task.yield() }
+    }
+
+    /// A second activation while a load runs starts none: one CLI call.
+    func testTwoActivationsWhileOneLoadsCallTheCLIOnce() async throws {
+        let runner = HangingRunner()
+        let loader = loader(AgentRegistry(), runner: runner)
+        let first = loader.foreground()
+        XCTAssertNotNil(first)
+        XCTAssertNil(loader.foreground(), "the load in flight is marked before its task runs")
+        await waitUntilHanging(runner)
+        runner.answer(.success(try answer()))
+        await first?.value
+        XCTAssertEqual(runner.calls, 1)
+    }
+
+    /// Every activation reloads, after a CLI answer too: a default changed
+    /// in Settings or on the command line arrives.
+    func testAnActivationAfterASuccessReloads() async throws {
+        let registry = AgentRegistry()
+        var answers = [try answer(), try answer { $0["default_agent"] = "codex" }]
+        var runs = 0
+        let loader = AgentRegistryLoader(
+            registry: registry, runner: { runs += 1; return AgentsRunner(.success(answers.removeFirst())) },
+            setToolNames: { _ in }, log: { _ in }
+        )
+        await loader.foreground()?.value
+        XCTAssertEqual(registry.snapshot.defaultAgent, AgentFixtures.defaultAgent)
+        await loader.foreground()?.value
+        XCTAssertEqual(runs, 2)
+        XCTAssertEqual(registry.snapshot.defaultAgent, "codex")
+    }
+
+    /// A CLI that hangs holds no activation hostage: no second call while
+    /// it hangs, the bundled rows stay when its timeout ends it, and the
+    /// next activation tries again.
+    func testAHungCLIKeepsTheBundledRowsAndTheNextActivationRetries() async throws {
+        let registry = AgentRegistry()
+        let runner = HangingRunner()
+        let loader = loader(registry, runner: runner)
+        let hung = loader.foreground()
+        await waitUntilHanging(runner)
+        XCTAssertNil(loader.foreground())
+        runner.answer(.failure(CLIRunnerError.nonZeroExit(code: -1, stderr: "timed out")))
+        await hung?.value
+        XCTAssertEqual(registry.rows, AgentRegistry.bundled.rows)
+        XCTAssertEqual(logged.count, 1)
+
+        let retry = loader.foreground()
+        XCTAssertNotNil(retry)
+        await waitUntilHanging(runner)
+        runner.answer(.success(try answer { self.editRow("codex", &$0) { $0["display_name"] = "Later" } }))
+        await retry?.value
+        XCTAssertEqual(runner.calls, 2)
+        XCTAssertEqual(registry.row("codex")?.displayName, "Later")
+    }
+
+    /// The activation observer loads on each post until `stop`, which
+    /// removes it.
+    func testStopRemovesTheActivationObserver() async throws {
+        let center = NotificationCenter()
+        let activation = Notification.Name("AgentRegistryLoaderTests.activation")
+        let runner = AgentsRunner(.success(try answer()))
+        let loader = loader(AgentRegistry(), runner: runner)
+        loader.start(center: center, activation: activation)
+        await loader.inFlight?.value
+        center.post(name: activation, object: nil)
+        await loader.inFlight?.value
+        XCTAssertEqual(runner.calls.count, 2)
+        loader.stop()
+        center.post(name: activation, object: nil)
+        XCTAssertNil(loader.inFlight)
+        XCTAssertEqual(runner.calls.count, 2)
     }
 }
