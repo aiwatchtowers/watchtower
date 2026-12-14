@@ -12,15 +12,19 @@ import (
 // setup finds, installs and signs in to the Copilot CLI.
 type setup struct{}
 
-// Binary is agents.copilot.path when it names a file, made absolute (the
-// probe runs in another folder, where a relative path names nothing), else
+// Binary is agents.copilot.path when it names a file, a relative one joined
+// to the working folder without cleaning (the probe runs in another folder,
+// and cleaning would drop a "symlink/.." step), else
 // the Env's finder (PATH by default); "" when none finds it.
 func (setup) Binary(e harness.Env) (string, string) {
 	if e.Config != nil {
 		if p := e.Config.AgentPath(string(ID)); p != "" {
 			if info, err := os.Stat(p); err == nil && !info.IsDir() {
-				if abs, err := filepath.Abs(p); err == nil {
-					return abs, bare
+				if filepath.IsAbs(p) {
+					return p, bare
+				}
+				if wd, err := os.Getwd(); err == nil {
+					return wd + string(filepath.Separator) + p, bare
 				}
 			}
 		}

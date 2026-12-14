@@ -2,9 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -53,9 +50,10 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 	}
 	// A sign-in probe (copilot's) leads its own process group, so a
 	// SIGINT/SIGTERM to this CLI (the Desktop's runner cancelling the call)
-	// reaches it only through the context, as in runWorkbenchGitFetch. A
-	// local context, not cmd.SetContext: the command keeps no cancelled one.
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	// reaches it only through the context. The first signal cancels it, a
+	// second one ends this CLI even if a lookup stalls. A local context, not
+	// cmd.SetContext: the command keeps no cancelled one.
+	ctx, stop := notifyShutdownContext(cmd.Context(), silentShutdownLogf)
 	defer stop()
 	b, err := agentsjson.Marshal(agentsLive(ctx, agentsEnv(cfg)))
 	if err != nil {
