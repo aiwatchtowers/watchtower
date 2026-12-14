@@ -161,7 +161,7 @@ type WorkbenchStatus struct {
 	// `watchtower workbench cleanup` (PROJ-04, session cleanup §10).
 	CleanupPermission bool
 	MCP               bool // CurrentMCP || LegacyMCP
-	CLIFound       bool
+	CLIFound          bool
 
 	Legacy      bool
 	LegacySkill SkillStatus
