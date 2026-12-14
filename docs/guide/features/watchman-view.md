@@ -20,7 +20,7 @@ level: power
 kind: feature
 since: next
 -->
-It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal. A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; a message to a session still under the goal stays queued, though it may still be held or left unsent. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal. A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal, but it may never arrive: it fails if the session stops first or it waits over 24 hours, and the chat is not told. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
 
 **Close** never loses unmerged work: a branch or worktree with unmerged work stays, and so does the session's row until you close it again. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
 
