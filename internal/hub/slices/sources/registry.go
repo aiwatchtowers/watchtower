@@ -237,12 +237,14 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 // The hub's own device_grant and heartbeat are not in the set.
 // goalChatText says whether a phone may read the Watchman goal chat's text:
 // the gates of the tune_feed record (MobileSync allowed, a Tune wiring whose
-// chat capability is on, a phone with the chat grant).
+// chat capability is on) and every linked phone holding the chat grant.
 func (c Config) goalChatText() (bool, error) {
 	if c.Mode != policy.MobileAllowed || c.Tune == nil || c.Tune.Available == nil || !c.Tune.Available() {
 		return false, nil
 	}
-	return c.Store.AnyChatPhone()
+	// The alert is one record every phone reads: the text goes only where
+	// every linked phone may read the chat.
+	return c.Store.AllChatPhones()
 }
 
 func All(c Config) (*Set, error) {

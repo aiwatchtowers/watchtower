@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
+	"watchtower/internal/policy"
 
 	"github.com/rivo/uniseg"
 )
@@ -1169,5 +1170,43 @@ func TestWorkAlert_CheckinBodyIsGatedLikeTheGoalChat(t *testing.T) {
 	execID(t, r.d, `UPDATE chat_conversations SET live_slack_since = (SELECT MIN(id) FROM chat_messages)`)
 	if b := body(); b != checkinGenericBody {
 		t.Fatalf("live slack reply: body %q", b)
+	}
+}
+
+// The check-in text goes into the one record every phone receives, so it
+// needs every linked phone to hold the chat grant (not one of them).
+func TestConfig_GoalChatTextNeedsEveryPhone(t *testing.T) {
+	r := newAlertRig(t)
+	link := func(id string) {
+		t.Helper()
+		if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+			return state.LinkDevice(tx, state.Device{ID: id, Name: "p", Scope: "private", LinkedAt: r.clock()})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const a, b = "AAAAAAAA-0000-4000-8000-000000000002", "BBBBBBBB-0000-4000-8000-000000000002"
+	link(a)
+	link(b)
+	c := Config{Store: r.st, Mode: policy.MobileAllowed, Tune: &TuneFeedOptions{Available: func() bool { return true }}}
+	text := func() bool {
+		t.Helper()
+		ok, err := c.goalChatText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !text() {
+		t.Fatal("two phones with the grant: text allowed")
+	}
+	if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE devices SET chat_allowed = 0 WHERE device_id = ?`, b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if text() {
+		t.Fatal("one phone without the grant: generic body")
 	}
 }

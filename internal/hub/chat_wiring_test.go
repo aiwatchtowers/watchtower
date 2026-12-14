@@ -255,6 +255,27 @@ func TestChatTimer_RepublishesTimeOnlyChanges(t *testing.T) {
 	if !slices.Contains(moved, hubslices.KindOrchestratorChat) || !slices.Contains(moved, hubslices.KindChatList) || r.publishedChat() {
 		t.Fatalf("a grant toggled in the sidecar: past the backoff %v, published %v", moved, r.published)
 	}
+	// The work alert is re-rendered with it: a check-in's text leaves it
+	// when a phone loses the grant.
+	if !slices.Contains(moved, hubslices.KindAskAlert) {
+		t.Fatalf("a grant toggled: ask_alert not refreshed (%v)", moved)
+	}
+	// A second phone linked and then revoked moves "every phone" with "any
+	// phone" unchanged.
+	if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		if err := state.LinkDevice(tx, state.Device{ID: "CCCCCCCC-0000-4000-8000-000000000003", Name: "q", Scope: "private", LinkedAt: r.now}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE devices SET chat_allowed = 0 WHERE device_id = 'CCCCCCCC-0000-4000-8000-000000000003'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	moved = nil
+	tm.check()
+	if !slices.Contains(moved, hubslices.KindAskAlert) {
+		t.Fatalf("one of two phones revoked: ask_alert not refreshed (%v)", moved)
+	}
 
 	// The capability changes (the transport switches off the relay).
 	tm.available = func() (bool, string) { return false, wire.ChatOffNotRelay }

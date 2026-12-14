@@ -26,9 +26,12 @@ import (
 // chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed and
 // the orchestrator chat are dropped and republished with them (a grant
 // change, a watch lapse).
+//
+// The work alert is among them: a check-in alert carries the report's text
+// only while every phone holds the chat grant, so a grant change re-renders it.
 var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed, hubslices.KindChatPage, hubslices.KindChatSearch,
 	hubslices.KindTuneFeed,
-	hubslices.KindOrchestratorChat}
+	hubslices.KindOrchestratorChat, hubslices.KindAskAlert}
 
 // chatTickEvery is how often the chat timer looks at what time alone
 // changes (a watch or request ending, a lease going stale, a grant or the
@@ -150,7 +153,7 @@ type chatTimer struct {
 	tune      *sources.ChatWatches
 	held      func(conv int64) (bool, error)
 	fresh     func(nowMS int64) ([]int64, error)
-	grant     func() (bool, error)
+	grant     func() (string, error) // state.Store.ChatGrantState
 	available func() (bool, string)
 	// orch (nil = no orchestrator slices) is an OrchestratorTurnWatch's
 	// Read; a failed read keeps the last state seen.
@@ -186,7 +189,7 @@ func (c *chatTimer) check() {
 	}
 	grant := c.lastGrant
 	if g, err := c.grant(); err == nil {
-		grant = fmt.Sprint(g)
+		grant = g
 	}
 	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, grant,
 		c.tuneLocks(now))
