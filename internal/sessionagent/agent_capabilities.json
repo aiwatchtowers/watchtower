@@ -142,7 +142,8 @@
           "reserve_peer": "codex",
           "quota": true,
           "connect": "browser",
-          "chat_gate": true
+          "chat_gate": true,
+          "assistant_connectors": true
         },
         "launch_via_cli": false,
         "assistant_connectors": true,
@@ -263,7 +264,8 @@
           "reserve_peer": "claude",
           "quota": true,
           "connect": "words",
-          "chat_gate": false
+          "chat_gate": false,
+          "assistant_connectors": false
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
@@ -346,7 +348,8 @@
           "reserve_peer": "",
           "quota": false,
           "connect": "none",
-          "chat_gate": false
+          "chat_gate": false,
+          "assistant_connectors": false
         },
         "launch_via_cli": false,
         "assistant_connectors": false,

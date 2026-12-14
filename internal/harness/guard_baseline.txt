@@ -35,7 +35,6 @@ cmd/ai_session_gate.go | ident ClaudeAIPrompt | 6
 cmd/ai_session_gate.go | ident ClaudeAIPromptOn | 1
 cmd/ai_session_gate.go | ident ClaudeAIPromptOtherProvider | 1
 cmd/ai_session_gate.go | ident ClaudeAIPromptUnavailable | 3
-cmd/ai_session_gate.go | ident ClaudeAITools | 1
 cmd/ai_session_gate.go | ident ClaudeOptions | 4
 cmd/ai_session_gate.go | ident claudeAI | 1
 cmd/ai_session_gate.go | ident claudeAISetup | 9
@@ -501,7 +500,6 @@ internal/chat/claude_translate.go | import watchtower/internal/harness/claude | 
 internal/chat/claude_translate.go | literal "claude" | 1
 internal/chat/claudeai.go | ident ClaudeAIAvailability | 1
 internal/chat/claudeai.go | ident ClaudeAIMode | 2
-internal/chat/claudeai.go | ident ClaudeAITools | 1
 internal/chat/claudeai.go | ident ClaudeAIToolsAllowed | 1
 internal/chat/claudeai.go | ident claude | 1
 internal/chat/claudeai.go | ident claudeAIEnv | 1
@@ -542,8 +540,6 @@ internal/chat/prompt_sections.go | ident claudeAIPublishing | 2
 internal/chat/prompt_sections.go | ident otherProviderClaudeAILine | 2
 internal/chat/session.go | ident ClassifyClaudeError | 2
 internal/chat/stream_gate.go | ident claudeProc | 2
-internal/chatengine/routing.go | ident ClaudeAI | 2
-internal/chatengine/routing.go | ident ClaudeAITools | 1
 internal/chatstore/turn.go | ident ClaudeStepPrefix | 1
 internal/chatstore/turn.go | ident CodexStepPrefix | 1
 internal/coach/apply.go | ident CodexHome | 3
@@ -791,7 +787,6 @@ internal/policy/policy.go | ident KeyAllowClaudeAITools | 4
 internal/pricing/pricing.go | ident CodexCost | 1
 internal/pricing/pricing.go | ident codexPrice | 2
 internal/pricing/pricing.go | ident codexPrices | 2
-internal/providers/caps/caps.go | ident ClaudeAITools | 2
 internal/providers/caps/caps.go | literal "claude" | 2
 internal/providers/caps/caps.go | literal "codex" | 2
 internal/providers/caps/caps.go | literal "ollama" | 1

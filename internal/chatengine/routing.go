@@ -2,6 +2,7 @@ package chatengine
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 
 	"watchtower/internal/config"
@@ -24,8 +25,20 @@ type RoutingProvider struct {
 	Images      bool   `json:"images"`
 	PDFs        bool   `json:"pdfs"`
 	ReadFolder  bool   `json:"read_folder"`
-	ClaudeAI    bool   `json:"claude_ai_tools"`
-	ChatGate    bool   `json:"chat_gate"`
+	// AssistantConnectors: old wire key claude_ai_tools (see MarshalJSON).
+	AssistantConnectors bool `json:"claude_ai_tools"`
+	ChatGate            bool `json:"chat_gate"`
+}
+
+// MarshalJSON writes AssistantConnectors under the neutral assistant_connectors key too
+// (harness-modules P3 shim: Swift reads the neutral key; claude_ai_tools
+// stays for older phones, no removal date).
+func (p RoutingProvider) MarshalJSON() ([]byte, error) {
+	type plain RoutingProvider
+	return json.Marshal(struct {
+		plain
+		Neutral bool `json:"assistant_connectors"`
+	}{plain(p), p.AssistantConnectors})
 }
 
 // RoutingCatalog is the chat_list record's optional `routing`: what the
@@ -52,7 +65,7 @@ func ReadRoutingCatalog(ctx context.Context, cfg *config.Config, r *providerrout
 			continue
 		}
 		row := RoutingProvider{ID: p.ID, DisplayName: p.DisplayName, Images: p.Caps.Images, PDFs: p.Caps.PDFs,
-			ReadFolder: p.Caps.ReadsFolder(), ClaudeAI: p.Caps.ClaudeAITools, ChatGate: p.Caps.ChatGate}
+			ReadFolder: p.Caps.ReadsFolder(), AssistantConnectors: p.Caps.AssistantConnectors, ChatGate: p.Caps.ChatGate}
 		// allowed holds only wired providers (providers.All), so an
 		// unwired module in the list is never shown as a reserve.
 		row.ReservePeer = providers.CatalogPeer(p.ID, cfg, func(id string) bool { return allowed[id] })

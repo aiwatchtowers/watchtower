@@ -21,7 +21,8 @@
         "reserve_peer": "codex",
         "quota": true,
         "connect": "browser",
-        "chat_gate": true
+        "chat_gate": true,
+        "assistant_connectors": true
       },
       "subscription": {
         "agent_name": "Claude Code",
@@ -51,7 +52,8 @@
         "reserve_peer": "claude",
         "quota": true,
         "connect": "words",
-        "chat_gate": false
+        "chat_gate": false,
+        "assistant_connectors": false
       },
       "subscription": {
         "agent_name": "Codex",
@@ -81,7 +83,8 @@
         "reserve_peer": "",
         "quota": false,
         "connect": "none",
-        "chat_gate": false
+        "chat_gate": false,
+        "assistant_connectors": false
       }
     }
   ]
