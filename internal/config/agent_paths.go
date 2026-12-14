@@ -39,6 +39,18 @@ func AgentPathKey(id string) string { return "agents." + id + ".path" }
 // setup.legacy_path_key.
 func LegacyAgentPathKey(id string) string { return legacyAgentPathKeys[id] }
 
+// AgentIDForLegacyPathKey is the agent id whose legacy path key is key
+// (case-insensitive, as viper reads keys): "claude" for claude_path; ""
+// when key is no legacy path key.
+func AgentIDForLegacyPathKey(key string) string {
+	for id, legacy := range legacyAgentPathKeys {
+		if strings.EqualFold(key, legacy) {
+			return id
+		}
+	}
+	return ""
+}
+
 // legacyAgentPath is the field holding id's legacy path key; nil for an id
 // that never had one.
 func (c *Config) legacyAgentPath(id string) *string {
@@ -56,11 +68,11 @@ func (c *Config) legacyAgentPath(id string) *string {
 // legacy key (claude_path, codex_path); "" when neither is set.
 //
 // Precedence: when both keys are present the new key wins, whichever was
-// written last — a YAML file keeps no write order. Until Task 10 moves the
-// Desktop to the new key, an owner who set agents.<id>.path by hand
-// (`watchtower config set`) therefore no longer sees the Desktop's later
-// claude_path/codex_path edits; nothing writes the new key implicitly, so
-// only that explicit act opts in.
+// written last — a YAML file keeps no write order. Every writer of the path
+// writes the new key (the Desktop's settings and onboarding, `config set`
+// under either spelling, the daemon's start-up copy), so a later edit always
+// lands on the key that wins; the legacy key is read only while the new one
+// is absent.
 func (c *Config) AgentPath(id string) string {
 	if c == nil {
 		return ""
@@ -159,14 +171,15 @@ var agentPathsBeforeWrite func() error
 // MigrateAgentPaths copies claude_path/codex_path into agents.<id>.path
 // (spec 2026-12-13-harness-modules, Config). It returns whether it wrote.
 //
-// The daemon runs it once per start (cmd migrateAgentPathsAtStart), now that
-// the Desktop's settings and onboarding write agents.<id>.path too: a copied
-// new key would otherwise win over the Desktop's later legacy-key edits.
+// The daemon runs it once per start (cmd migrateAgentPathsAtStart). It is
+// safe only because every editor writes agents.<id>.path too (Task 10): were
+// an editor still writing the legacy key, the copied new key would win over
+// that later edit and hide it.
 //
 // Writers of config.yaml agents.* and of the legacy keys: the Desktop's
 // settings and onboarding (agents.<id>.path only, ConfigFileLock.swift),
-// `watchtower config set` (exactly the key it is given, either spelling),
-// and this migration. All take the one config write lock (WithWriteLock on
+// `watchtower config set` (agents.<id>.path under either spelling; the
+// legacy key is never written), and this migration. All take the one config write lock (WithWriteLock on
 // <config>.lock) and re-read the file inside it, changing only their own
 // keys, so no writer loses another's key. Who wins a race on the path
 // itself: the migration only fills an absent agents.<id>.path from the
