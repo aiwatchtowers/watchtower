@@ -78,6 +78,10 @@ func WorkbenchDiskUsage(ctx context.Context, d Deps, folders []string, settings 
 			if w.Bare || w.Main || w.Prunable {
 				continue
 			}
+			if ctx.Err() != nil {
+				u.Partial = true // the budget is spent: what was counted
+				return u, nil
+			}
 			u.Worktrees++
 			u.Partial = !u.countWorktree(ctx, d, cs, w.Root, admins[w.Root]) || u.Partial
 		}

@@ -597,3 +597,172 @@ func TestWorkbenchDiskUsage_CountsWorktreesCachesAndIdle(t *testing.T) {
 		t.Fatalf("no git: %v", err)
 	}
 }
+
+// Fix round 1.
+
+// TestProj18_KindWithoutItsMarkerSurvivesThePrune: at prune time too, a
+// new kind's name with no marker beside it, and node_modules with no
+// package.json, are not caches.
+func TestProj18_KindWithoutItsMarkerSurvivesThePrune(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("target/\nnode_modules/\n", "svc/Cargo.toml", "x\n")
+	writeFile(t, filepath.Join(root, "target", "a.bin"), "bin\n")
+	writeFile(t, filepath.Join(root, "node_modules", "pkg", "index.js"), "js\n")
+	wantStays(t, f.pruned(root, Request{}), filepath.Join(root, "target", "a.bin"),
+		filepath.Join(root, "node_modules", "pkg", "index.js"))
+}
+
+// TestProj18_ProtectedNameInANewKindKeepsIt: a new kind's folder holding a
+// protected name (.env.local) is no cache — the prune keeps it and says so
+// (BuildsKept), W10 keeps the worktree; a silent built-in keeps today's
+// behaviour (controller ruling 1).
+func TestProj18_ProtectedNameInANewKindKeepsIt(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("target/\nnode_modules/\n", "Cargo.toml", "x\n", "package.json", "{}\n")
+	env := filepath.Join(root, "target", ".env.local")
+	writeFile(t, env, "SECRET=1\n")
+	nm := filepath.Join(root, "node_modules")
+	writeFile(t, filepath.Join(nm, ".env"), "x\n")
+	it := f.pruned(root, Request{})
+	if !slices.Equal(it.BuildsKept, []string{filepath.Join(root, "target")}) || !exists(env) {
+		t.Fatalf("item %+v; .env.local there: %v", it, exists(env))
+	}
+	if !slices.Equal(it.BuildsRemoved, []string{nm}) {
+		t.Fatalf("node_modules (a silent built-in) not pruned: %+v", it)
+	}
+
+	g := newFixture(t)
+	done := g.doneWith("target/\n", "Cargo.toml", "x\n")
+	writeFile(t, filepath.Join(done, "target", "a.bin"), "bin\n")
+	wantItem(t, g.plan(Request{}), "worktree:"+done, ActionRemove, "")
+	writeFile(t, filepath.Join(done, "target", ".env.local"), "SECRET=1\n")
+	wantItem(t, g.plan(Request{}), "worktree:"+done, ActionKeep, ReasonIgnoredFiles)
+}
+
+// TestProj18_SwitchedOffKindWithDerivedDataContentIsWork: a folder of a
+// kind switched off is work in W10 even when it looks like DerivedData.
+func TestProj18_SwitchedOffKindWithDerivedDataContentIsWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.doneWith("target/\n", "Cargo.toml", "x\n")
+	derivedData(t, filepath.Join(root, "target"), "Logs")
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionRemove, "")
+	f.store.cleanupRows = []db.CacheFolderRow{offRow("target")}
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+}
+
+// TestProj18_TrackedKindFolderIsNoCacheForItsIgnoredFile: a tracked
+// lib/build beside lib/build.gradle holding one ignored file is not a
+// cache: the marker exempts only a folder git ignores as a whole.
+func TestProj18_TrackedKindFolderIsNoCacheForItsIgnoredFile(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.doneWith("signing.properties\n", "lib/build.gradle", "x\n", "lib/build/keep.txt", "tracked\n")
+	writeFile(t, filepath.Join(root, "lib", "build", "signing.properties"), "key=1\n")
+	it := wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+	if !strings.Contains(it.Detail, "signing.properties") {
+		t.Fatalf("detail %q", it.Detail)
+	}
+}
+
+// TestProj18_TrackedFileUnderAnotherCaseKeepsTheFolder: on a
+// case-insensitive volume a file git tracks as gen/keep.txt is inside the
+// folder the walk meets as GEN; the prune keeps it.
+func TestProj18_TrackedFileUnderAnotherCaseKeepsTheFolder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.store.cleanupRows = []db.CacheFolderRow{addedRow("GEN")}
+	root := f.keptWith("*.o\n", "gen/keep.txt", "tracked\n")
+	if _, err := os.Stat(filepath.Join(root, "GEN", "keep.txt")); err != nil {
+		t.Skip("the temp volume is case-sensitive")
+	}
+	if err := os.Rename(filepath.Join(root, "gen"), filepath.Join(root, "GEN")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "GEN", "a.o"), "o\n")
+	wantStays(t, f.pruned(root, Request{}), filepath.Join(root, "GEN", "keep.txt"))
+}
+
+// TestProj18_RecentWriteUnderTargetArtifactsIsActivity: the SwiftPM and
+// Xcode package folders the idle clock skips are skipped only in those
+// kinds; target/artifacts is cargo's own output.
+func TestProj18_RecentWriteUnderTargetArtifactsIsActivity(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("target/\n", "Cargo.toml", "x\n")
+	f.lock(root)
+	artifacts := filepath.Join(root, "target", "artifacts")
+	writeFile(t, filepath.Join(artifacts, "lib.rlib"), "bin\n")
+	f.clock = idleLater()
+	now := f.clock().Add(-time.Hour)
+	if err := os.Chtimes(artifacts, now, now); err != nil {
+		t.Fatal(err)
+	}
+	wantStays(t, f.pruned(root, Request{RequireEnded: true}), filepath.Join(artifacts, "lib.rlib"))
+}
+
+// TestProj18_AddedFolderOfATrashLikeNameIsNeverMoved: a name the prune
+// could not find again after an interrupted delete (the trash infix, a
+// `*`) is refused at the add check, dropped from an older row, and never
+// moved aside.
+func TestProj18_AddedFolderOfATrashLikeNameIsNeverMoved(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"a*b", "gen" + trashInfix + "x"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, refusal := CleanCacheFolderPath("out/" + name); refusal == nil || refusal.Code != RefusalTrashName {
+				t.Fatalf("refusal %+v", refusal)
+			}
+			if _, refusal := CleanCacheFolderPath(name + "/inner"); refusal != nil {
+				t.Fatalf("a parent of that name refused: %+v", refusal)
+			}
+			dir := t.TempDir()
+			folder := filepath.Join(dir, name)
+			writeFile(t, filepath.Join(folder, "a.o"), "o\n")
+			if err := removeBuildDir(folder, addedKind, os.RemoveAll); err == nil {
+				t.Fatal("moved aside")
+			}
+			if !exists(filepath.Join(folder, "a.o")) || len(trashIn(t, dir)) > 0 {
+				t.Fatal("the folder was moved or a trash folder made")
+			}
+
+			f := newFixture(t)
+			f.store.cleanupRows = []db.CacheFolderRow{addedRow(name)} // written before the rule
+			root := f.keptWith("*.o\n")
+			writeFile(t, filepath.Join(root, name, "a.o"), "o\n")
+			wantStays(t, f.pruned(root, Request{}), filepath.Join(root, name, "a.o"))
+		})
+	}
+}
+
+// cancelSizer cancels the measure after its first worktree's root.
+type cancelSizer struct {
+	cancel context.CancelFunc
+	roots  map[string]bool
+}
+
+func (s cancelSizer) Size(_ context.Context, path string, _ time.Duration) (int64, bool) {
+	if s.roots[path] {
+		s.cancel()
+	}
+	return 42, true
+}
+
+// TestWorkbenchDiskUsage_SpentBudgetStopsBeforeTheNextWorktree: once the
+// budget is spent the next worktree is not scanned; the totals so far come
+// back, partial.
+func TestWorkbenchDiskUsage_SpentBudgetStopsBeforeTheNextWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	a, b := f.worktree("wa", "feat/a"), f.worktree("wb", "feat/b")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := f.deps()
+	d.Sizer = cancelSizer{cancel: cancel, roots: map[string]bool{a: true, b: true}}
+	u, err := WorkbenchDiskUsage(ctx, d, []string{f.repo}, db.WorktreeCleanupSettings{}, DiskUsageBudget)
+	if err != nil || u.Worktrees != 1 || !u.Partial || u.TotalBytes != 42 {
+		t.Fatalf("usage %+v, err %v", u, err)
+	}
+}

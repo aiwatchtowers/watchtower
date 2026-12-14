@@ -236,6 +236,8 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 			doubt = true // unreadable or over budget: kept, quietly
 		case foreign == "":
 			found = append(found, f)
+		default:
+			it.BuildsKept = append(it.BuildsKept, f.path) // a repository or unsaved work inside
 		}
 	}
 	if len(found) == 0 {
@@ -312,9 +314,10 @@ func (a *applier) haltOnLiveUnreadable(err error) {
 // holdsForeignGit walks a find without following symlinks for the first `.git`
 // entry of any kind (a directory, a gitfile of a linked worktree or
 // submodule checkout, anything of that name) outside its kind's managed
-// folders, whose children it does not enter — in an added folder, for the
-// first protected name (.superpowers, .env*, .watchtower, …; spec §3.2): a
-// path found keeps the find, whose .git or ledger could be anyone's work.
+// folders, whose children it does not enter — in an added folder or a new
+// kind's (guardsProtected), for the first protected name (.superpowers,
+// .env*, .watchtower, …; spec §3.2): a path found keeps the find, whose
+// .git or ledger could be anyone's work.
 // Over budget, or on an unreadable entry, it fails, and the find is kept.
 func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (string, error) {
 	deadline := time.Now().Add(budget)
@@ -339,7 +342,7 @@ func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (s
 		if d.IsDir() && f.managedChild(path) {
 			return filepath.SkipDir // the tool's own clone or mirror of a package
 		}
-		if d.Name() == ".git" || f.kind.proof == proofAdded && protectedName(d.Name()) {
+		if d.Name() == ".git" || f.kind.guardsProtected() && protectedName(d.Name()) {
 			found = path
 			return errFound
 		}
@@ -489,8 +492,11 @@ func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 	if err != nil {
 		return pruneKept, fmt.Errorf("locating %s: %w", f.path, err)
 	}
-	// ":(literal)": the folder's path is a path, never pathspec magic or a
-	// glob (a folder named ":(literal)x" or "a*" must still match itself).
+	// ":(icase,literal)": the folder's path is a path, never pathspec magic
+	// or a glob (a folder named ":(literal)x" or "a*" must still match
+	// itself), and on a case-insensitive volume a file git tracks under
+	// another case spelling of the path is in this folder (as
+	// CheckCacheFolderAdd reads it).
 	// --cached --others --exclude-standard: a tracked file, or an untracked
 	// one git does not ignore, is the owner's work, not build output; a
 	// build folder the repository does not ignore therefore always stays.
@@ -502,7 +508,7 @@ func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 	if f.trash {
 		args = []string{"ls-files", "-z", "--cached"}
 	}
-	out, err := b.repo.git.output(ctx, root, append(args, "--", ":(literal)"+rel)...)
+	out, err := b.repo.git.output(ctx, root, append(args, "--", ":(icase,literal)"+rel)...)
 	if err != nil {
 		return pruneKept, fmt.Errorf("reading what git tracks in %s: %w", f.path, err)
 	}
@@ -518,7 +524,7 @@ func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 	case !ok:
 		return pruneStopped, nil
 	}
-	if !realPathFrom(root, rel) {
+	if !realPathFrom(root, rel) || !f.trash && !trashableName(filepath.Base(f.path)) {
 		return pruneKept, nil
 	}
 	if f.trash {
@@ -535,6 +541,9 @@ func (b *builder) pruneBuildDir(ctx context.Context, root string, f foundBuild,
 // before it leaves an empty folder at worst, and the build folder
 // untouched.
 func removeBuildDir(dir string, kind CacheKind, rm func(string) error) error {
+	if !trashableName(filepath.Base(dir)) {
+		return fmt.Errorf("moving %s aside: its name cannot be told apart from its trash folder's", dir)
+	}
 	trash, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+trashInfix)
 	if err != nil {
 		return fmt.Errorf("making room to move %s aside: %w", dir, err)
@@ -588,6 +597,15 @@ func realPathFrom(root, rel string) bool {
 		}
 	}
 	return true
+}
+
+// trashableName: a folder of this name can be moved aside and found again
+// after an interrupted delete — no trashInfix in it (isTrashLeftover cuts
+// the name at the first one) and no `*` (os.MkdirTemp puts its random part
+// in place of the last one). CleanCacheFolderPath refuses an added folder
+// of another name; the prune keeps one it meets anyway.
+func trashableName(name string) bool {
+	return movedName(name) && !strings.Contains(name, trashInfix) && !strings.Contains(name, "*")
 }
 
 // movedName: name can be a build folder's own name — one path element,

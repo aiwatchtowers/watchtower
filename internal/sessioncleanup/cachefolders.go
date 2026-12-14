@@ -104,6 +104,15 @@ func CacheKinds() []CacheKind {
 	return out
 }
 
+// guardsProtected: a folder of this kind is no cache while a protected
+// name (protectedName) is inside it — an added folder and the kinds that
+// came with the cache set (target, .next, .venv, …). The silent built-ins
+// W9 skips (.build, node_modules, DerivedData) keep their behaviour from
+// before the set (controller ruling 1): no walk for them.
+func (k CacheKind) guardsProtected() bool {
+	return k.proof == proofAdded || !regenerableCaches[k.Name] && k.Name != derivedDataKind.Name
+}
+
 // cacheKindNamed is the kind called name.
 func cacheKindNamed(name string) (CacheKind, bool) {
 	i := slices.IndexFunc(cacheKinds, func(k CacheKind) bool { return k.Name == name })
@@ -121,6 +130,9 @@ func cacheKindNamed(name string) (CacheKind, bool) {
 // walks (derivedDataByContent), not here. Any lookup that fails is "not
 // proven".
 func cacheKindProven(dir, name string) (CacheKind, bool) {
+	if _, known := cacheKindNamed(name); !known {
+		return CacheKind{}, false
+	}
 	folder := filepath.Join(dir, name)
 	if fi, err := os.Lstat(folder); err != nil || !fi.IsDir() {
 		return CacheKind{}, false
@@ -193,6 +205,7 @@ const (
 	RefusalNotIgnored      = "not_ignored"
 	RefusalNoRepository    = "no_repository"
 	RefusalCheckFailed     = "check_failed"
+	RefusalTrashName       = "trash_name"
 )
 
 // Refusal texts (spec §8.1, §4.4). A placeholder is written bare, without
@@ -208,6 +221,7 @@ const (
 	textNoRepository    = "None of this workbench's folders is a git repository, so nothing can be a cache."
 	textCheckFailed     = "git could not be asked whether %s is ignored: %v. Nothing was saved."
 	textOwnerRowRemove  = "%s was added by the owner; only the owner removes it, in Project setup"
+	textTrashName       = "%s cannot be a cache folder: its name has “*” or “" + trashInfix + "” in it."
 
 	// DetectedRemoveRefusal is the agent's refusal to remove a detected
 	// kind (spec §4.4).
@@ -243,7 +257,8 @@ func protectedName(name string) bool {
 // CleanCacheFolderPath is raw as an added cache folder: a path from the
 // worktree root, cleaned, with `/` (`./.cache/` is `.cache`), or the
 // refusal of an empty, absolute or outside path, a protected element
-// (named in the text) or a detected kind's name. It reads no file.
+// (named in the text), a detected kind's name, or a last element the prune
+// could not move aside and find again (trashableName). It reads no file.
 func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 	raw = strings.TrimSpace(raw)
 	switch {
@@ -265,6 +280,9 @@ func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 	}
 	if _, ok := cacheKindNamed(p); ok {
 		return "", refuse(RefusalAlreadyDetected, fmt.Sprintf(textAlreadyDetected, p))
+	}
+	if !trashableName(path.Base(p)) {
+		return "", refuse(RefusalTrashName, fmt.Sprintf(textTrashName, p))
 	}
 	return p, nil
 }

@@ -63,10 +63,13 @@ type Item struct {
 	// from this worktree, which it kept for the work in it (#2131,
 	// builds.go); BuildError is why that stopped; BuildsChecked: the prune
 	// ran to its end and no build folder is left to delete. None changes
-	// the item's action, done or error.
+	// the item's action, done or error. BuildsKept are cache folders kept
+	// because a repository, or a protected name (.env*, .superpowers, …) in
+	// an added folder or a new kind's, is inside (holdsForeignGit).
 	BuildsRemoved []string `json:"builds_removed,omitempty"`
 	BuildError    string   `json:"build_error,omitempty"`
 	BuildsChecked bool     `json:"builds_checked,omitempty"`
+	BuildsKept    []string `json:"builds_kept,omitempty"`
 	// ModifiedAt is a leftover's newest mtime — the entry's own or, for a
 	// directory, one of its direct children's — RFC 3339 UTC; "" for every
 	// other kind.

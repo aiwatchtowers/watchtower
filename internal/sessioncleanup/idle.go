@@ -72,7 +72,7 @@ func activityNewest(ctx context.Context, d Deps, cs CacheSet, root, adminDir str
 		if left <= 0 {
 			return time.Time{}, fmt.Errorf("over the %s budget", budget)
 		}
-		t, err := buildActivity(ctx, b.path, left)
+		t, err := buildActivity(ctx, b.path, b.kind, left)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -119,9 +119,13 @@ func adminActivity(ctx context.Context, d Deps, root, adminDir string) (time.Tim
 }
 
 // buildActivity is the newest mtime of dir and of the directories inside
-// it down to buildActivityDepth, skipping fetchedPackageDirs; directories
-// only, no symlink followed, under budget.
-func buildActivity(ctx context.Context, dir string, budget time.Duration) (time.Time, error) {
+// it down to buildActivityDepth, skipping fetchedPackageDirs in a folder of
+// kind .build or DerivedData (SwiftPM's and Xcode's package clones; in
+// another kind a folder of such a name, like target/artifacts, is its
+// tool's own output and counts); directories only, no symlink followed,
+// under budget.
+func buildActivity(ctx context.Context, dir string, kind CacheKind, budget time.Duration) (time.Time, error) {
+	skipFetched := kind.Name == ".build" || kind.Name == derivedDataKind.Name
 	deadline := time.Now().Add(budget)
 	var newest time.Time
 	seen := 0
@@ -141,7 +145,7 @@ func buildActivity(ctx context.Context, dir string, budget time.Duration) (time.
 		if err != nil {
 			return err
 		}
-		if path != dir && fetchedPackageDirs[e.Name()] {
+		if skipFetched && path != dir && fetchedPackageDirs[e.Name()] {
 			return filepath.SkipDir
 		}
 		fi, err := e.Info()

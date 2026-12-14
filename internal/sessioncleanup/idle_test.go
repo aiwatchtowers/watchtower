@@ -379,7 +379,7 @@ func TestIdle_ExpiredBudgetOnATinyTreeIsNotIdle(t *testing.T) {
 	if err == nil || !at.Equal(idleNow) {
 		t.Fatalf("expired budget: %v, %v; want now and an error", at, err)
 	}
-	if _, err := buildActivity(context.Background(), filepath.Join(tr.root, ".build"), -time.Second); err == nil {
+	if _, err := buildActivity(context.Background(), filepath.Join(tr.root, ".build"), cacheKinds[0], -time.Second); err == nil {
 		t.Fatal("buildActivity succeeded over an expired budget")
 	}
 }
@@ -436,7 +436,7 @@ func TestIdle_CancelledContextIsCaughtByTheWalks(t *testing.T) {
 	if _, err := findBuilds(ctx, CacheSet{}, tr.root, time.Minute, true); err == nil {
 		t.Fatal("a strict build search ignored a cancelled context")
 	}
-	if _, err := buildActivity(ctx, build, time.Minute); err == nil {
+	if _, err := buildActivity(ctx, build, cacheKinds[0], time.Minute); err == nil {
 		t.Fatal("buildActivity ignored a cancelled context")
 	}
 }
