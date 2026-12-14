@@ -206,50 +206,8 @@ package enum CLILog {
     /// Logs a CLI call that failed. The thrown error alone is not enough: every
     /// caller turns it into one line of UI text that the next reload replaces,
     /// so a crash leaves no trace to diagnose afterwards.
-    ///
-    /// A command that fails the same way again (a broken file under a
-    /// section's 5 s refresh) is logged once: a repeat of the last failure of
-    /// the same `label` is dropped until the error changes or the command
-    /// succeeds (`succeeded`).
     package static func failure(args: [String], exitCode: Int32, stderr: String) {
-        if let line = failureLine(args: args, exitCode: exitCode, stderr: stderr) { print(line) }
-    }
-
-    /// The line `failure` prints, or nil when it repeats the last failure of
-    /// the same command.
-    package static func failureLine(args: [String], exitCode: Int32, stderr: String) -> String? {
-        let command = label(args)
-        let line = "[CLI] \(command) failed (exit \(exitCode)): \(detail(stderr))"
-        return lastFailures.record(line, for: command) ? line : nil
-    }
-
-    /// The command succeeded: its next failure is logged even if it repeats
-    /// the one before.
-    package static func succeeded(args: [String]) {
-        lastFailures.clear(label(args))
-    }
-
-    private static let lastFailures = LastFailures()
-
-    /// The last failure line logged per command label.
-    private final class LastFailures: @unchecked Sendable {
-        private let lock = NSLock()
-        private var lines: [String: String] = [:]
-
-        /// Remembers `line` for `command`; false when it was already the last one.
-        func record(_ line: String, for command: String) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard lines[command] != line else { return false }
-            lines[command] = line
-            return true
-        }
-
-        func clear(_ command: String) {
-            lock.lock()
-            lines[command] = nil
-            lock.unlock()
-        }
+        print("[CLI] \(label(args)) failed (exit \(exitCode)): \(detail(stderr))")
     }
 
     /// Logs a call that SUCCEEDED while writing to stderr — the degradation
@@ -425,7 +383,6 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
             if exitCode != 0 {
                 CLILog.failure(args: args, exitCode: exitCode, stderr: stderr)
             } else {
-                CLILog.succeeded(args: args)
                 CLILog.warning(args: args, stderr: stderr)
             }
             // Exit 0 with stderr is a warning the child wanted heard; without
