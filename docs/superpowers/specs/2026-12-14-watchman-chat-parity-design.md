@@ -1,9 +1,7 @@
 # Watchman chats behave like the work chat, part 2 — design
 
 **Target:** #3014 · **Date:** 2026-12-14 · **Status:** draft for review · **Follows:** #3001 (PR #1239,
-`2026-12-13-watchman-chat-attachments-design.md`) · **Mockup:**
-[`docs/design/mockups/watchman-chat-parity/phone-voice.html`](../../design/mockups/watchman-chat-parity/phone-voice.html)
-(phone voice, ask #2572; every other change switches on an existing work-chat control and needs none)
+`2026-12-13-watchman-chat-attachments-design.md`)
 
 ## Problem
 
@@ -16,7 +14,7 @@ different from the work chat (the main AI chat):
 | 1 | The Watchman **console chat** (`context_type = 'orchestrator'`, one per workbench, the Watchman tab) takes no files | Mac `OrchestratorChatSurface.spec` has no `attachments:` (default false, `ChatSurfaceSpec.swift:401`); `chatstore.beginEmbedded` refuses ids unless goal (`embedded.go:134`); `attachableConversation` opens goal only (`attachments.go:244`); `cmd/ai_query_persist.go:45` refuses `--attachment` with `--compose orchestrator`; hub `tune_turn` refuses files on a by-context turn (`handlers/tune.go:373`) and on any non-goal chat (`:399`); phone console composer is a bare `TextField` (`WatchmanSegmentView.swift:438`); neither console feed shows files; trigger `chat_attachments_media` (00233) keeps only goal files out of the image knowledge base |
 | 2 | A message of files only (no text) cannot be sent in a Watchman chat | Mac `EmbeddedChatComposer` hard-codes `filesNeedText: true` (`EmbeddedChatView.swift:361`) and `EmbeddedChatEngine.send` returns on blank text (`EmbeddedChatEngine.swift:319`); phone `InboxTuneSession` sets `filesNeedText` for Watchman (`InboxTuneSession.swift:64`); `ai query` needs a prompt (`cmd/ai.go:294`, `:320`); hub `tune_turn` refuses blank text (`tune.go:367`); the replay drops an owner row with no text (`chat/embedded_replay.go:71`) |
 | 3 | No quote-reply, no edit of the owner's message, no branches, no model choice | Mac `EmbeddedChatView.rowActions` passes `quote: nil`, `allowsEdit: false` (`:176-181`); phone `InboxTuneSession` builds rows without `quote` (`:251-254`); flat rows, no `parent_id` (`embedded.go`), replay by `created_at`; no model control on either surface |
-| 4 | No voice input on the iPhone in a Watchman chat | The phone has no app mic at all (`voice-dictation.md:13`: "the phone sets none"); only the keyboard's own mic |
+| 4 | No voice input on the iPhone in a Watchman chat — dropped (D7): the keyboard's dictation covers it | The phone has no app mic at all (`voice-dictation.md:13`: "the phone sets none"); only the keyboard's own mic |
 | 5 | Files of a deleted Watchman chat stay on disk until the next goal turn | `removeOrphanConversationDirs` runs only inside a goal turn (`embedded.go:195`); `watchmangoal.ClearTx` (`goal.go:347`, undo of a first goal), target delete (trigger `targets_watchman_chat_ad`), workbench delete (`cmd/workbench.go:548`) and console Clear chat (`orchestrator/commands.go:250`) never touch the files |
 
 ## Decisions
@@ -33,18 +31,14 @@ different from the work chat (the main AI chat):
   Watchman chats on the Mac and the iPhone. Source: ask #2567 («Полные ветки, как в воркчате»).
 - D6 — Model choice per Watchman chat, as in the work chat (Auto or a pinned provider/model, kept per chat). Source:
   ask #2567 («Да, как в воркчате, на чат»).
-- D7 — Voice input in every phone chat built on ChatUI's composer, not only the Watchman ones. Source: ask #2567
-  («Делать во всех чатах телефона»). The mockup is ask #2572.
+- D7 — No voice button of our own on the iPhone: the ChatUI composer is a SwiftUI `TextField`, so the iOS keyboard's
+  dictation already works in every phone chat, the Watchman ones included. Source: conversation (the owner, 2026-12-14:
+  «нахуя этот микрофон? … Есть же диктовка на айфонах?»), overriding ask #2567's «во всех чатах телефона»; mockup ask
+  #2572 withdrawn.
 - D11 — The model pill of a Watchman chat offers only runtimes that run the tool child (`providers.RunsChild`, a
   capability, LLMTRANSPORT-01), plus Auto. My call: a Watchman chat on a runtime without tools is refused today ("the
   %s chat's tools need Claude or Codex", `cmd/generator.go:261`), so offering one would be a pick that always fails; it
   also keeps the tool gates (#438's area, D9) out of this change except for reading the chat's pick (D-M4).
-- D12 — On the phone, the words show live in the field while you speak, but the field's text changes once, at Stop,
-  as one outside append (one undo step, as `ChatComposerPhoneTests` pins for dictation). My call: writing every partial
-  result into the binding would make each one an undo step.
-- D13 — Phone dictation is on-device only (`requiresOnDeviceRecognition`); a language without an on-device model
-  shows "Voice input isn't available for <language> on this iPhone". My call: no speech leaves the phone, as with the
-  Mac's engines.
 - D8 — Files of a deleted Watchman chat (goal cleared, target deleted, workbench deleted, console cleared) are removed
   at once; the import cycle that kept `watchmangoal` from calling `chatstore` is broken. Source: #436's brief (scope 5).
 - D9 — Tools and approval of the Watchman chats (narrow surfaces, trust, AGENT-04) are untouched: session #438 / target
@@ -270,45 +264,6 @@ tower sends none, so there is no pill. A pick travels with the next `tune_turn` 
 provider, model}` (the main chat's shape); the hub stores it with `SetEmbeddedModel` before it spawns the turn. The
 console composer (A7) gets the same pill.
 
-### E. Voice in every phone chat (gap 4; D7, D12, D13; mockup ask #2572)
-
-ChatUI already has the slot: `ChatComposerServices.dictation` (`ChatComposerServices.swift:5-12`), used by
-`ChatComposerField.dictated()` when the field has a `dictationTargetID`. The Mac fills it (`MacDictatedField`); the
-phone fills nothing. CHAT-05 keeps the phone's code out of `ChatUI/Composer/`, so all of it lives in the app.
-
-**E1. Engine.** `WatchtowerMobile/Sources/Features/Dictation/PhoneDictation.swift`: one `@MainActor` `PhoneDictation`
-(app-wide, in `AppEnvironment`), phases `idle`, `preparing`, `recording(target)`, `failed(reason)`. Speech:
-`SFSpeechRecognizer(locale: .current)` with `requiresOnDeviceRecognition = true` (iOS 17, the app's floor), audio
-from an `AVAudioEngine` input tap, partial results as a live preview. `supportsOnDeviceRecognition == false` → the
-D13 line. One target at a time: starting in another field stops the first and keeps its text.
-
-**E2. Field.** `PhoneDictatedField` (app target) wraps the field the slot hands it: a mic button after it (mockup
-screen 1); while recording, the button becomes the capsule (time, level, stop) and the field shows `text + partial`
-as a non-editable preview (screen 2). Stop writes the final transcript into the binding once, as an outside append
-(a space before it when the text does not end in one) — one undo step (D12). The `ChatComposerServices` value the app
-sets at its root carries `dictation`, so every `ChatComposerView` gets it; each composer config gets a
-`dictationTargetID` (main chat: its conversation key; `InboxTuneSession.fieldConfig`: `tune.<context>.<id>`;
-console: `orchestrator.<workbench>`).
-
-**E3. The meeting recorder wins.** While `PhoneRecorderController.holdsMicrophoneOrScreen` is true the mic is greyed
-with "Voice input is off while a meeting is recording." (screen 5). The recorder's start calls
-`PhoneDictation.stop(keepText: true)` before it configures the audio session, so a recording that starts
-mid-dictation ends it with the words kept. Dictation never changes the audio session while the recorder holds it:
-it activates `.record` only when the recorder is idle and deactivates with `notifyOthersOnDeactivation` at stop.
-
-**E4. Stops.** An audio-session interruption (a call, Siri), the app going to the background, the composer's view
-going away, a recognizer error or the one-minute recognition limit: dictation stops and keeps what it heard (the final
-text if the recognizer gave one, else the last partial). A send while recording first stops and appends, then sends.
-
-**E5. Permission.** The first tap asks for the microphone (`AVAudioApplication.requestRecordPermission`) and speech
-recognition (`SFSpeechRecognizer.requestAuthorization`). Refused or restricted → "Watchtower can't use the
-microphone." / "…speech recognition." with a Settings link (screen 6); the keyboard and its own mic still work.
-`Info.plist` gains `NSSpeechRecognitionUsageDescription`; `NSMicrophoneUsageDescription` names voice input beside
-meetings.
-
-**E6. Where not.** The workchat terminal bar (`WorkchatComposerBar`) and the board's comment fields are not ChatUI
-composers and keep the keyboard's mic (mockup rules).
-
 ### F. Files of a deleted chat go at once (gap 5)
 
 The cycle: `chatstore` → `internal/diagnostics` (only for `ErrorClass`, `commands.go:16,609`) → `internal/daemon` →
@@ -359,10 +314,6 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D-M2 | stored provider no longer offered | that turn runs Auto, class logged; pill shows Auto | `TestQueryCompose_UnknownStoredProviderRunsAuto` |
 | D-M2 | the pinned provider fails (not signed in, quota) | the turn fails like a pinned work-chat turn, error on the reply with Retry; no silent fallback | `TestQueryCompose_PinnedPickHasNoFallback` |
 | D-M5 | hub stores the pick, then the spawn fails | the pick stays (it is the owner's choice), the turn shows its error | `TestTuneTurn_RoutingStoredBeforeSpawn` |
-| E3 | the recorder starts mid-dictation | dictation stops first, words kept, the recorder gets the session | `PhoneDictationTests.testRecorderStartStopsAndKeepsText` |
-| E4 | interruption, background, view gone, recognizer error | stops, keeps the last words, session released | `PhoneDictationTests.testInterruptionKeepsText`, `…testBackgroundStops`, `…testRecognizerErrorKeepsPartial` |
-| E5 | permission refused | error line with Settings, no audio started | `PhoneDictationTests.testDeniedPermissionShowsTheLine` |
-| E1 | no on-device model for the language | D13 line, nothing recorded | `PhoneDictationTests.testNoOnDeviceModelRefuses` |
 
 ## Writers of the same data and races
 
@@ -388,9 +339,6 @@ A folder removal that fails is logged by class only and never undoes the delete;
   them, the second wins (last writer).
 - **A chat's model pick:** Mac `chat.set_model`, hub `tune_turn` `routing`. Last write wins; a turn reads the pick once,
   at its start, so a pick made mid-turn applies to the next turn on both devices.
-- **The phone microphone:** `PhoneDictation` and `PhoneRecorderController`. The recorder always wins (E3): its start
-  stops dictation synchronously on the main actor before touching the session; dictation refuses to start while the
-  recorder holds the mic.
 
 ## Guard tests touched
 
@@ -423,7 +371,6 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | LLMTRANSPORT-01 | no | D11 filters by the `RunsChild` capability, never by name |
 | AGENT-04 `TestAgent04_*`, the Swift `decideTools` tests (`agent-actions.md:62`) | no | rules unchanged; their input becomes the effective provider, equal to the configured one when no pick is stored (every existing test) |
 | Watchman/orchestrator daemon routing `watchman_twin_test.go:99`, `orchestrator_test.go:204` | no | daemon calls, not the chat |
-| `ChatComposerPhoneTests` dictation append (`:461`) | no | E2 writes once, as that test's outside append |
 | CHAT-05 `testChat05ComposerOnlyEditsItsBindingAndCallsClosures`, `MacComposerStyleScanTests` | no | phone code lives in the app; ChatUI only gains `public ChatBranchSwitcher` (Feed/, not Composer/) |
 
 None is weakened; the four "by intent" changes follow D1–D3. They are what the brief asks to change, so no extra ask.
@@ -431,8 +378,8 @@ None is weakened; the four "by intent" changes follow D1–D3. They are what the
 ## Tasks → tests
 
 Depends on: A1 → A3, A4, A6; A2 alone; B1–B5 alone; C alone; F alone; D1b–D3b → D4b → D5b–D6b → D7b, D8b; D-M1–M2 →
-D-M3–M5; E alone. Lanes: Go (A1–A4, A6, B2, B3, B5, F, D1b–D6b, D-M1, D-M2, D-M4 Go part), Mac (A5, B1, C1, C2, D7b,
-D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges, voice (E) from the start.
+D-M3–M5. Lanes: Go (A1–A4, A6, B2, B3, B5, F, D1b–D6b, D-M1, D-M2, D-M4 Go part), Mac (A5, B1, C1, C2, D7b,
+D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges.
 
 | Task | Promise | Tests |
 |---|---|---|
@@ -454,8 +401,7 @@ D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges, 
 | D8b phone | modes over the hub, feed-gated controls | `TestTuneTurn_ModesMapToFlags`, `TuneChatClientBranchTests`, `InboxTuneSessionBranchTests`, `WatchmanChatClientBranchTests` |
 | D-M1–M4 model, Go + Mac | Auto/pinned per chat, read by compose, tool gates on the effective provider | `TestChatSetModel_AutoAndToolRuntimesOnly`, `TestQueryCompose_StoredPickPinsTheTurn`, `…UnknownStoredProviderRunsAuto`, `…PinnedPickHasNoFallback`, `TestEffectiveProvider`, `WatchmanChatToolsTests.testDecideToolsReadsThePick`, `WatchmanModelPillTests` |
 | D-M5 model, phone | feed carries routing + models, pick with the turn | `TestTuneFeed_CarriesRoutingAndModels`, `TestTuneTurn_RoutingStoredBeforeSpawn`, `TuneChatPaneRoutingTests` |
-| E1–E6 voice | mic in every ChatUI composer on the phone | `PhoneDictationTests` (start/stop append once, one target, recorder wins, interruption, background, permission, no on-device model), `PhoneComposerServicesTests.testEveryComposerHasADictationTarget` |
-| Docs | `watchman.md`, `watchman-orchestrator.md`, `voice-dictation.md`, `unified-chat.md`, `chat-redesign.md`, `iphone-chat.md`, `docs/guide` Watchman and phone pages, `docs/inventory/chat.md` (#3014 entry), `docs/features/README.md` summary | `go test ./docs/guide` |
+| Docs | `watchman.md`, `watchman-orchestrator.md`, `unified-chat.md`, `chat-redesign.md`, `iphone-chat.md`, `docs/guide` Watchman and phone pages, `docs/inventory/chat.md` (#3014 entry), `docs/features/README.md` summary | `go test ./docs/guide` |
 
 ## Not in scope
 
