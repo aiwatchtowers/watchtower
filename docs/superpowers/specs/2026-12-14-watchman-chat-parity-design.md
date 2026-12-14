@@ -197,6 +197,13 @@ the leaf is then neither the anchor nor a row under it — a select or a clear c
 start. The refusal is `branch_moved` (`chat.ReasonBranchMoved`), mapped in `composeNotFound` like `stale_retry`; a
 Watchman note written under the leaf meanwhile does not refuse. Their other filters stay (the current turn's rows,
 Watchman notes out of the goal replay, console owner rows only when `orchestrator_turns` names them).
+Every reader of a Watchman chat — both replays, the anchor check (`db.ChatLeafUnderTx`) and `ActiveChatPath` — goes
+through one rule, `db.ChatPathTx`, the same one `LinkChatRowTx` writes: the base is the leaf, or the newest linked
+row when the leaf's row is gone; rows with no parent newer than the base and every linked row (an older binary
+appended them) are the unlinked tail and count as chained under the base in id order, so the effective leaf is the
+tail's newest row. A dangling leaf thus replays a tail's question with its answer, a new send's prompt holds the tail
+the link then puts above it, and a Retry of a tail answer is on the branch (`TestQueryCompose_WatchmanLegacyTail`,
+`TestChatPathTx_DanglingLeaf`, `TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked`).
 
 **D4b. Two more turn forms of `ai query --persist --compose`.**
 
@@ -337,7 +344,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D4b | host dies after commit | the new owner/reply rows and the leaf stay; the reply is `partial` with Retry, as a send | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf` (rows before spawn) |
 | D8b phone edit/regenerate | the phone resends the same action after a lost answer or an app restart | the hub answers the first turn (`already: true`), no second sibling | `TestTuneTurn_EditResendIsOneTurn`, `TestTuneTurn_RegenerateResendIsOneTurn` |
 | D2b migration | crash mid-migration | goose's transaction: chats stay flat, the next start runs it again | `TestMigration00235_ChainsWatchmanChats` (up, down, a flat chat reads the same) |
-| D3b replay | a branch select or a clear commits between the turn's compose and its start | the start sees the leaf off the anchor, refuses with `branch_moved` and writes nothing; the owner sends again | `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestEmbeddedTurn_RefusesALeafOffTheComposedBranch` |
+| D3b replay | a branch select or a clear commits between the turn's compose and its start | the start sees the leaf off the anchor, refuses with `branch_moved` and writes nothing; the owner sends again | `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestQueryCompose_ConsoleLeafMovedBeforeStart`, `TestEmbeddedTurn_RefusesALeafOffTheComposedBranch` |
 | D3b Retry | a Retry of a failed or partial answer | the prompt walks from the rerun owner, so that answer is not replayed | `TestQueryCompose_WatchmanGoalRetryLeavesTheRerunAnswerOut`, `TestCompose_RetryWalksFromTheRerunOwner` (goal, console) |
 | D5b branch select | a turn is running | the leaf moves; the running reply keeps writing into its own row on the old branch | `TestSelectEmbeddedBranch_MidTurnKeepsTheRunningReply` |
 | D6b | old tower, new phone | no `siblings` in the feed → no Edit, Regenerate, switcher; no `models` → no pill | `InboxTuneSessionBranchTests.testOldTowerFeedHidesBranchControls`, `…testOldTowerFeedHasNoPill` |
@@ -425,7 +432,7 @@ D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges.
 | B5 replay | file-only rows named | `TestChatHistory_FileOnlyRowNamesItsFiles` (goal, console) |
 | C1–C3 quotes | quote in both chats, both devices | `EmbeddedChatEngineQuoteTests` (compose, refused send keeps quotes, quotes-only send), `ProjectConsoleQuoteTests`, phone `WatchmanQuoteTests` |
 | F1–F4 cleanup | files go at once | `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles`, `TargetsViewModelDeleteTests.testDeleteGoesThroughTheCLI`, `TestTargetsDelete_RemovesGoalChatFiles`, `TestWorkbenchDelete_RemovesConsoleFiles`, `TestOrchestratorClear_RemovesSentFilesKeepsPending`, `TestGoalClear_ReturnsTheDeletedChats` |
-| D1b–D3b tree | link rule, migration 00235, branch replays | `TestLinkChatRowTx_*`, `TestChatMessageInserts_AllLink` (scan), `TestMigration00235_ChainsWatchmanChats`, `TestChatPathFrom_*`, `TestCompose_RetryWalksFromTheRerunOwner`, `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestChatHistory_WalksTheActiveBranch` (goal, console), `TestOrchestratorClear_ResetsTheLeaf` |
+| D1b–D3b tree | link rule, migration 00235, branch replays | `TestLinkChatRowTx_*`, `TestChatMessageInserts_AllLink` (scan), `TestMigration00235_ChainsWatchmanChats`, `TestChatPathFrom_*`, `TestCompose_RetryWalksFromTheRerunOwner`, `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestQueryCompose_ConsoleLeafMovedBeforeStart`, `TestQueryCompose_WatchmanLegacyTail`, `TestChatPathTx_DanglingLeaf`, `TestOrchestratorRetention_ChainLongerThanTheTriggerDepth`, `TestChatHistory_WalksTheActiveBranch` (goal, console), `TestOrchestratorClear_ResetsTheLeaf` |
 | D4b `ai query` forms | edit, regenerate, stale refusals, files resent | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf`, `…RegenerateIsASiblingReply`, `TestQueryCompose_EditOffThePathWritesNothing`, `…RegenerateOffThePathWritesNothing`, `…EditRegenerateExpectReplyExclusive`, `TestChat04_AIQueryEditArgvCarriesIdsOnly` |
 | D5b–D6b select + feeds | one select function, siblings in both feeds | `TestSelectEmbeddedBranch_*`, `TestTuneFeed_SiblingsOnTheActivePath`, `TestFeed_MessagesOnTheActivePathWithSiblings`, `TestTuneBranchSelect_*` |
 | D7b Mac | edit, regenerate, switcher in both chats | `EmbeddedChatEngineBranchTests`, `ProjectConsoleBranchTests`, `ChatBranchSwitcherTests` |

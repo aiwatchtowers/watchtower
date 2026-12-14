@@ -170,9 +170,9 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat_tree.go:LinkChatRowTx":   "links a just-inserted Watchman chat row under its parent (or the leaf) and moves the leaf; reads ids and context_type, no text",
 	"db/chat_tree.go:OnChatPathSQL":   "a constant path clause the Watchman replays add to their own reads; reads nothing itself",
 	"db/chat_tree.go:ChatPathFrom":    "the root-to-row walk ActiveChatPath reads: the chat engine's own history for its next turn",
-	"db/chat_tree.go:ChatPathEndTx":   "ids only: the row a Watchman replay walks from (the turn's owner or the leaf)",
-	"db/chat_tree.go:chainUnlinkedTx": "ids only: chains a Watchman chat's rows an older binary left unlinked under the leaf, in id order",
-	"db/chat_tree.go:unlinkedRowsTx":  "ids only: the rows chainUnlinkedTx chains (NULL parent, newer than every linked row)",
+	"db/chat_tree.go:chatTreeTx":      "ids only: a Watchman chat's leaf, newest linked row and unlinked tail, the effective path every reader and LinkChatRowTx share",
+	"db/chat_tree.go:chainUnlinkedTx": "ids only: chains a Watchman chat's unlinked tail under its base, in id order",
+	"db/chat_tree.go:unlinkedRowsTx":  "ids only: the rows chainUnlinkedTx chains (the unlinked tail)",
 	"db/chat_tree.go:ChatLeafUnderTx": "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -185,15 +186,32 @@ func scanChatMessages(rows *sql.Rows) ([]ChatMessage, error) {
 // ActiveChatPath returns the conversation's visible thread, root first: the
 // parent chain of active_leaf_message_id. When the leaf is NULL (a legacy or
 // Discuss conversation) or points at a deleted row, it falls back to every
-// message in id order. An unknown conversation is (nil, nil).
+// message in id order. A Watchman chat (ChatBranches) reads its effective
+// path (ChatPathTx), the rows its replays read. An unknown conversation is
+// (nil, nil).
 func (db *DB) ActiveChatPath(conversationID int64) ([]ChatMessage, error) {
 	var leaf sql.NullInt64
-	err := db.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, conversationID).Scan(&leaf)
+	var contextType sql.NullString
+	err := db.QueryRow(`SELECT active_leaf_message_id, context_type FROM chat_conversations WHERE id = ?`,
+		conversationID).Scan(&leaf, &contextType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading active leaf of conversation %d: %w", conversationID, err)
+	}
+	if ChatBranches(contextType.String) {
+		p, err := ChatPathTx(context.Background(), db, conversationID, 0)
+		if err != nil {
+			return nil, err
+		}
+		on, args := p.OnPathSQL()
+		rows, err := db.Query(`SELECT `+chatMessageColumns+` FROM chat_messages m
+			WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id`, append([]any{conversationID}, args...)...)
+		if err != nil {
+			return nil, fmt.Errorf("reading the path of conversation %d: %w", conversationID, err)
+		}
+		return scanChatMessages(rows)
 	}
 	if leaf.Valid {
 		out, err := db.ChatPathFrom(conversationID, leaf.Int64)

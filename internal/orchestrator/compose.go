@@ -81,14 +81,17 @@ func history(ctx context.Context, d *db.DB, conv int64, turnID string, from int6
 		return nil, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if end, err = db.ChatPathEndTx(ctx, tx, conv, from); err != nil {
+	path, err := db.ChatPathTx(ctx, tx, conv, from)
+	if err != nil {
 		return nil, 0, err
 	}
+	end = path.End
 	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID, conv}
 	if end != 0 {
-		onPath, order, args = " AND "+db.OnChatPathSQL, "m.id ASC", append(args, end, conv)
+		on, onArgs := path.OnPathSQL()
+		onPath, order, args = " AND "+on, "m.id ASC", append(args, onArgs...)
 	}
-	//nolint:gosec // G202: ChatMessageFileNamesSQL and OnChatPathSQL are constant clauses; the values are bound
+	//nolint:gosec // G202: ChatMessageFileNamesSQL and OnPathSQL are constant clauses; the values are bound
 	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text, `+db.ChatMessageFileNamesSQL+` FROM chat_messages m
 		WHERE m.conversation_id = ? AND m.turn_id != ? AND (m.role != 'user' OR m.id IN
 			(SELECT owner_message_id FROM orchestrator_turns WHERE conversation_id = ?))`+onPath+`

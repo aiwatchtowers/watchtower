@@ -205,14 +205,17 @@ func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, from int
 // and answers the row it walked from; a chat with no leaf (flat, cleared)
 // replays every row, end 0.
 func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, from int64) (rows []chat.EmbeddedReplayRow, end int64, err error) {
-	if end, err = db.ChatPathEndTx(ctx, tx, conv, from); err != nil {
+	path, err := db.ChatPathTx(ctx, tx, conv, from)
+	if err != nil {
 		return nil, 0, err
 	}
+	end = path.End
 	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID}
 	if end != 0 {
-		onPath, order, args = " AND "+db.OnChatPathSQL, "m.id ASC", append(args, end, conv)
+		on, onArgs := path.OnPathSQL()
+		onPath, order, args = " AND "+on, "m.id ASC", append(args, onArgs...)
 	}
-	//nolint:gosec // G202: NotWatchmanNoteSQL, OnChatPathSQL and ChatMessageFileNamesSQL are constant clauses; the values are bound
+	//nolint:gosec // G202: NotWatchmanNoteSQL, OnPathSQL and ChatMessageFileNamesSQL are constant clauses; the values are bound
 	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text, `+db.ChatMessageFileNamesSQL+` FROM chat_messages m
 		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+onPath+`
 		ORDER BY `+order, args...)

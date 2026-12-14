@@ -634,3 +634,25 @@ func TestOrchestratorMCP_UnreadableComposeTimeReadsOnly(t *testing.T) {
 	require.ErrorContains(t, b.TurnGate("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
 	assert.Contains(t, stderr.String(), "this turn only reads")
 }
+
+// TestQueryCompose_ConsoleLeafMovedBeforeStart: the console twin of
+// TestQueryCompose_WatchmanLeafMovedBeforeStart — a select that moves the
+// leaf off the composed branch before the start refuses the turn
+// (branch_moved) and writes nothing (#3014 D3b).
+func TestQueryCompose_ConsoleLeafMovedBeforeStart(t *testing.T) {
+	e := newOrchestratorComposeEnv(t, "")
+	_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id, parent_id)
+		VALUES (50, ?, 'user', 'q1', 'complete', 1, 'a', NULL), (51, ?, 'assistant', 'a1', 'complete', 2, 'a', 50),
+		(52, ?, 'user', 'other', 'complete', 3, 'b', 50), (53, ?, 'assistant', 'other reply', 'complete', 4, 'b', 52)`,
+		e.conv, e.conv, e.conv, e.conv)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = 51 WHERE id = ?`, e.conv)
+	require.NoError(t, err)
+	t.Setenv(composeLeafBeforeStartEnv, "53")
+	evs := runQuery(t, query(t, "go on", ptr("go on"), ""), e.orchestratorArgs("t1")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, chat.ReasonBranchMoved, ev.Reason)
+	assert.Equal(t, 4, rowCount(t, e.d, e.conv), "nothing is written")
+}

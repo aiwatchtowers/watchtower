@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -202,6 +203,12 @@ func TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked(t *testing.T) {
 		require.NoError(t, err)
 		strays = append(strays, id)
 	}
+	before, err := d.ActiveChatPath(conv)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{leaf, strays[0], strays[1]}, pathIDs(t, before), "readers see the tail as the link will write it")
+	under, err := ChatLeafUnderTx(context.Background(), d, conv, strays[0])
+	require.NoError(t, err)
+	assert.True(t, under, "a Retry of a tail row is on the effective branch")
 	next := insertLinkedMessage(t, d, conv, nil, "user", "new")
 	assert.Equal(t, leaf, parentOf(t, d, strays[0]).Int64)
 	assert.Equal(t, strays[0], parentOf(t, d, strays[1]).Int64)
@@ -212,24 +219,55 @@ func TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked(t *testing.T) {
 	assert.Equal(t, []int64{leaf, strays[0], strays[1], next}, pathIDs(t, path))
 }
 
-// TestChatPathEndTx_DanglingLeafWalksFromTheNewestRow: a leaf whose row is
-// gone falls back to the chat's newest row, the row LinkChatRowTx would
-// link under; a NULL leaf still reads every row (0).
-func TestChatPathEndTx_DanglingLeafWalksFromTheNewestRow(t *testing.T) {
+// unlinkedMessage inserts a row the way an older binary does: no parent, the
+// leaf untouched.
+func unlinkedMessage(t *testing.T, d *DB, conv int64, role, text string) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, ?, ?, 1, '')`, conv, role, text)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// TestChatPathTx_DanglingLeaf: a leaf whose row is gone falls back to the
+// newest linked row, and rows an older binary appended with no link are
+// replayed whole after it (question and answer, not the answer alone); the
+// next link writes that same path. A NULL leaf with no rows ends at 0.
+func TestChatPathTx_DanglingLeaf(t *testing.T) {
+	ctx := context.Background()
 	d := openTestDB(t)
 	conv := insertChatConversation(t, d, WatchmanGoalContextType, "7")
 	insertLinkedMessage(t, d, conv, nil, "user", "q")
-	newest := insertLinkedMessage(t, d, conv, nil, "assistant", "a")
+	a := insertLinkedMessage(t, d, conv, nil, "assistant", "a")
 	_, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = 99999 WHERE id = ?`, conv)
 	require.NoError(t, err)
-	end, err := ChatPathEndTx(context.Background(), d, conv, 0)
+	p, err := ChatPathTx(ctx, d, conv, 0)
 	require.NoError(t, err)
-	assert.Equal(t, newest, end)
+	assert.Equal(t, a, p.End)
+
+	_, err = d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv)
+	require.NoError(t, err)
+	q := unlinkedMessage(t, d, conv, "user", "q2")
+	a = unlinkedMessage(t, d, conv, "assistant", "a2")
+	p, err = ChatPathTx(ctx, d, conv, 0)
+	require.NoError(t, err)
+	assert.Equal(t, a, p.End)
+	path, err := d.ActiveChatPath(conv)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{q, a}, pathIDs(t, path))
+	next := insertLinkedMessage(t, d, conv, nil, "user", "next")
+	path, err = d.ActiveChatPath(conv)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{q, a, next}, pathIDs(t, path), "the link writes the path the readers saw")
+
+	_, err = d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv)
+	require.NoError(t, err)
 	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, conv)
 	require.NoError(t, err)
-	end, err = ChatPathEndTx(context.Background(), d, conv, 0)
+	p, err = ChatPathTx(ctx, d, conv, 0)
 	require.NoError(t, err)
-	assert.Zero(t, end)
+	assert.Zero(t, p.End)
 }
 
 // TestChatLeafUnderTx: the leaf is under the anchor when it is the anchor
@@ -261,4 +299,40 @@ func TestChatLeafUnderTx(t *testing.T) {
 	_, err = d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv)
 	require.NoError(t, err)
 	assert.False(t, under(), "a cleared chat")
+}
+
+// TestOrchestratorRetention_ChainLongerThanTheTriggerDepth: the console
+// retention sweep deletes an old chain deeper than SQLite's trigger depth
+// (00235 chains old rows to each other): it detaches the old rows first, and
+// the rows that stay are re-rooted as before.
+func TestOrchestratorRetention_ChainLongerThanTheTriggerDepth(t *testing.T) {
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "7")
+	longChain(t, d, conv, 1100)
+	now := time.Now()
+	var kept []int64
+	for _, text := range []string{"q", "a"} {
+		res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, parent_id)
+			VALUES (?, 'user', ?, ?, 'k', (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?))`,
+			conv, text, float64(now.UnixNano())/1e9, conv)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		kept = append(kept, id)
+	}
+	n, err := d.DeleteOrchestratorHistoryBefore(context.Background(), now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.EqualValues(t, 1100, n)
+	rows, err := d.Query(`SELECT id, parent_id FROM chat_messages WHERE conversation_id = ? ORDER BY id`, conv)
+	require.NoError(t, err)
+	defer rows.Close()
+	var got [][2]any
+	for rows.Next() {
+		var id int64
+		var parent sql.NullInt64
+		require.NoError(t, rows.Scan(&id, &parent))
+		got = append(got, [2]any{id, parent})
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, [][2]any{{kept[0], sql.NullInt64{}}, {kept[1], sql.NullInt64{Int64: kept[0], Valid: true}}}, got)
 }

@@ -233,6 +233,62 @@ func TestQueryCompose_WatchmanLeafMovedBeforeStart(t *testing.T) {
 	assert.Equal(t, int64(53), leaf)
 }
 
+// legacyTail seeds a goal chat whose last two rows an older binary appended
+// with no link and without moving the leaf: 50 and 51 are linked (leaf 51,
+// or the leaf given), 52 and 53 are the unlinked tail.
+func legacyTail(t *testing.T, e *composeEnv, leaf int64) {
+	t.Helper()
+	_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id, parent_id)
+		VALUES (50, ?, 'user', 'first question', 'complete', 1, 'a', NULL), (51, ?, 'assistant', 'first answer', 'complete', 2, 'a', 50),
+		(52, ?, 'user', 'tail question', 'complete', 3, 'b', NULL), (53, ?, 'assistant', 'tail answer', 'complete', 4, 'b', NULL)`,
+		e.conv, e.conv, e.conv, e.conv)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, leaf, e.conv)
+	require.NoError(t, err)
+}
+
+// TestQueryCompose_WatchmanLegacyTail: rows an older binary appended after
+// the leaf with no link are on the branch every reader sees, as the next
+// link writes them (#3014 D3b): a Retry of the tail's answer starts (no
+// branch_moved) with the history before it; a new send replays the whole
+// tail and hangs under it; a leaf whose row is gone replays the tail's
+// question with its answer.
+func TestQueryCompose_WatchmanLegacyTail(t *testing.T) {
+	t.Run("a Retry", func(t *testing.T) {
+		e, _ := newGoalComposeEnv(t)
+		legacyTail(t, e, 51)
+		evs := runQuery(t, query(t, "tail question", nil, ""), e.goalArgs("r1", "--expect-reply", "53")...)
+		require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+		prompt := e.captured(t, "prompt.txt")
+		assert.Contains(t, prompt, "first answer")
+		assert.Contains(t, prompt, "tail question")
+		assert.NotContains(t, prompt, "tail answer", "the rerun answer is left out")
+	})
+	t.Run("a new send", func(t *testing.T) {
+		e, _ := newGoalComposeEnv(t)
+		legacyTail(t, e, 51)
+		evs := runQuery(t, query(t, "go on", ptr("go on"), ""), e.goalArgs("t1")...)
+		require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+		prompt := e.captured(t, "prompt.txt")
+		assert.Contains(t, prompt, "first answer")
+		assert.Contains(t, prompt, "tail question")
+		assert.Contains(t, prompt, "tail answer")
+		var parent int64
+		require.NoError(t, e.d.QueryRow(`SELECT parent_id FROM chat_messages WHERE conversation_id = ? AND text = 'go on'`, e.conv).Scan(&parent))
+		assert.Equal(t, int64(53), parent, "the link puts under the new row what the prompt read")
+	})
+	t.Run("a leaf whose row is gone", func(t *testing.T) {
+		e, _ := newGoalComposeEnv(t)
+		legacyTail(t, e, 99999)
+		evs := runQuery(t, query(t, "go on", ptr("go on"), ""), e.goalArgs("t1")...)
+		require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+		prompt := e.captured(t, "prompt.txt")
+		assert.Contains(t, prompt, "first answer")
+		assert.Contains(t, prompt, "tail question")
+		assert.Contains(t, prompt, "tail answer")
+	})
+}
+
 // TestQueryCompose_KindsDoNotMix: each kind takes its own chats, surface and
 // context only; nothing is written and no lock file is made.
 func TestQueryCompose_KindsDoNotMix(t *testing.T) {

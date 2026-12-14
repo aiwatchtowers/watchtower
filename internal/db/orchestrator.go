@@ -213,10 +213,10 @@ func NewestOrchestratorTurn(q Querier, conv int64) (string, error) {
 // DeleteOrchestratorHistoryBefore is the retention sweep, one transaction: the
 // messages of orchestrator conversations older than cutoff, then the turn keys
 // older than cutoff. chat_messages.parent_id cascades, and real messages form a
-// chain (each reply's parent is the message before it), so the children that
-// stay are re-rooted (parent_id NULL) before their old parent goes. agent_actions
-// rows (the audit) and every other chat stay. It returns the number of messages
-// deleted.
+// chain (each reply's parent is the message before it), so the old rows are
+// detached and the children that stay are re-rooted (parent_id NULL) before
+// the old rows go. agent_actions rows (the audit) and every other chat stay.
+// It returns the number of messages deleted.
 func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	const old = `SELECT id FROM chat_messages WHERE created_at < ?
 		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`
@@ -225,8 +225,11 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 	// BeginTx on ctx, not WithTx: the daemon's retention phase runs under
 	// the cycle's ctx, so a shutdown stops the wait for the write lock too.
 	err := db.withTxContext(ctx, func(tx *sql.Tx) error {
+		// Every old row is detached too, not only the children that stay:
+		// since 00235 the old rows chain to each other, and a cascade down a
+		// chain deeper than SQLite's trigger depth (1000) fails the DELETE.
 		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
-			WHERE parent_id IN (`+old+`) AND id NOT IN (`+old+`)`,
+			WHERE parent_id IS NOT NULL AND (id IN (`+old+`) OR parent_id IN (`+old+`))`,
 			at, OrchestratorContextType, at, OrchestratorContextType); err != nil {
 			return fmt.Errorf("re-rooting the orchestrator messages that stay: %w", err)
 		}
