@@ -151,7 +151,7 @@ func onlyOurHooks(v any, workbenchID int64) bool {
 				}
 			}
 			for _, h := range hooks {
-				if !slices.ContainsFunc(ownedHookSpecs, func(spec hookSpec) bool {
+				if !slices.ContainsFunc(hookSpecs().ownedHookSpecs, func(spec hookSpec) bool {
 					return spec.event == event && exactGroupMatcher(m, spec) && exactHookEntry(h, spec, workbenchID)
 				}) {
 					return false

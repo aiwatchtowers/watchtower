@@ -238,9 +238,7 @@ cmd/workbench_askguard.go | ident claudeID | 8
 cmd/workbench_askguard.go | ident codexAskGuardTool | 2
 cmd/workbench_askguard.go | ident readCodexHook | 1
 cmd/workbench_askguard.go | ident runCodexAskGuardHook | 1
-cmd/workbench_askguard_stop.go | ident claude | 2
 cmd/workbench_askguard_stop.go | ident claudeID | 9
-cmd/workbench_askguard_stop.go | import watchtower/internal/harness/claude | 1
 cmd/workbench_brief.go | ident codexHookRow | 1
 cmd/workbench_brief.go | ident recordCodexSessionStart | 1
 cmd/workbench_brief.go | ident runCodexBrief | 1
@@ -436,7 +434,7 @@ internal/agentreport/hints.go | ident ClaudeMDBytes | 1
 internal/ai/client.go | ident ClaudeAISessionBuiltinTools | 2
 internal/ai/client.go | ident ClaudeAISessionDisallowedTools | 2
 internal/ai/client.go | ident IsClaudeInternalTool | 2
-internal/ai/client.go | ident claude | 13
+internal/ai/client.go | ident claude | 12
 internal/ai/client.go | ident claudeAI | 3
 internal/ai/client.go | ident claudeAIChatDisallowedTools | 2
 internal/ai/client.go | ident claudeAITools | 3
@@ -707,10 +705,6 @@ internal/devpack/workbench.go | ident ErrClaudeNotFound | 5
 internal/devpack/workbench.go | ident ErrCodexNotFound | 1
 internal/devpack/workbench.go | ident relativeClaudeConfigDir | 1
 internal/devpack/workbench.go | literal "claude" | 4
-internal/devpack/workbench_settings.go | ident claude | 3
-internal/devpack/workbench_settings.go | ident claudeGenericEvent | 2
-internal/devpack/workbench_settings.go | ident claudeHookSpec | 9
-internal/devpack/workbench_settings.go | import watchtower/internal/harness/claude | 1
 internal/diagnostics/text.go | ident ProviderClaude | 1
 internal/diagnostics/text.go | ident ProviderCodex | 1
 internal/diagnostics/text.go | ident ProviderOllama | 1
@@ -721,7 +715,7 @@ internal/diagnostics/text.go | literal "Ollama" | 1
 internal/digest/generator.go | ident ClaudeGenerator | 9
 internal/digest/generator.go | ident ClaudeNoToolsArgs | 2
 internal/digest/generator.go | ident NewClaudeGenerator | 1
-internal/digest/generator.go | ident claude | 14
+internal/digest/generator.go | ident claude | 12
 internal/digest/generator.go | ident claudeBin | 5
 internal/digest/generator.go | ident claudePath | 6
 internal/digest/generator.go | ident recordClaude | 2
@@ -758,8 +752,6 @@ internal/hub/liveness.go | ident CodexPermissionPrompts | 5
 internal/hub/slices/sources/terminal_session.go | ident CodexPermissionPrompts | 2
 internal/hub/slices/sources/workbench.go | ident Claude | 1
 internal/hub/slices/sources/workbench.go | literal "claude_code" | 1
-internal/logredact/logredact.go | ident claude | 1
-internal/logredact/logredact.go | import watchtower/internal/harness/claude | 1
 internal/planusage/aggregate.go | ident CodexPlanUsageHistory | 1
 internal/planusage/aggregate.go | ident CodexPlanUsageStatus | 1
 internal/planusage/aggregate.go | ident GetCodexPlanUsageStatus | 1

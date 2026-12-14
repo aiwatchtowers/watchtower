@@ -31,7 +31,7 @@ func TestProj04_OutsideTouchHookKeepsOwnerHooks(t *testing.T) {
 			t.Fatalf("install: %v", err)
 		}
 	}
-	outside := outsideTouchSpec.command(o.Bin, 7)
+	outside := hookSpecs().outsideTouchSpec.command(o.Bin, 7)
 	state := WorkbenchSessionStateHookCommand(o.Bin, 7)
 	groups := eventGroups(t, decodeSettings(t, folder), "PostToolUse")
 	if !reflect.DeepEqual(groups[0], before[0]) {
@@ -65,7 +65,7 @@ func TestProj04_OutsideTouchHookKeepsOwnerHooks(t *testing.T) {
 		t.Fatalf("reinstall: %v", err)
 	}
 	groups = eventGroups(t, decodeSettings(t, folder), "PostToolUse")
-	movedCmd := outsideTouchSpec.command(moved.Bin, 7)
+	movedCmd := hookSpecs().outsideTouchSpec.command(moved.Bin, 7)
 	if countCommand(groups, outside) != 0 || countCommand(groups, movedCmd) != 1 {
 		t.Fatalf("PROJ-04: the stale entry is updated in place, never doubled: %#v", groups)
 	}

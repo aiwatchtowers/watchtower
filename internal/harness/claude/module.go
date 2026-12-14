@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/caps"
@@ -17,7 +18,12 @@ import (
 // ID is the Claude harness's id: the agent kind and the provider id.
 const ID = harness.ID(agentkind.Claude)
 
-func init() { harness.Register(New()) }
+// init registers the module and makes it the agent devpack sets workbench
+// folders up for, with its folder-install hook rows.
+func init() {
+	harness.Register(New())
+	devpack.UseWorkbenchHooks(ID, adapter{})
+}
 
 // New is the Claude harness module: Claude Code as a workbench session
 // agent and as an LLM transport. internal/harness/all registers it.

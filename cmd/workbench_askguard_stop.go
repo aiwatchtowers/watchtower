@@ -22,7 +22,7 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness"
-	"watchtower/internal/harness/claude"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchmethod"
@@ -137,10 +137,10 @@ func decodeAskGuardVerdict(reply string) (askGuardVerdict, error) {
 	var out askGuardModelOutput
 	if err := json.Unmarshal([]byte(s), &out); err != nil {
 		return askGuardVerdict{}, fmt.Errorf("the classifier reply (%s) is not the verdict object: %w",
-			claude.DescribeOutput([]byte(reply)), err)
+			logredact.Body([]byte(reply)), err)
 	}
 	if out.Request == nil {
-		return askGuardVerdict{}, fmt.Errorf("the classifier reply (%s) has no request", claude.DescribeOutput([]byte(reply)))
+		return askGuardVerdict{}, fmt.Errorf("the classifier reply (%s) has no request", logredact.Body([]byte(reply)))
 	}
 	v := askGuardVerdict{
 		Request:            *out.Request,

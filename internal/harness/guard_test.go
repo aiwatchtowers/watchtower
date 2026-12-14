@@ -38,7 +38,7 @@ const baselineFile = "guard_baseline.txt"
 // baselineCeiling is the sum of the baseline's counts. It may only be
 // lowered: a shrink lowers it to the new sum, and an added line or a raised
 // count fails TestHARNESS03_BaselineOnlyShrinks even when the hits match.
-const baselineCeiling = 2085
+const baselineCeiling = 2062
 
 // shrinkBaseline rewrites the baseline to what is left: every count drops
 // to the hits that remain and entries at zero go. It never adds an entry or

@@ -130,7 +130,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 		return nil, fmt.Errorf("no result event found in claude CLI streaming output (%d events)", len(events))
 	}
 
-	return nil, fmt.Errorf("unexpected claude CLI output format: %s", claude.DescribeOutput(trimmed))
+	return nil, fmt.Errorf("unexpected claude CLI output format: %s", logredact.Body(trimmed))
 }
 
 // envelopeMessage returns the CLI's own diagnostic message for a failed run,

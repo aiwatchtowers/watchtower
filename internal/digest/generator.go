@@ -261,7 +261,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 	if resp, err := parseStreamResult(output); err == nil {
 		return resp, nil
 	}
-	return nil, fmt.Errorf("unexpected claude CLI output format: %s", claude.DescribeOutput(trimmed))
+	return nil, fmt.Errorf("unexpected claude CLI output format: %s", logredact.Body(trimmed))
 }
 
 // Generate calls Claude CLI with the given prompt and returns the response text,
@@ -396,9 +396,9 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 				stderrMsg = strings.TrimSpace(string(exitErr.Stderr))
 			}
 			// Stdout the parser could not understand is model-derived text:
-			// describe it, never echo it (see claude.DescribeOutput).
+			// describe it, never echo it (see logredact.Body).
 			if stderrMsg == "" && len(bytes.TrimSpace(output)) > 0 {
-				stderrMsg = "unparseable stdout: " + claude.DescribeOutput(output)
+				stderrMsg = "unparseable stdout: " + logredact.Body(output)
 			}
 			if stderrMsg != "" {
 				return nil, providers.ProfileStartupFailure("claude", profile, stderrMsg, WithCause(logredact.Errorf("claude CLI failed (exit %d): %s", exitErr.ExitCode(), logredact.Text(stderrMsg)), exitErr))

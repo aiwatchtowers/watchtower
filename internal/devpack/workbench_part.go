@@ -19,7 +19,7 @@ func (st WorkbenchStatus) NeedsRepair() bool {
 // uniform shape (harness.WorkbenchPart), RepairArgv left to the caller;
 // notice is the legacy-folder warning ("" for none).
 func (st WorkbenchStatus) Part(notice string) harness.WorkbenchPart {
-	p := harness.WorkbenchPart{ID: string(WorkbenchAgent), Found: st.CLIFound, Skill: st.Skill.State != StateMissing,
+	p := harness.WorkbenchPart{ID: string(WorkbenchAgent()), Found: st.CLIFound, Skill: st.Skill.State != StateMissing,
 		GroupPrompt: st.GroupPrompt, Notice: notice}
 	mcp := "unknown"
 	if st.CLIFound {
@@ -40,8 +40,8 @@ func (st WorkbenchStatus) Part(notice string) harness.WorkbenchPart {
 		!st.OutsideTouch || !st.WatchmanGuard {
 		hooks = "incomplete"
 	}
-	name := string(WorkbenchAgent)
-	if h, err := harness.Lookup(WorkbenchAgent); err == nil {
+	name := string(WorkbenchAgent())
+	if h, err := harness.Lookup(WorkbenchAgent()); err == nil {
 		name = h.Info().DisplayName
 	}
 	p.Summary = name + ": skill " + string(st.Skill.State) + " · hooks " + hooks + " · mcp " + mcp

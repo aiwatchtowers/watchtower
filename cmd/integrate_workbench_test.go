@@ -756,7 +756,7 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
-	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent) || parts[1].ID != "codex" {
+	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent()) || parts[1].ID != "codex" {
 		t.Fatalf("agents[] = %+v", parts)
 	}
 	if parts[0].Found != old.ClaudeFound || parts[0].Skill != (old.Skill != "missing") || parts[0].GroupPrompt != old.GroupPrompt ||

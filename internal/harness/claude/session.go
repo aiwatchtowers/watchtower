@@ -99,8 +99,8 @@ func withMatcher(spec sessionagent.HookSpec, matcher string) sessionagent.HookSp
 func (adapter) HookSpecs() []sessionagent.HookSpec { return HookSpecs() }
 
 // HookSpecs is the Claude workbench install's hook rows (a copy). devpack
-// reads it at package init, so it calls this directly: the import puts this
-// package's init (and the module's registration) before devpack's.
+// reads them through adapter.HookSpecs, which the module's init hands it
+// (devpack.UseWorkbenchHooks).
 func HookSpecs() []sessionagent.HookSpec {
 	return append([]sessionagent.HookSpec(nil), claudeHookSpecs...)
 }
