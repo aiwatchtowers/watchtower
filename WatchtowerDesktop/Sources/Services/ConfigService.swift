@@ -534,32 +534,42 @@ final class ConfigService {
         loadedFallbackProvider = aiFallbackProvider
     }
 
+    /// `ai.provider` was edited since the load: a save writes it. Unedited,
+    /// the file's value (another writer's, maybe) is kept.
+    private var aiProviderEdited: Bool { editableFields["_aiProvider"] != loadedFields["_aiProvider"] }
+
+    /// Writes only the fallback fields edited since the load; the others keep
+    /// the file's values as re-read under the lock.
     private func applyFallback(to ai: inout [String: Any]) {
-        if aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider {
-            var fallback = ai["fallback"] as? [String: Any] ?? [:]
-            fallback["enabled"] = aiFallbackEnabled
-            fallback["provider"] = aiFallbackProvider ?? ""
-            ai["fallback"] = fallback
-        }
+        let enabledEdited = aiFallbackEnabled != loadedFallbackEnabled
+        let providerEdited = aiFallbackProvider != loadedFallbackProvider
+        guard enabledEdited || providerEdited else { return }
+        var fallback = ai["fallback"] as? [String: Any] ?? [:]
+        if enabledEdited { fallback["enabled"] = aiFallbackEnabled }
+        if providerEdited { fallback["provider"] = aiFallbackProvider ?? "" }
+        ai["fallback"] = fallback
     }
 
-    /// The provider and the reserve pair against the catalog's rows, whose
+    /// The pair as staged under the lock (`selected`, `ai.fallback`: edited
+    /// fields over the file's) against the catalog's rows, whose
     /// `reserve_peer` follows the effective `ai.fallback.peers` list. Only an
     /// edit to the pair is checked: a save of other settings keeps the file's
-    /// fallback as Go last loaded it, a stale reserve included (Go reads it
-    /// as off; `staleReserve` offers to clear it). With no catalog read yet
-    /// the pair cannot be confirmed, so an enabled fallback edit is refused.
+    /// pair as it is, a stale or invalid one included (Go reads a stale
+    /// reserve as off; `staleReserve` offers to clear it). With no catalog
+    /// read yet the pair cannot be confirmed, so an enabled fallback edit is
+    /// refused.
     private func validateAISelection(_ selected: String, ai: [String: Any]) throws {
         let fallback = ai["fallback"] as? [String: Any] ?? [:]
         let reserve = fallback["provider"] as? String ?? ""
         let enabled = fallback["enabled"] as? Bool == true
         let pairEdited = aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider
-            || editableFields["_aiProvider"] != loadedFields["_aiProvider"]
+            || aiProviderEdited
+        guard pairEdited else { return }
         guard catalog.isLoaded else {
             if !reserve.isEmpty && reserve == selected {
                 throw ConfigUnreadableError(reason: "Reserve must be a different provider")
             }
-            if enabled && pairEdited {
+            if enabled {
                 throw ConfigUnreadableError(reason: "Provider details are still loading; turn the reserve on again once they load")
             }
             return
@@ -567,7 +577,6 @@ final class ConfigService {
         guard catalog.provider(selected) != nil else {
             throw ConfigUnreadableError(reason: "Unknown AI provider")
         }
-        guard pairEdited else { return }
         if !reserve.isEmpty && (catalog.reservePeer(of: reserve) == nil || reserve == selected) {
             throw ConfigUnreadableError(reason: "Reserve must be a different provider that has a reserve pair")
         }
@@ -594,7 +603,7 @@ final class ConfigService {
         let (aiKey, section) = try Self.aiSectionForWrite(yaml)
         var ai = section
         var buckets = ai["providers"] as? [String: [String: Any]] ?? [:]
-        let selected = aiProvider ?? "claude"
+        let selected = aiProviderEdited ? aiProvider ?? "claude" : ai["provider"] as? String ?? "claude"
         applyFallback(to: &ai)
         try validateAISelection(selected, ai: ai)
         let original = ai["provider"] as? String ?? "claude"
@@ -625,7 +634,9 @@ final class ConfigService {
             if let val = aiModel, !val.isEmpty { ai["model"] = val } else { ai.removeValue(forKey: "model") }
         }
         if let val = aiWorkers { ai["workers"] = val } else { ai.removeValue(forKey: "workers") }
-        if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
+        if aiProviderEdited {
+            if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
+        }
         if let val = aiOllamaURL, !val.isEmpty { ai["ollama_url"] = val } else { ai.removeValue(forKey: "ollama_url") }
         if buckets[selected] == nil {
             var aiModels = (ai["models"] as? [String: Any]) ?? [:]
@@ -772,6 +783,8 @@ final class ConfigService {
         routingApplication.saved()
 
         rawYAML = yaml
+        // An unedited provider adopts the file's, which save() kept.
+        if !aiProviderEdited { aiProvider = (try? Self.aiSection(yaml))?["provider"] as? String }
         loadFallback((try? Self.aiSection(yaml)) ?? [:])
         adoptBackgroundRuns(.mapping(yaml))
         lastSaveChangedPurge = purgeChanged

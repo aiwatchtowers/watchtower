@@ -91,6 +91,64 @@ struct ConfigServiceStaleReserveTests {
         #expect((fb?["provider"] as? String ?? "").isEmpty)
     }
 
+    @Test("An unrelated save keeps the pair another writer set after the load")
+    func unrelatedSaveKeepsTheDiskPair() throws {
+        let path = makeTempConfig("ai: {provider: claude, fallback: {enabled: true, provider: codex}}\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        // The CLI (`watchtower config set`) swaps the pair behind this instance.
+        try "ai: {provider: codex, fallback: {enabled: true, provider: claude}}\nsync: {workers: 2}\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        svc.syncWorkers = 4
+
+        try svc.save()
+
+        let yaml = try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])
+        let ai = yaml["ai"] as? [String: Any]
+        #expect(ai?["provider"] as? String == "codex", "the cached preferred provider is not written back")
+        let fb = try fallback(path)
+        #expect(fb?["provider"] as? String == "claude")
+        #expect(fb?["enabled"] as? Bool == true)
+        #expect(svc.aiProvider == "codex", "the instance adopts the pair it saved over")
+        #expect(ConfigService(configPath: path).syncWorkers == 4)
+    }
+
+    @Test("An invalid pair on disk is left as it is by an unrelated save, never turned into another pair")
+    func invalidDiskPairIsLeftAlone() throws {
+        let path = makeTempConfig("ai: {provider: claude}\n")
+        let svc = ConfigService(configPath: path)
+        try "ai: {provider: codex, fallback: {enabled: true, provider: codex}}\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        svc.syncWorkers = 3
+
+        try svc.save()
+
+        let ai = try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])["ai"]
+            as? [String: Any]
+        #expect(ai?["provider"] as? String == "codex")
+        let fb = try fallback(path)
+        #expect(fb?["provider"] as? String == "codex")
+        #expect(fb?["enabled"] as? Bool == true)
+    }
+
+    @Test("Editing only the reserve checks it against the preferred provider on disk")
+    func reserveEditIsCheckedAgainstTheDiskProvider() throws {
+        let path = makeTempConfig("ai: {provider: claude}\n")
+        let svc = ConfigService(configPath: path)
+        try "ai: {provider: codex}\n".write(toFile: path, atomically: true, encoding: .utf8)
+        // Claude is the reserve of the provider on disk (codex), not of the cached one.
+        svc.aiFallbackProvider = "claude"
+        svc.aiFallbackEnabled = true
+
+        try svc.save()
+
+        let ai = try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])["ai"]
+            as? [String: Any]
+        #expect(ai?["provider"] as? String == "codex")
+        let fb = try fallback(path)
+        #expect(fb?["provider"] as? String == "claude")
+        #expect(fb?["enabled"] as? Bool == true)
+    }
+
     @Test("Turning a stale reserve on again is still refused")
     func editingToAStaleReserveIsRefused() {
         let path = makeTempConfig("ai: {provider: claude}\n")
