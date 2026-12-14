@@ -168,18 +168,20 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 	// A run holds its lease while its slot is in flight and the due time
 	// (the lease's end or the busy back-off) is still ahead.
 	leased := g.slot.Valid && g.due.Valid && g.due.String > wmTime(now)
-	set := func(what string, args ...any) error {
+	// set runs one schedule write; query ends with `WHERE target_id = ?`.
+	set := func(query string, args ...any) error {
 		args = append(args, g.targetID)
-		if _, err := tx.ExecContext(ctx, `UPDATE watchman_goals SET `+what+` WHERE target_id = ?`, args...); err != nil {
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("scheduling the check-in of goal %d: %w", g.targetID, err)
 		}
 		return nil
 	}
 	if !armed {
 		if leased {
-			return nil, set(`checkin_armed_at = NULL`)
+			return nil, set(`UPDATE watchman_goals SET checkin_armed_at = NULL WHERE target_id = ?`)
 		}
-		return nil, set(`checkin_armed_at = NULL, checkin_due_at = NULL, checkin_slot = NULL, checkin_failures = 0`)
+		return nil, set(`UPDATE watchman_goals SET checkin_armed_at = NULL, checkin_due_at = NULL, checkin_slot = NULL,
+			checkin_failures = 0 WHERE target_id = ?`)
 	}
 	interval, on, err := watchmanCheckinIntervalOf(tx, g.workbenchID)
 	if err != nil {
@@ -193,18 +195,19 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 		if on {
 			g.due = sql.NullString{String: wmTime(now.Add(interval)), Valid: true}
 		}
-		return nil, set(`checkin_armed_at = ?, checkin_due_at = ?, checkin_slot = NULL, checkin_failures = 0, checkin_ask_id = NULL`,
+		return nil, set(`UPDATE watchman_goals SET checkin_armed_at = ?, checkin_due_at = ?, checkin_slot = NULL,
+			checkin_failures = 0, checkin_ask_id = NULL WHERE target_id = ?`,
 			key, g.due)
 	}
 	if !on {
 		return nil, nil
 	}
 	if !g.due.Valid {
-		return nil, set(`checkin_due_at = ?`, wmTime(now.Add(interval)))
+		return nil, set(`UPDATE watchman_goals SET checkin_due_at = ? WHERE target_id = ?`, wmTime(now.Add(interval)))
 	}
 	if !g.slot.Valid && g.askAnswered {
 		g.due.String = wmTime(now)
-		if err := set(`checkin_due_at = ?, checkin_ask_id = NULL`, g.due.String); err != nil {
+		if err := set(`UPDATE watchman_goals SET checkin_due_at = ?, checkin_ask_id = NULL WHERE target_id = ?`, g.due.String); err != nil {
 			return nil, err
 		}
 	}
@@ -234,10 +237,11 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 	return &WatchmanCheckinClaim{TargetID: g.targetID, WorkbenchID: g.workbenchID, Slot: at, Interval: interval, Failures: g.failures}, nil
 }
 
-// endWatchmanCheckin runs one write of the slot's end, guarded by the slot.
-func (db *DB) endWatchmanCheckin(ctx context.Context, what string, targetID int64, slot time.Time, args ...any) error {
+// endWatchmanCheckin runs one write of the slot's end, guarded by the slot;
+// query ends with `WHERE target_id = ? AND checkin_slot = ?`.
+func (db *DB) endWatchmanCheckin(ctx context.Context, query string, targetID int64, slot time.Time, args ...any) error {
 	args = append(args, targetID, wmTime(slot))
-	if _, err := db.ExecContext(ctx, `UPDATE watchman_goals SET `+what+` WHERE target_id = ? AND checkin_slot = ?`, args...); err != nil {
+	if _, err := db.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("ending the check-in of goal %d: %w", targetID, err)
 	}
 	return nil
@@ -291,13 +295,14 @@ func watchmanCheckinNextDue(ctx context.Context, q Querier, targetID int64, from
 // taken back while it was in flight. The due time stays; the claim skips the
 // goal while it is reached or not armed.
 func (db *DB) DropWatchmanCheckin(ctx context.Context, targetID int64, slot time.Time) error {
-	return db.endWatchmanCheckin(ctx, `checkin_slot = NULL, checkin_failures = 0`, targetID, slot)
+	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_slot = NULL, checkin_failures = 0
+		WHERE target_id = ? AND checkin_slot = ?`, targetID, slot)
 }
 
 // DeferWatchmanCheckin puts slot off by WatchmanCheckinBusyBackoff: an owner
 // turn held the goal chat. The slot stays and the failure is not counted.
 func (db *DB) DeferWatchmanCheckin(ctx context.Context, targetID int64, slot, now time.Time) error {
-	return db.endWatchmanCheckin(ctx, `checkin_due_at = ?`, targetID, slot, wmTime(now.Add(WatchmanCheckinBusyBackoff)))
+	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_due_at = ? WHERE target_id = ? AND checkin_slot = ?`, targetID, slot, wmTime(now.Add(WatchmanCheckinBusyBackoff)))
 }
 
 // FailWatchmanCheckin counts a failed run of slot; the lease stays, so the
