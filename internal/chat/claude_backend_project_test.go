@@ -19,7 +19,7 @@ func first(blocks []json.RawMessage, _ string) []json.RawMessage { return blocks
 
 func TestClaudeBackend_ProjectBlocksOnlyWhilePending(t *testing.T) {
 	att, marker := projectFixture(t)
-	b := &claudeBackend{opts: ClaudeOptions{ProjectAttachments: []Attachment{att}}}
+	b := &claudeBackend{opts: ProcessOptions{ProjectAttachments: []Attachment{att}}}
 	b.markFreshSession()
 
 	blocks := first(b.projectBlocks(0))
@@ -41,7 +41,7 @@ func TestClaudeBackend_ProjectBlocksSkipMissingAndInvalid(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "notreally.png")
 	require.NoError(t, os.WriteFile(bad, []byte("not an image"), 0o600))
 	var warn bytes.Buffer
-	b := &claudeBackend{opts: ClaudeOptions{Warn: &warn, ProjectAttachments: []Attachment{
+	b := &claudeBackend{opts: ProcessOptions{Warn: &warn, ProjectAttachments: []Attachment{
 		{Path: filepath.Join(t.TempDir(), "gone.pdf"), Mime: "application/pdf", Name: "gone.pdf"},
 		{Path: bad, Mime: "image/png", Name: "notreally.png"},
 		att,
@@ -64,7 +64,7 @@ func TestClaudeBackend_ProjectBlocksFitTheMessageCap(t *testing.T) {
 	bigData := append(append([]byte{}, fixturePNG...), make([]byte, 64)...)
 	require.NoError(t, os.WriteFile(big, bigData, 0o600))
 	var warn bytes.Buffer
-	b := &claudeBackend{opts: ClaudeOptions{Warn: &warn, ProjectAttachments: []Attachment{
+	b := &claudeBackend{opts: ProcessOptions{Warn: &warn, ProjectAttachments: []Attachment{
 		{Path: big, Mime: "image/png", Name: "big.png"}, att,
 	}}}
 	b.markFreshSession()
@@ -92,7 +92,7 @@ func TestClaudeBackend_FileOverTheCapAloneGetsNoTurnNote(t *testing.T) {
 	huge := filepath.Join(t.TempDir(), "huge.pdf")
 	require.NoError(t, os.WriteFile(huge, append([]byte("%PDF-1.4\n"), make([]byte, 23<<20)...), 0o600))
 	var warn bytes.Buffer
-	b := &claudeBackend{opts: ClaudeOptions{Warn: &warn,
+	b := &claudeBackend{opts: ProcessOptions{Warn: &warn,
 		ProjectAttachments: []Attachment{{Path: huge, Mime: "application/pdf", Name: "huge.pdf"}}}}
 	b.markFreshSession()
 	blocks, note := b.projectBlocks(0)
@@ -336,7 +336,7 @@ func TestClaudeBackend_OwnerFilesLeaveNoRoomForAProjectFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(ownPath, append([]byte("%PDF-1.4\n"), make([]byte, 22<<20)...), 0o600))
 	projPath := filepath.Join(dir, "project.pdf")
 	require.NoError(t, os.WriteFile(projPath, append([]byte("%PDF-1.4\n"), make([]byte, 2<<20)...), 0o600))
-	b := &claudeBackend{opts: ClaudeOptions{Warn: &warn,
+	b := &claudeBackend{opts: ProcessOptions{Warn: &warn,
 		ProjectAttachments: []Attachment{{Path: projPath, Mime: "application/pdf", Name: "project.pdf"}}}}
 	b.markFreshSession()
 

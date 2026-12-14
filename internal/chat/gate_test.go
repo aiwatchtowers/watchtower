@@ -271,7 +271,7 @@ func testCatalog(t *testing.T) ConnectorSnapshot {
 }
 
 type gateFixture struct {
-	opts     ClaudeOptions
+	opts     ProcessOptions
 	files    fakeFiles
 	sink     *fakeSink
 	pub      *PublishDir
@@ -940,7 +940,7 @@ func readLine(t *testing.T, r *os.File) string {
 }
 
 func TestGate_RouteControlAnswersEveryRequest(t *testing.T) {
-	b := NewClaudeBackend(ClaudeOptions{Binary: "claude"}).(*claudeBackend)
+	b := NewClaudeBackend(ProcessOptions{Binary: "claude"}).(*claudeBackend)
 
 	p, r := pipeProc(t)
 	assert.True(t, b.routeControl(p, []byte(`{"type":"control_request","request_id":"h1","request":{"subtype":"hook_callback"}}`)))

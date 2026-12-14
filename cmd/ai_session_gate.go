@@ -55,7 +55,7 @@ type claudeAISetup struct {
 }
 
 // resolveClaudeAI decides the session's claude.ai mode. env is the child's
-// whole environment (os.Environ() plus whatever ClaudeOptions.Env adds —
+// whole environment (os.Environ() plus whatever ProcessOptions.Env adds —
 // claudeSessionOptions adds nothing), so an API key the app inherited turns
 // the mode off. Embedded surfaces get nothing (decision Q2); a Codex or
 // Ollama main chat gets the prompt's one line; a Claude main chat gets the
@@ -115,7 +115,7 @@ func writeUnavailableConnectors(dbPath string, s claudeAISetup, warn io.Writer) 
 // sign-in tools) hidden, the sidecar, and the permission gate over sink —
 // whose Disabled map is never nil, so the gate always knows the owner's
 // switches.
-func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCPServer, sink chat.ActionSink) chat.ClaudeOptions {
+func withClaudeAI(opts chat.ProcessOptions, w sessionWiring, ext []ai.ExternalMCPServer, sink chat.ActionSink) chat.ProcessOptions {
 	c := w.claudeAI
 	disabled := w.cfg.AI.ClaudeAI.DisabledConnectors
 	opts.ClaudeAI = c.mode
@@ -145,7 +145,7 @@ func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCP
 // each built-in call against the chat's folder (place), the secrets and the
 // owner's Allow always rules (read afresh per call), and asks with a
 // builtin_tool_call card.
-func withChatBuiltins(opts chat.ClaudeOptions, database *db.DB, sink chat.ActionSink, place chatPlace) chat.ClaudeOptions {
+func withChatBuiltins(opts chat.ProcessOptions, database *db.DB, sink chat.ActionSink, place chatPlace) chat.ProcessOptions {
 	if opts.Gate == nil {
 		opts.Gate = &chat.GateOptions{
 			Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},

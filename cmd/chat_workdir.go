@@ -122,7 +122,7 @@ func (p chatPlace) leaseDir() string {
 // withoutBuiltins is a warm Claude session on a machine without the file
 // sandbox: ToolSearch alone, nothing pre-allowed but the Quick Connections'
 // allowed tools, every built-in hidden, and the first turn says so.
-func withoutBuiltins(opts chat.ClaudeOptions, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
+func withoutBuiltins(opts chat.ProcessOptions, ext []ai.ExternalMCPServer) chat.ProcessOptions {
 	opts.Tools = ai.SandboxlessBuiltins.Tools
 	opts.AllowedTools = ai.AllowedTools(ext)
 	opts.DisallowedTools = ai.WithExternalDisallowed(ai.SandboxlessBuiltins.Disallowed, ext)

@@ -42,7 +42,7 @@ func TestSession_AttachmentErrorMapsToAttachmentUnsupported(t *testing.T) {
 // TestFallbackTerminal_AttachmentErrorWinsOverCancelledCtx pins A21/M4
 // directly at the unit level: an already-cancelled ctx must not shadow an
 // *AttachmentError into "interrupted" (or, absent this ordering, into the
-// generic ClassifyClaudeError "internal" fallback — see the task-20 report).
+// generic ClassifyErrorText "internal" fallback — see the task-20 report).
 func TestFallbackTerminal_AttachmentErrorWinsOverCancelledCtx(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

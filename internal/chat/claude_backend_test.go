@@ -37,7 +37,7 @@ type fakeFiles struct {
 // testing/synctest. It also registers a t.Cleanup — it runs last — that
 // fails the test when a fake child is still running after the test's own
 // teardown: the in-process twin of a leaked stub process.
-func fakeClaude(t *testing.T, mode string) (ClaudeOptions, fakeFiles) {
+func fakeClaude(t *testing.T, mode string) (ProcessOptions, fakeFiles) {
 	t.Helper()
 	dir := t.TempDir()
 	cli := &fakeCLI{}
@@ -55,7 +55,7 @@ func fakeClaude(t *testing.T, mode string) (ClaudeOptions, fakeFiles) {
 		pid: filepath.Join(dir, "pid"), mark: filepath.Join(dir, "mark"),
 		cwd: filepath.Join(dir, "cwd"), workDir: filepath.Join(dir, "workdir"), cli: cli,
 	}
-	return ClaudeOptions{
+	return ProcessOptions{
 		Binary: bin, Model: "fake-model", SystemPrompt: "SYSTEM-PROMPT-SECRET",
 		MCPConfig: `{"mcpServers":{}}`, AllowedTools: "mcp__watchtower", DisallowedTools: "Bash",
 		WorkDir: f.workDir,
@@ -75,7 +75,7 @@ func fakeClaude(t *testing.T, mode string) (ClaudeOptions, fakeFiles) {
 // whose argv names the stub's folder is still alive: one look, no polling
 // (the teardown reaped the stub; a grandchild a test watches is seen gone on
 // its FIFO first).
-func useRealProcess(t *testing.T, opts *ClaudeOptions) {
+func useRealProcess(t *testing.T, opts *ProcessOptions) {
 	t.Helper()
 	opts.start = nil
 	dir := filepath.Dir(opts.Binary)
@@ -113,7 +113,7 @@ func contains(list []string, s string) bool {
 // waits for its end. Process events only, never a poll. (EOF on the FIFO is
 // not used: macOS was seen to leave a reader blocked after its SIGKILLed
 // writer was gone.)
-func childFIFO(t *testing.T, opts *ClaudeOptions) (started func() int) {
+func childFIFO(t *testing.T, opts *ProcessOptions) (started func() int) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "child.fifo")
 	require.NoError(t, syscall.Mkfifo(path, 0o600))
@@ -534,7 +534,7 @@ func TestChat04_ClaudeSendsRealAttachmentAsContentBlock(t *testing.T) {
 // so the prompt is always handed over; nothing on argv but paths.
 func TestChat04_ClaudeArgsNeverResume(t *testing.T) {
 	forEachClaudeAIMode(t, func(t *testing.T, mode ClaudeAIMode) {
-		args := claudeArgs(ClaudeOptions{Model: "sonnet", AllowedTools: "mcp__watchtower", DisallowedTools: "Bash",
+		args := claudeArgs(ProcessOptions{Model: "sonnet", AllowedTools: "mcp__watchtower", DisallowedTools: "Bash",
 			ClaudeAI: mode}, "/dev/fd/4", "/dev/fd/3")
 		assert.True(t, contains(args, "--no-session-persistence"))
 		assert.False(t, contains(args, "--resume"))
@@ -595,7 +595,7 @@ func forEachClaudeAIModeReal(t *testing.T, f func(t *testing.T, mode ClaudeAIMod
 // later CLI release adds is never visible by default.
 func TestClaudeArgs_ToolsAllowlistAlwaysPassed(t *testing.T) {
 	for _, tools := range []string{"ToolSearch,WebSearch", ""} {
-		args := claudeArgs(ClaudeOptions{Tools: tools, AllowedTools: "mcp__watchtower", DisallowedTools: "Bash"},
+		args := claudeArgs(ProcessOptions{Tools: tools, AllowedTools: "mcp__watchtower", DisallowedTools: "Bash"},
 			"/tmp/p", "/tmp/m")
 		i := indexOf(args, "--tools")
 		require.GreaterOrEqual(t, i, 0, "tools=%q", tools)
@@ -654,7 +654,7 @@ func TestClaudeBackend_StrictMCPAndChatWorkDir(t *testing.T) {
 // a chat turn.
 func TestChatRun_NoSettingSources(t *testing.T) {
 	for _, on := range []bool{false, true} {
-		args := claudeArgs(ClaudeOptions{ClaudeAI: ClaudeAIMode{On: on}}, "/dev/fd/3", "")
+		args := claudeArgs(ProcessOptions{ClaudeAI: ClaudeAIMode{On: on}}, "/dev/fd/3", "")
 		i := indexOf(args, "--setting-sources")
 		require.Positive(t, i, "claude.ai=%v", on)
 		assert.Equal(t, "", args[i+1], "claude.ai=%v", on)
@@ -687,7 +687,7 @@ func TestClaudeBackend_WorkbenchWorkDirUsedAsIs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, strings.TrimSpace(string(cwd)))
 	})
-	b, ok := NewClaudeBackend(ClaudeOptions{Binary: "/nonexistent", WorkDir: filepath.Join(t.TempDir(), "gone"),
+	b, ok := NewClaudeBackend(ProcessOptions{Binary: "/nonexistent", WorkDir: filepath.Join(t.TempDir(), "gone"),
 		WorkbenchWorkDir: true}).(*claudeBackend)
 	require.True(t, ok)
 	_, err := b.workDir()
@@ -770,7 +770,7 @@ func TestClaudeBackend_EveryChildStartsInTheSandbox(t *testing.T) {
 func TestNeutralWorkDir_IsStableUnderTheTempDir(t *testing.T) {
 	assert.Equal(t, filepath.Join(os.TempDir(), "watchtower-chat-cwd"), NeutralWorkDir())
 	assert.Equal(t, NeutralWorkDir(), NeutralWorkDir(), "one path for every spawn, so --resume works")
-	b, ok := NewClaudeBackend(ClaudeOptions{Binary: "/nonexistent"}).(*claudeBackend)
+	b, ok := NewClaudeBackend(ProcessOptions{Binary: "/nonexistent"}).(*claudeBackend)
 	require.True(t, ok)
 	assert.Equal(t, NeutralWorkDir(), b.opts.WorkDir, "an unset WorkDir defaults to the neutral dir")
 }

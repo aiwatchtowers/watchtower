@@ -51,11 +51,11 @@ func CodeForFailure(category providers.ErrorCategory) (code string, retryable bo
 // ClassifyFailure is a failed turn's code, routing reason and retry hint:
 // a typed *providers.Failure decides through failureCodes (its text is
 // never read), and only an untyped error — or one typed Unknown — falls back
-// to ClassifyClaudeError's text matching, with no reason.
+// to ClassifyErrorText's text matching, with no reason.
 func ClassifyFailure(err error) (code, reason string, retryable bool) {
 	var failure *providers.Failure
 	if !errors.As(err, &failure) || failure.Category == providers.Unknown {
-		code, retryable = ClassifyClaudeError(logredact.Full(err))
+		code, retryable = ClassifyErrorText(logredact.Full(err))
 		return code, "", retryable
 	}
 	row, ok := failureCodes[failure.Category]

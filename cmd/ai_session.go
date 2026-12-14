@@ -259,9 +259,9 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 // claudeSessionOptions is the warm claude session's wiring for the external
 // servers ext: the same per-tool QC-02 allowlist as the one-shot client (plus
 // web search), and every external tool QC-02 denies hidden outright.
-func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
+func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ProcessOptions {
 	builtins := ai.SessionBuiltins(false)
-	return chat.ClaudeOptions{
+	return chat.ProcessOptions{
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),

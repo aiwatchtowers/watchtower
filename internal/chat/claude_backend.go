@@ -26,8 +26,8 @@ import (
 	"watchtower/internal/streamline"
 )
 
-// ClaudeOptions configures the warm Claude backend.
-type ClaudeOptions struct {
+// ProcessOptions configures the warm Claude backend.
+type ProcessOptions struct {
 	Binary       string // claude executable; "" = claude.FindBinary("")
 	Model        string // --model; "" = the CLI default
 	SystemPrompt string // --system-prompt-file, over an inherited pipe
@@ -246,10 +246,10 @@ func (p *procPipe) closeStdin() {
 }
 
 type claudeBackend struct {
-	opts      ClaudeOptions
+	opts      ProcessOptions
 	tr        *ClaudeTranslator
-	gate      *gate        // nil without ClaudeOptions.Gate
-	gateErr   error        // invalid ClaudeOptions.Gate: Start refuses
+	gate      *gate        // nil without ProcessOptions.Gate
+	gateErr   error        // invalid ProcessOptions.Gate: Start refuses
 	curTurn   atomic.Value // string: the running turn id (read by the translator)
 	active    atomic.Bool  // a Turn is in flight
 	closeOnce sync.Once
@@ -308,10 +308,10 @@ var errBackendClosed = errors.New("the chat session is closed")
 
 // ClaudeOptionsForTest is the options b runs with when b is a warm Claude
 // backend (tests outside this package: cmd's session wiring).
-func ClaudeOptionsForTest(b Backend) (ClaudeOptions, bool) {
+func ClaudeOptionsForTest(b Backend) (ProcessOptions, bool) {
 	c, ok := b.(*claudeBackend)
 	if !ok {
-		return ClaudeOptions{}, false
+		return ProcessOptions{}, false
 	}
 	return c.opts, true
 }
@@ -319,7 +319,7 @@ func ClaudeOptionsForTest(b Backend) (ClaudeOptions, bool) {
 // NewClaudeBackend returns a backend that keeps one warm claude process for
 // the conversation: turns go to its stdin as stream-json user messages, its
 // stream-json stdout is translated to protocol v2.
-func NewClaudeBackend(opts ClaudeOptions) Backend {
+func NewClaudeBackend(opts ProcessOptions) Backend {
 	if opts.Binary == "" {
 		opts.Binary = claude.FindBinary("")
 	}
@@ -366,7 +366,7 @@ func NewClaudeBackend(opts ClaudeOptions) Backend {
 // claudeArgs builds the child's argv. It never carries content (CHAT-04): the
 // system prompt and MCP config are /dev/fd paths of inherited pipes, the
 // owner's text goes to stdin.
-func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
+func claudeArgs(o ProcessOptions, promptFile, mcpFile string) []string {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--include-partial-messages", "--verbose",
 		// No session store on disk (#604 G11): a new child replays the
@@ -416,8 +416,8 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // claudeEnv is the child's environment: this process's, a PATH that finds
 // the CLI's own helpers, the shell kept in the start folder
 // (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
-// ClaudeOptions.Env (a later entry of a key wins).
-func claudeEnv(o ClaudeOptions) []string {
+// ProcessOptions.Env (a later entry of a key wins).
+func claudeEnv(o ProcessOptions) []string {
 	env := append(os.Environ(), "PATH="+claude.RichPATH(), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
 	return append(env, o.Env...)
@@ -526,7 +526,7 @@ func (b *claudeBackend) countProjectFailure() {
 // projectFileFailure reports whether a failed turn may have been caused by
 // a bad project file. Only an internal error can be (the provider refusing
 // the request lands there), and only when it is not a provider outage —
-// internal is also ClassifyClaudeError's catch-all for a 5xx or a dropped
+// internal is also ClassifyErrorText's catch-all for a 5xx or a dropped
 // connection. A rate limit, an auth or a start failure, a lost session or
 // an interrupt says nothing about the files.
 func projectFileFailure(code, msg string) bool {
@@ -978,7 +978,7 @@ func (b *claudeBackend) exitedTerminal(turnID string, out outcome) Event {
 	if out.cause != nil {
 		return failureEvent(turnID, out.cause)
 	}
-	code, retry := ClassifyClaudeError(out.msg)
+	code, retry := ClassifyErrorText(out.msg)
 	return errorEvent(turnID, code, out.msg, retry)
 }
 
@@ -1274,7 +1274,7 @@ func sandboxRequired(tools string) bool {
 // every chat child runs in (NeutralWorkDir).
 const neutralWorkDirName = "watchtower-chat-cwd"
 
-// NeutralWorkDir is the default ClaudeOptions.WorkDir: a dedicated directory
+// NeutralWorkDir is the default ProcessOptions.WorkDir: a dedicated directory
 // under the per-user system temp dir, whose parents hold no CLAUDE.md, at
 // the same path on every spawn.
 func NeutralWorkDir() string {

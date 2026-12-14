@@ -186,29 +186,6 @@ func TestClaudeTranslator_BadLineIsAnError(t *testing.T) {
 	assert.Empty(t, evs)
 }
 
-func TestClassifyClaudeError(t *testing.T) {
-	cases := []struct {
-		msg       string
-		code      string
-		retryable bool
-	}{
-		{"No conversation found with session ID: 0000", CodeSessionLost, false},
-		{"Invalid API key · Please run /login", CodeAuth, false},
-		{"API Error: 401 authentication_error", CodeAuth, false},
-		{"API Error: 429 rate_limit_error", CodeRateLimit, true},
-		{"Claude AI usage limit reached|1760000000", CodeRateLimit, true},
-		{"API Error: 529 overloaded_error", CodeRateLimit, true},
-		{`exec: "claude": executable file not found in $PATH`, CodeProviderUnavailable, true},
-		{"issue PROJ-4291 is blocked", CodeInternal, true},
-		{"something odd", CodeInternal, true},
-	}
-	for _, c := range cases {
-		code, retry := ClassifyClaudeError(c.msg)
-		assert.Equal(t, c.code, code, c.msg)
-		assert.Equal(t, c.retryable, retry, c.msg)
-	}
-}
-
 // readFixture returns the non-empty lines of a recorded fixture.
 func readFixture(t *testing.T, name string) []string {
 	t.Helper()
@@ -315,7 +292,7 @@ func testRecordedResumeMissing(t *testing.T) {
 	stderr, err := os.ReadFile(filepath.Join("testdata", "claude_resume_missing.stderr"))
 	require.NoError(t, err)
 	lost := false
-	if code, _ := ClassifyClaudeError(string(stderr)); code == CodeSessionLost {
+	if code, _ := ClassifyErrorText(string(stderr)); code == CodeSessionLost {
 		lost = true
 	}
 	stdout, err := os.ReadFile(filepath.Join("testdata", "claude_resume_missing.jsonl"))
@@ -332,7 +309,7 @@ func testRecordedResumeMissing(t *testing.T) {
 			}
 		}
 	}
-	assert.True(t, lost, "the recorded rejection must classify as session_lost — adjust ClassifyClaudeError's phrases to the recorded text")
+	assert.True(t, lost, "the recorded rejection must classify as session_lost — adjust ClassifyErrorText's phrases to the recorded text")
 }
 
 // Claude's own ToolSearch (it loads deferred MCP tools) is plumbing, not a

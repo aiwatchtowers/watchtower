@@ -214,7 +214,7 @@ func TestConnectors_AllOffLeavesAnUnreadableSidecarAlone(t *testing.T) {
 }
 
 func TestConnectors_StatusQueryGetsItsAnswer(t *testing.T) {
-	b := NewClaudeBackend(ClaudeOptions{Binary: "claude", ClaudeAI: ClaudeAIMode{On: true, Connectors: true}}).(*claudeBackend)
+	b := NewClaudeBackend(ProcessOptions{Binary: "claude", ClaudeAI: ClaudeAIMode{On: true, Connectors: true}}).(*claudeBackend)
 	p, r := pipeProc(t)
 	type result struct {
 		servers []MCPServerStatus
@@ -564,23 +564,23 @@ func TestConnectors_ModeOffSendsNoStatusRequest(t *testing.T) {
 }
 
 func TestConnectors_StatusAnswerIsRoutedOnlyToItsQuery(t *testing.T) {
-	b := NewClaudeBackend(ClaudeOptions{Binary: "claude", ClaudeAI: ClaudeAIMode{On: true, Connectors: true}}).(*claudeBackend)
+	b := NewClaudeBackend(ProcessOptions{Binary: "claude", ClaudeAI: ClaudeAIMode{On: true, Connectors: true}}).(*claudeBackend)
 	other := `{"type":"control_response","response":{"subtype":"success","request_id":"interrupt","response":{}}}`
 	assert.False(t, b.routeStatusAnswer([]byte(other)), "an answer nobody waits for goes on to the translator")
-	off := NewClaudeBackend(ClaudeOptions{Binary: "claude"}).(*claudeBackend)
+	off := NewClaudeBackend(ProcessOptions{Binary: "claude"}).(*claudeBackend)
 	assert.False(t, off.routeStatusAnswer([]byte(other)))
 }
 
 func TestClaudeArgs_ClaudeAIModeDropsReservedAllowTokens(t *testing.T) {
 	allowed := "mcp__watchtower,mcp__claude_ai_Gmail,mcp__claude_ai_Gmail__send,mcp__Claude_AI_Drive__search," +
 		"mcp__claude__ai_x__y,mcp__github__get_issue,WebSearch"
-	o := ClaudeOptions{AllowedTools: allowed, ClaudeAI: ClaudeAIMode{On: true}}
+	o := ProcessOptions{AllowedTools: allowed, ClaudeAI: ClaudeAIMode{On: true}}
 	assert.Equal(t, "mcp__watchtower,mcp__github__get_issue,WebSearch", flagValue(claudeArgs(o, "p", ""), "--allowedTools"))
 
 	o.AllowedTools = "mcp__claude_ai_Gmail"
 	assert.Empty(t, flagValue(claudeArgs(o, "p", ""), "--allowedTools"), "no empty --allowedTools flag")
 
-	o = ClaudeOptions{AllowedTools: allowed}
+	o = ProcessOptions{AllowedTools: allowed}
 	assert.Equal(t, allowed, flagValue(claudeArgs(o, "p", ""), "--allowedTools"), "off: unchanged")
 }
 

@@ -230,7 +230,7 @@ var adapters = []*Adapter{
 		},
 		Chat: func(r *run) chat.Backend {
 			// The main chat's tool flags (cmd/ai_session.go claudeSessionOptions).
-			opts := chat.ClaudeOptions{Binary: bins.claude, Model: fakeModel,
+			opts := chat.ProcessOptions{Binary: bins.claude, Model: fakeModel,
 				SystemPrompt: sysPrompt, WorkDir: r.workDir(), Warn: io.Discard,
 				Tools: ai.SessionBuiltinTools, AllowedTools: ai.AllowedTools(r.external) + "," + ai.WebSearchTool,
 				DisallowedTools: ai.WithExternalDisallowed(ai.SessionDisallowedTools, r.external),

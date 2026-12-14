@@ -10,10 +10,10 @@ import (
 	"watchtower/internal/policy/policytest"
 )
 
-// claudeAITestOptions is a warm-session ClaudeOptions with every argv field
+// claudeAITestOptions is a warm-session ProcessOptions with every argv field
 // set, so a test sees each flag claudeArgs can emit.
-func claudeAITestOptions(mode ClaudeAIMode) ClaudeOptions {
-	return ClaudeOptions{Model: "sonnet", Tools: "ToolSearch,WebSearch", AllowedTools: "mcp__watchtower",
+func claudeAITestOptions(mode ClaudeAIMode) ProcessOptions {
+	return ProcessOptions{Model: "sonnet", Tools: "ToolSearch,WebSearch", AllowedTools: "mcp__watchtower",
 		DisallowedTools: "Bash", ClaudeAI: mode}
 }
 
@@ -74,31 +74,31 @@ func without(args []string, drop ...string) []string {
 
 // The claude.ai mode values reach the child's environment after this
 // process's own (so they win over an inherited value) and before the extra
-// ClaudeOptions.Env; off adds none of them.
+// ProcessOptions.Env; off adds none of them.
 func TestClaudeEnv_ClaudeAIMode(t *testing.T) {
 	keys := []string{"CLAUDE_CODE_ARTIFACT", "CLAUDE_CODE_ARTIFACT_AUTO_OPEN", "ENABLE_CLAUDEAI_MCP_SERVERS"}
 	for _, k := range keys {
 		t.Setenv(k, "inherited")
 	}
 
-	on := claudeEnv(ClaudeOptions{ClaudeAI: ClaudeAIMode{On: true, Connectors: true}})
+	on := claudeEnv(ProcessOptions{ClaudeAI: ClaudeAIMode{On: true, Connectors: true}})
 	assert.Equal(t, "1", envValue(on, "CLAUDE_CODE_ARTIFACT"))
 	assert.Equal(t, "0", envValue(on, "CLAUDE_CODE_ARTIFACT_AUTO_OPEN"), "the CLI never opens a browser itself")
 	assert.Equal(t, "1", envValue(on, "ENABLE_CLAUDEAI_MCP_SERVERS"), "the owner's switch wins over the inherited value")
 	assert.Equal(t, claude.RichPATH(), envValue(on, "PATH"), "the rich PATH is still there")
 
-	noConn := claudeEnv(ClaudeOptions{ClaudeAI: ClaudeAIMode{On: true}})
+	noConn := claudeEnv(ProcessOptions{ClaudeAI: ClaudeAIMode{On: true}})
 	assert.Equal(t, "1", envValue(noConn, "CLAUDE_CODE_ARTIFACT"))
 	assert.Equal(t, "0", envValue(noConn, "CLAUDE_CODE_ARTIFACT_AUTO_OPEN"))
 	assert.Equal(t, "0", envValue(noConn, "ENABLE_CLAUDEAI_MCP_SERVERS"), "connectors off loads none")
 
-	off := claudeEnv(ClaudeOptions{ClaudeAI: ClaudeAIMode{Connectors: true}})
+	off := claudeEnv(ProcessOptions{ClaudeAI: ClaudeAIMode{Connectors: true}})
 	for _, k := range keys {
 		assert.Equal(t, "inherited", envValue(off, k), "off adds no claude.ai value: %s", k)
 	}
 
-	extra := claudeEnv(ClaudeOptions{ClaudeAI: ClaudeAIMode{On: true}, Env: []string{"CLAUDE_CODE_ARTIFACT=test"}})
-	assert.Equal(t, "test", envValue(extra, "CLAUDE_CODE_ARTIFACT"), "ClaudeOptions.Env comes last")
+	extra := claudeEnv(ProcessOptions{ClaudeAI: ClaudeAIMode{On: true}, Env: []string{"CLAUDE_CODE_ARTIFACT=test"}})
+	assert.Equal(t, "test", envValue(extra, "CLAUDE_CODE_ARTIFACT"), "ProcessOptions.Env comes last")
 }
 
 func TestClaudeAIAvailability(t *testing.T) {
@@ -161,5 +161,5 @@ func TestClaudeAIAvailability_PolicyOff(t *testing.T) {
 // TestClaudeEnv_KeepsTheStartFolder (#2595 final review, codex P1-1): every
 // warm chat child keeps its shell in the start folder after each Bash call.
 func TestClaudeEnv_KeepsTheStartFolder(t *testing.T) {
-	assert.Contains(t, claudeEnv(ClaudeOptions{}), claude.KeepStartFolderEnv)
+	assert.Contains(t, claudeEnv(ProcessOptions{}), claude.KeepStartFolderEnv)
 }

@@ -20,7 +20,6 @@ cmd/ai.go | ident ollama | 1
 cmd/ai.go | import watchtower/internal/harness/ollama | 1
 cmd/ai_session.go | ident ClaudeAI | 1
 cmd/ai_session.go | ident ClaudeAIPrompt | 1
-cmd/ai_session.go | ident ClaudeOptions | 2
 cmd/ai_session.go | ident ClaudePath | 1
 cmd/ai_session.go | ident claude | 1
 cmd/ai_session.go | ident claudeAI | 3
@@ -35,7 +34,6 @@ cmd/ai_session_gate.go | ident ClaudeAIPrompt | 6
 cmd/ai_session_gate.go | ident ClaudeAIPromptOn | 1
 cmd/ai_session_gate.go | ident ClaudeAIPromptOtherProvider | 1
 cmd/ai_session_gate.go | ident ClaudeAIPromptUnavailable | 3
-cmd/ai_session_gate.go | ident ClaudeOptions | 4
 cmd/ai_session_gate.go | ident claudeAI | 1
 cmd/ai_session_gate.go | ident claudeAISetup | 9
 cmd/ai_session_gate.go | ident resolveClaudeAI | 1
@@ -67,7 +65,6 @@ cmd/automations_slack_live.go | ident codexReadTool | 2
 cmd/automations_slack_live.go | ident codexSlackConnector | 1
 cmd/automations_slack_live.go | ident observeCodex | 1
 cmd/automations_slack_live.go | import watchtower/internal/harness/codex | 1
-cmd/chat_workdir.go | ident ClaudeOptions | 2
 cmd/coach.go | ident CodexHome | 1
 cmd/coach.go | ident CodexHomeFromEnv | 1
 cmd/config.go | ident OllamaURL | 1
@@ -438,10 +435,8 @@ internal/chat/attachments.go | ident claudeUserEnvelopeMessage | 3
 internal/chat/attachments.go | ident claudeUserLine | 2
 internal/chat/attachments.go | ident claudeUserMessageLine | 1
 internal/chat/blocks/blocks.go | ident DataAccessRulesWithClaudeAI | 1
-internal/chat/claude_backend.go | ident ClassifyClaudeError | 1
 internal/chat/claude_backend.go | ident ClaudeAI | 8
 internal/chat/claude_backend.go | ident ClaudeAIMode | 1
-internal/chat/claude_backend.go | ident ClaudeOptions | 7
 internal/chat/claude_backend.go | ident ClaudeOptionsForTest | 1
 internal/chat/claude_backend.go | ident ClaudeTranslator | 1
 internal/chat/claude_backend.go | ident NewClaudeBackend | 1
@@ -457,7 +452,6 @@ internal/chat/claude_backend.go | ident claudeUserLine | 1
 internal/chat/claude_backend.go | ident startClaudeProcess | 2
 internal/chat/claude_backend.go | import watchtower/internal/harness/claude | 1
 internal/chat/claude_backend.go | literal "claude" | 2
-internal/chat/claude_translate.go | ident ClassifyClaudeError | 2
 internal/chat/claude_translate.go | ident ClaudeTranslator | 18
 internal/chat/claude_translate.go | ident IsClaudeInternalTool | 1
 internal/chat/claude_translate.go | ident NewClaudeTranslator | 1
@@ -489,7 +483,6 @@ internal/chat/connectors.go | ident claudeAIServerPrefix | 5
 internal/chat/connectors.go | ident claudeBackend | 9
 internal/chat/connectors.go | ident claudeProc | 1
 internal/chat/controlproto.go | ident mcpServerSourceClaudeAI | 2
-internal/chat/failure_code.go | ident ClassifyClaudeError | 1
 internal/chat/listenstub/stub.go | literal "claude" | 1
 internal/chat/prompt.go | ident ClaudeAI | 2
 internal/chat/prompt.go | ident ClaudeAIPrompt | 2
@@ -512,7 +505,6 @@ internal/chat/prompt_sections.go | ident claudeAIConnectorsOn | 2
 internal/chat/prompt_sections.go | ident claudeAIHeader | 4
 internal/chat/prompt_sections.go | ident claudeAIPublishing | 2
 internal/chat/prompt_sections.go | ident otherProviderClaudeAILine | 2
-internal/chat/session.go | ident ClassifyClaudeError | 2
 internal/chatstore/turn.go | ident ClaudeStepPrefix | 1
 internal/chatstore/turn.go | ident CodexStepPrefix | 1
 internal/coach/apply.go | ident CodexHome | 3

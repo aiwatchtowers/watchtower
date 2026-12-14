@@ -43,7 +43,7 @@ const claudeAIPolicyOff = "claude.ai tools are turned off by your organization's
 // environment env (KEY=VALUE entries, the last one of a key wins, as for
 // exec.Cmd.Env) that leaves the CLI on the owner's claude.ai login. env must
 // be the whole environment the child gets — os.Environ() plus
-// ClaudeOptions.Env — or a key inherited from the app's own environment is
+// ProcessOptions.Env — or a key inherited from the app's own environment is
 // missed. When it is off, reason says why, for the prompt and the Settings
 // sidecar. The organization's policy (AllowClaudeAITools, #608) is checked
 // before anything else.

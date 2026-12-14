@@ -232,7 +232,7 @@ type claimedCall struct {
 
 // gate answers one session's can_use_tool requests. Safe for concurrent use:
 // the reader dispatches each request to its own goroutine. Its lifecycle
-// methods accept a nil gate (no ClaudeOptions.Gate) and do nothing.
+// methods accept a nil gate (no ProcessOptions.Gate) and do nothing.
 type gate struct {
 	opts   GateOptions
 	policy connectorpolicy.Policy

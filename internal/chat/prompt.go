@@ -51,7 +51,7 @@ const (
 )
 
 // ClaudeAIPrompt is the prompt side of claude.ai mode. Pick Kind from the same
-// ClaudeAIAvailability answer that sets ClaudeOptions.ClaudeAI (Connectors
+// ClaudeAIAvailability answer that sets ProcessOptions.ClaudeAI (Connectors
 // from the same ClaudeAIMode), so the prompt never promises a tool the
 // session lacks. Anything but None needs the main surface; On also needs
 // tools.

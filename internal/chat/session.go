@@ -238,7 +238,7 @@ func startErrorEvent(err error) Event {
 	if ev, ok := workDirErrorEvent("", err); ok {
 		return ev
 	}
-	code, retry := ClassifyClaudeError(logredact.Full(err))
+	code, retry := ClassifyErrorText(logredact.Full(err))
 	if code == CodeInternal {
 		code = CodeProviderUnavailable
 	}
@@ -262,7 +262,7 @@ func fallbackTerminal(ctx context.Context, turnID string, err error) Event {
 	case err == nil:
 		return errorEvent(turnID, CodeInternal, "the turn ended without a result", true)
 	default:
-		code, retry := ClassifyClaudeError(logredact.Full(err))
+		code, retry := ClassifyErrorText(logredact.Full(err))
 		return errorEvent(turnID, code, logredact.Full(err), retry)
 	}
 }

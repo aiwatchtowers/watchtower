@@ -18,7 +18,7 @@ import (
 )
 
 // fakeCLI is testdata/fake_claude.sh run in process, behind
-// ClaudeOptions.start: the same $FAKE_* environment, the same log files,
+// ProcessOptions.start: the same $FAKE_* environment, the same log files,
 // the same stream-json lines, but its stdio are channel pipes and its
 // "process" a goroutine, so a test runs inside testing/synctest and waits
 // on no wall clock. The shell script stays for the few tests of the
