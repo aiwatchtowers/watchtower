@@ -15,17 +15,16 @@
 
 1. **Workbench install after the devpack seam** — a fresh workbench folder and a repaired one get byte-identical hook settings; a legacy hook line is still recognised. Pinned by the devpack goldens + `TestHookLegacyCommandAliases` (Task 1) and a `-race` devpack run for the lazy table.
 2. **A binary or test without `harness/all`** — devpack panics naming the missing registration, never installs an empty hook set; a second registration (e.g. Codex lifting `HookSpecs`) panics at init; agentlog returns `ErrNoClaudeModule` and leaves the cursor. Pinned by `TestWorkbenchHooks_NoneRegisteredPanics`, `TestWorkbenchHooks_SecondRegistrationPanics` (Task 1), `TestScan_NoClaudeModuleLeavesCursor` (Task 2).
-3. **Provider switch Claude ↔ Codex ↔ Ollama** — transport still builds each provider's generator/querier; a registry provider without a module that builds it is today's `For` panic / `CheckConstructors` failure, never another provider; the REPL with no AIProvider still runs Claude whatever provider is configured. Pinned by `matrix.golden` byte-identical, `TestTransport_ModuleWithoutConstructorsReported`, `TestLLMTRANSPORT01_*` (Task 3), `TestREPL_FallbackStaysClaude` (Task 4).
-4. **Permission prompt while the Claude child dies** — the gate answers deny on a closed writer, the turn ends with the same typed failure. Pinned by `TestGate_ClosedWriterDenies` and the moved backend scenarios (Task 5).
-5. **Raw error text from any chat backend; claude.ai mode without a login seam** — `ClassifyErrorText` (today's `ClassifyClaudeError`, body unchanged) gives the same failure codes; claude.ai mode is off (fail-closed) when no module implements `LoginEnv`. Pinned by the renamed classifier tests and `TestClaudeAIAvailability_NoLoginSeamIsOff` (Task 5).
+3. **Provider switch Claude ↔ Codex ↔ Ollama** — transport still builds each provider's generator/querier; a registry provider without a module that builds it is today's `For` panic / `CheckConstructors` failure, never another provider; the REPL with no AIProvider still runs Claude whatever provider is configured. Pinned by `matrix.golden` byte-identical, `TestTransport_ModuleWithoutConstructorsReported`, `TestLLMTRANSPORT01_*`, `TestREPL_FallbackStaysClaude` (Task 3).
+4. **Permission prompt while the Claude child dies** — the gate answers deny on a closed writer, the turn ends with the same typed failure. Pinned by `TestGate_ClosedWriterDenies` and the moved backend scenarios (Task 4).
+5. **Raw error text from any chat backend; claude.ai mode without a login seam** — `ClassifyErrorText` (today's `ClassifyClaudeError`, body unchanged) gives the same failure codes; claude.ai mode is off (fail-closed) when no module implements `LoginEnv`. Pinned by the renamed classifier tests and `TestClaudeAIAvailability_NoLoginSeamIsOff` (Task 4).
 
 ## Interfaces between tasks
 
-- Task 1 produces `logredact.Body(output []byte) string`, `devpack.WorkbenchHooks` (`HookSpecs() []sessionagent.HookSpec`), `devpack.UseWorkbenchHooks(id harness.ID, h WorkbenchHooks)`, `devpack.WorkbenchAgent() harness.ID`. Tasks 3–5 call `logredact.Body` where moved code called `DescribeOutput`.
+- Task 1 produces `logredact.Body(output []byte) string`, `devpack.WorkbenchHooks` (`HookSpecs() []sessionagent.HookSpec`), `devpack.UseWorkbenchHooks(id harness.ID, h WorkbenchHooks)`, `devpack.WorkbenchAgent() harness.ID`. Tasks 3–4 call `logredact.Body` where moved code called `DescribeOutput`.
 - Task 2 produces `agentlog.ClaudeTranscripts` (`ParseAnalytics(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, error)`) and `agentlog.ErrNoClaudeModule`.
-- Task 3 produces `transport.Constructors` (`NewGenerator(o Options) digest.Generator`, `NewQuerier(o Options) ai.Provider`), exported `Options.Models`/`Model`, and the three modules' implementations (bodies moved verbatim from `transport.go`); in Task 3 Claude's `NewQuerier` still calls `ai.NewClient`; Task 4 moves the client under it.
-- Task 4 produces `claude.Client`, `claude.NewClient` (today's signature) and the `NewQuerier` implementation; Task 5's backend uses them.
-- Task 5 produces `chat.ProcessOptions` (today's `ClaudeOptions`, stays in chat), `chat.ClassifyErrorText`, `chat.LoginEnv` (`LoginOverride(env []string) (kind string, ok bool)`), `claude.NewChatBackend(opts chat.ProcessOptions) chat.Backend`, the chat-side `controlWriter` interface and the optional connector interface on `chat.Backend`.
+- Task 3 produces `transport.Constructors` (`NewGenerator(o Options) digest.Generator`, `NewQuerier(o Options) ai.Provider`), exported `Options.Models`/`Model`, the three modules' implementations (bodies moved verbatim from `transport.go`), `claude.Client`, `claude.NewClient` (today's signature) and the Claude generator; Task 4's backend uses them.
+- Task 4 produces `chat.ProcessOptions` (today's `ClaudeOptions`, stays in chat), `chat.ClassifyErrorText`, `chat.LoginEnv` (`LoginOverride(env []string) (kind string, ok bool)`), `claude.NewChatBackend(opts chat.ProcessOptions) chat.Backend`, the chat-side `controlWriter` interface and the optional connector interface on `chat.Backend`.
 
 ## Global constraints (every task)
 
@@ -68,43 +67,38 @@
 - Move `internal/agentlog/claude.go`, `claude_tools.go` and their tests into `internal/harness/claude/` (file names: `analytics.go`, `analytics_tools.go`, tests alongside). Generic helpers they use stay in agentlog and are exported only if needed, with neutral names.
 - Modify `internal/agentlog/scan.go`: `ClaudeTranscripts` seam + `ErrNoClaudeModule` beside `CodexRollouts`/`ErrNoCodexModule` in `rollout_dialect.go` (or a sibling file); the call at today's `scan.go:478` goes through `harness.Lookup` of the transcript's agent id.
 - Module: implement `ParseAnalytics` on the harness value.
-- Create `internal/agentlog/modules_ext_test.go` (`package agentlog_test`, blank import of `internal/harness/all`) if the scanner's internal tests read Claude transcripts (check whether agentlog's existing Codex external test file already does this; reuse it).
+- `internal/agentlog/register_test.go` (`package agentlog_test`) already blank-imports `internal/harness/claude` and `codex` for the whole test binary: it is this package's external module file (spec "Tests that need a registered module"); keep it, no new file.
 - Modify `docs/inventory/agent-analytics.md` (moved test paths).
 - Tests: `TestScan_NoClaudeModuleLeavesCursor`; moved parser tests unchanged.
 
 - [ ] Step 1: failing seam test; Step 2: move + seam; Step 3: `go test ./internal/agentlog/... ./internal/harness/claude/... ./internal/inventory`; Step 4: shrink + guards; commit `refactor(harness): claude transcript parser moves into the module (#3000)`.
 
-## Task 3: Claude digest generator into the module
+## Task 3: Claude digest generator and CLI client into the module, one construction path in transport
 
 **Depends on:** Task 1.
 
+Spec Tasks 3 and 4 run here as one task: `internal/ai`'s and `internal/digest`'s Claude files import the module today, and the module's constructors need `ai` and `digest`, so moving only one half leaves a `claude ↔ ai` (or `claude ↔ digest`) cycle and no intermediate commit builds. `transport.go`'s constructor map, `repl`'s `ai.NewClient` call and `cmd/transport_wiring.go` name both halves, so they change in the same commit. The task is still a pure move; its commit is large, and the reviewers read it file by file against the list below.
+
 **Files:**
 - Move `internal/digest/generator.go`, `image.go`, `llmusage_record.go` (the Claude parts; anything generic stays in digest) with `generator*_test.go`, `image*_test.go`, `generator_llmusage_test.go`, `generator_files01_test.go` into the module (`generator.go`, `generator_image.go`, `generator_usage.go`).
-- Modify `internal/providers/transport/transport.go`: `Constructors` interface (spec); the `constructors` map goes; `For`/`CheckConstructors` look the pair up on the registered module; `Options.models`/`model` exported. Move the three constructor pairs verbatim: Claude's into `harness/claude` (querier body stays here until Task 4 moves `ai.NewClient` — it calls `ai.NewClient` from the module meanwhile), Codex's into `harness/codex`, Ollama's into `harness/ollama`. Create `internal/providers/transport/modules_ext_test.go` (`package transport_test`, blank import of `internal/harness/all`).
-- Modify `cmd/transport_wiring.go`, `cmd/generator.go` only where they name `digest.NewClaudeGenerator` (cmd/generator.go does not import the module: it goes through transport).
-- Modify test callers: `internal/digest/{fallback,pipeline_extra,image_capable}_test.go`, `internal/transporttest/{adapters,matrix}_test.go`, `internal/automations/*_test.go` — use the module (tests may import it) or a fake.
-- Modify `internal/transporttest/guard_test.go`: add `internal/harness/claude` to `adapterDirs` (decision #129); `docs/inventory/llm-transport.md`, `docs/inventory/files.md`.
-- Tests: `TestTransport_ModuleWithoutConstructorsReported`; `TestLLMTRANSPORT01_*`, `cmd/transport_wiring_test.go`, `matrix.golden` byte-identical.
+- Move the Claude part of `internal/ai/client.go`, `client_streamjson.go`, `llmusage_record.go`, `browser.go`'s `*Client` methods, with `client*_test.go` (incl. `TestBuildMCPConfig_ZeroExternalUnchanged`, pinned by `docs/inventory/quick-connections.md`), `read_folder_test.go`, `browser_test.go`, `files01_test.go`, the Client parts of `builtin_tools_test.go`, into the module (`client.go`, `client_streamjson.go`, `client_usage.go`, …). Generic types stay in ai (spec "Layout").
+- Modify `internal/providers/transport/transport.go`: `Constructors` interface (spec); the `constructors` map goes; `For`/`CheckConstructors` look the pair up on the registered module; `Options.models`/`model` exported. Move the three constructor pairs verbatim: Claude's into `harness/claude` (building `claude.NewClient`/the moved generator), Codex's into `harness/codex`, Ollama's into `harness/ollama`. Create `internal/providers/transport/modules_ext_test.go` (`package transport_test`, blank import of `internal/harness/all`).
+- Modify `internal/repl/repl.go`: the fallback keeps `providers.Allowed("claude")` and Claude; only `ai.NewClient(strong, dbPath, cfg.ClaudePath)` becomes `transport.For("claude").NewQuerier(transport.Options{Config: cfg, DBPath: dbPath})`. Create `internal/repl/modules_ext_test.go` (`package repl_test`, blank import of `internal/harness/all`): without it `transport.For("claude")` panics in repl's tests once `ai` no longer pulls the module in. Test `TestREPL_FallbackStaysClaude` (config `ai.provider: codex`, no AIProvider → a Claude client with the strong Claude model).
+- The other importers of `transport` (`go list` today: `cmd`, `internal/daemon`, `internal/transporttest`) already register the modules in their tests (`cmd/testmain_test.go`, `internal/daemon/daemon_test.go`, `internal/transporttest/registry_test.go` import `harness/all` or the modules); the task re-checks with `go list -f '{{.ImportPath}} {{.Imports}} {{.TestImports}}' ./... | grep providers/transport` and adds a `modules_ext_test.go` to any new one.
+- Modify `cmd/transport_wiring.go` (`ai.NewClient` → `claude.NewClient`, `q.(*ai.Client)` → `*claude.Client`, `digest.NewClaudeGenerator` → the module's), and any `cmd` file that already imports the module and names the client; `cmd/generator.go` goes through transport (it does not import the module).
+- Modify test callers: `internal/digest/{fallback,pipeline_extra,image_capable}_test.go`, `internal/transporttest/{adapters,matrix}_test.go`, `internal/automations/*_test.go`, `cmd/chat_builtin_gate_test.go`, `cmd/chat_child_sandbox_test.go`, `internal/ai/*_test.go` leftovers, `internal/slacklive/step_names_test.go` — use the module (tests may import it) or a fake.
+- Modify `internal/transporttest/guard_test.go`: add `internal/harness/claude` to `adapterDirs` (decision #129); `docs/inventory/llm-transport.md`, `docs/inventory/files.md`, `docs/inventory/quick-connections.md`, `docs/inventory/README.md`.
+- Tests: `TestTransport_ModuleWithoutConstructorsReported`, `TestREPL_FallbackStaysClaude`, `TestBuildMCPConfig_ZeroExternalUnchanged` (moved, unchanged); `TestLLMTRANSPORT01_*`, `cmd/transport_wiring_test.go`, `matrix.golden` byte-identical.
 
-- [ ] Steps: failing seam test → move → `go test ./internal/digest/... ./internal/harness/claude/... ./internal/providers/... ./internal/transporttest/... ./internal/automations/... ./internal/inventory` → shrink + guards → commit `refactor(harness): claude digest generator moves into the module (#3000)`.
+- [ ] Step 1: write `TestTransport_ModuleWithoutConstructorsReported` and `TestREPL_FallbackStaysClaude` → FAIL (undefined).
+- [ ] Step 2: move digest and ai Claude files, transport seam, repl, cmd wiring, test callers in one working-tree change; `go build ./... && go vet ./...`.
+- [ ] Step 3: `go list -deps ./internal/ai ./internal/digest ./internal/providers/transport ./internal/repl | grep harness/claude` prints nothing.
+- [ ] Step 4: `go test ./internal/ai/... ./internal/digest/... ./internal/harness/... ./internal/repl/... ./internal/providers/... ./internal/transporttest/... ./internal/automations/... ./internal/slacklive/... ./internal/daemon/... ./internal/inventory` + `go test ./cmd -run 'LLMTRANSPORT01|Wiring|SessionAgentEntry|ChatBuiltin|ChildSandbox'`.
+- [ ] Step 5: shrink + guards; commit `refactor(harness): claude generator and CLI client move into the module, transport builds every provider through its module (#3000)`.
 
-## Task 4: Claude CLI client into the module
+## Task 4: Claude chat backend, translator, claude.ai mode and connectors into the module
 
 **Depends on:** Task 3.
-
-**Files:**
-- Move the Claude part of `internal/ai/client.go`, `client_streamjson.go`, `llmusage_record.go`, `browser.go`'s `*Client` methods, with `client*_test.go`, `read_folder_test.go`, `browser_test.go`, `files01_test.go`, `builtin_tools_test.go` parts that test the Client, into the module (`client.go`, `client_streamjson.go`, `client_usage.go`, …). Generic types stay in ai (spec "Layout").
-- Modify `internal/harness/claude` (`Constructors.NewQuerier`): build `claude.NewClient` instead of `ai.NewClient`; `transport.go` itself does not change in this task.
-- Modify `internal/repl/repl.go`: the fallback keeps `providers.Allowed("claude")` and Claude; only `ai.NewClient(strong, dbPath, cfg.ClaudePath)` becomes `transport.For("claude").NewQuerier(transport.Options{Config: cfg, DBPath: dbPath})`. Test `TestREPL_FallbackStaysClaude` (config `ai.provider: codex`, no AIProvider → a Claude client with the strong Claude model).
-- Modify `cmd/transport_wiring.go` (`ai.NewClient` → `claude.NewClient`, `q.(*ai.Client)` → `*claude.Client`), `cmd/ai_session*.go` where they name the client.
-- Modify test callers: `cmd/chat_builtin_gate_test.go`, `cmd/chat_child_sandbox_test.go`, `internal/automations/{attempt_zero_usage,budget_cache}_test.go`, `internal/ai/*_test.go` leftovers, `internal/slacklive/step_names_test.go`.
-- Modify `docs/inventory/quick-connections.md`, `README.md`, `files.md`.
-
-- [ ] Steps: failing repl test → move → `go test ./internal/ai/... ./internal/harness/claude/... ./internal/repl/... ./internal/providers/... ./internal/transporttest/... ./internal/automations/... ./internal/slacklive/... ./internal/inventory` + cmd guard run → shrink + guards → commit `refactor(harness): claude CLI client moves into the module (#3000)`.
-
-## Task 5: Claude chat backend, translator, claude.ai mode and connectors into the module
-
-**Depends on:** Task 4.
 
 **Files:**
 - Modify `internal/chat/gate.go`, `stream_gate.go`: the gate writes through `controlWriter` (spec "Chat decoupling") instead of `*claudeProc`; `TestGate_ClosedWriterDenies` in chat.
@@ -122,10 +116,12 @@
 - [ ] Step 3: move backend/translator/claudeai/connectors; `go test ./internal/chat/... ./internal/harness/claude/... ./internal/llmusage/... ./internal/transporttest/... ./internal/inventory` + `go test ./cmd -run 'LLMTRANSPORT01|Wiring|SessionAgentEntry|ChatBuiltin|ChildSandbox'`.
 - [ ] Step 4: shrink + guards; commit `refactor(harness): claude chat backend moves into the module (#3000)`.
 
-## Task 6: full gate and merge
+## Task 5: full gate and merge
 
-**Depends on:** Tasks 1–5.
+**Depends on:** Tasks 1–4.
 
-- [ ] `make test`, `make lint-all`, `bash scripts/leak-check.sh`, `go test ./cmd/... -timeout 30m`, the other `.github/workflows/*.yml` jobs run locally. `make test-swift` runs once although no Swift changed (gate rule); a job that cannot run locally is named.
-- [ ] `docs/features/adding-a-harness.md` and `docs/features/README.md` summary: paths of the moved Claude code.
+(Spec Task numbers: spec 3+4 = plan 3, spec 5 = plan 4.)
+
+- [ ] `make test`, `make lint-all` (if golangci refuses because another session runs it in parallel: `bash scripts/lint-go.sh --allow-parallel-runners ./...`, as the owner's brief allows), `bash scripts/leak-check.sh`, `go test ./cmd/... -timeout 30m`, the other `.github/workflows/*.yml` jobs run locally. `make test-swift` runs once although no Swift changed (gate rule); a job that cannot run locally is named.
+- [ ] `docs/features/adding-a-harness.md` and its `docs/features/README.md` summary: update only the lines that name a moved Claude path or type (CLAUDE.md: a change that overturns a summarised contract updates the summary); `grep -n 'chat/claude_backend\|ai/client.go\|digest/generator.go\|agentlog/claude' docs/features/` decides — nothing to edit if it finds nothing.
 - [ ] Merge into `feature/harness-modules` in the umbrella worktree (`git pull --ff-only`, `git merge --no-ff`, push).
