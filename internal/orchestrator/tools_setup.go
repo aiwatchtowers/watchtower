@@ -188,6 +188,7 @@ var settingTitles = map[string]string{
 	"review_design": "Who approves the design",
 	"review_spec":   "Who approves the spec",
 	"review_plan":   "Who approves the plan",
+	"checkin_every": "Progress report",
 }
 
 // settingLabel is value as the owner reads it; "" is the default's.
@@ -205,6 +206,15 @@ func settingLabel(key, value string) string {
 			return "Watchman, main included"
 		}
 		return value
+	}
+	if key == "checkin_every" {
+		switch value {
+		case "off":
+			return "off"
+		case "1h":
+			return "every hour"
+		}
+		return "every " + strings.TrimSuffix(value, "h") + " h"
 	}
 	switch value {
 	case "me":

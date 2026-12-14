@@ -24,6 +24,7 @@ var WatchmanProjectSettingKeys = map[string][]string{
 	"review_design": {"me", "watchman"},
 	"review_spec":   {"me", "watchman"},
 	"review_plan":   {"me", "watchman"},
+	"checkin_every": {"off", "6h", "4h", "3h", "2h", "1h"},
 }
 
 // WatchmanReviewKeys maps the document type to the setting that says who
@@ -46,12 +47,14 @@ var (
 )
 
 // watchmanProjectSettingDefault is each key's value when its row is missing:
-// auto_merge all (D5) and every review Watchman's (C7), today's behaviour.
+// auto_merge all (D5), every review Watchman's (C7), today's behaviour, and
+// a check-in every 2h (#3048 D1).
 var watchmanProjectSettingDefault = map[string]string{
 	"auto_merge":    "all",
 	"review_design": "watchman",
 	"review_spec":   "watchman",
 	"review_plan":   "watchman",
+	"checkin_every": "2h",
 }
 
 // The pre-fill hints of the setup card (D6; the mockup's copy).
