@@ -232,6 +232,13 @@ package final class EmbeddedChatEngine {
         /// The draft's files an owner turn carries (`--attachment`), taken
         /// from the tray at Send; its chips go once the turn started.
         var attachmentIDs: [Int64] = []
+        /// The retried owner message holds files (#3014 A1): a Retry with no
+        /// text still runs, and the process copies the owner's text and files
+        /// server side (no `--attachment` on the Retry's argv).
+        var retriesFiles = false
+
+        /// Something to send: text, or files a Retry resends.
+        var hasContent: Bool { !promptText.isEmpty || retriesFiles }
 
         var promptText: String {
             let carried = carriedFollowUps.joined(separator: "\n")
@@ -389,11 +396,12 @@ package final class EmbeddedChatEngine {
     /// follow-up waiting since; the owner row is never written twice.
     package func retry() {
         guard canRetry, !isBusy, !turnHeldElsewhere, let last = lastRequest, spec.mayContinue() else { return }
-        let request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
+        var request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
                                   alreadyApplied: appliedBeforeFailure,
                                   retriesReplyID: spec.compose == nil ? nil : retryReplyID)
-        guard !request.promptText.isEmpty else { return }
+        request.retriesFiles = last.retriesFiles || !last.attachmentIDs.isEmpty
+        guard request.hasContent else { return }
         start(request)
     }
 
@@ -417,6 +425,7 @@ package final class EmbeddedChatEngine {
         let owner = messages.dropLast().last { $0.message.isUser }?.message
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner?.text ?? hiddenPrompt, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
+        lastRequest?.retriesFiles = holdsFiles(owner)
         retryReplyID = last.id
         canRetry = true
     }
@@ -483,8 +492,20 @@ package final class EmbeddedChatEngine {
               let owner = messages.last(where: { $0.message.isUser && $0.id < newest.id })?.message else { return }
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
+        lastRequest?.retriesFiles = holdsFiles(owner)
         retryReplyID = newest.id
         canRetry = true
+    }
+
+    /// A stored owner message of files only (no text) whose files a Retry
+    /// resends; read only for an empty text, so a text message costs no read.
+    /// A failed read offers a Retry that cannot send, as before.
+    private func holdsFiles(_ owner: ChatMessageRecord?) -> Bool {
+        guard let owner, owner.text.isEmpty, !spec.filesNeedText else { return false }
+        do { return try store.hasFiles(messageID: owner.id) } catch {
+            log("reading the retried message's files: \(error)")
+            return false
+        }
     }
 
     /// On a composing surface, the CLI's `--expect-reply` rule: a stored

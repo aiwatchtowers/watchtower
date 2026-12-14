@@ -197,6 +197,66 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         XCTAssertEqual(tray.attachments.map(\.id), [31, 32])
     }
 
+    /// A Retry of a message of files only still runs (spec A1): no owner row is written again and argv carries no new
+    /// `--attachment` (the process copies the owner's text and files server side).
+    func testRetryOfAFileOnlyTurnStillSends() async throws {
+        let engine = makeEngine()
+        await attachTwo()
+        XCTAssertTrue(engine.send(""))
+        await engine.finished()
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        let idle = await waitForCondition { !engine.isStreaming }
+        XCTAssertTrue(idle)
+        XCTAssertTrue(engine.canRetry)
+        let before = ai.calls.count
+        engine.retry()
+        await engine.started()
+        XCTAssertEqual(ai.calls.count, before + 1, "the Retry runs")
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertNil(persist.ownerText, "no owner row is written again")
+        XCTAssertEqual(persist.attachmentIDs, [])
+        XCTAssertFalse(WatchtowerAIService.persistArgs(persist).contains("--attachment"))
+        ai.finish()
+        await engine.finished()
+    }
+
+    /// A reopened chat: the stored owner message of files only is retried; one with no text and no files is not.
+    func testStoredRetryOfAFileOnlyMessage() async throws {
+        let conversationID = self.conversationID
+        let owner = try await pool.write { db in
+            let owner = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "user", text: "",
+                                                           turnID: "t1")
+            // A reply with a turn id: one without is a Watchman note, never retried.
+            _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant",
+                                                   text: "", status: "error", turnID: "t1")
+            return owner
+        }
+        let bare = makeEngine()
+        bare.offerRetryOfStoredReply(hiddenPrompt: "")
+        XCTAssertTrue(bare.canRetry)
+        let before = ai.calls.count
+        bare.retry()
+        await bare.finished()
+        XCTAssertEqual(ai.calls.count, before, "no text and no files: nothing to send")
+
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+                VALUES (?, ?, 'plan.png', 'image/png', 2048, 'f', 'x', 0)
+                """, arguments: [conversationID, owner])
+        }
+        let engine = makeEngine()
+        engine.offerRetryOfStoredReply(hiddenPrompt: "")
+        engine.retry()
+        await engine.started()
+        XCTAssertEqual(ai.calls.count, before + 1, "the files are resent")
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertNil(persist.ownerText)
+        XCTAssertFalse(WatchtowerAIService.persistArgs(persist).contains("--attachment"))
+        ai.finish()
+        await engine.finished()
+    }
+
     /// Any other refusal (a provider that cannot take the file): the text comes back and the pills stay.
     func testAnotherRefusalKeepsThePills() async throws {
         let engine = makeEngine()
