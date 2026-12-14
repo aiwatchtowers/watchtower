@@ -44,9 +44,9 @@ type startArgs struct {
 	Agent    string        `json:"agent,omitempty" jsonschema:"claude or codex; empty = the default agent"`
 	Watchman *watchmanArgs `json:"watchman,omitempty" jsonschema:"hand the new session over to the Watchman with this goal"`
 	// ParentSessionID makes the new session that session's sub-session:
-	// the goal chat's only. It must be in the goal's tree; 0 is the tree's
-	// oldest live session, a root first (goalParent). The console refuses it.
-	ParentSessionID int64  `json:"parent_session_id,omitempty" jsonschema:"goal chat only: start it as a sub-session of this session of the goal; empty = under the goal's oldest running session"`
+	// the goal chat's only. It must be in the goal's tree; 0 is the default
+	// parent (goalParent). The console refuses it.
+	ParentSessionID int64  `json:"parent_session_id,omitempty" jsonschema:"Goal chat only: the session to start under. Empty = under the goal's oldest live root; with a target and no live root the start takes no parent; with neither, under the oldest live session."`
 	Reason          string `json:"reason"`
 }
 
