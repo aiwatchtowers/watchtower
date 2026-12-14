@@ -66,6 +66,9 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			_, stop, _ := watchmanStarts(portOf())
 			return stop(ctx, sessionID, launch)
 		},
+		CheckFolder: func(ctx context.Context, wb, folderID int64, sub bool) error {
+			return sessionstart.CheckFolder(ctx, database, wb, folderID, sub) //nolint:wrapcheck // a Refusal naming the folder
+		},
 		Answer: func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error) {
 			// A fresh Answerer per call, with no held store: a line it holds
 			// dies with it, and the tool queues it as a chat message instead.

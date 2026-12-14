@@ -58,6 +58,11 @@ type ToolDeps struct {
 	// watchmanact.ErrRunChanged, nothing stopped.
 	Stop   func(ctx context.Context, sessionID int64, launch uint64) error
 	Answer func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error)
+	// CheckFolder is the start's own folder check (sessionstart.CheckFolder:
+	// on disk, Watchtower installed; sub = with a parent session).
+	// restart_session runs it before its stop, so a start that would be
+	// refused stops nothing. nil = no pre-check; the start still checks.
+	CheckFolder func(ctx context.Context, wb, folderID int64, sub bool) error
 	// HandOver arms a started session (Task 6).
 	HandOver watchmangoal.Deps
 	// WakeLearner, WakeMessages and WakeAutomations nudge the daemon's

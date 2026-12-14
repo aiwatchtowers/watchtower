@@ -43,14 +43,18 @@ type fakeSessions struct {
 	launch   map[int64]uint64            // the host's current launch, when it moved since Run
 	stopErr  error
 	startErr error
-	delivery string // the answer's delivery; "" = as the Answerer said
-	starts   []StartRequest
-	startIns []watchmanact.StartPlace
-	stops    [][2]int64
-	answers  int
-	wakes    int
-	probe    func(where string) // called inside every effect
-	seq      int
+	runErr   error // every Run read fails with it (the host cannot be read)
+	// folderErr is CheckFolder's answer; folderChecks its calls' sub flags.
+	folderErr    error
+	folderChecks []bool
+	delivery     string // the answer's delivery; "" = as the Answerer said
+	starts       []StartRequest
+	startIns     []watchmanact.StartPlace
+	stops        [][2]int64
+	answers      int
+	wakes        int
+	probe        func(where string) // called inside every effect
+	seq          int
 
 	// The hand-over's effects: handOvers counts HandOver calls (its
 	// ArmedRoots), learnerWakes WakeLearner; beforeWrite and inWrite are
@@ -124,6 +128,9 @@ func (f *fakeSessions) deps() ToolDeps {
 		Now:       f.clock(),
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
+			if f.runErr != nil {
+				return askanswer.LiveRun{}, false, f.runErr
+			}
 			r, ok := f.runs[id]
 			return r, ok, nil
 		},
@@ -150,6 +157,11 @@ func (f *fakeSessions) deps() ToolDeps {
 			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
 			f.setParent(id, p.ParentSessionID)
 			return id, nil
+		},
+		CheckFolder: func(_ context.Context, _, _ int64, sub bool) error {
+			f.hit("check_folder")
+			f.folderChecks = append(f.folderChecks, sub)
+			return f.folderErr
 		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")
