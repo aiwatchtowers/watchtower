@@ -18,6 +18,7 @@ Pi (`pi`, npm package `@earendil-works/pi-coding-agent`) is a terminal coding ag
 | D5 | A harness works across all of Watchtower, not only in the workbench. | owner comment #1455 on #2850; core spec D1 |
 | D6 | This spec treats the session agent, analytics, plan limits and the LLM transport as four separate decisions. It follows adding-a-harness.md and adds choosing the harness in Settings and in onboarding. | owner, 2026-12-13, brief of #2998 (conversation) |
 | D7 | An unknown id never falls back. A new harness becomes a fallback peer only through the owner's config edit. Read-compat stays. | core spec P1–P3 (owner-confirmed in its review) |
+| D8 | The Settings and onboarding layout for Pi follows the approved mockup (`docs/design/mockups/harness-pi/`, round 2: six tiles in the two-column grid, no preselected subscription). | ask #2556 (approved by the owner 2026-12-14, no comments) |
 
 **Proposed in this spec, pending owner review** (marked "(PI-P#)" where they appear):
 
