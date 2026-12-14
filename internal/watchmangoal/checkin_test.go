@@ -35,6 +35,19 @@ func readDigest(t *testing.T, d *db.DB, goal int64, limit int) CheckinDigest {
 	return c
 }
 
+// prState writes the PR cache row of ref in the workbench's first folder.
+func prState(t *testing.T, d *db.DB, wb int64, ref, state string, mergedAt time.Time) {
+	t.Helper()
+	db.SeedTestHomeFolders(t, d)
+	merged := ""
+	if !mergedAt.IsZero() {
+		merged = at8601(mergedAt)
+	}
+	exec(t, d, `INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, merged_at, checked_at)
+		VALUES (?, (SELECT id FROM workbench_folders WHERE workbench_id = ? ORDER BY id LIMIT 1), ?, ?, ?, '2026-12-10T12:00:00Z')`,
+		wb, wb, ref, state, merged)
+}
+
 func TestReadCheckinDigest_SinceFilters(t *testing.T) {
 	d, wb := board(t)
 	goal := newTarget(t, d, wb, 0)
@@ -61,9 +74,10 @@ func TestReadCheckinDigest_GoalSubtreeOnly(t *testing.T) {
 	forgetCreation(t, d)
 	for _, id := range []int64{inside, outside} {
 		addHistory(t, d, id, "todo", "done", digestSince.Add(time.Hour))
-		exec(t, d, `UPDATE targets SET pr = '42', updated_at = ? WHERE id = ?`, at8601(digestSince.Add(time.Hour)), id)
+		exec(t, d, `UPDATE targets SET pr = '42' WHERE id = ?`, id)
 		exec(t, d, `INSERT INTO owner_asks (project_id, target_id, kind, title, payload) VALUES (?, ?, 'question', 'Which?', '{}')`, wb, id)
 	}
+	prState(t, d, wb, "pr:42", "merged", digestSince.Add(time.Hour))
 	c := readDigest(t, d, goal, 10)
 	require.Len(t, c.Targets, 1)
 	assert.Equal(t, inside, c.Targets[0].ID)
@@ -131,4 +145,94 @@ func TestCheckinDigest_RenderHeadings(t *testing.T) {
 	for _, h := range []string{"Targets:", "Sessions:", "PRs:", "Asks:", "Decisions:"} {
 		assert.Contains(t, out, h)
 	}
+}
+
+func TestReadCheckinDigest_PRsFromTheCache(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	merged, edited, outside := newTarget(t, d, wb, goal), newTarget(t, d, wb, goal), newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	exec(t, d, `UPDATE targets SET pr = '#41' WHERE id = ?`, merged)
+	exec(t, d, `UPDATE targets SET pr = 'https://example.com/acme/x/pull/42', text = 'renamed', updated_at = ? WHERE id = ?`,
+		at8601(digestSince.Add(time.Hour)), edited)
+	exec(t, d, `UPDATE targets SET pr = '43' WHERE id = ?`, outside)
+	prState(t, d, wb, "pr:41", "merged", digestSince.Add(time.Hour)) // merged, its target not edited
+	prState(t, d, wb, "pr:42", "open", time.Time{})                  // only the target's text changed
+	prState(t, d, wb, "pr:43", "merged", digestSince.Add(time.Hour)) // not under the goal
+
+	c := readDigest(t, d, goal, 10)
+	require.Len(t, c.PRs, 1)
+	assert.Equal(t, merged, c.PRs[0].TargetID)
+	assert.Equal(t, "merged", c.PRs[0].State)
+	assert.Contains(t, c.Render(), "merged")
+}
+
+func TestReadCheckinDigest_BoundarySecondCounts(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	addHistory(t, d, goal, "todo", "done", digestSince)
+	addHistory(t, d, goal, "done", "todo", digestSince.Add(-time.Second))
+	c := readDigest(t, d, goal, 10)
+	require.Len(t, c.Targets, 1)
+	assert.Equal(t, "done", c.Targets[0].To)
+}
+
+func TestReadCheckinDigest_SessionFinishedInTheWindow(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	old := at8601(digestSince.Add(-time.Hour))
+	finished := newSession(t, d, wb, "claude", goal)
+	waiting := newSession(t, d, wb, "claude", goal)
+	quiet := newSession(t, d, wb, "claude", goal)
+	deleting := newSession(t, d, wb, "claude", goal)
+	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ?`, old)
+	exec(t, d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, digestSince.Add(time.Minute).Format("2006-01-02T15:04:05.000Z"), finished)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'approval', agent_state_at = ? WHERE id = ?`, digestSince.Add(2*time.Minute).Format("2006-01-02T15:04:05.000Z"), waiting)
+	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ?, delete_requested_at = ? WHERE id = ?`, at8601(digestSince.Add(time.Hour)), old, deleting)
+
+	c := readDigest(t, d, goal, 10)
+	var ids []int64
+	for _, s := range c.Sessions {
+		ids = append(ids, s.ID)
+	}
+	assert.Equal(t, []int64{waiting, finished}, ids, "newest activity first; a quiet or a deleting session is absent")
+	assert.NotContains(t, ids, quiet)
+}
+
+// A row naming a target of its own belongs to that target's goal, whichever
+// session wrote it; a row without one belongs to its session's goal.
+func TestReadCheckinDigest_DecisionsAndAsksFollowTheirTarget(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	nested := newTarget(t, d, wb, goal)
+	exec(t, d, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'nested', '2026-12-10T08:00:00Z', 'owner_ui')`, nested)
+	forgetCreation(t, d)
+	s := newSession(t, d, wb, "claude", goal)
+	at := at8601(digestSince.Add(time.Hour))
+	exec(t, d, `INSERT INTO session_decisions (workbench_id, session_id, target_id, decided_by, decision, created_at) VALUES (?, ?, ?, 'agent', 'nested one', ?)`, wb, s, nested, at)
+	exec(t, d, `INSERT INTO session_decisions (workbench_id, session_id, decided_by, decision, created_at) VALUES (?, ?, 'agent', 'session one', ?)`, wb, s, at)
+	exec(t, d, `INSERT INTO owner_asks (project_id, session_id, target_id, kind, title, payload) VALUES (?, ?, ?, 'question', 'nested ask', '{}')`, wb, s, nested)
+	exec(t, d, `INSERT INTO owner_asks (project_id, session_id, kind, title, payload) VALUES (?, ?, 'question', 'session ask', '{}')`, wb, s)
+
+	c := readDigest(t, d, goal, 10)
+	assert.Equal(t, []string{"agent: session one"}, c.Decisions)
+	require.Len(t, c.Asks, 1)
+	assert.Equal(t, "session ask", c.Asks[0].Title)
+}
+
+func TestReadCheckinDigest_OnlyTwinDecisionsFromItems(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	s := newSession(t, d, wb, "claude", goal)
+	for _, it := range []struct{ kind, outcome string }{{"ask", "answered"}, {"merge", "merged"}, {"ask", "parked"}} {
+		exec(t, d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, question, choice, created_at, decided_at)
+			VALUES (?, ?, ?, ?, 'session', (SELECT COALESCE(MAX(id), 0) + 1 FROM watchman_items), 'done', ?, ?, 'X', ?, ?)`,
+			wb, s, goal, it.kind, it.outcome, it.kind+" "+it.outcome, at8601(digestSince.Add(time.Hour)), at8601(digestSince.Add(time.Hour)))
+	}
+	c := readDigest(t, d, goal, 10)
+	require.Len(t, c.Decisions, 1)
+	assert.Contains(t, c.Decisions[0], "ask answered")
 }
