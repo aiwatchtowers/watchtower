@@ -24,7 +24,8 @@ private let welcomeTourLog = Logger(subsystem: Constants.bundleID, category: "we
 /// page is ready the web view takes the keyboard through `keyboard`, so Esc
 /// and the arrow keys reach the page without a click. While not
 /// `interactive` (hidden, before ready) the page takes no click, scroll,
-/// mouse movement or cursor change (`WelcomeTourPageWebView`).
+/// mouse movement, cursor change or keyboard (`WelcomeTourPageWebView`);
+/// its `ready` makes it interactive before it takes the keyboard.
 struct WelcomeTourWebView: NSViewRepresentable {
     let data: WelcomeTourInjected
     let mode: WelcomeTourMode
@@ -199,6 +200,9 @@ struct WelcomeTourWebView: NSViewRepresentable {
             case .ready:
                 shown = .explore
                 if requested != .explore { setPageMode(requested) }
+                // Interactive before the take: an inert page refuses the
+                // keyboard. The screen's next update agrees (phase ready).
+                (webView as? WelcomeTourPageWebView)?.inert = false
                 if let webView, let window = webView.window { keyboard?.take(in: window, for: webView) }
             case let .mode(mode):
                 shown = mode
@@ -270,10 +274,24 @@ struct WelcomeTourWebView: NSViewRepresentable {
 /// The tour's web view, which can go inert: hidden under the slow fallback
 /// the page still loads, but SwiftUI's opacity and hit-testing do not stop
 /// WebKit's own tracking areas, so mouse movement would still reach the
-/// page (hover states, cursor changes) through the fallback.
+/// page (hover states, cursor changes) through the fallback, nor keep Tab
+/// from landing in it.
 final class WelcomeTourPageWebView: WKWebView {
-    /// No click, scroll, mouse movement or cursor update reaches the page.
+    /// No click, scroll, mouse movement, cursor update or keyboard reaches
+    /// the page; it is out of the key-view loop.
     var inert = false
+
+    override var acceptsFirstResponder: Bool {
+        inert ? false : super.acceptsFirstResponder
+    }
+
+    override var canBecomeKeyView: Bool {
+        inert ? false : super.canBecomeKeyView
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        inert ? false : super.becomeFirstResponder()
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         inert ? nil : super.hitTest(point)

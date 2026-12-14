@@ -124,22 +124,17 @@ final class WelcomeTourKeyboardTests: XCTestCase {
         override func keyDown(with event: NSEvent) { keys.append(event.keyCode) }
     }
 
-    /// Tab and Shift-Tab do not walk the keyboard out of the holder (into
-    /// the page hidden under a slow fallback, or onto the main screen): the
-    /// holder keeps them from the window's key-view loop while it holds.
-    func testTabStaysWithTheHolder() throws {
+    /// Tab and Shift-Tab go on up the chain to the window's key-view loop,
+    /// so with Full Keyboard Access the fallback's Start stays reachable.
+    /// (The loop itself does not move in a window that is never ordered in,
+    /// so the inert page's refusal is pinned in `testAnInertPageTakesNoKeyboard`.)
+    func testTabPassesThroughTheHolder() throws {
         let (window, _, holder, _) = makeWindow()
         let recorder = KeyRecorder()
         holder.nextResponder = recorder
         holder.keyDown(with: try tab(window))
         holder.keyDown(with: try tab(window, shift: true))
-        XCTAssertEqual(recorder.keys, [], "Tab left the holder")
-
-        // Control: once the page is ready the holder no longer holds, and
-        // Tab goes on up the chain as usual.
-        holder.holds = false
-        holder.keyDown(with: try tab(window))
-        XCTAssertEqual(recorder.keys, [48])
+        XCTAssertEqual(recorder.keys, [48, 48])
     }
 
     // MARK: - The screen over a slow page
@@ -198,6 +193,27 @@ final class WelcomeTourKeyboardTests: XCTestCase {
         XCTAssertNil(webView.hitTest(NSPoint(x: 50, y: 50)))
         webView.inert = false
         XCTAssertNotNil(webView.hitTest(NSPoint(x: 50, y: 50)), "control: a ready page takes the click")
+    }
+
+    /// The page hidden under a slow fallback cannot take the keyboard, by a
+    /// click, by Tab or by anyone's `makeFirstResponder`; once ready it can.
+    func testAnInertPageTakesNoKeyboard() {
+        let (window, _, _, _) = makeWindow()
+        let webView = WelcomeTourPageWebView(frame: NSRect(x: 200, y: 0, width: 100, height: 100),
+                                             configuration: WKWebViewConfiguration())
+        window.contentView?.addSubview(webView)
+        webView.inert = true
+        XCTAssertFalse(webView.acceptsFirstResponder)
+        XCTAssertFalse(webView.canBecomeKeyView, "out of the key-view loop")
+        // AppKit answers true even when the view refuses: the window takes
+        // the keyboard instead, so check where it landed.
+        window.makeFirstResponder(webView)
+        XCTAssertFalse(window.firstResponder === webView)
+
+        webView.inert = false
+        XCTAssertTrue(webView.acceptsFirstResponder, "control: a ready page takes the keyboard")
+        window.makeFirstResponder(webView)
+        XCTAssertTrue(window.firstResponder === webView)
     }
 
     private static func first<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
