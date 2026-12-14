@@ -19,6 +19,29 @@ import (
 	"watchtower/internal/workbenchfolders"
 )
 
+// maxLineCause bounds the error text a result line carries.
+const maxLineCause = 120
+
+// lineCause is err as a result line may carry it: the line reaches the phone,
+// so an absolute path in an OS or git error ("open /Users/x/…: no such
+// file") becomes "<path>" and the text is clipped.
+func lineCause(err error) string {
+	words := strings.Fields(err.Error())
+	for i, w := range words {
+		if strings.HasPrefix(strings.TrimLeft(w, `("'`), "/") {
+			words[i] = "<path>"
+			if strings.HasSuffix(w, ":") {
+				words[i] += ":"
+			}
+		}
+	}
+	out := strings.Join(words, " ")
+	if r := []rune(out); len(r) > maxLineCause {
+		out = string(r[:maxLineCause-1]) + "…"
+	}
+	return out
+}
+
 // sessionResult is what a session write returns: Line, the feed's sentence;
 // SessionID, the session it started (the feed's Open #N link) or acted on.
 type sessionResult struct {
@@ -166,7 +189,7 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	// says why.
 	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, &merge)
 	if err != nil {
-		out.Line = fmt.Sprintf("#%d started, not handed over: %v", res.SessionID, err)
+		out.Line = fmt.Sprintf("#%d started, not handed over: %s", res.SessionID, lineCause(err))
 		return out, nil
 	}
 	out.Line = fmt.Sprintf("Started session #%d and handed it over to the Watchman", res.SessionID) + line
@@ -503,7 +526,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	// The new session runs; a hand-over that fails leaves the worktree with
 	// the stopped one (as before the restart) and says so.
 	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
-		out.Line += fmt.Sprintf("; its worktree stays with #%d: %v", a.SessionID, err)
+		out.Line += fmt.Sprintf("; its worktree stays with #%d: %s", a.SessionID, lineCause(err))
 	}
 	return out, nil
 }
@@ -741,7 +764,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
 		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
 		if err != nil {
-			out.Line += fmt.Sprintf("; the line for #%d was not queued: %v", to, err)
+			out.Line += fmt.Sprintf("; the line for #%d was not queued: %s", to, lineCause(err))
 			return out, nil
 		}
 		out.MessageID, out.SessionID = id, to

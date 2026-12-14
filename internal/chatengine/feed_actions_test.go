@@ -224,3 +224,17 @@ func TestChatengine_FeedActionClipsALongPrevious(t *testing.T) {
 	assert.NotContains(t, got, `{`, "text, not cut JSON")
 	assert.True(t, strings.HasPrefix(got, "éé"))
 }
+
+// TestChatengine_ApprovalPartCarriesTheRowsSurface: the phone names the retry
+// note by the part's surface; an empty one is left out (an older client).
+func TestChatengine_ApprovalPartCarriesTheRowsSurface(t *testing.T) {
+	for _, surface := range []string{"watchman", "orchestrator"} {
+		a := feedActionRow(t, "message_session", surface, 0, "", `{}`, `{}`)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(approvalPart(a).Payload, &payload))
+		assert.Equal(t, surface, payload["surface"])
+	}
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(approvalPart(FeedAction{ID: 1, Tool: "x"}).Payload, &payload))
+	assert.NotContains(t, payload, "surface")
+}

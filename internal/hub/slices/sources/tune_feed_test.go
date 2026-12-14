@@ -504,7 +504,8 @@ func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
 // surface carries none (#2986).
 func TestTuneFeed_GoalChatProposalCarriesItsLine(t *testing.T) {
 	r := newTuneRig(t)
-	conv := r.seed.conversation("7")
+	conv := execID(t, r.seed.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
 	r.seed.turn(conv, "hub-a", "Close it", "Closed", "complete")
 	row := func(tool, surface, status, result string) int64 {
 		return execID(t, r.seed.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
@@ -521,6 +522,9 @@ func TestTuneFeed_GoalChatProposalCarriesItsLine(t *testing.T) {
 	}
 	want := map[int64]string{closed: "Closed #12: worktree removed", pending: "", other: "", wrongSurface: ""}
 	for id, line := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("proposal %d is missing from the feed", id)
+		}
 		if got[id] != line {
 			t.Errorf("proposal %d line = %q, want %q", id, got[id], line)
 		}
