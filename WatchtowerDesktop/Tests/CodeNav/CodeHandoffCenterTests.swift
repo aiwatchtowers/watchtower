@@ -557,6 +557,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
 
         XCTAssertTrue(sent)
+        await handoff.newSessionStart?.value
         let launch = try XCTUnwrap(processes.first?.launches.first)
         XCTAssertEqual(launch.environment.last, "\(TerminalLaunch.firstPromptEnv)=\(text)")
         XCTAssertFalse(launch.args.joined().contains("why save"))
@@ -579,6 +580,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         let sent = await handoff.send(to: .newSession(unknown), workbenchID: project.id)
 
         XCTAssertFalse(sent)
+        XCTAssertNil(handoff.newSessionStart, "nothing starts")
         XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
         XCTAssertEqual(handoff.errors[project.id], AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
         XCTAssertTrue(processes.isEmpty)
@@ -591,17 +593,45 @@ final class CodeHandoffCenterTests: XCTestCase {
     func testANewSessionThePolicyRefusesKeepsTheSheetWithTheRefusal() async throws {
         let (handoff, vm, project) = try await makeHandoffFixture()
         let policy = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        let refusal = try XCTUnwrap(ConnectionTest.policyRefusal(provider: "codex", policy: policy),
+                                    "the fixture policy refuses codex")
         vm.managedPolicy = { policy }
         handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
 
         let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
 
         XCTAssertFalse(sent)
+        XCTAssertNil(handoff.newSessionStart, "nothing starts")
         XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
-        XCTAssertEqual(handoff.errors[project.id], ConnectionTest.policyRefusal(provider: "codex", policy: policy))
-        XCTAssertNotNil(handoff.errors[project.id])
+        XCTAssertEqual(handoff.errors[project.id], refusal)
         XCTAssertTrue(processes.isEmpty)
         XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
+    /// An accepted new session closes the sheet at once: the start (up to
+    /// Go's whole start wait) runs after it, never behind a modal sheet; its
+    /// later failures show in the session's own pane (#2850).
+    func testAnAcceptedNewSessionClosesTheSheetBeforeTheStartCompletes() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        vm.setLayout(filesAlone, projectID: project.id)
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        // Another start of this workbench holds the placement lock: this start
+        // cannot finish while the test checks.
+        let held = await PlacementLock.acquire(
+            path: GoSessionStartContract.lockPath(databasePath: pool.path, workbenchID: project.id), waitingUpTo: .zero)
+        let lock = try XCTUnwrap(held)
+
+        let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
+
+        XCTAssertTrue(sent)
+        XCTAssertNil(handoff.requests[project.id], "the sheet closed")
+        XCTAssertNil(handoff.errors[project.id])
+        XCTAssertTrue(processes.isEmpty, "the start has not completed")
+        let start = try XCTUnwrap(handoff.newSessionStart)
+        lock.release()
+        await start.value
+        XCTAssertEqual(processes.count, 1, "one start")
+        XCTAssertEqual(vm.terminalSessions[project.id]?.count, 1, "one session row")
     }
 
     /// A session waiting on a permission prompt is never sent a Return —
@@ -679,6 +709,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
         let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
         XCTAssertTrue(sent)
+        await handoff.newSessionStart?.value
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: project.id) }
         XCTAssertEqual(rows.filter { $0.kind == .codex }.count, 2, "the hand-off started a Codex session")
     }

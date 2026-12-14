@@ -50,6 +50,9 @@ final class CodeHandoffCenter {
     private(set) var requests: [Int64: CodeHandoffRequest] = [:]
     /// Per workbench: why the last Send did not go (shown in the sheet).
     private(set) var errors: [Int64: String] = [:]
+    /// The last new session the sheet started, running after the sheet
+    /// closed (tests await it).
+    @ObservationIgnored private(set) var newSessionStart: Task<Void, Never>?
     @ObservationIgnored weak var workbenches: WorkbenchesViewModel?
     @ObservationIgnored weak var terminalCenter: TerminalCenter?
     @ObservationIgnored var dbPool: DatabasePool?
@@ -170,23 +173,25 @@ final class CodeHandoffCenter {
             finish(request)
             await vm.open(session, placement: .beside(.files))
         case let .newSession(agent):
-            // The request closes only when the start produced a session: a
-            // refused start (an agent no registry row has, spec P1; one the
-            // organization's policy forbids, #608) keeps the sheet with the
-            // start's reported refusal, never closed as sent.
-            let started = await vm.startNewSession(
-                project: request.project, title: TerminalSessionNaming.provisional(now: now()),
-                prompt: request.text, placement: .beside(.files), agent: agent,
-                // The folder of the FILES root the question was asked in.
-                folder: vm.startFolder(.filesRoot(vm.activeCodeRoot(project: request.project)),
-                                       bench: vm.benchFolders[request.project.id]))
-            guard started != nil else {
-                if requests[workbenchID]?.id == request.id {
-                    errors[workbenchID] = vm.sessionActionErrors[request.project.id] ?? "The session did not start."
-                }
+            // A start refused before anything is written (an agent no
+            // registry row has, spec P1; one the organization's policy
+            // forbids, #608) keeps the sheet with the refusal, never closed
+            // as sent. Else the sheet closes at once and the start (up to
+            // Go's whole start wait) runs behind it: its later failures show
+            // in the session's own pane, never behind a modal sheet.
+            if let refusal = vm.newSessionRefusal(agent: agent) {
+                errors[workbenchID] = refusal
                 return false
             }
             finish(request)
+            let title = TerminalSessionNaming.provisional(now: now())
+            // The folder of the FILES root the question was asked in.
+            let folder = vm.startFolder(.filesRoot(vm.activeCodeRoot(project: request.project)),
+                                        bench: vm.benchFolders[request.project.id])
+            newSessionStart = Task {
+                await vm.startNewSession(project: request.project, title: title, prompt: request.text,
+                                         placement: .beside(.files), agent: agent, folder: folder)
+            }
         }
         return true
     }

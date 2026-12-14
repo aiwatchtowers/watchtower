@@ -1109,6 +1109,17 @@ extension WorkbenchesViewModel {
     /// and the bench folder it starts in (Go's start only, `startInGo`).
     typealias SessionPlacing = (project: Workbench, choice: WorktreeChoice, targetText: String?, folder: StartFolder)
 
+    /// Why a new session of `agent` is refused before anything is written,
+    /// nil when it may start. An agent no registry row has (an unknown
+    /// `workbench.default_agent`) is refused by name before the policy reads
+    /// it: never run as another (spec P1); then an agent the organization's
+    /// policy forbids (#608). `createAndActivate` checks every start with it;
+    /// the hand-off sheet asks it before it closes.
+    func newSessionRefusal(agent: AgentKind) -> String? {
+        guard agent.isKnown else { return AgentChoicePresentation.unknownDefaultAgentRefusal(agent) }
+        return ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy())
+    }
+
     /// The created row, or nil when it could not be written (the error is
     /// reported already).
     @discardableResult
@@ -1152,15 +1163,8 @@ extension WorkbenchesViewModel {
         // phone, drift Fix, an automation's session()): an agent the
         // organization's policy forbids (#608) is never started — nor counts
         // as a start, so the start in flight stays the latest (#1190).
-        // An agent no registry row has (an unknown `workbench.default_agent`)
-        // is refused by name before the policy reads it: never run as another.
-        if case let .agent(agent) = new.kind, !agent.isKnown {
-            let refusal = AgentChoicePresentation.unknownDefaultAgentRefusal(agent)
-            reportStartError(refusal, projectID: new.projectID, ticket: ticket)
-            throw TargetStartError.failed(refusal)
-        }
-        if let agent = new.kind.agent,
-           let refusal = ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy()) {
+        // `case .agent`, not `kind.agent`: that one hides an unknown agent.
+        if case let .agent(agent) = new.kind, let refusal = newSessionRefusal(agent: agent) {
             reportStartError(refusal, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(refusal)
         }
