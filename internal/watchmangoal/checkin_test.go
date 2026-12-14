@@ -2,6 +2,7 @@ package watchmangoal
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -235,4 +236,52 @@ func TestReadCheckinDigest_OnlyTwinDecisionsFromItems(t *testing.T) {
 	c := readDigest(t, d, goal, 10)
 	require.Len(t, c.Decisions, 1)
 	assert.Contains(t, c.Decisions[0], "ask answered")
+}
+
+// Two folders of one workbench may both have a PR #42: the merge of the one
+// is not the other's.
+func TestReadCheckinDigest_PRsOfTheTargetsOwnFolder(t *testing.T) {
+	d, wb := board(t)
+	db.SeedTestHomeFolders(t, d)
+	exec(t, d, `INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	var home, other int64
+	require.NoError(t, d.QueryRow(`SELECT MIN(id), MAX(id) FROM workbench_folders WHERE workbench_id = ?`, wb).Scan(&home, &other))
+	goal := newTarget(t, d, wb, 0)
+	inHome, inOther := newTarget(t, d, wb, goal), newTarget(t, d, wb, goal)
+	forgetCreation(t, d)
+	exec(t, d, `UPDATE targets SET pr = '42' WHERE id = ?`, inHome)
+	exec(t, d, `UPDATE targets SET pr = '42', workbench_folder_id = ? WHERE id = ?`, other, inOther)
+	// Only the other folder's #42 merged.
+	exec(t, d, `INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, merged_at, checked_at) VALUES (?, ?, 'pr:42', 'merged', ?, ?)`,
+		wb, other, at8601(digestSince.Add(time.Hour)), at8601(digestSince.Add(time.Hour)))
+	exec(t, d, `INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, checked_at) VALUES (?, ?, 'pr:42', 'open', ?)`,
+		wb, home, at8601(digestSince.Add(time.Hour)))
+
+	c := readDigest(t, d, goal, 10)
+	require.Len(t, c.PRs, 1)
+	assert.Equal(t, inOther, c.PRs[0].TargetID)
+}
+
+func TestReadCheckinDigest_SessionOnlyAskNamesItsSession(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	s := newSession(t, d, wb, "claude", goal)
+	exec(t, d, `INSERT INTO owner_asks (project_id, session_id, kind, title, payload) VALUES (?, ?, 'question', 'session ask', '{}')`, wb, s)
+	out := readDigest(t, d, goal, 10).Render()
+	assert.Contains(t, out, fmt.Sprintf("session #%d", s))
+	assert.NotContains(t, out, "target #0")
+}
+
+func TestReadCheckinDigest_SessionsOrderBelowTheSecond(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	first, second := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", goal)
+	base := digestSince.Add(time.Minute).Format("2006-01-02T15:04:05")
+	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, base+".200Z", first)
+	exec(t, d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, base+".900Z", second)
+	c := readDigest(t, d, goal, 10)
+	require.Len(t, c.Sessions, 2)
+	assert.Equal(t, second, c.Sessions[0].ID)
 }

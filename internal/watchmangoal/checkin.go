@@ -3,7 +3,6 @@ package watchmangoal
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -49,11 +48,12 @@ type DigestPR struct {
 // DigestAsk is an owner ask on a target under the goal: open, or answered
 // (or filed) since the digest's start.
 type DigestAsk struct {
-	ID       int64
-	Title    string
-	Status   string
-	TargetID int64
-	Answer   string // the answer as the agent reads it; "" while open
+	ID        int64
+	Title     string
+	Status    string
+	TargetID  int64 // 0 = an ask of a session under the goal, without a target
+	SessionID int64
+	Answer    string // the answer as the agent reads it; "" while open
 }
 
 // CheckinDigest is what a check-in turn reads about its goal: facts since
@@ -163,12 +163,15 @@ func digestTargets(ctx context.Context, tx *sql.Tx, goalID int64, since string, 
 // last_active_at), each cut to seconds.
 const sessionActivity = `max(substr(last_active_at, 1, 19), COALESCE(substr(finished_at, 1, 19), ''), COALESCE(substr(agent_state_at, 1, 19), ''))`
 
+// sessionActivityFull is the same moment with its fraction, for ordering.
+const sessionActivityFull = `max(last_active_at, COALESCE(finished_at, ''), COALESCE(agent_state_at, ''))`
+
 func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestSession, more int, err error) {
 	more, err = digestRows(ctx, tx, "sessions", ` SELECT id, title, target_id, COALESCE(agent_state, ''), finished_at IS NOT NULL,
 			finish_summary, `+sessionActivity+` AS act
 		FROM terminal_sessions
 		WHERE target_id IN (SELECT id FROM own) AND `+db.NotDeletingSQL+` AND `+sessionActivity+` >= ?2
-		ORDER BY act DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
+		ORDER BY `+sessionActivityFull+` DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
 		var x DigestSession
 		var at string
 		if err := r.Scan(&x.ID, &x.Title, &x.TargetID, &x.State, &x.Finished, &x.Summary, &at); err != nil {
@@ -182,28 +185,34 @@ func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string,
 }
 
 // digestPRs lists the pull requests of the goal's targets that merged since.
-// The target's pr value keys the workbench_pr_states row (db.PRCacheRef), the
-// only place a PR's own change is stamped, so an edit of the target alone
-// does not make its PR news.
+// The target's pr value keys the workbench_pr_states row (db.PRCacheRef) of
+// the target's own folder (the home folder when it has none): two folders may
+// both have a PR of one number. The cache is the only place a PR's own change
+// is stamped, so an edit of the target alone does not make its PR news.
 func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestPR, more int, err error) {
-	all, projects, err := goalPRTargets(ctx, tx, goalID)
+	targets, err := goalPRTargets(ctx, tx, goalID)
+	if err != nil || len(targets) == 0 {
+		return nil, 0, err
+	}
+	workbench := targets[0].project
+	home, err := db.HomeFolderIDOn(ctx, tx, workbench)
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading the digest's PRs: %w", err)
+	}
+	merged, err := mergedSince(ctx, tx, workbench, since)
 	if err != nil {
 		return nil, 0, err
 	}
-	for _, x := range all {
-		ref, _ := db.PRCacheRef(x.PR)
-		var state, merged string
-		err := tx.QueryRowContext(ctx, `SELECT state, substr(merged_at, 1, 19) FROM workbench_pr_states
-			WHERE project_id = ? AND ref = ? AND merged_at != '' AND substr(merged_at, 1, 19) >= ?
-			ORDER BY merged_at DESC LIMIT 1`, projects[x.TargetID], ref, since).Scan(&state, &merged)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+	for _, t := range targets {
+		folder := t.folder
+		if folder == 0 {
+			folder = home
 		}
-		if err != nil {
-			return nil, 0, fmt.Errorf("reading the digest's PRs: %w", err)
+		ref, _ := db.PRCacheRef(t.pr.PR)
+		if m, ok := merged[mergeKey{folder, ref}]; ok {
+			t.pr.State, t.pr.MergedAt = m.state, m.at
+			out = append(out, t.pr)
 		}
-		x.State, x.MergedAt = state, parseStamp(merged)
-		out = append(out, x)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].MergedAt.After(out[j].MergedAt) })
 	if len(out) > limit {
@@ -212,39 +221,79 @@ func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limi
 	return out, more, nil
 }
 
-// goalPRTargets reads the goal's targets that carry a pr value, with the
-// project each one lives on.
-func goalPRTargets(ctx context.Context, tx *sql.Tx, goalID int64) (all []DigestPR, projects map[int64]int64, err error) {
-	rows, err := tx.QueryContext(ctx, db.WatchmanGoalOwnCTE+` SELECT id, text, pr, status, project_id FROM targets
-		WHERE id IN (SELECT id FROM own) AND pr != '' AND project_id IS NOT NULL ORDER BY id`, goalID)
+type mergeKey struct {
+	folder int64
+	ref    string
+}
+
+type prMerge struct {
+	state string
+	at    time.Time
+}
+
+// mergedSince is the PR cache rows of workbench that merged at or after
+// since, by folder and ref.
+func mergedSince(ctx context.Context, tx *sql.Tx, workbench int64, since string) (map[mergeKey]prMerge, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT workbench_folder_id, ref, state, substr(merged_at, 1, 19) FROM workbench_pr_states
+		WHERE project_id = ? AND merged_at != '' AND substr(merged_at, 1, 19) >= ?`, workbench, since)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reading the digest's PRs: %w", err)
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	projects = map[int64]int64{}
+	out := map[mergeKey]prMerge{}
 	for rows.Next() {
-		var x DigestPR
-		var project int64
-		if err := rows.Scan(&x.TargetID, &x.Text, &x.PR, &x.Status, &project); err != nil {
-			return nil, nil, fmt.Errorf("reading the digest's PRs: %w", err)
+		var k mergeKey
+		var m prMerge
+		var at string
+		if err := rows.Scan(&k.folder, &k.ref, &m.state, &at); err != nil {
+			return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 		}
-		projects[x.TargetID] = project
+		m.at = parseStamp(at)
+		out[k] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
+	}
+	return out, nil
+}
+
+// prTarget is a goal target with a pr value, and where its repository is.
+type prTarget struct {
+	pr      DigestPR
+	project int64
+	folder  int64 // 0 = the home folder
+}
+
+// goalPRTargets reads the goal's targets that carry a pr value.
+func goalPRTargets(ctx context.Context, tx *sql.Tx, goalID int64) ([]prTarget, error) {
+	rows, err := tx.QueryContext(ctx, db.WatchmanGoalOwnCTE+` SELECT id, text, pr, status, project_id, COALESCE(workbench_folder_id, 0) FROM targets
+		WHERE id IN (SELECT id FROM own) AND pr != '' AND project_id IS NOT NULL ORDER BY id`, goalID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var all []prTarget
+	for rows.Next() {
+		var x prTarget
+		if err := rows.Scan(&x.pr.TargetID, &x.pr.Text, &x.pr.PR, &x.pr.Status, &x.project, &x.folder); err != nil {
+			return nil, fmt.Errorf("reading the digest's PRs: %w", err)
+		}
 		all = append(all, x)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("reading the digest's PRs: %w", err)
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 	}
-	return all, projects, nil
+	return all, nil
 }
 
 func digestAsks(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestAsk, more int, err error) {
-	more, err = digestRows(ctx, tx, "asks", ` , `+sessCTE+` SELECT id, title, status, COALESCE(target_id, 0), kind, payload, answer FROM owner_asks
+	more, err = digestRows(ctx, tx, "asks", ` , `+sessCTE+` SELECT id, title, status, COALESCE(target_id, 0), COALESCE(session_id, 0), kind, payload, answer FROM owner_asks
 		WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND status != 'withdrawn'
 			AND (status = 'open' OR substr(created_at, 1, 19) >= ?2 OR substr(answered_at, 1, 19) >= ?2)
 		ORDER BY COALESCE(NULLIF(answered_at, ''), created_at) DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
 		var x DigestAsk
 		var kind, payload, answer string
-		if err := r.Scan(&x.ID, &x.Title, &x.Status, &x.TargetID, &kind, &payload, &answer); err != nil {
+		if err := r.Scan(&x.ID, &x.Title, &x.Status, &x.TargetID, &x.SessionID, &kind, &payload, &answer); err != nil {
 			return err
 		}
 		if answer != "" {
@@ -331,7 +380,11 @@ func (c CheckinDigest) Render() string {
 	section("PRs:", lines, c.MorePRs)
 	lines = nil
 	for _, a := range c.Asks {
-		l := fmt.Sprintf("#%d %s (%s, target #%d)", a.ID, oneLine(a.Title), a.Status, a.TargetID)
+		where := fmt.Sprintf("target #%d", a.TargetID)
+		if a.TargetID == 0 {
+			where = fmt.Sprintf("session #%d", a.SessionID)
+		}
+		l := fmt.Sprintf("#%d %s (%s, %s)", a.ID, oneLine(a.Title), a.Status, where)
 		if a.Answer != "" {
 			l += ": " + oneLine(a.Answer)
 		}
