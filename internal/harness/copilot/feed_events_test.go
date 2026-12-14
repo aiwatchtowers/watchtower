@@ -319,6 +319,35 @@ func TestCopilotPuller(t *testing.T) {
 	assert.True(t, turn.Aborted)
 }
 
+// TestCopilotLastTurnOversizedLastRecord: a last record longer than the
+// line limit is skipped undecoded, at every window size: the transcript is
+// not undecodable, and the abort before it is still read.
+func TestCopilotLastTurnOversizedLastRecord(t *testing.T) {
+	b := sessionFixture(t)
+	limit := 0
+	for _, l := range bytes.Split(b, []byte{'\n'}) {
+		limit = max(limit, len(l))
+	}
+	orig := maxTurnLine
+	maxTurnLine = limit
+	t.Cleanup(func() { maxTurnLine = orig })
+
+	big := `{"type":"session.usage_checkpoint","data":{"pad":"` + strings.Repeat("x", limit) +
+		`"},"id":"00000000-0000-4000-8000-000000000030","timestamp":"2026-01-01T00:00:30.000Z"}` + "\n"
+	in := append(append([]byte{}, b...), big...)
+	want := sessionfeed.Turn{Aborted: true, At: time.Date(2026, 1, 1, 0, 0, 15, 0, time.UTC)}
+	for _, window := range []int64{1, 7, 64, 300, int64(limit), int64(limit) + 1, 4 << 10, turnWindowBytes} {
+		turn, err := lastTurn(bytes.NewReader(in), int64(len(in)), window)
+		require.NoError(t, err)
+		require.Equal(t, want, turn, "window %d", window)
+	}
+	// The oversized record half written after it: still not read.
+	partial := append(append([]byte{}, in...), big[:len(big)/2]...)
+	turn, err := lastTurn(bytes.NewReader(partial), int64(len(partial)), 64)
+	require.NoError(t, err)
+	assert.Equal(t, want, turn)
+}
+
 // TestCopilotLocateEvents: the stored path wins when it is the session's
 // events.jsonl; else the file under home's session-state; never a path out
 // of it, nor an id that is no session id.

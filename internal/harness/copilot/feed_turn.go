@@ -53,55 +53,92 @@ func LastTurn(path string) (sessionfeed.Turn, error) {
 	return turn, nil
 }
 
+// maxTurnLine is the longest line lastTurn reads; a longer one is skipped
+// undecoded, as parseEvents skips it. A variable so tests need no
+// MaxLineBytes-sized record.
+var maxTurnLine = sessionfeed.MaxLineBytes
+
 // lastTurn is LastTurn over the first size bytes of r, read window bytes at
-// a time from the end.
+// a time from the end. A line spanning windows is kept as copies of its
+// parts and joined once, when its start is found, so the copying grows
+// with the line, not with the windows it spans.
 func lastTurn(r io.ReaderAt, size, window int64) (sessionfeed.Turn, error) {
 	var turn sessionfeed.Turn
-	// carry is the start of a line whose rest the later window held; it is
-	// dropped past MaxLineBytes (the line is then read as no JSON).
-	var carry []byte
-	trimmed, first := false, true
+	buf := make([]byte, min(window, size))
+	var (
+		parts  [][]byte // the current line's parts, the last one first
+		length int      // their total length
+		over   bool     // the current line is longer than maxTurnLine
+		// trimmed: the bytes after the last newline (a line still being
+		// written) are behind us; they are never read.
+		trimmed bool
+		// first: the next line read whole is the transcript's last one.
+		first = true
+	)
+	add := func(seg []byte) {
+		if !trimmed || over || len(seg) == 0 {
+			return
+		}
+		if length+len(seg) > maxTurnLine {
+			parts, over = nil, true
+			return
+		}
+		parts, length = append(parts, bytes.Clone(seg)), length+len(seg)
+	}
+	// finish ends the current line at its start; true when the line
+	// decides the turn.
+	finish := func() bool {
+		defer func() { parts, length, over = nil, 0, false }()
+		if !trimmed {
+			trimmed = true
+			return false
+		}
+		if over {
+			return false
+		}
+		line := make([]byte, 0, length)
+		for j := len(parts) - 1; j >= 0; j-- {
+			line = append(line, parts[j]...)
+		}
+		if first {
+			first = false
+			turn.TailUndecodable = !json.Valid(line)
+		}
+		var l eventLine
+		if json.Unmarshal(line, &l) != nil {
+			return false
+		}
+		switch l.Type {
+		case "user.message", "assistant.turn_start":
+			return true
+		case "abort":
+			turn.Aborted, turn.At = true, stampOf(l.Timestamp)
+			return true
+		}
+		return false
+	}
 	for end := size; end > 0; {
 		start := max(0, end-window)
-		data := make([]byte, end-start, end-start+int64(len(carry)))
-		if n, err := r.ReadAt(data, start); n < len(data) {
+		chunk := buf[:end-start]
+		if n, err := r.ReadAt(chunk, start); n < len(chunk) {
 			return sessionfeed.Turn{}, fmt.Errorf("reading copilot events: %w", err)
 		}
-		data = append(data, carry...)
-		carry = nil
-		end = start
-		if !trimmed {
-			// Only newline-terminated lines are written whole.
-			i := bytes.LastIndexByte(data, '\n')
+		for {
+			i := bytes.LastIndexByte(chunk, '\n')
 			if i < 0 {
-				continue
+				add(chunk)
+				break
 			}
-			data, trimmed = data[:i], true
-		}
-		lines := bytes.Split(data, []byte{'\n'})
-		if start > 0 {
-			if len(lines[0]) <= sessionfeed.MaxLineBytes {
-				carry = bytes.Clone(lines[0])
-			}
-			lines = lines[1:]
-		}
-		for j := len(lines) - 1; j >= 0; j-- {
-			if first {
-				first = false
-				turn.TailUndecodable = !json.Valid(lines[j])
-			}
-			var l eventLine
-			if json.Unmarshal(lines[j], &l) != nil {
-				continue
-			}
-			switch l.Type {
-			case "user.message", "assistant.turn_start":
-				return turn, nil
-			case "abort":
-				turn.Aborted, turn.At = true, stampOf(l.Timestamp)
+			add(chunk[i+1:])
+			if finish() {
 				return turn, nil
 			}
+			chunk = chunk[:i]
 		}
+		end = start
+	}
+	if size > 0 {
+		finish() // the file's first line
 	}
 	return turn, nil
 }
