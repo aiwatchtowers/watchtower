@@ -493,3 +493,14 @@ No other open question.
 | T8 | Docs: feature note, README summary, guide page, inventory README row, PROJ-18 amendment text (after owner approval) | T3–T7 | `go test ./docs/guide` |
 
 T1 and T2 can run in parallel lanes. T5 and T6 can run in parallel after T3 (T6 needs only T1 and T2). The full gate runs once at the end (`make test`, `make test-swift`, `make lint-all`, `scripts/leak-check.sh`).
+
+## 15. Amendments after implementation
+
+Amended 2026-12-14 (implementation, T1 to T7). Each bullet replaces or adds to the text it names.
+
+- **§4.1/§5.1, "one statement".** The cache-folder add runs its `INSERT … ON CONFLICT` and the read-back in one short write transaction, not as two autocommit statements: a same-path race test showed the autocommit pair loses the row to a concurrent remove (T1 ruling).
+- **§4.1, collation.** `workbench_cache_folders.path` is `COLLATE NOCASE` (T1 ruling), so two paths that differ only in case are one row.
+- **§3.1 and F10, a stop during the cache prune.** A change of mode during the cache prune (`mayPrune` re-reads the mode and returns `errSettingChanged` after a switch to `leave`) halts the apply but keeps the prune's own reason and `BuildError`; it is not recorded as `check_failed`, because the prune is not an item of its own and `check_failed` would move a kept worktree out of "kept on purpose" (T4 ruling). The re-checks before a worktree or branch removal still record `check_failed`.
+- **§8.1, refusal texts.** The shipped constants (`internal/sessioncleanup/cachefolders.go`) match the table, with the placeholders written bare (no backticks), and add one code: `trash_name`, "`<path>` cannot be a cache folder: its name has “*” or “.removing-by-watchtower-” in it." The agent's two removal refusals, "detected folders can only be switched off by the owner, in Project setup" and "`<path>` was added by the owner; only the owner removes it, in Project setup", are constants there too.
+- **Reason phrase.** The `cleanup_setting` reason reads "kept by this workbench's cleanup setting" in Go (`reasonPhrases`) and in Swift.
+- **Known limits (adds to §12).** An idle walk or W10 scan over a very large `node_modules`, `target` or `.venv` may run past its budget; the worktree is kept (fails closed). An off row for a kind name a later version dropped cannot be cleared with `--on` or `--remove` (cross-version only). The cache-folder path is matched case-insensitively (`COLLATE NOCASE`): on a case-sensitive volume two folders differing only in case are one row. On the Desktop an off row of an unknown kind shows with its raw name, and switching it on sends `--on=<raw name>`. The CLI's git reads during a cache-folder add have no deadline of their own. A worktree no session recorded follows only the workbenches whose folders are in its repository; when a pass cannot read every workbench's folders, it treats such a worktree as `leave` (kept).

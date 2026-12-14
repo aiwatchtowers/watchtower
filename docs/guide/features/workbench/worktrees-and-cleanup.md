@@ -1,12 +1,10 @@
 # Worktrees and cleanup
 
-Watchtower gives each agent session its own git worktree, so parallel agents never overwrite each other, and tidies up what a finished session leaves. This page is for anyone running several agents in one repository.
+Watchtower gives each agent session its own git worktree, so parallel agents never overwrite each other, and tidies up what a session leaves. It is for anyone running several agents in one repository.
 
 ## Why use it
 
-Two agents in one folder edit the same files; a worktree gives each its own checkout and branch.
-
-The price is disk: a worktree with a warm build can take several GB. Cleanup frees that space safely.
+Two agents in one folder edit the same files; a worktree gives each its own checkout and branch. The price is disk: a warm build can take several GB, and cleanup frees it safely.
 
 ## How it works
 
@@ -46,7 +44,7 @@ A plain new session, or **Work on It** on a card, starts in the folder, or in a 
 
 In the home folder a spare worktree, made ahead, starts the next one in about a second. With Git LFS set up only in the repository's settings, run `git lfs pull` in it.
 
-The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git can't make a worktree, the session starts in the folder and says why.
+The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git can't make one, the session starts in the folder and says why.
 
 `.worktreeinclude` at the repository root lists ignored files, such as `.env`, copied into worktrees.
 
@@ -66,11 +64,11 @@ since: 0.27.0
 action: nav:projects
 -->
 
-The line under a session shows where its agent works: **main folder · main**, **⑂ name · branch** in a git worktree, or **worktree removed**.
+The line under a session shows where its agent works: **main folder · main**, **⑂ name · branch** in a worktree, or **worktree removed**.
 
 A session on a task with a branch shows the branch the work merges into, such as **⎇ feature/login** (a task without one uses its group's). Different branches show as **⎇ 2 target branches**.
 
-A helper the agent starts in its own worktree is a lane, counted at the end: **⎇ feature/login · 3 lanes**. Only lanes from the current run that still exist count.
+A helper the agent starts in its own worktree is a lane, counted at the end: **⎇ feature/login · 3 lanes**. Only existing lanes of the current run count.
 
 ### What cleanup removes
 
@@ -87,10 +85,10 @@ Once a deleted session's **Undo** bar goes away, the merged or pushed worktrees 
 
 - Kept on purpose, and named in the notice: uncommitted changes, unsaved ignored files, unpushed commits, a locked worktree (unless merged and idle 3 days), a git operation in progress, and branches when the default branch is unknown ("default branch unknown"). The session still goes.
 - If Claude Code's subagent records are unreadable, the notice says **Could not read the subagent records of “T” — check the Clean Up screen.**
-- Never touched and not mentioned: what the session did not create (the main folder, the default branch, an older worktree), a worktree an agent made in a folder of its own, or a branch made in the main folder. Remove those on the Clean Up screen.
+- Never touched, not mentioned: what the session did not create (the main folder, the default branch, an older worktree), a worktree an agent made in a folder of its own, or a branch made in the main folder. Remove those in Clean Up.
 - If something could not be removed (a process runs in a worktree, git refused, the cleanup failed), the session comes back in **▸ N finished** with an orange line such as **Not fully cleaned: 1 worktree — a process is running in it.** Click it for its report and **Cleanup** section. Hover it, or use its **⋯** menu in a narrow panel:
   - **Clean Up Again** runs the cleanup again; the row reads **Cleaning up…** and goes once nothing is left.
-  - **Delete Anyway** deletes the session now; what was not removed stays on disk and on the Clean Up screen.
+  - **Delete Anyway** deletes the session now; what was not removed stays on disk and on Clean Up.
   - **Show in Clean Up** opens the Clean Up screen for this session.
 
 ### What a finished session cleans up on its own
@@ -107,11 +105,11 @@ changed: Idle worktrees outside any session now clean up too, locked merged ones
 action: nav:projects
 -->
 
-Within an hour of a session's finish, the daemon removes its merged or pushed worktrees and branches; it stops no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up as soon as it exits on its own.
+Within an hour of a session's finish, the daemon removes its merged or pushed worktrees and branches, stopping no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up as soon as it exits on its own.
 
-Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder, or a locked branch with no commits of its own, stays), at most 20 per repository an hour. A locked merged worktree goes too: it is unlocked just before removal and relocked if that fails. Half-removed ones are left to the Clean Up screen.
+Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder, or a locked branch with no commits of its own, stays), at most 20 per repository an hour. A locked merged worktree goes too: it is unlocked just before removal and relocked if that fails. Half-removed ones are left to Clean Up.
 
-A kept worktree loses only its build folders (`.build`, `DerivedData`, …): a locked one, or one the sweep above looks at, after 3 idle days, even if its session is open; one kept only for work at its session's end, unless a process runs in it. A language server (`gopls`, `clangd`) doesn't keep a worktree; any other process does.
+A kept worktree loses only its build folders (`.build`, `DerivedData`, …): a locked one, or one the sweep above looks at, after 3 idle days, even if its session is open; one kept only for work at its session's end, unless a process runs in it. A language server (`gopls`, `clangd`) doesn't keep a worktree; other processes do.
 
 ## Using it
 <!-- learn
@@ -152,6 +150,7 @@ action: nav:projects
 
 ## Related
 
+- [Cleanup settings](worktree-cleanup-settings.md): the mode and cache folders per workbench.
 - [Sessions](sessions.md): the place label and the session report's **Cleanup** line.
 - [Code viewer](code-viewer.md): follows the session's worktree.
 
