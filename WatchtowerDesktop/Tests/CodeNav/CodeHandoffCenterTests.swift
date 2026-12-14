@@ -58,6 +58,12 @@ private final class AgentStates: @unchecked Sendable {
 /// Hand to Session (spec 2026-10-02 §9.5): the sheet's Send types the
 /// stored conversation into a running session and submits it, or starts a
 /// new session with it; the session opens beside the editor.
+/// Whether a Send returned true, read while its task may still run.
+@MainActor
+private final class SentFlag {
+    var value = false
+}
+
 @MainActor
 final class CodeHandoffCenterTests: XCTestCase {
     private var pool: DatabasePool!
@@ -615,23 +621,56 @@ final class CodeHandoffCenterTests: XCTestCase {
         let (handoff, vm, project) = try await makeHandoffFixture()
         vm.setLayout(filesAlone, projectID: project.id)
         handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
-        // Another start of this workbench holds the placement lock: this start
-        // cannot finish while the test checks.
+        // Another start of this workbench holds the placement lock: the
+        // start can write and list its row, then waits on the lock and
+        // launches nothing until the test releases it.
         let held = await PlacementLock.acquire(
             path: GoSessionStartContract.lockPath(databasePath: pool.path, workbenchID: project.id), waitingUpTo: .zero)
         let lock = try XCTUnwrap(held)
+        let sent = SentFlag()
 
-        let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
+        let sending = Task { sent.value = await handoff.send(to: .newSession(.claude), workbenchID: project.id) }
+        // The start has gone as far as the held lock lets it: its row is
+        // listed and still preparing (the step before the lock). A Send that
+        // awaited the start would still be running here — no time wait.
+        await untilObserved {
+            vm.terminalSessions[project.id]?.count == 1 && !vm.preparingSessions.isEmpty
+        }
+        let returnedFirst = sent.value
+        let launchedUnderLock = !processes.isEmpty
+        lock.release()
+        await sending.value
 
-        XCTAssertTrue(sent)
+        XCTAssertTrue(returnedFirst, "Send returned true before the start reached the lock")
+        XCTAssertFalse(launchedUnderLock, "the held lock keeps the start from launching")
         XCTAssertNil(handoff.requests[project.id], "the sheet closed")
         XCTAssertNil(handoff.errors[project.id])
-        XCTAssertTrue(processes.isEmpty, "the start has not completed")
         let start = try XCTUnwrap(handoff.newSessionStart)
-        lock.release()
         await start.value
         XCTAssertEqual(processes.count, 1, "one start")
         XCTAssertEqual(vm.terminalSessions[project.id]?.count, 1, "one session row")
+    }
+
+    /// Send takes its switch ticket before the sheet closes: a session the
+    /// owner selects after Send, before the start ran, stays on screen —
+    /// the last action wins (#2850).
+    func testASelectionAfterSendWinsOverTheNewSession() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let other = try await runningSession(vm, project)
+        vm.setLayout(filesAlone, projectID: project.id)
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+
+        let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
+        // Its ticket is taken before its first await, before the start runs.
+        await vm.open(other)
+        let start = try XCTUnwrap(handoff.newSessionStart)
+        await start.value
+
+        XCTAssertTrue(sent)
+        let new = try XCTUnwrap(vm.terminalSessions[project.id]?.first { $0.id != other.id }, "the start ran")
+        let visible = vm.layout(projectID: project.id).visiblePanes
+        XCTAssertTrue(visible.contains(.session(other.id)), "the later selection stays: \(visible)")
+        XCTAssertFalse(visible.contains(.session(new.id)), "the earlier Send does not take the screen: \(visible)")
     }
 
     /// A session waiting on a permission prompt is never sent a Return —

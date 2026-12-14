@@ -183,6 +183,10 @@ final class CodeHandoffCenter {
                 errors[workbenchID] = refusal
                 return false
             }
+            // The switch ticket is taken now, as Send is pressed: a session
+            // the owner picks after Send, before the start runs, stays on
+            // screen (the last action wins).
+            let ticket = vm.beginSwitch(projectID: request.project.id)
             finish(request)
             let title = TerminalSessionNaming.provisional(now: now())
             // The folder of the FILES root the question was asked in.
@@ -190,7 +194,7 @@ final class CodeHandoffCenter {
                                         bench: vm.benchFolders[request.project.id])
             newSessionStart = Task {
                 await vm.startNewSession(project: request.project, title: title, prompt: request.text,
-                                         placement: .beside(.files), agent: agent, folder: folder)
+                                         placement: .beside(.files), ticket: ticket, agent: agent, folder: folder)
             }
         }
         return true
