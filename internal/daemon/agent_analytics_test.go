@@ -158,8 +158,11 @@ func TestPhaseAgentAnalytics_FailedMoveSkipsAndLogsOnce(t *testing.T) {
 	// A row agentlog.db's CHECK rejects aborts the move before its marker.
 	_, err := database.Exec(`PRAGMA ignore_check_constraints = ON`)
 	require.NoError(t, err)
-	_, err = database.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
-		VALUES ('/gone/x.jsonl', 'not_an_agent', 1, '2026-10-01T10:00:00Z', 1, 2, '2026-10-01T10:00:00Z')`)
+	_, err = database.Exec(`INSERT INTO agent_log_sessions (session_uuid, agent, folder_path, home_cwd, source_path, started_at, ended_at)
+		VALUES ('bad', 'claude', '/x', '/x', '/gone/x.jsonl', '2026-10-01T10:00:00Z', '2026-10-01T11:00:00Z')`)
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO agent_log_events (session_uuid, key, kind, ts, src_path, src_offset)
+		VALUES ('bad', 'bad:k1', 'not_a_kind', '2026-10-01T10:30:00Z', '/gone/x.jsonl', 0)`)
 	require.NoError(t, err)
 	_, err = database.Exec(`PRAGMA ignore_check_constraints = OFF`)
 	require.NoError(t, err)
@@ -170,7 +173,7 @@ func TestPhaseAgentAnalytics_FailedMoveSkipsAndLogsOnce(t *testing.T) {
 
 	assert.Equal(t, 0, countPipelineRuns(t, database, "agent-analytics"))
 	var n int
-	require.NoError(t, al.QueryRow(`SELECT COUNT(*) FROM agent_log_files`).Scan(&n))
+	require.NoError(t, al.QueryRow(`SELECT COUNT(*) FROM agent_log_sessions`).Scan(&n))
 	assert.Zero(t, n)
 	assert.Contains(t, logBuf.String(), agentlogdb.ErrNotMoved.Error())
 	assert.Contains(t, logBuf.String(), "CHECK constraint failed")
@@ -180,7 +183,7 @@ func TestPhaseAgentAnalytics_FailedMoveSkipsAndLogsOnce(t *testing.T) {
 	assert.Empty(t, logBuf.String(), "logged once per daemon run")
 	assert.Equal(t, 0, countPipelineRuns(t, database, "agent-analytics"))
 
-	_, err = database.Exec(`DELETE FROM agent_log_files`)
+	_, err = database.Exec(`DELETE FROM agent_log_events WHERE key = 'bad:k1'`)
 	require.NoError(t, err)
 	d.phaseAgentAnalytics(context.Background())
 	moved, err := al.Moved()
