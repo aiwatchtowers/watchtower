@@ -307,7 +307,7 @@ INSERT INTO targets (id, text, period_start, period_end, parent_id, status, proj
     (501, 'Done task', '2026-09-28', '2026-10-05', 500, 'done', 1, 'wt/done'),
     (502, 'Merged task', '2026-09-28', '2026-10-05', 500, 'in_review', 1, 'wt/m'),
     (503, 'Fresh task', '2026-09-28', '2026-10-05', 500, 'todo', 1, 'wt/fresh');
-INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
     (1, 1, 'claude', 'Feature', 500, '/tmp/acme', 'uuid-1');
 `), 0o644))
 	loadSessionReportFixture(t, fixture, repo)
@@ -359,7 +359,7 @@ func TestWorkbenchSessionReport_SummaryRefreshNoteGoesToStderr(t *testing.T) {
 INSERT INTO targets (id, text, period_start, period_end, parent_id, status, project_id, branch) VALUES
     (500, 'Feature', '2026-09-28', '2026-10-05', NULL, 'in_progress', 1, 'feature/gone'),
     (501, 'Task', '2026-09-28', '2026-10-05', 500, 'todo', 1, 'wt/x');
-INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
     (1, 1, 'claude', 'Feature', 500, '/tmp/acme', 'uuid-1');
 `), 0o644))
 	loadSessionReportFixture(t, fixture, repo)

@@ -32,7 +32,7 @@ func reviewFixture(t *testing.T) (database *db.DB, wbID, sessionID int64, repo s
 
 func reviewSession(t *testing.T, database *db.DB, wbID int64, folder string) int64 {
 	t.Helper()
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', ?, 'uuid')`, wbID, folder)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

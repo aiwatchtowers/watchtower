@@ -5,7 +5,7 @@ final class SessionRowDragTests: XCTestCase {
     private func make(_ id: Int64) -> TerminalSession {
         TerminalSession(
             id: id, projectID: 1, kind: .claude, title: "t\(id)", titleSource: .auto, targetID: nil,
-            folderPath: "/tmp", claudeSessionID: nil, createdAt: "2026-09-30T09:00:00Z",
+            folderPath: "/tmp", agentSessionID: nil, createdAt: "2026-09-30T09:00:00Z",
             lastActiveAt: "2026-09-30T10:00:00Z")
     }
 

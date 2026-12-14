@@ -90,7 +90,7 @@ final class RowNotFoundWritersTests: XCTestCase {
         let queue = try TestDatabase.create()
         let id = try queue.write { db -> Int64 in
             let row = try TerminalSessionQueries.create(
-                db, .init(projectID: nil, kind: .claude, title: "s", folderPath: "/tmp/acme", claudeSessionID: "u1")
+                db, .init(projectID: nil, kind: .claude, title: "s", folderPath: "/tmp/acme", agentSessionID: "u1")
             )
             try TerminalSessionQueries.delete(db, id: row.id)
             return row.id
@@ -98,7 +98,7 @@ final class RowNotFoundWritersTests: XCTestCase {
 
         let writers: [(String, (Database) throws -> Void)] = [
             ("rename", { try TerminalSessionQueries.rename($0, id: id, title: "new") }),
-            ("replaceClaudeSessionID", { try TerminalSessionQueries.replaceClaudeSessionID($0, id: id, uuid: "u2") }),
+            ("replaceAgentSessionID", { try TerminalSessionQueries.replaceAgentSessionID($0, id: id, uuid: "u2") }),
             ("resetAgentSession", { try TerminalSessionQueries.resetAgentSession($0, id: id) })
         ]
         for (name, run) in writers {

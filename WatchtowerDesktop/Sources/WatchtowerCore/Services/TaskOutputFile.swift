@@ -66,7 +66,7 @@ package enum TaskOutputFile {
     /// `..` component; anything else is `.refused`. `resolve` is `realpath` (a seam for tests).
     package static func read(
         _ path: String,
-        claudeSessionID: String?,
+        agentSessionID: String?,
         projectDir: String?,
         uid: uid_t = getuid(),
         bases: [String] = tempBases(),
@@ -82,13 +82,13 @@ package enum TaskOutputFile {
             if let linked = resolve(projects) { roots.append(components(linked)) }
         }
         guard spelledInside(path, roots: roots) else { return .refused }
-        guard let claudeSessionID, !claudeSessionID.isEmpty else { return .reveal }
+        guard let agentSessionID, !agentSessionID.isEmpty else { return .reveal }
         guard let resolved = resolve(path) else { return .unreadable }
         let subagents = subagentsRoot(projectDir: projectDir, projects: projects, resolve: resolve)
-            .map { $0 + [claudeSessionID, "subagents"] }
+            .map { $0 + [agentSessionID, "subagents"] }
         let project = projectDir.flatMap { $0.hasPrefix("/") ? components($0).last : nil }
         let inside = { (file: String) in
-            project.map { Self.inside(file, project: $0, sessionID: claudeSessionID, uid: uid, bases: bases) } == true
+            project.map { Self.inside(file, project: $0, sessionID: agentSessionID, uid: uid, bases: bases) } == true
                 || subagents.map { root in
                     let parts = components(file)
                     return parts.count > root.count && Array(parts.prefix(root.count)) == root

@@ -14,6 +14,10 @@
 package all
 
 import (
+	"errors"
+	"fmt"
+
+	"watchtower/internal/db"
 	"watchtower/internal/harness"
 
 	_ "watchtower/internal/harness/claude"
@@ -25,4 +29,32 @@ import (
 // named here follows them in registration order.
 var shownFirst = []harness.ID{"claude", "codex", "ollama"}
 
-func init() { harness.Order(shownFirst...) }
+// shellKind is the terminal_sessions kind of a plain terminal: the one kind
+// no module owns.
+const shellKind = "shell"
+
+// errNotSessionAgent refuses a kind whose module runs no session.
+var errNotSessionAgent = errors.New("the harness runs no session")
+
+func init() {
+	harness.Order(shownFirst...)
+	db.RegisterKindValidator(validKind)
+}
+
+// validKind is the terminal_sessions kind check (spec
+// 2026-12-13-harness-modules-design §5): "shell", or the id of a registered
+// module with the SessionAgent facet. It reads the registry at call time, so
+// a module a test registers for a while counts too.
+func validKind(kind string) error {
+	if kind == shellKind {
+		return nil
+	}
+	h, err := harness.Lookup(harness.ID(kind))
+	if err != nil {
+		return fmt.Errorf("unknown harness: %w", err)
+	}
+	if _, ok := harness.As[harness.SessionAgent](h); !ok {
+		return errNotSessionAgent
+	}
+	return nil
+}

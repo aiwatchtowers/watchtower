@@ -108,7 +108,7 @@ func TestAskGuard_DeniesAskUserQuestionInALiveWorkbench(t *testing.T) {
 			return askToolPayload("AskUserQuestion")
 		}, false},
 		{"another session present", func(t *testing.T, database *db.DB, pid, _ int64) string {
-			other, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+			other, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 				VALUES (?, 'claude', 'other', '/tmp/example', 'other-uuid')`, pid)
 			require.NoError(t, err)
 			id, err := other.LastInsertId()
@@ -394,7 +394,7 @@ func TestProj13_AskGuardNeverRunsAMigration(t *testing.T) {
 	require.NoError(t, err)
 	_, err = devpack.InstallStateHooks(folder, "watchtower", stopPID)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', ?, ?)`, stopPID, folder, briefLaunchID)
 	require.NoError(t, err)
 	row, err := res.LastInsertId()
@@ -664,7 +664,7 @@ func stopGuardSession(t *testing.T, database *db.DB) (pid, row int64) {
 	require.NoError(t, err)
 	_, err = devpack.InstallStateHooks(folder, "watchtower", pid)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', ?, ?)`, pid, folder, briefLaunchID)
 	require.NoError(t, err)
 	row, err = res.LastInsertId()
@@ -893,7 +893,7 @@ func TestProj13_ChatPassesOnlyWhenPresentAndRecorded(t *testing.T) {
 			return guardPayload(e1Message, false)
 		}, false},
 		{"E3 another session present", func(t *testing.T, database *db.DB, pid, _ int64) string {
-			other, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+			other, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 				VALUES (?, 'claude', 'other', '/tmp/example', 'other-uuid')`, pid)
 			require.NoError(t, err)
 			id, err := other.LastInsertId()
@@ -1039,7 +1039,7 @@ func TestStopWithoutAQuestionClearsTheOlderOne(t *testing.T) {
 	pid, _ := driftWorkbench(t, database, folder, "merged")
 	_, err = devpack.InstallStateHooks(folder, "watchtower", pid)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', ?, ?)`, pid, folder, claudeID)
 	require.NoError(t, err)
 	row, err := res.LastInsertId()

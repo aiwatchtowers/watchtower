@@ -895,14 +895,14 @@ final class TerminalCenter {
     ) -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent else { return .shell }
         if agent.session.caps.appSessionID {
-            guard let uuid = session.claudeSessionID, TerminalLaunch.isValidSessionID(uuid) else {
+            guard let uuid = session.agentSessionID, TerminalLaunch.isValidSessionID(uuid) else {
                 states[session.id] = .unavailable("This session has no valid \(agent.displayName) session id.")
                 return nil
             }
             if fresh { return .newAgent(agent, sessionID: uuid, prompt: prompt) }
             return hasTranscript(session) ? .resumeAgent(agent, sessionID: uuid) : .newAgent(agent, sessionID: uuid, prompt: nil)
         }
-        if !fresh, let id = session.claudeSessionID, TerminalLaunch.isValidSessionID(id),
+        if !fresh, let id = session.agentSessionID, TerminalLaunch.isValidSessionID(id),
            codexResume ?? hasTranscript(session) {
             return .resumeAgent(agent, sessionID: id)
         }

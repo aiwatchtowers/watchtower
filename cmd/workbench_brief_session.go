@@ -138,8 +138,8 @@ type sessionStartWrites struct {
 // and the error is returned with the plan.
 func planSessionStart(database *db.DB, row *db.TerminalSession, workbenchID int64, sessionID string,
 	switches, newRun bool) (sessionStartWrites, error) {
-	moveID := switches && row.ClaudeSessionID.String != sessionID
-	if !newRun || (!moveID && row.ClaudeSessionID.String != sessionID) {
+	moveID := switches && row.AgentSessionID.String != sessionID
+	if !newRun || (!moveID && row.AgentSessionID.String != sessionID) {
 		return sessionStartWrites{moveID: moveID}, nil
 	}
 	hooks, err := workbenchHasStateHooks(database, workbenchID)
@@ -182,7 +182,7 @@ func (w sessionStartWrites) apply(database *db.DB, rowID, workbenchID int64, ses
 		// inside the hook's 10 s timeout.
 		move := stateHookLockWait.until(lockNow().Add(stateHookBudget))
 		if err := move.write(database, func() error {
-			_, err := setTerminalClaudeSessionID(database, rowID, workbenchID, sessionID)
+			_, err := switchTerminalAgentSessionID(database, rowID, workbenchID, sessionID)
 			return err
 		}); err != nil {
 			return err
@@ -204,8 +204,8 @@ func (w sessionStartWrites) apply(database *db.DB, rowID, workbenchID int64, ses
 	return nil
 }
 
-// setTerminalClaudeSessionID is the SessionStart's id move; a seam for tests.
-var setTerminalClaudeSessionID = (*db.DB).SetTerminalClaudeSessionID
+// switchTerminalAgentSessionID is the SessionStart's id move; a seam for tests.
+var switchTerminalAgentSessionID = (*db.DB).SwitchTerminalAgentSessionID
 
 // sessionStartPlan is the id write a Codex SessionStart makes on its row
 // (spec 2026-10-12-codex-workbench-agent §5).
@@ -274,7 +274,7 @@ func recordCodexSessionStart(h harness.Harness, stdin io.Reader, stderr io.Write
 	if err != nil {
 		return fmt.Errorf("reading the hook input: %w", err)
 	}
-	if planCodexSessionStart(row.ClaudeSessionID, ev) == sessionStartNone {
+	if planCodexSessionStart(row.AgentSessionID, ev) == sessionStartNone {
 		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+codexSessionSource(ev)+")")
 	}
 	return applyCodexSessionStart(database, row, ev)
@@ -287,9 +287,9 @@ func recordCodexSessionStart(h harness.Harness, stdin io.Reader, stderr io.Write
 // watch issue's clear. A foreign start with nothing to write does not wait
 // for the write lock (the clear reads first and writes only a set issue).
 func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent) error {
-	plan := planCodexSessionStart(row.ClaudeSessionID, ev)
+	plan := planCodexSessionStart(row.AgentSessionID, ev)
 	path := codexPathToStore(row, ev, plan)
-	current := row.ClaudeSessionID.Valid && row.ClaudeSessionID.String == ev.SessionID
+	current := row.AgentSessionID.Valid && row.AgentSessionID.String == ev.SessionID
 	if plan == sessionStartNone && path == "" && !current {
 		return nil
 	}
@@ -331,7 +331,7 @@ func writeCodexSessionID(database *db.DB, row db.TerminalSession, ev hookEvent, 
 		return database.SetTerminalAgentSessionID(row.ID, row.WorkbenchID.Int64, ev.SessionID,
 			absTranscriptPath(ev.TranscriptPath))
 	case sessionStartMove:
-		_, err := database.SetTerminalClaudeSessionID(row.ID, row.WorkbenchID.Int64, ev.SessionID)
+		_, err := database.SwitchTerminalAgentSessionID(row.ID, row.WorkbenchID.Int64, ev.SessionID)
 		return err == nil, err
 	case sessionStartMark, sessionStartNone:
 	}
@@ -361,7 +361,7 @@ func codexPathToStore(row db.TerminalSession, ev hookEvent, plan sessionStartPla
 		return ""
 	case plan == sessionStartMove:
 		return path // the move cleared the old session's path
-	case row.ClaudeSessionID.String == ev.SessionID && row.TranscriptPath.String != path:
+	case row.AgentSessionID.String == ev.SessionID && row.TranscriptPath.String != path:
 		return path
 	}
 	return ""

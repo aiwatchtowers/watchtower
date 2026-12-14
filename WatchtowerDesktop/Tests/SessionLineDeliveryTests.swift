@@ -376,7 +376,7 @@ final class SessionLineDeliveryTests: XCTestCase {
         let s = try await pool.write { d in
             try TerminalSessionQueries.create(d, .init(projectID: project, kind: .claude, title: "c",
                                                        folderPath: acme,
-                                                       claudeSessionID: UUID().uuidString.lowercased()))
+                                                       agentSessionID: UUID().uuidString.lowercased()))
         }
         center.start(s, fresh: true)
         let vm = makeVM()

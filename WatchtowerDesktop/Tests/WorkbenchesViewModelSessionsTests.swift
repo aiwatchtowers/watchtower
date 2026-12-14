@@ -134,7 +134,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let worktree = folder.appendingPathComponent("acme/.claude/worktrees/mobile-a", isDirectory: true)
         try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
         let row = try await insertSession(.init(projectID: p, kind: .claude, title: "wt", folderPath: acme,
-                                                claudeSessionID: UUID().uuidString.lowercased()))
+                                                agentSessionID: UUID().uuidString.lowercased()))
         try await pool.write { db in
             try db.execute(sql: "UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ? WHERE id = ?",
                            arguments: [worktree.path, "2026-10-12 10:00:00.000", row.id])
@@ -218,7 +218,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         XCTAssertEqual(row.title, "Ship it")
         XCTAssertEqual(row.titleSource, .auto)
         XCTAssertEqual(launches.count, 1, "the second call does not relaunch a running session")
-        let uuid = try XCTUnwrap(row.claudeSessionID)
+        let uuid = try XCTUnwrap(row.agentSessionID)
         XCTAssertEqual(launches.first?.args.last,
                        "exec /bin/sh -c 'exec env -u WATCHTOWER_FIRST_PROMPT claude --session-id \(uuid) \"$WATCHTOWER_FIRST_PROMPT\"'")
         XCTAssertEqual(launches.first?.environment.last,
@@ -260,7 +260,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         }
         // A sub-task's own session does not stand in for the group's (spec decision 1).
         _ = try await insertSession(.init(projectID: p, kind: .claude, title: "Leaf", targetID: child,
-                                          folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()))
+                                          folderPath: acme, agentSessionID: UUID().uuidString.lowercased()))
         let vm = makeVM()
         await vm.reload()
 
@@ -431,11 +431,11 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testOpenResumesTheSessionIDTheHookStored() async throws {
         let p = try await workbenchWithFolder()
         let stale = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "s", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "s", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let cleared = UUID().uuidString.lowercased()
         try await pool.write {
-            try $0.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?",
+            try $0.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?",
                            arguments: [cleared, stale.id])
         }
         let vm = makeVM()
@@ -451,7 +451,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let target = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: p) }
         let closed = try await insertSession(.init(
             projectID: p, kind: .claude, title: "Feature", targetID: target,
-            folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ), legacyClosed: true)
         let vm = makeVM()
 
@@ -459,7 +459,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
         let after = try await rows(p)
         XCTAssertEqual(after.map(\.id), [closed.id], "no new row")
-        let uuid = try XCTUnwrap(closed.claudeSessionID)
+        let uuid = try XCTUnwrap(closed.agentSessionID)
         XCTAssertEqual(launches.map(\.args.last), ["exec claude --resume \(uuid)"])
     }
 
@@ -482,7 +482,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let row = try XCTUnwrap(all.first { $0.targetID == target })
         XCTAssertEqual(vm.layout.visiblePanes, [.session(row.id), .board])
         XCTAssertEqual(row.title, title.trimmingCharacters(in: .whitespacesAndNewlines))
-        let uuid = try XCTUnwrap(row.claudeSessionID)
+        let uuid = try XCTUnwrap(row.agentSessionID)
         let command = "exec /bin/sh -c 'exec env -u WATCHTOWER_FIRST_PROMPT claude --session-id \(uuid) \"$WATCHTOWER_FIRST_PROMPT\"'"
         XCTAssertEqual(launches.map(\.args), [["-l", "-c", command]])
         XCTAssertEqual(launches.first?.environment.last,
@@ -496,7 +496,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let target = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: p) }
         let existing = try await insertSession(.init(
             projectID: p, kind: .claude, title: "Feature", targetID: target,
-            folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
         await vm.reload()
@@ -578,7 +578,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         }
         let existing = try await insertSession(.init(
             projectID: p, kind: .claude, title: "Feature", targetID: target,
-            folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
         var ownerWrites: [WorkbenchSubject] = []
@@ -833,7 +833,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let p = try await workbenchWithFolder()
         let closed = try await insertSession(.init(
             projectID: p, kind: .claude, title: "Feature",
-            folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ), legacyClosed: true)
         let fetched = try await pool.read { try WorkbenchQueries.fetch($0, id: p) }
         let project = try XCTUnwrap(fetched)
@@ -845,7 +845,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
         let after = try await rows(p)
         XCTAssertEqual(after.map(\.id), [closed.id], "no new row")
-        XCTAssertEqual(launches.map(\.args.last), ["exec claude --resume \(try XCTUnwrap(closed.claudeSessionID))"])
+        XCTAssertEqual(launches.map(\.args.last), ["exec claude --resume \(try XCTUnwrap(closed.agentSessionID))"])
         XCTAssertEqual(vm.layout.primary, .session(closed.id))
     }
 
@@ -874,7 +874,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
         let row = try XCTUnwrap(vm.standaloneSessions.first)
         XCTAssertNil(row.projectID)
-        XCTAssertNil(row.claudeSessionID)
+        XCTAssertNil(row.agentSessionID)
         XCTAssertEqual(row.title, TerminalSessionNaming.shell(shellPath: "/bin/zsh", folder: folder.path))
         XCTAssertEqual(launches.map(\.args), [["-l"]])
     }
@@ -895,7 +895,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         await vm.workOn(targetID: target, targetText: "Ship it")
         var all = try await rows(p)
         XCTAssertEqual(all.map(\.kind), [.codex])
-        XCTAssertNil(all.first?.claudeSessionID, "Codex mints its own id")
+        XCTAssertNil(all.first?.agentSessionID, "Codex mints its own id")
         XCTAssertEqual(all.first?.targetID, target)
 
         await vm.workOn(targetID: target, targetText: "Ship it")
@@ -907,7 +907,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         XCTAssertEqual(all.map(\.kind).sorted { $0.rawValue < $1.rawValue }, [.claude, .codex],
                        "Work on It with Claude Code: the codex session is not that agent's")
         let claude = try XCTUnwrap(all.first { $0.kind == .claude })
-        XCTAssertTrue(TerminalLaunch.isValidSessionID(try XCTUnwrap(claude.claudeSessionID)))
+        XCTAssertTrue(TerminalLaunch.isValidSessionID(try XCTUnwrap(claude.agentSessionID)))
 
         await vm.workOn(targetID: target, targetText: "Ship it", agent: .claude)
         all = try await rows(p)
@@ -945,7 +945,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testAResumeExitingNonZeroAtOnceOffersStartFreshWhichUsesANewID() async throws {
         let p = try await workbenchWithFolder()
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "s", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "s", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
 
@@ -958,8 +958,8 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
         XCTAssertTrue(vm.resumeFailed.isEmpty)
         let stored = try await pool.read { try TerminalSessionQueries.fetch($0, id: row.id) }
-        let uuid = try XCTUnwrap(stored?.claudeSessionID)
-        XCTAssertNotEqual(uuid, row.claudeSessionID)
+        let uuid = try XCTUnwrap(stored?.agentSessionID)
+        XCTAssertNotEqual(uuid, row.agentSessionID)
         XCTAssertEqual(launches.last?.args.last, "exec claude --session-id \(uuid)")
     }
 
@@ -969,7 +969,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let p = try await workbenchWithFolder()
         let uuid = UUID().uuidString.lowercased()
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "s", folderPath: acme, claudeSessionID: uuid
+            projectID: p, kind: .claude, title: "s", folderPath: acme, agentSessionID: uuid
         ))
         transcripts = false
         let vm = makeVM()
@@ -985,7 +985,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testAResumeEndingLaterOrCleanlyIsNotAFailure() async throws {
         let p = try await workbenchWithFolder()
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "s", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "s", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
 
@@ -1052,7 +1052,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testClaudeNotFoundIsNotAFailedResume() async throws {
         let p = try await workbenchWithFolder()
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "s", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "s", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
 
@@ -1229,10 +1229,10 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testPanelSessionClickShowsAndStartsItAndKeepsTheOtherRunning() async throws {
         let p = try await workbenchWithFolder()
         let first = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "first", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "first", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let second = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "second", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "second", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ), legacyClosed: true)
         let vm = makeVM()
         await vm.reload()
@@ -1245,7 +1245,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         XCTAssertNotNil(vm.panelSections(projectID: p).searchRows.first { $0.id == second.id }, "a legacy closed session is listed")
         XCTAssertEqual(vm.panelSelection, .session(second.id))
         XCTAssertEqual(center.liveIDs, [first.id, second.id], "switching keeps the other process running")
-        XCTAssertEqual(launches.last?.args.last, "exec claude --resume \(try XCTUnwrap(second.claudeSessionID))")
+        XCTAssertEqual(launches.last?.args.last, "exec claude --resume \(try XCTUnwrap(second.agentSessionID))")
     }
 
     func testNewPanelSessionStartsOneInTheDrilledProjectAndShowsTheTerminal() async throws {
@@ -1311,10 +1311,10 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testAnOpenedSessionThatExitsStaysShownOverAnotherLiveOne() async throws {
         let p = try await workbenchWithFolder()
         let live = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "live", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "live", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let failing = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "failing", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "failing", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
         await vm.reload()
@@ -1372,7 +1372,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testAResumeOfAForbiddenAgentIsRefused() async throws {
         let p = try await workbenchWithFolder()
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "s", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "s", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
         vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]) }
@@ -1427,7 +1427,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
 
     func liveSession(_ p: Int64, _ title: String) async throws -> TerminalSession {
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: title, folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: title, folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         return row
     }
@@ -1475,7 +1475,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testPanePickerOpensASessionInThatPane() async throws {
         let p = try await workbenchWithFolder()
         let closed = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "old", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "old", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ), legacyClosed: true)
         let vm = makeVM()
         await vm.reload()
@@ -1823,7 +1823,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let p = try await workbenchWithFolder()
         _ = try await liveSession(p, "older")
         let row = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "one", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "one", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ), legacyClosed: true)
         try await pool.write { db in
             try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?",
@@ -1915,7 +1915,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let other = try await workbenchWithFolder("other")
         let foreign = try await insertSession(.init(
             projectID: other, kind: .claude, title: "foreign", folderPath: acme,
-            claudeSessionID: UUID().uuidString.lowercased()
+            agentSessionID: UUID().uuidString.lowercased()
         ))
         let vm = makeVM()
         let live = try await liveSession(p, "live")
@@ -2066,7 +2066,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     func testAttachmentSweepKeepsSessionsTheReattachAdopts() async throws {
         let p = try await workbenchWithFolder()
         let adopted = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "adopted", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+            projectID: p, kind: .claude, title: "adopted", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
         ))
         let root = folder.appendingPathComponent("workchat-attachments", isDirectory: true)
         let old = Date().addingTimeInterval(-30 * 86_400)

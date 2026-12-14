@@ -496,7 +496,7 @@ func (f readFolderFixture) addAsk(t *testing.T, kind, docType string, bound bool
 		if cwd != "" {
 			cwdArg = cwd
 		}
-		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_cwd)
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_cwd)
 			VALUES (?, 'claude', 's', ?, 'agent-1', ?)`, wb.ID, f.folder, cwdArg)
 		require.NoError(t, err)
 		sid, err := res.LastInsertId()

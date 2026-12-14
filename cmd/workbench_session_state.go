@@ -344,7 +344,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 // state write comes the session's worktree ledger, as for Claude Code. Every
 // event clears the row's watch issue (spec 2026-11-05 §3.5).
 func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
-	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String ||
+	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.AgentSessionID.String ||
 		(in.AgentTurnEvent() && in.AgentID == "") {
 		return nil
 	}
@@ -881,7 +881,7 @@ func hookSessionRow(database *db.DB, rowID, workbenchID int64, sessionID string)
 	if err != nil {
 		return nil, err
 	}
-	if row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.ClaudeSessionID.String != sessionID {
+	if row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
 		return nil, nil
 	}
 	return row, nil

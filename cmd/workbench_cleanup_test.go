@@ -121,7 +121,7 @@ func newCleanupFixture(t *testing.T) *cleanupFixture {
 func (f *cleanupFixture) addSession(wb int64) int64 {
 	f.t.Helper()
 	start := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at)
+	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'cleanup test', ?, ?, ?)`, wb, f.repo, "c-"+start+strconv.FormatInt(wb, 10), start)
 	require.NoError(f.t, err)
 	id, err := res.LastInsertId()
@@ -643,7 +643,7 @@ func (f *cleanupFixture) placedSessionAt(slug string, rowAt time.Time) string {
 	if rowAt.IsZero() {
 		rowAt = time.Now()
 	}
-	_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at, worktree_branch, worktree_base)
+	_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at, worktree_branch, worktree_base)
 		VALUES (?, 'claude', 'placed', ?, ?, ?, ?, 'abc')`, f.wb, root, "p-"+slug,
 		rowAt.UTC().Format(time.RFC3339), "wt/"+slug)
 	require.NoError(f.t, err)
@@ -967,7 +967,7 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		f := newCleanupFixture(t)
 		stubWorkbenchInstall(t)
 		spare := f.spare(f.wb)
-		_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at, worktree_branch, worktree_base)
+		_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at, worktree_branch, worktree_base)
 			VALUES (?, 'claude', 'claiming', ?, 'h-1', ?, ?, 'abc')`, f.wb, spare, time.Now().UTC().Format(time.RFC3339), "wt/"+workbenchgit.SpareName(f.wb))
 		require.NoError(t, err)
 		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")

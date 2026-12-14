@@ -216,7 +216,7 @@ func codexMismatchWorkbench(t *testing.T, database *db.DB, mismatch bool) {
 	dir := filepath.Join(home, "sessions", "2026", "11", "01")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "rollout-2026-11-01T10-00-00-"+id+".jsonl"), []byte(content), 0o600))
-	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'codex', 'c', ?, ?)`, wb, folder, id)
 	require.NoError(t, err)
 }

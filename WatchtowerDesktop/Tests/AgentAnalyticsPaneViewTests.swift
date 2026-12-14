@@ -735,10 +735,10 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
 
     func testReportLineOnlyForAMatchingSession() throws {
         let ov = try Self.overview()
-        XCTAssertNil(SessionReportAnalyticsLine.row(in: ov, claudeSessionID: "nope"))
-        XCTAssertNil(SessionReportAnalyticsLine.row(in: ov, claudeSessionID: nil))
-        XCTAssertNil(SessionReportAnalyticsLine.row(in: nil, claudeSessionID: "11111111-aaaa-bbbb-cccc-000000000001"))
-        let row = try XCTUnwrap(SessionReportAnalyticsLine.row(in: ov, claudeSessionID: "11111111-aaaa-bbbb-cccc-000000000001"))
+        XCTAssertNil(SessionReportAnalyticsLine.row(in: ov, agentSessionID: "nope"))
+        XCTAssertNil(SessionReportAnalyticsLine.row(in: ov, agentSessionID: nil))
+        XCTAssertNil(SessionReportAnalyticsLine.row(in: nil, agentSessionID: "11111111-aaaa-bbbb-cccc-000000000001"))
+        let row = try XCTUnwrap(SessionReportAnalyticsLine.row(in: ov, agentSessionID: "11111111-aaaa-bbbb-cccc-000000000001"))
         var opened = 0
         let line = SessionReportAnalyticsLine(row: row) { opened += 1 }
         XCTAssertNoThrow(try line.inspect().find(text: "Agent time 50m · $15.00 ·"))

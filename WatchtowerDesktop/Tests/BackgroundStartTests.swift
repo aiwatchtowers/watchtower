@@ -61,7 +61,7 @@ final class BackgroundStartTests: XCTestCase {
         return try await pool.write {
             try TerminalSessionQueries.create($0, .init(
                 projectID: projectID, kind: .claude, title: title, targetID: targetID, folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }
@@ -269,7 +269,7 @@ final class BackgroundStartTests: XCTestCase {
         XCTAssertEqual(row.id, existing.id)
         let stored = try await rows(p)
         XCTAssertEqual(stored.count, 1, "no new row")
-        let uuid = try XCTUnwrap(existing.claudeSessionID)
+        let uuid = try XCTUnwrap(existing.agentSessionID)
         XCTAssertEqual(launches.map(\.args.last), ["exec claude --resume \(uuid)"], "it resumes")
         XCTAssertEqual(center.states[existing.id], .running)
         XCTAssertTrue(center.focusOrder.isEmpty)
@@ -320,7 +320,7 @@ final class BackgroundStartTests: XCTestCase {
                                               mode: .new, placement: .background)
 
         let launch = try XCTUnwrap(launches.last)
-        let uuid = try XCTUnwrap(row.claudeSessionID)
+        let uuid = try XCTUnwrap(row.agentSessionID)
         XCTAssertEqual(launch.args.last,
                        "exec /bin/sh -c 'exec env -u WATCHTOWER_FIRST_PROMPT claude --session-id \(uuid) \"$WATCHTOWER_FIRST_PROMPT\"'")
         XCTAssertEqual(launch.environment.last, "WATCHTOWER_FIRST_PROMPT= --dangerously-skip-permissions please")

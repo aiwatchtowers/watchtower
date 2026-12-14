@@ -185,7 +185,7 @@ func TestCollect_OwnerLinesBecomeSignals(t *testing.T) {
 	fakeHome(t)
 	d := openDBs(t)
 	wb, _ := d.workbench(t, "acme", 0)
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, last_active_at)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, last_active_at)
 		VALUES (?, 'claude', 't', '/tmp/acme', 'uuid', ?)`, wb, sigNow.Add(-time.Hour).Format(time.RFC3339))
 	require.NoError(t, err)
 	sid, _ := res.LastInsertId()

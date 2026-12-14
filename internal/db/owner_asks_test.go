@@ -52,7 +52,13 @@ func askStatus(t *testing.T, d *DB, id int64) (status, reason string) {
 
 func newTestSession(t *testing.T, d *DB, workbenchID int64) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	// Migration tests call this below 00232, where the id column still had
+	// its old name.
+	idCol := "agent_session_id"
+	if ok, err := d.HasColumns("terminal_sessions", idCol); err == nil && !ok {
+		idCol = "claude_session_id"
+	}
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, `+idCol+`)
 		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid')`, workbenchID)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -645,7 +651,7 @@ func TestSpecLoopRoundSQL(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	for s := int64(1); s <= 4; s++ {
-		_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id)
+		_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
 			VALUES (?, ?, 'claude', 't', '/tmp/acme', ?)`, s, pid, "sid-"+strconv.FormatInt(s, 10))
 		require.NoError(t, err)
 	}

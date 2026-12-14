@@ -19,7 +19,7 @@ func (c *chatEnv) goalSession() (sid, target int64) {
 		c.t.Fatal(err)
 	}
 	target = c.boardTarget(wb)
-	res, err := c.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := c.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'acme', '/work', 'sid-acme', ?)`, wb, target)
 	if err != nil {
 		c.t.Fatal(err)

@@ -80,7 +80,7 @@ func (f *minerFixture) workbench(name string) int64 {
 // session plants a claude session active at activeAt whose feed is entries.
 func (f *minerFixture) session(wb int64, activeAt time.Time, entries ...sessionfeed.Entry) int64 {
 	f.t.Helper()
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, last_active_at)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, last_active_at)
 		VALUES (?, 'claude', 't', '/tmp/acme', 'uuid', ?)`, wb, activeAt.UTC().Format(time.RFC3339))
 	if err != nil {
 		f.t.Fatal(err)
@@ -384,7 +384,7 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 't', ?, 'conv-1')`, wb, folder)
 	if err != nil {
 		t.Fatal(err)

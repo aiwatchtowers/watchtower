@@ -17,7 +17,7 @@ func seedCodexWatchRow(t *testing.T, d *DB, kind, state string) (row, wb int64) 
 	if state != "" {
 		st = state
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_state, agent_state_at)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
 		VALUES (?, ?, 'Watch', '/work', 'sid', ?, '2026-11-05T10:00:00.000Z')`, wb, kind, st)
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestClearAgentWatchIssue(t *testing.T) {
 func TestProj11_WatchIssueRefusedOnAChangedSnapshot(t *testing.T) {
 	d := openTestDB(t)
 	for _, change := range []string{
-		`claude_session_id = 'sid-2'`,
+		`agent_session_id = 'sid-2'`,
 		`agent_transcript_path = '/work/rollout-2.jsonl'`,
 		`agent_state_at = '2026-11-05T10:00:05.000Z'`,
 	} {

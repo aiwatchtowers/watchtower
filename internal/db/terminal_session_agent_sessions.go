@@ -16,7 +16,7 @@ type TerminalAgentSession struct {
 // ListTerminalAgentSessions returns every agent session id the terminal tab
 // terminalSessionID has had, oldest first. The ledger
 // (terminal_session_agent_sessions, migration 00127) is filled by triggers on
-// terminal_sessions, so the row's creation, SetTerminalClaudeSessionID and
+// terminal_sessions, so the row's creation, SwitchTerminalAgentSessionID and
 // SetTerminalAgentSessionID need no ledger code of their own.
 func (db *DB) ListTerminalAgentSessions(terminalSessionID int64) ([]TerminalAgentSession, error) {
 	rows, err := db.Query(`SELECT agent_session_id, first_seen_at FROM terminal_session_agent_sessions
@@ -48,14 +48,14 @@ type AgentSessionID struct {
 
 // AgentSessionIDs is every agent session id the terminal session rowID has
 // had, by id: its history in terminal_session_agent_sessions with each
-// first_seen_at, plus its current claude_session_id at the row's created_at
+// first_seen_at, plus its current agent_session_id at the row's created_at
 // when the history lacks it (a pre-00127 gap). An unknown row has none.
 func (db *DB) AgentSessionIDs(ctx context.Context, rowID int64) ([]AgentSessionID, error) {
 	rows, err := db.QueryContext(ctx, `SELECT agent_session_id, first_seen_at FROM terminal_session_agent_sessions
 		WHERE terminal_session_id = ?
-		UNION ALL SELECT claude_session_id, created_at FROM terminal_sessions
-		WHERE id = ? AND claude_session_id IS NOT NULL AND claude_session_id <> ''
-		AND claude_session_id NOT IN (SELECT agent_session_id FROM terminal_session_agent_sessions WHERE terminal_session_id = ?)
+		UNION ALL SELECT agent_session_id, created_at FROM terminal_sessions
+		WHERE id = ? AND agent_session_id IS NOT NULL AND agent_session_id <> ''
+		AND agent_session_id NOT IN (SELECT agent_session_id FROM terminal_session_agent_sessions WHERE terminal_session_id = ?)
 		ORDER BY 1`, rowID, rowID, rowID)
 	if err != nil {
 		return nil, fmt.Errorf("reading agent session ids of terminal session %d: %w", rowID, err)
@@ -73,7 +73,7 @@ func (db *DB) AgentSessionIDs(ctx context.Context, rowID int64) ([]AgentSessionI
 }
 
 // AgentSessionIDOwners maps each of uuids to every terminal session row
-// whose history or current claude_session_id holds it, ascending; a uuid
+// whose history or current agent_session_id holds it, ascending; a uuid
 // no row holds is absent. A uuid a deleted row had (agent_session_tombstones,
 // 00193) also lists owner 0, "a deleted row". One query for all of them.
 // More than one owner means the conversation was resumed in another tab, or
@@ -93,7 +93,7 @@ func (db *DB) AgentSessionIDOwners(ctx context.Context, uuids []string) (map[str
 	}
 	rows, err := db.QueryContext(ctx, `SELECT agent_session_id, terminal_session_id FROM terminal_session_agent_sessions
 		WHERE agent_session_id IN (`+in+`)
-		UNION SELECT claude_session_id, id FROM terminal_sessions WHERE claude_session_id IN (`+in+`)
+		UNION SELECT agent_session_id, id FROM terminal_sessions WHERE agent_session_id IN (`+in+`)
 		UNION SELECT agent_session_id, 0 FROM agent_session_tombstones WHERE agent_session_id IN (`+in+`)
 		ORDER BY 1, 2`, args...)
 	if err != nil {

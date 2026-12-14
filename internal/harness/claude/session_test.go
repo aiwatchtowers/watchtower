@@ -135,16 +135,16 @@ func TestAdapter_TranscriptAndSessionModel(t *testing.T) {
 	_, ok = missing.ImportFile()
 	assert.False(t, ok)
 
-	sess := &db.TerminalSession{FolderPath: folder, ClaudeSessionID: sql.NullString{String: id, Valid: true}}
+	sess := &db.TerminalSession{FolderPath: folder, AgentSessionID: sql.NullString{String: id, Valid: true}}
 	model, err := adapter{}.SessionModel(context.Background(), nil, sess, homeEnv(home))
 	require.NoError(t, err)
 	assert.Equal(t, "claude-opus-test", model)
 
-	bad := &db.TerminalSession{FolderPath: folder, ClaudeSessionID: sql.NullString{String: "../x", Valid: true}}
+	bad := &db.TerminalSession{FolderPath: folder, AgentSessionID: sql.NullString{String: "../x", Valid: true}}
 	_, err = adapter{}.SessionModel(context.Background(), nil, bad, homeEnv(home))
 	assert.ErrorContains(t, err, "invalid main conversation id")
 
-	none := &db.TerminalSession{FolderPath: folder, ClaudeSessionID: sql.NullString{String: "00000000-0000-4000-8000-0000000000cc", Valid: true}}
+	none := &db.TerminalSession{FolderPath: folder, AgentSessionID: sql.NullString{String: "00000000-0000-4000-8000-0000000000cc", Valid: true}}
 	model, err = adapter{}.SessionModel(context.Background(), nil, none, homeEnv(home))
 	require.NoError(t, err)
 	assert.Empty(t, model, "no transcript is no model")

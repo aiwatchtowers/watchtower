@@ -112,7 +112,7 @@ private final class FakeStarter {
         let row = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: r.projectID, kind: .claude, title: r.title, folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased(), automationRunID: r.runID
+                agentSessionID: UUID().uuidString.lowercased(), automationRunID: r.runID
             ))
         }
         created.append(row.id)
@@ -213,7 +213,7 @@ final class AutomationSessionCenterTests: XCTestCase {
             let run = try TestDatabase.insertAutomationRun(db, automationID: a, status: "waiting", waitingReason: "session")
             let s = try TerminalSessionQueries.create(db, .init(
                 projectID: p, kind: .claude, title: "s", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased(), automationRunID: run
+                agentSessionID: UUID().uuidString.lowercased(), automationRunID: run
             ))
             if finished {
                 try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-10-01T10:00:00Z' WHERE id = ?",
@@ -291,7 +291,7 @@ final class AutomationSessionCenterTests: XCTestCase {
         let orphan = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: r.workbench, kind: .claude, title: "⚙ Review", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
+                agentSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
             ))
         }
         starter.live = [orphan.id]
@@ -312,7 +312,7 @@ final class AutomationSessionCenterTests: XCTestCase {
         let deleted = try await pool.write { db in
             let row = try TerminalSessionQueries.create(db, .init(
                 projectID: r.workbench, kind: .claude, title: "⚙ Review", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
+                agentSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
             ))
             try TerminalSessionQueries.markDeleteRequested(db, ids: [row.id], at: Date())
             return row
@@ -333,7 +333,7 @@ final class AutomationSessionCenterTests: XCTestCase {
         let orphan = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: r.workbench, kind: .claude, title: "⚙ Review", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
+                agentSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
             ))
         }
         let center = makeCenter()
@@ -464,7 +464,7 @@ final class AutomationSessionCenterTests: XCTestCase {
         let row = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: r.workbench, kind: .claude, title: "⚙ Review", folderPath: folder.path,
-                claudeSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
+                agentSessionID: UUID().uuidString.lowercased(), automationRunID: r.run
             ))
         }
         XCTAssertEqual(row.automationRunID, r.run, "the caller's copy still names the run")

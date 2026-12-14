@@ -384,7 +384,7 @@ final class HubCenterTests: XCTestCase {
         let row = try await pool.write {
             try TerminalSessionQueries.create($0, .init(
                 projectID: projectID, kind: .claude, title: "Session A", targetID: nil, folderPath: folder.path,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         let center = makeCenter()

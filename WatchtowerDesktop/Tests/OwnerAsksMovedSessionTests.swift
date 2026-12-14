@@ -36,7 +36,7 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(d, folder: acme)
             let old = try TerminalSessionQueries.create(d, .init(
                 projectID: project, kind: .claude, title: "old", folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()))
+                agentSessionID: UUID().uuidString.lowercased()))
             let replacement = try TerminalSessionQueries.create(d, .init(
                 projectID: project, kind: .codex, title: "new", folderPath: acme))
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: project, sessionID: old.id, payload: Self.questions)

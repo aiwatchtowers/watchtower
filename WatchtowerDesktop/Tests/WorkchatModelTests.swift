@@ -180,7 +180,7 @@ final class WorkchatModelTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, folder: acme)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: kind, title: "Ship it", folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         workbenchID = try XCTUnwrap(session.projectID)

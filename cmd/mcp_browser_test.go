@@ -78,7 +78,7 @@ func browserServerFixture(t *testing.T) (database *db.DB, wb, session int64, get
 	folder = t.TempDir()
 	wb, err := database.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 't', '/tmp/acme', 'uuid')`, wb)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 't', '/tmp/acme', 'uuid')`, wb)
 	require.NoError(t, err)
 	session, err = res.LastInsertId()
 	require.NoError(t, err)
@@ -145,7 +145,7 @@ func TestBrowserSessionDerivesTheWorkbench(t *testing.T) {
 	assert.Equal(t, session, gotSession)
 	assert.Equal(t, wb, gotWB)
 
-	res, err := database.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, claude_session_id) VALUES ('claude', 't', '/tmp/acme', 'uuid2')`)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id) VALUES ('claude', 't', '/tmp/acme', 'uuid2')`)
 	require.NoError(t, err)
 	loose, err := res.LastInsertId()
 	require.NoError(t, err)

@@ -309,7 +309,7 @@ func TestMigration00209_LegacyDuplicateBenchKeepsAHome(t *testing.T) {
 }
 
 // `workbench asks` and the ask guard open the database without migrating:
-// on a 00209 database the asks and the session row read with NULL folders.
+// on a 00209 database the asks read with NULL folders.
 func TestMigration00209_UnmigratedReadersStillReadAsksAndSessions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "w.db")
 	d, err := Open(path)
@@ -330,8 +330,9 @@ func TestMigration00209_UnmigratedReadersStillReadAsksAndSessions(t *testing.T) 
 	got, err := old.GetOwnerAsk(wb, ask)
 	require.NoError(t, err)
 	assert.Equal(t, "Which?", got.Title)
-	s, err := old.GetTerminalSession(sid)
-	require.NoError(t, err)
-	assert.False(t, s.WorkbenchFolderID.Valid)
-	assert.False(t, s.ParentSessionID.Valid)
+	// The session row is past this file's reach since 00232 renamed its id
+	// column: a reader on an older schema fails that query (OpenExisting's
+	// contract), and `workbench asks` / the ask guard check the column first.
+	_, err = old.GetTerminalSession(sid)
+	require.Error(t, err)
 }

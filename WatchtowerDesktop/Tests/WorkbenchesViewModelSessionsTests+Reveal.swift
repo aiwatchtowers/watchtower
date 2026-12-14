@@ -17,7 +17,7 @@ extension WorkbenchesViewModelSessionsTests {
         await vm.open(live)
         let stopped = try await insertSession(.init(
             projectID: p, kind: .claude, title: "stopped", folderPath: acme,
-            claudeSessionID: UUID().uuidString.lowercased()
+            agentSessionID: UUID().uuidString.lowercased()
         ))
         XCTAssertNil(vm.terminalSessions[p]?.first { $0.id == stopped.id }, "created after the last read")
         let launchesBefore = launches.count
@@ -80,7 +80,7 @@ extension WorkbenchesViewModelSessionsTests {
         await vm.open(first)
         let stopped = try await insertSession(.init(
             projectID: p, kind: .claude, title: "stopped", folderPath: acme,
-            claudeSessionID: UUID().uuidString.lowercased()
+            agentSessionID: UUID().uuidString.lowercased()
         ))
         let before = vm.layout(projectID: p).visiblePanes
         let gate = gateSessionReads(vm)
@@ -102,7 +102,7 @@ extension WorkbenchesViewModelSessionsTests {
         let vm = makeVM()
         let stopped = try await insertSession(.init(
             projectID: p, kind: .claude, title: "stopped", folderPath: acme,
-            claudeSessionID: UUID().uuidString.lowercased()
+            agentSessionID: UUID().uuidString.lowercased()
         ))
         vm.drill(into: p)
         let gate = gateSessionReads(vm)

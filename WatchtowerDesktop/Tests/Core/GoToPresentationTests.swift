@@ -8,7 +8,7 @@ final class GoToPresentationTests: XCTestCase {
     private func session(_ workbench: Workbench, _ title: String) -> TerminalSession {
         TerminalSession(
             id: 1, projectID: workbench.id, kind: .claude, title: title, titleSource: .auto, targetID: nil,
-            folderPath: workbench.folderPath, claudeSessionID: "uuid",
+            folderPath: workbench.folderPath, agentSessionID: "uuid",
             createdAt: "2026-09-01T10:00:00Z", lastActiveAt: "2026-09-01T10:00:00Z"
         )
     }

@@ -246,7 +246,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, name: "acme", folder: dir)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: kind, title: title, folderPath: dir,
-                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
     }
@@ -269,7 +269,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
             try db.execute(
                 sql: """
                     UPDATE terminal_sessions SET agent_state = ?, agent_state_at = ?
-                    WHERE id = ? AND kind = 'claude' AND claude_session_id IS NOT NULL
+                    WHERE id = ? AND kind = 'claude' AND agent_session_id IS NOT NULL
                       AND agent_state IS NOT ?
                       AND (agent_state_at IS NULL OR agent_state_at < ?)
                     """,

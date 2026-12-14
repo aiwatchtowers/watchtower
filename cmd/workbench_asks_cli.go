@@ -172,6 +172,12 @@ func openAsksDB() (*db.DB, error) {
 	if err == nil && !ok {
 		err = errors.New("the database predates the ask levels (migration 00107): open the Watchtower app to upgrade it")
 	}
+	if err == nil {
+		ok, err = database.HasColumns("terminal_sessions", "agent_session_id")
+		if err == nil && !ok {
+			err = errors.New("the database predates the agent-neutral sessions (migration 00232): open the Watchtower app to upgrade it")
+		}
+	}
 	if err != nil {
 		database.Close()
 		return nil, err

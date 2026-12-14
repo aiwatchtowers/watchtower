@@ -256,7 +256,7 @@ type Store interface {
 	// session linked (terminal_session_targets, PROJ-14).
 	SessionTargetBranches(ctx context.Context, sessionID int64) ([]string, error)
 	// AgentSessionIDs is every agent session id the row has had (history
-	// plus the current claude_session_id), each with when the row acquired it.
+	// plus the current agent_session_id), each with when the row acquired it.
 	AgentSessionIDs(ctx context.Context, sessionID int64) ([]db.AgentSessionID, error)
 	// AgentSessionIDOwners maps each uuid to every terminal session row
 	// whose history or current id holds it.

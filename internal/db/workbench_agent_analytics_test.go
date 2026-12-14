@@ -16,7 +16,7 @@ func TestDB_CodexSessionsResolveTerminalIDs(t *testing.T) {
 	require.NoError(t, err)
 	insert := func(project int64, kind string, sid, path any) int64 {
 		t.Helper()
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_transcript_path)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
 			VALUES (?, ?, 't', '/w', ?, ?)`, project, kind, sid, path)
 		require.NoError(t, err)
 		id, err := res.LastInsertId()
@@ -37,7 +37,7 @@ func TestDB_CodexSessionsResolveTerminalIDs(t *testing.T) {
 
 	// A /clear moves cx2's tab to a new conversation: the old one stays listed
 	// and resolvable through the ledger, without the new one's stored path.
-	_, err = d.Exec(`UPDATE terminal_sessions SET claude_session_id = 'cx-3', agent_transcript_path = '/r/rollout-x-cx-3.jsonl' WHERE id = ?`, cx2)
+	_, err = d.Exec(`UPDATE terminal_sessions SET agent_session_id = 'cx-3', agent_transcript_path = '/r/rollout-x-cx-3.jsonl' WHERE id = ?`, cx2)
 	require.NoError(t, err)
 	rows, err := d.WorkbenchCodexSessions(wb)
 	require.NoError(t, err)

@@ -548,7 +548,7 @@ func newFeedFixture(t *testing.T) feedFixture {
 	}
 	project := insertWorkbench(t, d, "acme", folder)
 	conv := "00000000-0000-4000-8000-00000000f00d"
-	session := lastID(t, exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	session := lastID(t, exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'T', ?, ?)`, project, folder, conv))
 	lines := []map[string]any{
 		{"type": "user", "uuid": "u1", "timestamp": "2026-10-01T10:00:00Z", "message": map[string]any{"role": "user", "content": "hello"}},

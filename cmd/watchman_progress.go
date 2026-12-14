@@ -120,8 +120,8 @@ func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64)
 	// The ledger is in order of first use, so after a resume of an older
 	// conversation its last one is not the current one.
 	i := len(convs) - 1
-	if sess.ClaudeSessionID.Valid {
-		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.ClaudeSessionID.String })
+	if sess.AgentSessionID.Valid {
+		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.AgentSessionID.String })
 	}
 	if i < 0 || convs[i].Path == "" {
 		return nil, nil

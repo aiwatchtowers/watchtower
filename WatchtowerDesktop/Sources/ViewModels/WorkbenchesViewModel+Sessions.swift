@@ -341,7 +341,7 @@ extension WorkbenchesViewModel {
         let row = await createAndStart(
             .init(projectID: projectID, kind: .shell,
                   title: TerminalSessionNaming.shell(shellPath: terminalCenter?.shell(), folder: place.folderPath),
-                  folderPath: place.folderPath, claudeSessionID: nil, workbenchFolderID: place.workbenchFolderID),
+                  folderPath: place.folderPath, agentSessionID: nil, workbenchFolderID: place.workbenchFolderID),
             prompt: nil,
             placement: placement,
             ticket: ticket
@@ -362,7 +362,7 @@ extension WorkbenchesViewModel {
             : TerminalSessionNaming.shell(shellPath: terminalCenter?.shell(), folder: folder.path)
         let row = await createAndStart(
             .init(projectID: nil, kind: kind, title: title, folderPath: folder.path,
-                  claudeSessionID: kind.agent.flatMap(Self.newSessionID)),
+                  agentSessionID: kind.agent.flatMap(Self.newSessionID)),
             prompt: nil,
             ticket: beginSwitch(projectID: nil)
         )
@@ -386,7 +386,7 @@ extension WorkbenchesViewModel {
     ) async -> TerminalSession? {
         await createAndStart(
             .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent)),
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: agent)),
             prompt: prompt,
             placement: placement,
             ticket: ticket ?? beginSwitch(projectID: project.id),
@@ -403,7 +403,7 @@ extension WorkbenchesViewModel {
         let agent = currentDefaultAgent()
         return try await createAndActivate(
             .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: TuningChatTexts.title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent)),
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: agent)),
             prompt: brief, placement: .background, ticket: nil, checkLaunch: true,
             placing: (project, .folder, nil, .home)
         )
@@ -522,7 +522,7 @@ extension WorkbenchesViewModel {
         // No ticket: a failure is the caller's, never put on the owner's page.
         try await startInWorkbench(r.projectID, prompt: r.prompt, placement: .background, ticket: nil) { project in
             .init(projectID: project.id, kind: TerminalSession.Kind(r.agent), title: r.title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: r.agent),
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: r.agent),
                   automationRunID: r.runID)
         }
     }
@@ -536,7 +536,7 @@ extension WorkbenchesViewModel {
         let agent = currentDefaultAgent()
         return try await startInWorkbench(projectID, prompt: prompt, placement: .background, ticket: nil) { project in
             .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent))
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: agent))
         }
     }
 
@@ -642,7 +642,7 @@ extension WorkbenchesViewModel {
             .init(projectID: found.project.id, kind: TerminalSession.Kind(agent),
                   title: text.isEmpty ? "Target #\(targetID)" : text,
                   targetID: targetID, folderPath: found.project.folderPath,
-                  claudeSessionID: Self.newSessionID(for: agent)),
+                  agentSessionID: Self.newSessionID(for: agent)),
             prompt: planFirst ? "\(brief) \(TerminalLaunch.planFirstSuffix)" : brief,
             placement: placement,
             ticket: ticket,
@@ -876,7 +876,7 @@ extension WorkbenchesViewModel {
                 // write that would reset it (codex P2-5), as reopen does.
                 if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
                 if let uuid {
-                    try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
+                    try TerminalSessionQueries.replaceAgentSessionID(db, id: session.id, uuid: uuid)
                 } else {
                     try TerminalSessionQueries.resetAgentSession(db, id: session.id)
                 }
@@ -973,7 +973,7 @@ extension WorkbenchesViewModel {
         }
         guard let row, TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
               notYetTitledStreak[sessionID, default: 0] < Self.maxNotYetTitledPolls,
-              row.claudeSessionID != nil, terminalCenter?.hasTranscript(row) ?? true else { return }
+              row.agentSessionID != nil, terminalCenter?.hasTranscript(row) ?? true else { return }
         do {
             if try await titleService(row).written {
                 notYetTitledStreak[sessionID] = nil
@@ -1795,7 +1795,7 @@ extension WorkbenchesViewModel {
         _ row: TerminalSession, fresh: Bool, center: TerminalCenter, ticket: Int?
     ) async -> (row: TerminalSession, codexResume: Bool?)? { // swiftlint:disable:this discouraged_optional_boolean
         guard let agent = row.kind.agent, !agent.session.caps.appSessionID else { return (row, nil) }
-        guard !fresh, row.claudeSessionID != nil || row.transcriptPath != nil else { return (row, false) }
+        guard !fresh, row.agentSessionID != nil || row.transcriptPath != nil else { return (row, false) }
         // The stored rollout path needs no home. Past it, never reset an id
         // on a lookup in a home that is not the login shell's: an
         // unresolved environment is "unknown", not "no rollout".
@@ -1810,7 +1810,7 @@ extension WorkbenchesViewModel {
             return nil
         }
         NSLog("WorkbenchesViewModel: %@ session %lld starts anew: no transcript for id %@ (stored path %@) under %@",
-              agent.displayName, row.id, row.claudeSessionID ?? "none", row.transcriptPath ?? "none", agentHome.path)
+              agent.displayName, row.id, row.agentSessionID ?? "none", row.transcriptPath ?? "none", agentHome.path)
         do {
             let reset = try await dbPool.write { db in
                 try TerminalSessionQueries.resetAgentSession(db, id: row.id)

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -20,11 +21,23 @@ import (
 // full migration (~15 s under -race on CI). A test about migrating a fresh
 // file opens it with openMigratingFresh instead.
 func TestMain(m *testing.M) {
+	RegisterKindValidator(testKindValidator)
 	if err := InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// testKindValidator stands in for the harness registry's validator
+// (internal/harness/all), which this package cannot import: the kinds this
+// package's tests write.
+func testKindValidator(kind string) error {
+	switch kind {
+	case "claude", "codex", "ollama", "shell":
+		return nil
+	}
+	return errors.New("unknown kind")
 }
 
 // openMigratingFresh opens the new file dbPath through Open's real migration

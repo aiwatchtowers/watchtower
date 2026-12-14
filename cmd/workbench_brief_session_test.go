@@ -31,7 +31,7 @@ func briefSessionFixture(t *testing.T) (database *db.DB, workbenchID, rowID int6
 	database = writeActionsConfig(t)
 	workbenchID, err := database.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', '/tmp/acme', ?)`, workbenchID, briefLaunchID)
 	require.NoError(t, err)
 	rowID, err = res.LastInsertId()
@@ -50,11 +50,11 @@ func runBriefHook(t *testing.T, workbenchID int64, stdin string) (stdout, stderr
 	return out, errOut
 }
 
-func storedClaudeSessionID(t *testing.T, database *db.DB, rowID int64) string {
+func storedAgentSessionID(t *testing.T, database *db.DB, rowID int64) string {
 	t.Helper()
 	s, err := database.GetTerminalSession(rowID)
 	require.NoError(t, err)
-	return s.ClaudeSessionID.String
+	return s.AgentSessionID.String
 }
 
 func hookPayload(source, sessionID string) string {
@@ -72,7 +72,7 @@ func TestProjectBrief_HookRecordsTheSessionIDAfterClear(t *testing.T) {
 
 			out, errOut := runBriefHook(t, pid, hookPayload(source, briefClearedID))
 
-			assert.Equal(t, briefClearedID, storedClaudeSessionID(t, database, row))
+			assert.Equal(t, briefClearedID, storedAgentSessionID(t, database, row))
 			assert.Contains(t, out, "Setup pending", "the brief is still printed")
 			assert.Empty(t, errOut)
 		})
@@ -203,7 +203,7 @@ func TestApplySessionStart_HooksReadErrorStillMovesTheID(t *testing.T) {
 	assert.Contains(t, err.Error(), "state hooks")
 	s, gerr := database.GetTerminalSession(row)
 	require.NoError(t, gerr)
-	assert.Equal(t, briefClearedID, s.ClaudeSessionID.String, "the id still moved")
+	assert.Equal(t, briefClearedID, s.AgentSessionID.String, "the id still moved")
 	assert.True(t, s.AgentState.Valid, "neither marked nor cleared")
 }
 
@@ -243,7 +243,7 @@ func TestProj12_CompactWhileIdleKeepsTheRunsState(t *testing.T) {
 			assert.Empty(t, errOut)
 			s, err := database.GetTerminalSession(row)
 			require.NoError(t, err)
-			assert.Equal(t, tc.sessionID, s.ClaudeSessionID.String)
+			assert.Equal(t, tc.sessionID, s.AgentSessionID.String)
 			assert.Equal(t, before.AgentState, s.AgentState)
 			assert.True(t, before.AgentStateAt.Equal(s.AgentStateAt), "stamp %v, was %v", s.AgentStateAt, before.AgentStateAt)
 		})
@@ -283,7 +283,7 @@ func TestProjectBrief_HookWritesNothingWithoutTheTerminalEnv(t *testing.T) {
 
 	out, errOut := runBriefHook(t, pid, hookPayload("clear", briefClearedID))
 
-	assert.Equal(t, briefLaunchID, storedClaudeSessionID(t, database, row), "an owner's own terminal has no row")
+	assert.Equal(t, briefLaunchID, storedAgentSessionID(t, database, row), "an owner's own terminal has no row")
 	assert.Contains(t, out, "Setup pending")
 	assert.Empty(t, errOut)
 }
@@ -296,7 +296,7 @@ func TestProjectBrief_HookLeavesAnotherProjectsRowAlone(t *testing.T) {
 
 	runBriefHook(t, other, hookPayload("clear", briefClearedID))
 
-	assert.Equal(t, briefLaunchID, storedClaudeSessionID(t, database, row))
+	assert.Equal(t, briefLaunchID, storedAgentSessionID(t, database, row))
 }
 
 // Whatever stdin and the env var hold, the row keeps its id, the brief is
@@ -337,7 +337,7 @@ func TestProjectBrief_HookSkipsAndBadInputStillPrintTheBrief(t *testing.T) {
 
 			out, errOut := runBriefHook(t, pid, tc.stdin)
 
-			assert.Equal(t, briefLaunchID, storedClaudeSessionID(t, database, row))
+			assert.Equal(t, briefLaunchID, storedAgentSessionID(t, database, row))
 			assert.Contains(t, out, "Setup pending", "the brief is printed whatever stdin holds")
 			if tc.wantStderr == "" {
 				assert.Empty(t, errOut)
@@ -373,7 +373,7 @@ func TestProjectBrief_HookNeverStallsOnAnOpenStdin(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Setup pending")
 	assert.Contains(t, errOut, "reading the hook input")
-	assert.Equal(t, briefLaunchID, storedClaudeSessionID(t, database, row))
+	assert.Equal(t, briefLaunchID, storedAgentSessionID(t, database, row))
 }
 
 // Board #566: a new run's SessionStart stores the run's cwd with its mark;
@@ -397,7 +397,7 @@ func TestSessionStartRecordsTheRunsCwd(t *testing.T) {
 		assert.Empty(t, errOut)
 		s, err = database.GetTerminalSession(row)
 		require.NoError(t, err)
-		assert.Equal(t, briefClearedID, s.ClaudeSessionID.String)
+		assert.Equal(t, briefClearedID, s.AgentSessionID.String)
 		assert.Equal(t, wt, storedCwd(t, database, row).Path, "/clear keeps the run's cwd")
 	})
 	t.Run("no state hooks", func(t *testing.T) {
@@ -437,7 +437,7 @@ func TestSessionStartWithoutCwdKeepsALateHooksCwdOut(t *testing.T) {
 
 func TestProjectBrief_ListsWaitingReviewRounds(t *testing.T) {
 	database, pid, row := briefSessionFixture(t)
-	other, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	other, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'other', '/tmp/acme', ?)`, pid, briefClearedID)
 	require.NoError(t, err)
 	otherRow, _ := other.LastInsertId()

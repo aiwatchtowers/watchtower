@@ -92,7 +92,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         return try await pool.write { db in
             let row = try TerminalSessionQueries.create(db, .init(projectID: projectID, kind: .codex, title: "c", folderPath: dir))
-            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ? WHERE id = ?",
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ? WHERE id = ?",
                            arguments: [id, transcript, row.id])
             return try XCTUnwrap(try TerminalSessionQueries.fetch(db, id: row.id))
         }
@@ -165,7 +165,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertFalse(lastScript.contains(" resume "), lastScript)
         XCTAssertTrue(lastScript.hasSuffix("'check_for_update_on_startup=false'"), lastScript)
         let after = try await stored(row.id)
-        XCTAssertNil(after?.claudeSessionID)
+        XCTAssertNil(after?.agentSessionID)
         XCTAssertNil(after?.transcriptPath)
     }
 
@@ -186,7 +186,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
         XCTAssertEqual(center.states[row.id], .running)
         let probed = try XCTUnwrap(atStart, "the process started")
-        XCTAssertNil(probed.claudeSessionID)
+        XCTAssertNil(probed.agentSessionID)
         XCTAssertNil(probed.transcriptPath)
     }
 
@@ -197,7 +197,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let row = try await codexRow(p, id: storedID)
         try await pool.write { db in
             try db.execute(sql: """
-                CREATE TRIGGER no_reset BEFORE UPDATE OF claude_session_id ON terminal_sessions
+                CREATE TRIGGER no_reset BEFORE UPDATE OF agent_session_id ON terminal_sessions
                 BEGIN SELECT RAISE(ABORT, 'reset refused'); END
                 """)
         }
@@ -207,7 +207,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
         XCTAssertTrue(processes.isEmpty, "no process starts")
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, storedID)
+        XCTAssertEqual(after?.agentSessionID, storedID)
         let error = try XCTUnwrap(vm.sessionActionErrors[p])
         XCTAssertTrue(error.hasPrefix("Could not reset the Codex session"), error)
     }
@@ -231,7 +231,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertTrue(homes.isEmpty, "no lookup in an unresolved home")
         XCTAssertTrue(processes.isEmpty, "no process starts")
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, storedID)
+        XCTAssertEqual(after?.agentSessionID, storedID)
         let error = try XCTUnwrap(vm.sessionActionErrors[p])
         XCTAssertTrue(error.hasPrefix("Could not check Codex's saved sessions"), error)
         XCTAssertTrue(error.contains("the saved session was kept"), error)
@@ -252,7 +252,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertEqual(asked, 0, "the stored path needs no home")
         XCTAssertTrue(lastScript.hasSuffix(" resume '\(storedID)'"), lastScript)
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, storedID)
+        XCTAssertEqual(after?.agentSessionID, storedID)
     }
 
     /// A login shell that did not answer is asked again: the next relaunch
@@ -272,7 +272,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertTrue(answers.isEmpty)
         XCTAssertTrue(lastScript.hasSuffix(" resume '\(storedID)'"), lastScript)
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, storedID)
+        XCTAssertEqual(after?.agentSessionID, storedID)
     }
 
     /// The lookup uses the resolved login-shell home.
@@ -304,7 +304,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
         XCTAssertTrue(processes.isEmpty, "no process starts")
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, storedID)
+        XCTAssertEqual(after?.agentSessionID, storedID)
         let error = try XCTUnwrap(vm.sessionActionErrors[p])
         XCTAssertTrue(error.hasPrefix("Could not check Codex's saved sessions"), error)
     }
@@ -334,7 +334,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertEqual(lookups.filter { $0 == other }.count, 1)
         XCTAssertFalse(lastScript.contains(" resume "), lastScript)
         let after = try await stored(anew.id)
-        XCTAssertNil(after?.claudeSessionID)
+        XCTAssertNil(after?.agentSessionID)
     }
 
     /// A center told not to resume starts anew whatever it would find.
@@ -354,7 +354,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         await vm.open(row)
 
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, storedID)
+        XCTAssertEqual(after?.agentSessionID, storedID)
     }
 
     // MARK: - Failures
@@ -427,7 +427,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let dir = folder.appendingPathComponent("acme").path
         let uuid = UUID().uuidString.lowercased()
         let (claude, shell) = try await pool.write { db in
-            (try TerminalSessionQueries.create(db, .init(projectID: p, kind: .claude, title: "a", folderPath: dir, claudeSessionID: uuid)),
+            (try TerminalSessionQueries.create(db, .init(projectID: p, kind: .claude, title: "a", folderPath: dir, agentSessionID: uuid)),
              try TerminalSessionQueries.create(db, .init(projectID: p, kind: .shell, title: "z", folderPath: dir)))
         }
         let launched7 = await center.launch(claude, fresh: false)
@@ -454,7 +454,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
         XCTAssertTrue(vm.resumeFailed.isEmpty)
         let after = try await stored(row.id)
-        XCTAssertNil(after?.claudeSessionID, "Start fresh drops the Codex id; Codex mints the next")
+        XCTAssertNil(after?.agentSessionID, "Start fresh drops the Codex id; Codex mints the next")
         XCTAssertFalse(lastScript.contains(" resume "), lastScript)
         XCTAssertTrue(lastScript.hasSuffix("'check_for_update_on_startup=false'"), lastScript)
         XCTAssertEqual(center.states[row.id], .running)
@@ -506,7 +506,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
         let row = try XCTUnwrap(vm.terminalSessions[a]?.first)
         XCTAssertEqual(row.kind, .codex)
-        XCTAssertNil(row.claudeSessionID)
+        XCTAssertNil(row.agentSessionID)
         XCTAssertEqual(vm.selectedWorkbenchID, b)
         XCTAssertEqual(center.states[row.id], .running)
         XCTAssertEqual(vm.layout(projectID: a).primary, .session(row.id))

@@ -110,7 +110,7 @@ struct SessionChatView: View {
             let current = status.flatMap { $0.state.live ? $0 : nil }
             // Read the observable draft only when a reported turn would take the live terminal off screen.
             if current?.at != nil, !(terminalAlreadyShown && hasDraft()) { return nil }
-            if current == nil, session.claudeSessionID != nil, !terminalAlreadyShown, !terminalVisible { return .loading }
+            if current == nil, session.agentSessionID != nil, !terminalAlreadyShown, !terminalVisible { return .loading }
             return terminalVisible ? .inTerminalPane : .inWorkchat
         }
     }

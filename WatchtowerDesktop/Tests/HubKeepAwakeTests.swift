@@ -108,7 +108,7 @@ final class HubKeepAwakeTests: XCTestCase {
     private static func insertSession(_ db: Database, projectID: Int64, kind: String) throws -> Int64 {
         try db.execute(
             sql: """
-                INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+                INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
                 VALUES (?, ?, 'Session', '/tmp/acme', ?)
                 """,
             arguments: [projectID, kind, kind == "claude" ? UUID().uuidString.lowercased() : nil]

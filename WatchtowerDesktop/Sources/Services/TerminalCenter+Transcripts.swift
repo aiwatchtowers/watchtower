@@ -16,7 +16,7 @@ extension TerminalCenter {
     /// mints its own id is decided by the view model with `resumesStoredID`,
     /// which passes the answer.
     func hasTranscript(_ session: TerminalSession) -> Bool {
-        guard let id = session.claudeSessionID, let agent = session.kind.agent?.session else { return false }
+        guard let id = session.agentSessionID, let agent = session.kind.agent?.session else { return false }
         let home = agent.transcriptHome(environment: Constants.resolvedEnvironmentIfReady())
         return (try? agent.transcriptExists(id: id, storedPath: session.transcriptPath, home: home, in: transcriptLookups))
             ?? false
@@ -30,7 +30,7 @@ extension TerminalCenter {
     /// be listed, so the caller does not drop the id on it.
     func resumesStoredID(_ session: TerminalSession, home: URL?) throws -> Bool {
         guard let agent = session.kind.agent?.session, !agent.caps.appSessionID,
-              let id = session.claudeSessionID, TerminalLaunch.isValidSessionID(id) else {
+              let id = session.agentSessionID, TerminalLaunch.isValidSessionID(id) else {
             return false
         }
         return try agent.transcriptExists(id: id, storedPath: session.transcriptPath, home: home, in: transcriptLookups)

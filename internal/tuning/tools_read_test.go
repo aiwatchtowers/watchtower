@@ -232,7 +232,7 @@ func TestGetAgentSession_ByListSessionsID(t *testing.T) {
 		if uuid == nil {
 			kind = "codex" // a codex row has no id until its first SessionStart
 		}
-		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 			VALUES (?, ?, 'billing', '/tmp/acme', ?)`, wb, kind, uuid)
 		require.NoError(t, err)
 		id, err := res.LastInsertId()

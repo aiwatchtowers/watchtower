@@ -73,7 +73,7 @@ final class SessionControlTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, folder: acme)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: kind, title: "Ship it", folderPath: acme,
-                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
         workbenchID = try XCTUnwrap(session.projectID)

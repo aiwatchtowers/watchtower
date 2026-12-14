@@ -390,7 +390,7 @@ func (le *lineEnv) agentSession(kind string) int64 {
 		agentID = "00000000-0000-4000-8000-0000000000" + strconv.Itoa(10+le.seq)
 		le.seq++
 	}
-	res, err := le.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := le.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'Ship it', '/tmp/acme', ?)`, le.wb, kind, agentID)
 	if err != nil {
 		le.t.Fatal(err)

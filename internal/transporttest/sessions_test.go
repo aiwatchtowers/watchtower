@@ -323,7 +323,7 @@ func newSessionEnv(t *testing.T, ag *sessionAgent) *sessionEnv {
 		t.Fatal(err)
 	}
 	e.transcript = ag.transcriptPath(e)
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_transcript_path)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
 		VALUES (?, ?, 's', ?, ?, ?)`, e.workbench, ag.kind, e.folder, sessionID, e.transcript)
 	if err != nil {
 		t.Fatal(err)
@@ -503,7 +503,7 @@ func (ag *sessionAgent) run(t *testing.T, s *Scenario) *sessionResult {
 		}
 		row := e.rowNow()
 		res.States = append(res.States, row.AgentState.String)
-		res.SessionIDs = append(res.SessionIDs, row.ClaudeSessionID.String)
+		res.SessionIDs = append(res.SessionIDs, row.AgentSessionID.String)
 		res.OpenTurns = append(res.OpenTurns, e.openTurns())
 		hold, busy := e.lineGate()
 		res.LineHolds = append(res.LineHolds, hold)

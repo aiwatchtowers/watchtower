@@ -115,7 +115,7 @@ func (f *fixture) codexRow(wb int64, id, folder, stored string) int64 {
 	if stored != "" {
 		path = stored
 	}
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_transcript_path)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
 		VALUES (?, 'codex', 'c', ?, ?, ?)`, wb, folder, id, path)
 	require.NoError(f.t, err)
 	n, err := res.LastInsertId()
@@ -592,7 +592,7 @@ func TestScan_CodexEarlierConversationOfTabRead(t *testing.T) {
 	f := newFixture(t)
 	f.writeRollout(cxParent, cxSession(t, cxParent, f.folder))
 	id := f.codexRow(f.wb, cxParent, f.folder, "")
-	_, err := f.d.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`, cxFork, id)
+	_, err := f.d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, cxFork, id)
 	require.NoError(t, err)
 	r := f.scan()
 	assert.Equal(t, []string{cxParent}, f.sessionUUIDs())

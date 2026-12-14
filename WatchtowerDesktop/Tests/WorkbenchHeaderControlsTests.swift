@@ -54,7 +54,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
             let p = try TestDatabase.insertWorkbench(d, folder: dir)
             let claude = { (title: String) in
                 try TerminalSessionQueries.create(d, .init(projectID: p, kind: .claude, title: title, folderPath: dir,
-                                                           claudeSessionID: UUID().uuidString.lowercased()))
+                                                           agentSessionID: UUID().uuidString.lowercased()))
             }
             let first = try claude("one")
             let second = try claude("two")
@@ -351,7 +351,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
     private static func row(_ id: Int64, _ kind: TerminalSession.Kind, projectID p: Int64) -> TerminalSession {
         TerminalSession(
             id: id, projectID: p, kind: kind, title: "row \(id)", titleSource: .auto, targetID: nil,
-            folderPath: FileManager.default.temporaryDirectory.path, claudeSessionID: nil,
+            folderPath: FileManager.default.temporaryDirectory.path, agentSessionID: nil,
             createdAt: "2026-11-08T10:00:00Z", lastActiveAt: "2026-11-08T10:00:00Z"
         )
     }

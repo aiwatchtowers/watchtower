@@ -199,7 +199,7 @@ final class NewSessionFolderStartTests: XCTestCase {
         let projectID = projectID
         let (session, first, second) = try await pool.write { db in
             let session = try TerminalSessionQueries.create(
-                db, .init(projectID: projectID, kind: .claude, title: "s", folderPath: "/tmp", claudeSessionID: "x")
+                db, .init(projectID: projectID, kind: .claude, title: "s", folderPath: "/tmp", agentSessionID: "x")
             ).id
             var ids: [Int64] = []
             for cleared in [false, false, true] {

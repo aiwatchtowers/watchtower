@@ -151,7 +151,7 @@ func TestWorkbenchBrief_FolderRulesFromTheSessionsFolder(t *testing.T) {
 	out, _ := runBriefHook(t, pid, "")
 	assert.Contains(t, out, "Main folder rules.")
 
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 's', ?, 'sess-1')`, pid, worktree)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 's', ?, 'sess-1')`, pid, worktree)
 	require.NoError(t, err)
 	row, err := res.LastInsertId()
 	require.NoError(t, err)

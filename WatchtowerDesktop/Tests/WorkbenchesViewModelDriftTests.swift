@@ -276,7 +276,7 @@ final class WorkbenchesViewModelDriftFixTests: XCTestCase {
                 sql: """
                     UPDATE terminal_sessions
                     SET agent_state = ?, agent_state_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour'),
-                        claude_session_id = COALESCE(claude_session_id, 'fix-conversation')
+                        agent_session_id = COALESCE(agent_session_id, 'fix-conversation')
                     WHERE id = ?
                     """,
                 arguments: [state, id]

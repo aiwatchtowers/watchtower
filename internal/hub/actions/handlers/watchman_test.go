@@ -61,7 +61,7 @@ func (e *watchmanEnv) git(dir string, args ...string) string {
 
 func (e *watchmanEnv) agentSession() int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'acme', ?, 'sid-acme')`, e.wb, e.repo)
 	if err != nil {
 		e.t.Fatal(err)

@@ -99,7 +99,7 @@ func TestProj18_HeadLogBranchOnlyCheckedOutIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'T', ?, ?, ?)`, wb, f.repo, testUUID, f.sessionCreated.UTC().Format(time.RFC3339))
 	if err != nil {
 		t.Fatal(err)

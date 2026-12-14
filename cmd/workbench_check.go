@@ -530,7 +530,7 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 // event has no background_tasks to count); a Stop of another session (or of
 // a row with no id yet) writes nothing.
 func recordCodexStopState(database *db.DB, row db.TerminalSession, in hookEvent, at time.Time) error {
-	if in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String {
+	if in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
 		return nil
 	}
 	turns, err := database.TerminalAgentTurns(row.ID)

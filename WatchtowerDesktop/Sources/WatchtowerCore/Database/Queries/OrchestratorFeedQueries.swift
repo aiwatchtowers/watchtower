@@ -136,12 +136,12 @@ package enum OrchestratorFeedQueries {
         let newest = try String.fetchOne(db, sql: """
             SELECT at FROM (
                 SELECT created_at AS at FROM terminal_sessions
-                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND delete_requested_at IS NULL
+                    WHERE project_id = :wb AND kind IN \(AgentKind.sqlKinds) AND delete_requested_at IS NULL
                 UNION ALL SELECT finished_at FROM terminal_sessions
-                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL
+                    WHERE project_id = :wb AND kind IN \(AgentKind.sqlKinds) AND finished_at IS NOT NULL
                         AND delete_requested_at IS NULL
                 UNION ALL SELECT agent_failed_at FROM terminal_sessions
-                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND agent_failed_at IS NOT NULL
+                    WHERE project_id = :wb AND kind IN \(AgentKind.sqlKinds) AND agent_failed_at IS NOT NULL
                         AND delete_requested_at IS NULL
                 UNION ALL SELECT created_at FROM owner_asks WHERE project_id = :wb
                 UNION ALL SELECT answered_at FROM owner_asks WHERE project_id = :wb AND answered_at != ''

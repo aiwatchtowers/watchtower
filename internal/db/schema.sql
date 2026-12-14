@@ -2790,16 +2790,18 @@ CREATE INDEX IF NOT EXISTS idx_project_comments_target   ON project_comments(tar
 CREATE INDEX IF NOT EXISTS idx_project_comments_parent   ON project_comments(parent_id);
 
 -- Embedded terminal sessions; project_id NULL = a standalone terminal.
--- kind 'claude' and 'codex' are agent sessions (Claude Code, Codex CLI).
+-- kind 'shell' is a plain terminal; any other kind is the id of a harness
+-- module (internal/harness) running an agent session. Go validates the kind on
+-- insert (db.RegisterKindValidator); the table names no agent (00232).
 CREATE TABLE IF NOT EXISTS terminal_sessions (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id        INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-    kind              TEXT NOT NULL CHECK(kind IN ('claude','codex','shell')),
+    kind              TEXT NOT NULL CHECK(kind <> ''),
     title             TEXT NOT NULL,
     title_source      TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
     target_id         INTEGER REFERENCES targets(id) ON DELETE SET NULL,
     folder_path       TEXT NOT NULL,
-    claude_session_id TEXT, -- the agent's own session id (Claude Code or Codex); NULL on a shell row, and on a codex row until its first SessionStart
+    agent_session_id  TEXT, -- the agent's own session id (00232, was claude_session_id); NULL on a shell row, and on an agent row until the agent reports one
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_active_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     closed_at         TEXT, -- legacy, unused since 2026-10-01 (no Close action): not a "session open" flag
@@ -2832,8 +2834,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     delete_requested_at TEXT, -- the owner confirmed the delete and its background cleanup has not finished (Desktop only, 00192); NULL = not deleting
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
-    CHECK (title != '' AND folder_path != ''),
-    CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
+    CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
@@ -3090,8 +3091,8 @@ CREATE TABLE IF NOT EXISTS terminal_session_worktrees (
 CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
 
 -- Every agent session id a terminal tab has had (00127); the tab's own
--- claude_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
--- OF claude_session_id triggers on terminal_sessions; ids and times only.
+-- agent_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
+-- OF agent_session_id triggers on terminal_sessions; ids and times only.
 CREATE TABLE IF NOT EXISTS terminal_session_agent_sessions (
     terminal_session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     agent_session_id    TEXT NOT NULL,

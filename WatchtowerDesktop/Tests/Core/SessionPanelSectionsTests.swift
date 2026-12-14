@@ -9,7 +9,7 @@ final class SessionPanelSectionsTests: XCTestCase {
         let stamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-60))
         return TerminalSession(
             id: id, projectID: 1, kind: .claude, title: "Session \(id)", titleSource: .auto, targetID: nil,
-            folderPath: "/tmp/acme", claudeSessionID: "uuid", createdAt: stamp, lastActiveAt: stamp
+            folderPath: "/tmp/acme", agentSessionID: "uuid", createdAt: stamp, lastActiveAt: stamp
         )
     }
 

@@ -103,7 +103,7 @@ final class WorkbenchesViewModelGitTests: XCTestCase {
         let row = try pool.write { d in
             try TerminalSessionQueries.create(d, .init(
                 projectID: projectID, kind: .claude, title: "s", folderPath: path,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         center.start(row, fresh: true)
@@ -1139,7 +1139,7 @@ extension WorkbenchesViewModelGitTests {
         return try await pool.write { db in
             let row = try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "s", folderPath: folderPath,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
             try db.execute(
                 sql: """

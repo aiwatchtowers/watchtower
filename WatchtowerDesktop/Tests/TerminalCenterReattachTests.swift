@@ -89,7 +89,7 @@ final class TerminalCenterReattachTests: XCTestCase {
             let projectID = try TestDatabase.insertWorkbench(db, name: "acme", folder: folder)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "s", folderPath: folder,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }
@@ -818,7 +818,7 @@ final class TerminalCenterReattachTests: XCTestCase {
             let target = try TestDatabase.insertWorkbenchTarget(db, projectID: projectID, text: "Ship it")
             let row = try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "s", targetID: target, folderPath: folder,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
             return (row, target)
         }

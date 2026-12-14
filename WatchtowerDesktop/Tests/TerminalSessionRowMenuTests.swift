@@ -29,7 +29,7 @@ final class TerminalSessionRowMenuTests: XCTestCase {
             let bench = try TestDatabase.insertWorkbench(db)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: bench, kind: kind, title: "Release", folderPath: "/tmp/acme",
-                claudeSessionID: kind.isAgent ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind.isAgent ? UUID().uuidString.lowercased() : nil
             ))
         }
     }

@@ -10,13 +10,13 @@ final class TerminalSessionPlacementQueriesTests: XCTestCase {
         let row = try db.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "t", folderPath: "/repo/.claude/worktrees/a",
-                claudeSessionID: UUID().uuidString, worktreeBranch: "wt/a", worktreeBase: "abc1234"))
+                agentSessionID: UUID().uuidString, worktreeBranch: "wt/a", worktreeBase: "abc1234"))
         }
         XCTAssertEqual(row.worktreeBranch, "wt/a")
         XCTAssertEqual(row.worktreeBase, "abc1234")
         let plain = try db.write { db in
             try TerminalSessionQueries.create(db, .init(
-                projectID: projectID, kind: .claude, title: "p", folderPath: "/repo", claudeSessionID: UUID().uuidString))
+                projectID: projectID, kind: .claude, title: "p", folderPath: "/repo", agentSessionID: UUID().uuidString))
         }
         XCTAssertNil(plain.worktreeBranch)
         XCTAssertNil(plain.worktreeBase)
@@ -42,7 +42,7 @@ final class TerminalSessionPlacementQueriesTests: XCTestCase {
             try db.write { db in
                 try TerminalSessionQueries.create(db, .init(
                     projectID: projectID, kind: .claude, title: title, folderPath: "/repo/.claude/worktrees/a",
-                    claudeSessionID: UUID().uuidString)).id
+                    agentSessionID: UUID().uuidString)).id
             }
         }
         let me = try add("me")

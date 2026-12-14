@@ -203,7 +203,7 @@ func TestGoalReached_UndoRearmWins(t *testing.T) {
 
 func (e *judgeEnv) newSession(target int64) int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'another', '/tmp/acme2', 'uuid2', ?)`, e.wb, target)
 	e.must(err)
 	id, _ := res.LastInsertId()
@@ -467,10 +467,10 @@ func TestGoalReached_PushAfterJournalLandingHolds(t *testing.T) {
 func TestGoalReached_TaskBranchFromAnOldSession(t *testing.T) {
 	e := newJudgeEnv(t)
 	task := e.task("in_review")
-	e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, worktree_branch, last_active_at)
+	e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, worktree_branch, last_active_at)
 		VALUES (?, 'claude', 'Task', '/tmp/acme', 'uuid-task', ?, 'task/export', '2026-01-01T00:00:00Z')`, e.wb, task)
 	for i := range judgeSessionsMax + 1 {
-		e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, last_active_at)
+		e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, last_active_at)
 			VALUES (?, 'claude', 'Other', '/tmp/acme', ?, ?, '2026-12-10T00:00:00Z')`, e.wb, "uuid-"+strconv.Itoa(i), e.target)
 	}
 	e.exec(`UPDATE terminal_sessions SET last_active_at = '2026-12-10T00:00:00Z' WHERE id = ?`, e.session)

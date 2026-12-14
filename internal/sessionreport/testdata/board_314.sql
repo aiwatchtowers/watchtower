@@ -46,7 +46,7 @@ INSERT INTO target_status_history (target_id, from_status, to_status, changed_at
     (342, 'todo', 'in_progress', '2026-10-01T11:00:00Z', 'agent'),
     (342, 'in_progress', 'blocked', '2026-10-02T15:00:00Z', 'agent');
 
-INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id,
+INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id,
     created_at, last_active_at, agent_state, agent_state_at) VALUES
     (1, 1, 'claude', 'Session report', 314, '/tmp/acme', 'uuid-1',
      '2026-09-28T07:00:00Z', '2026-10-02T15:00:00Z', 'waiting', '2026-10-02T15:00:01.000Z');

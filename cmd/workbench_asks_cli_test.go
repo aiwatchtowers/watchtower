@@ -33,7 +33,7 @@ func newAsksFixture(t *testing.T) asksFixture {
 	require.NoError(t, err)
 	f.other, err = f.database.CreateWorkbench("other", t.TempDir())
 	require.NoError(t, err)
-	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'Fix the parser', '/tmp/acme', ?)`, f.acme, briefLaunchID)
 	require.NoError(t, err)
 	f.session, err = res.LastInsertId()

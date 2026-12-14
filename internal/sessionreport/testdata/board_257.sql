@@ -22,7 +22,7 @@ INSERT INTO target_status_history (target_id, from_status, to_status, changed_at
     (269, 'todo', 'in_progress', '2026-10-01T10:00:00Z', 'agent'),
     (273, 'todo', 'in_progress', '2026-10-02T09:30:00Z', 'agent');
 
-INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
     (2, 1, 'claude', 'Inbox rework', 257, '/tmp/acme', 'uuid-2');
 INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path) VALUES
     (5, 1, 'shell', 'Shell', 257, '/tmp/acme');

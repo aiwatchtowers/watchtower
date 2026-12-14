@@ -73,7 +73,7 @@ func TestSessionAgent_LoadSessionReadsTheStoredPathByAdapter(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	insert := func(kind, sid string) int64 {
-		res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, claude_session_id,
+		res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, agent_session_id,
 			agent_transcript_path) VALUES (?, 't', 'auto', '/Users/example/acme', ?, '/Users/example/r.jsonl')`, kind, sid)
 		require.NoError(t, err)
 		id, err := res.LastInsertId()

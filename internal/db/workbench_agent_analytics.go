@@ -45,11 +45,11 @@ func (db *DB) AgentAnalyticsWorkbenchIDs() ([]int64, error) {
 }
 
 // ClaudeTerminalSessionIDs maps each of uuids that a Claude terminal session
-// recorded as its claude_session_id to that session's id; a uuid without one
+// recorded as its agent_session_id to that session's id; a uuid without one
 // is absent. A plain read, no transaction: agent analytics resolve
 // agent_log_sessions.terminal_session_id with it outside agentlog.db's write.
 func (db *DB) ClaudeTerminalSessionIDs(uuids []string) (map[string]int64, error) {
-	return db.terminalSessionIDs(`SELECT id FROM terminal_sessions WHERE claude_session_id = ? AND kind = 'claude' ORDER BY id LIMIT 1`, uuids)
+	return db.terminalSessionIDs(`SELECT id FROM terminal_sessions WHERE agent_session_id = ? AND kind = 'claude' ORDER BY id LIMIT 1`, uuids)
 }
 
 // CodexTerminalSessionIDs is ClaudeTerminalSessionIDs for codex rows (ask
@@ -97,7 +97,7 @@ type CodexAnalyticsRow struct {
 // belongs to that conversation only). A plain read, no transaction.
 func (db *DB) WorkbenchCodexSessions(workbenchID int64) ([]CodexAnalyticsRow, error) {
 	rows, err := db.Query(`SELECT MIN(ts.id), a.agent_session_id,
-			COALESCE(MIN(CASE WHEN ts.claude_session_id = a.agent_session_id THEN ts.agent_transcript_path END), '')
+			COALESCE(MIN(CASE WHEN ts.agent_session_id = a.agent_session_id THEN ts.agent_transcript_path END), '')
 		FROM terminal_session_agent_sessions a JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
 		WHERE ts.project_id = ? AND ts.kind = 'codex' AND a.agent_session_id <> ''
 		GROUP BY a.agent_session_id ORDER BY MIN(ts.id), a.agent_session_id`, workbenchID)

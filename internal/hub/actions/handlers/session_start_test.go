@@ -673,7 +673,7 @@ func TestStopOnACodexBoardSessionIsAppliedAndOnAShellFailsNotFound(t *testing.T)
 
 func TestStopOnAnUnknownOrNonBoardSessionFailsNotFound(t *testing.T) {
 	le := startEnv(t)
-	res, err := le.db.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, claude_session_id)
+	res, err := le.db.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id)
 		VALUES ('claude', 'Loose', '/tmp/acme', '00000000-0000-4000-8000-000000000099')`)
 	if err != nil {
 		t.Fatal(err)

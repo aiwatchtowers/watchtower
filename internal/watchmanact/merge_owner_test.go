@@ -1156,7 +1156,7 @@ func TestWatchmanMerge_SettingsReadErrorLoggedOnce(t *testing.T) {
 // fixSessionUp makes the started fix session 601 live, on the item's target.
 func (e *fixStartEnv) fixSessionUp() {
 	e.t.Helper()
-	_, err := e.db.Exec(`INSERT OR IGNORE INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+	_, err := e.db.Exec(`INSERT OR IGNORE INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at)
 		SELECT 601, project_id, kind, 'Fix', folder_path, 'uuid601', ?, agent_state, agent_state_at FROM terminal_sessions WHERE id = ?`, e.target, e.session)
 	e.must(err)
 	e.port.mu.Lock()

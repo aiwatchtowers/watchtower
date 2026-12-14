@@ -125,7 +125,7 @@ func TestWorkbenchMergeRefusedWhileSessionsRun(t *testing.T) {
 	home, err := f.database.HomeFolder(context.Background(), f.tools)
 	require.NoError(t, err)
 	for range 2 {
-		_, err = f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, workbench_folder_id)
+		_, err = f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, workbench_folder_id)
 			VALUES (?, 'claude', 'work', ?, 'sid', ?)`, f.tools, home.FolderPath, home.ID)
 		require.NoError(t, err)
 	}
@@ -208,7 +208,7 @@ func TestWorkbenchMergeReinstallsEveryReturnedWorktree(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(wt, ".git"),
 		[]byte("gitdir: "+filepath.Join(f.toolsDir, ".git", "worktrees", "fix")+"\n"), 0o644))
 	require.NoError(t, os.MkdirAll(filepath.Join(f.toolsDir, ".git", "worktrees", "fix"), 0o755))
-	_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, finished_at, last_active_at)
+	_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, finished_at, last_active_at)
 		VALUES (?, 'claude', 'work', ?, 'sid', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00Z')`, f.tools, wt)
 	require.NoError(t, err)
 
@@ -241,7 +241,7 @@ func TestWorkbenchSessionEnsureInstallReinstallsAMergedFolder(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(wt, ".git", "info"), 0o755))
 	_, err := devpack.InstallStateHooks(wt, folderTestBin, gone)
 	require.NoError(t, err)
-	r, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	r, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'work', ?, 'sid')`, f.pid, wt)
 	require.NoError(t, err)
 	sid, err := r.LastInsertId()

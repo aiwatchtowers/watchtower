@@ -340,7 +340,7 @@ func TestScan_LedgerWorktreeRootIsRead(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	gone := filepath.Join(base, "wt-removed")
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 's', ?, 's1')`, f.wb, f.folder)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 's', ?, 's1')`, f.wb, f.folder)
 	require.NoError(t, err)
 	sid, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -468,7 +468,7 @@ func TestScan_SlashSkillInLaterSliceOfIncrementalRead(t *testing.T) {
 // session uuid, NULL when none did.
 func TestScan_TerminalSessionIDResolvedFromMain(t *testing.T) {
 	f := newFixture(t)
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 's', ?, 's1')`, f.wb, f.folder)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 's', ?, 's1')`, f.wb, f.folder)
 	require.NoError(t, err)
 	sid, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -491,7 +491,7 @@ func TestScan_TerminalSessionIDResolvedFromMain(t *testing.T) {
 // agentlog.db.
 func TestScan_NoWriteTxOnMain(t *testing.T) {
 	f := newFixture(t)
-	_, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 's', ?, 's1')`, f.wb, f.folder)
+	_, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 's', ?, 's1')`, f.wb, f.folder)
 	require.NoError(t, err)
 	f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u1", "m1", "r1", 5))
 	var path string

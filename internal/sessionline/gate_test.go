@@ -161,7 +161,7 @@ func TestLoad_StampsTheRunAndResolves(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := db.AgentStateStamp(runStart.Add(time.Minute))
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_state, agent_state_at)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
 		VALUES (?, 'claude', 'claude', '/tmp/acme', 'c-1', 'working', ?)`, wb, at)
 	if err != nil {
 		t.Fatal(err)

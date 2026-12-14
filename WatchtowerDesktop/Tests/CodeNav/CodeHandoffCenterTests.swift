@@ -407,7 +407,7 @@ final class CodeHandoffCenterTests: XCTestCase {
             await agentStates.poll()
             XCTAssertTrue(agentStates.statuses[session.id]?.hooksReported == true, "\(state ?? "mark"): before")
             try await pool.write { db in
-                try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?",
+                try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?",
                                arguments: [UUID().uuidString.lowercased(), session.id])
             }
             await vm.reload()

@@ -105,7 +105,7 @@ func (p *permEnv) liveSession(kind string) int64 {
 	if p.wb == 0 {
 		p.wb = p.workbench()
 	}
-	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'Ship it', '/tmp/acme', CASE WHEN ? = 'claude' THEN lower(hex(randomblob(16))) END)`, p.wb, kind, kind)
 	if err != nil {
 		p.t.Fatal(err)

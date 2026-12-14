@@ -45,7 +45,7 @@ func askRegistryWith(t *testing.T, d *db.DB, env string, launch SpecReviewLaunch
 
 func seedTerminalSession(t *testing.T, d *db.DB, workbenchID int64) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid')`, workbenchID)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

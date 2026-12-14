@@ -56,7 +56,7 @@ func newUpkeepDaemon(t *testing.T) (*Daemon, *db.DB, *bytes.Buffer, *upkeepClock
 // upkeepSession inserts workbench wb's live claude session in folder.
 func upkeepSession(t *testing.T, database *db.DB, wb int64, folder string) int64 {
 	t.Helper()
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'acme', ?, ?)`, wb, folder, "sid-"+filepath.Base(folder))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

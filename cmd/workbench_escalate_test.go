@@ -164,7 +164,7 @@ func TestProj11_NoEscalationWhileChildrenAreLive(t *testing.T) {
 		return runs, hostErr
 	}
 	t.Cleanup(func() { escalateHostRuns = orig })
-	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id)
+	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id)
 		VALUES (?, 'claude', 'child', '/tmp/acme', 'child-sid', ?)`, f.pid, f.row)
 	require.NoError(t, err)
 	child, err := res.LastInsertId()

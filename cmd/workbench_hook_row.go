@@ -82,8 +82,8 @@ func positiveRowID(raw string) (int64, bool) {
 // Silent when the row has no id yet, the payload carries none, or the ids
 // match.
 func noteForeignCodexSession(w io.Writer, row db.TerminalSession, incoming, what string) {
-	stored := row.ClaudeSessionID.String
-	if !row.ClaudeSessionID.Valid || stored == "" || incoming == "" || incoming == stored {
+	stored := row.AgentSessionID.String
+	if !row.AgentSessionID.Valid || stored == "" || incoming == "" || incoming == stored {
 		return
 	}
 	fmt.Fprintf(w, "watchtower: codex %s ignored: terminal session %d stores session %s, the hook came from session %s\n",

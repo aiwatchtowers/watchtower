@@ -86,7 +86,7 @@ func (f *fakeSessions) newSessionRow(wb, target int64) int64 {
 
 func (f *fakeSessions) newSessionRowIn(wb, target int64, dir string) int64 {
 	f.seq++
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id, last_active_at)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, last_active_at)
 		VALUES (?, 'claude', 'started', ?, ?, ?, '2026-12-01T00:00:00Z')`, wb, nullID(target), dir, fmt.Sprintf("started-%d", f.seq))
 	if err != nil {
 		panic(err)

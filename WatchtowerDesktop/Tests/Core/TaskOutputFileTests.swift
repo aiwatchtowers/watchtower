@@ -45,7 +45,7 @@ final class TaskOutputFileTests: XCTestCase {
     private var projectDir: String { "\(claudeDir)/projects/-p" }
 
     private func read(_ path: String, session: String? = nil, limit: Int = TaskOutputFile.limit) -> TaskOutputFile.Outcome {
-        TaskOutputFile.read(path, claudeSessionID: session ?? sid, projectDir: projectDir, bases: [base],
+        TaskOutputFile.read(path, agentSessionID: session ?? sid, projectDir: projectDir, bases: [base],
                             claudeDir: claudeDir, limit: limit)
     }
 
@@ -99,7 +99,7 @@ final class TaskOutputFileTests: XCTestCase {
         try write("own project\n", "\(sessionDir)/tasks/r1.output")
         XCTAssertEqual(read("\(other)/r1.output"), .reveal)
         XCTAssertEqual(read("\(sessionDir)/tasks/r1.output"), .text("own project\n", cut: false))
-        XCTAssertEqual(TaskOutputFile.read("\(sessionDir)/tasks/r1.output", claudeSessionID: sid, projectDir: nil,
+        XCTAssertEqual(TaskOutputFile.read("\(sessionDir)/tasks/r1.output", agentSessionID: sid, projectDir: nil,
                                            bases: [base], claudeDir: claudeDir), .reveal)
     }
 
@@ -107,12 +107,12 @@ final class TaskOutputFileTests: XCTestCase {
         let link = "\(sessionDir)/tasks/a4.output"
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: try transcript(session: sid, id: "a4"))
         XCTAssertEqual(read(link), .text("{\"a\":1}\n", cut: false), "readable with both")
-        XCTAssertEqual(TaskOutputFile.read(link, claudeSessionID: sid, projectDir: projectDir, bases: [base],
+        XCTAssertEqual(TaskOutputFile.read(link, agentSessionID: sid, projectDir: projectDir, bases: [base],
                                            claudeDir: nil), .reveal)
-        XCTAssertEqual(TaskOutputFile.read(link, claudeSessionID: sid, projectDir: nil, bases: [base],
+        XCTAssertEqual(TaskOutputFile.read(link, agentSessionID: sid, projectDir: nil, bases: [base],
                                            claudeDir: claudeDir), .reveal)
         // A project dir that is not a direct child of `projects` widens nothing.
-        XCTAssertEqual(TaskOutputFile.read(link, claudeSessionID: sid, projectDir: "\(claudeDir)/projects", bases: [base],
+        XCTAssertEqual(TaskOutputFile.read(link, agentSessionID: sid, projectDir: "\(claudeDir)/projects", bases: [base],
                                            claudeDir: claudeDir), .reveal)
     }
 
@@ -125,7 +125,7 @@ final class TaskOutputFileTests: XCTestCase {
         let link = "\(sessionDir)/tasks/l1.output"
         try FileManager.default.createSymbolicLink(atPath: link,
                                                    withDestinationPath: try transcript(session: sid, id: "l1", projects: real))
-        XCTAssertEqual(TaskOutputFile.read(link, claudeSessionID: sid, projectDir: "\(linkedClaude)/projects/-p",
+        XCTAssertEqual(TaskOutputFile.read(link, agentSessionID: sid, projectDir: "\(linkedClaude)/projects/-p",
                                            bases: [base], claudeDir: linkedClaude), .text("{\"a\":1}\n", cut: false))
     }
 
@@ -157,10 +157,10 @@ final class TaskOutputFileTests: XCTestCase {
     func testOtherSessionOrNoneIsRevealed() throws {
         try write("x", "\(sessionDir)/tasks/c1.output")
         XCTAssertEqual(read("\(sessionDir)/tasks/c1.output", session: "other"), .reveal)
-        XCTAssertEqual(TaskOutputFile.read("\(sessionDir)/tasks/c1.output", claudeSessionID: nil, projectDir: projectDir,
+        XCTAssertEqual(TaskOutputFile.read("\(sessionDir)/tasks/c1.output", agentSessionID: nil, projectDir: projectDir,
                                            bases: [base], claudeDir: claudeDir), .reveal)
         XCTAssertEqual(read("tasks/c1.output"), .refused, "a relative path is never resolved")
-        XCTAssertEqual(TaskOutputFile.read("\(sessionDir)/tasks/c1.output", claudeSessionID: sid, projectDir: projectDir,
+        XCTAssertEqual(TaskOutputFile.read("\(sessionDir)/tasks/c1.output", agentSessionID: sid, projectDir: projectDir,
                                            uid: getuid() + 1, bases: [base], spelledBases: [], claudeDir: claudeDir),
                        .refused, "another user's claude-<uid> is not spelled inside")
     }
@@ -176,7 +176,7 @@ final class TaskOutputFileTests: XCTestCase {
         }
         for path in ["\(NSHomeDirectory())/Documents/notes.txt", "\(base)/outside.txt",
                      "\(sessionDir)/../../../outside.txt", "\(claudeDir)/projects/./-p/x", "/"] {
-            XCTAssertEqual(TaskOutputFile.read(path, claudeSessionID: sid, projectDir: projectDir, bases: [base],
+            XCTAssertEqual(TaskOutputFile.read(path, agentSessionID: sid, projectDir: projectDir, bases: [base],
                                                spelledBases: [], claudeDir: claudeDir, resolve: spy),
                            .refused, path)
             XCTAssertFalse(resolved.contains(path), "\(path) reached realpath")
@@ -191,9 +191,9 @@ final class TaskOutputFileTests: XCTestCase {
         let link = "\(base)/tmp-alias"
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: base)
         let spelled = "\(link)/claude-\(getuid())/-p/\(sid)/tasks/s1.output"
-        XCTAssertEqual(TaskOutputFile.read(spelled, claudeSessionID: sid, projectDir: projectDir, bases: [base],
+        XCTAssertEqual(TaskOutputFile.read(spelled, agentSessionID: sid, projectDir: projectDir, bases: [base],
                                            spelledBases: [link], claudeDir: claudeDir), .text("ok\n", cut: false))
-        XCTAssertEqual(TaskOutputFile.read(spelled, claudeSessionID: sid, projectDir: projectDir, bases: [base],
+        XCTAssertEqual(TaskOutputFile.read(spelled, agentSessionID: sid, projectDir: projectDir, bases: [base],
                                            spelledBases: [], claudeDir: claudeDir), .refused)
         XCTAssertEqual(TaskOutputFile.tempCandidates(environment: ["CLAUDE_CODE_TMPDIR": "rel"], osTemp: "/var/t/"),
                        ["/tmp", "/var/t/"])

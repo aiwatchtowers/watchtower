@@ -308,7 +308,7 @@ func specLoopAsk(t *testing.T, database *db.DB, bound bool) int64 {
 	_, err := database.Exec(`UPDATE spec_reviews SET loop = 'author', round = 1 WHERE ask_id = ?`, id)
 	require.NoError(t, err)
 	if bound {
-		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 			SELECT project_id, 'claude', 'S', '/tmp/x', 'uuid-1' FROM owner_asks WHERE id = ?`, id)
 		require.NoError(t, err)
 		sid, err := res.LastInsertId()

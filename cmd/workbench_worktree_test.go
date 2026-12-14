@@ -196,7 +196,7 @@ func TestWorkbenchWorktree_CreateSkipsANameASessionRowHolds(t *testing.T) {
 	require.NoError(t, err)
 	// A row of another workbench still names wt/held; its worktree and
 	// branch were cleaned up, so only the row keeps the name taken.
-	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at, worktree_branch, worktree_base)
+	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at, worktree_branch, worktree_base)
 		VALUES (?, 'claude', 'gone', '/nowhere', 'uuid-gone', '2026-10-14T00:00:00Z', 'wt/held', 'abc')`, other)
 	require.NoError(t, err)
 

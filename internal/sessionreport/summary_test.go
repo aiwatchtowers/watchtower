@@ -128,7 +128,7 @@ func TestPRLine_Texts(t *testing.T) {
 // report builds; a shell session still has no row.
 func TestSessionReport_IncludesCodexSessions(t *testing.T) {
 	d := loadFixture(t, "scope.sql")
-	_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+	_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
 		(8, 1, 'codex', 'Codex session', 430, '/tmp/acme', NULL),
 		(9, 1, 'shell', 'Shell', 430, '/tmp/acme', NULL)`)
 	require.NoError(t, err)

@@ -137,11 +137,11 @@ func runTerminalTitle(cmd *cobra.Command, args []string) error {
 	}
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	kind, isAgent := agentkind.Parse(sess.Kind)
-	if !isAgent || sess.TitleSource != "auto" || !sess.ClaudeSessionID.Valid {
+	if !isAgent || sess.TitleSource != "auto" || !sess.AgentSessionID.Valid {
 		return enc.Encode(terminalTitleResult{Title: sess.Title, Written: false})
 	}
 
-	owner, err := terminalOwnerText(cmd, kind, sess.ClaudeSessionID.String, sess.TranscriptPath.String)
+	owner, err := terminalOwnerText(cmd, kind, sess.AgentSessionID.String, sess.TranscriptPath.String)
 	if err != nil {
 		return err
 	}

@@ -16,7 +16,7 @@ INSERT INTO targets (id, text, period_start, period_end, parent_id, status, proj
     (422, 'Linked child two', '2026-09-28', '2026-10-05', 420, 'in_progress', 1, ''),
     (430, 'Elsewhere', '2026-09-28', '2026-10-05', NULL, 'done', 1, '');
 
-INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
     (3, 1, 'claude', 'Scoped session', 400, '/tmp/acme', 'uuid-3'),
     (4, 1, 'claude', 'Other session', 430, '/tmp/acme', 'uuid-4'),
     (6, 1, 'claude', 'Bare session', NULL, '/tmp/acme', 'uuid-6'),

@@ -383,7 +383,7 @@ func progressFixture(t *testing.T) *db.DB {
 		(21, 'b1', '2026-09-28', '2026-10-05', 20, 'done', 1),
 		(22, 'b2', '2026-09-28', '2026-10-05', 20, 'todo', 1),
 		(90, 'foreign', '2026-09-28', '2026-10-05', NULL, 'todo', 2);
-		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
 		(1, 1, 'claude', 'S1', NULL, '/tmp/acme', 'u1'),
 		(2, 1, 'claude', 'S2', NULL, '/tmp/acme', 'u2');
 		INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at) VALUES
@@ -520,7 +520,7 @@ func TestProj14_BindingStampTakesLeaves(t *testing.T) {
 // goes to the higher session id, whichever source it comes from.
 func TestProj14_OwnerTieAcrossSourcesGoesToHigherID(t *testing.T) {
 	d := progressFixture(t)
-	runSQL(t, d, `INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id)
+	runSQL(t, d, `INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
 		VALUES (3, 1, 'claude', 'S3', '/tmp/acme', 'u3')`)
 	const at = "2026-10-05T10:00:00Z"
 	runSQL(t, d, `UPDATE terminal_sessions SET target_id = 10, target_bound_at = ? WHERE id = 2`, at)
@@ -580,7 +580,7 @@ func TestProj14_ParentReportExcludesSubSessionWork(t *testing.T) {
 	d := mergedFixture(t)
 	runSQL(t, d, `INSERT INTO workbench_folders (id, workbench_id, folder_path, position, added_by, name)
 			VALUES (2, 1, '/tmp/hub', 1, 'owner', 'hub');
-		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id,
+		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id,
 			workbench_folder_id, parent_session_id) VALUES (2, 1, 'claude', 'Hub', 110, '/tmp/hub', 'u2', 2, 1);
 		UPDATE workbench_pr_states SET workbench_folder_id = 2
 			WHERE ref IN ('into:feature/x:wt/b', 'into:feature/x:wt/c');

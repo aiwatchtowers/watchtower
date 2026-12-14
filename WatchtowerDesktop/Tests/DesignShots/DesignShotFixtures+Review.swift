@@ -94,7 +94,7 @@ struct ReviewFixture {
         let (projectID, session) = try pool.write { db -> (Int64, TerminalSession) in
             let project = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
             try db.execute(sql: """
-                INSERT INTO terminal_sessions (project_id, kind, title, folder_path, last_active_at, claude_session_id)
+                INSERT INTO terminal_sessions (project_id, kind, title, folder_path, last_active_at, agent_session_id)
                 VALUES (?, 'claude', 'Fix the record capsule overlap', '/tmp/acme', ?, '00000000-0000-4000-8000-000000000001')
                 """, arguments: [project, lastActive])
             let sessionID = db.lastInsertedRowID
