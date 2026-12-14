@@ -335,6 +335,35 @@ final class WorktreeCleanupSettingsTests: XCTestCase {
         XCTAssertFalse(ProjectSetupWorktreesSection.shouldClearDraft("", submitted: "src/gen"))
     }
 
+    func testAFailedWriteNeverRunsTheDiskScan() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        let before = runner.allCalls().count
+        runner.failNextWrite(CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked\n"))
+        await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave"))
+        let after = runner.allCalls().dropFirst(before)
+        XCTAssertEqual(after.count, 2, "the write and one settings re-read")
+        XCTAssertFalse(after.contains { $0.contains("--disk") }, "the scan belongs to the section's load")
+    }
+
+    func testANewerWriteKeepsItsClearedErrorWhenAnOlderFailureFinishesLater() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.failNextWrite(CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked\n"))
+        runner.holdNextSettingsRead()
+        let failing = Task { await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave")) }
+        await runner.readStarted.wait()
+        runner.settings = Self.json(mode: "caches_only", folders: [Self.build])
+        let applied = await vm.setWorktreeCleanup(projectID: 1, change: .mode("caches_only"))
+        XCTAssertTrue(applied)
+        runner.releaseRead()
+        _ = await failing.value
+        XCTAssertNil(vm.worktreeCleanupErrors[1], "the older failure does not overwrite the newer save")
+        XCTAssertEqual(vm.worktreeCleanup[1]?.mode, "caches_only")
+    }
+
     func testALoadClearsAnOldRefusal() async throws {
         let refusal = #"{"code":"not_ignored","message":"git does not ignore x."}"#
         let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build], refused: refusal), disk: Self.disk)
@@ -441,6 +470,7 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
     }
 
     func last() -> [String]? { lock.withLock { calls.last } }
+    func allCalls() -> [[String]] { lock.withLock { calls } }
     func releaseDisk() { lock.withLock { _diskGate }.fire() }
 
     func run(args: [String]) async throws -> Data {

@@ -1631,25 +1631,7 @@ final class WorkbenchesViewModel {
         }
         let load = (worktreeLoadSeq[projectID] ?? 0) + 1
         worktreeLoadSeq[projectID] = load
-        let writesAtStart = worktreeWriteSeq[projectID] ?? 0
-        let writeInFlightAtStart = (worktreeWritesInFlight[projectID] ?? 0) > 0
-        func settingsMayLand() -> Bool {
-            worktreeLoadSeq[projectID] == load && !writeInFlightAtStart
-                && (worktreeWriteSeq[projectID] ?? 0) == writesAtStart
-        }
-        do {
-            let state = try await cli.worktreeCleanup(projectID: projectID)
-            try Task.checkCancellation()
-            if settingsMayLand() {
-                worktreeCleanup[projectID] = state
-                worktreeCleanupErrors[projectID] = nil
-                worktreeCleanupRefusals[projectID] = nil
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            if settingsMayLand() { worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error) }
-        }
+        guard await readWorktreeSettings(projectID: projectID, cli: cli, load: load) else { return }
         guard worktreeLoadSeq[projectID] == load, worktreeCleanup[projectID] != nil else { return }
         worktreeDisk[projectID] = nil
         do {
@@ -1665,18 +1647,47 @@ final class WorkbenchesViewModel {
         }
     }
 
+    /// The settings step of a load, also used alone after a failed write (never
+    /// the disk scan: that belongs to the section's own load, which leaving the
+    /// screen cancels). The answer lands only if no write was in flight at any
+    /// point of the read and, for a load, no newer load began. False when
+    /// cancelled.
+    private func readWorktreeSettings(projectID: Int64, cli: WorkbenchCLI, load: Int?) async -> Bool {
+        let writesAtStart = worktreeWriteSeq[projectID] ?? 0
+        let writeInFlightAtStart = (worktreeWritesInFlight[projectID] ?? 0) > 0
+        func mayLand() -> Bool {
+            (load == nil || worktreeLoadSeq[projectID] == load) && !writeInFlightAtStart
+                && (worktreeWriteSeq[projectID] ?? 0) == writesAtStart
+        }
+        do {
+            let state = try await cli.worktreeCleanup(projectID: projectID)
+            try Task.checkCancellation()
+            if mayLand() {
+                worktreeCleanup[projectID] = state
+                worktreeCleanupErrors[projectID] = nil
+                worktreeCleanupRefusals[projectID] = nil
+            }
+        } catch is CancellationError {
+            return false
+        } catch {
+            if mayLand() { worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error) }
+        }
+        return true
+    }
+
     /// One write. The state becomes the CLI's answer; a refusal (its text kept
-    /// for the add field) writes nothing; a failure shows the error and
-    /// re-reads the stored settings, so the screen shows what is stored even if
-    /// a concurrent load was dropped for this write. True when the write was
-    /// applied.
+    /// for the add field) writes nothing; a failure re-reads the stored
+    /// settings (not the disk), so the screen shows what is stored even if a
+    /// concurrent load was dropped for this write, then shows the error unless
+    /// a newer write started meanwhile. True when the write was applied.
     @discardableResult
     func setWorktreeCleanup(projectID: Int64, change: WorktreeCleanupChange) async -> Bool {
         guard let cli else {
             worktreeCleanupErrors[projectID] = Self.cliMissingMessage
             return false
         }
-        worktreeWriteSeq[projectID] = (worktreeWriteSeq[projectID] ?? 0) + 1
+        let seq = (worktreeWriteSeq[projectID] ?? 0) + 1
+        worktreeWriteSeq[projectID] = seq
         worktreeWritesInFlight[projectID, default: 0] += 1
         worktreeCleanupRefusals[projectID] = nil
         var failure: String?
@@ -1694,8 +1705,8 @@ final class WorkbenchesViewModel {
             worktreeWritesInFlight[projectID, default: 1] -= 1
             failure = Self.boardColumnsMessage(error)
         }
-        await loadWorktreeCleanup(projectID: projectID)
-        worktreeCleanupErrors[projectID] = failure
+        guard await readWorktreeSettings(projectID: projectID, cli: cli, load: nil) else { return false }
+        if worktreeWriteSeq[projectID] == seq { worktreeCleanupErrors[projectID] = failure }
         return false
     }
 
