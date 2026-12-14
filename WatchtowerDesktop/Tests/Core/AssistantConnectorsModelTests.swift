@@ -62,7 +62,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         runner: CLIRunnerProtocol
     ) throws -> AssistantConnectorsModel {
         _ = try XCTUnwrap(AssistantConnectorsCopy.current())
-        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = { runner }
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
         return AssistantConnectorsModel(dbPath: { dbPath }, configPath: configPath, makeRunner: makeRunner)
     }
 
@@ -107,7 +107,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
     /// A cancelled list read (the section left the screen) changes nothing
     /// more: no error, the list as it was. The switches were read first, on
     /// their own, so they are the saved ones.
-    func testCancelledReloadTouchesNothing() async throws {
+    func testCancelledListReadKeepsTheList() async throws {
         let runner = ConfigSetRunner(configPath: configPath, list: .success(Data(Self.listedA.utf8)))
         let model = try Self.makeModel(configPath: configPath, runner: runner)
         await model.reload()
@@ -138,7 +138,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
             }
         }
         let runner = RecordingRunner(ConfigSetRunner(configPath: configPath), threads)
-        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = {
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in
             threads.record()
             return runner
         }
@@ -158,7 +158,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         }
         let threads = Threads()
         let runner = ConfigSetRunner(configPath: configPath)
-        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = { runner }
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
         let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches = { path, copy in
             threads.record()
             return try AssistantConnectorSwitches.read(configPath: path, copy: copy)
@@ -238,7 +238,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
     func testTheCopyFollowsTheRegistry() async throws {
         let registry = AgentRegistry()
         let runner = ConfigSetRunner(configPath: configPath, list: .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "x")))
-        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = { runner }
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
         let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
                                              configPath: configPath, makeRunner: makeRunner)
         await model.reload()
@@ -340,6 +340,75 @@ final class AssistantConnectorsModelTests: XCTestCase {
         await model.setAllEnabled(false)
         XCTAssertNil(model.writeError)
         XCTAssertNotNil(model.readError)
+    }
+
+    /// A broken connector file under the section's 5 s refresh: the list is
+    /// asked of a runner that does not log through CLILog, and the model logs
+    /// the failure once, not once per read. `config set` keeps CLILog's line.
+    func testARepeatedListFailureIsLoggedOnce() async throws {
+        final class Recorder: @unchecked Sendable {
+            let lock = NSLock()
+            var logs: [String] = []
+            var logsFailures: [Bool] = []
+            func log(_ line: String) { lock.lock(); logs.append(line); lock.unlock() }
+            func made(_ logs: Bool) { lock.lock(); logsFailures.append(logs); lock.unlock() }
+        }
+        let recorder = Recorder()
+        let runner = ConfigSetRunner(
+            configPath: configPath, list: .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "connector file is broken")))
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { logs in
+            recorder.made(logs)
+            return runner
+        }
+        let log: (String) -> Void = { recorder.log($0) }
+        let model = AssistantConnectorsModel(dbPath: { nil }, configPath: configPath, makeRunner: makeRunner, log: log)
+        await model.reload()
+        await model.reload()
+        await model.reload()
+        XCTAssertEqual(recorder.logs.count, 1, "\(recorder.logs)")
+        XCTAssertTrue(recorder.logs[0].contains("connector file is broken"), recorder.logs[0])
+        await model.setAllEnabled(false)
+        XCTAssertEqual(recorder.logsFailures, [false, false, false, true], "the list quiet, the write as every caller")
+    }
+
+    /// A reload whose switch read started before a switch was saved does not
+    /// put the older values back when it resumes.
+    func testAReloadOlderThanAWriteKeepsTheWrittenSwitches() async throws {
+        /// Holds the first switch read (a blocking call, as the real one is)
+        /// until opened, and says when it is held.
+        final class Gate: @unchecked Sendable {
+            let lock = NSLock()
+            var reads = 0
+            let release = DispatchSemaphore(value: 0)
+            let asked: AsyncStream<Void>
+            let askedContinuation: AsyncStream<Void>.Continuation
+            init() { (asked, askedContinuation) = AsyncStream.makeStream() }
+            /// True for the first read only.
+            func isFirst() -> Bool { lock.lock(); defer { lock.unlock() }; reads += 1; return reads == 1 }
+            func hold() { askedContinuation.yield(); release.wait() }
+            func open() { release.signal() }
+        }
+        let gate = Gate()
+        let runner = ConfigSetRunner(configPath: configPath)
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches = { path, copy in
+            let switches = try AssistantConnectorSwitches.read(configPath: path, copy: copy)
+            guard gate.isFirst() else { return switches }
+            // Read before the write lands, returned after it.
+            gate.hold()
+            return switches
+        }
+        let model = AssistantConnectorsModel(
+            dbPath: { nil }, configPath: configPath, makeRunner: makeRunner, readSwitches: readSwitches)
+        let reload = Task { await model.reload() }
+        var asked = gate.asked.makeAsyncIterator()
+        _ = await asked.next()
+        await model.setAllEnabled(false)
+        XCTAssertFalse(model.connectorsOn)
+        gate.open()
+        await reload.value
+        XCTAssertTrue(model.switchesKnown)
+        XCTAssertFalse(model.switches.connectors, "the older read does not undo the write")
     }
 
     /// `config set` splits on commas: such a name is refused, visibly, and nothing runs.

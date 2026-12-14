@@ -37,12 +37,18 @@ package final class AssistantConnectorsModel {
     @ObservationIgnored private let copySource: () -> AssistantConnectorsCopy?
     @ObservationIgnored private let dbPath: () -> String?
     @ObservationIgnored private let configPath: String
-    /// Finds the CLI; called off the main actor, as is the run.
-    @ObservationIgnored private let makeRunner: @Sendable () -> (any CLIRunnerProtocol)?
+    /// Finds the CLI; called off the main actor, as is the run. Its argument
+    /// says whether the runner logs a failure itself (`CLILog`): the list,
+    /// re-read every few seconds, is logged here instead, once per error.
+    @ObservationIgnored private let makeRunner: @Sendable (_ logsFailures: Bool) -> (any CLIRunnerProtocol)?
     /// Reads and parses config.yaml; called off the main actor.
     @ObservationIgnored private let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
     /// Writes run one after another, each from the state the previous one left.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
+    /// Bumped by every reload start and every saved switch: a reload shows
+    /// the switches it read only if nothing newer happened meanwhile.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private let log: (String) -> Void
 
     /// `copy` and `dbPath` are resolved on every read: the registry can be
     /// replaced and the active workspace (and so the database) can change
@@ -52,9 +58,12 @@ package final class AssistantConnectorsModel {
         copy: @escaping () -> AssistantConnectorsCopy? = { AssistantConnectorsCopy.current() },
         dbPath: @escaping () -> String?,
         configPath: String = Constants.configPath,
-        makeRunner: @escaping @Sendable () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() },
+        makeRunner: @escaping @Sendable (_ logsFailures: Bool) -> (any CLIRunnerProtocol)? = { logsFailures in
+            ProcessCLIRunner.makeDefault().map { logsFailures ? $0 : $0.quiet() }
+        },
         readSwitches: @escaping @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
-            = { try AssistantConnectorSwitches.read(configPath: $0, copy: $1) }
+            = { try AssistantConnectorSwitches.read(configPath: $0, copy: $1) },
+        log: @escaping (String) -> Void = { print($0) }
     ) {
         self.copySource = copy
         self.switches = AssistantConnectorSwitches(serverPrefix: copy()?.serverPrefix ?? "")
@@ -62,6 +71,7 @@ package final class AssistantConnectorsModel {
         self.configPath = configPath
         self.makeRunner = makeRunner
         self.readSwitches = readSwitches
+        self.log = log
     }
 
     /// The section's text and the switches' keys: the current registry row's
@@ -90,20 +100,27 @@ package final class AssistantConnectorsModel {
     /// now, both off the main actor. The switches don't wait for the CLI, and
     /// a failure of one never holds back the other. A failed read keeps what
     /// was shown and reports it; a cancelled one (the section left the
-    /// screen) changes nothing more.
+    /// screen) changes nothing more. Switches read before a newer reload
+    /// started or a switch was saved are dropped: they may be older.
     package func reload() async {
         guard let copy else { return }
+        generation += 1
+        let started = generation
         var errors: [String] = []
         do {
-            switches = try await Self.read(configPath, copy, readSwitches)
-            switchesKnown = true
+            let read = try await Self.read(configPath, copy, readSwitches)
+            if Task.isCancelled { return }
+            if generation == started {
+                switches = read
+                switchesKnown = true
+            }
         } catch {
             errors.append("\(copy.switchesError): \(error.localizedDescription)")
         }
         if Task.isCancelled { return }
         do {
             file = try AssistantConnectorsList.decode(
-                await Self.run(listArgs(), timeout: Self.readTimeout, makeRunner: makeRunner))
+                await Self.run(listArgs(), timeout: Self.readTimeout, logsFailures: false, makeRunner: makeRunner))
         } catch is CancellationError {
             return
         } catch {
@@ -111,7 +128,7 @@ package final class AssistantConnectorsModel {
         }
         let error = errors.isEmpty ? nil : errors.joined(separator: "\n")
         // The section re-reads every few seconds: log a failure once, not per read.
-        if let error, error != readError { _ = Self.logged(error) }
+        if let error, error != readError { _ = logged(error) }
         readError = error
     }
 
@@ -164,7 +181,7 @@ package final class AssistantConnectorsModel {
         do {
             return try await Self.read(configPath, copy, readSwitches)
         } catch {
-            writeError = Self.logged("The switch was not saved: couldn't read config.yaml: \(error.localizedDescription)")
+            writeError = logged("The switch was not saved: couldn't read config.yaml: \(error.localizedDescription)")
             return nil
         }
     }
@@ -174,11 +191,13 @@ package final class AssistantConnectorsModel {
         isWriting = true
         defer { isWriting = false }
         do {
-            _ = try await Self.run(["config", "set", key, value], timeout: Self.writeTimeout, makeRunner: makeRunner)
+            _ = try await Self.run(
+                ["config", "set", key, value], timeout: Self.writeTimeout, logsFailures: true, makeRunner: makeRunner)
         } catch {
-            writeError = Self.logged("Couldn't save the switch: \(error.localizedDescription)")
+            writeError = logged("Couldn't save the switch: \(error.localizedDescription)")
             return false
         }
+        generation += 1
         writeError = nil
         onSwitched?()
         return true
@@ -195,15 +214,18 @@ package final class AssistantConnectorsModel {
 
     /// Finds the CLI and runs `watchtower <args>`, both off the main actor.
     nonisolated private static func run(
-        _ args: [String], timeout: TimeInterval, makeRunner: @Sendable () -> (any CLIRunnerProtocol)?
+        _ args: [String],
+        timeout: TimeInterval,
+        logsFailures: Bool,
+        makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)?
     ) async throws -> Data {
-        guard let runner = makeRunner() else { throw CLIRunnerError.binaryNotFound }
+        guard let runner = makeRunner(logsFailures) else { throw CLIRunnerError.binaryNotFound }
         return try await runner.run(args: args, timeout: timeout)
     }
 
     /// House style: a plain tagged print beside the message the owner sees.
-    private static func logged(_ message: String) -> String {
-        print("[AssistantConnectors] \(message)")
+    private func logged(_ message: String) -> String {
+        log("[AssistantConnectors] \(message)")
         return message
     }
 }
