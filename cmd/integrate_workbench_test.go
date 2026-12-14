@@ -730,7 +730,7 @@ func TestIntegrateWorkbenchStatusJSON_PermissionWaitKey(t *testing.T) {
 
 // TestIntegrateStatusCompat: `integrate status --json` keeps every field an
 // older reader decodes (the Claude top level and codex{}) byte for byte —
-// testdata/integrate_status_compat.json is the shape before agents[] (P3,
+// testdata/integrate_status_compat.golden.json is the shape before agents[] (P3,
 // no removal date) — and agents[] agrees with them, one part per agent.
 func TestIntegrateStatusCompat(t *testing.T) {
 	useFakeWorkbenchClaude(t)
@@ -783,7 +783,7 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	}
 	got := withoutKey(t, out.Bytes(), "agents")
 	got = strings.ReplaceAll(got, p.FolderPath, "/Users/example/acme")
-	want, err := os.ReadFile(filepath.Join("testdata", "integrate_status_compat.json"))
+	want, err := os.ReadFile(filepath.Join("testdata", "integrate_status_compat.golden.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,7 +53,7 @@ func TestAgentsJSONGolden(t *testing.T) {
 	var pretty bytes.Buffer
 	require.NoError(t, json.Indent(&pretty, []byte(out), "", "  "))
 	pretty.WriteByte('\n')
-	golden := filepath.Join("testdata", "agents_v1.json")
+	golden := filepath.Join("testdata", "agents_v1.golden.json")
 	if *updateSessionReportGolden {
 		require.NoError(t, os.WriteFile(golden, pretty.Bytes(), 0o644))
 	}

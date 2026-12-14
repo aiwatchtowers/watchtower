@@ -34,14 +34,6 @@ func addHookAgentFlag(cmd *cobra.Command, v *string) {
 		"run as a Codex hook (codex; the workbench comes from "+terminalSessionEnv+", instead of --"+workbenchFlag+")")
 }
 
-// launchHooks says agent's hook set arrives with its launch flags and a
-// hook finds its row through the terminal env var
-// (sessionagent.Caps.LaunchHooks): the hooks that take `--agent <kind>`
-// instead of `--workbench N`.
-func launchHooks(agent agentkind.Kind) bool {
-	return sessionagent.CapsOf(string(agent)).LaunchHooks
-}
-
 // resolveCodexHookRow is the terminal_sessions row of kind a launch hook
 // (Codex's) runs in, named by the terminal env var (read through env); the row gives its
 // own workbench. ok is false, with a nil error, when the hook has no row to

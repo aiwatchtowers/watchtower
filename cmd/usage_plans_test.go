@@ -277,7 +277,7 @@ func TestUsagePlansJSON(t *testing.T) {
 	assert.Equal(t, "Claude 5h 40% · 7d 12%", e.MenuBar)
 	var pretty bytes.Buffer
 	require.NoError(t, json.Indent(&pretty, []byte(out), "", "  "))
-	golden := filepath.Join("testdata", "usage_plans.json")
+	golden := filepath.Join("testdata", "usage_plans.golden.json")
 	if *updateSessionReportGolden {
 		require.NoError(t, os.WriteFile(golden, pretty.Bytes(), 0o644))
 	}
