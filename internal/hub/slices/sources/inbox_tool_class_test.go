@@ -35,7 +35,8 @@ func approvalsIn(v any, out *[]map[string]any) {
 
 // TestHubApprovalCarriesToolClass: an approval card the hub publishes to the
 // phone carries its tool's neutral class, so a phone keys on tool_class,
-// not on the stored tool name; a tool with no class carries none.
+// not on the stored tool name; a tool with no class carries "" (so only an
+// older tower leaves the key out).
 func TestHubApprovalCarriesToolClass(t *testing.T) {
 	connector := 0
 	for _, c := range inboxCases(t) {
@@ -65,13 +66,13 @@ func TestHubApprovalCarriesToolClass(t *testing.T) {
 			for _, ap := range aps {
 				tool, _ := ap["tool"].(string)
 				class, has := ap["tool_class"]
+				want := ""
 				if slices.Contains(tools.ConnectorCallTools(), tool) {
 					connector++
-					if class != tools.ToolClassConnectorCall {
-						t.Errorf("%s/%s: %s has tool_class %v", c.Name, id, tool, class)
-					}
-				} else if has {
-					t.Errorf("%s/%s: %s has tool_class %v, want none", c.Name, id, tool, class)
+					want = tools.ToolClassConnectorCall
+				}
+				if !has || class != want {
+					t.Errorf("%s/%s: %s has tool_class %v (present %v), want %q", c.Name, id, tool, class, has, want)
 				}
 			}
 		}
