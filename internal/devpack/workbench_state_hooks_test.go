@@ -533,8 +533,8 @@ func TestOwnedHookSuffixesListTheGenericForm(t *testing.T) {
 	}
 }
 
-// Only the binary may precede our command tail — written the way ShellQuote
-// writes it, or bare with no quote or shell operator: an owner's wrapper
+// Only the binary may precede our command tail — one single-quoted word, or
+// bare with no quote or shell operator: an owner's wrapper
 // around our command is the owner's (PROJ-04) — a repair adds ours beside
 // it and a removal leaves it.
 func TestHookRecognitionNeedsOneBinaryToken(t *testing.T) {
@@ -554,7 +554,13 @@ func TestHookRecognitionNeedsOneBinaryToken(t *testing.T) {
 		{"cd /tmp; watchtower" + spec.suffix(7), false},
 		{"true | watchtower" + spec.suffix(7), false},
 		{"'/tmp/a b/watchtower' && 'x/watchtower'" + spec.suffix(7), false},
-		{"'/usr/local/bin/watchtower'" + spec.suffix(7), false}, // never written: safe paths go bare
+		{"'/usr/local/bin/watchtower'" + spec.suffix(7), true}, // hand-quoted safe path
+		{"'/usr/local/bin/watchtower'" + spec.genericSuffix(7), true},
+		{"'a' && '/x/watchtower'" + spec.suffix(7), false},
+		{"'a'; '/x/watchtower'" + spec.suffix(7), false},
+		{"'a''/x/watchtower'" + spec.suffix(7), false},
+		{"'/x/watchtower' ''" + spec.suffix(7), false},
+		{"'/x/not-watchtower'" + spec.suffix(7), false},
 	} {
 		if got := looksLikeOurHook(c.cmd, spec, 7); got != c.ours {
 			t.Errorf("looksLikeOurHook(%q) = %v, want %v", c.cmd, got, c.ours)
@@ -577,5 +583,49 @@ func TestHookRecognitionNeedsOneBinaryToken(t *testing.T) {
 	groups = eventGroups(t, decodeSettings(t, dir), spec.event)
 	if countCommand(groups, wrapper) != 1 || countCommand(groups, "watchtower"+spec.suffix(7)) != 0 {
 		t.Fatalf("the removal must take ours and leave the wrapper: %#v", groups)
+	}
+}
+
+// A hand-quoted safe binary path is ours: status sees it, a repair adds no
+// second entry, and a removal takes it.
+func TestHookRecognitionTakesAHandQuotedBinary(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := InstallStateHooks(dir, "/usr/local/bin/watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(settingsFile(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := strings.ReplaceAll(string(raw), `"/usr/local/bin/watchtower workbench`, `"'/usr/local/bin/watchtower' workbench`)
+	if quoted == string(raw) {
+		t.Fatal("no command to hand-quote")
+	}
+	writeTestFile(t, settingsFile(dir), quoted)
+	if ok, err := HasStateHooks(dir, 7); err != nil || !ok {
+		t.Fatalf("HasStateHooks = %v, %v; want true", ok, err)
+	}
+	if _, err := InstallStateHooks(dir, "/usr/local/bin/watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range stateHookSpecs {
+		n := 0
+		for _, g := range eventGroups(t, decodeSettings(t, dir), spec.event) {
+			for _, h := range g.(map[string]any)["hooks"].([]any) {
+				if cmd, _ := HookCommand(h); looksLikeOurHook(cmd, spec, 7) {
+					n++
+				}
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%s: %d of our entries after the repair, want 1", spec.event, n)
+		}
+	}
+	if _, err := RemoveStateHooks(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	// The file held only our entries, so removing them all removes it.
+	if _, err := os.Stat(settingsFile(dir)); !os.IsNotExist(err) {
+		t.Fatalf("the removal must take every hand-quoted entry: stat = %v", err)
 	}
 }

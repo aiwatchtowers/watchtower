@@ -743,9 +743,9 @@ func looksLikeLegacyHook(cmd string, spec hookSpec, workbenchID int64) bool {
 
 // EndsInOurCommand reports whether hook command cmd ends in suffix, one of
 // our command tails, run by any watchtower binary. What precedes the suffix
-// must be the binary alone: exactly as ShellQuote writes it (bare when
-// safe, else single-quoted — the only quoting every installer has used),
-// or a bare path without quotes or shell operators. So an owner's wrapper
+// must be the binary alone: one well-formed single-quoted string (ShellQuote's
+// form, or a hand-quoted safe path such as '/usr/local/bin/watchtower'), or
+// a bare path without quotes or shell operators. So an owner's wrapper
 // (`echo ready && ./bin/watchtower …`, `cd x; watchtower …`, `a | watchtower
 // …`) is never ours, and repair or removal never touch it (PROJ-04).
 func EndsInOurCommand(cmd, suffix string) bool {
@@ -762,7 +762,17 @@ func EndsInOurCommand(cmd, suffix string) bool {
 	}
 	// The bare form keeps an unquoted path with a space ours, as PROJ-04's
 	// fixtures write it.
-	return ShellQuote(bin) == token || !strings.ContainsAny(token, shellOperatorRunes)
+	return singleQuotedWord(token) || !strings.ContainsAny(token, shellOperatorRunes)
+}
+
+// singleQuotedWord reports whether s is one single-quoted shell word: 'x',
+// where x holds no quote but inside ShellQuote's escaped quote. Two quoted
+// words joined by an operator ('a' && 'b') are not one.
+func singleQuotedWord(s string) bool {
+	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
+		return false
+	}
+	return !strings.Contains(strings.ReplaceAll(s[1:len(s)-1], `'\''`, ""), "'")
 }
 
 // shellOperatorRunes are the characters that join commands or open a
