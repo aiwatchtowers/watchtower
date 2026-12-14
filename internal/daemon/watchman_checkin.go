@@ -39,9 +39,10 @@ type CheckinResult struct {
 }
 
 // CheckinDeps is the check-in's runner. Run runs one claimed slot's turn: a
-// non-nil error counts as CheckinFailed, but db.ErrWatchmanCheckinLeaseLost
-// (another run owns the slot now) ends the claim with no write. Now is the
-// clock, time.Now when nil.
+// non-nil error counts as CheckinFailed, except db.ErrWatchmanCheckinLeaseLost
+// (another run owns the slot now: no write) and a CheckinDone result with
+// its ReplyID (the reply landed: finished). Now is the clock, time.Now when
+// nil; a CheckinDone with a zero ReplyAt finishes at Now.
 type CheckinDeps struct {
 	Run func(ctx context.Context, c db.WatchmanCheckinClaim) (CheckinResult, error)
 	Now func() time.Time
@@ -114,22 +115,33 @@ func (d *Daemon) phaseWatchmanCheckin(ctx context.Context) {
 		if ctx.Err() != nil || !d.watchmanJudgeAllowed() {
 			return
 		}
+		// The claims of a pass share one lease but run one after another:
+		// a claim whose lease ran out while it waited is no longer ours.
+		if !d.watchmanCheckin.Now().Before(c.Lease) {
+			d.logger.Printf("watchman check-in of goal %d: the lease ended before its turn; the slot is claimed again", c.TargetID)
+			continue
+		}
 		d.runWatchmanCheckin(ctx, c)
 	}
 }
 
-// runWatchmanCheckin runs claim c and ends it by its outcome.
+// runWatchmanCheckin runs claim c and ends it by its outcome. A stop never
+// counts a failure (the lease holds the slot, which fires again); a reply
+// that landed finishes the slot even when the run reports an error after it.
 func (d *Daemon) runWatchmanCheckin(ctx context.Context, c db.WatchmanCheckinClaim) {
 	deps := d.watchmanCheckin
 	res, err := deps.Run(ctx, c)
+	stopping := ctx.Err() != nil
 	switch {
 	case errors.Is(err, db.ErrWatchmanCheckinLeaseLost):
 		d.logger.Printf("watchman check-in of goal %d: the slot was taken over by another run", c.TargetID)
 		return
-	case err != nil && ctx.Err() != nil:
-		return // stopping: the lease holds the slot, which fires again
+	case err != nil && res.Outcome == CheckinDone && res.ReplyID > 0:
+		d.logger.Printf("watchman check-in of goal %d: the reply landed, finishing despite: %v", c.TargetID, err)
 	case err != nil:
-		d.logger.Printf("watchman check-in of goal %d: %v", c.TargetID, err)
+		if !stopping {
+			d.logger.Printf("watchman check-in of goal %d: %v", c.TargetID, err)
+		}
 		res.Outcome = CheckinFailed
 	}
 	// The end is one short write; it lands even if the daemon is stopping.
@@ -137,12 +149,19 @@ func (d *Daemon) runWatchmanCheckin(ctx context.Context, c db.WatchmanCheckinCla
 	now := deps.Now()
 	switch res.Outcome {
 	case CheckinDone:
-		err = d.db.FinishWatchmanCheckin(ctx, c, res.ReplyAt, res.ReplyID)
+		replyAt := res.ReplyAt
+		if replyAt.IsZero() {
+			replyAt = now
+		}
+		err = d.db.FinishWatchmanCheckin(ctx, c, replyAt, res.ReplyID)
 	case CheckinBusy:
 		err = d.db.DeferWatchmanCheckin(ctx, c, now)
 	case CheckinGone:
 		err = d.db.DropWatchmanCheckin(ctx, c)
 	default: // CheckinFailed, and an outcome the runner left unset
+		if stopping {
+			return
+		}
 		var skipped bool
 		skipped, err = d.db.FailWatchmanCheckin(ctx, c, now)
 		if skipped {

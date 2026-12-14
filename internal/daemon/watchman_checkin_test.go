@@ -69,6 +69,7 @@ func TestWatchmanCheckin_OwnLoop(t *testing.T) {
 		fc := newFakeConsent(consentAllowed)
 		d.SetConsent(fc.read)
 		stop := d.startWatchmanCheckin(context.Background())
+		defer stop()
 		synctest.Wait()
 		require.Equal(t, int32(1), runs.Load(), "a pass at start")
 		time.Sleep(watchmanCheckinTick)
@@ -188,6 +189,10 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"unset outcome", CheckinResult{}, nil,
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
+		{"done, then an error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, ReplyID: 7}, errors.New("exit status 1"),
+			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 7, Valid: true}}},
+		{"done without a time", CheckinResult{Outcome: CheckinDone, ReplyID: 9}, nil,
+			checkinRow{Due: rfc(runAt.Add(2 * time.Hour)), At: rfc(runAt), ReplyID: sql.NullInt64{Int64: 9, Valid: true}}},
 		{"lease lost", CheckinResult{}, db.ErrWatchmanCheckinLeaseLost,
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow)}},
 	} {
@@ -212,6 +217,67 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 			d.phaseWatchmanCheckin(context.Background())
 			require.Equal(t, 1, runs)
 			require.Equal(t, tc.want, readCheckinRow(t, database, goal))
+		})
+	}
+}
+
+// The claims of a pass share one lease: a claim whose lease ran out while
+// the one before it ran is not run, and its row is left to the next claim.
+func TestWatchmanCheckin_StaleQueuedClaimSkipped(t *testing.T) {
+	d, database, logs := newBackfillDaemon(t)
+	goals := []int64{dueCheckinGoal(t, database, checkinNow), dueCheckinGoal(t, database, checkinNow)}
+	d.SetConsent(newFakeConsent(consentAllowed).read)
+	clock := checkinNow
+	var ran []int64
+	d.SetWatchmanCheckin(CheckinDeps{
+		Run: func(_ context.Context, c db.WatchmanCheckinClaim) (CheckinResult, error) {
+			ran = append(ran, c.TargetID)
+			clock = c.Lease // the run took the whole lease
+			return CheckinResult{Outcome: CheckinBusy}, nil
+		},
+		Now: func() time.Time { return clock },
+	})
+	d.phaseWatchmanCheckin(context.Background())
+	require.Len(t, ran, 1)
+	for _, g := range goals {
+		if g == ran[0] {
+			continue
+		}
+		assert.Equal(t, checkinRow{Due: rfc(checkinNow.Add(db.WatchmanCheckinLease)), Slot: rfc(checkinNow)},
+			readCheckinRow(t, database, g), "untouched")
+	}
+	assert.Contains(t, logs.String(), "the lease ended before its turn")
+}
+
+// A stop never counts a failure, however the runner reports it: the last
+// allowed failure would skip the slot.
+func TestWatchmanCheckin_StopNeverFails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  CheckinResult
+		err  error
+	}{
+		{"failed outcome", CheckinResult{Outcome: CheckinFailed}, nil},
+		{"error", CheckinResult{}, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, database, _ := newBackfillDaemon(t)
+			goal := dueCheckinGoal(t, database, checkinNow)
+			_, err := database.Exec(`UPDATE watchman_goals SET checkin_failures = ? WHERE target_id = ?`, db.WatchmanCheckinMaxFailures-1, goal)
+			require.NoError(t, err)
+			d.SetConsent(newFakeConsent(consentAllowed).read)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			d.SetWatchmanCheckin(CheckinDeps{
+				Run: func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) {
+					cancel()
+					return tc.res, tc.err
+				},
+				Now: func() time.Time { return checkinNow },
+			})
+			d.phaseWatchmanCheckin(ctx)
+			assert.Equal(t, checkinRow{Due: rfc(checkinNow.Add(db.WatchmanCheckinLease)), Slot: rfc(checkinNow), Failures: db.WatchmanCheckinMaxFailures - 1},
+				readCheckinRow(t, database, goal), "not skipped, not counted")
 		})
 	}
 }
