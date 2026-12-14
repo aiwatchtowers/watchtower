@@ -147,7 +147,9 @@ func TestUsagePlans_ReadStatusSelectionAndLocalProvider(t *testing.T) {
 	after, err := os.ReadFile(flagConfig)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
-	_, err = d.Exec(`DROP TABLE codex_plan_usage_status`)
+	// One table holds every provider (00234): an unreadable codex row fails
+	// codex alone.
+	_, err = d.Exec(`INSERT OR REPLACE INTO plan_usage_status (provider, state, updated_at) VALUES ('codex', 'ok', 'not a time')`)
 	require.NoError(t, err)
 	// Reset selector before the second direct command invocation.
 	flagUsagePlansProvider = "all"
@@ -159,9 +161,9 @@ func TestUsagePlans_ReadStatusSelectionAndLocalProvider(t *testing.T) {
 	require.Nil(t, e.Providers[1].Status)
 	require.Equal(t, "storage", e.Providers[1].Error.Code)
 	var count int
-	err = d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='codex_plan_usage_status'`).Scan(&count)
+	err = d.QueryRow(`SELECT COUNT(*) FROM plan_usage_status WHERE provider = 'codex' AND updated_at = 'not a time'`).Scan(&count)
 	require.NoError(t, err)
-	require.Zero(t, count, "read did not migrate missing table")
+	require.Equal(t, 1, count, "read did not rewrite the unreadable row")
 }
 
 func TestUsagePlans_RefreshProvidersParallelPartial(t *testing.T) {

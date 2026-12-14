@@ -218,7 +218,9 @@ func TestUsageNilSpendIsUnavailable(t *testing.T) {
 func TestUsagePlanReadFailureIsPerProvider(t *testing.T) {
 	d := openUsageDB(t)
 	seedClaudeUsage(t, d)
-	exec(t, d, `DROP TABLE codex_plan_usage_status`)
+	// One table holds every provider (00234): a codex row that cannot be read
+	// fails codex alone.
+	exec(t, d, `INSERT OR REPLACE INTO plan_usage_status (provider, state, updated_at) VALUES ('codex', 'ok', 'not a time')`)
 	p := decodeUsage(t, usageItem(t, newUsageTestSource(d, UsageOptions{Spend: fakeUsageSpend})))
 	if x := usagePlanOf(t, p, "codex"); x.State != "error" || x.Reason != "storage" || len(x.Limits) != 0 {
 		t.Fatalf("codex %+v", x)

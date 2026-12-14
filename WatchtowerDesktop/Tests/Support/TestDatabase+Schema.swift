@@ -1417,25 +1417,6 @@ CREATE TABLE IF NOT EXISTS automation_outputs (
     read_at       TEXT,                                      -- Desktop-written
     dismissed_at  TEXT                                       -- Desktop-written
 , link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL);
-CREATE TABLE IF NOT EXISTS plan_usage_samples (
-    taken_at   TEXT NOT NULL,
-    limit_key  TEXT NOT NULL,
-    percent    REAL NOT NULL,
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (limit_key, taken_at)
-);
-CREATE TABLE IF NOT EXISTS plan_usage_status (
-    id             INTEGER PRIMARY KEY CHECK (id = 1),
-    state          TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason         TEXT NOT NULL DEFAULT '',
-    plan           TEXT NOT NULL DEFAULT '',
-    fetched_at     TEXT,
-    last_error     TEXT NOT NULL DEFAULT '',
-    last_error_at  TEXT,
-    limits_json    TEXT NOT NULL DEFAULT '[]',
-    breakdown_json TEXT NOT NULL DEFAULT '[]',
-    updated_at     TEXT NOT NULL
-, plot_json TEXT NOT NULL DEFAULT '{}', publication_proof TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS agent_log_files (
   path           TEXT PRIMARY KEY,
   agent          TEXT NOT NULL CHECK (agent IN ('claude')),
@@ -2286,32 +2267,6 @@ CREATE TABLE IF NOT EXISTS history_backfill_daily (
  digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
  PRIMARY KEY(account_id,chunk_from,chunk_to,day_from)
 );
-CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
-    id                     INTEGER PRIMARY KEY CHECK (id = 1),
-    state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason                 TEXT NOT NULL DEFAULT '',
-    plan                   TEXT NOT NULL DEFAULT '',
-    fetched_at             TEXT,
-    last_error             TEXT NOT NULL DEFAULT '',
-    last_error_at          TEXT,
-    limits_json            TEXT NOT NULL DEFAULT '[]',
-    breakdown_json         TEXT NOT NULL DEFAULT '[]',
-    updated_at             TEXT NOT NULL,
-    plot_json              TEXT NOT NULL DEFAULT '{}',
-    publication_proof      TEXT NOT NULL DEFAULT '',
-    scope                  TEXT NOT NULL DEFAULT '',
-    identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
-    ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
-    CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
-);
-CREATE TABLE IF NOT EXISTS codex_plan_usage_samples (
-    scope      TEXT NOT NULL CHECK (length(scope) = 64),
-    limit_key  TEXT NOT NULL,
-    taken_at   TEXT NOT NULL,
-    percent    REAL NOT NULL CHECK (percent >= 0 AND percent <= 100),
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (scope, limit_key, taken_at)
-);
 CREATE TABLE IF NOT EXISTS spec_review_questions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ask_id     INTEGER NOT NULL REFERENCES owner_asks(id) ON DELETE CASCADE,
@@ -2894,6 +2849,34 @@ CREATE TABLE IF NOT EXISTS "slack_live_status" (
   connector_id TEXT NOT NULL DEFAULT '',
   checked_at TEXT NOT NULL,
   PRIMARY KEY (team_id, provider)
+);
+CREATE TABLE IF NOT EXISTS "plan_usage_status" (
+    provider               TEXT PRIMARY KEY CHECK (provider <> ''),
+    state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
+    reason                 TEXT NOT NULL DEFAULT '',
+    plan                   TEXT NOT NULL DEFAULT '',
+    fetched_at             TEXT,
+    last_error             TEXT NOT NULL DEFAULT '',
+    last_error_at          TEXT,
+    limits_json            TEXT NOT NULL DEFAULT '[]',
+    breakdown_json         TEXT NOT NULL DEFAULT '[]',
+    updated_at             TEXT NOT NULL,
+    plot_json              TEXT NOT NULL DEFAULT '{}',
+    publication_proof      TEXT NOT NULL DEFAULT '',
+    scope                  TEXT NOT NULL DEFAULT '',
+    identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
+    ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
+    CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
+);
+CREATE TABLE IF NOT EXISTS "plan_usage_samples" (
+    provider   TEXT NOT NULL CHECK (provider <> ''),
+    scope      TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
+    limit_key  TEXT NOT NULL,
+    taken_at   TEXT NOT NULL,
+    percent    REAL NOT NULL,
+    resets_at  TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, scope, limit_key, taken_at),
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,

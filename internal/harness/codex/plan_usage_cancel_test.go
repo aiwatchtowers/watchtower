@@ -84,7 +84,7 @@ func TestCodexPoller_CancelDuringStorageDoesNotPublish(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, before, after)
 					var count int
-					require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM codex_plan_usage_samples`).Scan(&count))
+					require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM plan_usage_samples WHERE provider = 'codex'`).Scan(&count))
 					require.Equal(t, 1, count)
 					require.Equal(t, 3, p.failures, "a cancelled store does not change backoff")
 				})

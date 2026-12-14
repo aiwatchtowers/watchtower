@@ -3370,33 +3370,24 @@ SELECT o.id AS output_id,
 FROM automation_outputs o LEFT JOIN inbox_folder_routes r ON r.automation_id = o.automation_id
 WHERE o.kind = 'inbox';
 
--- Claude plan usage: one row per poll per limit (percent of the 5h/7d windows), pruned after 8 days.
+-- Plan usage samples, every provider (harness id; 00234): one row per poll per
+-- limit; scope is the 64-character identity scope, '' for a provider without
+-- one. Pruned after 8 days by each provider's writer.
 CREATE TABLE IF NOT EXISTS plan_usage_samples (
-    taken_at   TEXT NOT NULL,
+    provider   TEXT NOT NULL CHECK (provider <> ''),
+    scope      TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
     limit_key  TEXT NOT NULL,
+    taken_at   TEXT NOT NULL,
     percent    REAL NOT NULL,
     resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (limit_key, taken_at)
+    PRIMARY KEY (provider, scope, limit_key, taken_at),
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
 );
 
--- Claude plan usage: singleton status row (id = 1) the daemon writes; limits_json carries the projection.
+-- Plan usage status, one row per provider (harness id; 00234) its poller
+-- writes; limits_json carries the projection.
 CREATE TABLE IF NOT EXISTS plan_usage_status (
-    id             INTEGER PRIMARY KEY CHECK (id = 1),
-    state          TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason         TEXT NOT NULL DEFAULT '',
-    plan           TEXT NOT NULL DEFAULT '',
-    fetched_at     TEXT,
-    last_error     TEXT NOT NULL DEFAULT '',
-    last_error_at  TEXT,
-    limits_json    TEXT NOT NULL DEFAULT '[]',
-    breakdown_json TEXT NOT NULL DEFAULT '[]',
-    updated_at     TEXT NOT NULL,
-    plot_json      TEXT NOT NULL DEFAULT '{}',
-    publication_proof TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
-    id                     INTEGER PRIMARY KEY CHECK (id = 1),
+    provider               TEXT PRIMARY KEY CHECK (provider <> ''),
     state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
     reason                 TEXT NOT NULL DEFAULT '',
     plan                   TEXT NOT NULL DEFAULT '',
@@ -3412,15 +3403,6 @@ CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
     identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
     ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
     CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
-);
-
-CREATE TABLE IF NOT EXISTS codex_plan_usage_samples (
-    scope      TEXT NOT NULL CHECK (length(scope) = 64),
-    limit_key  TEXT NOT NULL,
-    taken_at   TEXT NOT NULL,
-    percent    REAL NOT NULL CHECK (percent >= 0 AND percent <= 100),
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (scope, limit_key, taken_at)
 );
 
 

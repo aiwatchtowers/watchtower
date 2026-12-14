@@ -12,16 +12,16 @@ final class PlansUsageQueriesTests: XCTestCase {
     """
 
     private func writeStatus(_ db: Database, scope: String, known: Bool, state: String = "ok", plot: String = "{}") throws {
-        try db.execute(sql: "DELETE FROM codex_plan_usage_status")
+        try db.execute(sql: "DELETE FROM plan_usage_status WHERE provider = 'codex'")
         try db.execute(sql: """
-            INSERT INTO codex_plan_usage_status
-            (id,state,plan,fetched_at,updated_at,limits_json,scope,identity_known,ordinary_usage_allowed,plot_json)
-            VALUES (1,?,'plus','2026-11-02T09:00:00Z','2026-11-02T09:00:00Z',?,?,?,0,?)
+            INSERT INTO plan_usage_status
+            (provider,state,plan,fetched_at,updated_at,limits_json,scope,identity_known,ordinary_usage_allowed,plot_json)
+            VALUES ('codex',?,'plus','2026-11-02T09:00:00Z','2026-11-02T09:00:00Z',?,?,?,0,?)
             """, arguments: [state, limits, scope, known, plot])
     }
 
     private func sample(_ db: Database, scope: String, at: String, reset: String = "2026-11-02T11:00:00Z") throws {
-        try db.execute(sql: "INSERT INTO codex_plan_usage_samples VALUES (?,?,?,40,?)",
+        try db.execute(sql: "INSERT INTO plan_usage_samples (provider,scope,limit_key,taken_at,percent,resets_at) VALUES ('codex',?,?,?,40,?)",
                        arguments: [scope, "quota", at, reset])
     }
 
@@ -72,7 +72,7 @@ final class PlansUsageQueriesTests: XCTestCase {
         }
         try queue.write { db in
             try writeStatus(db, scope: scopeA, known: true)
-            try db.execute(sql: "UPDATE codex_plan_usage_status SET limits_json = ?",
+            try db.execute(sql: "UPDATE plan_usage_status SET limits_json = ? WHERE provider = 'codex'",
                            arguments: [limits.replacingOccurrences(of: "safe", with: "unknown")])
         }
         XCTAssertThrowsError(try queue.read { try PlanUsageQueries.status($0, provider: .codex) })
@@ -82,14 +82,14 @@ final class PlansUsageQueriesTests: XCTestCase {
         let queue = try TestDatabase.create()
         try queue.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id,state,fetched_at,updated_at,limits_json)
-                VALUES (1,'ok','2026-11-02T09:00:00Z','2026-11-02T09:00:00Z',?)
+                INSERT INTO plan_usage_status (provider,state,fetched_at,updated_at,limits_json)
+                VALUES ('claude','ok','2026-11-02T09:00:00Z','2026-11-02T09:00:00Z',?)
                 """, arguments: [limits])
             try db.execute(sql: """
-                INSERT INTO plan_usage_samples VALUES
-                ('2026-11-02T08:59:00Z','quota',40,'2026-11-02T11:00:00Z'),
-                ('2026-11-02T09:00:01Z','quota',41,'2026-11-02T11:00:00Z'),
-                ('2026-11-02T08:58:00Z','quota',39,'2026-11-02T11:01:01Z')
+                INSERT INTO plan_usage_samples (provider, taken_at, limit_key, percent, resets_at) VALUES
+                ('claude','2026-11-02T08:59:00Z','quota',40,'2026-11-02T11:00:00Z'),
+                ('claude','2026-11-02T09:00:01Z','quota',41,'2026-11-02T11:00:00Z'),
+                ('claude','2026-11-02T08:58:00Z','quota',39,'2026-11-02T11:01:01Z')
                 """)
         }
         let status = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0) })
