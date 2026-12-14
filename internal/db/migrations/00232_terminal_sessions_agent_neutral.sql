@@ -25,8 +25,9 @@
 -- UPDATE or INSERT naming a generated column), so an old binary's id write —
 -- a SessionStart switch, a new row — fails loudly instead of writing a stale
 -- column; no current writer has one. PRAGMA table_info does not list it, so
--- HasColumns and the schema checks see the neutral table. Go and Swift code
--- never read it; a later migration drops it once no pre-00232 host can still
+-- Go's HasColumns and schema checks see the neutral table; Swift's GRDB
+-- db.columns(in:) reads table_xinfo and does list it, which nothing there
+-- relies on. Go and Swift code never read it; a later migration drops it once no pre-00232 host can still
 -- be running (a host exits 60 s after its last session is forgotten).
 --
 -- SQLite cannot drop a CHECK or rename a column used by a CHECK in place, so
