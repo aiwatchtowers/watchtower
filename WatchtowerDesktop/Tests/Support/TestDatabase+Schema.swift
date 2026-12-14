@@ -2802,6 +2802,7 @@ CREATE TABLE IF NOT EXISTS "terminal_sessions" (
     delete_requested_at TEXT,
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
     CHECK (title != '' AND folder_path != '')
 );
 CREATE TABLE IF NOT EXISTS "slack_live_status" (

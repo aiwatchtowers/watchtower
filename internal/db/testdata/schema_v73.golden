@@ -3531,6 +3531,7 @@ agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_
 delete_requested_at TEXT,
 workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
 parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
 CHECK (title != '' AND folder_path != '')
 )
 

@@ -243,3 +243,158 @@ func TestCreateTerminalSessionRejectsUnknownKind(t *testing.T) {
 	assert.Equal(t, 1, n)
 	assert.NotZero(t, id)
 }
+
+// TestTerminalSessionsOldBinarySQL: a process built before 00232 — the
+// session host an updated app adopts, with its rollout watch — keeps
+// working on the migrated table. Its SQL, frozen here as it was, reads and
+// filters on claude_session_id, which 00232 keeps as a read-only alias of
+// agent_session_id. Writing the alias is refused, so an old binary can never
+// store a session id the current code would not see; table_info does not
+// list it, so column checks see the neutral table.
+func TestTerminalSessionsOldBinarySQL(t *testing.T) {
+	t.Parallel()
+	raw := openRawDBAtVersion(t, neutralSessionsPrev)
+	seedSessionsV231(t, raw)
+	applyNextMigration(t, raw)
+	assert.False(t, tcHasColumn(t, raw, "terminal_sessions", "claude_session_id"), "table_info hides the alias")
+
+	// The watch's row read (GetCodexWatchRow before 00232).
+	var sid sql.NullString
+	require.NoError(t, raw.QueryRow(`SELECT project_id, kind, agent_state, agent_state_at, finished_at IS NOT NULL,
+		agent_failed_at IS NOT NULL, claude_session_id, agent_transcript_path, agent_watch_issue
+		FROM terminal_sessions WHERE id = 10`).Scan(new(sql.NullInt64), new(string), new(sql.NullString),
+		new(sql.NullString), new(bool), new(bool), &sid, new(sql.NullString), new(sql.NullString)))
+	assert.Equal(t, "u-10b", sid.String)
+
+	// The watch's guarded writes filter on the alias (SetAgentWatchIssue and
+	// the failed-turn write before 00232).
+	tcExec(t, raw, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = 10`)
+	res, err := raw.Exec(`UPDATE terminal_sessions SET agent_watch_issue = 'missing', agent_watch_issue_at = '2026-12-01T00:00:00.000Z'
+		WHERE id = 10 AND kind IN ('claude', 'codex') AND agent_state = 'working' AND finished_at IS NULL
+		  AND agent_failed_at IS NULL AND agent_watch_issue IS NOT 'missing'
+		  AND claude_session_id IS 'u-10b' AND agent_transcript_path IS NULL`)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+	res, err = raw.Exec(`UPDATE terminal_sessions SET agent_failed_at = '2026-12-01T00:00:01.000Z', agent_error = 'boom'
+		WHERE id = 10 AND project_id = 1 AND kind IN ('claude', 'codex') AND claude_session_id = 'u-10b'`)
+	require.NoError(t, err)
+	n, err = res.RowsAffected()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+
+	// An old id write fails loudly and changes nothing.
+	_, err = raw.Exec(`UPDATE terminal_sessions SET claude_session_id = 'stale' WHERE id = 10`)
+	require.Error(t, err)
+	_, err = raw.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		VALUES (1, 'claude', 'Old', '/tmp', 'u-old')`)
+	require.Error(t, err)
+	require.NoError(t, raw.QueryRow(`SELECT agent_session_id FROM terminal_sessions WHERE id = 10`).Scan(&sid))
+	assert.Equal(t, "u-10b", sid.String)
+}
+
+// seedNeutralDoomed plants, on the 00232 table, the rows the 00231 CHECKs
+// refuse — 50 (a kind the old table did not know, with a ledger entry) and
+// 51 (a claude row with no id) — and a link of every action kind to them:
+// a CASCADE child (a target link), SET NULL children (an ask, a message)
+// and a sub-session.
+func seedNeutralDoomed(t *testing.T, raw *sql.DB) {
+	t.Helper()
+	for _, q := range []string{
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
+			VALUES (50, 1, 'gemini', 'G', '/tmp', 'g-1')`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path) VALUES (51, 1, 'claude', 'C', '/tmp')`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, parent_session_id)
+			VALUES (52, 1, 'shell', 'Child', '/tmp', 51)`,
+		`INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at) VALUES (50, 20, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`,
+		`INSERT INTO owner_asks (id, project_id, session_id, kind, title) VALUES (31, 1, 51, 'question', 'Gone?')`,
+		`INSERT INTO session_messages (id, workbench_id, from_session_id, to_session_id, kind, text) VALUES (1, 1, 50, 10, 'message', 'hi')`,
+	} {
+		tcExec(t, raw, q)
+	}
+}
+
+// neutralDownLinks is every link the doomed rows carry, for comparing
+// before and after a Down.
+func neutralDownLinks(t *testing.T, raw *sql.DB) []string {
+	t.Helper()
+	var out []string
+	for _, q := range []string{
+		`SELECT 'target', session_id, target_id FROM terminal_session_targets ORDER BY 2, 3`,
+		`SELECT 'ask', id, session_id FROM owner_asks ORDER BY 2`,
+		`SELECT 'message', id, from_session_id, to_session_id FROM session_messages ORDER BY 2`,
+		`SELECT 'parent', id, parent_session_id FROM terminal_sessions ORDER BY 2`,
+		`SELECT 'ledger', terminal_session_id, agent_session_id FROM terminal_session_agent_sessions ORDER BY 2, 3`,
+		`SELECT 'tomb', agent_session_id FROM agent_session_tombstones ORDER BY 2`,
+	} {
+		out = append(out, dumpSQLRows(t, raw, q)...)
+	}
+	return out
+}
+
+// TestMigration00232DownDropsWithActions: the Down deletes the rows the old
+// CHECKs refuse inside its transaction, with foreign keys off, and does by
+// hand what ON DELETE would: a CASCADE child goes, a SET NULL reference and
+// a sub-session's parent are cleared, the ledger entry goes and its id is
+// tombstoned. Every other row and link is kept.
+func TestMigration00232DownDropsWithActions(t *testing.T) {
+	t.Parallel()
+	raw := openRawDBAtVersion(t, neutralSessionsPrev)
+	seedSessionsV231(t, raw)
+	applyNextMigration(t, raw)
+	seedNeutralDoomed(t, raw)
+
+	require.NoError(t, gooseDownTo(raw, "migrations", neutralSessionsPrev))
+
+	assert.Equal(t, []string{"10", "11", "12", "13", "52"},
+		dumpSQLRows(t, raw, `SELECT id FROM terminal_sessions ORDER BY id`))
+	links := neutralDownLinks(t, raw)
+	assert.Contains(t, links, "target|10|20")
+	assert.NotContains(t, links, "target|50|20", "a CASCADE child goes")
+	assert.Contains(t, links, "ask|31|NULL", "a SET NULL reference is cleared")
+	assert.Contains(t, links, "ask|30|11")
+	assert.Contains(t, links, "message|1|NULL|10")
+	assert.Contains(t, links, "parent|52|NULL", "a sub-session loses its deleted parent")
+	assert.Contains(t, links, "parent|13|10")
+	assert.NotContains(t, links, "ledger|50|g-1")
+	assert.Contains(t, links, "tomb|g-1", "a deleted row's id is tombstoned")
+	assertNoFKViolations(t, raw)
+	assert.False(t, tcObjectExists(t, raw, "table", "terminal_sessions_old"))
+}
+
+// TestMigration00232DownFailsWhole: the Down's rename fails after the
+// doomed rows were deleted (a planted view names agent_session_id, which the
+// old table lacks). Every row and link survives, the doomed ones included;
+// once the plant is gone the Down — the restart — runs to the end.
+func TestMigration00232DownFailsWhole(t *testing.T) {
+	t.Parallel()
+	// A file, not :memory: — the driver drops a connection a failed
+	// migration leaves inside its transaction, and with it an in-memory
+	// database.
+	raw, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "w.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { raw.Close() })
+	raw.SetMaxOpenConns(1)
+	tcExec(t, raw, "PRAGMA foreign_keys=ON")
+	require.NoError(t, gooseUpTo(raw, "migrations", neutralSessionsPrev))
+	seedSessionsV231(t, raw)
+	applyNextMigration(t, raw)
+	seedNeutralDoomed(t, raw)
+	rows := dumpSessions(t, raw, "agent_session_id")
+	links := neutralDownLinks(t, raw)
+	tcExec(t, raw, `CREATE VIEW planted_sessions AS SELECT agent_session_id FROM terminal_sessions`)
+
+	require.Error(t, gooseDownTo(raw, "migrations", neutralSessionsPrev))
+
+	assert.True(t, tcHasColumn(t, raw, "terminal_sessions", "agent_session_id"), "the 00232 table is kept")
+	assert.Equal(t, rows, dumpSessions(t, raw, "agent_session_id"), "every row kept")
+	assert.Equal(t, links, neutralDownLinks(t, raw), "every link kept")
+	assert.False(t, tcObjectExists(t, raw, "table", "terminal_sessions_old"))
+	assertNoFKViolations(t, raw)
+
+	tcExec(t, raw, `DROP VIEW planted_sessions`)
+	require.NoError(t, gooseDownTo(raw, "migrations", neutralSessionsPrev))
+	assert.True(t, tcHasColumn(t, raw, "terminal_sessions", "claude_session_id"))
+	assertNoFKViolations(t, raw)
+}

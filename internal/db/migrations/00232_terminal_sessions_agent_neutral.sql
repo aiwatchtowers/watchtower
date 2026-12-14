@@ -11,8 +11,23 @@
 -- harness registry does not know (db.RegisterKindValidator).
 --
 -- Neither the hub nor the phone reads the column (the hub never publishes it;
--- WatchtowerKit, WatchtowerMobile and WatchtowerInterface never name it), so
--- no compat view is kept.
+-- WatchtowerKit, WatchtowerMobile and WatchtowerInterface never name it).
+--
+-- One compatibility alias stays: claude_session_id, a VIRTUAL generated
+-- column that reads agent_session_id. A process built before 00232 keeps
+-- running through an update: the session host the new app adopts (PROJ-20)
+-- with its rollout watch (GetCodexWatchRow, SetAgentWatchIssue and the
+-- failed/aborted-turn writes, all of which only read the column or filter on
+-- it), and the MCP servers of agents that host started. Their SQL still
+-- names claude_session_id; without the alias each tick fails, the run stays
+-- reported watched and the app's bridge probe leaves it alone, so a failed
+-- turn could stay "Working". The alias cannot be written (SQLite refuses an
+-- UPDATE or INSERT naming a generated column), so an old binary's id write —
+-- a SessionStart switch, a new row — fails loudly instead of writing a stale
+-- column; no current writer has one. PRAGMA table_info does not list it, so
+-- HasColumns and the schema checks see the neutral table. Go and Swift code
+-- never read it; a later migration drops it once no pre-00232 host can still
+-- be running (a host exits 60 s after its last session is forgotten).
 --
 -- SQLite cannot drop a CHECK or rename a column used by a CHECK in place, so
 -- the table is rebuilt with every row, its id and the AUTOINCREMENT mark.
@@ -71,6 +86,7 @@ CREATE TABLE terminal_sessions_new (
     delete_requested_at TEXT,
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
     CHECK (title != '' AND folder_path != '')
 );
 INSERT INTO terminal_sessions_new (
@@ -129,13 +145,52 @@ PRAGMA foreign_keys = ON;
 -- +goose Down
 -- Back to the 00231 table. Rows the old CHECKs refuse — a kind other than
 -- claude, codex or shell, or a claude row with no session id — are deleted
--- first with foreign keys on, so their links cascade or detach as for any
--- deleted session.
-DELETE FROM terminal_sessions
-WHERE kind NOT IN ('claude','codex','shell') OR (kind = 'claude' AND agent_session_id IS NULL);
+-- inside the rebuild's transaction, so a failure anywhere leaves every row
+-- and link as it was. Foreign keys are off there, so the delete's actions
+-- are done by hand: the rows go first (the tombstone trigger still reads
+-- their ledger), then their CASCADE children are deleted and their SET NULL
+-- references cleared, as ON DELETE would. The guard below aborts the Down
+-- when a table this list does not know references terminal_sessions, and
+-- the foreign-key check after the rebuild aborts it on any dangling link.
+-- agent_log_sessions is listed with no statement: a leftover of 00116 that
+-- moved to agentlog.db (#849); it stays empty in this file, or is gone.
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
+
+CREATE TEMP TABLE terminal_sessions_down_fk_known (n INTEGER NOT NULL CHECK (n = 0));
+INSERT INTO terminal_sessions_down_fk_known
+SELECT count(*) FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+WHERE m.type = 'table' AND f."table" = 'terminal_sessions'
+  AND m.name || '.' || f."from" NOT IN (
+    'owner_asks.session_id', 'owner_presence.session_id', 'review_notes.session_id',
+    'review_rounds.session_id', 'session_decisions.session_id',
+    'session_messages.from_session_id', 'session_messages.to_session_id',
+    'terminal_sessions.parent_session_id',
+    'permission_requests.terminal_session_id', 'session_outside_touches.session_id',
+    'terminal_session_agent_sessions.terminal_session_id', 'terminal_session_targets.session_id',
+    'terminal_session_worktrees.session_id', 'watchman_stalls.session_id',
+    'agent_log_sessions.terminal_session_id');
+DROP TABLE terminal_sessions_down_fk_known;
+
+CREATE TEMP TABLE terminal_sessions_down_dropped AS SELECT id FROM terminal_sessions
+WHERE kind NOT IN ('claude','codex','shell') OR (kind = 'claude' AND agent_session_id IS NULL);
+DELETE FROM terminal_sessions WHERE id IN (SELECT id FROM terminal_sessions_down_dropped);
+DELETE FROM permission_requests WHERE terminal_session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+DELETE FROM session_outside_touches WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+DELETE FROM terminal_session_agent_sessions WHERE terminal_session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+DELETE FROM terminal_session_targets WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+DELETE FROM terminal_session_worktrees WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+DELETE FROM watchman_stalls WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE owner_asks SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE owner_presence SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE review_notes SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE review_rounds SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE session_decisions SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE session_messages SET from_session_id = NULL WHERE from_session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE session_messages SET to_session_id = NULL WHERE to_session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE terminal_sessions SET parent_session_id = NULL WHERE parent_session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+DROP TABLE terminal_sessions_down_dropped;
 
 CREATE TABLE terminal_sessions_old (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,6 +284,12 @@ BEGIN
     SELECT OLD.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
     WHERE OLD.claude_session_id IS NOT NULL;
 END;
+
+CREATE TEMP TABLE terminal_sessions_down_fk_guard (n INTEGER NOT NULL CHECK (n = 0));
+INSERT INTO terminal_sessions_down_fk_guard
+SELECT count(*) FROM sqlite_master m, pragma_foreign_key_check(m.name) c
+WHERE m.type = 'table' AND c."parent" = 'terminal_sessions';
+DROP TABLE terminal_sessions_down_fk_guard;
 
 COMMIT;
 -- +goose StatementEnd
