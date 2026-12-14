@@ -152,6 +152,9 @@ type TuneStart struct {
 	OwnerMessageID int64
 	Errored        bool
 	Reason         string
+	// Message is the child's error sentence; only attachment_unsupported's
+	// reaches the phone (it names the file and why).
+	Message string
 }
 
 // TuneRunner runs the hub's Tune children (hub.tuneRunner).
@@ -533,6 +536,14 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 		return failed(reasonNotFound, chatGoneMessage)
 	case st.Errored && st.Reason == chat.ReasonAttachmentMissing:
 		return failed(reasonAttachmentMissing, chatAttachmentGone)
+	case st.Errored && st.Reason == chat.ReasonAttachmentUnsupported:
+		// A file the provider cannot take, refused before the child wrote
+		// anything: the phone keeps the text and the pills.
+		msg := st.Message
+		if msg == "" {
+			msg = chatAttachmentUnsupported
+		}
+		return failed(reasonAttachmentUnsupported, msg)
 	}
 	return failed(reasonWriteFailed, tuneStartFailed)
 }

@@ -747,3 +747,25 @@ func TestTuneTurn_WatchmanChatCarriesItsFiles(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// TestTuneTurn_UnsupportedFileIsRefused: the child's attachment_unsupported
+// (a file the provider cannot take, refused before anything was written)
+// answers the tune_turn refused with that reason and the child's sentence,
+// never applied, so the phone keeps the text and the pills.
+func TestTuneTurn_UnsupportedFileIsRefused(t *testing.T) {
+	c := newChatEnv(t, false)
+	res, err := c.db.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, '7', 1, 1)`, db.WatchmanGoalContextType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, _ := res.LastInsertId()
+	const why = `attachment "plan.pdf": PDFs need a provider that reads them`
+	c.tune.start = func(TuneTurn) (TuneStart, error) {
+		return TuneStart{Errored: true, Reason: chat.ReasonAttachmentUnsupported, Message: why}, nil
+	}
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": goal, "text": "Look", "client_key": "K1", "attachment_ids": []int64{4}})
+	if out.Status != wire.StatusFailed || out.Reason != reasonAttachmentUnsupported || out.Message != why {
+		t.Fatalf("%+v", out)
+	}
+}

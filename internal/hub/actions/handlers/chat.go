@@ -28,7 +28,11 @@ import (
 const (
 	reasonConversationBusy  = "conversation_busy"
 	reasonAttachmentMissing = "attachment_missing"
-	reasonChanged           = "changed"
+	// reasonAttachmentUnsupported: a file the turn's provider cannot take
+	// (a Watchman chat's tune_turn); the Kit has no case of its own, so the
+	// phone takes it as any other refusal (text back, pills kept).
+	reasonAttachmentUnsupported = "attachment_unsupported"
+	reasonChanged               = "changed"
 )
 
 // MaxChatText is the most characters (runes) a chat_turn's text may carry.
@@ -42,23 +46,24 @@ const MaxChatSearchQuery = 200
 const MaxChatEntityHits = 20
 
 const (
-	chatNotAllowedLead      = "This phone is not allowed to use chat"
-	chatPermissionsLead     = "This phone is not allowed to answer the chat's actions"
-	aiChatTimeoutMessage    = "Your Mac did not answer in time — check the chat there"
-	chatGoneMessage         = "This chat no longer exists on your Mac"
-	chatMessageGoneMessage  = "This message no longer exists on your Mac"
-	chatBusyMessage         = "This chat is already answering. Wait for it or stop it."
-	chatAttachmentGone      = "A file of this message is no longer on your Mac. Attach it again."
-	chatChangedMessage      = "The action changed — look again"
-	chatSessionOnlyMessage  = "This runs only in its chat on the Mac"
-	chatActionGoneMessage   = "This action no longer exists on your Mac"
-	chatTurnEndedMessage    = "This answer has already ended"
-	chatTextTooLongMessage  = "This message is over 32,000 characters"
-	chatTurnInvalidMessage  = "Your Mac can't send this message as it is"
-	chatHubStoppingMessage  = "Your Mac is stopping chat right now — try again in a moment"
-	chatWriteFailedMessage  = "Your Mac could not save this"
-	chatReadFailedMessage   = "Your Mac could not read this"
-	chatUnavailableFallback = "This Mac can't run chat"
+	chatNotAllowedLead        = "This phone is not allowed to use chat"
+	chatPermissionsLead       = "This phone is not allowed to answer the chat's actions"
+	aiChatTimeoutMessage      = "Your Mac did not answer in time — check the chat there"
+	chatGoneMessage           = "This chat no longer exists on your Mac"
+	chatMessageGoneMessage    = "This message no longer exists on your Mac"
+	chatBusyMessage           = "This chat is already answering. Wait for it or stop it."
+	chatAttachmentGone        = "A file of this message is no longer on your Mac. Attach it again."
+	chatAttachmentUnsupported = "This model can't take a file of this message"
+	chatChangedMessage        = "The action changed — look again"
+	chatSessionOnlyMessage    = "This runs only in its chat on the Mac"
+	chatActionGoneMessage     = "This action no longer exists on your Mac"
+	chatTurnEndedMessage      = "This answer has already ended"
+	chatTextTooLongMessage    = "This message is over 32,000 characters"
+	chatTurnInvalidMessage    = "Your Mac can't send this message as it is"
+	chatHubStoppingMessage    = "Your Mac is stopping chat right now — try again in a moment"
+	chatWriteFailedMessage    = "Your Mac could not save this"
+	chatReadFailedMessage     = "Your Mac could not read this"
+	chatUnavailableFallback   = "This Mac can't run chat"
 )
 
 // chatOffMessages are the not_supported messages, by the capability's off

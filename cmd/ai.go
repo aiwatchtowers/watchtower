@@ -540,6 +540,13 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// A file the provider cannot take is refused before the turn is
+	// written (spec G3): the owner's text and files stay in the draft.
+	if err := precheckQueryFiles(ctx, dbPath, aiClient); err != nil {
+		emitComposeError(enc, err)
+		return nil
+	}
+
 	var persisted *queryPersist
 	if aiFlagPersist {
 		// The owner's row and the reply's placeholder are on disk before the
@@ -557,8 +564,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	// The owner's files go to the provider as it takes them (claude: content
-	// blocks; codex: --image temp files; text files inline). A file it
-	// cannot take fails the turn, whose rows are already written.
+	// blocks; codex: --image temp files; text files inline). The precheck
+	// above refused a new message's file the provider cannot take; a Retry's
+	// files, or a routed attempt's leaf, can still fail the written turn.
 	prompt, releaseFiles, filesErr := handTurnFiles(aiClient, prompt, persisted.files())
 	defer releaseFiles()
 	var textCh <-chan ai.StreamChunk

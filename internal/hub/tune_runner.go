@@ -418,7 +418,7 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 			r.mu.Unlock()
 			answer(handlers.TuneStart{Started: true, OwnerMessageID: ev.OwnerMessageID})
 		case chat.EventError:
-			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason})
+			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason, Message: ev.Message})
 		case chat.EventSaveError:
 			r.mu.Lock()
 			r.notices[c.conv] = ev.Message

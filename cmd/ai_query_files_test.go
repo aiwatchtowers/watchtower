@@ -143,3 +143,17 @@ func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 		})
 	}
 }
+
+// TestChat04_AIQueryAttachmentArgvCarriesIdsOnly: `ai query --attachment`
+// takes row ids only (CHAT-04: a file's name, path or bytes never ride
+// argv); a name or a path is refused by the flag parser itself.
+func TestChat04_AIQueryAttachmentArgvCarriesIdsOnly(t *testing.T) {
+	resetAIQueryFlags(t)
+	assert.Equal(t, "int64Slice", aiQueryCmd.Flags().Lookup("attachment").Value.Type())
+	require.NoError(t, aiQueryCmd.ParseFlags([]string{"--attachment", "4", "--attachment", "5"}))
+	assert.Equal(t, []int64{4, 5}, aiFlagAttachments)
+	for _, bad := range []string{"shot.png", "./shot.png", "4,shot.png", "0x4z"} {
+		resetAIQueryFlags(t)
+		assert.Error(t, aiQueryCmd.ParseFlags([]string{"--attachment", bad}), bad)
+	}
+}

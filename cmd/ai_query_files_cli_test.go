@@ -1,0 +1,231 @@
+package cmd
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
+)
+
+// `ai query --persist --compose watchman_goal --attachment <id>` through the
+// real CLI entry (#3001): the owner's pending files reach the provider the
+// way it takes them, and a file it cannot take is refused before anything
+// is written.
+
+// onePagePDF is enough of a PDF for the sniffer (application/pdf).
+var onePagePDF = []byte("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
+
+// pendingFile stores data as a pending file of the env's chat, in the
+// workspace's chat_files folder, and returns its id and stored path.
+func (e *composeEnv) pendingFile(t *testing.T, name string, kind chatstore.AttachmentKind, data []byte) (int64, string) {
+	t.Helper()
+	id, err := chatstore.SaveAttachment(context.Background(), e.d, filepath.Join(e.dir, chatstore.FilesDirName), e.conv, name, kind, data, 1)
+	require.NoError(t, err)
+	var path string
+	require.NoError(t, e.d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, id).Scan(&path))
+	return id, path
+}
+
+// pendingCount is how many of the env's chat files are still pending.
+func (e *composeEnv) pendingCount(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ? AND message_id IS NULL`, e.conv).Scan(&n))
+	return n
+}
+
+// useProvider points the env's config at provider, run by stub.
+func (e *composeEnv) useProvider(t *testing.T, provider, stub string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(e.cfg, fmt.Appendf(nil, `active_workspace: test-ws
+workspaces:
+  test-ws:
+    slack_token: "xoxp-test-token"
+%s_path: %q
+ai:
+  provider: %s
+`, provider, stub, provider), 0o600))
+}
+
+// filesClaudeStub records its argv (one per line) and its one stream-json
+// input line into capture, answers, and waits for the end of its input.
+func filesClaudeStub(t *testing.T, capture string) string {
+	t.Helper()
+	script := `#!/bin/sh
+printf '%s\n' "$@" > ` + shellQuote(filepath.Join(capture, "argv")) + `
+IFS= read -r msg
+printf '%s\n' "$msg" >> ` + shellQuote(filepath.Join(capture, "message")) + `
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+echo '{"type":"assistant","message":{"model":"claude-x","content":[{"type":"text","text":"Seen."}]}}'
+echo '{"type":"result","subtype":"success","result":"Seen.","session_id":"s","usage":{"input_tokens":4,"output_tokens":1}}'
+cat > /dev/null
+`
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	return path
+}
+
+// filesCodexStub records its argv and its stdin prompt into capture, and
+// copies each --image=<path> file it got to capture/image-<n> (with the path it
+// had in capture/image-paths), then answers.
+func filesCodexStub(t *testing.T, capture string) string {
+	t.Helper()
+	script := `#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 0.166.0'; exit; fi
+printf '%s\n' "$@" > ` + shellQuote(filepath.Join(capture, "argv")) + `
+n=0
+while [ $# -gt 0 ]; do
+  case "$1" in --image=*)
+    n=$((n+1))
+    cp "${1#--image=}" ` + shellQuote(capture) + `/image-$n
+    printf '%s\n' "${1#--image=}" >> ` + shellQuote(filepath.Join(capture, "image-paths")) + `
+  esac
+  shift
+done
+cat > ` + shellQuote(filepath.Join(capture, "prompt.txt")) + `
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`
+	path := filepath.Join(t.TempDir(), "codex")
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	return path
+}
+
+// TestAIQuery_UnsupportedFileRefusedBeforeTheTurn: a PDF for codex (which
+// takes images only) is refused attachment_unsupported, with the file's
+// name, before anything is written: no chat_messages row, the file still
+// pending (the draft keeps it), and codex never ran. A file that is no
+// pending file of the chat stays attachment_missing, also with nothing
+// written.
+func TestAIQuery_UnsupportedFileRefusedBeforeTheTurn(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	e.useProvider(t, "codex", filesCodexStub(t, e.capture))
+	pdf, _ := e.pendingFile(t, "plan.pdf", chatstore.AttachmentKind{Class: "pdf", Mime: "application/pdf"}, onePagePDF)
+
+	text := "read the plan"
+	args := e.goalArgs("hub-k1", "--context-type", "watchman_goal", "--context-id", target, "--attachment", fmt.Sprint(pdf))
+	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
+	ev := refusedBeforeStart(t, e, evs)
+	assert.Equal(t, chat.CodeAttachmentUnsupported, ev.Code)
+	assert.Equal(t, chat.ReasonAttachmentUnsupported, ev.Reason)
+	assert.Contains(t, ev.Message, "plan.pdf")
+	assert.False(t, ev.Retryable)
+	assert.Equal(t, 1, e.pendingCount(t), "the file stays pending")
+	assert.NoFileExists(t, filepath.Join(e.capture, "argv"), "codex never ran")
+
+	args = e.goalArgs("hub-k2", "--context-type", "watchman_goal", "--context-id", target, "--attachment", fmt.Sprint(pdf+100))
+	ev = refusedBeforeStart(t, e, runQuery(t, query(t, text, ptr(text), ""), args...))
+	assert.Equal(t, chat.ReasonAttachmentMissing, ev.Reason)
+}
+
+// TestAIQuery_ClaudeAttachmentBlocksAndArgv: claude gets the owner's image
+// and PDF as content blocks on its one stream-json input line, ahead of the
+// prompt; its argv names the input format and carries neither the prompt,
+// the file's path nor its bytes (CHAT-04). The files are linked to the
+// owner row.
+func TestAIQuery_ClaudeAttachmentBlocksAndArgv(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	e.useProvider(t, "claude", filesClaudeStub(t, e.capture))
+	img, imgPath := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	pdf, pdfPath := e.pendingFile(t, "plan.pdf", chatstore.AttachmentKind{Class: "pdf", Mime: "application/pdf"}, onePagePDF)
+
+	text := "what is on these"
+	args := e.goalArgs("hub-k1", "--context-type", "watchman_goal", "--context-id", target,
+		"--attachment", fmt.Sprint(img), "--attachment", fmt.Sprint(pdf))
+	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	assert.Zero(t, e.pendingCount(t))
+	var linked int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, started.OwnerMessageID).Scan(&linked))
+	assert.Equal(t, 2, linked)
+
+	argv := e.captured(t, "argv")
+	assert.Contains(t, argv, "--input-format\nstream-json")
+	for _, leak := range []string{text, imgPath, pdfPath, "shot.png", base64.StdEncoding.EncodeToString(onePixelPNG)[:16]} {
+		assert.NotContains(t, argv, leak, "CHAT-04: nothing of the message or its files on argv")
+	}
+	content := streamUserContent(t, e.captured(t, "message"))
+	require.Len(t, content, 3)
+	assert.Equal(t, []string{"image", "document", "text"}, []string{content[0]["type"].(string), content[1]["type"].(string), content[2]["type"].(string)})
+	assert.Contains(t, content[2]["text"], text)
+}
+
+// TestAIQuery_CodexAttachmentImages: codex gets the owner's image as an
+// --image temp copy (not the stored file), removed after the turn, and a
+// text file inlined ahead of the prompt; neither the stored path nor the
+// text rides argv.
+func TestAIQuery_CodexAttachmentImages(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	e.useProvider(t, "codex", filesCodexStub(t, e.capture))
+	img, imgPath := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	txt, _ := e.pendingFile(t, "notes.txt", chatstore.AttachmentKind{Class: "text", Mime: "text/plain"}, []byte("hello notes"))
+
+	text := "look at it"
+	args := e.goalArgs("hub-k1", "--context-type", "watchman_goal", "--context-id", target,
+		"--attachment", fmt.Sprint(img), "--attachment", fmt.Sprint(txt))
+	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
+	_, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+
+	paths := strings.Fields(e.captured(t, "image-paths"))
+	require.Len(t, paths, 1)
+	assert.NotEqual(t, imgPath, paths[0], "a temp copy, not the stored file")
+	assert.NoFileExists(t, paths[0], "the temp copy is removed after the turn")
+	assert.FileExists(t, imgPath, "the stored file stays")
+	assert.Equal(t, string(onePixelPNG), e.captured(t, "image-1"))
+	assert.Contains(t, e.captured(t, "prompt.txt"), "hello notes")
+	argv := e.captured(t, "argv")
+	assert.NotContains(t, argv, imgPath)
+	assert.NotContains(t, argv, "hello notes")
+}
+
+// TestQueryPersist_RetryReReadsAttachments: a Retry of a Watchman turn
+// (no owner text, no --attachment) resends the newest owner message's
+// files, read again by its message id, as blocks of the same input line.
+func TestQueryPersist_RetryReReadsAttachments(t *testing.T) {
+	e, target := newGoalComposeEnv(t)
+	e.useProvider(t, "claude", filesClaudeStub(t, e.capture))
+	img, _ := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	text := "what is on it"
+	ctxArgs := []string{"--context-type", "watchman_goal", "--context-id", target}
+	evs := runQuery(t, query(t, text, ptr(text), ""), e.goalArgs("hub-k1", append(ctxArgs, "--attachment", fmt.Sprint(img))...)...)
+	_, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	require.NoError(t, os.Remove(filepath.Join(e.capture, "message")))
+
+	evs = runQuery(t, query(t, text, nil, ""), e.goalArgs("hub-k2", ctxArgs...)...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	assert.Zero(t, started.OwnerMessageID, "a Retry writes no owner row")
+	content := streamUserContent(t, e.captured(t, "message"))
+	require.Len(t, content, 2)
+	assert.Equal(t, "image", content[0]["type"])
+}
+
+// streamUserContent is the content of a stream-json user input line.
+func streamUserContent(t *testing.T, line string) []map[string]any {
+	t.Helper()
+	var msg struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content []map[string]any `json:"content"`
+		} `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(line)), &msg), line)
+	require.Equal(t, "user", msg.Type)
+	return msg.Message.Content
+}

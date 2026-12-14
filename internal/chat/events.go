@@ -101,6 +101,12 @@ const (
 	// (--attachment) is no pending file of the chat (removed, already sent,
 	// another chat's); nothing was written.
 	ReasonAttachmentMissing = "attachment_missing"
+	// ReasonAttachmentUnsupported: a file the owner's message names
+	// (--attachment) is one the turn's provider cannot take (a PDF for
+	// codex, an image for a provider with no image input, a set over the
+	// cap); refused before anything was written, with code
+	// CodeAttachmentUnsupported.
+	ReasonAttachmentUnsupported = "attachment_unsupported"
 )
 
 // Commands read from stdin.
