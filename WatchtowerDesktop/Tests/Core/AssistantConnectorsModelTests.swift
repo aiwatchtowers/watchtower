@@ -457,7 +457,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         await model.reload()
         XCTAssertEqual(model.readError, shown)
         XCTAssertEqual(lines.all.count, 2, "\(lines.all)")
-        XCTAssertTrue(lines.all[1].contains("exit code 2"), lines.all[1])
+        XCTAssertTrue(lines.all.last?.contains("exit code 2") == true, "\(lines.all)")
         await model.reload()
         XCTAssertEqual(lines.all.count, 2, "the same status again is not logged again")
     }
@@ -465,6 +465,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
     /// The production runner choice: the list's runner leaves a failure to
     /// the model (no `CLILog` line), `config set`'s logs it as every caller's.
     /// The binary is missing, so no child starts; the launch failure is logged.
+    /// The runs pass an explicit environment, so no login shell is probed.
     func testTheDefaultRunnerIsQuietForTheListAndLogsTheWrite() async throws {
         final class Failures: @unchecked Sendable {
             let lock = NSLock()
@@ -475,12 +476,14 @@ final class AssistantConnectorsModelTests: XCTestCase {
         let base = ProcessCLIRunner(binaryPath: dir.appendingPathComponent("missing-watchtower").path) { args, _, _ in
             failures.add(args)
         }
-        let list = try XCTUnwrap(AssistantConnectorsModel.defaultRunner(base, logsFailures: false))
-        let listRun = try? await list.run(args: ["chat", "connectors", "--json"])
+        let list = try XCTUnwrap(
+            AssistantConnectorsModel.defaultRunner(base, logsFailures: false) as? ProcessCLIRunner)
+        let listRun = try? await list.run(args: ["chat", "connectors", "--json"], environment: [:])
         XCTAssertNil(listRun)
         XCTAssertEqual(failures.args, [], "the list's failure is not logged by the runner")
-        let write = try XCTUnwrap(AssistantConnectorsModel.defaultRunner(base, logsFailures: true))
-        let writeRun = try? await write.run(args: ["config", "set", "k", "v"])
+        let write = try XCTUnwrap(
+            AssistantConnectorsModel.defaultRunner(base, logsFailures: true) as? ProcessCLIRunner)
+        let writeRun = try? await write.run(args: ["config", "set", "k", "v"], environment: [:])
         XCTAssertNil(writeRun)
         XCTAssertEqual(failures.args, [["config", "set", "k", "v"]])
         XCTAssertNil(AssistantConnectorsModel.defaultRunner(nil, logsFailures: true), "no CLI: no runner")
