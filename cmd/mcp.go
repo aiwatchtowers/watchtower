@@ -652,9 +652,9 @@ func mcpAgent(raw string) (agentkind.Kind, error) {
 	if raw == "" {
 		return "", nil
 	}
-	k, ok := agentkind.Parse(raw)
-	if !ok {
-		return "", fmt.Errorf("--agent must be %s, got %q", agentkind.Choices("or"), raw)
+	k, err := agentkind.ParseLaunchable(raw)
+	if err != nil {
+		return "", fmt.Errorf("--agent must be %s, got %q (%w)", agentkind.LaunchChoices("or"), raw, err)
 	}
 	return k, nil
 }

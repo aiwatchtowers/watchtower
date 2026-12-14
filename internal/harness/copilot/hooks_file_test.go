@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -19,14 +20,10 @@ import (
 
 const fakeWatchtower = "/opt/acme/bin/watch tower"
 
-// homeEnv points the module's home at a temp folder and the hook commands
-// at a fixed binary path.
+// homeEnv points the module's home at a temp folder.
 func homeEnv(t *testing.T) (harness.Env, string) {
 	t.Helper()
 	home := t.TempDir()
-	orig := watchtowerBinary
-	watchtowerBinary = func() (string, error) { return fakeWatchtower, nil }
-	t.Cleanup(func() { watchtowerBinary = orig })
 	return harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return home }}}}, home
 }
 
@@ -48,17 +45,17 @@ func TestCopilotHookFileGolden(t *testing.T) {
 // file; the hook folder is created when missing.
 func TestCopilotHookFileAtomicWrite(t *testing.T) {
 	e, home := homeEnv(t)
-	require.NoError(t, Module{}.InstallUser(e))
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
 	path := filepath.Join(home, "hooks", "watchtower.json")
 	want := renderHookFile(fakeWatchtower)
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(raw))
 
-	watchtowerBinary = func() (string, error) { return "/opt/acme/bin/moved", nil }
 	orig := renameFile
+	t.Cleanup(func() { renameFile = orig })
 	renameFile = func(string, string) error { return errors.New("disk full") }
-	require.Error(t, Module{}.InstallUser(e))
+	require.Error(t, Module{}.InstallUser(e, "/opt/acme/bin/moved"))
 	renameFile = orig
 	raw, err = os.ReadFile(path)
 	require.NoError(t, err)
@@ -75,7 +72,7 @@ func TestCopilotHookFileConcurrentInstall(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 8)
 	for i := range errs {
-		wg.Go(func() { errs[i] = Module{}.InstallUser(e) })
+		wg.Go(func() { errs[i] = Module{}.InstallUser(e, fakeWatchtower) })
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -93,13 +90,14 @@ func TestCopilotHookFileConcurrentInstall(t *testing.T) {
 func TestCopilotRemoveHookFile(t *testing.T) {
 	e, home := homeEnv(t)
 	require.NoError(t, Module{}.RemoveUser(e), "nothing installed is no error")
-	require.NoError(t, Module{}.InstallUser(e))
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
 	require.NoError(t, Module{}.RemoveUser(e))
 	assert.NoFileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
 	require.NoError(t, Module{}.RemoveUser(e), "twice is no error")
 
 	none := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return "" }}}}
-	assert.ErrorIs(t, Module{}.InstallUser(none), errNoHome)
+	assert.ErrorIs(t, Module{}.InstallUser(none, fakeWatchtower), errNoHome)
+	assert.ErrorIs(t, Module{}.InstallUser(e, ""), errNoCLI)
 	assert.ErrorIs(t, Module{}.RemoveUser(none), errNoHome)
 }
 
@@ -113,13 +111,59 @@ func TestProj04_CopilotHookFileKeepsOtherHookFiles(t *testing.T) {
 	for n, c := range other {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, n), []byte(c), 0o600))
 	}
-	require.NoError(t, Module{}.InstallUser(e))
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
 	require.NoError(t, Module{}.RemoveUser(e))
 	for n, c := range other {
 		raw, err := os.ReadFile(filepath.Join(dir, n))
 		require.NoError(t, err)
 		assert.Equal(t, c, string(raw))
 	}
+}
+
+// A hooks/watchtower.json Watchtower did not write — another tool's, the
+// owner's own, an edited one, or unreadable JSON — survives install and
+// remove byte for byte, and both report the collision.
+func TestCopilotHookFileForeignFileUntouched(t *testing.T) {
+	ours := string(renderHookFile(fakeWatchtower))
+	for name, content := range map[string]string{
+		"other tool":      `{"version":1,"hooks":{"preToolUse":[{"type":"command","bash":"acme-guard","timeoutSec":5}]}}`,
+		"empty hooks":     `{"version":1,"hooks":{}}`,
+		"not json":        "example",
+		"one line edited": strings.Replace(ours, "session-state || true", "session-state; acme || true", 1),
+		"extra command": strings.Replace(ours, `"timeoutSec": 10
+      }
+    ]`, `"timeoutSec": 10
+      },
+      {"type": "command", "bash": "acme", "timeoutSec": 5}
+    ]`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEqual(t, ours, content)
+			e, home := homeEnv(t)
+			path := filepath.Join(home, "hooks", "watchtower.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			assert.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errForeignHookFile)
+			assert.ErrorIs(t, Module{}.RemoveUser(e), errForeignHookFile)
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(raw))
+		})
+	}
+}
+
+// Watchtower's own file written for another CLI path (the CLI store moved)
+// is still Watchtower's: install rewrites it, remove removes it.
+func TestCopilotHookFileOwnFileOtherPathReplaced(t *testing.T) {
+	e, home := homeEnv(t)
+	path := filepath.Join(home, "hooks", "watchtower.json")
+	require.NoError(t, Module{}.InstallUser(e, "/opt/acme/old/watchtower"))
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(renderHookFile(fakeWatchtower)), string(raw))
+	require.NoError(t, Module{}.RemoveUser(e))
+	assert.NoFileExists(t, path)
 }
 
 // runHookLine runs one rendered command the way Copilot does (bash -c),

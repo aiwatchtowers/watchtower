@@ -65,7 +65,7 @@ func userInstallCell(w harness.WorkbenchSetup, id harness.ID, home string) cell 
 		return c
 	}
 	e := overrideEnv(id, "", home)
-	if err := w.InstallUser(e); err != nil {
+	if err := w.InstallUser(e, "/opt/acme/bin/watchtower"); err != nil {
 		c.status = "InstallUser: " + err.Error()
 		return c
 	}

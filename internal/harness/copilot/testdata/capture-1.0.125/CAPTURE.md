@@ -41,5 +41,11 @@ Every fixture was reduced from the raw capture:
   event moves the row to idle).
 - C2: OSC 7501 `blocked:kind=permission` is a second permission-wait signal beside the `PermissionRequest` and
   `Notification` hooks. The hooks stay the source; the OSC signal is not used in v1.
+- C2, unverified: the hook file key `PermissionRequest` (capital P, unlike the other camelCase keys) while the payload's
+  `hookName` is `permissionRequest`. Which key spellings Copilot fires the hook for was not checked; the hook file
+  lists `PermissionRequest` only.
+- C2, unverified: the `postToolUse` after an Esc in the permission dialog was not captured. The session-state reader
+  treats `resultType` `rejected`, or a non-success result whose text says "aborted by user", as the cancel; the feed's
+  `abort` stays the captured signal.
 - C1/C2: the CLI updates itself between launches. The feed's tolerance of unknown events covers this; the launch does
   not pass `--no-auto-update`, because that is the owner's setting.

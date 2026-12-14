@@ -481,3 +481,42 @@ func TestCopilotFeedReadsCapture(t *testing.T) {
 	assert.Positive(t, kinds[sessionfeed.KindOwner])
 	assert.Positive(t, kinds[sessionfeed.KindAgent])
 }
+
+// TestCopilotAdapterConversations: the session adapter's conversations are
+// the feed reader's — a copilot row's events.jsonl under the Copilot home,
+// so the session feed, the work chat and the phone feed read it; a session
+// whose file is gone is dropped by Conversations and kept with an empty
+// path by AllConversations.
+func TestCopilotAdapterConversations(t *testing.T) {
+	home := t.TempDir()
+	env := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return home }}}}
+	sid := "00000000-0000-4000-8000-000000000101"
+	dir := filepath.Join(home, "session-state", sid)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, eventsFile), sessionFixture(t), 0o600))
+	d := db.OpenTestDB(t)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id)
+		VALUES ('copilot', 's', ?, ?)`, t.TempDir(), sid)
+	require.NoError(t, err)
+	row, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	convs, err := adapter{}.Conversations(context.Background(), d, row, "", "", env)
+	require.NoError(t, err)
+	require.Len(t, convs, 1)
+	want, err := filepath.EvalSymlinks(filepath.Join(dir, eventsFile))
+	require.NoError(t, err)
+	assert.Equal(t, want, convs[0].Path)
+	f, err := sessionfeed.Build(convs, nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, f.Entries, 3)
+
+	require.NoError(t, os.Remove(filepath.Join(dir, eventsFile)))
+	convs, err = adapter{}.Conversations(context.Background(), d, row, "", "", env)
+	require.NoError(t, err)
+	assert.Empty(t, convs)
+	all, err := adapter{}.AllConversations(context.Background(), d, row, "", "", env)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Empty(t, all[0].Path)
+}

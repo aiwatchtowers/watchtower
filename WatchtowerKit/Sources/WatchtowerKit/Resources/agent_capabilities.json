@@ -85,6 +85,7 @@
         "SessionStart",
         "UserPromptSubmit",
         "PermissionRequest",
+        "Notification",
         "PostToolUse",
         "Interrupt",
         "Stop"
@@ -433,6 +434,7 @@
             "SessionStart",
             "UserPromptSubmit",
             "PermissionRequest",
+            "Notification",
             "PostToolUse",
             "Interrupt",
             "Stop"
@@ -484,7 +486,9 @@
         "env_scrub": [
           "COPILOT_CLI"
         ],
-        "path_probe_dirs": []
+        "path_probe_dirs": [
+          ".local/bin/"
+        ]
       },
       "plan_usage": {
         "has_usage": false,

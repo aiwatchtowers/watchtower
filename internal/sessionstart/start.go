@@ -513,6 +513,9 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	if !wbID.Valid || !ok {
 		return fmt.Errorf("terminal session %d is not a workbench agent session", sessionID)
 	}
+	if err := agent.LaunchError(); err != nil {
+		return fmt.Errorf("terminal session %d: %w", sessionID, err)
+	}
 	st := &newStart{d: d, agent: agent, choice: choice, claudeID: claudeID, id: sessionID, automationRun: runID.Int64}
 	// A row the host already runs is refused before anything below writes
 	// to it: its failure and its folder_path belong to the live run.
@@ -695,13 +698,13 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 func startAgent(d Deps, name string) (agentkind.Kind, error) {
 	agent := agentkind.Claude
 	if name != "" {
-		k, ok := agentkind.Parse(name)
-		if !ok {
-			return "", fmt.Errorf("agent must be claude or codex, got %q", name)
+		k, err := agentkind.ParseLaunchable(name)
+		if err != nil {
+			return "", fmt.Errorf("agent must be %s, got %q: %w", agentkind.LaunchChoices("or"), name, err)
 		}
 		agent = k
 	} else if d.DefaultAgent != nil {
-		if k, ok := agentkind.Parse(string(d.DefaultAgent())); ok {
+		if k, err := agentkind.ParseLaunchable(string(d.DefaultAgent())); err == nil {
 			agent = k
 		}
 	}
@@ -1418,6 +1421,9 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	_, known := agentkind.Parse(r.kind)
 	var codex *devpack.LaunchArgs
 	if known {
+		if err := agent.LaunchError(); err != nil {
+			return handlers.StartResult{}, fmt.Errorf("reopening terminal session %d: %w", r.id, err)
+		}
 		if err := providers.Allowed(r.kind); err != nil {
 			return handlers.StartResult{}, err //nolint:wrapcheck // the policy's own sentence is the message
 		}

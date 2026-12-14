@@ -148,6 +148,17 @@ func TestWorkbenchDefaultAgentFollowsTheSetting(t *testing.T) {
 	}
 }
 
+// A default agent no start can run yet (copilot until its launch is built,
+// harness.LaunchPending) publishes Claude Code's, as the start path reads it.
+func TestWorkbenchDefaultAgentNotLaunchableIsClaude(t *testing.T) {
+	d := db.OpenTestDB(t)
+	insertWorkbench(t, d, "Acme", home+"/Projects/acme")
+	pending := Workbench(d, WorkbenchOptions{Home: home, DefaultAgent: func() agentkind.Kind { return "copilot" }})
+	if got := only(t, payloads(t, pending))["default_agent"]; got != "claude_code" {
+		t.Errorf("default_agent = %v", got)
+	}
+}
+
 func TestHiddenColumnsAreNeverPublished(t *testing.T) {
 	d := db.OpenTestDB(t)
 	folder := home + "/Projects/acme"

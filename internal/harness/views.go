@@ -28,6 +28,7 @@ func (r *registry) sessionKinds() []agentkind.Descriptor {
 		if _, ok := As[SessionAgent](e.h); ok {
 			out = append(out, agentkind.Descriptor{
 				Kind: agentkind.Kind(e.h.ID()), Label: e.info.Label, DisplayName: e.info.DisplayName,
+				NotLaunchable: notLaunchable(e.h),
 			})
 		}
 	}
@@ -48,4 +49,19 @@ func (r *registry) llmCaps(id string) (caps.Capabilities, bool) {
 		}
 	}
 	return caps.Capabilities{}, false
+}
+
+// LaunchPending is the facet of a session agent whose launch is not built
+// yet: the registry knows the kind (rows, hooks, feeds), but every start,
+// default agent and agent flag refuses it with the reason
+// (agentkind.Kind.LaunchError).
+type LaunchPending interface {
+	LaunchPending() string
+}
+
+func notLaunchable(h Harness) string {
+	if p, ok := As[LaunchPending](h); ok {
+		return p.LaunchPending()
+	}
+	return ""
 }

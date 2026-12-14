@@ -28,8 +28,8 @@ func (r *workbenchResolver) Workbench(_ context.Context, id int64) (WorkbenchInf
 	if err != nil {
 		return WorkbenchInfo{}, err
 	}
-	agent, ok := agentkind.Parse(r.defaultAgent())
-	if !ok {
+	agent, err := agentkind.ParseLaunchable(r.defaultAgent())
+	if err != nil {
 		agent = agentkind.Claude
 	}
 	return WorkbenchInfo{ID: wb.ID, Folder: wb.FolderPath, Protected: r.protected(wb.FolderPath), DefaultAgent: string(agent)}, nil

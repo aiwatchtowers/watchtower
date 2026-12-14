@@ -1,4 +1,5 @@
 {
+  "Notification": "'/opt/acme/bin/watch tower' workbench hook --agent copilot session-state || true",
   "PermissionRequest": "'/opt/acme/bin/watch tower' workbench hook --agent copilot session-state || true",
   "agentStop": "'/opt/acme/bin/watch tower' workbench hook --agent copilot ask-guard-stop || true",
   "postToolUse": "'/opt/acme/bin/watch tower' workbench hook --agent copilot session-state || true",

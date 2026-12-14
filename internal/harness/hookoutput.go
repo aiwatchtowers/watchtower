@@ -10,9 +10,10 @@ type ToolDenier interface {
 
 // ForeignHookRunner is a session agent that also runs another agent's
 // folder hooks: GitHub Copilot CLI runs a trusted folder's Claude Code
-// hooks (.claude/settings.json). HookProcessEnv is an env var it sets in
-// every process it starts, hooks included; another module's hook that sees
-// it set is running under this agent and does nothing (spec P4).
+// hooks (.claude/settings.json). Its launch sets
+// sessionagent.ForeignHookRowEnv to its row id; another module's hook that
+// sees it equal to WATCHTOWER_TERMINAL_SESSION_ID runs under this agent's
+// session and does nothing (spec P4). The module's own hooks run.
 type ForeignHookRunner interface {
-	HookProcessEnv() string
+	RunsForeignHooks()
 }

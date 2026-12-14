@@ -30,6 +30,10 @@ type Descriptor struct {
 	Label string
 	// DisplayName is the kind's product name for UI and brief text.
 	DisplayName string
+	// NotLaunchable is, while the kind's session launch is not built yet,
+	// why: the kind is known (rows, hooks, feeds) but no start, default
+	// agent or agent flag may pick it (LaunchError). "" = launchable.
+	NotLaunchable string
 }
 
 // registry is every agent kind, in display order. The session adapter of
@@ -115,6 +119,49 @@ func lookup(s string) (Descriptor, bool) {
 		}
 	}
 	return Descriptor{}, false
+}
+
+// LaunchError is nil when a session of k can be started, else why not:
+// Unsupported for no agent kind, "not available yet" for a kind whose
+// launch is not built (Descriptor.NotLaunchable).
+func (k Kind) LaunchError() error {
+	d, ok := lookup(string(k))
+	if !ok {
+		return Unsupported(string(k))
+	}
+	if d.NotLaunchable != "" {
+		return fmt.Errorf("%s sessions are not available yet in this version: %s", d.DisplayName, d.NotLaunchable)
+	}
+	return nil
+}
+
+// LaunchableNames is every agent kind a start may pick, in display order.
+func LaunchableNames() []string {
+	var out []string
+	for _, d := range descriptors() {
+		if d.NotLaunchable == "" {
+			out = append(out, string(d.Kind))
+		}
+	}
+	return out
+}
+
+// LaunchChoices is LaunchableNames as one list joined by conj, for the
+// refusals of a value a start would run.
+func LaunchChoices(conj string) string { return choices(LaunchableNames(), conj) }
+
+// ParseLaunchable reads s as an agent kind a start may run: for no agent
+// kind the Unsupported refusal listing only the launchable kinds (the
+// choices a start offers), LaunchError for one not launchable yet.
+func ParseLaunchable(s string) (Kind, error) {
+	k, ok := Parse(s)
+	if !ok {
+		return "", fmt.Errorf("agent kind %q is not supported by this version (%s)", s, LaunchChoices("or"))
+	}
+	if err := k.LaunchError(); err != nil {
+		return "", err
+	}
+	return k, nil
 }
 
 // Parse reads s as an agent kind; false for any other value, `shell`

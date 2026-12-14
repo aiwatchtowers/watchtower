@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
+	"watchtower/internal/sessionagent"
 )
 
 // copilotSessionID is the session id the app gave a copilot row (spec
@@ -38,6 +39,7 @@ func copilotRowIn(t *testing.T, database *db.DB, pid int64) int64 {
 	_, err := database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, copilotSessionID, row)
 	require.NoError(t, err)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+	t.Setenv(sessionagent.ForeignHookRowEnv, strconv.FormatInt(row, 10)) // as copilot's launch sets it
 	return row
 }
 
@@ -69,53 +71,82 @@ func claudeHookLines(pid int64, sessionID string) []struct {
 	}
 }
 
-// copilotMarker is the env var Copilot sets in every process it starts
-// (capture 0.3): its hooks, the Claude Code hooks of a trusted folder it
-// runs, and the commands of its shell tool.
-const copilotMarker = "COPILOT_CLI"
-
-// underCopilot runs the rest of the test as a process Copilot started.
-func underCopilot(t *testing.T) { t.Setenv(copilotMarker, "1") }
-
-// notUnderCopilot clears the marker a developer's own Copilot shell might
-// pass to `go test`.
-func notUnderCopilot(t *testing.T) {
+// noForeignMarker clears the P4 marker and Copilot's own COPILOT_CLI, which
+// a developer's own Copilot or Watchtower session might pass to `go test`.
+func noForeignMarker(t *testing.T) {
 	t.Helper()
-	t.Setenv(copilotMarker, "")
-	require.NoError(t, os.Unsetenv(copilotMarker))
+	for _, name := range []string{sessionagent.ForeignHookRowEnv, "COPILOT_CLI"} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
 }
 
-func claudeModule(t *testing.T) harness.Harness {
-	t.Helper()
-	h, err := harness.Lookup("claude")
-	require.NoError(t, err)
-	return h
-}
-
-// The marker decides, for every module but the one that sets it: Claude
-// Code's and Codex's hooks under Copilot do nothing, Copilot's own run.
+// The marker decides only when it names the row the hook runs for, and
+// never for the module that sets it: Claude Code's and Codex's hooks in a
+// Copilot launch do nothing, Copilot's own run. A marker of another row, an
+// empty one, no row, or COPILOT_CLI alone leave every hook running.
 func TestHookUnderForeignAgent(t *testing.T) {
-	notUnderCopilot(t)
-	for _, id := range []harness.ID{"claude", "codex", "copilot"} {
-		h, err := harness.Lookup(id)
-		require.NoError(t, err)
-		assert.False(t, hookUnderForeignAgent(h), "%s without the marker", id)
+	for _, tc := range []struct {
+		name, marker, row, copilotCLI string
+		foreign                       bool
+	}{
+		{name: "no marker", row: "7"},
+		{name: "no marker, no row"},
+		{name: "marker of another row", marker: "8", row: "7"},
+		{name: "marker with no row", marker: "7"},
+		{name: "COPILOT_CLI alone", row: "7", copilotCLI: "1"},
+		{name: "marker of this row", marker: "7", row: "7", foreign: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			noForeignMarker(t)
+			unsetTerminalEnv(t)
+			if tc.marker != "" {
+				t.Setenv(sessionagent.ForeignHookRowEnv, tc.marker)
+			}
+			if tc.row != "" {
+				t.Setenv(terminalSessionEnv, tc.row)
+			}
+			if tc.copilotCLI != "" {
+				t.Setenv("COPILOT_CLI", tc.copilotCLI)
+			}
+			for id, want := range map[harness.ID]bool{"claude": tc.foreign, "codex": tc.foreign, "copilot": false} {
+				h, err := harness.Lookup(id)
+				require.NoError(t, err)
+				assert.Equal(t, want, hookUnderForeignAgent(h), "%s", id)
+			}
+		})
 	}
-	underCopilot(t)
-	for id, want := range map[harness.ID]bool{"claude": true, "codex": true, "copilot": false} {
-		h, err := harness.Lookup(id)
-		require.NoError(t, err)
-		assert.Equal(t, want, hookUnderForeignAgent(h), "%s under Copilot", id)
+}
+
+// The owner's own Claude Code, with no Watchtower row: the stop hook blocks
+// on board drift exactly as today, with or without Copilot's COPILOT_CLI
+// or a stray marker in its env.
+func TestClaudeHookNoRowRunsAsToday(t *testing.T) {
+	_, pid, _ := stopStateFixture(t, "merged")
+	payload := statePayload("Stop", briefLaunchID, "")
+	args := []string{"check", "--workbench", strconv.FormatInt(pid, 10), "--stop-hook"}
+	noForeignMarker(t)
+	unsetTerminalEnv(t)
+	plain, _ := runCodexHook(t, payload, args...)
+	require.Contains(t, plain, `"decision":"block"`, "today's block")
+	for name, env := range map[string][2]string{
+		"COPILOT_CLI alone": {"COPILOT_CLI", "1"},
+		"stray marker":      {sessionagent.ForeignHookRowEnv, "7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(env[0], env[1])
+			out, _ := runCodexHook(t, payload, args...)
+			assert.Equal(t, plain, out)
+		})
 	}
-	t.Setenv(copilotMarker, "")
-	assert.True(t, hookUnderForeignAgent(claudeModule(t)), "set, even empty, is set")
 }
 
 // A Claude Code hook of a session Copilot did not start records as before,
 // in its own row and with the database locked or gone alike: P4 reads no
 // database, so it adds no wait and no failure to any hook.
 func TestClaudeHookClaudeRowRunsAsToday(t *testing.T) {
-	notUnderCopilot(t)
+	noForeignMarker(t)
+	t.Setenv("COPILOT_CLI", "1") // Copilot's own variable alone changes nothing
 	database, pid, row := briefSessionFixture(t)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
 	out, errOut, err := runSessionState(t, pid, strings.NewReader(statePayload("UserPromptSubmit", briefLaunchID, "")))
@@ -134,7 +165,6 @@ func TestClaudeHookNoopOnForeignRow(t *testing.T) {
 	row := copilotRowIn(t, database, pid)
 	armSessionForGuard(t, database, row)
 	before := rowSnapshot(t, database, row)
-	underCopilot(t)
 	for _, line := range claudeHookLines(pid, copilotSessionID) {
 		t.Run(strings.Join(line.args, " "), func(t *testing.T) {
 			useAskGuardGen(t, &stubAskGuardGen{reply: verdictJSON("full")})
@@ -150,9 +180,9 @@ func TestClaudeHookNoopOnForeignRow(t *testing.T) {
 // the same hook line Copilot runs in its session next to it changes
 // neither row.
 func TestClaudeHookTwoSessionsOneFolder(t *testing.T) {
-	notUnderCopilot(t)
+	noForeignMarker(t)
 	database, pid, claudeRow := briefSessionFixture(t)
-	copilotRow := copilotRowIn(t, database, pid)
+	copilotRow := copilotRowIn(t, database, pid) // the marker names copilotRow
 	copilotBefore := rowSnapshot(t, database, copilotRow)
 
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(claudeRow, 10))
@@ -163,7 +193,6 @@ func TestClaudeHookTwoSessionsOneFolder(t *testing.T) {
 	assert.Equal(t, agentStateWorking, storedAgentState(t, database, claudeRow))
 	claudeAfter := rowSnapshot(t, database, claudeRow)
 
-	underCopilot(t)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(copilotRow, 10))
 	for _, sid := range []string{copilotSessionID, briefLaunchID} {
 		out, errOut, err = runSessionState(t, pid, strings.NewReader(statePayload("Stop", sid, "")))
@@ -182,6 +211,7 @@ var copilotHookEvents = []struct{ hook, fixture string }{
 	{harness.HookSessionState, "userPromptSubmitted.stdin.json"},
 	{harness.HookWatchmanGuard, "preToolUse.stdin.json"},
 	{harness.HookSessionState, "PermissionRequest.stdin.json"},
+	{harness.HookSessionState, "Notification.stdin.json"},
 	{harness.HookSessionState, "postToolUse.stdin.json"},
 	{harness.HookAskGuardStop, "agentStop.stdin.json"},
 }
@@ -189,7 +219,6 @@ var copilotHookEvents = []struct{ hook, fixture string }{
 // The user-level hook file fires in every Copilot session, Watchtower's or
 // not: without the env var every hook exits 0 and prints nothing (P2).
 func TestCopilotHookNoopOutsideWatchtower(t *testing.T) {
-	underCopilot(t)
 	_ = writeActionsConfig(t)
 	unsetTerminalEnv(t)
 	for _, ev := range copilotHookEvents {
@@ -205,7 +234,6 @@ func TestCopilotHookNoopOutsideWatchtower(t *testing.T) {
 // the guard only reads (WAL readers never wait for a writer), so the hook
 // exits 0 with no denial.
 func TestCopilotHookBusyAllows(t *testing.T) {
-	underCopilot(t)
 	database, pid, _ := briefSessionFixture(t)
 	copilotRowIn(t, database, pid)
 	tx, err := database.Begin() // BEGIN IMMEDIATE: the write lock
@@ -224,7 +252,6 @@ func TestCopilotHookBusyAllows(t *testing.T) {
 // finds the copilot row through the env var and records by the session id
 // the app gave it; a payload of another session moves nothing.
 func TestCopilotSessionReattachBySessionID(t *testing.T) {
-	underCopilot(t)
 	database, pid, _ := briefSessionFixture(t)
 	row := copilotRowIn(t, database, pid)
 	stepClock(t)
@@ -253,7 +280,6 @@ func TestCopilotSessionReattachBySessionID(t *testing.T) {
 // A copilot hook fired inside another agent's session (a Copilot started
 // from a Claude Code terminal inherits its row's env var) does nothing.
 func TestCopilotHookNoopOnClaudeRow(t *testing.T) {
-	underCopilot(t)
 	database, _, row := briefSessionFixture(t)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
 	before := rowSnapshot(t, database, row)
@@ -272,7 +298,6 @@ func TestCopilotHookNoopOnClaudeRow(t *testing.T) {
 // Copilot's agentStop carries no last assistant message, so the ask guard
 // has nothing to classify until the feed reader (Task C3).
 func TestCopilotAskGuardStopSignal(t *testing.T) {
-	underCopilot(t)
 	database := writeActionsConfig(t)
 	pid, _ := driftWorkbench(t, database, driftRepo(t), "merged")
 	row := copilotRowIn(t, database, pid)
@@ -301,7 +326,6 @@ func TestCopilotAskGuardStopSignal(t *testing.T) {
 // WATCHMAN-01, copilot: an armed copilot session's hard-limit tool call is
 // denied with Copilot's own flat JSON (capture 0.2 preToolUse.stdout.json).
 func TestWATCHMAN01_CopilotDeniesWithItsOwnJSON(t *testing.T) {
-	underCopilot(t)
 	wb := agentsFixture(t)
 	id, folder := armSession(t, wb, "copilot", nil, false)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(id, 10))
@@ -335,13 +359,13 @@ func TestWATCHMAN01_CopilotDeniesWithItsOwnJSON(t *testing.T) {
 // with nothing left to end it. It reads as Interrupt and the row waits;
 // an allowed tool's postToolUse still moves an approval row to working.
 func TestCopilotEscInPermissionDialogNotStuckWorking(t *testing.T) {
-	underCopilot(t)
 	for _, tc := range []struct {
 		name, result, want string
 	}{
 		{"cancelled by result type", `{"resultType": "rejected", "textResultForLlm": "example"}`, agentStateWaiting},
 		{"cancelled by abort text", `{"resultType": "failure", "textResultForLlm": "Operation aborted by user"}`, agentStateWaiting},
 		{"allowed tool", `{"resultType": "success", "textResultForLlm": "example"}`, agentStateWorking},
+		{"success quoting the abort text", `{"resultType": "success", "textResultForLlm": "log: Operation aborted by user"}`, agentStateWorking},
 		{"denied by the guard keeps working", `{"resultType": "denied", "textResultForLlm": "example"}`, agentStateWorking},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -363,6 +387,35 @@ func TestCopilotEscInPermissionDialogNotStuckWorking(t *testing.T) {
 			raw, err := json.Marshal(post)
 			require.NoError(t, err)
 			hook(string(raw))
+			assert.Equal(t, tc.want, storedAgentState(t, database, row))
+		})
+	}
+}
+
+// Copilot's Notification (Claude-named, camelCase sessionId) with
+// notification_type permission_prompt moves the row to approval, as Claude
+// Code's does; idle_prompt to waiting; a type with no state records nothing.
+func TestCopilotNotificationState(t *testing.T) {
+	for _, tc := range []struct{ kind, want string }{
+		{"permission_prompt", agentStateApproval},
+		{"idle_prompt", agentStateWaiting},
+		{"acme_notice", agentStateWorking},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			database, pid, _ := briefSessionFixture(t)
+			row := copilotRowIn(t, database, pid)
+			stepClock(t)
+			var note map[string]any
+			require.NoError(t, json.Unmarshal([]byte(copilotFixture(t, "Notification.stdin.json")), &note))
+			note["sessionId"] = copilotSessionID
+			note["notification_type"] = tc.kind
+			raw, err := json.Marshal(note)
+			require.NoError(t, err)
+			for _, stdin := range []string{copilotFixture(t, "userPromptSubmitted.stdin.json"), string(raw)} {
+				out, errOut := runCodexHook(t, stdin, "hook", "--agent", "copilot", harness.HookSessionState)
+				assert.Empty(t, out)
+				assert.Empty(t, errOut)
+			}
 			assert.Equal(t, tc.want, storedAgentState(t, database, row))
 		})
 	}

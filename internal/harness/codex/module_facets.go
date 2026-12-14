@@ -64,8 +64,8 @@ func (module) HookConfigPaths(folder string) []string {
 
 // InstallUser, RemoveUser: Codex has no user-level setup (its hooks arrive
 // with the launch flags).
-func (module) InstallUser(harness.Env) error { return nil }
-func (module) RemoveUser(harness.Env) error  { return nil }
+func (module) InstallUser(harness.Env, string) error { return nil }
+func (module) RemoveUser(harness.Env) error          { return nil }
 
 // CleanupFiles: Codex keeps no per-session files.
 func (module) CleanupFiles(string, map[string]bool) []string { return nil }

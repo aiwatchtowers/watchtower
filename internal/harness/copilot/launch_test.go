@@ -1,9 +1,13 @@
 package copilot
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/sessionagent"
 )
@@ -58,4 +62,21 @@ func TestCopilotLaunchNotFound(t *testing.T) {
 	assert.False(t, lc.Runs)
 	assert.Empty(t, lc.Env)
 	assert.Equal(t, "copilot_not_found", adapter{}.NotFoundReason())
+}
+
+// The start's processes carry ForeignHookRowEnv equal to the row id the
+// session was started with (P4): the script is run by the login command's
+// /bin/sh, and a stand-in binary prints what it sees. A start with no row
+// id gets an empty marker, which never matches.
+func TestCopilotLaunchSetsTheForeignHookRow(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s|%s' \"$"+sessionagent.ForeignHookRowEnv+"\" \"$"+sessionagent.LaunchScriptEnv+"\"\n"), 0o700))
+	lc := adapter{}.LaunchCommand(sessionagent.Start{SessionID: sid, Binary: &sessionagent.LaunchArgs{Binary: bin}})
+	for row, want := range map[string]string{"42": "42|", "": "|"} {
+		cmd := exec.Command("/bin/sh", "-c", lc.Command)
+		cmd.Env = append([]string{"PATH=/usr/bin:/bin", terminalSessionEnv + "=" + row}, lc.Env...)
+		out, err := cmd.Output() // waits: the stand-in exits at once
+		require.NoError(t, err)
+		assert.Equal(t, want, string(out), "row %q; the launch script itself is dropped", row)
+	}
 }

@@ -140,9 +140,11 @@ type WorkbenchSetup interface {
 	// ones.
 	HookConfigPaths(folder string) []string
 	// InstallUser writes the agent's user-level setup (hook files outside
-	// any folder); RemoveUser removes only what InstallUser wrote. nil for a
+	// any folder) running cli, the stable watchtower CLI path the caller
+	// passes (never the running binary, so every writer writes the same
+	// bytes); RemoveUser removes only what InstallUser wrote. nil for a
 	// module with none.
-	InstallUser(e Env) error
+	InstallUser(e Env, cli string) error
 	RemoveUser(e Env) error
 	// CleanupFiles removes the per-session files in runtimeDir of sessions
 	// whose agent session id is not in liveIDs and returns their paths.

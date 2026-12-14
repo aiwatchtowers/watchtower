@@ -52,7 +52,8 @@ type copilotPayload struct {
 
 // Normalize decodes one Copilot hook input into the generic event. A
 // Claude-named payload (hook_event_name present) decodes as Claude Code's,
-// with "Bash" kept. A camelCase payload names no event, so its event is
+// with "Bash" kept and a missing session id or folder taken from the
+// camelCase sessionId and cwd. A camelCase payload names no event, so its event is
 // read from its shape — each captured event carries a field no other one
 // does: hookName "permissionRequest", source (sessionStart), prompt
 // (userPromptSubmitted), toolResult (postToolUse), toolName alone
@@ -66,12 +67,20 @@ func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
 	if err != nil {
 		return sessionagent.Event{}, err
 	}
-	if ev.Event != "" {
-		return ev, nil
-	}
 	var p copilotPayload
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &p); err != nil {
 		return sessionagent.Event{}, err
+	}
+	if ev.Event != "" {
+		// Copilot's Notification is Claude-named but keeps its camelCase
+		// sessionId (capture 0.2): without it session-state records nothing.
+		if ev.SessionID == "" {
+			ev.SessionID = p.SessionID
+		}
+		if ev.Cwd == "" {
+			ev.Cwd = p.Cwd
+		}
+		return ev, nil
 	}
 	out := sessionagent.Event{
 		Event:     copilotEvent(p),
@@ -131,9 +140,12 @@ func copilotEvent(p copilotPayload) string {
 // reads as Interrupt (the turn ended, the row waits), never as a
 // PostToolUse — a working state written by the hook would land after the
 // feed's abort line and leave the row working with no stop to come. The
-// result's own words are not captured, so both the SDK's "rejected"
-// result type and the abort text count; a tool the Watchman guard denied
-// ("denied") keeps the turn going and stays a PostToolUse.
+// result's own words are not captured (CAPTURE.md follow-ups: the post-Esc
+// postToolUse is unverified), so both the SDK's "rejected" result type and
+// the abort text count — the text only on a result that is not "success",
+// so a tool whose output merely quotes the phrase still reads as done; a
+// tool the Watchman guard denied ("denied") keeps the turn going and stays
+// a PostToolUse.
 func toolCancelled(raw json.RawMessage) bool {
 	var r struct {
 		ResultType string `json:"resultType"`
@@ -142,7 +154,10 @@ func toolCancelled(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &r) != nil {
 		return false
 	}
-	return r.ResultType == "rejected" || strings.Contains(strings.ToLower(r.Text), "aborted by user")
+	if r.ResultType == "rejected" {
+		return true
+	}
+	return r.ResultType != "success" && strings.Contains(strings.ToLower(r.Text), "aborted by user")
 }
 
 func (adapter) Home(e harness.Env) string { return homeDir(e) }
@@ -151,14 +166,17 @@ func (adapter) Transcript(sessionagent.Row) sessionagent.Transcript {
 	return copilotTranscript{}
 }
 
-// Conversations: none until the feed reader (Task C3).
-func (adapter) Conversations(context.Context, *db.DB, int64, string, string, harness.Env) ([]sessionfeed.Conversation, error) {
-	return nil, nil
+// Conversations are the row's sessions' events.jsonl files, found under
+// the Copilot home by the feed reader (LocateEvents through
+// sessionfeed.Rollouts), as Codex's rollouts are.
+func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversations(ctx, d, rowID, ID, folder, storedPath, homeDir(e))
 }
 
-// AllConversations: none until the feed reader (Task C3).
-func (adapter) AllConversations(context.Context, *db.DB, int64, string, string, harness.Env) ([]sessionfeed.Conversation, error) {
-	return nil, nil
+// AllConversations is Conversations keeping a ledger id whose events file
+// is not found (an empty Path).
+func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, ID, folder, storedPath, homeDir(e))
 }
 
 // SessionModel: unknown until the feed reader (Task C3).
@@ -173,8 +191,9 @@ func (adapter) Probe(sessionagent.Row, sessionagent.ProcInfo, time.Time) (outcom
 }
 
 // Watch is the feed's pull reader (feed_turn.go): a turn the owner cancels
-// fires no hook, its end is the events.jsonl `abort` line. Caps.RolloutWatch
-// stays off (no not-watched mark lands on a Copilot row yet).
+// fires no hook, its end is the events.jsonl `abort` line. InterruptSignal
+// pull turns Caps.RolloutWatch on, so the session host's watch and the
+// app's background probe poll it.
 func (adapter) Watch() (sessionagent.Puller, bool) { return NewPuller(), true }
 
 func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
@@ -186,10 +205,11 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 // a cancelled tool's postToolUse reads as Interrupt (toolCancelled), and
 // an Esc with no tool to cancel is heard only by the feed's abort line,
 // which Watch's reader pulls: InterruptSignal is pull. Failure is not
-// heard yet, so FailureSignal is none and Caps.RolloutWatch stays off.
+// heard yet, so FailureSignal is none; Caps.RolloutWatch is on through
+// InterruptSignal.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
-		StateEvents:     []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Interrupt", "Stop"},
+		StateEvents:     []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "Interrupt", "Stop"},
 		FailureSignal:   sessionagent.SignalNone,
 		InterruptSignal: sessionagent.SignalPull,
 		LaunchHooks:     true,
@@ -266,12 +286,10 @@ func (Module) ToolDenial(reason string) []byte {
 
 var _ harness.ToolDenier = Module{}
 
-// HookProcessEnv names COPILOT_CLI: Copilot sets COPILOT_CLI in every process it starts,
-// the hooks it runs from a trusted folder's .claude/settings.json included
-// (capture 0.3), so those Claude Code hooks do nothing (spec P4).
-// Presentation's EnvScrub names it for the terminal launch to drop (the
-// Kit reads it in Task C8), so one leaked into the app's environment does
-// not silence a Claude Code session started in a Watchtower terminal.
-func (Module) HookProcessEnv() string { return "COPILOT_CLI" }
+// RunsForeignHooks marks that Copilot runs a trusted folder's Claude Code hooks
+// (.claude/settings.json, capture 0.3) in its own session; LaunchCommand
+// sets sessionagent.ForeignHookRowEnv to the row id, so those hooks do
+// nothing there (spec P4) while the owner's own Claude Code runs as today.
+func (Module) RunsForeignHooks() {}
 
 var _ harness.ForeignHookRunner = Module{}

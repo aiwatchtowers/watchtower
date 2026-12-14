@@ -171,7 +171,7 @@ func (r *sessionCall) parseOptional(opts map[string]any) error {
 	var ok bool
 	if a, has := opts["agent"]; has {
 		s, _ := a.(string)
-		if _, err := agentkind.ParseOrRefuse(s); err != nil {
+		if _, err := agentkind.ParseLaunchable(s); err != nil {
 			return validationf("session(): %v", err)
 		}
 		r.agent = s

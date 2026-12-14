@@ -320,9 +320,11 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	}
 	// An unknown agent would read as Claude Code without a word (viper keys
 	// are case-insensitive).
-	if lk == "workbench.default_agent" && !agentkind.IsAgent(value) {
-		return fmt.Errorf("workbench.default_agent must be %s, got %q; nothing was written",
-			agentkind.Choices("or"), value)
+	if lk == "workbench.default_agent" {
+		if _, err := agentkind.ParseLaunchable(value); err != nil {
+			return fmt.Errorf("workbench.default_agent must be %s, got %q (%w); nothing was written",
+				agentkind.LaunchChoices("or"), value, err)
+		}
 	}
 
 	// A fallback list entry no provider of this build knows would sit in

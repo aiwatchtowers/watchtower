@@ -1,7 +1,7 @@
 {
   "Notification.stdin.json": {
     "hook_event_name": "Notification",
-    "session_id": "",
+    "session_id": "00000000-0000-4000-8000-000000000033",
     "source": "",
     "turn_id": "",
     "tool_name": "",

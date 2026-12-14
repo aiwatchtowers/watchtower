@@ -48,6 +48,7 @@ func TestCopilotNormalizeCancelledTool(t *testing.T) {
 		`{"resultType":"rejected"}`: "Interrupt",
 		`{"resultType":"failure","textResultForLlm":"Operation aborted by user"}`: "Interrupt",
 		`{"resultType":"success"}`: "PostToolUse",
+		`{"resultType":"success","textResultForLlm":"Operation aborted by user"}`: "PostToolUse",
 		`{"resultType":"denied"}`:  "PostToolUse",
 		`{"resultType":"failure"}`: "PostToolUse",
 		`"not an object"`:          "PostToolUse",

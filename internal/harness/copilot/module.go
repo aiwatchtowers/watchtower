@@ -61,3 +61,11 @@ var unsupported = map[string]string{
 	"setup/auth/signed_out": probeNotHome + " (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)",
 	"setup/auth/unknown":    probeNotHome,
 }
+
+// LaunchPending keeps Copilot out of every start, default agent and agent
+// flag until its session launch is wired (Task C8 removes this: the
+// terminal command and its hooks route, the MCP file, the user hook file).
+// The registry still knows the kind, so its rows, hooks and feed work.
+func (Module) LaunchPending() string { return "its terminal launch is not built yet" }
+
+var _ harness.LaunchPending = Module{}
