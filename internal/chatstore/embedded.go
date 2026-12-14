@@ -166,12 +166,17 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 	}
 	// An edit's or a regenerate's message is checked again under the write
-	// lock, by the compose's rule (formTargetTx): formParent is the row its
-	// new row hangs under.
-	var formParent int64
+	// lock, by the compose's rule (formTargetTx). The row the compose
+	// replayed from must not have changed meanwhile (D3b): retention that
+	// deleted the edited message's parent would make the edit a root whose
+	// prompt still held the deleted history.
+	var target formTarget
 	if form != (TurnForm{}) {
-		if formParent, err = formTargetTx(ctx, tx, conv, form, console); err != nil {
+		if target, err = formTargetTx(ctx, tx, conv, form, console); err != nil {
 			return nil, err
+		}
+		if s.formFrom != 0 && s.formFrom != target.from {
+			return nil, ErrBranchMoved
 		}
 	}
 	// replyParent is the reply's parent in a Watchman chat's tree: the
@@ -190,7 +195,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		// edit's under the edited message's parent, its sibling (D4b).
 		var ownerParent *int64
 		if form.EditOf != 0 {
-			ownerParent = &formParent
+			ownerParent = &target.parent
 		}
 		if err := db.LinkChatRowTx(tx, conv, et.OwnerID, ownerParent); err != nil {
 			return nil, err
@@ -200,15 +205,18 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		et.Attachments = files
 		if form.EditOf != 0 {
-			// The edited message's files are sent again and stay linked to
-			// it, as the main chat's edit does (prepareEditTx; v1 limit).
-			resent, err := messageAttachmentsTx(tx, form.EditOf)
-			if err != nil {
+			// The edited message's files are sent again: the new owner row
+			// gets rows of its own naming the same stored files (the
+			// originals stay linked to the edited message), so its replay,
+			// a Retry and a regenerate send them too.
+			if err := inheritAttachmentsTx(tx, conv, form.EditOf, et.OwnerID, now); err != nil {
 				return nil, err
 			}
-			et.Attachments = append(resent, files...)
+			if et.Attachments, err = messageAttachmentsTx(tx, et.OwnerID); err != nil {
+				return nil, err
+			}
 			if strings.TrimSpace(*ownerText) == "" && len(et.Attachments) == 0 {
-				return nil, ErrNothingToResend
+				return nil, ErrEditEmpty
 			}
 		}
 		if console {
@@ -224,7 +232,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		var owner int64
 		switch {
 		case form.RegenerateOf != 0:
-			owner = formParent
+			owner = target.owner
 			if console {
 				err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
 			}
@@ -238,6 +246,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		if owner != 0 {
 			replyParent = &owner
+		}
+		if form.RegenerateOf != 0 {
+			// The replaced reply's own parent: its owner, or in a chat an
+			// older binary wrote, the reply a Retry's reply was chained
+			// under (00235), so the two replies stay siblings.
+			replyParent = &target.parent
 		}
 		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 			return nil, err
@@ -423,7 +437,10 @@ func retryWithoutTextTx(tx *sql.Tx, owner int64, files int) error {
 // owner the newest reply answers (the nearest owner message before it on its
 // path), so a Retry of a regenerated reply stays under that reply's owner
 // even when another branch has a newer owner message (#3014 D4b). A chat
-// with no reply falls back to its newest owner message.
+// with no reply falls back to its newest owner message. A newest reply with
+// no owner row above it on its path (none after a normal send; a migrated
+// chat that starts with a reply) answers 0: the Retry's reply then hangs
+// under the leaf and resends no files.
 func goalRetryOwnerTx(ctx context.Context, tx *sql.Tx, conv int64) (int64, error) {
 	var reply int64
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(m.id), 0) FROM chat_messages m
@@ -515,46 +532,72 @@ func ownerAbove(rows []pathRow) int64 {
 	return 0
 }
 
+// formTarget is where an edit's or a regenerate's new row goes: parent is
+// the replaced message's effective parent (0 = a root), the new row's
+// parent; owner is the owner message a regenerate's replaced reply answers;
+// from is the row the compose's replay walks from (an edit: parent, or
+// db.ChatPathNone for a root; a regenerate: owner).
+type formTarget struct{ parent, owner, from int64 }
+
 // formTargetTx checks form's message against conversation conv's active
-// path and answers the row the turn's new row hangs under: for an edit, the
-// edited owner message's effective parent (0 = it is a root); for a
-// regenerate, the owner message the replaced reply answers. A message off
+// path and answers where the turn's new row goes (formTarget). A message off
 // the active path, of the wrong role, a Watchman note, or (a regenerate) a
 // reply with no owner above it — in the console, also one whose turn key does
 // not name that owner — is ErrNotOnBranch. The compose (FormStart) and the
 // start, under the write lock, both run it.
-func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, console bool) (int64, error) {
+func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, console bool) (formTarget, error) {
+	var none formTarget
 	target, role := form.EditOf, "user"
 	if form.RegenerateOf != 0 {
 		target, role = form.RegenerateOf, "assistant"
 	}
 	rows, err := pathRowsTx(ctx, tx, conv, 0, target)
 	if err != nil {
-		return 0, err
+		return none, err
 	}
 	if len(rows) == 0 || rows[0].id != target || rows[0].role != role || rows[0].note {
-		return 0, ErrNotOnBranch
+		return none, ErrNotOnBranch
+	}
+	var t formTarget
+	if len(rows) > 1 {
+		t.parent = rows[1].id
 	}
 	if form.EditOf != 0 {
-		if len(rows) == 1 {
-			return 0, nil
+		t.from = t.parent
+		if t.from == 0 {
+			t.from = db.ChatPathNone
 		}
-		return rows[1].id, nil
+		return t, nil
 	}
-	owner := ownerAbove(rows)
-	if owner == 0 {
-		return 0, ErrNotOnBranch
+	if t.owner = ownerAbove(rows); t.owner == 0 {
+		return none, ErrNotOnBranch
 	}
+	t.from = t.owner
 	if console {
 		rec, named, found, err := retriedConsoleTurnTx(tx, conv, target)
-		if errors.Is(err, ErrNothingToResend) || err == nil && (!found || !named || rec.OwnerMessageID != owner) {
-			return 0, ErrNotOnBranch
+		if errors.Is(err, ErrNothingToResend) || err == nil && (!found || !named || rec.OwnerMessageID != t.owner) {
+			return none, ErrNotOnBranch
 		}
 		if err != nil {
-			return 0, err
+			return none, err
 		}
 	}
-	return owner, nil
+	return t, nil
+}
+
+// inheritAttachmentsTx gives an edit's owner row (to) rows of its own for
+// the edited message's (from) files: the same stored files (path, sha256),
+// so nothing is copied on disk and the originals stay linked to the edited
+// message. A file's removal already counts every row naming its path
+// (sweepStalePendingTx, the console Clear), so it stays while either row
+// does.
+func inheritAttachmentsTx(tx *sql.Tx, conv, from, to int64, now float64) error {
+	if _, err := tx.Exec(`INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+		SELECT conversation_id, ?, name, mime, size, path, sha256, ? FROM chat_attachments
+		WHERE message_id = ? AND conversation_id = ? ORDER BY id`, to, now, from, conv); err != nil {
+		return fmt.Errorf("linking the edited message's files: %w", err)
+	}
+	return nil
 }
 
 // copyRegeneratedTurnTx records a console regenerate's turn key: the
@@ -574,9 +617,13 @@ func copyRegeneratedTurnTx(tx *sql.Tx, conv int64, turnID string, reply int64, a
 // edited message's parent, db.ChatPathNone for a root; a regenerate: the
 // replaced reply's owner) and anchor is the edited or replaced message's own
 // path anchor, so the start refuses (ErrBranchMoved) when that message left
-// the active path in between. ErrNotOnBranch when the message is not one
-// the form may replace (formTargetTx); ErrConversationGone for a gone chat.
-func FormStart(ctx context.Context, d *db.DB, conv int64, form TurnForm) (from int64, anchor db.ChatAnchor, err error) {
+// the active path in between; the start gets from back (WithTurnForm) and
+// refuses when it changed. ErrNotOnBranch when the message is not one the
+// form may replace (formTargetTx); ErrEditEmpty for an edit with no text
+// (ownerText blank) and no files, new (newFiles) or the edited message's;
+// ErrInvalid for a form the turn cannot take; ErrConversationGone for a gone
+// chat.
+func FormStart(ctx context.Context, d *db.DB, conv int64, form TurnForm, ownerText *string, newFiles int) (from int64, anchor db.ChatAnchor, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, anchor, fmt.Errorf("reading the replaced message: %w", err)
@@ -589,26 +636,47 @@ func FormStart(ctx context.Context, d *db.DB, conv int64, form TurnForm) (from i
 	if err != nil {
 		return 0, anchor, err
 	}
-	text := new(string)
-	if form.RegenerateOf != 0 {
-		text = nil
-	}
-	if err := form.check(contextType, text); err != nil {
+	if err := form.check(contextType, ownerText); err != nil {
 		return 0, anchor, err
 	}
-	from, err = formTargetTx(ctx, tx, conv, form, contextType == db.OrchestratorContextType)
+	target, err := formTargetTx(ctx, tx, conv, form, contextType == db.OrchestratorContextType)
 	if err != nil {
 		return 0, anchor, err
 	}
-	if form.EditOf != 0 && from == 0 {
-		from = db.ChatPathNone
+	if form.EditOf != 0 && strings.TrimSpace(*ownerText) == "" && newFiles == 0 {
+		kept, err := messageAttachmentsTx(tx, form.EditOf)
+		if err != nil {
+			return 0, anchor, err
+		}
+		if len(kept) == 0 {
+			return 0, anchor, ErrEditEmpty
+		}
 	}
-	target := form.EditOf + form.RegenerateOf
-	path, err := db.ChatPathTx(ctx, tx, conv, target)
+	path, err := db.ChatPathTx(ctx, tx, conv, form.EditOf+form.RegenerateOf)
 	if err != nil {
 		return 0, anchor, err
 	}
-	return from, path.Anchor(), nil
+	return target.from, path.Anchor(), nil
+}
+
+// MessageAttachments is message id's files in conversation conv, read
+// only: an edit's precheck checks the files it sends again against the
+// provider before anything is written (#3014 D4b).
+func MessageAttachments(ctx context.Context, d *db.DB, conv, id int64) ([]chat.Attachment, error) {
+	rows, err := d.QueryContext(ctx, `SELECT path, mime, name FROM chat_attachments WHERE message_id = ? AND conversation_id = ? ORDER BY id`, id, conv)
+	if err != nil {
+		return nil, fmt.Errorf("reading message attachments: %w", err)
+	}
+	defer rows.Close()
+	var out []chat.Attachment
+	for rows.Next() {
+		var a chat.Attachment
+		if err := rows.Scan(&a.Path, &a.Mime, &a.Name); err != nil {
+			return nil, fmt.Errorf("reading message attachments: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // newestOwnerTx is conv's newest owner message id (0 when it has none).

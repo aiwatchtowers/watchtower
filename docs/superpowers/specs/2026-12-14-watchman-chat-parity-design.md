@@ -224,10 +224,13 @@ tail and the next link or sweep chains them.
 **D4b. Two more turn forms of `ai query --persist --compose`.**
 
 - `--edit <owner message id>` with the new text on stdin (`owner_text`, may be empty when the edited message has
-  files): a new owner row as a sibling of that message, its files sent again (they stay linked to the original, as the
-  main chat's `prepareEditTx` does — v1 limit), then the reply. Console: a new `orchestrator_turns` row for the new
+  files): a new owner row as a sibling of that message, its files sent again, then the reply. The new owner row gets
+  `chat_attachments` rows of its own naming the same stored files (path, sha256; the originals stay linked to the
+  edited message), so its replay, a Retry with no text and a regenerate of its reply send them too; a file is removed
+  only when no row names its path (`sweepStalePendingTx`, the console Clear count every row). Console: a new `orchestrator_turns` row for the new
   owner with this turn's access (`orchestratorTurnAccess()`), as a send.
-- `--regenerate <reply id>` with no `owner_text`: a new reply as a sibling of that reply, under the same owner; the
+- `--regenerate <reply id>` with no `owner_text`: a new reply as a sibling of that reply, under the replaced reply's own
+  parent (its owner; in a chat an older binary wrote, the first reply a Retry's reply was chained under by 00235); the
   owner's files are sent again (goal: `messageAttachmentsTx(owner)`, generalising `newestOwnerAttachmentsTx`); console:
   `copyRetriedTurnTx` keyed by that reply, as Retry.
 - Both refuse, writing nothing (`stale_retry`, the Retry's existing reason and text pattern): the message is not on
@@ -240,14 +243,21 @@ tail and the next link or sweep chains them.
   first message: no history, the new owner row is a root) or from the replaced reply's owner, so the replaced
   message is never in the prompt. Its anchor is the edited or replaced message's own, so a select that takes that
   message off the branch between the compose and the start is `branch_moved` (D3b's rule), nothing written. A console
-  regenerate also needs the replaced reply's turn key to name the owner above it (else `stale_retry`). An edit that
-  drops its text of a message with no files is `ErrNothingToResend`.
-- The goal chat's Retry owner is the owner the newest reply answers (the nearest owner row above it on its path),
-  not the newest owner row, so a Retry of a regenerated reply stays under its own owner when another branch holds a
+  regenerate also needs the replaced reply's turn key to name the owner above it (else `stale_retry`). The start also
+  gets the row the compose replayed from (`WithTurnForm(form, from)`) and refuses with `branch_moved` when its own
+  `formTargetTx` answers another one: retention (`DeleteOrchestratorHistoryBefore`) that deleted the edited message's
+  parent meanwhile re-roots it, and the edit would land as a root whose prompt held the deleted history. An edit
+  that drops its text of a message with no files, with no new files, is `ErrEditEmpty`, refused at the compose
+  (`FormStart`) with its own sentence ("An edit needs text or a file to send."), nothing written; the start checks
+  it again. The file precheck (`precheckQueryFiles`) checks the edited message's files with the new `--attachment`
+  ones against the provider before anything is written (`attachment_unsupported`).
+- The goal chat's Retry owner is the owner the newest reply answers (the nearest owner row above it on its path; 0
+  when none is above it, so the Retry's reply hangs under the leaf), not the newest owner row, so a Retry of a regenerated reply stays under its own owner when another branch holds a
   newer owner row. Writers of the same rows: another device's send, edit, regenerate or Retry (the conversation's
   compose lock serialises `ai query` children; the start's write transaction decides), a branch select (the leaf;
-  the anchor check decides: the select that commits first wins, the later turn is refused), a clear or delete (the
-  conversation is gone, `ErrConversationGone`).
+  the anchor check decides: the select that commits first wins, the later turn is refused), console retention (it
+  deletes and re-roots rows; the start's from check decides: retention that commits first refuses the turn, a turn
+  that commits first is newer than the cutoff), a clear or delete (the conversation is gone, `ErrConversationGone`).
 
 **D5b. Branch select.** `chatstore.SelectEmbeddedBranch(ctx, conv, messageID)`: a Watchman chat only (others
 `ErrNotFound`, as `SelectBranch` answers for them today) moves the leaf to `newestLeaf(messageID)` in one write
@@ -373,6 +383,12 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D4b edit/regenerate | the target message left the active path (another device switched branch, a newer edit) | `stale_retry`, nothing written, the composer keeps the edit text | `TestQueryCompose_EditOffThePathWritesNothing`, `…RegenerateOffThePathWritesNothing` |
 | D4b | a select moves the edited message off the branch between the compose and the start | `branch_moved`, nothing written, the select stands | `TestQueryCompose_EditLeafMovedBeforeStart` |
 | D4b | wrong role, a Watchman note, an unknown id, both forms, a form in a chat with no tree | `stale_retry` (ErrNotOnBranch) or refused as invalid; nothing written | `TestEmbeddedTurn_FormOffThePathWritesNothing`, `TestQueryCompose_EditRegenerateExpectReplyExclusive` |
+| D4b | retention deletes the edited message's parent between the compose and the start | `branch_moved`, nothing written | `TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent` |
+| D4b | an edit resends a file the provider cannot take (a PDF under codex) | `attachment_unsupported` at the precheck, nothing written, the leaf stays | `TestQueryCompose_EditFilesPrecheckedBeforeTheTurn` |
+| D4b | an edit blanks the text of a message with no files | refused at the compose ("An edit needs text or a file to send."), nothing written | `TestQueryCompose_EditWithNothingToSendWritesNothing`, `TestEmbeddedTurn_FormOffThePathWritesNothing` |
+| D4b | a file-only edit fails, then Retry with no text | the Retry resends the edit's files (rows of its own) | `TestEmbeddedTurn_FileOnlyEditKeepsItsFiles` |
+| D4b | a regenerate of a Retry reply in a chat an older binary wrote (chained under the first reply) | a sibling of the replaced reply | `TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling` |
+| D4b | a regenerate of a reply on the active path that is not the newest | a sibling under that reply's own owner | `TestQueryCompose_WatchmanGoalRegenerateOfAnOlderBranch` |
 | D4b | the provider fails part-way | the edit's rows stay linked, the reply ends `error` with Retry | `TestQueryCompose_EditKeepsItsRowsWhenTheProviderFails` |
 | D4b | host dies after commit | the new owner/reply rows and the leaf stay; the reply is `partial` with Retry, as a send | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf` (rows before spawn) |
 | D8b phone edit/regenerate | the phone resends the same action after a lost answer or an app restart | the hub answers the first turn (`already: true`), no second sibling | `TestTuneTurn_EditResendIsOneTurn`, `TestTuneTurn_RegenerateResendIsOneTurn` |

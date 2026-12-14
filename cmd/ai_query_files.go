@@ -83,8 +83,10 @@ var pendingQueryFiles = chatstore.PendingAttachments
 // checks them against q, before the turn is written: a file that is no
 // pending file of the chat is the attachment_missing refusal, a file q
 // cannot take the attachment_unsupported one (nothing written either way).
+// An edit sends the edited message's files again, so they are checked with
+// the new ones (#3014 D4b).
 func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error {
-	if len(aiFlagAttachments) == 0 {
+	if len(aiFlagAttachments) == 0 && aiFlagEdit == 0 {
 		return nil
 	}
 	database, err := db.Open(dbPath)
@@ -92,15 +94,26 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		return fmt.Errorf("--attachment: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
-	files, err := pendingQueryFiles(ctx, database, aiFlagConversation, aiFlagAttachments)
-	if err != nil {
-		return composeNotFound(err)
+	var files []chat.Attachment
+	if len(aiFlagAttachments) > 0 {
+		if files, err = pendingQueryFiles(ctx, database, aiFlagConversation, aiFlagAttachments); err != nil {
+			return composeNotFound(err)
+		}
+	}
+	if aiFlagEdit != 0 {
+		resent, err := chatstore.MessageAttachments(ctx, database, aiFlagConversation, aiFlagEdit)
+		if err != nil {
+			return fmt.Errorf("--edit: %w", err)
+		}
+		files = append(resent, files...)
 	}
 	if err := checkTurnFiles(q, files); err != nil {
 		// A discard between the read and the check removes the row and its
 		// file: the file is then gone, not unsupported.
-		if _, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments); errors.Is(again, chatstore.ErrAttachmentMissing) {
-			return composeNotFound(again)
+		if len(aiFlagAttachments) > 0 {
+			if _, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments); errors.Is(again, chatstore.ErrAttachmentMissing) {
+				return composeNotFound(again)
+			}
 		}
 		var refused *chat.AttachmentError
 		if errors.As(err, &refused) {

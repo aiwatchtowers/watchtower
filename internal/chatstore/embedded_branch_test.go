@@ -3,6 +3,7 @@ package chatstore
 import (
 	"context"
 	"testing"
+	"time"
 
 	"watchtower/internal/db"
 
@@ -81,13 +82,13 @@ func TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, two.Finalize("complete", nil))
 
-			from, anchor, err := FormStart(ctx, d, conv, TurnForm{EditOf: two.OwnerID})
+			from, anchor, err := FormStart(ctx, d, conv, TurnForm{EditOf: two.OwnerID}, ptrTo("second, better"), 0)
 			require.NoError(t, err)
 			assert.Equal(t, one.MessageID, from, "the replay walks from the edited message's parent")
 			assert.Equal(t, two.OwnerID, anchor.Row, "the start checks the edited message is still on the branch")
 
 			edited := "second, better"
-			ed := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: two.OwnerID}), WithTreeAnchor(anchor))
+			ed := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: two.OwnerID}, from), WithTreeAnchor(anchor))
 			et, err := c.begin(ed, conv, &edited, "t3", nil)
 			require.NoError(t, err)
 			assert.Equal(t, one.MessageID, parentIDOf(t, d, et.OwnerID).Int64, "a sibling of the edited message")
@@ -98,10 +99,10 @@ func TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf(t *testing.T) {
 			require.NoError(t, et.Finalize("complete", nil))
 
 			// The root's edit is a root and sends the root's file again.
-			from, anchor, err = FormStart(ctx, d, conv, TurnForm{EditOf: one.OwnerID})
+			from, anchor, err = FormStart(ctx, d, conv, TurnForm{EditOf: one.OwnerID}, ptrTo(""), 0)
 			require.NoError(t, err)
 			assert.Equal(t, db.ChatPathNone, from, "a root's edit replays nothing")
-			ed = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: one.OwnerID}), WithTreeAnchor(anchor))
+			ed = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: one.OwnerID}, from), WithTreeAnchor(anchor))
 			root, err := c.begin(ed, conv, ptrTo(""), "t4", nil)
 			require.NoError(t, err, "an edit with no text resends the files")
 			assert.False(t, parentIDOf(t, d, root.OwnerID).Valid, "a root")
@@ -110,7 +111,10 @@ func TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf(t *testing.T) {
 			require.Len(t, root.Attachments, 1)
 			var linked int64
 			require.NoError(t, d.QueryRow(`SELECT message_id FROM chat_attachments WHERE id = ?`, file).Scan(&linked))
-			assert.Equal(t, one.OwnerID, linked, "the file stays linked to the edited message (v1 limit)")
+			assert.Equal(t, one.OwnerID, linked, "the original stays linked to the edited message")
+			var own int
+			require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, root.OwnerID).Scan(&own))
+			assert.Equal(t, 1, own, "the edit names the file in a row of its own")
 
 			if name == db.OrchestratorContextType {
 				for _, turn := range []struct {
@@ -150,11 +154,11 @@ func TestEmbeddedTurn_RegenerateIsASiblingReply(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, two.Finalize("complete", nil))
 
-			from, anchor, err := FormStart(ctx, d, conv, TurnForm{RegenerateOf: one.MessageID})
+			from, anchor, err := FormStart(ctx, d, conv, TurnForm{RegenerateOf: one.MessageID}, nil, 0)
 			require.NoError(t, err)
 			assert.Equal(t, one.OwnerID, from, "the replay walks from the owner the reply answers")
 			before := convRows(t, d, conv)
-			re := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{RegenerateOf: one.MessageID}), WithTreeAnchor(anchor))
+			re := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{RegenerateOf: one.MessageID}, from), WithTreeAnchor(anchor))
 			et, err := c.begin(re, conv, nil, "t3", nil)
 			require.NoError(t, err)
 			assert.Zero(t, et.OwnerID, "no owner row")
@@ -208,10 +212,10 @@ func TestEmbeddedTurn_EditOnAMigratedChatIsASiblingOfTheOriginal(t *testing.T) {
 	}
 	t.Run("a later message", func(t *testing.T) {
 		d, conv := flat(t)
-		from, anchor, err := FormStart(ctx, d, conv, TurnForm{EditOf: 52})
+		from, anchor, err := FormStart(ctx, d, conv, TurnForm{EditOf: 52}, ptrTo("x"), 0)
 		require.NoError(t, err)
 		assert.Equal(t, int64(51), from)
-		s := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: 52}), WithTreeAnchor(anchor))
+		s := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: 52}, from), WithTreeAnchor(anchor))
 		et, err := s.BeginEmbedded(ctx, conv, ptrTo("q2, better"), "t1", "claude")
 		require.NoError(t, err)
 		assert.Equal(t, int64(51), parentIDOf(t, d, 52).Int64, "the original is chained under its effective parent")
@@ -220,10 +224,10 @@ func TestEmbeddedTurn_EditOnAMigratedChatIsASiblingOfTheOriginal(t *testing.T) {
 	})
 	t.Run("the first message", func(t *testing.T) {
 		d, conv := flat(t)
-		from, anchor, err := FormStart(ctx, d, conv, TurnForm{EditOf: 50})
+		from, anchor, err := FormStart(ctx, d, conv, TurnForm{EditOf: 50}, ptrTo("x"), 0)
 		require.NoError(t, err)
 		assert.Equal(t, db.ChatPathNone, from)
-		s := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: 50}), WithTreeAnchor(anchor))
+		s := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: 50}, from), WithTreeAnchor(anchor))
 		et, err := s.BeginEmbedded(ctx, conv, ptrTo("q1, better"), "t1", "claude")
 		require.NoError(t, err)
 		assert.False(t, parentIDOf(t, d, et.OwnerID).Valid, "a root, as the original")
@@ -249,7 +253,7 @@ func TestEmbeddedTurn_FormOffThePathWritesNothing(t *testing.T) {
 			two, err := c.begin(s, conv, &second, "t2", nil)
 			require.NoError(t, err)
 			require.NoError(t, two.Finalize("complete", nil))
-			ed := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: two.OwnerID}))
+			ed := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: two.OwnerID}, 0))
 			edit, err := c.begin(ed, conv, ptrTo("second, better"), "t3", nil)
 			require.NoError(t, err)
 			require.NoError(t, edit.Finalize("complete", nil))
@@ -270,14 +274,14 @@ func TestEmbeddedTurn_FormOffThePathWritesNothing(t *testing.T) {
 				"an edit of a note":         {EditOf: note},
 				"an edit of no message":     {EditOf: 9999},
 			} {
-				_, _, err := FormStart(ctx, d, conv, f)
-				require.ErrorIs(t, err, ErrNotOnBranch, what)
-				before, keys := convRows(t, d, conv), turnKeys(t, d, conv)
 				var text *string
 				if f.EditOf != 0 {
 					text = ptrTo("x")
 				}
-				_, err = c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(f)), conv, text, "t-"+what, nil)
+				_, _, err := FormStart(ctx, d, conv, f, text, 0)
+				require.ErrorIs(t, err, ErrNotOnBranch, what)
+				before, keys := convRows(t, d, conv), turnKeys(t, d, conv)
+				_, err = c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(f, 0)), conv, text, "t-"+what, nil)
 				require.ErrorIs(t, err, ErrNotOnBranch, what)
 				assert.Equal(t, before, convRows(t, d, conv), "%s: nothing was written", what)
 				assert.Equal(t, keys, turnKeys(t, d, conv), "%s: no turn key", what)
@@ -292,10 +296,12 @@ func TestEmbeddedTurn_FormOffThePathWritesNothing(t *testing.T) {
 				"an edit with no text":         {TurnForm{EditOf: edit.OwnerID}, nil, ErrInvalid},
 				"a regenerate with text":       {TurnForm{RegenerateOf: edit.MessageID}, ptrTo("x"), ErrInvalid},
 				"both forms":                   {TurnForm{EditOf: edit.OwnerID, RegenerateOf: edit.MessageID}, ptrTo("x"), ErrInvalid},
-				"an edit with nothing to send": {TurnForm{EditOf: edit.OwnerID}, ptrTo(" "), ErrNothingToResend},
+				"an edit with nothing to send": {TurnForm{EditOf: edit.OwnerID}, ptrTo(" "), ErrEditEmpty},
 			} {
+				_, _, err := FormStart(ctx, d, conv, x.f, x.text, 0)
+				require.ErrorIs(t, err, x.want, "%s: refused at compose", what)
 				before := convRows(t, d, conv)
-				_, err := c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(x.f)), conv, x.text, "t-"+what, nil)
+				_, err = c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(x.f, 0)), conv, x.text, "t-"+what, nil)
 				require.ErrorIs(t, err, x.want, what)
 				assert.Equal(t, before, convRows(t, d, conv), "%s: nothing was written", what)
 			}
@@ -310,9 +316,117 @@ func TestEmbeddedTurn_FormOffThePathWritesNothing(t *testing.T) {
 		require.NoError(t, err)
 		one, err := s.BeginEmbedded(ctx, conv, ptrTo("hi"), "t1", "")
 		require.NoError(t, err)
-		_, err = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: one.OwnerID})).
+		_, err = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{EditOf: one.OwnerID}, 0)).
 			BeginEmbedded(ctx, conv, ptrTo("hi again"), "t2", "")
 		require.ErrorIs(t, err, ErrInvalid)
 		assert.Equal(t, 2, convRows(t, d, conv))
 	})
+}
+
+// TestEmbeddedTurn_FileOnlyEditKeepsItsFiles: an edit that drops the text of
+// a message with files gets rows of its own for those files (the same
+// stored files; the originals stay linked to the edited message), so its
+// replay, a Retry with no text and a regenerate still send them (#3014 D4b,
+// codex round 1).
+func TestEmbeddedTurn_FileOnlyEditKeepsItsFiles(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range formChats(ctx) {
+		t.Run(name, func(t *testing.T) {
+			d, s, _ := newStore(t)
+			conv, file := c.chat(t, d)
+			first := "first"
+			one, err := c.begin(s, conv, &first, "t1", []int64{file})
+			require.NoError(t, err)
+			require.NoError(t, one.Finalize("complete", nil))
+
+			form := TurnForm{EditOf: one.OwnerID}
+			from, anchor, err := FormStart(ctx, d, conv, form, ptrTo(""), 0)
+			require.NoError(t, err)
+			ed := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor))
+			edit, err := c.begin(ed, conv, ptrTo(""), "t2", nil)
+			require.NoError(t, err)
+			require.NoError(t, edit.Finalize("error", nil))
+
+			var path, ownPath string
+			require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, file).Scan(&path))
+			require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE message_id = ?`, edit.OwnerID).Scan(&ownPath),
+				"the edit's owner row names the files it sent")
+			assert.Equal(t, path, ownPath, "the same stored file, not a copy on disk")
+			var linked int64
+			require.NoError(t, d.QueryRow(`SELECT message_id FROM chat_attachments WHERE id = ?`, file).Scan(&linked))
+			assert.Equal(t, one.OwnerID, linked, "the original stays linked to the edited message")
+
+			// A Retry with no text of the failed edit resends its files.
+			rs := New(d, db.ChatLeaseHub, "hub-1", WithRetryWithoutText())
+			var retry *EmbeddedTurn
+			if name == db.OrchestratorContextType {
+				retry, err = rs.BeginOrchestratorTurn(ctx, conv, nil, "t3", "claude", consoleAccess, edit.MessageID, nil)
+			} else {
+				retry, err = c.begin(rs, conv, nil, "t3", nil)
+			}
+			require.NoError(t, err)
+			assert.Len(t, retry.Attachments, 1)
+			assert.Equal(t, edit.OwnerID, parentIDOf(t, d, retry.MessageID).Int64)
+		})
+	}
+}
+
+// TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling: in a chat an older
+// binary wrote, a Retry's reply was chained under the first reply (00235
+// chains by id). Its regenerate hangs under the same parent as the reply it
+// replaces, so the two are siblings (#3014 D4b, codex round 1).
+func TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	_, err := d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id)
+		VALUES (50, ?, 'user', 'q1', 'complete', 1, 'a'), (51, ?, 'assistant', 'a1', 'complete', 2, 'a'),
+		(52, ?, 'assistant', 'a1 again', 'complete', 3, 'b')`, conv, conv, conv)
+	require.NoError(t, err)
+	form := TurnForm{RegenerateOf: 52}
+	from, anchor, err := FormStart(ctx, d, conv, form, nil, 0)
+	require.NoError(t, err)
+	assert.Equal(t, int64(50), from, "the replay walks from the owner the reply answers")
+	s := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor))
+	et, err := s.BeginEmbedded(ctx, conv, nil, "t1", "claude")
+	require.NoError(t, err)
+	assert.Equal(t, parentIDOf(t, d, 52), parentIDOf(t, d, et.MessageID), "a sibling of the replaced reply")
+	assert.Equal(t, []int64{50, 51, et.MessageID}, pathIDs(t, d, conv))
+}
+
+// TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent: retention that
+// deletes the edited message's parent between the compose and the start
+// re-roots the message, so the edit would land as a root whose prompt still
+// held the deleted history. The start compares the row the compose replayed
+// from and refuses (ErrBranchMoved), writing nothing (#3014 D3b/D4b, codex
+// round 1).
+func TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent(t *testing.T) {
+	ctx := context.Background()
+	d, s, _ := newStore(t)
+	conv := newConsole(t, d)
+	for i, text := range []string{"first", "second"} {
+		et, err := s.BeginOrchestratorTurn(ctx, conv, ptrTo(text), "t"+text, "claude", consoleAccess, 0, nil)
+		require.NoError(t, err)
+		require.NoError(t, et.Finalize("complete", nil))
+		if i == 0 {
+			_, err = d.Exec(`UPDATE chat_messages SET created_at = 1 WHERE id IN (?, ?)`, et.OwnerID, et.MessageID)
+			require.NoError(t, err)
+		}
+	}
+	var second int64
+	require.NoError(t, d.QueryRow(`SELECT MAX(id) FROM chat_messages WHERE conversation_id = ? AND role = 'user'`, conv).Scan(&second))
+	form := TurnForm{EditOf: second}
+	from, anchor, err := FormStart(ctx, d, conv, form, ptrTo("second, better"), 0)
+	require.NoError(t, err)
+	require.NotEqual(t, db.ChatPathNone, from, "the compose replays the first turn")
+
+	n, err := d.DeleteOrchestratorHistoryBefore(ctx, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	before, keys := convRows(t, d, conv), turnKeys(t, d, conv)
+	_, err = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor)).
+		BeginOrchestratorTurn(ctx, conv, ptrTo("second, better"), "t3", "claude", consoleAccess, 0, nil)
+	require.ErrorIs(t, err, ErrBranchMoved)
+	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
+	assert.Equal(t, keys, turnKeys(t, d, conv), "no turn key")
 }

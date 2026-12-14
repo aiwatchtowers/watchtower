@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 )
 
@@ -287,4 +288,63 @@ func TestOrchestratorQuery_EditRecordsItsOwnTurn(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, edit.OwnerMessageID, rec.OwnerMessageID)
 	assert.Equal(t, "phone", rec.Access.Origin)
+}
+
+// TestQueryCompose_WatchmanGoalRegenerateOfAnOlderBranch: a regenerate of a
+// reply on the active path that is not the chat's newest (the owner picked an
+// older branch back) hangs under that reply's own owner, never under the
+// newest reply's, as a Retry would (#3014 D4b, review F1).
+func TestQueryCompose_WatchmanGoalRegenerateOfAnOlderBranch(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	branchedGoalChat(t, e)
+	_, err := e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = 53 WHERE id = ?`, e.conv)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "old question", nil, ""), e.goalArgs("t1", "--regenerate", "53")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, int64(52), parentOf(t, e.d, started.AssistantMessageID), "a sibling of the replaced reply")
+	assert.NotContains(t, e.captured(t, "prompt.txt"), "new answer", "another branch is not replayed")
+}
+
+// TestQueryCompose_EditFilesPrecheckedBeforeTheTurn: an edit sends the edited
+// message's files again, so they are checked against the provider with the
+// new ones before anything is written: a PDF for codex refuses the edit
+// (attachment_unsupported), no row is written and the leaf stays (#3014
+// D4b, codex round 1).
+func TestQueryCompose_EditFilesPrecheckedBeforeTheTurn(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	e.useProvider(t, "codex", filesCodexStub(t, e.capture))
+	branchedGoalChat(t, e)
+	pdf, _ := e.pendingFile(t, "plan.pdf", chatstore.AttachmentKind{Class: "pdf", Mime: "application/pdf"}, onePagePDF)
+	_, err := e.d.Exec(`UPDATE chat_attachments SET message_id = 54 WHERE id = ?`, pdf)
+	require.NoError(t, err)
+	text := "edited"
+	evs := runQuery(t, query(t, text, ptr(text), ""), e.goalArgs("t1", "--edit", "54")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, chat.ReasonAttachmentUnsupported, ev.Reason)
+	assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
+	var leaf int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
+	assert.Equal(t, int64(55), leaf)
+}
+
+// TestQueryCompose_EditWithNothingToSendWritesNothing: an edit that blanks
+// the text of a message with no files, with no new files, is refused at the
+// compose with its own sentence; nothing is written and the leaf stays
+// (#3014 D4b, review F2).
+func TestQueryCompose_EditWithNothingToSendWritesNothing(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	branchedGoalChat(t, e)
+	evs := runQuery(t, query(t, "", ptr(" "), ""), e.goalArgs("t1", "--edit", "54")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, editEmptyMessage, ev.Message)
+	assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "refused at the compose: the provider never ran")
+	assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
+	var leaf int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
+	assert.Equal(t, int64(55), leaf)
 }

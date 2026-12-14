@@ -156,10 +156,14 @@ var composedAnchor db.ChatAnchor
 // the prompt; 0 (the leaf) for a new turn. An edit walks from the edited
 // message's parent and a regenerate from the replaced reply's owner
 // (chatstore.FormStart, #3014 D4b); their anchor is the edited or replaced
-// message's own, so the start refuses when it left the branch meanwhile.
+// message's own, so the start refuses when it left the branch meanwhile,
+// and the start gets the row they walked from back (composedFormFrom), so
+// it refuses when retention moved it.
 func composeFrom(ctx context.Context, d *db.DB, conv int64, ownerRow bool) (int64, db.ChatAnchor, error) {
 	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
-		return chatstore.FormStart(ctx, d, conv, form)
+		from, anchor, err := chatstore.FormStart(ctx, d, conv, form, aiQueryOwnerText, len(aiFlagAttachments))
+		composedFormFrom = from
+		return from, anchor, err
 	}
 	if ownerRow {
 		return 0, db.ChatAnchor{}, nil
@@ -167,6 +171,11 @@ func composeFrom(ctx context.Context, d *db.DB, conv int64, ownerRow bool) (int6
 	owner, err := chatstore.RetryOwner(ctx, d, conv, aiFlagExpectReply)
 	return owner, db.ChatAnchor{}, err
 }
+
+// composedFormFrom is the row an edit's or a regenerate's compose replayed
+// from (chatstore.FormStart); the start refuses when it changed
+// (chatstore.WithTurnForm). Zero until such a turn is composed.
+var composedFormFrom int64
 
 // composeTurnForm is --edit's or --regenerate's form; zero for a send or a
 // Retry.
@@ -342,7 +351,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
-	composedAnchor = db.ChatAnchor{}
+	composedAnchor, composedFormFrom = db.ChatAnchor{}, 0
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
@@ -414,6 +423,11 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Message: nothingToResendMessage}}
 	}
+	if errors.Is(err, chatstore.ErrEditEmpty) {
+		// Not retryable: the edit has nothing to send.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: editEmptyMessage}}
+	}
 	if errors.Is(err, chatstore.ErrBranchMoved) {
 		// A select or a clear moved the chat off the branch this turn's
 		// prompt was built from: its rows would hang off the old branch.
@@ -444,6 +458,10 @@ const attachmentGoneMessage = "A file of this message is no longer attached. Att
 // nothingToResendMessage answers a Retry of a message with no text whose
 // files are gone too.
 const nothingToResendMessage = "This message has no text and no files left to send again."
+
+// editEmptyMessage answers an edit with no text of a message with no files
+// and no new files.
+const editEmptyMessage = "An edit needs text or a file to send."
 
 // branchMovedMessage is branch_moved's sentence.
 const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."
