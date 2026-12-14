@@ -116,12 +116,22 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		// file: the file is then gone, not unsupported. So does a delete of
 		// the chat (its files go with it): not_found, as the start would
 		// answer.
-		if ok, gone := chatstore.New(database, db.ChatLeaseDesktop, "").ConversationAttachable(ctx, aiFlagConversation); gone == nil && !ok {
+		// A failed lookup decides nothing: its error is returned, never
+		// a refusal.
+		ok, lookupErr := chatstore.New(database, db.ChatLeaseDesktop, "").ConversationAttachable(ctx, aiFlagConversation)
+		if lookupErr != nil {
+			return fmt.Errorf("--attachment: rechecking the chat: %w", lookupErr)
+		}
+		if !ok {
 			return composeNotFound(chatstore.ErrConversationGone)
 		}
 		if len(aiFlagAttachments) > 0 {
-			if _, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments); errors.Is(again, chatstore.ErrAttachmentMissing) {
+			_, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments)
+			if errors.Is(again, chatstore.ErrAttachmentMissing) {
 				return composeNotFound(again)
+			}
+			if again != nil {
+				return fmt.Errorf("--attachment: rechecking the files: %w", again)
 			}
 		}
 		var refused *chat.AttachmentError

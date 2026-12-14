@@ -140,6 +140,11 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if len(attachmentIDs) > 0 && ownerText == nil {
 		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
 	}
+	// A repeated id is one file: sent once and bound once, so a replay, a
+	// Retry and a regenerate send what this turn sent. An edit's new ids
+	// never equal its inherited rows (a new id is a pending row, an
+	// inherited one is linked).
+	attachmentIDs = uniqueIDs(attachmentIDs)
 	files, err := pendingAttachmentsTx(tx, conv, attachmentIDs)
 	if err != nil {
 		return nil, err
@@ -536,6 +541,19 @@ func ownerAbove(rows []pathRow) int64 {
 		}
 	}
 	return 0
+}
+
+// uniqueIDs is ids without repeats, in first-seen order.
+func uniqueIDs(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // formTarget is where an edit's or a regenerate's new row goes: parent is

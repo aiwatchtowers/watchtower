@@ -392,6 +392,8 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D4b | an edit resends a file the provider cannot take (a PDF under codex) | `attachment_unsupported` at the precheck, nothing written, the leaf stays | `TestQueryCompose_EditFilesPrecheckedBeforeTheTurn` |
 | D4b | an edit adds a file to a message with files | sent in the precheck's order: the edited message's files, then the new ones | `TestEmbeddedTurn_EditSendsItsFilesInThePrecheckOrder` |
 | D4b | the chat is deleted between the precheck's read of an edit's resent files and their check | `not_found`, nothing written | `TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound` |
+| D4b | a turn names one file twice (`--attachment` repeated) | sent once and bound once; a replay reads back the sent set | `TestEmbeddedTurn_RepeatedAttachmentIsSentOnce` |
+| D4b | the precheck's chat recheck cannot read the database | its error is returned, no refusal | `TestPrecheckQueryFiles_FailedChatLookupIsAnError` |
 | D4b | console retention sweeps an older ancestor (not the edited message's parent) between compose and start | not detected; moot once the console goes (ask #2622) | — |
 | D4b | an edit blanks the text of a message with no files | refused at the compose ("An edit needs text or a file to send."), nothing written | `TestQueryCompose_EditWithNothingToSendWritesNothing`, `TestEmbeddedTurn_FormOffThePathWritesNothing` |
 | D4b | a file-only edit fails, then Retry with no text | the Retry resends the edit's files (rows of its own) | `TestEmbeddedTurn_FileOnlyEditKeepsItsFiles` |

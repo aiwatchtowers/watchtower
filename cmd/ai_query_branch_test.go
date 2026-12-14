@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -380,4 +381,31 @@ func TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound(t *testing.T) {
 	}
 	require.ErrorAs(t, precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{}), &refusal)
 	assert.Equal(t, chat.ReasonNotFound, refusal.event.Reason)
+}
+
+// TestPrecheckQueryFiles_FailedChatLookupIsAnError: the chat recheck after a
+// failed file check cannot read the database: its error is returned, never
+// attachment_unsupported or not_found (review-rules §9; #3014 D4b, codex
+// re-review 2).
+func TestPrecheckQueryFiles_FailedChatLookupIsAnError(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	branchedGoalChat(t, e)
+	img, _ := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	_, err := e.d.Exec(`UPDATE chat_attachments SET message_id = 54 WHERE id = ?`, img)
+	require.NoError(t, err)
+	saved, savedFiles, savedEdit, read := aiFlagConversation, aiFlagAttachments, aiFlagEdit, editedQueryFiles
+	t.Cleanup(func() {
+		aiFlagConversation, aiFlagAttachments, aiFlagEdit, editedQueryFiles = saved, savedFiles, savedEdit, read
+	})
+	aiFlagConversation, aiFlagAttachments, aiFlagEdit = e.conv, nil, 54
+	editedQueryFiles = func(ctx context.Context, d *db.DB, conv, id int64) ([]chat.Attachment, error) {
+		files, err := read(ctx, d, conv, id)
+		require.NoError(t, d.Close(), "the recheck's lookup then fails")
+		return files, err
+	}
+	err = precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{})
+	require.Error(t, err)
+	var refusal *composeRefusal
+	assert.False(t, errors.As(err, &refusal), "a failed lookup is no refusal: %v", err)
+	assert.Contains(t, err.Error(), "rechecking the chat")
 }

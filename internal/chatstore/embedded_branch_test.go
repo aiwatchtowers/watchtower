@@ -467,3 +467,49 @@ func TestEmbeddedTurn_EditSendsItsFilesInThePrecheckOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestEmbeddedTurn_RepeatedAttachmentIsSentOnce: an edit that names a new
+// file twice sends it once and binds it once, so the files a replay reads
+// back are the files the turn sent (#3014 D4b, codex re-review 2).
+func TestEmbeddedTurn_RepeatedAttachmentIsSentOnce(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range formChats(ctx) {
+		t.Run(name, func(t *testing.T) {
+			d, s, _ := newStore(t)
+			conv, _ := c.chat(t, d)
+			dir := t.TempDir()
+			text := AttachmentKind{"text", "text/plain"}
+			old, err := SaveAttachment(ctx, d, dir, conv, "old.txt", text, []byte("old"), 1)
+			require.NoError(t, err)
+			first := "first"
+			one, err := c.begin(s, conv, &first, "t1", []int64{old})
+			require.NoError(t, err)
+			require.NoError(t, one.Finalize("complete", nil))
+
+			added, err := SaveAttachment(ctx, d, dir, conv, "new.txt", text, []byte("new"), 2)
+			require.NoError(t, err)
+			form := TurnForm{EditOf: one.OwnerID}
+			from, anchor, err := FormStart(ctx, d, conv, form, ptrTo("first, better"), 2)
+			require.NoError(t, err)
+			edit, err := c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor)),
+				conv, ptrTo("first, better"), "t2", []int64{added, added})
+			require.NoError(t, err)
+			sent := map[string]int{}
+			for _, a := range edit.Attachments {
+				sent[a.Name]++
+			}
+			assert.Equal(t, map[string]int{"old.txt": 1, "new.txt": 1}, sent, "each file once")
+			bound := map[string]int{}
+			rows, err := d.Query(`SELECT name FROM chat_attachments WHERE message_id = ?`, edit.OwnerID)
+			require.NoError(t, err)
+			defer rows.Close()
+			for rows.Next() {
+				var n string
+				require.NoError(t, rows.Scan(&n))
+				bound[n]++
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, sent, bound, "a replay reads back what was sent")
+		})
+	}
+}
