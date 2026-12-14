@@ -21,15 +21,15 @@
 **Why locked:** The transcripts hold the owner's prompts, code and secrets; the analytics tables must be safe to back up, sync and show without carrying any of it.
 
 **Test guards:**
-- `internal/agentlog/claude_test.go::TestParseClaude_StoresNoText`
+- `internal/harness/claude/analytics_test.go::TestParseClaude_StoresNoText`
 - `internal/agentlog/codex_test.go::TestAgentlog01_CodexNoTranscriptText`
-- `internal/agentlog/claude_tools_test.go::TestParseClaude_ToolPairingOutcomesAndTargets`
-- `internal/agentlog/claude_tools_test.go::TestShellTarget_ContentSafe`
-- `internal/agentlog/claude_tools_test.go::TestParseClaude_RejectDecisionMarksDenied`
-- `internal/agentlog/claude_tools_test.go::TestShellTarget_FirstRealCommand`
-- `internal/agentlog/claude_tools_test.go::TestToolUses_AgentCallTargetAndBackground`
-- `internal/agentlog/claude_tools_test.go::TestToolResults_AgentIDAndAsync`
-- `internal/agentlog/claude_tools_test.go::TestToolTarget_WorkbenchTargetID`
+- `internal/harness/claude/analytics_tools_test.go::TestParseClaude_ToolPairingOutcomesAndTargets`
+- `internal/agentlog/tool_target_test.go::TestShellTarget_ContentSafe`
+- `internal/harness/claude/analytics_tools_test.go::TestParseClaude_RejectDecisionMarksDenied`
+- `internal/agentlog/tool_target_test.go::TestShellTarget_FirstRealCommand`
+- `internal/harness/claude/analytics_tools_test.go::TestToolUses_AgentCallTargetAndBackground`
+- `internal/harness/claude/analytics_tools_test.go::TestToolResults_AgentIDAndAsync`
+- `internal/agentlog/tool_target_test.go::TestToolTarget_WorkbenchTargetID`
 
 **History note (#709, parser v3):** the new stored shapes are counts and enum classes only: `result_bytes` (the result's length, or Bash's `persistedOutputSize`), `thinking_tokens`, compaction `pre_tokens`/`post_tokens` and `trigger` (`auto`/`manual`), the `error_class` enum (`exit_code`, `not_found`, `timeout`, `edit_no_match`, `edit_multi_match`, `stale_read`, `too_large`, `input_invalid`, `no_such_tool`, `unknown_agent`, `isolation_block`, `sleep_blocked`, `agent_limit`, `other` — derived from the result text in memory, the text dropped), the denial kind of a denied call (`automode-blocked`, `automode-unavailable`, `permission-rule`, `user-rejected`; any other value stored as `other`), an API error's HTTP status as digits, owner-interrupt turns (`trigger='interrupt'`, no text), `agent_log_context_parts` (fixed part names `instructions`, `skills`, `agents`, `mcp`, `deferred_tools`, `hooks`, `other`, `system`, `tools` with byte counts) and `agent_log_skill_listing` (skill names from the session's skill listing with byte counts). `TestParseClaude_StoresNoText`'s fixture now also carries SENTINEL strings in attachment `rendered` content, `api-request-shape` system/tools, compaction and compact-summary text, tool output, an API error and an interrupt turn; none reaches a column or the new tables.
 
@@ -46,14 +46,14 @@
 **Why locked:** Summing every transcript line overcounts output 2-3x, and fork and subagent copies double it again; the numbers would be silently wrong.
 
 **Test guards:**
-- `internal/agentlog/claude_test.go::TestParseClaude_StreamingChunksFoldIntoOneCall`
+- `internal/harness/claude/analytics_test.go::TestParseClaude_StreamingChunksFoldIntoOneCall`
 - `internal/agentlogdb/agent_log_test.go::TestApplyAgentLogBatch_ReplayOwnedByEarliestSession`
 - `internal/agentlogdb/agent_log_test.go::TestApplyAgentLogBatch_SubagentReplaySkipped`
 - `internal/agentlog/scan_test.go::TestScan_ForkReplayCountsOnceInEitherOrder`
 - `internal/agentlog/scan_test.go::TestScan_SubagentReplayOfParentSkipped`
 - `internal/agentlog/scan_test.go::TestScan_ConcurrentWritersCountOnce`
 - `internal/agentlog/scan_test.go::TestScan_ConcurrentScansBothSucceed`
-- `internal/agentlog/claude_test.go::TestParseClaude_UUIDLessRecordsKeepDistinctKeys`
+- `internal/harness/claude/analytics_test.go::TestParseClaude_UUIDLessRecordsKeepDistinctKeys`
 - `internal/agentlog/codex_test.go::TestAgentlog02_CodexForkedRolloutCountsOnce`
 - `internal/agentlog/codex_test.go::TestAgentlog02_CodexRestampedForkCountsOnceAndKeepsTiming`
 - `internal/agentlog/codex_test.go::TestAgentlog02_CodexResultOnlyInForkFillsPendingRow`

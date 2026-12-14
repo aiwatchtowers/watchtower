@@ -1,4 +1,4 @@
-package agentlog
+package claude
 
 import (
 	"encoding/json"
@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlog"
 )
 
 func line(t *testing.T, m map[string]any) string {
@@ -29,7 +31,7 @@ func assistant(sid, uuid, msgID, req string, out int64, content ...map[string]an
 				"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 20, "ephemeral_1h_input_tokens": 30}}}}
 }
 
-func parse(t *testing.T, s string, o ParseOptions) *ParseResult {
+func parse(t *testing.T, s string, o agentlog.ParseOptions) *agentlog.ParseResult {
 	t.Helper()
 	if o.Path == "" {
 		o.Path = "/h/.claude/projects/-w/s1.jsonl"
@@ -37,14 +39,14 @@ func parse(t *testing.T, s string, o ParseOptions) *ParseResult {
 	if o.Folder == "" {
 		o.Folder = "/w"
 	}
-	r, err := ParseClaude(strings.NewReader(s), 0, o)
+	r, err := parseAnalytics(strings.NewReader(s), 0, o)
 	require.NoError(t, err)
 	return r
 }
 
 func TestParseClaude_StreamingChunksFoldIntoOneCall(t *testing.T) {
 	s := line(t, assistant("s1", "u1", "m1", "r1", 5)) + line(t, assistant("s1", "u2", "m1", "r1", 42))
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	var calls []string
 	for _, e := range r.Events {
 		if e.Kind == "api_call" {
@@ -52,7 +54,7 @@ func TestParseClaude_StreamingChunksFoldIntoOneCall(t *testing.T) {
 			assert.Equal(t, int64(42), e.OutputTokens)
 			assert.Equal(t, int64(20), e.CacheWrite5mTokens)
 			assert.Equal(t, int64(30), e.CacheWrite1hTokens)
-			assert.Equal(t, PriceVersion, e.PriceVersion)
+			assert.Equal(t, agentlog.PriceVersion, e.PriceVersion)
 			assert.False(t, e.CostEstimated)
 		}
 	}
@@ -63,7 +65,7 @@ func TestParseClaude_SessionMetaHomeIsFirstCWD(t *testing.T) {
 	a := assistant("s1", "u1", "m1", "r1", 5)
 	b := assistant("s1", "u2", "m2", "r2", 5)
 	b["cwd"], b["timestamp"] = "/elsewhere", "2026-10-01T11:00:00.000Z"
-	r := parse(t, line(t, a)+line(t, b), ParseOptions{})
+	r := parse(t, line(t, a)+line(t, b), agentlog.ParseOptions{})
 	s := r.Sessions["s1"]
 	require.NotNil(t, s)
 	assert.Equal(t, "/w/app", s.HomeCWD)
@@ -75,7 +77,7 @@ func TestParseClaude_SessionMetaHomeIsFirstCWD(t *testing.T) {
 func TestParseClaude_PartialLastLineNotConsumed(t *testing.T) {
 	full := line(t, assistant("s1", "u1", "m1", "r1", 5))
 	half := `{"type":"assistant","sessionId":"s1"`
-	r := parse(t, full+half, ParseOptions{})
+	r := parse(t, full+half, agentlog.ParseOptions{})
 	assert.Equal(t, int64(len(full)), r.Consumed)
 	assert.Len(t, r.Events, 1)
 }
@@ -84,7 +86,7 @@ func TestParseClaude_UnknownTypesCountedSyntheticSkipped(t *testing.T) {
 	syn := assistant("s1", "u9", "m9", "r9", 5)
 	syn["message"].(map[string]any)["model"] = "<synthetic>"
 	s := line(t, map[string]any{"type": "brand-new-record", "sessionId": "s1"}) + line(t, syn) + "not json\n"
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	assert.Equal(t, 1, r.Unknown["brand-new-record"])
 	assert.Equal(t, 1, r.Unknown["<invalid>"])
 	assert.Empty(t, r.Events)
@@ -100,7 +102,7 @@ func TestParseClaude_OwnerTurnCompactionAPIErrorPRLinkCost(t *testing.T) {
 			"message": map[string]any{"model": "<synthetic>", "content": []any{}}}) +
 		line(t, map[string]any{"type": "pr-link", "sessionId": "s1", "prUrl": "https://example.com/acme/app/pull/7", "prNumber": 7, "timestamp": "2026-10-01T10:03:00Z"}) +
 		line(t, map[string]any{"type": "cost-state", "sessionId": "s1", "totalCostUSD": 1.5})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	kinds := map[string]int{}
 	for _, e := range r.Events {
 		kinds[e.Kind]++
@@ -136,7 +138,7 @@ func TestParseClaude_StoresNoText(t *testing.T) {
 			"message": map[string]any{"model": "<synthetic>", "content": []map[string]any{{"type": "text", "text": "SENTINEL-API-ERROR"}}}}) +
 		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "i1", "message": map[string]any{"role": "user",
 			"content": "[Request interrupted by user] SENTINEL-INTERRUPT"}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	require.Equal(t, int64(len("SENTINEL-CLAUDE-MD")), partsOf(r)["s1//instructions"], "the rendered text was measured")
 	require.NotEmpty(t, r.SkillListing)
 	b, err := json.Marshal(r)
@@ -148,7 +150,7 @@ func TestParseClaude_SessionlessRecordProducesNothing(t *testing.T) {
 	a := assistant("", "u1", "m1", "r1", 5)
 	delete(a, "sessionId")
 	s := line(t, a) + line(t, map[string]any{"type": "user", "uuid": "o1", "message": map[string]any{"role": "user", "content": "hi"}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	assert.Empty(t, r.Events)
 	assert.Empty(t, r.Sessions)
 	assert.Equal(t, 2, r.Unknown["<no-session>"])
@@ -160,7 +162,7 @@ func TestParseClaude_UUIDLessRecordsKeepDistinctKeys(t *testing.T) {
 	}
 	compact := line(t, map[string]any{"type": "system", "subtype": "compact_boundary", "sessionId": "s1"})
 	s := owner("one") + owner("two") + compact + compact
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	keys := map[string]bool{}
 	for _, e := range r.Events {
 		keys[e.Key] = true
@@ -189,7 +191,7 @@ func TestParseClaude_OwnerTurnTriggers(t *testing.T) {
 	for i, c := range cases {
 		s := line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "o1", "timestamp": "2026-10-01T09:59:00Z", "cwd": "/w",
 			"message": map[string]any{"role": "user", "content": c.content}})
-		r := parse(t, s, ParseOptions{})
+		r := parse(t, s, agentlog.ParseOptions{})
 		var got []string
 		for _, e := range r.Events {
 			if e.Kind == "owner_turn" {
@@ -229,7 +231,7 @@ func jsonLen(t *testing.T, v any) int64 {
 	return int64(len(b))
 }
 
-func partsOf(r *ParseResult) map[string]int64 {
+func partsOf(r *agentlog.ParseResult) map[string]int64 {
 	got := map[string]int64{}
 	for _, p := range r.ContextParts {
 		got[p.SessionUUID+"/"+p.AgentID+"/"+p.Part] = p.Bytes
@@ -242,7 +244,7 @@ func TestParseClaude_CompactionMeta(t *testing.T) {
 		"timestamp": "2026-10-01T10:01:00Z", "content": "Conversation compacted",
 		"compactMetadata": map[string]any{"trigger": "auto", "preTokens": 167000, "postTokens": 12000, "durationMs": 9000}}) +
 		line(t, map[string]any{"type": "system", "subtype": "compact_boundary", "sessionId": "s1", "uuid": "c2"})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	require.Len(t, r.Events, 2)
 	e := r.Events[0]
 	assert.Equal(t, "compaction", e.Kind)
@@ -260,7 +262,7 @@ func TestParseClaude_InterruptIsOwnerTurn(t *testing.T) {
 		"message": map[string]any{"role": "user", "content": "[Request interrupted by user]"}}) +
 		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "i2", "timestamp": "2026-10-01T09:59:01Z",
 			"message": map[string]any{"role": "user", "content": []map[string]any{{"type": "text", "text": "[Request interrupted by user for tool use]"}}}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	var got []string
 	for _, e := range r.Events {
 		got = append(got, e.Key+"/"+e.Kind+"/"+e.Trigger)
@@ -284,22 +286,22 @@ func TestParseClaude_ContextPartsBeforeFirstCall(t *testing.T) {
 		shapeLine(t, "s1", system, tools)
 	after := attachLine(t, "s1", "instructions", nil, "LATER-LATER-LATER") + shapeLine(t, "s1", system, append(tools, map[string]any{"name": "X"}))
 	s := before + line(t, assistant("s1", "u1", "m1", "r1", 5)) + after + line(t, assistant("s1", "u2", "m2", "r2", 5))
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	assert.Equal(t, map[string]int64{"s1//instructions": 15, "s1//skills": 6, "s1//agents": 3, "s1//mcp": 2,
 		"s1//deferred_tools": 5, "s1//hooks": 3, "s1//other": 3,
 		"s1//system": jsonLen(t, system), "s1//tools": jsonLen(t, tools)}, partsOf(r))
 
 	sub := parse(t, attachLine(t, "s1", "instructions", nil, "1234")+line(t, assistant("s1", "u1", "m9", "r9", 5)),
-		ParseOptions{Path: "/h/.claude/projects/-w/s1/subagents/agent-a1.jsonl", Subagent: true, AgentID: "a1"})
+		agentlog.ParseOptions{Path: "/h/.claude/projects/-w/s1/subagents/agent-a1.jsonl", Subagent: true, AgentID: "a1"})
 	assert.Equal(t, map[string]int64{"s1/a1/instructions": 4}, partsOf(sub))
 
 	// A lane whose first call is not in the read stores what it has so far.
 	assert.Equal(t, map[string]int64{"s1//instructions": 15, "s1//skills": 6, "s1//agents": 3, "s1//mcp": 2,
 		"s1//deferred_tools": 5, "s1//hooks": 3, "s1//other": 3,
-		"s1//system": jsonLen(t, system), "s1//tools": jsonLen(t, tools)}, partsOf(parse(t, before, ParseOptions{})))
+		"s1//system": jsonLen(t, system), "s1//tools": jsonLen(t, tools)}, partsOf(parse(t, before, agentlog.ParseOptions{})))
 
 	// An incremental read without LaneBaseline tracks nothing.
-	inc, err := ParseClaude(strings.NewReader(before), 100, ParseOptions{Path: "/h/.claude/projects/-w/s1.jsonl", Folder: "/w"})
+	inc, err := parseAnalytics(strings.NewReader(before), 100, agentlog.ParseOptions{Path: "/h/.claude/projects/-w/s1.jsonl", Folder: "/w"})
 	require.NoError(t, err)
 	assert.Empty(t, inc.ContextParts)
 }
@@ -309,7 +311,7 @@ func TestParseClaude_ContextPartsBeforeFirstCall(t *testing.T) {
 // earlier read stored.
 func TestParseClaude_ContextPartsContinueIncremental(t *testing.T) {
 	asked := map[string]int{}
-	o := ParseOptions{Path: "/h/.claude/projects/-w/s1.jsonl", Folder: "/w",
+	o := agentlog.ParseOptions{Path: "/h/.claude/projects/-w/s1.jsonl", Folder: "/w",
 		LaneBaseline: func(sid string) (bool, map[string]int64, error) {
 			asked[sid]++
 			if sid == "done" {
@@ -324,7 +326,7 @@ func TestParseClaude_ContextPartsContinueIncremental(t *testing.T) {
 		attachLine(t, "s1", "instructions", nil, "AFTER-THE-FIRST-CALL") +
 		attachLine(t, "s1", "hook_success", nil, "hh") +
 		line(t, assistant("s1", "u2", "m2", "r2", 5))
-	r, err := ParseClaude(strings.NewReader(s), 500, o)
+	r, err := parseAnalytics(strings.NewReader(s), 500, o)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"s1//instructions": 15, "s1//skills": 4,
 		"s1//system": jsonLen(t, []map[string]any{{"type": "text", "text": "sys"}}), "s1//tools": int64(len("null"))}, partsOf(r))
@@ -332,14 +334,14 @@ func TestParseClaude_ContextPartsContinueIncremental(t *testing.T) {
 
 	// A lane whose first record in the read is its API call needs no lookup.
 	asked = map[string]int{}
-	r, err = ParseClaude(strings.NewReader(line(t, assistant("s2", "u3", "m3", "r3", 5))+attachLine(t, "s2", "instructions", nil, "x")), 500, o)
+	r, err = parseAnalytics(strings.NewReader(line(t, assistant("s2", "u3", "m3", "r3", 5))+attachLine(t, "s2", "instructions", nil, "x")), 500, o)
 	require.NoError(t, err)
 	assert.Empty(t, r.ContextParts)
 	assert.Empty(t, asked)
 
 	// A failed lookup fails the parse: the file is retried next scan.
 	o.LaneBaseline = func(string) (bool, map[string]int64, error) { return false, nil, errors.New("db busy") }
-	_, err = ParseClaude(strings.NewReader(attachLine(t, "s1", "instructions", nil, "x")), 500, o)
+	_, err = parseAnalytics(strings.NewReader(attachLine(t, "s1", "instructions", nil, "x")), 500, o)
 	require.ErrorContains(t, err, "db busy")
 }
 
@@ -347,7 +349,7 @@ func TestParseClaude_SkillListingRows(t *testing.T) {
 	s := attachLine(t, "s1", "skill_listing", map[string]any{"names": []string{"review", "pdf", "brainstorming"}}, "0123456789", "0") +
 		line(t, assistant("s1", "u1", "m1", "r1", 5)) +
 		attachLine(t, "s1", "skill_listing", map[string]any{"names": []string{"late"}}, "1234")
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	got := map[string]int64{}
 	for _, k := range r.SkillListing {
 		assert.Equal(t, "s1", k.SessionUUID)
@@ -361,7 +363,7 @@ func TestParseClaude_APIErrorStatus(t *testing.T) {
 		"timestamp": "2026-10-01T10:02:00Z", "message": map[string]any{"model": "<synthetic>", "content": []any{}}}) +
 		line(t, map[string]any{"type": "assistant", "isApiErrorMessage": true, "sessionId": "s1", "uuid": "e2",
 			"timestamp": "2026-10-01T10:02:01Z", "message": map[string]any{"model": "<synthetic>", "content": []any{}}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	require.Len(t, r.Events, 2)
 	assert.Equal(t, "api_error", r.Events[0].Kind)
 	assert.Equal(t, "429", r.Events[0].ErrorClass)

@@ -438,6 +438,10 @@ func ownsSession(st store, tf TranscriptFile, owned map[string]bool, folders []s
 // wait behind a whole transcript.
 var batchRows = 1000
 
+// transcriptAgent is the agent id of tf's rows and of the module that reads
+// it: the discoverer leaves it empty for a Claude transcript.
+func transcriptAgent(tf TranscriptFile) string { return cmp.Or(tf.Agent, AgentClaude) }
+
 // scanFile reads tf from its stored offset in slices of batchRows, commits
 // each slice, and stops between slices when stop says the scan is out of
 // time (res.Incomplete; the next scan resumes from the last committed slice).
@@ -475,9 +479,9 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 		if _, err := fh.Seek(start, io.SeekStart); err != nil {
 			return err
 		}
-		pr, err := ParseClaude(fh, start, o)
+		pr, err := parseTranscript(transcriptAgent(tf), fh, start, o)
 		if err != nil {
-			return err
+			return fmt.Errorf("reading %s: %w", tf.Path, err)
 		}
 		o.KnownSkills = pr.Skills // the next slice starts where this one ended
 		if pr.PriorLoaded {
@@ -508,7 +512,7 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 // agentlog.db's write transaction. Its errors are bare: the caller names the
 // file (a Claude transcript) or the session (a codex rollout, FILES-01).
 func storeSlice(st store, tf TranscriptFile, wb *db.Workbench, pr *ParseResult, start, expect int64) (int64, bool, error) {
-	f := agentlogdb.AgentLogFile{Path: tf.Path, Agent: cmp.Or(tf.Agent, AgentClaude), Size: tf.Size, MTime: tf.MTime,
+	f := agentlogdb.AgentLogFile{Path: tf.Path, Agent: transcriptAgent(tf), Size: tf.Size, MTime: tf.MTime,
 		ReadOffset: start + pr.Consumed, ParserVersion: parserVersionFor(tf.Agent)}
 	if pr.More {
 		// Not the whole file yet: no mtime, so a stop here never reads as "unchanged".

@@ -358,14 +358,6 @@ internal/agentlog/claude.go | ident CodexParserVersion | 2
 internal/agentlog/claude.go | ident CodexPriorModel | 1
 internal/agentlog/claude.go | ident CodexSpawns | 1
 internal/agentlog/claude.go | ident CodexUsageMismatch | 1
-internal/agentlog/claude.go | ident ParseClaude | 1
-internal/agentlog/claude.go | ident claudeMessage | 2
-internal/agentlog/claude.go | ident claudeParser | 16
-internal/agentlog/claude.go | ident claudeRecord | 9
-internal/agentlog/claude.go | ident claudeUsage | 2
-internal/agentlog/claude.go | literal "claude" | 1
-internal/agentlog/claude_tools.go | ident claudeParser | 3
-internal/agentlog/claude_tools.go | ident claudeRecord | 3
 internal/agentlog/discover.go | ident DefaultCodexHome | 1
 internal/agentlog/pricing.go | ident AgentCodex | 1
 internal/agentlog/pricing.go | ident CodexCost | 1
@@ -398,7 +390,6 @@ internal/agentlog/scan.go | ident CodexTerminalSessionIDs | 1
 internal/agentlog/scan.go | ident CodexUsageMismatch | 3
 internal/agentlog/scan.go | ident DefaultClaudeDir | 2
 internal/agentlog/scan.go | ident DefaultCodexHome | 1
-internal/agentlog/scan.go | ident ParseClaude | 1
 internal/agentlog/scan.go | ident ParseCodex | 1
 internal/agentlog/scan.go | ident WorkbenchCodexSessions | 1
 internal/agentlog/scan.go | ident codex | 2
