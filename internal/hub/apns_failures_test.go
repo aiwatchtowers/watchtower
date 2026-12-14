@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/hub/state"
@@ -122,23 +123,43 @@ func TestPushFailureReadAtStart(t *testing.T) {
 }
 
 // TestPushFailureFollowsTheControl: a refusal that appears and is cleared at
-// the relay follows through PUSH_HEALTH_CHANGED.
+// the relay follows through PUSH_HEALTH_CHANGED (the relay transport re-reads
+// the account state on it). The periodic read is out of reach — the link
+// upkeep's backstop is an hour (no relay-only rules, so no PayingWatch) — and
+// each wait starts once the hub is idle and is bounded well inside it, so only
+// the control's re-read can bring the change.
 func TestPushFailureFollowsTheControl(t *testing.T) {
 	bubble(t, func(t *testing.T) {
-		r := startOnRelay(t, false)
+		r := startOnRelay(t, false, func(o *Options) { o.linkEvery = time.Hour })
 		l := r.link()
 		dev := r.device(t)
 		r.admit(l)
+		synctest.Wait() // the admission's own account reads are done
 		r.srv.SetPushFailure(dev.RelayDeviceID, "BadTopic", failAt.UnixMilli())
 		r.srv.NotifyPushHealth(dev.RelayDeviceID)
-		eventually(t, "the failure in the status", func() bool { return r.rec.last().ApnsFailures[dev.ID].Reason == "BadTopic" })
+		withinControl(t, "the failure in the status", func() bool { return r.rec.last().ApnsFailures[dev.ID].Reason == "BadTopic" })
+		synctest.Wait()
 		r.srv.SetPushFailure(dev.RelayDeviceID, "", 0)
 		r.srv.NotifyPushHealth(dev.RelayDeviceID)
-		eventually(t, "the failure cleared", func() bool {
+		withinControl(t, "the failure cleared", func() bool {
 			m := r.rec.last().ApnsFailures
 			return m != nil && len(m) == 0
 		})
 	})
+}
+
+// withinControl is eventually bounded to a minute of the bubble's clock: far
+// less than the hour of TestPushFailureFollowsTheControl's link backstop, so
+// a cond that holds only after a periodic account read fails here.
+func withinControl(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for %s: not within a minute, so only a periodic read would bring it", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // TestPushFailureNullWhileARestartedRuntimeReads (F3): a restart of the
