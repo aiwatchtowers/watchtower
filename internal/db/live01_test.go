@@ -207,10 +207,11 @@ var displayOnlyReadersAt = map[string]string{
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack
 	// connectors (main surface only).
-	"chatstore/embedded.go:beginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply, linked into a Watchman chat's tree (LinkChatRowTx)",
-	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
-	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
-	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
+	"chatstore/embedded.go:beginEmbedded":   "an existence probe of the conversation, then inserts the turn's owner row and empty reply, linked into a Watchman chat's tree (LinkChatRowTx)",
+	"chatstore/embedded.go:writeOwnerRowTx": "inserts the turn's owner row (beginEmbedded's split), linked into a Watchman chat's tree, with its files; reads an edited message's file rows, no text",
+	"chatstore/embedded.go:Apply":           "writes the turn's own reply text and steps",
+	"chatstore/embedded.go:saveActual":      "routing columns of the turn's own reply",
+	"chatstore/embedded.go:Finalize":        "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
 	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
 	// redesign "Phone Tune over the hub"): the same process, its own turn.
 	"chatstore/embedded.go:NewestEmbeddedReply":          "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
@@ -228,10 +229,10 @@ var displayOnlyReadersAt = map[string]string{
 	// kinds and its tune_feed record.
 	"hub/actions/handlers/tune.go:tuneChatFolder":   "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
 	"hub/actions/handlers/tune.go:newestTuneChat":   "reads the id of the newest Tune chat (tune_start's reuse); no text",
-	"hub/actions/handlers/tune.go:tuneTurnOwner":    "an existence probe of a turn id's owner row (tune_turn's resend and start lookups); reads the id, no text",
+	"hub/actions/handlers/tune.go:tuneTurnOwner":    "an existence probe of a turn id's first row (tune_turn's resend and start lookups); reads its id and role (a Watchman regenerate's reply then finds its owner through chatstore.ReplyOwner's path read), no text",
 	"chatengine/tune_feed.go:tuneWindowTx":          "reads the ids of a Tune chat's newest messages for the phone's Tune sheet (display only); no text",
 	"chatengine/tune_feed.go:goalPathNodesTx":       "reads the ids and parent ids of a Watchman goal chat's newest active-path rows for the phone's sheet (display only, #3014 D6b); no text",
-	"chatengine/tune_feed.go:goalWindowTx":          "reads the ids and parent ids of a Watchman goal chat's active path and their siblings for the phone's sheet (display only, #3014 D6b); no text",
+	"chatengine/tune_feed.go:goalSiblingsTx":        "reads the ids and parent ids of the children of a Watchman goal chat's active-path parents (and its roots), one read for the phone sheet's branch arrows (display only, #3014 D6b); no text",
 	"hub/actions/handlers/tune.go:tuneFormPrecheck": "a phone regenerate of a Watchman goal chat reads its owner row's text as that same chat's turn prompt (the child's own Retry check requires it, #3014 D8b); feeds no lasting store, and a goal chat mounts no Slack connector",
 	"chatengine/tune_feed.go:tuneProposalsTx":       "maps a Tune chat's proposals to the reply ids of their turns for the phone's Tune sheet (display only); reads ids, no text. A Tune chat mounts no Slack connector",
 	// The phone's chat actions (iPhone chat §4.5): conversation rows the

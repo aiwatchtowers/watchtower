@@ -62,9 +62,20 @@ const (
 	tuneModeParamsMessage     = "tune_turn's mode is send, edit or regenerate; an edit or a regenerate needs a message_id and a conversation_id, a regenerate takes no files"
 	tuneModeChatMessage       = "Only a Watchman chat edits or regenerates its messages"
 	// tuneFormStaleMessage answers an edit or a regenerate whose message
-	// left the chat's branch (another device's turn, a select).
-	tuneFormStaleMessage = "This chat changed on your Mac, so this no longer applies — check the chat and try again"
+	// left the chat's branch (another device's turn, a select, this
+	// phone's own).
+	tuneFormStaleMessage = "This chat changed meanwhile, so this no longer applies — check the chat and try again"
+	// tuneNoOwnerMessage answers a regenerate of a reply with no message of
+	// the owner's above it (chatstore.ErrNoOwner).
+	tuneNoOwnerMessage = "This reply answers no message of yours, so it cannot be regenerated"
+	// tuneOwnerGoneMessage answers a resend of a regenerate whose owner
+	// message is gone since (errTuneOwnerGone).
+	tuneOwnerGoneMessage = "The message this reply answered is no longer in the chat"
 )
+
+// errTuneOwnerGone: a regenerate's turn is found by its reply, but no owner
+// message is above that reply any more; never answered as owner 0.
+var errTuneOwnerGone = errors.New("hub tune: the turn's owner message is gone")
 
 // The hub's own Tune turn ids: hub-<client_key>.
 const tuneTurnPrefix = "hub-"
@@ -599,6 +610,9 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 // written its turn).
 func (h *Handlers) tuneTurnFound(ctx context.Context, conv int64, ctxType, turnID string, already, spawned bool) (actions.Outcome, bool) {
 	owner, ok, err := tuneTurnOwner(ctx, h.d.DB, conv, ctxType, turnID)
+	if errors.Is(err, errTuneOwnerGone) {
+		return failed(reasonNotFound, tuneOwnerGoneMessage), true
+	}
 	if err != nil {
 		log.Printf("hub tune: looking up a turn of chat %d failed (%s)", conv, errClass(err))
 		if spawned {
@@ -721,23 +735,35 @@ func newestTuneChat(ctx context.Context, d *db.DB) (int64, bool, error) {
 }
 
 // tuneTurnOwner is the owner row of turn turnID in conv; ok is false when
-// none was committed. A regenerate writes no owner row, only its reply with
-// the turn id (#3014 D8b): its owner is the reply's parent. The turn's
-// first row decides, since a send writes its owner row before its reply.
+// none was committed. A Watchman goal chat's regenerate writes no owner
+// row, only its reply with the turn id (#3014 D8b): its owner is the
+// nearest owner row above that reply (chatstore.ReplyOwner — the parent,
+// or further up under a legacy Retry's reply), errTuneOwnerGone when none
+// is left. The turn's first row decides, since a send writes its owner
+// row before its reply; other chats match owner rows only, as before.
 // An orchestrator chat's turn is also found by its key (orchestrator_turns),
 // which a Clear keeps: a resend after a Clear answers the first turn
 // instead of running it again.
 func tuneTurnOwner(ctx context.Context, d *db.DB, conv int64, ctxType, turnID string) (int64, bool, error) {
+	q := `SELECT id, role FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user' ORDER BY id LIMIT 1`
+	if ctxType == db.WatchmanGoalContextType {
+		q = `SELECT id, role FROM chat_messages WHERE conversation_id = ? AND turn_id = ? ORDER BY id LIMIT 1`
+	}
 	var id int64
 	var role string
-	var parent sql.NullInt64
-	err := d.QueryRowContext(ctx, `SELECT id, role, parent_id FROM chat_messages WHERE conversation_id = ? AND turn_id = ?
-		ORDER BY id LIMIT 1`, conv, turnID).Scan(&id, &role, &parent)
+	err := d.QueryRowContext(ctx, q, conv, turnID).Scan(&id, &role)
 	switch {
 	case err == nil && role == "user":
 		return id, true, nil
 	case err == nil:
-		return parent.Int64, true, nil
+		owner, err := chatstore.ReplyOwner(ctx, d, conv, id)
+		switch {
+		case err != nil:
+			return 0, false, err
+		case owner == 0:
+			return 0, true, errTuneOwnerGone
+		}
+		return owner, true, nil
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, false, err
 	case ctxType != db.OrchestratorContextType:
@@ -823,6 +849,8 @@ func (h *Handlers) tuneFormPrecheck(ctx context.Context, conv int64, mode string
 	switch {
 	case errors.Is(err, chatstore.ErrConversationGone):
 		return refuse(reasonNotFound, chatGoneMessage)
+	case errors.Is(err, chatstore.ErrNoOwner):
+		return refuse(reasonInvalidParams, tuneNoOwnerMessage)
 	case errors.Is(err, chatstore.ErrNotOnBranch):
 		return refuse(reasonConflict, tuneFormStaleMessage)
 	case errors.Is(err, chatstore.ErrEditEmpty):

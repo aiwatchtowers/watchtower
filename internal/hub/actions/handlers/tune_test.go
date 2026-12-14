@@ -1058,7 +1058,63 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 			t.Errorf("%s: %+v", reason, out)
 		}
 	}
+	// A plain send whose child finds a select landed since its compose
+	// (D3b) is a conflict too.
+	c.tune.start = func(TuneTurn) (TuneStart, error) {
+		return TuneStart{Errored: true, Reason: chat.ReasonBranchMoved}, nil
+	}
+	if out := run(map[string]any{"conversation_id": conv, "text": "hi"}); out.Reason != reasonConflict || out.Message != tuneFormStaleMessage {
+		t.Errorf("a send's branch_moved: %+v", out)
+	}
+	// A regenerate of a reply with no owner message above it says so.
+	bare := c.goalChat()
+	lone := c.row(bare, "assistant", "hello", 0, "t9")
+	if out := run(map[string]any{"conversation_id": bare, "mode": "regenerate", "message_id": lone}); out.Reason != reasonInvalidParams || out.Message != tuneNoOwnerMessage {
+		t.Errorf("a reply with no owner: %+v", out)
+	}
 	if got := c.leaf(conv); got != reply {
 		t.Fatalf("leaf %d", got)
+	}
+}
+
+// TestTuneTurn_RegenerateOfALegacyRetryReply: a legacy Retry left a reply
+// under the previous reply. Its regenerate answers the owner message above
+// both, the first time and on a resend (found by the reply row, whose
+// parent is the older reply, not the owner).
+func TestTuneTurn_RegenerateOfALegacyRetryReply(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.goalChat()
+	owner := c.row(conv, "user", "the question", 0, "t1")
+	first := c.row(conv, "assistant", "a", owner, "t1")
+	retried := c.row(conv, "assistant", "b", first, "t2")
+	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
+		if tt.Text != "the question" || tt.MessageID != retried {
+			t.Errorf("turn %+v", tt)
+		}
+		c.row(conv, "assistant", "", first, tt.TurnID) // the retried reply's sibling
+		return TuneStart{Started: true}, nil
+	}
+	params := map[string]any{"conversation_id": conv, "client_key": "K1", "mode": "regenerate", "message_id": retried}
+	if out := c.runTune("tune_turn", params); resultInt(t, out, "owner_message_id") != owner {
+		t.Fatalf("first: %+v", out)
+	}
+	if out := c.runTune("tune_turn", params); out.Result["already"] != true || resultInt(t, out, "owner_message_id") != owner {
+		t.Fatalf("resend: %+v", out)
+	}
+}
+
+// TestTuneTurn_RegenerateResendWithItsOwnerGone: a resend finds the turn by
+// its reply, but the owner message above it is gone (retention, a hand
+// edit): it is refused, never answered as owner 0.
+func TestTuneTurn_RegenerateResendWithItsOwnerGone(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.goalChat()
+	reply := c.row(conv, "assistant", "a", 0, "hub-K1")
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "client_key": "K1", "mode": "regenerate", "message_id": reply})
+	if out.Status == wire.StatusApplied || out.Reason != reasonNotFound || out.Message != tuneOwnerGoneMessage {
+		t.Fatalf("%+v", out)
+	}
+	if c.tune.startCount() != 0 {
+		t.Fatal("a found turn ran again")
 	}
 }

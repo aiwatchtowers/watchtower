@@ -34,6 +34,11 @@ type TuneProposal struct {
 type TuneFeed struct {
 	Feed      Feed
 	Proposals []TuneProposal
+	// Branches says this tower handles the chat as a tree: tune_turn's
+	// edit/regenerate modes and tune_branch_select (#3014 D6b). Only a
+	// Watchman goal chat sets it. An older tower already sent siblings
+	// {1,1} on every row, so siblings alone cannot tell the phone.
+	Branches bool
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -59,7 +64,7 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		}
 		window := tuneWindowTx
 		if contextType == db.WatchmanGoalContextType {
-			window = goalWindowTx
+			window, out.Branches = goalWindowTx, true
 		}
 		path, more, err := window(ctx, tx, conv)
 		if err != nil {
@@ -140,18 +145,17 @@ func goalWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool
 		b.nodes = b.nodes[:PageSize]
 	}
 	slices.Reverse(b.nodes)
+	byParent, err := goalSiblingsTx(ctx, tx, conv, b.nodes, p)
+	if err != nil {
+		return chatBranch{}, false, err
+	}
 	for _, n := range b.nodes {
 		sibs := []int64{n.id}
 		switch {
 		case n.parent.Valid:
-			sibs, err = goalSiblingsTx(ctx, tx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND parent_id = ? ORDER BY id`, conv, n.parent.Int64)
+			sibs = byParent[n.parent.Int64]
 		case !p.Unlinked(n.id):
-			var roots []int64
-			roots, err = goalSiblingsTx(ctx, tx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND parent_id IS NULL ORDER BY id`, conv)
-			sibs = slices.DeleteFunc(roots, p.Unlinked)
-		}
-		if err != nil {
-			return chatBranch{}, false, err
+			sibs = byParent[0]
 		}
 		if !slices.Contains(sibs, n.id) {
 			sibs = []int64{n.id}
@@ -190,20 +194,52 @@ func goalPathNodesTx(ctx context.Context, tx *sql.Tx, conv int64, p db.ChatPath)
 	return nodes, nil
 }
 
-// goalSiblingsTx reads the ids query answers.
-func goalSiblingsTx(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
+// goalSiblingsTx is the children of every parent the path nodes name, by
+// parent id, in id order, in one read; key 0 holds the chat's roots outside
+// p's unlinked tail, read only when a node on the path is such a root.
+func goalSiblingsTx(ctx context.Context, tx *sql.Tx, conv int64, nodes []chatNode, p db.ChatPath) (map[int64][]int64, error) {
+	var parents []int64
+	roots := false
+	for _, n := range nodes {
+		switch {
+		case n.parent.Valid:
+			if !slices.Contains(parents, n.parent.Int64) {
+				parents = append(parents, n.parent.Int64)
+			}
+		case !p.Unlinked(n.id):
+			roots = true
+		}
+	}
+	out := map[int64][]int64{}
+	if len(parents) == 0 && !roots {
+		return out, nil
+	}
+	cond, args := "0", []any{conv}
+	if len(parents) > 0 {
+		var in string
+		in, args = inList(parents)
+		args = append([]any{conv}, args...)
+		cond = "parent_id IN (" + in + ")"
+	}
+	if roots {
+		cond += " OR parent_id IS NULL"
+	}
+	//nolint:gosec // G202: cond is fixed text and "?,?,…" placeholders only
+	rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(parent_id, 0) FROM chat_messages
+		WHERE conversation_id = ? AND (`+cond+`) ORDER BY id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []int64
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var id, parent int64
+		if err := rows.Scan(&id, &parent); err != nil {
 			return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
 		}
-		out = append(out, id)
+		if parent == 0 && p.Unlinked(id) {
+			continue
+		}
+		out[parent] = append(out[parent], id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
