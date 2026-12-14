@@ -33,7 +33,7 @@ extension CoachProposal {
         return legacyNames["\(destination)/\(harness)"] ?? "\(destination):\(harness)"
     }
 
-    private static let legacyNames: [String: String] = [
+    static let legacyNames: [String: String] = [
         "settings_allow/claude": "claude_settings_allow",
         "instructions_user/claude": "claude_md_user",
         "skill_user/claude": "claude_skill_user",
