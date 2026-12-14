@@ -1,8 +1,45 @@
 import Foundation
 
-package enum PlanUsageProvider: String, Codable, CaseIterable, Sendable {
-    case claude, codex
+/// A subscription whose plan usage Watchtower reads: one of the agent
+/// registry's rows with plan usage (`AgentRegistry.planUsageRows`). Its
+/// title, panel layout, storage and messages come from the row
+/// (`subscription`); Swift names no provider (plan Task 10). On the wire it
+/// is the row's id; an id with no plan row does not decode, as before.
+package struct PlanUsageProvider: RawRepresentable, Hashable, Codable, CaseIterable, Sendable {
+    package let rawValue: String
+
+    /// The provider of a registry row with plan usage; nil for any other id.
+    package init?(rawValue: String) {
+        guard AgentRegistry.shared.planUsageRows.contains(where: { $0.id == rawValue }) else { return nil }
+        self.rawValue = rawValue
+    }
+
+    /// The provider of a registry id, unchecked.
+    package init(registryID: String) {
+        rawValue = registryID
+    }
+
+    /// Every row with plan usage, in the registry's order.
+    package static var allCases: [Self] {
+        AgentRegistry.shared.planUsageRows.map { Self(registryID: $0.id) }
+    }
+
+    /// The registry's first row with plan usage: the subscription the
+    /// single-provider reads (the plan card's samples, a status without a
+    /// provider) mean.
+    package static var primary: Self {
+        Self(registryID: AgentRegistry.shared.planUsageRows.first?.id ?? "")
+    }
+
+    /// The plan's short title ("Claude"), from the row.
     package var title: String { subscription.title }
+
+    /// The product's name ("Claude Code"), from the row; the id when no row
+    /// has it.
+    package var displayName: String {
+        let name = AgentRegistry.shared.row(rawValue)?.displayName ?? ""
+        return name.isEmpty ? rawValue : name
+    }
 }
 
 package enum PlanUsageStorageError: Error { case invalidSnapshot }
@@ -185,7 +222,7 @@ package struct PlansEnvelope: Decodable, Sendable {
               envelope.requestedProvider == "all" || PlanUsageProvider(rawValue: envelope.requestedProvider) != nil else {
             throw PlanUsageStorageError.invalidSnapshot
         }
-        let expected: [PlanUsageProvider] = envelope.requestedProvider == "all" ? [.claude, .codex] :
+        let expected: [PlanUsageProvider] = envelope.requestedProvider == "all" ? PlanUsageProvider.allCases :
             PlanUsageProvider.allCases.filter { $0.rawValue == envelope.requestedProvider }
         guard envelope.providers.map(\.provider) == expected else { throw PlanUsageStorageError.invalidSnapshot }
         for result in envelope.providers {

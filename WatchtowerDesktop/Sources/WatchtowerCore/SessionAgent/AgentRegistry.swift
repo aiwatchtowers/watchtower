@@ -15,10 +15,13 @@ package final class AgentRegistry: @unchecked Sendable {
         package var rows: [AgentRow]
         /// The configured default agent's id (`default_agent`).
         package var defaultAgent: String
+        /// The configured default chat provider's id (`default_provider`).
+        package var defaultProvider: String
 
-        package init(rows: [AgentRow], defaultAgent: String) {
+        package init(rows: [AgentRow], defaultAgent: String, defaultProvider: String = "") {
             self.rows = rows
             self.defaultAgent = defaultAgent
+            self.defaultProvider = defaultProvider
         }
     }
 
@@ -64,6 +67,13 @@ package final class AgentRegistry: @unchecked Sendable {
         return sessions.first { $0.id == snapshot.defaultAgent } ?? sessions.first
     }
 
+    /// The rows with the LLM role (the chat's providers), in the registry's
+    /// order.
+    package var llmRows: [AgentRow] { rows.filter(\.roles.llm) }
+
+    /// The rows with plan usage, in the registry's order.
+    package var planUsageRows: [AgentRow] { rows.filter { $0.planUsage.hasUsage } }
+
     /// Swaps the whole snapshot at once.
     @MainActor
     package func replace(_ snapshot: Snapshot) {
@@ -105,7 +115,8 @@ package final class AgentRegistry: @unchecked Sendable {
         }
         guard rows.contains(where: { $0.roles.session && $0.session != nil }) else { throw DecodeError.noSessionRow }
         let defaultAgent = top["default_agent"] as? String ?? fallback?["default_agent"] as? String ?? ""
-        return Snapshot(rows: rows, defaultAgent: defaultAgent)
+        let defaultProvider = top["default_provider"] as? String ?? fallback?["default_provider"] as? String ?? ""
+        return Snapshot(rows: rows, defaultAgent: defaultAgent, defaultProvider: defaultProvider)
     }
 
     /// An id is lowercase letters, digits, `_` and `-` (Go's harness ids): it

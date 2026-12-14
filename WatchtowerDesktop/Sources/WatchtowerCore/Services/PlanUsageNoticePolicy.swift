@@ -1,13 +1,14 @@
 import Foundation
 
-/// One banner about a Claude plan limit.
+/// One banner about a plan limit.
 package struct PlanUsageNotice: Equatable, Sendable {
     package let identifier: String
     package let title: String
     package let body: String
 }
 
-/// Decides which Claude plan limit banners are due: one per
+/// Decides which plan limit banners are due (for a provider whose row
+/// sends notifications, `SubscriptionUsagePolicy.sendsNotifications`): one per
 /// (limit, reset window) for "will hit before the reset" (session and weekly
 /// only) and one per window at 90 % (every limit). Pure; the caller persists
 /// `sent` and delivers the notices.
@@ -45,7 +46,7 @@ package enum PlanUsageNoticePolicy {
                 let hit = limit.projection.hitAt.map { PlanUsagePresentation.clock($0, now: now) } ?? "before the reset"
                 notices.append(PlanUsageNotice(
                     identifier: will,
-                    title: "\(limit.label) Claude limit",
+                    title: "\(limit.label) \(s.provider.title) limit",
                     body: "At this pace you hit it at \(hit) — it resets \(resetText)."))
                 kept.insert(will)
             }
@@ -54,7 +55,7 @@ package enum PlanUsageNoticePolicy {
             if limit.percent >= 90, !kept.contains(p90) {
                 notices.append(PlanUsageNotice(
                     identifier: p90,
-                    title: "\(limit.label) Claude limit at \(Int(limit.percent))%",
+                    title: "\(limit.label) \(s.provider.title) limit at \(Int(limit.percent))%",
                     body: limit.percent >= 100 ? "Limit reached. Resets \(resetText)." : "Resets \(resetText)."))
                 kept.insert(p90)
             }

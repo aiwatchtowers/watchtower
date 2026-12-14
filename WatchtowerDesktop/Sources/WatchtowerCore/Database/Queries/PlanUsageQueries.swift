@@ -3,7 +3,7 @@ import GRDB
 
 /// Independent reads of published provider snapshots. Go owns writes.
 package enum PlanUsageQueries {
-    package static func status(_ db: Database, provider: PlanUsageProvider = .claude) throws -> PlanUsageStatus? {
+    package static func status(_ db: Database, provider: PlanUsageProvider = .primary) throws -> PlanUsageStatus? {
         // One row per provider, keyed by its harness id (00234).
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM plan_usage_status WHERE provider = ?",
                                          arguments: [provider.rawValue]) else { return nil }
@@ -106,11 +106,13 @@ package enum PlanUsageQueries {
     }
 
     /// Archival query; Plans consumes only snapshot-bound `status.history`.
-    package static func samples(_ db: Database, key: String, since: Date) throws -> [PlanUsageSample] {
+    package static func samples(
+        _ db: Database, key: String, since: Date, provider: PlanUsageProvider = .primary
+    ) throws -> [PlanUsageSample] {
         let rows = try Row.fetchAll(db, sql: """
             SELECT taken_at, percent, resets_at FROM plan_usage_samples
             WHERE provider = ? AND scope = '' AND limit_key = ? AND taken_at >= ? ORDER BY taken_at
-            """, arguments: [PlanUsageProvider.claude.rawValue, key, since == .distantPast ? "" : PlanUsageDates.format(since)])
+            """, arguments: [provider.rawValue, key, since == .distantPast ? "" : PlanUsageDates.format(since)])
         return try rows.map(decodeSample)
     }
 }
