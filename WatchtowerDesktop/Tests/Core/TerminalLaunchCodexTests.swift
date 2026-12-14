@@ -156,7 +156,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
 
     func testExitMessagesNameTheAgent() {
         XCTAssertEqual(TerminalLaunch.exitMessage(code: 127, agent: .codex),
-                       "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.")
+                       "Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again.")
         XCTAssertEqual(TerminalLaunch.exitMessage(code: 2, agent: .codex), "Codex exited (code 2).")
         XCTAssertEqual(TerminalLaunch.exitMessage(code: nil, agent: .codex), "Codex exited.")
         XCTAssertEqual(TerminalLaunch.exitMessage(code: 127, agent: .claude),

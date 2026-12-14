@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"watchtower/internal/config"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 )
@@ -43,8 +44,8 @@ func (module) Presentation() harness.Presentation {
 			NotFoundReason:   adapter{}.NotFoundReason(),
 		},
 		Setup: harness.SetupCopy{
-			PathKey:       "agents.codex.path",
-			LegacyPathKey: "codex_path",
+			PathKey:       pathKey,
+			LegacyPathKey: config.LegacyAgentPathKey(string(ID)),
 			LoginHelp:     &harness.LoginHelp{Argv: []string{"codex", "login", "--help"}, Text: "Usage: codex login"},
 			Updates: map[string]harness.Update{
 				"native":    {Command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"},

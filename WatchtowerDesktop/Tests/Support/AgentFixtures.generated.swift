@@ -84,7 +84,7 @@ package enum AgentFixtures {
             submitSettleMS: 500,
             exactDraft: false,
             launchBinary: nil,
-            notFoundMessage: "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
+            notFoundMessage: "Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again.",
             notFoundReason: "codex_not_found",
             permissionPrompt: "Codex is waiting for your answer in its terminal.",
             installNative: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
