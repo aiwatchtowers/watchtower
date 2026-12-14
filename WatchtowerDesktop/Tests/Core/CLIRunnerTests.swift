@@ -315,6 +315,24 @@ struct CLIRunnerTests {
         #expect(CLILog.detail("\n\n").isEmpty, "a child that wrote only whitespace warned about nothing")
     }
 
+    @Test("CLILog logs a repeated failure of one command once, until it changes or succeeds")
+    func logFailureDedupesRepeats() {
+        // A command of its own, so no other test's failures share its memory.
+        let args = ["dedupe-\(UUID().uuidString)", "list", "--json"]
+        let first = CLILog.failureLine(args: args, exitCode: 1, stderr: "connector file is broken")
+        #expect(first?.contains("connector file is broken") == true)
+        #expect(CLILog.failureLine(args: args, exitCode: 1, stderr: "connector file is broken") == nil,
+                "the 5 s refresh of a broken file logs one line, not one per tick")
+        #expect(CLILog.failureLine(args: args + ["--db-path"], exitCode: 1, stderr: "connector file is broken") != nil,
+                "another command has its own memory")
+        #expect(CLILog.failureLine(args: args, exitCode: 1, stderr: "another error") != nil, "a new error is logged")
+        #expect(CLILog.failureLine(args: args, exitCode: 1, stderr: "connector file is broken") != nil,
+                "and the old one again after it")
+        CLILog.succeeded(args: args)
+        #expect(CLILog.failureLine(args: args, exitCode: 1, stderr: "connector file is broken") != nil,
+                "a success in between: the same failure is news again")
+    }
+
     @Test("Fake CLIRunnerProtocol can stub runs")
     func fakeRunner() async throws {
         struct FakeRunner: CLIRunnerProtocol {
