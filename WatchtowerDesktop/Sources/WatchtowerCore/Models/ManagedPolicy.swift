@@ -49,7 +49,13 @@ package struct ManagedPolicy: Equatable, Sendable {
     }
 
     package static let knownSources = ["slack", "google", "imap", "caldav", "jira", "linear"]
-    package static let knownProviders = ["claude", "codex", "ollama"]
+    /// The provider ids a policy may name: the registry's LLM providers and
+    /// session agents (Go's `caps.Known`), never a fixed list (#2850).
+    package static func knownProviders(in registry: AgentRegistry) -> [String] {
+        registry.rows.filter { $0.roles.llm || $0.roles.session }.map(\.id)
+    }
+
+    package static var knownProviders: [String] { knownProviders(in: .shared) }
     package static let mobileModes = ["allowed", "workbench_only", "off"]
     package static let maxPurgeGraceHours = 720
 
@@ -86,7 +92,7 @@ package struct ManagedPolicy: Equatable, Sendable {
 
     /// Normalizes the forced values (only forced keys, as the reader delivers
     /// them), as Go's `policy.Normalize` does.
-    package static func normalize(_ raw: [String: Any]) -> Self {
+    package static func normalize(_ raw: [String: Any], registry: AgentRegistry = .shared) -> Self {
         var p = Self()
         p.managed = Key.allCases.contains { raw[$0.rawValue] != nil }
         if let v = raw[Key.allowedSources.rawValue] {
@@ -112,7 +118,8 @@ package struct ManagedPolicy: Equatable, Sendable {
             p.allowAutomationShell = p.boolean(.allowAutomationShell, v, restrictive: false)
         }
         if let v = raw[Key.allowedAIProviders.rawValue] {
-            p.allowedAIProviders = p.list(.allowedAIProviders, v) { byteIn($0, knownProviders) ? nil : "unknown_value" }
+            let known = knownProviders(in: registry)
+            p.allowedAIProviders = p.list(.allowedAIProviders, v) { byteIn($0, known) ? nil : "unknown_value" }
         }
         p.normalizeTrailingKeys(raw)
         if let v = raw[Key.slackApps.rawValue] {
@@ -304,13 +311,15 @@ package struct ManagedPolicy: Equatable, Sendable {
     package var shellAllowed: Bool { allowAutomationShell ?? true }
 
     /// "" reads as claude, as Go's `providers.Allowed`. Fails closed: an id
-    /// outside `knownProviders` (a session agent a newer registry added) is
-    /// never read as Claude, and a policy that restricts providers refuses
-    /// it, as Go refuses an unknown provider (POLICY-03, #2850).
-    package func providerAllowed(_ id: String) -> Bool {
+    /// no registry row has is never read as Claude, and a policy that
+    /// restricts providers refuses it, as Go refuses an unknown provider
+    /// (POLICY-03, #2850); a row the registry has is allowed when listed.
+    package func providerAllowed(_ id: String) -> Bool { providerAllowed(id, registry: .shared) }
+
+    package func providerAllowed(_ id: String, registry: AgentRegistry) -> Bool {
         guard let allowedAIProviders else { return true }
         let resolved = id.isEmpty ? "claude" : id
-        return Self.byteIn(resolved, Self.knownProviders) && Self.byteIn(resolved, allowedAIProviders)
+        return Self.byteIn(resolved, Self.knownProviders(in: registry)) && Self.byteIn(resolved, allowedAIProviders)
     }
 
     package var claudeAIToolsAllowed: Bool { allowClaudeAITools ?? true }

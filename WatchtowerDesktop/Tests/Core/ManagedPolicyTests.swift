@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// POLICY-02: the Swift twin normalizes and matches exactly as Go's
 /// `internal/policy`, over the one shared fixture.
@@ -143,6 +144,27 @@ struct ManagedPolicyTests {
         #expect(claudeOnly.providerAllowed(""), "empty reads Claude, as Go's providers.Allowed")
         #expect(!ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]).providerAllowed(""))
         #expect(ManagedPolicy.none.providerAllowed("sample-agent"), "no profile restricts nothing")
+    }
+
+    /// POLICY-02/03 over the registry: the allowlist's ids are checked
+    /// against the registry's LLM and session rows, so a third agent a
+    /// policy names is allowed, a policy without it refuses it, and an id no
+    /// row has still fails closed. A local registry, never `.shared`.
+    @Test("the allowlist reads the registry's ids")
+    func allowlistReadsTheRegistry() {
+        let registry = AgentRegistry(.bundled(adding: "sample-agent", displayName: "Sample"))
+        let both = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "sample-agent"]], registry: registry)
+        #expect(both.allowedAIProviders == ["claude", "sample-agent"])
+        #expect(both.providerAllowed("sample-agent", registry: registry))
+        #expect(both.providerAllowed("claude", registry: registry))
+        let claudeOnly = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]], registry: registry)
+        #expect(!claudeOnly.providerAllowed("sample-agent", registry: registry))
+        let unknown = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "gemini"]], registry: registry)
+        #expect(unknown.allowedAIProviders == ["claude"], "an id no row has is dropped from the list")
+        #expect(!unknown.providerAllowed("gemini", registry: registry))
+        #expect(!both.providerAllowed("gemini", registry: registry), "no row, refused")
+        #expect(!ManagedPolicy.normalize(["AllowedAIProviders": ["sample-agent"]]).providerAllowed("sample-agent"),
+                "the bundled registry has no such row")
     }
 
     @Test("closed sets compare bytes, never canonical equivalence")
