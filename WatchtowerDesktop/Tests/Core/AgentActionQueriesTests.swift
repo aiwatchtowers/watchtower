@@ -313,9 +313,34 @@ final class AgentActionQueriesTests: XCTestCase {
                        ["call-unknown", "other-failed"])
     }
 
-    /// A name with a quote can't break the clause.
+    /// A name with a quote can't break the clause; no names is a false
+    /// predicate, never `IN (NULL)` (whose three-valued NOT hides every row).
     func testSettledClauseQuotesNames() {
-        XCTAssertEqual(AgentActionQueries.sqlList(["a'b", "c"]), "'a''b','c'")
-        XCTAssertEqual(AgentActionQueries.sqlList([]), "NULL")
+        XCTAssertEqual(AgentActionQueries.toolIn(["a'b", "c"]), "tool IN ('a''b','c')")
+        XCTAssertEqual(AgentActionQueries.toolIn([]), "0")
+    }
+
+    /// Go's stored floor (`db.ConnectorCallTools`): with no connector-call
+    /// name in the registry, a failed row of another tool still waits on the
+    /// owner, and a failed row under the stored connector-call name is still
+    /// settled.
+    @MainActor
+    func testSettledConnectorCallKeepsTheStoredFloorWithAnEmptyRegistry() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.init(rows: [], defaultAgent: ""))
+        XCTAssertTrue(AgentRegistry.shared.connectorCallToolNames.isEmpty)
+        let dbq = try TestDatabase.create()
+        try dbq.write { db in
+            _ = try TestDatabase.insertAgentAction(db, tool: SlackSendProposal.tool, turnID: "slack-failed",
+                                                   status: "failed", error: "channel_not_found")
+            _ = try TestDatabase.insertAgentAction(db, tool: ConnectorCallProposal.tool, turnID: "call-failed",
+                                                   status: "failed", error: "the connector refused")
+        }
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwner($0, limit: 10) }.map(\.turnID),
+                       ["slack-failed"])
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 1)
+        let strip = try dbq.read { try AgentActionQueries.fetchStrip($0, terminalSince: "2999-01-01T00:00:00Z") }
+        XCTAssertEqual(strip.map(\.turnID), ["slack-failed"])
     }
 }

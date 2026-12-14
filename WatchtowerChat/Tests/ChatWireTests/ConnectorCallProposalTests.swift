@@ -32,8 +32,8 @@ final class ConnectorCallProposalTests: XCTestCase {
     }
 
     /// Harness modules Task 9: a current engine's `tool_class` decides, under
-    /// any stored name; without one the registry's names do once set, else
-    /// today's stored name (the Mac's row-built cards until its loader runs).
+    /// any stored name; without one the registry's names and today's stored
+    /// name (Go's stored floor, always counted) do.
     func testConnectorCallByToolClassThenNames() throws {
         ConnectorCallProposal.resetConnectorCallToolNames()
         XCTAssertNotNil(ConnectorCallProposal(action: classed(tool: "renamed_call", toolClass: "connector_call")))
@@ -44,8 +44,9 @@ final class ConnectorCallProposalTests: XCTestCase {
 
         ConnectorCallProposal.setConnectorCallToolNames(["renamed_call"])
         XCTAssertNotNil(ConnectorCallProposal(action: classed(tool: "renamed_call", toolClass: nil)))
-        XCTAssertNil(ConnectorCallProposal(action: classed(tool: ConnectorCallProposal.tool, toolClass: nil)),
-                     "names set: only the registry's names")
+        XCTAssertNotNil(ConnectorCallProposal(action: classed(tool: ConnectorCallProposal.tool, toolClass: nil)),
+                        "names set: the stored name stays a floor (Go db.ConnectorCallTools)")
+        XCTAssertNil(ConnectorCallProposal(action: classed(tool: "unregistered_call", toolClass: nil)))
         XCTAssertTrue(classed(tool: "renamed_call", toolClass: nil).isSessionApplied)
         ConnectorCallProposal.setConnectorCallToolNames(["other"])
         XCTAssertEqual(ConnectorCallProposal.connectorCallToolNames(), ["renamed_call", "other"], "names only grow")

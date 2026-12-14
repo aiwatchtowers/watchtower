@@ -20,18 +20,22 @@ package enum AgentActionQueries {
     /// Retry: Apply refuses it. It is terminal for the badge and the strip —
     /// except an unknown outcome the owner has not dismissed yet
     /// (`ConnectorCallProposal.awaitsDismissal`, ask #342), which waits on the
-    /// owner like a pending proposal. The names are quoted by `sqlList`; the
-    /// error constant is a fixed string without a quote.
+    /// owner like a pending proposal. The names are the stored floor
+    /// (`ConnectorCallProposal.tool`) and the registry's, as Go
+    /// `db.ConnectorCallTools`; `toolIn` quotes them; the error constant is a
+    /// fixed string without a quote.
     private static var settledSessionCall: String {
-        "(status = 'failed' AND tool IN (\(sqlList(AgentRegistry.shared.connectorCallToolNames)))"
+        "(status = 'failed' AND "
+            + toolIn(AgentRegistry.shared.connectorCallToolNames.union([ConnectorCallProposal.tool]))
             + " AND NOT (error = '\(ConnectorCallProposal.sessionEndedWhileRunning)' AND dismissed_at = ''))"
     }
 
-    /// `names` as an SQL list of string literals, sorted; `NULL` (matches
-    /// nothing) when empty.
-    static func sqlList(_ names: Set<String>) -> String {
-        names.isEmpty ? "NULL"
-            : names.sorted().map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }.joined(separator: ",")
+    /// `tool IN (<names>)` with the names as SQL string literals, sorted; `0`
+    /// (false, so its NOT is true) when there are none — never `IN (NULL)`,
+    /// whose NOT is NULL and would hide every row.
+    static func toolIn(_ names: Set<String>) -> String {
+        let quoted = names.sorted().map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }
+        return quoted.isEmpty ? "0" : "tool IN (\(quoted.joined(separator: ",")))"
     }
 
     /// Every proposal of one conversation, oldest first — the feed's
