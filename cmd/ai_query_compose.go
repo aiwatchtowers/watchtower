@@ -100,7 +100,7 @@ var orchestratorTurnNow = time.Now
 // to say it again.
 func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
-	from, err := composeFrom(ctx, d, conv, ownerRow)
+	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
 	if err != nil {
 		return "", "", err
 	}
@@ -108,9 +108,17 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 	if err != nil {
 		return system, prompt, err
 	}
+	if formAnchor.Row != 0 {
+		composedAnchor = formAnchor
+	}
 	access := orchestratorTurnAccess()
 	if !ownerRow {
-		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, aiFlagExpectReply); err != nil {
+		// A Retry's or a regenerate's key copies the rerun turn's access.
+		reply := aiFlagExpectReply
+		if aiFlagRegenerate != 0 {
+			reply = aiFlagRegenerate
+		}
+		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, reply); err != nil {
 			return "", "", err
 		}
 	}
@@ -124,12 +132,15 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	from, err := composeFrom(ctx, d, conv, ownerRow)
+	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
 	if err != nil {
 		return "", "", err
 	}
 	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
 		sessionActivity(d, os.Stderr), logf)
+	if err == nil && formAnchor.Row != 0 {
+		composedAnchor = formAnchor
+	}
 	return system, prompt, err
 }
 
@@ -142,12 +153,25 @@ var composedAnchor db.ChatAnchor
 
 // composeFrom is the row a Watchman chat's replay walks from: a Retry's
 // rerun owner (chatstore.RetryOwner), so the answer it reruns stays out of
-// the prompt; 0 (the leaf) for a new turn.
-func composeFrom(ctx context.Context, d *db.DB, conv int64, ownerRow bool) (int64, error) {
-	if ownerRow {
-		return 0, nil
+// the prompt; 0 (the leaf) for a new turn. An edit walks from the edited
+// message's parent and a regenerate from the replaced reply's owner
+// (chatstore.FormStart, #3014 D4b); their anchor is the edited or replaced
+// message's own, so the start refuses when it left the branch meanwhile.
+func composeFrom(ctx context.Context, d *db.DB, conv int64, ownerRow bool) (int64, db.ChatAnchor, error) {
+	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
+		return chatstore.FormStart(ctx, d, conv, form)
 	}
-	return chatstore.RetryOwner(ctx, d, conv, aiFlagExpectReply)
+	if ownerRow {
+		return 0, db.ChatAnchor{}, nil
+	}
+	owner, err := chatstore.RetryOwner(ctx, d, conv, aiFlagExpectReply)
+	return owner, db.ChatAnchor{}, err
+}
+
+// composeTurnForm is --edit's or --regenerate's form; zero for a send or a
+// Retry.
+func composeTurnForm() chatstore.TurnForm {
+	return chatstore.TurnForm{EditOf: aiFlagEdit, RegenerateOf: aiFlagRegenerate}
 }
 
 func composeKindNames() string {
@@ -188,9 +212,21 @@ const composeBusyMessage = "A reply is already running in this chat. Wait for it
 // prompt carries no owner_text and would run as a Retry), its tools only on
 // its own surface, and no folder to read.
 func checkQueryCompose(cmd *cobra.Command) error {
+	forms := 0
+	for _, name := range []string{"edit", "regenerate", "expect-reply"} {
+		if cmd.Flags().Changed(name) {
+			forms++
+		}
+	}
+	if forms > 1 {
+		return errors.New("--edit, --regenerate and --expect-reply are mutually exclusive")
+	}
 	if aiFlagCompose == "" {
 		if cmd.Flags().Changed("expect-reply") {
 			return errors.New("--expect-reply needs --compose")
+		}
+		if cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate") {
+			return fmt.Errorf("--edit and --regenerate need --compose %s or %s", db.WatchmanGoalContextType, db.OrchestratorContextType)
 		}
 		if cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at") {
 			return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
@@ -214,6 +250,11 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
 	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
 		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", aiFlagCompose)
+	case (cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate")) && !db.ChatBranches(aiFlagCompose):
+		return fmt.Errorf("--edit and --regenerate need --compose %s or %s", db.WatchmanGoalContextType, db.OrchestratorContextType)
+	case aiFlagEdit < 0 || aiFlagRegenerate < 0 || (cmd.Flags().Changed("edit") && aiFlagEdit == 0) ||
+		(cmd.Flags().Changed("regenerate") && aiFlagRegenerate == 0):
+		return errors.New("--edit and --regenerate take a message id")
 	}
 	return nil
 }
@@ -379,6 +420,12 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonBranchMoved, Message: branchMovedMessage}}
 	}
+	if errors.Is(err, chatstore.ErrNotOnBranch) {
+		// The edited or replaced message left the chat's branch (another
+		// device's turn, a select, a clear): Retry's stale rule.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonStaleRetry, Message: staleFormMessage()}}
+	}
 	if errors.Is(err, chatstore.ErrRetryTextMissing) {
 		// Not retried as is: the same delivery would lose the words again.
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
@@ -400,6 +447,15 @@ const nothingToResendMessage = "This message has no text and no files left to se
 
 // branchMovedMessage is branch_moved's sentence.
 const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."
+
+// staleFormMessage is stale_retry's sentence for an edit or a regenerate,
+// in Retry's pattern.
+func staleFormMessage() string {
+	if aiFlagEdit != 0 {
+		return "This message is no longer on this chat's branch, so this edit no longer applies."
+	}
+	return "This reply is no longer on this chat's branch, so this regenerate no longer applies."
+}
 
 // retryTextMissingMessage answers a Retry with no text of a message that
 // has text: its words did not reach Watchtower.

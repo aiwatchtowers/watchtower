@@ -234,6 +234,20 @@ tail and the next link or sweep chains them.
   the chat's active path, has the wrong role, or is a Watchman note (`client_key` under `db.WatchmanChatKeyPrefix`).
   `--edit`, `--regenerate` and `--expect-reply` are mutually exclusive; each needs `--persist` and `--compose`.
   Retry (`--expect-reply`) keeps its rule (the newest reply only); its new reply now hangs under the same owner too.
+- Built as `chatstore.TurnForm{EditOf, RegenerateOf}` (`WithTurnForm`). One check, `formTargetTx`, runs twice: at the
+  compose (`chatstore.FormStart`, read-only) and again in the start's write transaction, both over `db.ChatPathTx`
+  (the one path rule). The compose replays from the edited message's parent (`db.ChatPathNone` for an edit of the
+  first message: no history, the new owner row is a root) or from the replaced reply's owner, so the replaced
+  message is never in the prompt. Its anchor is the edited or replaced message's own, so a select that takes that
+  message off the branch between the compose and the start is `branch_moved` (D3b's rule), nothing written. A console
+  regenerate also needs the replaced reply's turn key to name the owner above it (else `stale_retry`). An edit that
+  drops its text of a message with no files is `ErrNothingToResend`.
+- The goal chat's Retry owner is the owner the newest reply answers (the nearest owner row above it on its path),
+  not the newest owner row, so a Retry of a regenerated reply stays under its own owner when another branch holds a
+  newer owner row. Writers of the same rows: another device's send, edit, regenerate or Retry (the conversation's
+  compose lock serialises `ai query` children; the start's write transaction decides), a branch select (the leaf;
+  the anchor check decides: the select that commits first wins, the later turn is refused), a clear or delete (the
+  conversation is gone, `ErrConversationGone`).
 
 **D5b. Branch select.** `chatstore.SelectEmbeddedBranch(ctx, conv, messageID)`: a Watchman chat only (others
 `ErrNotFound`, as `SelectBranch` answers for them today) moves the leaf to `newestLeaf(messageID)` in one write
@@ -357,6 +371,9 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | F1–F3 | folder removal fails | logged by class, delete stands, the next turn's orphan sweep removes it | `TestTargetsDelete_RemovesGoalChatFiles`, `TestWorkbenchDelete_RemovesConsoleFiles`, `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles` |
 | F4 | crash after commit, before the file removal | rows gone, files left in the live chat's folder with no row; they go with the folder when the chat goes (F3) — a known window of one crash, not swept earlier | `TestOrchestratorClear_RemovesSentFilesKeepsPending` |
 | D4b edit/regenerate | the target message left the active path (another device switched branch, a newer edit) | `stale_retry`, nothing written, the composer keeps the edit text | `TestQueryCompose_EditOffThePathWritesNothing`, `…RegenerateOffThePathWritesNothing` |
+| D4b | a select moves the edited message off the branch between the compose and the start | `branch_moved`, nothing written, the select stands | `TestQueryCompose_EditLeafMovedBeforeStart` |
+| D4b | wrong role, a Watchman note, an unknown id, both forms, a form in a chat with no tree | `stale_retry` (ErrNotOnBranch) or refused as invalid; nothing written | `TestEmbeddedTurn_FormOffThePathWritesNothing`, `TestQueryCompose_EditRegenerateExpectReplyExclusive` |
+| D4b | the provider fails part-way | the edit's rows stay linked, the reply ends `error` with Retry | `TestQueryCompose_EditKeepsItsRowsWhenTheProviderFails` |
 | D4b | host dies after commit | the new owner/reply rows and the leaf stay; the reply is `partial` with Retry, as a send | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf` (rows before spawn) |
 | D8b phone edit/regenerate | the phone resends the same action after a lost answer or an app restart | the hub answers the first turn (`already: true`), no second sibling | `TestTuneTurn_EditResendIsOneTurn`, `TestTuneTurn_RegenerateResendIsOneTurn` |
 | D2b migration | crash mid-migration | goose's transaction: chats stay flat, the next start runs it again | `TestMigration00235_ChainsWatchmanChats` (up, down, a flat chat reads the same) |

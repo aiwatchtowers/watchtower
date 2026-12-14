@@ -150,6 +150,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	case !console && ct != nil:
 		return nil, ErrNotConsole
 	}
+	form := s.form
+	if err := form.check(contextType, ownerText); err != nil {
+		return nil, err
+	}
 	// The branch the compose read must still hold the leaf (#3014 D3b): a
 	// note under the leaf keeps it, another branch picked does not.
 	if s.anchor.Row != 0 && db.ChatBranches(contextType) {
@@ -159,6 +163,15 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		if !under {
 			return nil, ErrBranchMoved
+		}
+	}
+	// An edit's or a regenerate's message is checked again under the write
+	// lock, by the compose's rule (formTargetTx): formParent is the row its
+	// new row hangs under.
+	var formParent int64
+	if form != (TurnForm{}) {
+		if formParent, err = formTargetTx(ctx, tx, conv, form, console); err != nil {
+			return nil, err
 		}
 	}
 	// replyParent is the reply's parent in a Watchman chat's tree: the
@@ -173,14 +186,31 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
 			return nil, err
 		}
-		// A Watchman chat's owner row hangs under the leaf (#3014 D1b).
-		if err := db.LinkChatRowTx(tx, conv, et.OwnerID, nil); err != nil {
+		// A Watchman chat's owner row hangs under the leaf (#3014 D1b); an
+		// edit's under the edited message's parent, its sibling (D4b).
+		var ownerParent *int64
+		if form.EditOf != 0 {
+			ownerParent = &formParent
+		}
+		if err := db.LinkChatRowTx(tx, conv, et.OwnerID, ownerParent); err != nil {
 			return nil, err
 		}
 		if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
 			return nil, err
 		}
 		et.Attachments = files
+		if form.EditOf != 0 {
+			// The edited message's files are sent again and stay linked to
+			// it, as the main chat's edit does (prepareEditTx; v1 limit).
+			resent, err := messageAttachmentsTx(tx, form.EditOf)
+			if err != nil {
+				return nil, err
+			}
+			et.Attachments = append(resent, files...)
+			if strings.TrimSpace(*ownerText) == "" && len(et.Attachments) == 0 {
+				return nil, ErrNothingToResend
+			}
+		}
 		if console {
 			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
@@ -188,12 +218,19 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 	} else if goal || console {
 		// A Retry resends the files of the owner message it reruns: the
-		// goal chat's newest, the console turn's own. Its reply hangs
+		// goal chat's newest reply's owner, the console turn's own; a
+		// regenerate the owner of the reply it replaces. Its reply hangs
 		// under that owner, a sibling of the reply it reruns.
 		var owner int64
-		if goal {
-			owner, err = newestOwnerTx(tx, conv)
-		} else {
+		switch {
+		case form.RegenerateOf != 0:
+			owner = formParent
+			if console {
+				err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
+			}
+		case goal:
+			owner, err = goalRetryOwnerTx(ctx, tx, conv)
+		default:
 			owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
 		}
 		if err != nil {
@@ -382,6 +419,198 @@ func retryWithoutTextTx(tx *sql.Tx, owner int64, files int) error {
 	return nil
 }
 
+// goalRetryOwnerTx is the owner message a goal chat's Retry reruns: the
+// owner the newest reply answers (the nearest owner message before it on its
+// path), so a Retry of a regenerated reply stays under that reply's owner
+// even when another branch has a newer owner message (#3014 D4b). A chat
+// with no reply falls back to its newest owner message.
+func goalRetryOwnerTx(ctx context.Context, tx *sql.Tx, conv int64) (int64, error) {
+	var reply int64
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(m.id), 0) FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL, conv).Scan(&reply)
+	if err != nil {
+		return 0, fmt.Errorf("reading the newest reply: %w", err)
+	}
+	if reply == 0 {
+		return newestOwnerTx(tx, conv)
+	}
+	rows, err := pathRowsTx(ctx, tx, conv, reply, reply)
+	if err != nil {
+		return 0, err
+	}
+	return ownerAbove(rows), nil
+}
+
+// TurnForm is how a Watchman chat turn joins the chat's tree (#3014 D4b).
+// The zero form is a send or a Retry. EditOf is the owner message an edit
+// replaces: the new owner row is its sibling. RegenerateOf is the reply a
+// regenerate replaces: the new reply is its sibling, under the same owner.
+type TurnForm struct{ EditOf, RegenerateOf int64 }
+
+// check refuses a form the turn cannot take (ErrInvalid): a form in a chat
+// with no tree, both forms at once, an edit with no text or a regenerate
+// with text.
+func (f TurnForm) check(contextType string, ownerText *string) error {
+	switch {
+	case f == TurnForm{}:
+		return nil
+	case !db.ChatBranches(contextType):
+		return fmt.Errorf("%w: only a Watchman chat edits or regenerates its messages", ErrInvalid)
+	case f.EditOf != 0 && f.RegenerateOf != 0:
+		return fmt.Errorf("%w: a turn is an edit or a regenerate, not both", ErrInvalid)
+	case f.EditOf < 0 || f.RegenerateOf < 0:
+		return fmt.Errorf("%w: no such message", ErrInvalid)
+	case f.EditOf != 0 && ownerText == nil:
+		return fmt.Errorf("%w: an edit sends the owner's new text", ErrInvalid)
+	case f.RegenerateOf != 0 && ownerText != nil:
+		return fmt.Errorf("%w: a regenerate sends no owner text", ErrInvalid)
+	}
+	return nil
+}
+
+// pathRow is a row of a Watchman chat's path: its id, role and whether it is
+// a Watchman note (db.NotWatchmanNoteSQL). No text.
+type pathRow struct {
+	id   int64
+	role string
+	note bool
+}
+
+// pathRowsTx is conversation conv's path to from (0 = its effective leaf;
+// db.ChatPathTx, the one path rule) cut at upTo: its rows with ids up to
+// upTo, newest first, so a row's effective parent is the row after it.
+func pathRowsTx(ctx context.Context, tx *sql.Tx, conv, from, upTo int64) ([]pathRow, error) {
+	path, err := db.ChatPathTx(ctx, tx, conv, from)
+	if err != nil || path.End == 0 {
+		return nil, err
+	}
+	on, args := path.OnPathSQL()
+	//nolint:gosec // G202: NotWatchmanNoteSQL and OnPathSQL's condition are constant fragments; every value is a bound arg.
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, NOT `+db.NotWatchmanNoteSQL+` FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` AND m.id <= ? ORDER BY m.id DESC`,
+		append(append([]any{conv}, args...), upTo)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the path of chat %d: %w", conv, err)
+	}
+	defer rows.Close()
+	var out []pathRow
+	for rows.Next() {
+		var r pathRow
+		if err := rows.Scan(&r.id, &r.role, &r.note); err != nil {
+			return nil, fmt.Errorf("reading the path of chat %d: %w", conv, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ownerAbove is the nearest owner message (role 'user', no note) above the
+// first of rows (pathRowsTx's order); 0 when there is none.
+func ownerAbove(rows []pathRow) int64 {
+	for _, r := range rows[min(1, len(rows)):] {
+		if r.role == "user" && !r.note {
+			return r.id
+		}
+	}
+	return 0
+}
+
+// formTargetTx checks form's message against conversation conv's active
+// path and answers the row the turn's new row hangs under: for an edit, the
+// edited owner message's effective parent (0 = it is a root); for a
+// regenerate, the owner message the replaced reply answers. A message off
+// the active path, of the wrong role, a Watchman note, or (a regenerate) a
+// reply with no owner above it — in the console, also one whose turn key does
+// not name that owner — is ErrNotOnBranch. The compose (FormStart) and the
+// start, under the write lock, both run it.
+func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, console bool) (int64, error) {
+	target, role := form.EditOf, "user"
+	if form.RegenerateOf != 0 {
+		target, role = form.RegenerateOf, "assistant"
+	}
+	rows, err := pathRowsTx(ctx, tx, conv, 0, target)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) == 0 || rows[0].id != target || rows[0].role != role || rows[0].note {
+		return 0, ErrNotOnBranch
+	}
+	if form.EditOf != 0 {
+		if len(rows) == 1 {
+			return 0, nil
+		}
+		return rows[1].id, nil
+	}
+	owner := ownerAbove(rows)
+	if owner == 0 {
+		return 0, ErrNotOnBranch
+	}
+	if console {
+		rec, named, found, err := retriedConsoleTurnTx(tx, conv, target)
+		if errors.Is(err, ErrNothingToResend) || err == nil && (!found || !named || rec.OwnerMessageID != owner) {
+			return 0, ErrNotOnBranch
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return owner, nil
+}
+
+// copyRegeneratedTurnTx records a console regenerate's turn key: the
+// replaced reply's turn's, with its owner message and access, as a Retry
+// that names its reply records it (copyRetriedTurnTx). formTargetTx checked
+// that turn names the reply's owner.
+func copyRegeneratedTurnTx(tx *sql.Tx, conv int64, turnID string, reply int64, at time.Time) error {
+	rec, _, _, err := retriedConsoleTurnTx(tx, conv, reply)
+	if err != nil {
+		return err
+	}
+	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, rec.Access, at)
+}
+
+// FormStart is what an edit's or a regenerate's compose reads, before its
+// start (#3014 D4b): from is the row its replay walks from (an edit: the
+// edited message's parent, db.ChatPathNone for a root; a regenerate: the
+// replaced reply's owner) and anchor is the edited or replaced message's own
+// path anchor, so the start refuses (ErrBranchMoved) when that message left
+// the active path in between. ErrNotOnBranch when the message is not one
+// the form may replace (formTargetTx); ErrConversationGone for a gone chat.
+func FormStart(ctx context.Context, d *db.DB, conv int64, form TurnForm) (from int64, anchor db.ChatAnchor, err error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, anchor, fmt.Errorf("reading the replaced message: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	contextType, err := contextTypeTx(tx, conv)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, anchor, ErrConversationGone
+	}
+	if err != nil {
+		return 0, anchor, err
+	}
+	text := new(string)
+	if form.RegenerateOf != 0 {
+		text = nil
+	}
+	if err := form.check(contextType, text); err != nil {
+		return 0, anchor, err
+	}
+	from, err = formTargetTx(ctx, tx, conv, form, contextType == db.OrchestratorContextType)
+	if err != nil {
+		return 0, anchor, err
+	}
+	if form.EditOf != 0 && from == 0 {
+		from = db.ChatPathNone
+	}
+	target := form.EditOf + form.RegenerateOf
+	path, err := db.ChatPathTx(ctx, tx, conv, target)
+	if err != nil {
+		return 0, anchor, err
+	}
+	return from, path.Anchor(), nil
+}
+
 // newestOwnerTx is conv's newest owner message id (0 when it has none).
 func newestOwnerTx(tx *sql.Tx, conv int64) (int64, error) {
 	var owner int64
@@ -479,7 +708,7 @@ func RetryOwner(ctx context.Context, d *db.DB, conv, retryReply int64) (int64, e
 	}
 	switch contextType {
 	case db.WatchmanGoalContextType:
-		return newestOwnerTx(tx, conv)
+		return goalRetryOwnerTx(ctx, tx, conv)
 	case db.OrchestratorContextType:
 		rec, _, found, err := retriedConsoleTurnTx(tx, conv, retryReply)
 		if err != nil || !found {

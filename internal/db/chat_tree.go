@@ -225,6 +225,11 @@ func (p ChatPath) Anchor() ChatAnchor {
 	return ChatAnchor{Row: p.End, Base: p.chain, First: p.tailFirst}
 }
 
+// ChatPathNone is a from for ChatPathTx that reads no rows: the replay of an
+// edit of a chat's first message, whose new owner row is a root (#3014 D4b).
+// No row has a negative id, so its path is empty.
+const ChatPathNone int64 = -1
+
 // ChatPathTx is conv's effective path to from, or with from 0 to the chat's
 // effective leaf: the newest row of the unlinked tail (chatTreeTx), else the
 // base. A path that ends in the tail is the base's parent chain plus the tail
