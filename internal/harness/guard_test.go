@@ -96,48 +96,113 @@ func TestHARNESS03_BaselineOnlyShrinks(t *testing.T) {
 // TestHARNESS03_BaselineNoWiderThanBase compares the baseline with the one
 // at the merge base with a base branch: an entry the base does not list, or
 // a count above the base's, fails — so a swap (one site lowered, another
-// added at the same total) cannot pass the ceiling. The base branch is
-// $WATCHTOWER_HARNESS_GUARD_BASE, else feature/harness-modules (local, then
-// origin/), else origin/main. It skips, naming why, when git or every base
-// ref is unavailable, when the merge base is HEAD itself, or when the base
-// has no baseline file.
+// added at the same total) cannot pass the ceiling. guardBase picks the base
+// (harnessGuardBaseRefs); the test skips, naming why, when git is missing or
+// no ref gives a merge base to compare with.
 func TestHARNESS03_BaselineNoWiderThanBase(t *testing.T) {
 	root := repoRoot(t)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("no git: %v", err)
+	}
 	git := func(args ...string) ([]byte, error) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = root
 		return cmd.Output()
 	}
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skipf("no git: %v", err)
-	}
-	refs := []string{"feature/harness-modules", "origin/feature/harness-modules", "origin/main"}
-	if env := os.Getenv("WATCHTOWER_HARNESS_GUARD_BASE"); env != "" {
-		refs = []string{env}
-	}
 	head, err := git("rev-parse", "HEAD")
 	if err != nil {
 		t.Skipf("no HEAD: %v", err)
 	}
-	var ref, baseRev string
-	for _, r := range refs {
-		if mb, err := git("merge-base", "HEAD", r); err == nil {
-			ref, baseRev = r, strings.TrimSpace(string(mb))
-			break
-		}
-	}
-	switch {
-	case baseRev == "":
-		t.Skipf("no merge base with any of %v", refs)
-	case baseRev == strings.TrimSpace(string(head)):
-		t.Skipf("the merge base with %s is HEAD itself: nothing to compare", ref)
-	}
-	raw, err := git("show", baseRev+":internal/harness/"+baselineFile)
-	if err != nil {
-		t.Skipf("%s (merge base with %s) has no internal/harness/%s: %v", baseRev, ref, baselineFile, err)
+	ref, rev, raw, why := guardBase(git, strings.TrimSpace(string(head)), os.Getenv("WATCHTOWER_HARNESS_GUARD_BASE"))
+	if ref == "" {
+		t.Skip(why)
 	}
 	t.Logf("comparing with %s at the merge base with %s", baselineFile, ref)
-	compareWithBase(t, parseBaseline(t, baseRev+":"+baselineFile, raw), readBaseline(t))
+	compareWithBase(t, parseBaseline(t, rev+":"+baselineFile, raw), readBaseline(t))
+}
+
+// harnessGuardBaseRefs are the base branches tried, in order, when
+// $WATCHTOWER_HARNESS_GUARD_BASE is unset.
+var harnessGuardBaseRefs = []string{"feature/harness-modules", "origin/feature/harness-modules", "origin/main"}
+
+// guardBase picks the base the baseline is compared with: the ref, its merge
+// base with head and the baseline file there. An explicit ref
+// ($WATCHTOWER_HARNESS_GUARD_BASE) is the only one tried; otherwise every
+// ref of harnessGuardBaseRefs is tried and the first whose merge base differs
+// from head and holds the file wins. With none, ref is "" and why says what
+// each ref lacked.
+func guardBase(git func(...string) ([]byte, error), head, explicit string) (ref, rev string, raw []byte, why string) {
+	refs := harnessGuardBaseRefs
+	if explicit != "" {
+		refs = []string{explicit}
+	}
+	var reasons []string
+	for _, r := range refs {
+		mb, err := git("merge-base", "HEAD", r)
+		if err != nil {
+			reasons = append(reasons, fmt.Sprintf("%s: no merge base (%v)", r, err))
+			continue
+		}
+		rev := strings.TrimSpace(string(mb))
+		if rev == head {
+			reasons = append(reasons, r+": the merge base is HEAD itself")
+			continue
+		}
+		raw, err := git("show", rev+":internal/harness/"+baselineFile)
+		if err != nil {
+			reasons = append(reasons, fmt.Sprintf("%s: merge base %s has no internal/harness/%s", r, rev, baselineFile))
+			continue
+		}
+		return r, rev, raw, ""
+	}
+	return "", "", nil, "nothing to compare: " + strings.Join(reasons, "; ")
+}
+
+// TestHARNESS03_GuardBase pins the base resolution on fake git lookups.
+func TestHARNESS03_GuardBase(t *testing.T) {
+	const head = "h"
+	file := ":internal/harness/" + baselineFile
+	for _, tc := range []struct {
+		name     string
+		explicit string
+		mb       map[string]string // ref -> merge base; absent = no merge base
+		files    []string          // merge bases holding the baseline
+		wantRef  string
+	}{
+		{"first ref wins", "", map[string]string{"feature/harness-modules": "a", "origin/main": "b"}, []string{"a", "b"}, "feature/harness-modules"},
+		{"merge base is HEAD: next ref", "", map[string]string{"feature/harness-modules": head, "origin/main": "b"}, []string{"b"}, "origin/main"},
+		{"no file at the base: next ref", "", map[string]string{"feature/harness-modules": "a", "origin/feature/harness-modules": "c"}, []string{"c"}, "origin/feature/harness-modules"},
+		{"no ref usable", "", map[string]string{"feature/harness-modules": head, "origin/main": "b"}, nil, ""},
+		{"explicit ref is authoritative", "x", map[string]string{"x": "a", "feature/harness-modules": "b"}, []string{"b"}, ""},
+		{"explicit ref used", "x", map[string]string{"x": "a"}, []string{"a"}, "x"},
+	} {
+		git := func(args ...string) ([]byte, error) {
+			switch args[0] {
+			case "merge-base":
+				if mb, ok := tc.mb[args[2]]; ok {
+					return []byte(mb + "\n"), nil
+				}
+			case "show":
+				for _, f := range tc.files {
+					if args[1] == f+file {
+						return []byte("baseline"), nil
+					}
+				}
+			}
+			return nil, fmt.Errorf("git %v failed", args)
+		}
+		ref, rev, raw, why := guardBase(git, head, tc.explicit)
+		if ref != tc.wantRef {
+			t.Errorf("%s: ref %q (%s), want %q", tc.name, ref, why, tc.wantRef)
+			continue
+		}
+		if ref != "" && (rev != tc.mb[ref] || string(raw) != "baseline") {
+			t.Errorf("%s: rev %q raw %q", tc.name, rev, raw)
+		}
+		if ref == "" && why == "" {
+			t.Errorf("%s: a skip without a reason", tc.name)
+		}
+	}
 }
 
 // compareWithBase fails on an entry of cur the base lacks or allows fewer.

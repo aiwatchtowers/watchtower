@@ -302,13 +302,16 @@ func validPair(req Request) bool { return providers.PairsFor(req.Peers, req.Pref
 // pairRequest is req as the router runs it. Providers that are no pair
 // under a custom fallback list run the preferred provider alone, fallback
 // off: a list the owner narrowed never stops AI, and diagnostics report the
-// pair as "reserve invalid". Under the default list such a request is
-// refused as before.
-func pairRequest(req Request) (Request, error) {
+// pair as "reserve invalid"; the Diagnostic hook hears of each downgrade.
+// Under the default list such a request is refused as before.
+func (r *Router) pairRequest(req Request) (Request, error) {
 	if req.Mode != PreferredReserve || validPair(req) {
 		return req, nil
 	}
 	if len(req.Peers) > 0 && !slices.Equal(req.Peers, config.DefaultFallbackPeers) {
+		if r.Diagnostic != nil {
+			r.Diagnostic(fmt.Errorf("fallback off: %s/%s is not a pair under ai.fallback.peers", req.Preferred, req.Reserve))
+		}
 		req.Mode, req.Reserve = Pinned, ""
 		return req, nil
 	}
@@ -330,7 +333,7 @@ func (r *Router) Select(ctx context.Context, req Request) (string, error) {
 	if err := r.allowed(req.Preferred); err != nil {
 		return "", err
 	}
-	req, err := pairRequest(req)
+	req, err := r.pairRequest(req)
 	if err != nil {
 		return "", err
 	}
@@ -373,7 +376,7 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 		ctx, cancel = context.WithDeadline(ctx, req.Deadline)
 		defer cancel()
 	}
-	req, err := pairRequest(req)
+	req, err := r.pairRequest(req)
 	if err != nil {
 		return Result{}, err
 	}
@@ -458,7 +461,7 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 // marker. It never acquires a recovery lease or invokes a model. A due safe
 // probe is allowed to proceed to Run, which arbitrates its lease atomically.
 func (r *Router) Check(ctx context.Context, req Request) error {
-	req, err := pairRequest(req)
+	req, err := r.pairRequest(req)
 	if err != nil {
 		return err
 	}

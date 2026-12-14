@@ -210,7 +210,7 @@ func (r *cliAgentRunner) Name() string { return r.provider }
 func (r *cliAgentRunner) Prepare(ctx context.Context, tier string) (automations.AgentRunner, error) {
 	selected := *r
 	selected.prepared = true
-	if !r.cfg.AI.Fallback.Enabled || flagProvider != "" || aiFlagModel != "" || (r.cfg.AI.ConfiguredProvider != "" && r.cfg.AI.Provider != r.cfg.AI.ConfiguredProvider) {
+	if !r.cfg.AI.FallbackOn() || flagProvider != "" || aiFlagModel != "" || (r.cfg.AI.ConfiguredProvider != "" && r.cfg.AI.Provider != r.cfg.AI.ConfiguredProvider) {
 		selected.router = nil
 		return &selected, nil
 	}

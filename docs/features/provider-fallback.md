@@ -46,14 +46,26 @@ never picked (`TestRouterCustomPeersDriveTheReserve`). A custom list never
 fails Load, so a pair the Desktop writes cannot lock the owner out: a reserve
 outside the list, an enabled fallback without a reserve, or an entry no
 provider knows is reported by diagnostics as "reserve invalid"
-(`config.FallbackPeersProblem`), and the router runs the preferred provider
-alone, fallback off, so a narrowed list never stops AI
-(`TestRouterCustomPeersInvalidPairRunsPreferredAlone`). The default list keeps
-today's validation refusals and their texts. Load and
+(`config.FallbackPeersProblem`), and such a pair is fallback off
+(`AIConfig.FallbackOn`, `FallbackPairBroken`): the preferred provider runs
+alone, so a narrowed list never stops AI. The callers that choose a routed
+path (the query and tool wrapper, chat sessions, automations) ask
+`FallbackOn`, so an Ollama preference is never handed to the router and a
+chat's sticky reserve is never swapped in for such a pair; the router itself
+downgrades a request it still gets and reports "fallback off: <preferred>/<reserve>
+is not a pair under ai.fallback.peers" to its Diagnostic hook
+(`TestRouterCustomPeersInvalidPairRunsPreferredAlone`,
+`TestAISessionRoutingBrokenCustomPairIgnoresSticky`,
+`TestToolRoutingOffForBrokenCustomPair`). The default list keeps today's
+validation refusals and their texts. Load and
 diagnostics read the same value, `WATCHTOWER_AI_FALLBACK_PEERS` included.
 `watchtower config set ai.fallback.peers claude,codex` stores a list and
-refuses an entry no provider knows, and a list under which the enabled
-fallback pair would break (disable fallback or change the reserve first). The catalog's `reserve_peer` (chat engine
+refuses an entry no provider knows. Setting any key of the pair
+(`ai.provider`, `ai.fallback.provider`, `ai.fallback.enabled`,
+`ai.fallback.peers`) is refused when the staged file, under the config write
+lock, leaves the enabled fallback with no pair under a custom list (disable
+fallback or change the reserve first); env overrides do not hide it, and other
+keys still save on such a file (`TestConfigSetFallbackPairJudgedOnStagedFile`). The catalog's `reserve_peer` (chat engine
 and `ai models --json`) is the configured reserve when it pairs under the list
 and runs in this build, else the first runnable paired entry in list order
 (`providers.CatalogPeer`); an unwired entry is never published.

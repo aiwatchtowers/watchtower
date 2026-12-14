@@ -27,12 +27,18 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 		mode = "pinned"
 	}
 	pinProvider, pinModel := conv.Provider, conv.Model
-	// An unwired provider is refused before any pin or actual is written:
-	// the conversation keeps its routing.
-	if transport.Unwired(cfg.AI.Provider) {
-		return nil, transport.UnwiredError(cfg.AI.Provider)
+	// An unwired provider is refused before any pin or actual is written
+	// (the conversation keeps its routing); the one judged is the provider
+	// this conversation uses: a CLI override, else its pin, else the setting.
+	flagPinned := flagProvider != "" || cmd.Flags().Changed("model") || cmd.Flags().Changed("provider")
+	uses := cfg.AI.Provider
+	if !flagPinned && mode == "pinned" && pinProvider != "" {
+		uses = pinProvider
 	}
-	if flagProvider != "" || cmd.Flags().Changed("model") || cmd.Flags().Changed("provider") {
+	if transport.Unwired(uses) {
+		return nil, transport.UnwiredError(uses)
+	}
+	if flagPinned {
 		mode = "pinned"
 		pinProvider, pinModel = cfg.AI.Provider, aiSessionFlagModel
 		if err := providers.Allowed(pinProvider); err != nil {
@@ -45,7 +51,8 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 	if pinProvider == "" {
 		pinProvider = cfg.AI.Provider
 	}
-	if mode == "pinned" || !cfg.AI.Fallback.Enabled {
+	// A pair a custom ai.fallback.peers list breaks is fallback off.
+	if mode == "pinned" || !cfg.AI.FallbackOn() {
 		provider := cfg.AI.Provider
 		model := ""
 		reason := "fallback_disabled"
@@ -95,10 +102,10 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 			if mode == "pinned" {
 				req.Preferred = pinProvider
 				reason = "explicit_pin"
-			} else if cfg.AI.Fallback.Enabled {
+			} else if cfg.AI.FallbackOn() {
 				req.Mode = providerrouting.PreferredReserve
 				reason = ""
-				if sticky == cfg.AI.Fallback.Provider {
+				if sticky != "" && sticky == cfg.AI.Fallback.Provider {
 					req.Preferred, req.Reserve = sticky, cfg.AI.Provider
 					// A different historical actual may predate a preference change;
 					// retaining it does not establish that quota caused the route.

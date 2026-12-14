@@ -170,3 +170,33 @@ func TestLoadFallbackPeersString(t *testing.T) {
 		t.Fatalf("PeerList = %v", got)
 	}
 }
+
+// A pair a custom list breaks is fallback off; under the default list
+// FallbackOn is exactly Fallback.Enabled (Validate refuses a bad pair).
+func TestAIConfigFallbackOn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		peers     []string
+		preferred string
+		reserve   string
+		enabled   bool
+		on        bool
+	}{
+		{"default list on", nil, "claude", "codex", true, true},
+		{"default list, bad pair, still enabled", nil, "claude", "", true, true},
+		{"default list off", []string{"claude", "codex"}, "claude", "codex", false, false},
+		{"custom list holds the pair", []string{"claude", "codex", "ollama"}, "claude", "codex", true, true},
+		{"custom list drops the reserve", []string{"claude"}, "claude", "codex", true, false},
+		{"custom list, no reserve", []string{"claude", "codex", "ollama"}, "ollama", "", true, false},
+		{"custom list, default preferred", []string{"claude", "codex", "ollama"}, "", "codex", true, true},
+		{"custom list off", []string{"claude"}, "claude", "codex", false, false},
+	} {
+		a := AIConfig{Provider: tc.preferred, Fallback: AIFallbackConfig{Enabled: tc.enabled, Provider: tc.reserve, Peers: tc.peers}}
+		if got := a.FallbackOn(); got != tc.on {
+			t.Errorf("%s: FallbackOn = %v, want %v", tc.name, got, tc.on)
+		}
+		if broken := a.FallbackPairBroken(); broken != (tc.enabled && !tc.on) {
+			t.Errorf("%s: FallbackPairBroken = %v", tc.name, broken)
+		}
+	}
+}

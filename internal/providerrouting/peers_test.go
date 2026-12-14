@@ -75,7 +75,8 @@ func TestRouterCustomPeersInvalidPairRunsPreferredAlone(t *testing.T) {
 	req.Peers = []string{"claude"} // `config set ai.fallback.peers claude` with codex still the reserve
 	req.Reserve = "codex"
 
-	r := Router{Allowed: func(string) error { return nil }}
+	var heard []string
+	r := Router{Allowed: func(string) error { return nil }, Diagnostic: func(err error) { heard = append(heard, err.Error()) }}
 	var tried []string
 	res, err := r.Run(context.Background(), req, func(_ context.Context, a Attempt) (Result, error) {
 		tried = append(tried, a.Provider)
@@ -83,6 +84,9 @@ func TestRouterCustomPeersInvalidPairRunsPreferredAlone(t *testing.T) {
 	})
 	if err != nil || !slices.Equal(tried, []string{"claude"}) || res.Text != "from claude" {
 		t.Fatalf("healthy claude: tried %v, result %q, err %v", tried, res.Text, err)
+	}
+	if want := []string{"fallback off: claude/codex is not a pair under ai.fallback.peers"}; !slices.Equal(heard, want) {
+		t.Fatalf("diagnostics %q; want %q once", heard, want)
 	}
 
 	tried, _, err = runQuotaThenOK(req)

@@ -331,9 +331,6 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		if unknown := config.UnknownFallbackPeers(splitFallbackPeers(value)); len(unknown) > 0 {
 			return fmt.Errorf("ai.fallback.peers: unknown AI provider %q; nothing was written", strings.Join(unknown, ", "))
 		}
-		if err := checkPeersKeepFallbackPair(configPath, splitFallbackPeers(value)); err != nil {
-			return err
-		}
 	}
 
 	// A live hub would stay off on a malformed relay origin; "" unsets it
@@ -389,21 +386,6 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		if w := config.WorkspaceDatabaseWarning(value); w != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
 		}
-	}
-	return nil
-}
-
-// checkPeersKeepFallbackPair refuses a fallback list under which the
-// enabled fallback pair of the config at configPath would be no pair (the
-// router would then run the preferred provider alone). A config that does
-// not load is not judged here.
-func checkPeersKeepFallbackPair(configPath string, peers []string) error {
-	cfg, err := config.Load(configPath)
-	if err == nil && cfg.AI.Fallback.Enabled && config.FallbackPeersProblem(peers, cfg.AI.Provider, cfg.AI.Fallback.Provider, true) {
-		fb := cfg.AI.Fallback
-		return fmt.Errorf("ai.fallback.peers %s does not pair %s with the enabled fallback reserve %q: "+
-			"disable fallback (ai.fallback.enabled false) or change the reserve (ai.fallback.provider) first; nothing was written",
-			strings.Join(peers, ","), cfg.AI.Provider, fb.Provider)
 	}
 	return nil
 }
@@ -619,6 +601,9 @@ func setAIConfigKey(path, key string, value any) error {
 	})
 }
 
+// fallbackPairKeys are the keys that make up the fallback pair.
+var fallbackPairKeys = map[string]bool{"ai.provider": true, "ai.fallback.provider": true, "ai.fallback.enabled": true, "ai.fallback.peers": true}
+
 func setAIConfigKeyLocked(lk *config.WriteLock, path, key string, value any) error {
 	v := viper.New()
 	v.SetConfigFile(path)
@@ -671,6 +656,15 @@ func setAIConfigKeyLocked(lk *config.WriteLock, path, key string, value any) err
 	}
 	if err := cfg.AI.Validate(); err != nil {
 		return err
+	}
+	// A key of the fallback pair may not leave the enabled fallback with no
+	// pair under a custom ai.fallback.peers list: judged on the staged file,
+	// under the write lock, so neither an env override nor a concurrent
+	// save hides it. Other keys still save on such a file.
+	if fallbackPairKeys[strings.ToLower(key)] && cfg.AI.FallbackPairBroken() {
+		return fmt.Errorf("%s: the enabled fallback pair %s/%s is no pair under ai.fallback.peers %s: "+
+			"disable fallback (ai.fallback.enabled false) or change the reserve (ai.fallback.provider) first; nothing was written",
+			key, id, cfg.AI.Fallback.Provider, strings.Join(cfg.AI.Fallback.PeerList(), ","))
 	}
 	if err := providers.Allowed(id); err != nil {
 		return err

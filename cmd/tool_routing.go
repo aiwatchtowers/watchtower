@@ -32,7 +32,7 @@ type toolRouteProvider struct {
 type toolNativeSession struct{ provider, model string }
 
 func toolRoutingEnabled(cfg *config.Config, model string) bool {
-	return cfg.AI.Fallback.Enabled && flagProvider == "" && model == "" && (cfg.AI.ConfiguredProvider == "" || cfg.AI.ConfiguredProvider == cfg.AI.Provider)
+	return cfg.AI.FallbackOn() && flagProvider == "" && model == "" && (cfg.AI.ConfiguredProvider == "" || cfg.AI.ConfiguredProvider == cfg.AI.Provider)
 }
 func newToolRouteProvider(cfg *config.Config, build func(*config.Config) (ai.Provider, func(), error)) *toolRouteProvider {
 	health, err := providerhealth.Installation()

@@ -49,8 +49,9 @@ func (a AIConfig) Validate() error {
 	// entries: until harness Task 10 the Desktop's picker writes pairs from
 	// the default list, and every reader (the Desktop's included) must keep
 	// loading the file. FallbackPeersProblem reports such a list
-	// (diagnostics), the router refuses a pair it does not hold (no
-	// fallback), and `config set ai.fallback.peers` refuses unknown entries.
+	// (diagnostics), routing runs the preferred provider alone (fallback
+	// off) on a pair the list does not hold, and `config set` refuses
+	// unknown entries and a list that breaks the enabled pair.
 	if a.Fallback.customPeers() {
 		return nil
 	}
@@ -82,6 +83,30 @@ func FallbackPeersProblem(peers []string, preferred, reserve string, enabled boo
 		preferred = DefaultAIProvider
 	}
 	return enabled && (reserve == "" || !caps.PairsIn(peers, preferred, reserve))
+}
+
+// FallbackPairBroken reports an enabled fallback whose preferred provider
+// ("" = the default) and reserve are no pair under a custom
+// ai.fallback.peers list. Such a fallback is off: routing runs the preferred
+// provider alone. The default list is Validate's to refuse, so it is never
+// broken here.
+func (a AIConfig) FallbackPairBroken() bool {
+	if !a.Fallback.Enabled || !a.Fallback.customPeers() {
+		return false
+	}
+	preferred := a.Provider
+	if preferred == "" {
+		preferred = DefaultAIProvider
+	}
+	reserve := a.Fallback.Provider
+	return reserve == "" || !caps.PairsIn(a.Fallback.PeerList(), preferred, reserve)
+}
+
+// FallbackOn reports whether quota fallback routes calls: enabled, and not
+// a pair a custom list breaks (FallbackPairBroken). Under the default list
+// it is exactly Fallback.Enabled.
+func (a AIConfig) FallbackOn() bool {
+	return a.Fallback.Enabled && !a.FallbackPairBroken()
 }
 
 // UnknownFallbackPeers is the entries of a fallback list that name no

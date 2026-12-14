@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -112,4 +113,36 @@ func TestConfigSetFallbackPeersKeepsEnabledPair(t *testing.T) {
 	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.fallback.peers", "claude,codex,ollama"}), "a list that keeps the pair")
 	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.fallback.enabled", "false"}))
 	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.fallback.peers", "claude"}), "fallback off: any known list")
+}
+
+// The pair check reads the staged file under the write lock: an env
+// override that turns fallback off at Load does not hide it, it covers the
+// other keys of the pair, and an unrelated key still saves on a broken file.
+func TestConfigSetFallbackPairJudgedOnStagedFile(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	const before = "active_workspace: test\nai:\n  provider: claude\n  fallback:\n    enabled: true\n    provider: ollama\n    peers: [claude, ollama]\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(before), 0o600))
+	t.Setenv("WATCHTOWER_AI_FALLBACK_ENABLED", "false")
+	old := flagConfig
+	flagConfig = configPath
+	t.Cleanup(func() { flagConfig = old })
+	var out, errOut bytes.Buffer
+	configSetCmd.SetOut(&out)
+	configSetCmd.SetErr(&errOut)
+	t.Cleanup(func() { configSetCmd.SetOut(nil); configSetCmd.SetErr(nil) })
+
+	for _, kv := range [][2]string{{"ai.fallback.peers", "claude"}, {"ai.fallback.provider", "codex"}} {
+		err := configSetCmd.RunE(configSetCmd, kv[:])
+		require.Error(t, err, "%s despite the env override", kv[0])
+		assert.Contains(t, err.Error(), "disable fallback")
+		assert.Contains(t, err.Error(), "nothing was written")
+		got, rerr := os.ReadFile(configPath)
+		require.NoError(t, rerr)
+		assert.Equal(t, before, string(got))
+	}
+
+	// A file already broken (written by hand) still takes unrelated keys.
+	broken := strings.Replace(before, "provider: ollama", "provider: codex", 1)
+	require.NoError(t, os.WriteFile(configPath, []byte(broken), 0o600))
+	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.models.light", "light-model"}))
 }
