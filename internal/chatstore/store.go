@@ -104,6 +104,8 @@ type Store struct {
 	formFrom int64
 	// checkinKey: a Watchman check-in's trigger key (WithCheckin).
 	checkinKey string
+	// expectReply: a Watchman Retry's reply (WithExpectReply).
+	expectReply int64
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -144,6 +146,12 @@ func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferre
 // refused with ErrRetryTextMissing, one with neither with ErrNothingToResend,
 // and nothing is written (#3014 A1, B2).
 func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
+
+// WithExpectReply names the reply a Watchman goal chat's Retry reruns
+// (--expect-reply). When that Retry reruns a check-in (its owner is a
+// trigger), the start refuses it with ErrCheckinStale unless that reply is
+// still the leaf, in its transaction (#3048 §3). 0 checks nothing more.
+func WithExpectReply(reply int64) Option { return func(s *Store) { s.expectReply = reply } }
 
 // WithTreeAnchor is what a Watchman chat turn's compose read: the row it
 // walked its replay from (the leaf, or a Retry's rerun owner; #3014 D3b),

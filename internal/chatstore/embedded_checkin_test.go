@@ -337,3 +337,36 @@ func TestEmbeddedTurn_OwnerRerunOfAnOldCheckinReplyIsStale(t *testing.T) {
 	require.ErrorIs(t, err, ErrCheckinStale)
 	assert.Equal(t, before, chatRows(t, d, conv2))
 }
+
+// TestEmbeddedTurn_CheckinRetryChecksItsReplyAtStart: an owner's Retry of a
+// check-in reply names that reply (WithExpectReply); the start checks it
+// in its transaction, so a Retry whose reply another rerun replaced as the
+// leaf since its compose is refused (ErrCheckinStale) and writes nothing
+// (#3048 §3).
+func TestEmbeddedTurn_CheckinRetryChecksItsReplyAtStart(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	key := db.CheckinTriggerKey(7, checkinSlot)
+	run, err := New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	// Another device's Retry landed first: its failed reply is the leaf.
+	other, err := New(d, db.ChatLeaseDesktop, "", WithRetryWithoutText(), WithExpectReply(run.MessageID)).
+		BeginEmbedded(ctx, conv, nil, "r1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, other.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	before, leaf := chatRows(t, d, conv), leafIDOf(t, d, conv).Int64
+	require.Equal(t, other.MessageID, leaf)
+
+	_, err = New(d, db.ChatLeaseDesktop, "", WithRetryWithoutText(), WithExpectReply(run.MessageID)).
+		BeginEmbedded(ctx, conv, nil, "r2", "claude")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	assert.Equal(t, before, chatRows(t, d, conv), "nothing written")
+	assert.Equal(t, leaf, leafIDOf(t, d, conv).Int64)
+
+	again, err := New(d, db.ChatLeaseDesktop, "", WithRetryWithoutText(), WithExpectReply(other.MessageID)).
+		BeginEmbedded(ctx, conv, nil, "r3", "claude")
+	require.NoError(t, err, "the leaf's own Retry goes")
+	assert.Equal(t, run.OwnerID, parentIDOf(t, d, again.MessageID).Int64)
+}

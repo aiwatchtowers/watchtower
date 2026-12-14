@@ -1049,7 +1049,7 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 	if c.tune.startCount() != 0 {
 		t.Fatalf("%d children for refused modes", c.tune.startCount())
 	}
-	for _, reason := range []string{chat.ReasonStaleRetry, chat.ReasonBranchMoved} {
+	for _, reason := range []string{chat.ReasonStaleRetry, chat.ReasonBranchMoved, chat.ReasonCheckinStale} {
 		c.tune.start = func(TuneTurn) (TuneStart, error) {
 			return TuneStart{Errored: true, Reason: reason, Message: "moved"}, nil
 		}

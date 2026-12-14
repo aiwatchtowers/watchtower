@@ -353,7 +353,12 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if key != "" {
 		// An owner's rerun of a check-in's reply never hides a newer row
 		// (#3048 §3); the compose checked it too, under the turn lock.
-		if err := checkinRerunStaleQ(ctx, tx, conv, owner, form.RegenerateOf); err != nil {
+		// The reply it reruns: a regenerate's, a Retry's expected one.
+		reply := form.RegenerateOf
+		if reply == 0 {
+			reply = s.expectReply
+		}
+		if err := checkinRerunStaleQ(ctx, tx, conv, owner, reply); err != nil {
 			return nil, err
 		}
 	}
