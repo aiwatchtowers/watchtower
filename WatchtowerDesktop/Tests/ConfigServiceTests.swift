@@ -1354,7 +1354,9 @@ struct ConfigServiceTests {
             // the Save resolves to the same agent as before it.
             ("!!binary Y29kZXg=", { $0 as? String == "codex" }),
             // Invalid UTF-8 keeps its unknown id, never another agent.
-            ("!!binary //79", { $0 as? String == "binary //79" })
+            ("!!binary //79", { $0 as? String == "binary //79" }),
+            // Go keeps a leading BOM: an unknown id there, never codex here.
+            ("!!binary 77u/Y29kZXg=", { $0 as? String == "binary 77u/Y29kZXg=" })
         ]
         for (raw, kept) in cases {
             let path = makeTempConfig("workbench:\n  default_agent: \(raw)\n  other_key: kept\nsync:\n  workers: 1\n")

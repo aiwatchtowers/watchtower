@@ -58,12 +58,6 @@ private final class AgentStates: @unchecked Sendable {
 /// Hand to Session (spec 2026-10-02 §9.5): the sheet's Send types the
 /// stored conversation into a running session and submits it, or starts a
 /// new session with it; the session opens beside the editor.
-/// Whether a Send returned true, read while its task may still run.
-@MainActor
-private final class SentFlag {
-    var value = false
-}
-
 @MainActor
 final class CodeHandoffCenterTests: XCTestCase {
     private var pool: DatabasePool!
@@ -633,8 +627,10 @@ final class CodeHandoffCenterTests: XCTestCase {
         // The start has gone as far as the held lock lets it: its row is
         // listed and still preparing (the step before the lock). A Send that
         // awaited the start would still be running here — no time wait.
+        // A refused Send ends the wait too, and fails below, never hangs.
         await untilObserved {
-            vm.terminalSessions[project.id]?.count == 1 && !vm.preparingSessions.isEmpty
+            (vm.terminalSessions[project.id]?.count == 1 && !vm.preparingSessions.isEmpty)
+                || handoff.errors[project.id] != nil
         }
         let returnedFirst = sent.value
         let launchedUnderLock = !processes.isEmpty
@@ -766,4 +762,10 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.isAvailable), [true, false])
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
+}
+
+/// Whether a Send returned true, read while its task may still run.
+@MainActor
+private final class SentFlag {
+    var value = false
 }

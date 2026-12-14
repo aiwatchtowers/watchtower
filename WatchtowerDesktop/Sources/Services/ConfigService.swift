@@ -674,9 +674,11 @@ final class ConfigService {
     /// here "1") where Go's YAML 1.2 decoder reads the string "yes", and
     /// other tags may name the value differently from Go. Any such value is
     /// an id no row has either way, refused, never the primary agent — and
-    /// it is never written back (`applyWorkbenchSection`). `!!binary` is its
-    /// bytes as UTF-8 text, as Go decodes it; bytes that are no UTF-8 text
-    /// read as "binary <base64>", an unknown id, refused.
+    /// it is never written back (`applyWorkbenchSection`), except a
+    /// `!!binary` value (`keepingBinaryDefaultAgent`). `!!binary` is its
+    /// bytes as UTF-8 text, as Go decodes it; bytes that are no UTF-8 text,
+    /// or start with a BOM (Go keeps it, Foundation drops it), read as
+    /// "binary <base64>", an unknown id, refused.
     nonisolated private static func goString(_ value: Any) -> String? {
         switch value {
         case let s as String: return s
@@ -686,7 +688,9 @@ final class ConfigService {
         case let d as Double:
             return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : String(d)
         case let data as Data:
-            if let text = String(data: data, encoding: .utf8) { return text }
+            // Foundation drops a leading BOM that Go keeps: such bytes are
+            // an unknown id in Go, so they read as one here too.
+            if !data.starts(with: [0xEF, 0xBB, 0xBF]), let text = String(bytes: data, encoding: .utf8) { return text }
             return "binary " + data.base64EncodedString()
         default: return String(describing: value)
         }
@@ -700,8 +704,8 @@ final class ConfigService {
     /// under the lock, never the model's `goString` text of it. Yams then
     /// re-serialises that value like every other scalar of the file (`yes`
     /// is written `true`): pre-existing ConfigService behaviour, not this
-    /// key's; a `!!binary` value is written as its text by every writer
-    /// (`writeLocked`, `keepingBinaryDefaultAgent`).
+    /// key's; a `!!binary` value is written as its text by the one writer,
+    /// `writeLocked` (`keepingBinaryDefaultAgent`).
     /// Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
     /// Other `workbench` keys are kept.
