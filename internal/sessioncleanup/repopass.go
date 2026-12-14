@@ -438,7 +438,7 @@ func (b *builder) passCandidates(ctx context.Context) []string {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			t, err := lastActivity(ctx, b.deps, w.Root, b.repo.adminDirs[w.Root])
+			t, err := lastActivity(ctx, b.deps, b.cacheSet(w), w.Root, b.repo.adminDirs[w.Root])
 			at[i], idle[i] = t, err == nil && now.Sub(t) >= idleFor
 		})
 	}

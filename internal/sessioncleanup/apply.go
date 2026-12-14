@@ -455,11 +455,16 @@ type applier struct {
 	// evidence is the plan's observed.evidence: which worktrees showed a
 	// branch was the session's (§2a, §2b, §2c).
 	evidence map[string][]string
+	// caches is the evaluation's cache set of a worktree (builder.cacheSet):
+	// where the prune looks for cache folders. Each folder found is checked
+	// again against the fresh builder's set right before it goes.
+	caches func(worktree) CacheSet
 }
 
 func newApplier(b *builder, p Plan, only []string) *applier {
 	a := &applier{deps: b.deps, req: b.req, git: b.repo.git, folder: b.repo.folder, items: p.Items,
-		tips: map[string]string{}, self: b.self, walked: b.walked, report: b.report, evidence: b.seen.evidence}
+		tips: map[string]string{}, self: b.self, walked: b.walked, report: b.report, evidence: b.seen.evidence,
+		caches: b.cacheSet}
 	a.req.NoSize, a.req.Observer, a.req.recheck = true, nil, true
 	for _, br := range b.repo.branches {
 		a.tips[br.Name] = br.Sha
@@ -758,7 +763,7 @@ func (a *applier) recheckWorktree(ctx context.Context, it *Item, root string, wa
 		}
 		// The repository pass took the worktree for being idle: right
 		// before the removal it still must be (#2402 §2).
-		if admin := b.repo.adminDirs[root]; walk && a.req.repoPass && (admin == "" || !isIdle(ctx, a.deps, root, admin)) {
+		if admin := b.repo.adminDirs[root]; walk && a.req.repoPass && (admin == "" || !isIdle(ctx, a.deps, b.cacheSet(w), root, admin)) {
 			keepItem(it, reasonNotIdle, "active again since the pass chose it")
 			return nil, false
 		}

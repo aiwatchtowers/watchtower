@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchgit"
@@ -202,6 +203,17 @@ type builder struct {
 	// subset of worktrees that stay.
 	checkedOutIn      map[string]string
 	checkedOutStaying map[string]string
+
+	// settings is the request's workbench's worktree cleanup settings (mode
+	// and cache folders, #2987), read with the facts: a fresh builder of a
+	// re-check reads them again. Zero for a standalone terminal.
+	settings db.WorktreeCleanupSettings
+}
+
+// cacheSet is the cache set worktree w follows (spec §3.1–§3.2): for now
+// the request's workbench's.
+func (b *builder) cacheSet(_ worktree) CacheSet {
+	return cacheSetOf(b.settings)
 }
 
 // PlanResult evaluates the request and returns the plan as the command
@@ -376,6 +388,14 @@ func (b *builder) loadFacts(ctx context.Context) error {
 	}
 	if b.procs, err = b.deps.Procs.Scan(ctx); err != nil {
 		return fmt.Errorf("scanning processes: %w", err)
+	}
+	// F7: settings that cannot be read fail the evaluation, so an apply
+	// stops before any removal (fail closed: an unread list could hide an
+	// off kind).
+	if b.req.WorkbenchID != 0 {
+		if b.settings, err = b.deps.DB.WorktreeCleanup(ctx, b.req.WorkbenchID); err != nil {
+			return fmt.Errorf("reading workbench %d worktree cleanup settings: %w", b.req.WorkbenchID, err)
+		}
 	}
 	if b.req.Sweep {
 		return b.loadOwners(ctx)
