@@ -1,0 +1,347 @@
+# Antigravity CLI (`agy`) harness Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Google's Antigravity CLI (`agy`) as a harness module — a workbench session agent (live TUI + Go transcript reader), agy analytics, agy plan limits and an app-wide LLM transport over ACP — with zero Swift lines that name it.
+
+**Architecture:** One package `internal/harness/agy` implementing the phase-0 facets (`Setup`, `SessionAgent`, `Feed`, `WorkbenchSetup`, `Coach`, `Analytics`, `PlanUsage`, `LLM`), one registration line in `internal/harness/all`, its fixtures and goldens. The LLM facet rides the OpenCode track's `internal/harness/acpkit`; onboarding and Settings show agy through the OpenCode track's registry-driven grid. Facets that are too thin today (`Feed`, `Analytics`, `Coach`) grow additively in the task that first needs the method, with Claude and Codex implementing it over their existing code.
+
+**Tech Stack:** Go 1.26 (module `watchtower`), `database/sql` over SQLCipher, ACP via `acpkit` (`github.com/coder/acp-go-sdk`, pinned by the OpenCode track), SwiftUI/`WatchtowerCore` for U1 tests only.
+
+**Spec:** [docs/superpowers/specs/2026-12-13-agy-harness-design.md](../specs/2026-12-13-agy-harness-design.md) (target #2853, implementation target #3033). Parent: [harness modules design](../specs/2026-12-13-harness-modules-design.md) and its [phase-0 plan](2026-12-13-harness-modules-phase0.md). Sibling: [OpenCode harness design](../specs/2026-12-13-opencode-harness-design.md) (track #3013: `acpkit` K1–K4, onboarding grid U1).
+
+## Global Constraints
+
+- Harness code lives only in `internal/harness/agy` (Go) — no Swift line names `agy` (spec D7, parent goal 6). A generic host change made for agy is module-neutral and covers Claude/Codex unchanged.
+- Claude/Codex/Ollama/OpenCode behaviour, rows, prompts, routing and UI unchanged (D6); every golden diff is limited to `agy` lines.
+- Workbench sessions are native TUI + transcript reader; no ACP in a session (D5).
+- ID `agy`, label `agy`, display name `Antigravity`, product name `Antigravity CLI`, wire agent `agy`, policy id `agy`, provider row id `agy`, registration after `opencode` in `internal/harness/all`.
+- Launch always passes `--mode accept-edits` (P5). Session id comes from `SessionStart.conversationId`; resume `agy -r <id>` (P3).
+- No permission-wait state; open tool call holds a pasted Return (P2). `permission_wait: false`.
+- Background roles only under a proven private config root (P4); otherwise refused typed `unsupported`, background AI paused, never a silent fallback.
+- Not a default fallback peer (P6); no Slack Live (P7); coach writes `AGENTS.md` blocks and `~/.gemini/GEMINI.md`, never a repo `GEMINI.md` (P8).
+- Never read agy's keychain item or call Google's usage endpoint; store only parsed numbers + fixed reason codes (`timeout`, `failed`, `format`, `no_plan`).
+- Goldens are redacted (no ids, emails, home paths, tokens) and stamped with `agy --version`; this repository is public.
+- Inner loop only for touched packages; every task also runs the guard suites: `go test ./internal/transporttest/... ./internal/providers/... ./internal/inventory/... ./internal/harness/...` and `go test ./cmd -run 'LLMTRANSPORT01|Wiring|SessionAgentEntry'`. Full gate once before the track merges into `feature/harness-modules`.
+- Tests that start a fake `agy` (a script in `t.TempDir()`, or the K4 fake ACP agent) kill its process group and wait for it in `t.Cleanup`, on timeout paths too. No wall-clock waits: fake clocks / context cancellation.
+- No new migration (phase-0 Task 8 dropped the `kind` and `agent` CHECKs). If Task 8's `00004_agent_open.sql` or the `terminal_sessions.kind` drop is missing when a task starts, the task is blocked, not worked around.
+
+## Review Focus
+
+1. **The owner runs `agy` by hand in an integrated bench folder** — the folder's `.agents/hooks.json` fires; the hook must be a silent no-op (exit 0, no write) when `WATCHTOWER_TERMINAL_SESSION_ID` is unset. Pinned by `TestAgyHookNoopOutsideWatchtower` (S2).
+2. **agy auto-updates and changes its transcript schema or hook payload** — unknown lines must degrade to one "unsupported format" entry and an unknown hook event to a no-op, never a crash or a wrong state. Pinned by `TestAgyFeedUnknownRecord` (S4) and `TestAgyNormalizeUnknownEvent` (S2).
+3. **The owner edits `.agents/hooks.json` while integrate runs** — integrate must re-read and merge once, then give up with "folder changed while integrating", never drop the owner's entries. Pinned by `TestInstallAgy_ConcurrentEditMergedOnce` (S2).
+4. **Signed out between `AuthStatus` and a background ACP call** — typed `auth`, no browser, no retry storm. Pinned by `TestAgyClassifyFailure/auth` and `TestAgyNoBrowserFromBackground` (L1).
+5. **Onboarding with Claude ready and agy also ready** — Claude stays preselected (D6). Pinned by `OnboardingAgentChoiceTests.testClaudePreselectedWithAgyReady` (U1).
+
+## Dependencies and order
+
+| Task | Depends on | Lane |
+|---|---|---|
+| L0 live captures | none (sign-in-free items now; signed-in items after ask #2616) | — |
+| S1 skeleton, registration, Setup | phase-0 T3, T5, T6, T7, T8, T9, T10 (#2977), T11 (#2978); L0-11 | A |
+| S2 hooks, install, Normalize, P2, guards | S1; L0-2, L0-5, L0-7 | A |
+| S3 launch recipe + resume | S1; L0-4 (OpenCode S3 if it already added `LaunchRecipe.Optional`) | B (parallel to S2) |
+| S4 feed reader | S1, S2 (stored transcript path); L0-3 | A |
+| S5 input profile | S1; L0-6 | B |
+| S6 coach + skills | S1, S2 (skill install) | B |
+| S7 conformance + suite session rows | S2–S6 | A |
+| A1 analytics importer | S2, S4; L0-3; phase-0 T8 (`00004_agent_open`) | A |
+| A2 session report + coach signals | A1 | A |
+| Q1 plan-usage reader + quota classifier | S1; phase-0 T8; L0-12, L0-13 | C |
+| L1 LLM facet over acpkit | S1; OpenCode K1, K2, K3, K4 (#3013); L0-1, L0-8, L0-9, L0-10 | C |
+| L2 provider row, caps, wiring, policy, consent | L1 | C |
+| L3 transport-suite LLM rows + golden | L2 | C |
+| Q2 card, menu bar, `Caps.Quota` flip | Q1, L2; phase-0 T9 | C |
+| U1 onboarding / Settings / shots | S1, L2, Q2; OpenCode U1 | Swift |
+| U2 docs, guide, inventory | all above | — |
+
+Merge order into the umbrella: the track merges as one branch `wt/harness-agy` after U2 and the full gate (`TestLLMTRANSPORT01_*Complete` are red until A1 + L3, so no partial merge). Lanes A/B/C run in their own worktrees branched from `wt/harness-agy` and merge back locally.
+
+---
+
+### Task L0: Live captures and spec facts
+
+**Depends on:** none. Signed-in items wait for ask #2616 (owner runs `agy login`).
+
+**Files:**
+- Create: `internal/harness/agy/testdata/l0/*` (redacted goldens, `VERSION`), `internal/harness/agy/testdata_redaction_test.go` (package `agy_test`, build-only file until S1 creates the package — it lands with S1 if the package does not exist yet)
+- Modify: `docs/superpowers/specs/2026-12-13-agy-harness-design.md` (unverified cells → facts; a killed promise → new spec round)
+
+- [ ] **Step 1: Sign-in-free captures** (L0-11, L0-6, signed-out halves of L0-1/2/4/8/10/12): `agy --help` and every subcommand's help, install/update source, TUI start signed out (tmux, throwaway `HOME`), `agy acp` `initialize` + signed-out `session/new` error, `agy models` / `agy usage --json` signed out. Never touch the owner's `~/.gemini`.
+- [ ] **Step 2: Signed-in captures** after ask #2616: L0-1 (ACP config options, `session/update`, `_meta.antigravity.turnUsage`, auth/quota/rate-limit/unknown-model errors, PDFs, `--sandbox`, mid-turn input), L0-2 (hook stdin per event, exit codes, `PreToolUse` deny, project hooks trust), L0-3 (`transcript.jsonl` schema, tokens, subagent lines, flush timing), L0-4 (prompt arg, `-r` on a closed conversation, update notice), L0-5 (`Stop` continue), L0-7 (MCP child env), L0-8 (`--gemini-dir`/`--app-data-dir`/`HOME` private root keeps the keychain sign-in), L0-9 (stdio MCP in `session/new`), L0-10 (`agy models`), L0-12 (`agy usage --json` signed in), L0-13 (quota error TUI + ACP). All in a scratch project; the owner's global config untouched.
+- [ ] **Step 3: Redaction test** `TestAgyGoldensRedacted`: walks `testdata/`, fails on `/Users/<not "user">/`, an email address, a UUID other than the zero UUID, a string matching `ya29\.|AIza|eyJ` (OAuth/API-key/JWT shapes). Run `go test ./internal/harness/agy -run TestAgyGoldensRedacted` → PASS.
+- [ ] **Step 4: Spec update.** Each unverified cell becomes the captured fact with its golden path. If L0-2 says no deny, L0-5 no continue or L0-8 no isolation, mark the row a declared gap and file a new spec round (`ask_owner kind=review doc_type=spec`) before the affected task starts (S2 for L0-2/5, L1 for L0-8).
+- [ ] **Step 5: Commit** `test(agy): L0 live captures, redacted goldens (#3033)`.
+
+---
+
+### Task S1: Module skeleton, registration, Setup
+
+**Depends on:** phase-0 T3, T5–T11 merged into the umbrella (T10 #2977, T11 #2978 still open on 2026-12-14); L0-11.
+
+**Files:**
+- Create: `internal/harness/agy/module.go`, `setup.go`, `setup_test.go`, `module_test.go`
+- Modify: `internal/harness/all/all.go` (import + `shownFirst`/display order after `opencode`), `internal/harness/all/all_test.go` (`displayOrder`), every `register_test.go` that imports the codex module, `internal/transporttest/adapters_test.go`, `internal/transporttest/matrix_test.go`, `internal/transporttest/guard_test.go` (`adapterDirs`), `internal/llmusage/leaves_test.go` (`knownNonLLMExec`: `--version`, `login --status`), generated `agent_capabilities.json` + Kit copy (`make gen-agents`), `WatchtowerKit/Tests/Fixtures/workbench/phone_caps.json`, `internal/hub/slices/sources/terminal_session_test.go`, Swift frozen lists only where phase-0 T10 left a literal (`AgentKindRegistryTests`, Kit `AgentSessionCapabilitiesTests`, `WorkbenchMirrorFixtureTests.testOpenWireValuesAreFrozen`, `AgentRegistryUnknownTests` fixtures)
+
+**Interfaces:**
+- Consumes: `harness.Register`, `harness.Harness`, `harness.Setup`, `harness.Env`, `harness.Install`, `harness.AuthState`.
+- Produces: `package agy`; `const ID harness.ID = "agy"`; `type module struct{}` registered in `init()`; `func (module) Setup() harness.Setup` returning `setup{}` with `Binary(e harness.Env) (path, bare string)` (config `agents.agy.path` when it names a file, else PATH and the probe dirs, bare `agy`), `InstallRecipe() harness.Install` (L0-11 commands), `LoginArgv() []string` = `["login"]`, `AuthStatus(ctx, e) harness.AuthState`; `Caps()` with `Analytics: false`, `Quota: false`, `PermissionWait: false`, `AppSessionID: false`, `AssistantConnectors: false`; `Info()` per Global Constraints; `const authStatusTimeout = 5 * time.Second`.
+
+- [ ] **Step 1: Failing tests.** `TestAgyAuthStatus` table over a fake `agy` script in `t.TempDir()`: exit 0 → `AuthSignedIn`; exit 1 → `AuthSignedOut`; exit 2 → `AuthUnknown`; script that blocks forever + cancelled context → `AuthUnknown` within the test's fake deadline and its process group gone (`syscall.Kill(-pgid, 0)` returns `ESRCH`); no binary → `AuthNotInstalled`. `TestAgyBinaryPrefersConfigPath`: `agents.agy.path` naming a file wins over PATH; naming a directory falls back to PATH. `TestAll_RegistersInDisplayOrder` with `agy` after `opencode`.
+- [ ] **Step 2:** `go test ./internal/harness/agy ./internal/harness/all` → FAIL (package missing).
+- [ ] **Step 3: Implement** the module and Setup; `AuthStatus` runs `login --status` in its own process group (`Setpgid`), kills the group on context end, never parses stdout beyond the exit code. Add the import to `all.go`.
+- [ ] **Step 4: Registry-driven fixtures.** `make gen-agents`; add the `agy` row to `phone_caps.json` by hand; add an `agy` session id to `TestSessionPublishesItsPhoneCaps`; add `agy` to the frozen Swift lists where literal (additions only). `TestConfigSet_DefaultAgentIsValidated` / `TestMCPWorkbenchMode_AgentFlagLabelsComments` get their text from the registry (no edit if OpenCode S1 already made it data).
+- [ ] **Step 5: Guards:** `go test ./internal/harness/... ./internal/sessionagent/... ./internal/transporttest/... ./internal/llmusage/... ./internal/hub/slices/sources/...`, `go test ./cmd -run 'SessionAgentEntry|ConfigSet_DefaultAgent|MCPWorkbenchMode'`, `make kit-test FILTER='AgentSessionCapabilitiesTests|WorkbenchMirrorFixtureTests'`, `make test-swift FILTER='AgentKindRegistryTests|AgentRegistryUnknownTests'`. Expected: all PASS except `TestLLMTRANSPORT01_SessionHarnessComplete`/`_LLMHarnessComplete`, which stay red on this branch until A1/L3 (record the failing cells; no cell other than agy's may fail). `TestHARNESS02_UnknownIDNeverFallsBack` stays green.
+- [ ] **Step 6: Commit** `feat(agy): module skeleton, registration, Setup (#3033)`.
+
+**Failure tests:** binary missing (not installed), `login --status` hang (group kill, unknown), exit other than 0/1 (unknown). **Restart:** no state. **Writers:** none.
+
+---
+
+### Task S2: Hooks, per-folder install, Normalize, tool window (P2), ask guard, Watchman guard
+
+**Depends on:** S1; L0-2, L0-5, L0-7 (a declared gap from L0-2/L0-5 goes to the owner first).
+
+**Files:**
+- Create: `internal/harness/agy/normalize.go`, `normalize_test.go`, `workbench_install.go`, `workbench_install_test.go`, `toolwindow.go`, `toolwindow_test.go`
+- Modify: `cmd/workbench_check_test.go`, `cmd/workbench_askguard_modes_test.go` (agy payload cases), `cmd/workbench_session_state_test.go` (`TestHookCwdTable` agy row if literal), `internal/sessionhost/deliver.go` + `deliver_test.go` (generic "tool window open" gate, module-neutral), `WatchtowerDesktop/Sources/…/TerminalCenter+Submit.swift` twin + `TerminalCenterSubmitTests`, `internal/devpack/workbench_watchman_guard_test.go` (allow-list only if literal), `docs/inventory/workbench.md` (PROJ-12 agy paragraph — approved through spec P2)
+
+**Interfaces:**
+- Consumes: `harness.SessionAgent`, `harness.Event`, `harness.HookEvents()`, `harness.WorkbenchSetup`.
+- Produces: `func (module) Normalize(raw []byte) (harness.Event, error)` mapping `SessionStart` → `Event{Kind: EventRunMark, AgentSessionID: conversationId, TranscriptPath: transcriptPath}`, `PreInvocation` → working, `PreToolUse` → working + `ToolWindowOpen: true`, `PostToolUse` → `ToolWindowOpen: false`, `Stop` → idle / interrupted / failed from `terminationReason`, `fullyIdle`, `error`; unknown `hookEventName` → `Event{Kind: EventIgnored}`, nil error. `func (module) HookConfigPaths(folder string) []string` = `.agents/hooks.json`, `.agents/mcp_config.json`. `func InstallWorkbench(folder string, e harness.Env) (Report, error)`. A generic `ToolWindowOpen bool` on `harness.Event` and a `terminal_sessions`-run-stamped flag read by `sessionhost` (if phase-0 T6 has no such field, this task adds it module-neutrally; Claude's `needsApproval` path is untouched).
+
+- [ ] **Step 1: Failing tests (Go):**
+  - `TestAgyNormalize` per event from the L0-2 goldens; `TestAgyNormalizeUnknownEvent` → `EventIgnored`, nil; empty input → `io.EOF`; non-object → error.
+  - `TestAgyHookNoopOutsideWatchtower`: `watchtower workbench hook --agent agy session-state` with stdin a `SessionStart` golden and no `WATCHTOWER_TERMINAL_SESSION_ID` → exit 0, empty stdout, zero DB rows changed.
+  - `TestAgyHookExitNeverBlocks`: golden of the installed command line uses agy's non-blocking exit (L0-2) and the command fails open when `watchtower` is missing.
+  - `TestAgyToolWindowClosedByStop`, `TestAgyToolWindowClosedByExit` (session host sees process exit → flag cleared), `TestAgyToolWindowNotInheritedByNextRun` (flag stamped with run id).
+  - `TestProj12_AgyAnswerHeldWhileToolOpen` (`internal/sessionhost`): answer pasted, Return held while open, sent on close if gates still pass, dropped if the owner typed meanwhile.
+  - `TestInstallAgy_MalformedFileUntouched` (bytes identical, report "needs repair"), `TestProj04_AgyInstallKeepsOwnerHooks` (tracked file: own entries merged, foreign kept, no exclude line), `TestInstallAgy_Atomic` (fault-inject the rename of the second file: MCP file written, hooks file absent → status reports "hooks missing"; hooks file is always written last), `TestInstallAgy_ConcurrentEditMergedOnce` (file changes between read and rename once → merged; changes twice → error "folder changed while integrating", file holds the owner's last bytes), `TestInstallAgy_SkillBytesEqualClaudeCopy`, `TestInstallAgy_Idempotent` (second run → no diff).
+  - `TestAgyNoSessionStartFeedWaits`, `TestAgyNoSessionStartResumeFresh` (row without `agent_session_id`).
+  - Ask guard: an agy `Stop` payload case in `workbench_askguard_modes_test.go` (continue per L0-5, or recorded-only + `Caps.AskGuard = false` if L0-5 says no). Watchman: `TestWATCHMAN01_HardLimitsDeniedWhileArmed` agy case if `PreToolUse` can deny, else `TestWatchmanRefusesToArmAgyWithoutDeny`.
+- [ ] **Step 2: Swift twin failing test** `TerminalCenterSubmitTests.testAgyAnswerHeldWhileToolOpen` (fixture row with the tool-window flag; no `agy` name in Sources).
+- [ ] **Step 3: Implement.** Install: read → parse (stop on error) → merge own entries keyed by command suffix `workbench hook --agent agy` / the MCP entry name → write temp + rename; compare size+mtime before rename, re-merge once, else error. MCP file first, hooks file last. Hook command gated on `WATCHTOWER_TERMINAL_SESSION_ID`.
+- [ ] **Step 4:** `go test ./internal/harness/agy ./internal/sessionhost ./internal/devpack ./internal/workbench/...`, `go test ./cmd -run 'Workbench|AskGuard|HookCwd|Watchman'`, `make test-swift FILTER=TerminalCenterSubmitTests`, `make lint-swift` → PASS.
+- [ ] **Step 5: Commit** `feat(agy): hooks, per-folder install, tool window hold (#3033)`.
+
+**Failure tests:** host closes mid-session (hooks write through the CLI; covered by S7 reattach cell), install fails part-way (`_Atomic`), restart (`_NoSessionStartResumeFresh`), `PostToolUse` lost (`_ClosedByStop/Exit`). **Writers and race winner:** `agent_session_id` — hook only, only when empty (first `SessionStart` wins; `TestAgySessionIDWrittenOnce`); state — last event by `agent_state_at` wins; tool-window flag — hook only, run-stamped; folder files — integrate vs owner vs agy: owner's foreign entries always win, integrate gives up after one re-merge.
+
+---
+
+### Task S3: Launch recipe and resume
+
+**Depends on:** S1; L0-4. If OpenCode's S3 already added `LaunchRecipe.Optional`, reuse it and skip Step 3's struct change.
+
+**Files:**
+- Create: `internal/harness/agy/launch.go`, `launch_test.go`
+- Modify: `internal/harness/harness.go` (`LaunchRecipe.Optional [][]string`), `cmd/agents_json.go` (emit `optional`), `internal/harness/harness_test.go` / `launch_recipe_test.go`, Swift launcher (`WatchtowerCore/…/AgentLauncher.swift`) + its test, `internal/tower/api` type if the recipe crosses it (then `make gen-interface`)
+
+**Interfaces:**
+- Produces: `LaunchRecipe{Binary: "agy", Args: ["--mode","accept-edits"], Optional: [["--model","{model}"],["-r","{resume_id}"]]}` plus the brief per L0-4 (a positional `{brief_file}` content arg, or typed after the first `SessionStart` through the existing mid-session input path); a pair is dropped whole when its placeholder fills empty.
+
+- [ ] **Step 1: Failing tests:** `TestAgyLaunchRecipe` (golden of `agents --json` agy entry), `TestAgyResumeArgv` (stored id → `-r <id>`), `TestAgyResumeWithoutIDStartsFresh` (empty id → no `-r`, row note "started fresh"), `TestLaunchRecipe_EmptyOptionalPairDropped` (generic; Claude/Codex recipes byte-identical in `agents --json` golden), Swift `AgentLauncherTests.testEmptyOptionalPairDropped`.
+- [ ] **Step 2:** run → FAIL.
+- [ ] **Step 3: Implement** the additive field, the JSON key `optional` (omitted when empty, so existing goldens do not change), the Swift fill.
+- [ ] **Step 4:** `go test ./internal/harness/... ./cmd -run 'AgentsJSON|SessionAgentEntry'`, `make gen-interface-check`, `make test-swift FILTER=AgentLauncherTests` → PASS.
+- [ ] **Step 5: Commit** `feat(agy): launch recipe with optional pairs, resume (#3033)`.
+
+**Failure tests:** binary missing (S7 not-found cell), restart (`_ResumeArgv`, `_WithoutIDStartsFresh`), update notice on start eats the first Return (L0-4: if it does, the brief is typed after `SessionStart`; `TestAgyBriefTypedAfterSessionStart`). **Writers:** none new (recipe is read-only data).
+
+---
+
+### Task S4: Feed reader
+
+**Depends on:** S1, S2 (stored `transcriptPath`); L0-3.
+
+**Files:**
+- Create: `internal/harness/agy/feed.go`, `feed_test.go`, `testdata/feed/*.jsonl`
+- Modify: `internal/harness/facets.go` (`Feed` gains `ReadConversation(ctx, e Env, ref TranscriptRef, cursor FeedCursor) ([]sessionfeed.Entry, FeedCursor, error)` — or the signature phase-0 already set; Claude/Codex implement it over their existing readers, no behaviour change), `internal/harness/conformance/feed_cells.go`, `internal/sessionfeed/*_test.go` (agy case)
+
+**Interfaces:**
+- Produces: `type FeedCursor struct{ Offset int64; LastLineHash string }`; reader tails JSONL from `Offset`, verifies the line before `Offset` hashes to `LastLineHash` (mismatch → file replaced/truncated → restart from 0 and drop duplicates by entry id).
+
+- [ ] **Step 1: Failing tests:** `TestAgyFeedEntries` (golden map), `TestAgyFeedCursorResume`, `TestAgyFeedTruncatedKeepsLastGood` (one "couldn't read Antigravity's transcript" entry), `TestAgyFeedUnknownRecord` (one "unsupported format" entry, later lines still read), `TestAgyFeedPartialLastLine` (no newline → not consumed, cursor stays), `TestFeed01_AgyReaderLeavesTranscriptUntouched` (mtime + bytes unchanged, file opened read-only), agy case in `TestSessionFeed_*` (FEED-03 keys pinned).
+- [ ] **Step 2–4:** fail → implement → `go test ./internal/harness/... ./internal/sessionfeed/...` PASS.
+- [ ] **Step 5: Commit** `feat(agy): transcript feed reader (#3033)`.
+
+**Failure tests:** host closes mid-read (cursor stored only after the entries are written — reread is idempotent by entry id), partial line, truncation/replacement, restart (`_CursorResume`). **Writers:** reader is read-only (FEED-01); the cursor's single writer is the feed host.
+
+---
+
+### Task S5: Input profile
+
+**Depends on:** S1; L0-6.
+
+**Files:** Modify `internal/harness/agy/module.go` (`ComposerNewline`, `ComposerExactBackspace`, the `session.input` row data), `internal/harness/conformance/session_cells.go` if a cell needs the profile; Test `internal/harness/agy/input_test.go`.
+
+- [ ] **Step 1:** `TestAgyComposerProfile` asserting the L0-6 bytes (submit, newline, backspace exactness, input-while-working rule) and the conformance composer cells for `agy`.
+- [ ] **Step 2–4:** fail → implement → `go test ./internal/harness/...` PASS.
+- [ ] **Step 5: Commit** `feat(agy): composer input profile (#3033)`.
+
+**Failure tests:** input while working (L0-6 says queued vs dropped → cell asserts it); restart: none (stateless). **Writers:** none.
+
+---
+
+### Task S6: Coach and skills
+
+**Depends on:** S1, S2.
+
+**Files:**
+- Modify: `internal/harness/facets.go` (`Coach` gains the writer seam the coach needs, if phase-0 left only `InstructionFiles`/`CoachDestinations`; Claude/Codex over their existing code), `internal/harness/agy/coach.go` + `coach_test.go`, `internal/tuning/tools_skills.go` (`skillKinds["agy"]` if literal) + `tools_skills_test.go`, `internal/coach/*_test.go`
+
+**Interfaces:** `InstructionFiles()` = `AGENTS.md`, `GEMINI.md`; `CoachDestinations()` = `instructions_user` → `gemini_md_user` (`~/.gemini/GEMINI.md`), `instructions_repo` → `repo_agents_md`, `skill_repo` → `.agents/skills`.
+
+- [ ] **Step 1:** `TestCoachSharedInstructionsFileOnce` with agy (proposal applied for Codex is not written again for agy in the same `AGENTS.md`; owner text outside markers untouched), `TestAgyCoachNeverWritesRepoGeminiMD`, `TestSkillKinds_EveryAgent`, `TestCOACH01_DestinationsAreNeverRepoFiles` green.
+- [ ] **Step 2–4:** fail → implement → `go test ./internal/coach/... ./internal/tuning/... ./internal/harness/...` PASS.
+- [ ] **Step 5: Commit** `feat(agy): coach destinations and skills (#3033)`.
+
+**Failure tests:** write fails part-way (the coach's existing temp+rename; `TestAgyCoachWriteAtomic`), restart (re-apply is a no-op by proposal id). **Writers and race winner:** `AGENTS.md` — one coach writer per path in `internal/coach` (Codex/OpenCode/agy coaches serialize through it; first applied proposal id wins, later ones skip); owner text always wins outside markers.
+
+---
+
+### Task S7: Conformance and transport-suite session rows
+
+**Depends on:** S2, S3, S4, S5, S6.
+
+**Files:** Modify `internal/harness/agy/conformance.go` (module's conformance fixtures), `internal/transporttest/sessions_test.go`, `caps_test.go`, `matrix_test.go`, the suite golden.
+
+- [ ] **Step 1:** add the agy session rows; run `go test ./internal/transporttest -run TestTransportSuite -update`; golden diff = `agy` lines only (`git diff --stat` + manual check).
+- [ ] **Step 2:** conformance cells green for `agy`: not-found, reattach (host closed mid-session → row reattaches on reopen), launch, wire value, signals, feed cells.
+- [ ] **Step 3:** guard suites PASS; `TestLLMTRANSPORT01_SessionHarnessComplete` lists only the importer (A1) missing.
+- [ ] **Step 4: Commit** `test(agy): conformance and transport-suite session rows (#3033)`.
+
+---
+
+### Task A1: Analytics importer + capability flip
+
+**Depends on:** S2, S4; L0-3; phase-0 T8 (`internal/agentlogdb/migrations/00004_agent_open.sql`).
+
+**Files:**
+- Create: `internal/harness/agy/analytics.go`, `analytics_test.go`, `testdata/analytics/*`
+- Modify: `internal/harness/facets.go` (`Analytics` gains `Import(ctx, e Env, db Importer) (ImportStats, error)` or phase-0's signature; Claude/Codex adapters over today's scanner), `internal/agentlog/…` host call, `Caps.Analytics = true`, `make gen-agents`, phone caps row
+
+**Interfaces:** importer reads `terminal_sessions` rows with `kind='agy'` and a non-empty `agent_session_id` + stored transcript path; writes agentlog rows `agent='agy'` keyed by `(session_id, line_offset)` in one transaction per session; stores the session's last imported offset in the same transaction.
+
+- [ ] **Step 1: Failing tests:** `TestAgyAnalyticsGolden`, `TestAgyAnalyticsImportIdempotent` (crash injected after N rows: transaction rolled back; re-run imports all exactly once), `TestAgyAnalyticsSkipsRowWithoutID`, `TestAgyAnalyticsSkipsACPConversations` (ACP conversations are not in `terminal_sessions`), `TestAgyAnalyticsNoTokensSaysSo` (report string "tokens not reported by Antigravity" when L0-3 shows none).
+- [ ] **Step 2–4:** fail → implement → `go test ./internal/harness/... ./internal/agentlog/... ./internal/agentlogdb/...`, guard `TestLLMTRANSPORT01_SessionHarnessComplete` → PASS.
+- [ ] **Step 5: Commit** `feat(agy): analytics importer (#3033)`.
+
+**Failure tests:** crash part-way (rollback + idempotent re-run), host restart (offset resume), transcript rotated (hash check from S4 cursor). **Writers and race winner:** agentlog `agy` rows — importer only; two importer runs at once (daemon + `agentlog import` CLI) both use `INSERT … ON CONFLICT(session_id, line_offset) DO NOTHING` under `BEGIN IMMEDIATE` — the first commit wins, the second inserts nothing (`TestAgyAnalyticsConcurrentImporters`).
+
+---
+
+### Task A2: Session report and coach signals
+
+**Depends on:** A1.
+
+**Files:** Modify the session report and coach signal tests (`internal/agentlog/report_test.go`, `internal/coach/signals_test.go`) with an agy session; no module code unless a host path is still Claude/Codex-only (then module-neutral).
+
+- [ ] **Step 1:** session report golden with an agy session (model, tool calls, turn times; tokens or the "not reported" line); coach signals read agy rows.
+- [ ] **Step 2–4:** fail → fix any literal agent filter → PASS.
+- [ ] **Step 5: Commit** `feat(agy): session report and coach signals over agy rows (#3033)`.
+
+---
+
+### Task Q1: Plan-usage reader, parser, quota classifier
+
+**Depends on:** S1; phase-0 T8 (generic `plan_usage_status`/`plan_usage_samples` keyed by provider); L0-12, L0-13.
+
+**Files:** Create `internal/harness/agy/plan_usage.go`, `plan_usage_test.go`, `failure.go` (quota branch only), `failure_test.go`, `testdata/usage/*.json`, `testdata/failures/quota_*.txt`; Modify `internal/daemon/bgai_spawn*.go` only if the origin list is literal, `internal/llmusage/leaves_test.go` (`usage --json`).
+
+**Interfaces:** `func (module) ReadPlanUsage(ctx context.Context, e harness.Env) ([]harness.UsageBucket, error)`; buckets `ID: "agy:5h"`, `"agy:weekly"` (window names from L0-12), `Label`, `Used`, `Limit`, `ResetsAt`; errors are `*PlanUsageError{Code string}` with `Code ∈ {timeout, failed, format, no_plan}`; `const planUsageTimeout = 10 * time.Second`.
+
+- [ ] **Step 1: Failing tests:** `TestAgyPlanUsageParse` (signed-in golden), `TestAgyPlanUsage_ReasonCodesOnly` (fake binary hang → `timeout` + group killed; exit 3 with secret-looking stderr → `failed`, stderr absent from the error and logs; unknown JSON → `format`; API-key golden → `no_plan`), `TestAgyPlanUsage_NoKeychainRead` (static scan of the package: no `security`, `Keychain`, `SecItem`, no Google usage host), `TestAgyClassifyFailure/quota` (TUI and ACP goldens → `providers.Failure{Kind: Quota, ResetsAt: …}`), `TestBGAI01_EveryDaemonSpawnSetsOrigin` green.
+- [ ] **Step 2–4:** fail → implement (group kill on timeout) → `go test ./internal/harness/agy ./internal/daemon/... ./internal/llmusage/...` PASS.
+- [ ] **Step 5: Commit** `feat(agy): plan-usage reader and quota classification (#3033)`.
+
+**Failure tests:** hang/kill, child crash, unknown format, host restart (stateless; the poller's next tick). **Writers and race winner:** `plan_usage_*` rows with `provider='agy'` — the daemon poller only; a manual "refresh" goes through the same poller (one writer per provider, parent spec); two daemons cannot run (daemon lock).
+
+---
+
+### Task L1: LLM facet over acpkit
+
+**Depends on:** S1; OpenCode track K1, K2, K3, K4 (#3013) merged into the umbrella; L0-1, L0-8, L0-9, L0-10. If L0-8 disproved isolation, the owner's new spec round on P4 is answered before this task merges.
+
+**Files:** Create `internal/harness/agy/llm.go`, `llm_test.go`, `models.go`, `models_test.go`, `isolation.go`, `isolation_test.go`, `failure.go` (all but quota), `testdata/acp/*`; Modify `internal/llmusage/leaves_test.go` (`models`).
+
+**Interfaces:**
+- Consumes: acpkit's process/handshake (K1), update mapping (K2), permission gate (K3), fake agent (K4) — exact names from the OpenCode plan's Interfaces blocks.
+- Produces: argv `agy acp` (+ the P4 private-root flags or env for background roles); `func (module) Models(ctx, e) ([]providers.Model, error)` parsing `agy models`; `func (module) ClassifyFailure(err error) providers.Failure` (auth, rate limit, unknown model, crash → `transport_crashed`; unrecognised quota → unknown until Q1 merges); usage from `_meta.antigravity.turnUsage` (absent → `Caps.LLM.Usage = "none"`); `session/new` config options `model`, `thought_level`, `mode` (`plan` for batch/read-folder, `accept-edits` for chat); `func privateRoot(e harness.Env) (args []string, env []string, err error)`.
+
+- [ ] **Step 1: Failing tests (fake ACP agent K4):** conformance LLM cells for `agy`, `TestAgyClassifyFailure` (auth, rate limit, unknown model, crash goldens), `TestAgyNoBrowserFromBackground` (signed out → typed `auth` "Sign in to Antigravity CLI", no `authenticate` call that opens a browser), `TestAgyBatchModeIsPlan`, `TestAgyIsolatedRootRequired` (private root rejected → typed `transport`, never retried with the global config), `TestAgyChatResumeAfterRestart` (fake agent killed between turns → next turn `session/new` + conversation context from the chat store; `session/load` only if L0-1 proved cross-process), `TestAgyBackgroundRoleRefusedWithoutIsolation` (when P4 is not proven: `unsupported` with the reason), `TestBackgroundAI_NoSilentFallbackForAgy` (`internal/bgai` or its host: provider stays `agy`, background paused), `TestAgyModelsParse`.
+- [ ] **Step 2: Swift test** `BackgroundAISettingsTests.testAgyUnavailableReason` (reason string from data; no `agy` in Sources).
+- [ ] **Step 3–4:** fail → implement → `go test ./internal/harness/... ./internal/bgai/... ./internal/llmusage/...`, `make test-swift FILTER=BackgroundAISettingsTests` PASS.
+- [ ] **Step 5: Commit** `feat(agy): LLM transport over ACP (#3033)`.
+
+**Failure tests:** ACP crash/hang/parent exit/bad protocol (kit cells for `agy`), host restart between chat turns (`_ChatResumeAfterRestart`), signed out mid-run, isolation rejected. **Writers and race winner:** usage ledger rows — the agy ACP path, one row per turn (a turn cancelled mid-stream writes the partial usage it got, once — `TestAgyUsageLedgerOneRowPerTurn`); chat store — the chat engine (single writer, unchanged).
+
+---
+
+### Task L2: Provider row, caps, wiring, policy, consent, `ai models --json`
+
+**Depends on:** L1.
+
+**Files:** Modify `internal/providers/registry.go` (row + all four `Subscription` fields: "Antigravity CLI with your Google account"), `internal/providers/capabilities.go` (caps row), constructors, `internal/config/ai_routing.go` (`KnownAIProvider` if literal), `cmd/transport_wiring.go`, diagnostics provider names + `.github/ISSUE_TEMPLATE/bug_report.yml` option, `internal/policy/testdata/policy_cases.json` (agy cases), `docs/mdm/keys.json` (`-update`), background-AI consent golden (agy case + P4 "not available" line), `WatchtowerDesktop/Tests/Core/Fixtures/ai_models_capabilities.json` (`-update`); Swift rows only where phase-0 T10 left a literal.
+
+- [ ] **Step 1:** add the rows; failing first: `TestLLMTRANSPORT01_CapsTableMatchesRegistry`, `_ConstructorsCoverRegistry`, `TestRegistry_SubscriptionRowsComplete`, `TestCapabilities_*`, `TestCaps_*`, `TestLLMTRANSPORT01_WiringCoversRegistry`, `TestTransportWiring_EveryRegistryIDHasConstructors`, `TestDiagnostics_ProviderNamesPinned`, `TestDiagnostics_FormOptions`, `TestAIModels_JSONShape` (count +1), `TestPolicy02_SharedFixture`, `TestPolicyKeys_JSONEqualsDocsFile`, `TestAIBackground_ConsentTextSharedGolden`; `TestFallbackDefaultPairOnly` with `agy` registered (default pair stays Claude ↔ Codex, P6).
+- [ ] **Step 2:** `-update` the goldens; every diff = agy lines only.
+- [ ] **Step 3:** `go test ./internal/providers/... ./internal/policy/... ./internal/config/... ./internal/aibackground/...`, `go test ./cmd -run 'LLMTRANSPORT01|Wiring|Diagnostics|AIModels'`, `make test-swift FILTER='ManagedPolicyTests|BackgroundAIConsentTests|ProviderCatalogRegistryTests|AIProviderTests|ProviderCapabilitiesTests'` PASS.
+- [ ] **Step 4: Commit** `feat(agy): provider registry row, caps, wiring, policy, consent (#3033)`.
+
+**Writers:** `config.yaml` keys — Settings, onboarding, `config set` under the config writer lock, last write wins (unchanged).
+
+---
+
+### Task L3: Transport-suite LLM rows + golden
+
+**Depends on:** L2.
+
+- [ ] **Step 1:** agy LLM rows in `internal/transporttest`; `go test ./internal/transporttest -update`; Claude/Codex/Ollama/OpenCode rows byte-identical (diff check).
+- [ ] **Step 2:** `TestLLMTRANSPORT01_LLMHarnessComplete` and `_SessionHarnessComplete` green.
+- [ ] **Step 3: Commit** `test(agy): transport-suite LLM rows (#3033)`.
+
+---
+
+### Task Q2: Plan-usage card, menu bar, `Caps.Quota` flip
+
+**Depends on:** Q1, L2; phase-0 T9 (plan-usage data to Swift).
+
+**Files:** Modify `internal/harness/agy/module.go` (`Caps.Quota = true`), `make gen-agents`, conformance plan-usage cells, `PlanUsageNoticePolicyTests` (agy bucket case), `internal/providers/fallback_test.go` (`TestFallbackDefaultPairOnly` with agy).
+
+- [ ] **Step 1:** failing: conformance plan-usage cells for `agy`, `testPlanUsage03_OneNoticePerWindow` with an `agy:5h` bucket, Settings "Saved provider limits" visible for a provider with `Caps.Quota` (data-driven; `ProviderSettingsTests.savedLimitsShownForAgyWithQuota` may land in U1).
+- [ ] **Step 2–3:** flip → PASS; `make test-swift FILTER=PlanUsageNoticePolicyTests`.
+- [ ] **Step 4: Commit** `feat(agy): plan limits in the card and menu bar (#3033)`.
+
+---
+
+### Task U1: Onboarding tile, Settings pickers, path-field rule, shots
+
+**Depends on:** S1, L2, Q2; OpenCode track U1 (registry-driven grid, `WorkbenchPathField.shows`).
+
+**Files:** Modify Swift tests only where they hold literal statuses (`OnboardingAgentChoiceTests` + `…ProbesTests`, `…PathConfigTests`, `…CheckTests`, `OnboardingGoalsModelTests`, `ProviderSettingsTests`, `SystemSettingsWorkbenchPathTests`), `OnboardingAgentShotFixtures`, `DesignShotCatalog` (mockup scenes), `docs/design/mockups/harness-agy/` (rendered shots replace the HTML); the onboarding Continue config write (one write for both keys) if today it writes them separately.
+
+- [ ] **Step 1: Failing tests:** `OnboardingAgentChoiceTests`: agy ready / signed out / not installed / check failed (`agyCheckFailed`), `testClaudePreselectedWithAgyReady`, `testContinueWritesBothKeysOrNeither` (injected write failure → neither key changed, error shown, Continue enabled); `OnboardingGoalsModelTests` agy row; `ProviderSettingsTests.agyPathWritesAgentsKey`, `.pickerListsAgy`, `.savedLimitsShownForAgyWithQuota`; `SystemSettingsWorkbenchPathTests.testAgyDefaultClaudePreferredShowsField`, `.testAgyDefaultAgyPreferredHidesField` (today's Codex/Claude cases unchanged); `DesignShotsTests` scenes.
+- [ ] **Step 2–3:** implement (data only; no `agy` literal in Sources — `rg -n '"agy"' WatchtowerDesktop/Sources` returns nothing) → `make test-swift FILTER='Onboarding|ProviderSettingsTests|SystemSettingsWorkbenchPathTests|DesignShotsTests'`, `make lint-swift` PASS; `make desktop-shots DESKTOP_SHOTS=docs/design/mockups/harness-agy`; OpenCode's two-tile pixel-parity check green.
+- [ ] **Step 4: Commit** `feat(agy): onboarding and Settings from the registry, shots (#3033)`.
+
+**Failure tests:** config write fails (`_BothKeysOrNeither`), `AuthStatus` unknown (`agyCheckFailed`). **Writers:** `workbench.default_agent` + `ai.provider` — one config write under the writer lock; a concurrent `config set` wins if it commits later (last write wins).
+
+---
+
+### Task U2: Docs, guide, inventory
+
+**Depends on:** every task above.
+
+**Files:** Create `docs/features/harness-agy.md` (+ line in `CLAUDE.md` feature list and `docs/features/README.md` summary); Modify `docs/guide/` pages for choosing an agent / AI provider (per `docs/guide/WRITING.md`), `docs/features/adding-a-harness.md` (lessons: harness picks its own id; no permission event → tool-window hold; project-file hooks), `docs/inventory/workbench.md` (PROJ-12 agy paragraph if S2 did not), inventory refs for new guards.
+
+- [ ] **Step 1:** write; `go test ./docs/guide ./internal/inventory/...` PASS (guide 8 KB cap).
+- [ ] **Step 2: Commit** `docs(agy): feature note, guide, adding-a-harness lessons (#3033)`.
+
+---
+
+## Track gate and merge
+
+- [ ] Full gate on `wt/harness-agy`: `make test`, `make test-swift`, `make lint-all`, every job of `.github/workflows/*.yml` by its local command (Leak Check: `scripts/leak-check.sh`); a job that cannot run locally is named in the report.
+- [ ] Review: Claude reviewer + `codex-review` on the branch diff vs `origin/feature/harness-modules`; findings triaged together.
+- [ ] `git merge` into `feature/harness-modules` locally, push the umbrella; no GitHub PR for the track.
