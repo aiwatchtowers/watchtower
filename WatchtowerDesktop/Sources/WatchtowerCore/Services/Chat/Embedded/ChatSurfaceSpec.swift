@@ -404,6 +404,9 @@ package struct ChatSurfaceSpec {
     /// Watchman chats, which send a message of files only (#3014 B1); true
     /// for every other surface.
     package let filesNeedText: Bool
+    /// Quote-reply: a reply can be quoted into the composer's batch and the owner message carries the quotes
+    /// (`ChatQuoteReply`, #3014 C1/C2). True only for the two Watchman chats.
+    package let quotes: Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -429,7 +432,8 @@ package struct ChatSurfaceSpec {
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
         isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
         attachments: Bool = false,
-        filesNeedText: Bool = true
+        filesNeedText: Bool = true,
+        quotes: Bool = false
     ) {
         self.key = key
         self.persistence = persistence
@@ -455,5 +459,6 @@ package struct ChatSurfaceSpec {
         self.isNote = isNote
         self.attachments = attachments
         self.filesNeedText = filesNeedText
+        self.quotes = quotes
     }
 }

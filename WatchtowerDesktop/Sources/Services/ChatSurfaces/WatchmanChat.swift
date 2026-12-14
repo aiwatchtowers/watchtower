@@ -54,7 +54,8 @@ enum WatchmanChatSurface {
             starterPrompts: [],
             isNote: isNote,
             attachments: true,
-            filesNeedText: false
+            filesNeedText: false,
+            quotes: true
         )
     }
 

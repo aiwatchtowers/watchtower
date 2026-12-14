@@ -173,11 +173,16 @@ struct EmbeddedChatFeed<Accessory: View> {
         return context
     }
 
-    /// Copy only: an embedded chat has no Edit, Regenerate, branches or quoting.
+    /// Copy, and quoting on the Watchman chats (a selected passage of a reply, through the feed's quote chip); no
+    /// Edit, Regenerate or branches.
     private var rowActions: ChatRowActions {
         var actions = ChatRowActions(copy: Self.copy)
         actions.allowsEdit = false
         actions.allowsRegenerate = false
+        if engine.spec.quotes {
+            let engine = engine
+            actions.quote = { engine.addQuote($0) }
+        }
         return actions
     }
 
@@ -331,6 +336,13 @@ struct EmbeddedChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
+            if !engine.visibleQuotes.isEmpty {
+                QuoteBatchView(
+                    quotes: engine.visibleQuotes,
+                    onEditComment: { engine.editQuoteComment(id: $0, comment: $1) },
+                    onRemove: { engine.removeQuote(id: $0) }
+                )
+            }
             composerBar
             if let line = engine.builtinsNeedClaudeLine {
                 Text(line)
@@ -352,12 +364,14 @@ struct EmbeddedChatComposer: View {
                 text: $engine.draft,
                 isStreaming: engine.isBusy,
                 config: ChatComposerFieldConfig(
-                    placeholder: placeholder,
+                    placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
                     maxHeight: density.composerMaxHeight,
                     dictationTargetID: dictationTargetID,
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
                     // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
+                    // Quotes alone are a message (the main chat's Send rule).
+                    hasPendingContent: !engine.visibleQuotes.isEmpty,
                     filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).
