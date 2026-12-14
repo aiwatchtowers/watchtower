@@ -40,8 +40,8 @@ Out of scope: per-push delivery receipts, changing what `accepted` means in `ale
 
 ### 2. Hub: read the failure from the account state
 
-- **`transport/relay.controlOf`** maps `CONTROL_KIND_PUSH_HEALTH_CHANGED` to a new `transport.PushHealthChanged`. `PayingWatch.Observe` calls `Recheck` on it, the same path ENTITLEMENT_EXPIRED takes today. No new poll: the account state is already read at start, every `NeedsRelayPoll`, and on these kicks.
-- **The `onChange` handler** keeps the per-phone `push_failure` and `push_failure_at` from the last account state, beside the paying set it already keeps for `paying_phones`.
+- **`transport/relay.controlOf`** maps `CONTROL_KIND_PUSH_HEALTH_CHANGED` to a new `transport.PushHealthChanged`. The relay transport re-reads the account state on it (`refreshAccount`, as on every control but PAIRING_OPENED and SLOT_ADDED), and on a headless hub `PayingWatch.Observe` calls `Recheck` too, the same path ENTITLEMENT_EXPIRED takes today. No new poll: the account state is already read at start, at the link upkeep, every `NeedsRelayPoll` on a headless hub, and on these kicks.
+- **No copy is kept in the hub.** Each status refresh rebuilds the per-phone `push_failure` and `push_failure_at` from the relay transport's last known account state (`KnownAccountState`, in `relayFacts`), beside the paying set it builds for `paying_phones`, so a new read shows at the next refresh (at most 5 s later).
 - **`status.json` carries it**, because `hub phones` is a separate CLI process that sees only the status file (it reads `PayingPhones` and `MailboxFullPhones` from there today, `cmd/hub_link.go:354-391`). `Status` gains `apns_failures`: a map from phone device id to `{reason, at}`. `at` is RFC 3339, rounded down to the minute. Only phones with a failure appear. The map is `null` when unknown (no hub, relay not active, no account state yet), with the same meaning as `paying_phones`. `supervisor.refreshStatus` builds it like `paying_phones`, so `setStatus` writes it and fires the `status` watch event only when it changes. A restart rebuilds it from the first account read. **A dead hub clears it too:** `hub.ReadStatus` (`internal/hub/status.go`, the dead-process branch) already drops the runtime's live facts (`Relay`, `PayingPhones`, `MailboxFullPhones`) when the status was written by a process that is gone; `ApnsFailures` joins that list, so a crashed run's refusal never shows as current.
 - **`hub phones --json`** gains two keys per phone, read from that map: `apns_failure` (reason or `""`) and `apns_failure_at` (or `""`).
 - **`alert_pushes` is not changed.** `accepted` keeps its documented meaning ("the relay queued it"), and the ledger needs no migration.
@@ -71,7 +71,7 @@ The model already re-reads `hub phones` on the `status` watch event. A hub-side 
 |---|---|---|
 | DeviceDO `push_health` | the push queue consumer (several invocations at once) | newest `at` wins; an older write is dropped |
 | AccountDO slot `push_failure` | DeviceDO `notePushHealth` only | newest `at` wins |
-| Hub memory push failure | `PayingWatch.onChange` only (one goroutine) | the last account-state read wins; reads are sequential |
+| Relay transport's last account state (`KnownAccountState`) | the transport's account reads | the last account-state read wins; reads are sequential |
 | `status.json` `apns_failures` | `supervisor.refreshStatus` only (supervisor loop goroutine), written by `setStatus` | single writer; the file is replaced atomically, so the `hub phones` CLI reads the old or the new map, never half; a reader (`hub.ReadStatus`) drops it when the writer's PID is dead |
 | `devices.notifications_off` | `link/device_record.go` applying the phone's record (the phone is the only author) | the existing rule of the device record: a newer `updated_at` wins |
 
