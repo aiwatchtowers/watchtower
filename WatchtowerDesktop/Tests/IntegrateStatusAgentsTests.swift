@@ -50,7 +50,8 @@ final class IntegrateStatusAgentsTests: XCTestCase {
                        viewState(try decode(newShape(codex: readyCodex, agents: "[\(claudePart),\(readyPart)]"))))
 
         let brokenCodex = #"{"found":true,"skill":true,"hooks_trusted":false,"imported_duplicates":false}"#
-        let brokenPart = #"{"id":"codex","found":true,"skill":true,"mcp":null,"group_prompt":true,"state":"broken","summary":"s","repair_argv":[]}"#
+        let brokenPart = #"{"id":"codex","found":true,"skill":true,"mcp":null,"group_prompt":true,"state":"broken","summary":"s","#
+            + #""repair_argv":["integrate","codex","--workbench","7"]}"#
         let old = try decode(oldShape(codex: brokenCodex))
         let new = try decode(newShape(codex: brokenCodex, agents: "[\(claudePart),\(brokenPart)]"))
         XCTAssertTrue(old.needsRepair)
@@ -88,12 +89,51 @@ final class IntegrateStatusAgentsTests: XCTestCase {
         XCTAssertTrue(status.agentFound(AgentKind(registryID: "claude")))
     }
 
-    /// An unknown state from a newer CLI is no break: no Repair for it.
+    /// An unknown state from a newer CLI is its own state: never ready, and
+    /// no Repair for it by itself.
     func testAnUnknownStateIsNoRepair() throws {
-        let odd = #"{"id":"codex","found":true,"skill":true,"mcp":null,"group_prompt":true,"state":"warming_up","summary":"","repair_argv":[]}"#
+        let odd = #"{"id":"codex","found":true,"skill":true,"mcp":null,"group_prompt":true,"state":"warming_up","summary":"","#
+            + #""repair_argv":["integrate","codex","--workbench","7"]}"#
         let status = try decode(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["# + claudePart + "," + odd + "]}")
-        XCTAssertEqual(status.agents.last?.state, .ready)
+        XCTAssertEqual(status.agents.last?.state, .unknown)
+        XCTAssertNotEqual(status.agents.last?.state, .ready)
         XCTAssertFalse(status.needsRepair)
+    }
+
+    /// An unknown state does not hide what the older fields of the same
+    /// status say: a missing skill still turns Repair on for that part.
+    func testAnUnknownStateKeepsTheLegacyNeedsRepair() throws {
+        let odd = claudePart.replacingOccurrences(of: #""state":"ready""#, with: #""state":"warming_up""#)
+        let status = try decode(#"{"skill":"missing","hook":true,"mcp":true,"agents":["# + odd + "]}")
+        XCTAssertTrue(status.needsRepair)
+        XCTAssertEqual(status.repairParts.map(\.id), ["claude"])
+    }
+
+    /// A broken part without a repair argv (or with one that is not an
+    /// `integrate` command) does not turn Repair on; the install help says why.
+    func testABrokenPartRepairCannotRunIsNoRepair() throws {
+        for argv in ["[]", #"["targets","delete","1"]"#] {
+            let third = #"{"id":"acme-agent","found":true,"skill":true,"group_prompt":true,"state":"broken","#
+                + #""summary":"Acme: broken","notice":"Acme hooks are off","repair_argv":"# + argv + "}"
+            let status = try decode(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["# + claudePart + "," + third + "]}")
+            XCTAssertFalse(status.needsRepair, argv)
+            XCTAssertEqual(status.unrepairableParts.map(\.id), ["acme-agent"], argv)
+            XCTAssertTrue(status.repairHelp.contains("Repair install cannot run"), status.repairHelp)
+            XCTAssertTrue(status.repairHelp.contains("Acme hooks are off"), status.repairHelp)
+        }
+    }
+
+    /// The install help reads each other agent's summary and notice from
+    /// `agents[]`, not the older `codex` object.
+    func testRepairHelpReadsTheAgentsRows() throws {
+        let staleCodex = #"{"found":true,"skill":true,"hooks_trusted":true,"imported_duplicates":false}"#
+        let part = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"broken","#
+            + #""summary":"Codex: skill on · hooks not trusted\nCodex trust check failed: timeout","notice":"Trust the hooks again","#
+            + #""trust_error":"timeout","repair_argv":["integrate","codex","--workbench","7"]}"#
+        let status = try decode(newShape(codex: staleCodex, agents: "[\(claudePart),\(part)]"))
+        XCTAssertTrue(status.repairHelp.contains("Codex trust check failed: timeout"), status.repairHelp)
+        XCTAssertTrue(status.repairHelp.contains("Trust the hooks again"), status.repairHelp)
+        XCTAssertFalse(status.repairHelp.contains("hooks trusted"), "the stale codex object is not read: \(status.repairHelp)")
     }
 
     /// The old shape without `codex` (a CLI older than Codex) has one part.

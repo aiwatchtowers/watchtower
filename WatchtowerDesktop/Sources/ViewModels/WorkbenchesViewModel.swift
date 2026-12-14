@@ -1388,7 +1388,15 @@ final class WorkbenchesViewModel {
             let status = try await cli.status(projectID: projectID)
             installStatus[projectID] = status
             statusReadErrors[projectID] = nil
-            if let codex = status.codex, let trustError = codex.trustError {
+            if status.hasAgentRows {
+                // Spec §4.5: an unknown trust offers no Repair, only this line.
+                for part in status.agents {
+                    if let trustError = part.trustError {
+                        NSLog("WorkbenchesViewModel: %@ hook trust check failed for workbench %lld: %@",
+                              part.id, projectID, trustError)
+                    }
+                }
+            } else if let codex = status.codex, let trustError = codex.trustError {
                 // Spec §4.5: an unknown trust offers no Repair, only this line.
                 NSLog("WorkbenchesViewModel: codex hook trust check failed for workbench %lld: %@",
                       projectID, trustError)
@@ -1439,9 +1447,14 @@ final class WorkbenchesViewModel {
         repairing.insert(projectID)
         defer { repairing.remove(projectID) }
         installNotes[projectID] = nil
-        // Each agent's part only when it needs it; a status not read yet
-        // repairs Claude Code, as before Codex.
         let status = installStatus[projectID]
+        if let status, status.hasAgentRows {
+            await repairParts(of: status, projectID: projectID)
+            await refreshInstallStatus(projectID: projectID)
+            return
+        }
+        // A CLI without `agents[]`: each agent's part only when it needs it;
+        // a status not read yet repairs Claude Code, as before Codex.
         if status?.claudeNeedsRepair ?? true {
             do {
                 try await cli.install(projectID: projectID)
@@ -1455,6 +1468,33 @@ final class WorkbenchesViewModel {
             await installCodexPart(projectID: projectID, failure: "Repairing Codex failed:")
         }
         await refreshInstallStatus(projectID: projectID)
+    }
+
+    /// Repair from `agents[]`: each broken part's `repair_argv`, then each
+    /// part never set up (D5: it comes along, as Codex's did). A failure of
+    /// a part never set up is kept with the Codex setup errors (the header's
+    /// setup notice reads it); any other goes to the install note. One part
+    /// failing does not stop the next.
+    private func repairParts(of status: WorkbenchInstallStatus, projectID: Int64) async {
+        guard let cli else { return }
+        var notes: [String] = []
+        let top = status.agents.first?.id
+        for part in status.repairParts + status.setupParts {
+            do {
+                try await cli.runRepair(argv: part.repairArgv)
+                if part.state == .notSetUp { codexSetupErrors[projectID] = nil }
+            } catch {
+                let name = AgentKind(registryID: part.id).displayName
+                if part.state == .notSetUp {
+                    codexSetupErrors[projectID] = "Repairing \(name) failed: \(error.localizedDescription)"
+                } else {
+                    notes.append(part.id == top
+                        ? "Repair failed: \(error.localizedDescription)"
+                        : "Repairing \(name) failed: \(error.localizedDescription)")
+                }
+            }
+        }
+        if !notes.isEmpty { installNotes[projectID] = notes.joined(separator: " ") }
     }
 
     /// Re-run setup (#91): `workbench resync` re-indexes the folder's

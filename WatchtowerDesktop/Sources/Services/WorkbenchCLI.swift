@@ -668,10 +668,43 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         wireAgents = try c.decodeIfPresent([AgentPart].self, forKey: .agents)
     }
 
-    /// Whether Repair can fix something: any agent's part is broken.
+    /// Whether Repair can fix something: a part it can repair is broken
+    /// (`repairParts`). A broken part Repair cannot run leaves it off — the
+    /// install help says why (`unrepairableParts`).
     var needsRepair: Bool {
-        agents.contains { $0.state == .broken }
+        !repairParts.isEmpty
     }
+
+    /// The broken parts Repair runs, in the CLI's order. From a CLI that
+    /// predates `agents[]`: the older shape's broken parts, which the legacy
+    /// dispatch (`integrate claude-code` / `integrate codex`) repairs.
+    /// Otherwise a part with a `repair_argv` Repair may run that is broken —
+    /// or in a state this build does not know (`.unknown`) while the older
+    /// fields of the same status call its part broken.
+    var repairParts: [AgentPart] {
+        guard let wireAgents else { return legacyParts.filter { $0.state == .broken } }
+        let legacyBroken = Set(legacyParts.filter { $0.state == .broken }.map(\.id))
+        return wireAgents.filter { part in
+            part.canRunRepair && (part.state == .broken || (part.state == .unknown && legacyBroken.contains(part.id)))
+        }
+    }
+
+    /// The parts never set up that Repair sets up along the way (D5): found,
+    /// with an argv Repair may run. Only from `agents[]`; the legacy
+    /// dispatch has its own rule (`codexNeedsSetup`).
+    var setupParts: [AgentPart] {
+        (wireAgents ?? []).filter { $0.state == .notSetUp && $0.found && $0.canRunRepair }
+    }
+
+    /// Broken parts Repair cannot fix: no `repair_argv`, or one that is not
+    /// an `integrate` command. They do not turn Repair on.
+    var unrepairableParts: [AgentPart] {
+        (wireAgents ?? []).filter { $0.state == .broken && !$0.canRunRepair }
+    }
+
+    /// Whether the status came from a CLI that sends `agents[]`; without it
+    /// Repair runs the legacy dispatch.
+    var hasAgentRows: Bool { wireAgents != nil }
 
     /// The Codex part was set up and broke since (`Codex.State.broken`):
     /// Repair, with the orange install icon. A part never set up is no
@@ -709,6 +742,10 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         /// The watchtower argv (no binary) that repairs the part.
         let repairArgv: [String]
 
+        /// Repair runs only an `integrate` argv: the folder install, never
+        /// another command a status names.
+        var canRunRepair: Bool { repairArgv.first == "integrate" }
+
         init(
             id: String,
             found: Bool,
@@ -734,16 +771,17 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         }
 
         enum State: Equatable, Decodable {
-            case absent, notSetUp, ready, broken
+            /// `.unknown`: a state a newer CLI adds. It is never ready and
+            /// never turns Repair on by itself (`repairParts`).
+            case absent, notSetUp, ready, broken, unknown
 
-            /// A state a newer CLI adds is no break: read as ready, so it
-            /// never turns Repair on.
             init(from decoder: Decoder) throws {
                 self = switch try decoder.singleValueContainer().decode(String.self) {
                 case "absent": .absent
                 case "not_set_up": .notSetUp
+                case "ready": .ready
                 case "broken": .broken
-                default: .ready
+                default: .unknown
                 }
             }
         }
@@ -781,10 +819,10 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
 
     /// The older shape's parts, with Go's state rules (`devpack.Part`,
     /// `codex.CodexStatus.Part`). The top level is the registry's first
-    /// session agent, as the shape had it.
+    /// session agent, as the shape had it; the `codex` object is Codex's.
     private var legacyParts: [AgentPart] {
         var parts: [AgentPart] = []
-        if let top = AgentRegistry.shared.sessionRows.first?.id {
+        if let top = AgentRegistry.shared.sessionRows.first?.id { // = AgentKind.primary (lane A), merged later
             let state: AgentPart.State = claudeNeedsRepair ? .broken : claudeFound ? .ready : .absent
             parts.append(AgentPart(id: top, found: claudeFound, skill: skill != "missing",
                                    mcp: claudeFound ? mcp : nil, groupPrompt: groupPrompt, state: state))
@@ -796,7 +834,7 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
             case .ready: .ready
             case .broken: .broken
             }
-            parts.append(AgentPart(id: CodingKeys.codex.stringValue, found: codex.found, skill: codex.skill,
+            parts.append(AgentPart(id: "codex", found: codex.found, skill: codex.skill,
                                    groupPrompt: codex.groupPrompt, state: state, trustError: codex.trustError,
                                    summary: codex.summary))
         }
@@ -1084,6 +1122,13 @@ struct WorkbenchCLI {
     /// CLI would still copy the skill.
     func installCodex(projectID: Int64) async throws {
         _ = try await runner.run(args: ["integrate", "codex", "--workbench", String(projectID)])
+    }
+
+    /// One agent part's Repair: the `repair_argv` `integrate status` sent
+    /// for it (`AgentPart.canRunRepair` — an `integrate` command only).
+    func runRepair(argv: [String]) async throws {
+        guard argv.first == "integrate" else { throw CocoaError(.featureUnsupported) }
+        _ = try await runner.run(args: argv)
     }
 
     func status(projectID: Int64) async throws -> WorkbenchInstallStatus {

@@ -567,6 +567,37 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(vm.installStatus[id]?.needsRepair, true, "a broken Codex part is the orange state")
     }
 
+    /// With `agents[]`, Repair runs each broken part's `repair_argv`, then
+    /// each part never set up; a part that is whole is not touched, and the
+    /// legacy dispatch does not run.
+    func testRepairRunsTheAgentsRowsArgv() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let ready = #"{"id":"claude","found":true,"skill":true,"group_prompt":true,"state":"ready","#
+            + #""repair_argv":["integrate","claude-code","--workbench","1"]}"#
+        let broken = #"{"id":"acme-agent","found":true,"skill":true,"group_prompt":true,"state":"broken","#
+            + #""repair_argv":["integrate","acme","--workbench","1"]}"#
+        let bare = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":"not_set_up","#
+            + #""repair_argv":["integrate","codex","--workbench","1"]}"#
+        let status = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8)
+            + Data("\(ready),\(broken),\(bare)]}".utf8)
+        let runner = ScriptedCLIRunner(results: [
+            .success(status),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "acme broke")),
+            .success(Data()),
+            .success(status)
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshInstallStatus(projectID: id)
+        await vm.repairInstall(projectID: id)
+        XCTAssertEqual(runner.invocations, [
+            ["integrate", "status", "--workbench", String(id), "--json"],
+            ["integrate", "acme", "--workbench", "1"],
+            ["integrate", "codex", "--workbench", "1"],
+            ["integrate", "status", "--workbench", String(id), "--json"]
+        ])
+        XCTAssertTrue(vm.installErrors[id]?.contains("acme broke") == true, "\(vm.installErrors)")
+    }
+
     /// A Codex part never set up is neutral (no Repair); Set up Codex runs
     /// the same install, and a status finding it whole clears a failure.
     func testSetUpCodexRunsTheCodexInstall() async throws {

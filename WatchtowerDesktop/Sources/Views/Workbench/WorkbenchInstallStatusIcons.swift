@@ -23,6 +23,12 @@ struct WorkbenchInstallStatusIcons: View {
                     .font(.caption)
                     .help("The folder install is incomplete — Repair install is in the … menu.\n\(status.repairHelp)")
                     .accessibilityLabel("Install incomplete")
+            } else if !status.unrepairableParts.isEmpty {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+                    .help("Part of the folder install is broken and Repair install cannot fix it.\n\(status.repairHelp)")
+                    .accessibilityLabel("Install incomplete")
             } else if status.claudeFound || status.mcp {
                 Image(systemName: "checkmark.seal")
                     .foregroundStyle(.secondary)

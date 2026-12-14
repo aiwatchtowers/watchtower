@@ -329,9 +329,11 @@ extension WorkbenchInstallStatus {
     /// What is installed and what is missing, for the install icons' and
     /// Repair install's help. A folder set up before the Workbench rename
     /// gets a line of its own: its old hooks and registration read as on.
-    /// The Codex line shows only once codex is found (D5: without it Codex
-    /// is skipped quietly) or when the CLI could not tell which codex to use
-    /// (a trust error).
+    /// Each other agent's line (its `agents[]` summary and notice; from an
+    /// older CLI, the `codex` object's) shows only once the agent is found
+    /// (D5: without it the agent is skipped quietly) or when the CLI could
+    /// not tell which binary to use (a trust error). A broken part Repair
+    /// cannot run says so.
     var repairHelp: String {
         "Skill \(skill) · hook \(hook ? "on" : "missing") · "
             + "drift hook \(stopHook ? "on" : "missing") · "
@@ -342,8 +344,24 @@ extension WorkbenchInstallStatus {
             + "outside-bench hook \(outsideTouch ? "on" : "missing") · "
             + "Watchman guard \(watchmanGuard ? "on" : "missing") · MCP \(mcp ? "on" : "missing")"
             + (legacy ? "\nSet up under the old Projects name — it no longer runs; Repair install migrates it" : "")
-            + (codex.flatMap { $0.found || $0.trustError != nil ? "\n" + $0.summary : nil } ?? "")
+            + otherAgentLines
             + (groupRulesNote.map { "\n" + $0 } ?? "")
+    }
+
+    private var otherAgentLines: String {
+        guard hasAgentRows else {
+            return codex.flatMap { $0.found || $0.trustError != nil ? "\n" + $0.summary : nil } ?? ""
+        }
+        let unrepairable = Set(unrepairableParts.map(\.id))
+        return agents.dropFirst().map { part in
+            let shown = part.found || part.trustError != nil || unrepairable.contains(part.id)
+            guard shown else { return "" }
+            let name = AgentKind(registryID: part.id).displayName
+            return (part.summary.isEmpty ? "" : "\n" + part.summary)
+                + (part.notice.map { "\n" + $0 } ?? "")
+                + (unrepairable.contains(part.id)
+                    ? "\n\(name) needs a fix Repair install cannot run from here — set it up again from a terminal" : "")
+        }.joined()
     }
 
     /// Board #476: a skill without the group rules gets a group's Work on It
