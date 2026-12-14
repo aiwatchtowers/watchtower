@@ -1431,7 +1431,7 @@ type watchmanPort interface {
 // watchmanStarts is the twin's three session closures over port: start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
-// place: directory, agent and workbench folder).
+// place: directory, agent, workbench folder and parent session).
 func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error),
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
@@ -1447,7 +1447,8 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		return err
 	}
 	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID})
+		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
+			ParentSessionID: p.ParentSessionID})
 		return res.SessionID, err
 	}
 	return start, stop, startIn

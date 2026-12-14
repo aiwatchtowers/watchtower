@@ -43,11 +43,15 @@ type startArgs struct {
 	Folder   string        `json:"folder,omitempty" jsonschema:"the project folder's name to start in; empty = the home folder"`
 	Agent    string        `json:"agent,omitempty" jsonschema:"claude or codex; empty = the default agent"`
 	Watchman *watchmanArgs `json:"watchman,omitempty" jsonschema:"hand the new session over to the Watchman with this goal"`
-	Reason   string        `json:"reason"`
+	// ParentSessionID makes the new session that session's sub-session:
+	// the goal chat's only. It must be in the goal's tree; 0 is the default
+	// parent (goalParent). The console refuses it.
+	ParentSessionID int64  `json:"parent_session_id,omitempty" jsonschema:"Goal chat only: the session to start under. Empty = under the goal's oldest live root; with a target and no live root the start takes no parent; with neither, under the oldest live session."`
+	Reason          string `json:"reason"`
 }
 
 func startProjectSessionTool(deps ToolDeps) *tools.Tool {
-	return goalWriteTool("start_project_session",
+	t := goalWriteTool("start_project_session",
 		"Start a session in this project: on one of its targets, or with a prompt. It starts at once; the feed links the new session.",
 		deps,
 		func(a *startArgs) error {
@@ -64,6 +68,9 @@ func startProjectSessionTool(deps ToolDeps) *tools.Tool {
 			if a.TargetID < 0 {
 				return errors.New("target_id must be positive")
 			}
+			if a.ParentSessionID < 0 {
+				return errors.New("parent_session_id must be positive")
+			}
 			if a.Agent != "" {
 				if _, err := agentkind.ParseOrRefuse(a.Agent); err != nil {
 					return err
@@ -77,12 +84,34 @@ func startProjectSessionTool(deps ToolDeps) *tools.Tool {
 					return err
 				}
 			}
+			if a.ParentSessionID > 0 { // another project's is not found
+				if _, err := sessionIn(ctx, d, wb, a.ParentSessionID); err != nil {
+					return err
+				}
+			}
 			_, err := folderID(ctx, d, wb, a.Folder)
 			return err
 		},
-		goalStart,
+		func(ctx context.Context, d *db.DB, a startArgs, b tools.Binding) error {
+			return goalStart(ctx, d, deps, a, b)
+		},
 		runStart)
+	// The console starts no sub-session (its sessions are the project's,
+	// not a tree's): refused at the proposal, so no row is written, and
+	// again in the run.
+	scope := t.Scope
+	t.Scope = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) error {
+		var a startArgs
+		if b.GoalTargetID == 0 && json.Unmarshal(raw, &a) == nil && a.ParentSessionID != 0 {
+			return errConsoleParent
+		}
+		return scope(ctx, d, raw, b)
+	}
+	return t
 }
+
+// errConsoleParent refuses parent_session_id on the console.
+var errConsoleParent = &tools.ValidationError{Msg: "parent_session_id works only from a goal's Watchman chat"}
 
 func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call tools.Call) (any, error) {
 	if deps.Start == nil {
@@ -108,7 +137,18 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
 		}
 	}
-	res, err := deps.Start(ctx, StartRequest{WorkbenchID: wb, TargetID: a.TargetID, Brief: a.Prompt, Agent: a.Agent, FolderID: folder})
+	// The goal chat's start joins its tree (spec §3.4), read under the
+	// apply lock, just before the start; the console's has no parent.
+	var parent int64
+	if call.Binding.GoalTargetID != 0 {
+		if parent, err = goalParent(ctx, d, deps, a, call.Binding); err != nil {
+			return nil, err
+		}
+	} else if a.ParentSessionID != 0 {
+		return nil, errConsoleParent
+	}
+	res, err := deps.Start(ctx, StartRequest{WorkbenchID: wb, TargetID: a.TargetID, Brief: a.Prompt, Agent: a.Agent,
+		FolderID: folder, ParentSessionID: parent})
 	if err != nil {
 		if res.SessionID > 0 {
 			return nil, fmt.Errorf("session #%d failed to start: %w", res.SessionID, err)
@@ -116,6 +156,9 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 		return nil, fmt.Errorf("the session did not start: %w", err)
 	}
 	out := sessionResult{Line: fmt.Sprintf("Started session #%d", res.SessionID), SessionID: res.SessionID, State: res.State}
+	if parent > 0 {
+		out.Line += fmt.Sprintf(" under #%d", parent)
+	}
 	if a.Watchman == nil {
 		return out, nil
 	}
@@ -247,24 +290,109 @@ func goalSession(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) 
 
 // goalStart is start_project_session's goal scope: a target-bound start is
 // on a target under the goal; a hand-over is the project chat's (its
-// Watchman settings, TestMCP_NoWatchmanSettingsWrite). A prompt-only start
-// has no target to check; the session it starts joins the goal's tree when
-// its parent is set to the goal chat's session.
-func goalStart(_ context.Context, d *db.DB, a startArgs, b tools.Binding) error {
+// Watchman settings, TestMCP_NoWatchmanSettingsWrite); the session lands in
+// the goal's tree (goalParent).
+func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) error {
 	if a.Watchman != nil {
 		return &tools.ValidationError{Msg: "hand a session over from the project chat"}
 	}
-	if a.TargetID <= 0 {
-		return nil
+	if a.TargetID > 0 {
+		under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, a.TargetID)
+		if err != nil {
+			return err //nolint:wrapcheck // InTicketSubtree names both targets
+		}
+		if !under {
+			return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", a.TargetID)}
+		}
 	}
-	under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, a.TargetID)
+	_, err := goalParent(ctx, d, deps, a, b)
+	return err
+}
+
+// goalParent is the parent of a start from goal chat b (spec §3.4): the
+// parent_session_id asked for, which must be in the goal's tree, else the
+// tree's oldest live root (liveParent), else none for a target-bound start
+// (its target keeps it in the tree) and the oldest live session for a
+// prompt-only one. A start with no
+// parent joins the tree only by its target: a prompt-only start then has
+// nothing to put it there, so it is refused rather than started outside the
+// goal's reach. Either parent passes start_session's sub-session limits
+// (tools.SubSessionLimits), so a goal chat nests no deeper and runs no more
+// sub-sessions under one root than a session's own start_session.
+func goalParent(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) (int64, error) {
+	parent, err := goalParentIn(ctx, d, deps, a, b)
+	if err != nil || parent == 0 {
+		return 0, err
+	}
+	if err := tools.SubSessionLimits(ctx, d, deps.liveFunc(), parent); err != nil {
+		return 0, err //nolint:wrapcheck // a ValidationError the chat reads, or the host read's own error
+	}
+	return parent, nil
+}
+
+func goalParentIn(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) (int64, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return err //nolint:wrapcheck // InTicketSubtree names both targets
+		return 0, fmt.Errorf("reading the goal's sessions: %w", err)
 	}
-	if !under {
-		return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", a.TargetID)}
+	defer func() { _ = tx.Rollback() }()
+	if a.ParentSessionID > 0 {
+		return a.ParentSessionID, goalScope(tx, b, a.ParentSessionID)
 	}
-	return nil
+	tree, err := db.GoalSessionTreeTx(tx, b.GoalTargetID)
+	if err != nil {
+		return 0, err //nolint:wrapcheck // GoalSessionTreeTx names the goal
+	}
+	// The host is asked after the read: no host call inside the transaction.
+	_ = tx.Rollback()
+	root, oldest, err := liveParent(ctx, deps.liveFunc(), tree)
+	if err != nil {
+		return 0, &tools.ValidationError{Msg: "can't tell which sessions run now; try again once the session host is up"}
+	}
+	switch {
+	case root != 0:
+		return root, nil
+	case a.TargetID > 0:
+		// No live root: the target keeps the session in the tree (spec §3.4).
+		return 0, nil
+	case oldest != 0:
+		return oldest, nil
+	}
+	return 0, &tools.ValidationError{Msg: "this goal has no running session to start under; give a target under the goal"}
+}
+
+// liveParent reads the default parents in the goal's tree: root is its
+// oldest (lowest id) live root, oldest its oldest live session (a finished
+// root's running child; a prompt-only start's parent when no root is live),
+// each 0 when there is none. Live is the tree's own state
+// (starting or running: not finished, not failed; rows being deleted are
+// not in the tree) and the host's run (live): a row the host does not run
+// is stale, never a parent. A root is a row whose parent is none or not in
+// the tree. A host read that fails is the error.
+func liveParent(ctx context.Context, live sessionmsg.LiveFunc, tree []db.GoalTreeSession) (root, oldest int64, err error) {
+	in := make(map[int64]bool, len(tree))
+	for _, s := range tree {
+		in[s.ID] = true
+	}
+	for _, s := range tree {
+		if s.State != "running" && s.State != "starting" {
+			continue
+		}
+		ok, err := live(ctx, s.ID)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !ok {
+			continue
+		}
+		if oldest == 0 || s.ID < oldest {
+			oldest = s.ID
+		}
+		if !in[s.ParentSessionID] && (root == 0 || s.ID < root) {
+			root = s.ID
+		}
+	}
+	return root, oldest, nil
 }
 
 func stopSessionTool(deps ToolDeps) *tools.Tool {
@@ -322,12 +450,31 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	if err != nil {
 		return nil, fmt.Errorf("reading the project: %w", err)
 	}
+	// The new session keeps the old one's parent (spec §3.5), so a
+	// sub-session stays one and stays in its goal's tree. A parent being
+	// removed would refuse the start after the stop: it stops nothing.
+	var parent int64
+	if old.ParentSessionID.Valid {
+		parent = old.ParentSessionID.Int64
+		if _, ok, err := sessionmsg.LoadSession(ctx, d, parent); err != nil {
+			return nil, err //nolint:wrapcheck // LoadSession names the session
+		} else if !ok {
+			return nil, fmt.Errorf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
+		}
+	}
 	// Where the agent works (the stall restart's rule): read before the stop,
 	// so a place that cannot be read stops nothing.
 	dir, folder, err := watchmanact.RestartPlace(ctx, d, db.ArmedSession{SessionID: a.SessionID, WorkbenchID: wb,
 		Folder: old.FolderPath, WorkbenchFolder: bench.FolderPath, TargetID: target, Kind: old.Kind})
 	if err != nil {
 		return nil, err //nolint:wrapcheck // RestartPlace names what it read
+	}
+	// The start's own folder check, before the stop: a folder gone or
+	// without Watchtower's install would refuse the start after it.
+	if deps.CheckFolder != nil {
+		if err := deps.CheckFolder(ctx, wb, folder, parent != 0); err != nil {
+			return nil, fmt.Errorf("%w; nothing was stopped", err)
+		}
 	}
 	run, running, err := runOf(ctx, deps, a.SessionID)
 	if err != nil {
@@ -339,10 +486,10 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 			return nil, err
 		}
 	}
-	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\nThe owner restarted session #%d from the project's Watchman chat; pick up from the branch's state.",
-		target, dir, a.SessionID)
+	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\nThe owner restarted session #%d from %s; pick up from the branch's state.",
+		target, dir, a.SessionID, chatName(call.Binding))
 	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-		Dir: dir, Agent: old.Kind, FolderID: folder})
+		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent})
 	if err != nil {
 		if running {
 			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
@@ -359,6 +506,15 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		out.Line += fmt.Sprintf("; its worktree stays with #%d: %v", a.SessionID, err)
 	}
 	return out, nil
+}
+
+// chatName is the chat a restart brief names: the goal chat's goal, else
+// the console.
+func chatName(b tools.Binding) string {
+	if b.GoalTargetID != 0 {
+		return fmt.Sprintf("goal #%d's Watchman chat", b.GoalTargetID)
+	}
+	return "the project's Watchman chat"
 }
 
 type messageArgs struct {

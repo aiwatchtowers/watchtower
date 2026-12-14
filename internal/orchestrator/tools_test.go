@@ -43,14 +43,18 @@ type fakeSessions struct {
 	launch   map[int64]uint64            // the host's current launch, when it moved since Run
 	stopErr  error
 	startErr error
-	delivery string // the answer's delivery; "" = as the Answerer said
-	starts   []StartRequest
-	startIns []watchmanact.StartPlace
-	stops    [][2]int64
-	answers  int
-	wakes    int
-	probe    func(where string) // called inside every effect
-	seq      int
+	runErr   error // every Run read fails with it (the host cannot be read)
+	// folderErr is CheckFolder's answer; folderChecks its calls' sub flags.
+	folderErr    error
+	folderChecks []bool
+	delivery     string // the answer's delivery; "" = as the Answerer said
+	starts       []StartRequest
+	startIns     []watchmanact.StartPlace
+	stops        [][2]int64
+	answers      int
+	wakes        int
+	probe        func(where string) // called inside every effect
+	seq          int
 
 	// The hand-over's effects: handOvers counts HandOver calls (its
 	// ArmedRoots), learnerWakes WakeLearner; beforeWrite and inWrite are
@@ -95,6 +99,17 @@ func (f *fakeSessions) newSessionRowIn(wb, target int64, dir string) int64 {
 	return id
 }
 
+// setParent records the start's parent on its row, as sessionstart's
+// insert does.
+func (f *fakeSessions) setParent(id, parent int64) {
+	if parent == 0 {
+		return
+	}
+	if _, err := f.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id); err != nil {
+		panic(err)
+	}
+}
+
 // clock reads f.now at each call, so a test may set it after the tools are
 // built.
 func (f *fakeSessions) clock() func() time.Time {
@@ -113,6 +128,9 @@ func (f *fakeSessions) deps() ToolDeps {
 		Now:       f.clock(),
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
+			if f.runErr != nil {
+				return askanswer.LiveRun{}, false, f.runErr
+			}
 			r, ok := f.runs[id]
 			return r, ok, nil
 		},
@@ -120,6 +138,7 @@ func (f *fakeSessions) deps() ToolDeps {
 			f.hit("start")
 			f.starts = append(f.starts, r)
 			id := f.newSessionRow(r.WorkbenchID, r.TargetID)
+			f.setParent(id, r.ParentSessionID)
 			if f.startErr != nil {
 				// sessionstart's own recovery: the row it made is settled failed.
 				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, f.startErr.Error(), time.Now()); err != nil {
@@ -135,7 +154,14 @@ func (f *fakeSessions) deps() ToolDeps {
 			if f.startErr != nil {
 				return 0, f.startErr
 			}
-			return f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir), nil
+			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
+			f.setParent(id, p.ParentSessionID)
+			return id, nil
+		},
+		CheckFolder: func(_ context.Context, _, _ int64, sub bool) error {
+			f.hit("check_folder")
+			f.folderChecks = append(f.folderChecks, sub)
+			return f.folderErr
 		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")

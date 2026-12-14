@@ -27,12 +27,15 @@ import (
 
 // StartRequest is a session start the chat asks for: a target of the
 // workbench, or none with Brief as the session's prompt; Agent "" is the
-// default agent, FolderID 0 the home folder. (cmd maps it onto the session
-// port's own request: this package cannot import the hub's handlers.)
+// default agent, FolderID 0 the home folder, ParentSessionID 0 no parent
+// (else the new session is that session's sub-session). (cmd maps it onto
+// the session port's own request: this package cannot import the hub's
+// handlers.)
 type StartRequest struct {
 	WorkbenchID, TargetID int64
 	Brief, Agent          string
 	FolderID              int64
+	ParentSessionID       int64
 }
 
 // StartResult is the started row and its state; a failed start may still
@@ -55,6 +58,11 @@ type ToolDeps struct {
 	// watchmanact.ErrRunChanged, nothing stopped.
 	Stop   func(ctx context.Context, sessionID int64, launch uint64) error
 	Answer func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error)
+	// CheckFolder is the start's own folder check (sessionstart.CheckFolder:
+	// on disk, Watchtower installed; sub = with a parent session).
+	// restart_session runs it before its stop, so a start that would be
+	// refused stops nothing. nil = no pre-check; the start still checks.
+	CheckFolder func(ctx context.Context, wb, folderID int64, sub bool) error
 	// HandOver arms a started session (Task 6).
 	HandOver watchmangoal.Deps
 	// WakeLearner, WakeMessages and WakeAutomations nudge the daemon's
