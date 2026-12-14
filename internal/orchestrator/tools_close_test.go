@@ -272,3 +272,21 @@ func TestClose_ScopedToTheGoal(t *testing.T) {
 	require.Error(t, err, "not on the orchestrator surface")
 	fx.untouched(fx.in)
 }
+
+// TestClose_RestartedDuringCleanupKeepsRow: a run started again while the
+// cleanup ran (a restart from elsewhere) keeps the row, its mark taken
+// back, as the phone close does.
+func TestClose_RestartedDuringCleanupKeepsRow(t *testing.T) {
+	fx := newGoalFx(t)
+	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+		fx.running(fx.in, 7)
+		return CloseOutcome{Summary: "removed the worktree"}, nil
+	}
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept the row: its agent is running again", fx.in), resultOf(t, rc).Line)
+	mark, gone := fx.mark(fx.in)
+	require.False(t, gone)
+	assert.Empty(t, mark)
+	assert.Empty(t, fx.fake.notified)
+}
