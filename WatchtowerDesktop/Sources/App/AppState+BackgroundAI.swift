@@ -92,7 +92,7 @@ extension AppState {
         // lists the saved reserve: over-report, never under).
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let read = await self.consentCatalogReload()
+            let read = await self.reloadCatalogForConsent()
             self.openBackgroundAIConsent(catalogRead: read)
         }
     }
@@ -114,6 +114,15 @@ extension AppState {
         case .opened, .configError, .alreadyVisible:
             break
         }
+    }
+
+    /// The provider catalog read each opening of the consent sheet makes
+    /// (its reserve pairs); whether it worked. Tests replace it with
+    /// `consentCatalogReloadOverride`.
+    func reloadCatalogForConsent() async -> Bool {
+        if let consentCatalogReloadOverride { return await consentCatalogReloadOverride() }
+        await aiModelCatalog.load()
+        return aiModelCatalog.lastError == nil
     }
 
     /// One provider catalog read when none finished yet; whether the

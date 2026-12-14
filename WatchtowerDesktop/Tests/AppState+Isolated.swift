@@ -43,7 +43,7 @@ extension AppState {
         ) { managedPolicy } // never this Mac's managed preferences
         appState.daemonControlOverride = FakeDaemon()
         appState.modelCatalogLaunchOverride = {} // never runs the CLI
-        appState.consentCatalogReload = { true } // the seeded catalog stands for the read
+        appState.consentCatalogReloadOverride = { true } // the seeded catalog stands for the read
         let wipe = FakeCLIRunner()
         appState.findWipeLLMRunner = { wipe } // never wipes a real workspace
         appState.daemonStartQueue = DaemonStartQueue()

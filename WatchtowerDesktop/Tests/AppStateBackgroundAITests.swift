@@ -80,7 +80,7 @@ final class AppStateBackgroundAITests: XCTestCase {
     func testOpeningReadsTheCatalogOnceThenLeavesAnUnpairedReserveOut() async throws {
         let (state, _) = try appState(config: "ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n")
         var reads = 0
-        state.consentCatalogReload = { reads += 1; return true }
+        state.consentCatalogReloadOverride = { reads += 1; return true }
 
         state.presentBackgroundAIConsent()
         for _ in 0..<10 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
@@ -95,7 +95,7 @@ final class AppStateBackgroundAITests: XCTestCase {
     func testAFailedCatalogReadStillOpensWithTheSavedReserve() async throws {
         let (state, _) = try appState(config: "ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n")
         var reads = 0
-        state.consentCatalogReload = { reads += 1; return false }
+        state.consentCatalogReloadOverride = { reads += 1; return false }
 
         state.presentBackgroundAIConsent()
         for _ in 0..<10 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
