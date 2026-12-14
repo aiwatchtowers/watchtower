@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -777,5 +778,45 @@ func TestMigration00233_WatchmanChatImagesAreNotMedia(t *testing.T) {
 	}
 	if n := count(t, d, `SELECT COUNT(*) FROM media_items WHERE chat_attachment_id IN (1, 3)`); n != 2 {
 		t.Fatalf("main and other chat images made %d media items, want 2", n)
+	}
+}
+
+// TestMigration00234_ConsoleImagesNotMedia: after 00234 a project console
+// chat's image is that turn's input like a goal chat's — no media_items row;
+// a main chat's image still becomes one. Down restores 00233's trigger: the
+// console image is media again, the goal image still is not.
+func TestMigration00234_ConsoleImagesNotMedia(t *testing.T) {
+	d := openTestDB(t)
+	mustExecAll(t, d,
+		`INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (1, 0, 0)`,
+		`INSERT INTO chat_conversations (id, context_type, context_id, created_at, updated_at) VALUES (2, '`+WatchmanGoalContextType+`', '7', 0, 0)`,
+		`INSERT INTO chat_conversations (id, context_type, context_id, created_at, updated_at) VALUES (3, '`+OrchestratorContextType+`', '4', 0, 0)`,
+	)
+	insert := func(id, conv int) {
+		t.Helper()
+		mustExecAll(t, d, fmt.Sprintf(`INSERT INTO chat_attachments (id, conversation_id, name, mime, size, path, sha256, created_at)
+			VALUES (%d, %d, 'a.png', 'image/png', 10, '/tmp/a/%d.png', 'ab%d', 0)`, id, conv, id, id))
+	}
+	media := func(id int) int {
+		t.Helper()
+		return count(t, d, fmt.Sprintf(`SELECT COUNT(*) FROM media_items WHERE chat_attachment_id = %d`, id))
+	}
+	insert(1, 1)
+	insert(2, 2)
+	insert(3, 3)
+	if media(1) != 1 || media(2) != 0 || media(3) != 0 {
+		t.Fatalf("up: main %d, goal %d, console %d media items; want 1, 0, 0", media(1), media(2), media(3))
+	}
+
+	if err := gooseDownTo(d.DB, "migrations", 233); err != nil {
+		t.Fatal(err)
+	}
+	insert(4, 2)
+	insert(5, 3)
+	if media(4) != 0 || media(5) != 1 {
+		t.Fatalf("down: goal %d, console %d media items; want 0, 1", media(4), media(5))
+	}
+	if err := gooseUp(d.DB, "migrations"); err != nil {
+		t.Fatal(err)
 	}
 }

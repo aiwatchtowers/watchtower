@@ -371,8 +371,10 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		case !okFiles:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
 		case byContext && len(files) > 0:
-			// A by-context turn starts a console chat, which takes no files:
-			// refused before that chat is created.
+			// A by-context turn may create the console chat, and files are
+			// uploaded into a chat that exists: they ride a turn by its
+			// conversation id only (#3014), refused here before the chat
+			// is created.
 			return failed(reasonInvalidParams, tuneNoFilesMessage)
 		}
 		var chatContext api.ChatContext
@@ -396,7 +398,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 				}
 			}
 		}
-		if len(files) > 0 && chatContext.Type != db.WatchmanGoalContextType {
+		if len(files) > 0 && !chatstore.TakesFiles(chatContext.Type) {
 			return failed(reasonInvalidParams, tuneNoFilesMessage)
 		}
 		turnID := tuneTurnPrefix + key

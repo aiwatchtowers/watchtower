@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -118,19 +119,19 @@ func TestHandTurnFiles_NoFilesLeavesTheProviderAlone(t *testing.T) {
 }
 
 // TestAIQuery_AttachmentFlagNeedsAPersistedTurn: --attachment rides only a
-// persisted turn, never the project console's, and its argv carries ids only
-// (CHAT-04).
+// persisted turn — a Watchman goal's or the project console's (#3014 A1) —
+// and its argv carries ids only (CHAT-04).
 func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 	cases := []struct {
 		argv []string
 		want string
 	}{
 		{[]string{"--attachment", "7"}, "--attachment needs --persist"},
-		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "orchestrator", "--attachment", "7"}, "takes no files"},
 		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "watchman_goal", "--attachment", "7", "--attachment", "8"}, ""},
+		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "orchestrator", "--attachment", "7", "--attachment", "8"}, ""},
 	}
 	for _, c := range cases {
-		t.Run(c.want, func(t *testing.T) {
+		t.Run(c.want+strings.Join(c.argv, " "), func(t *testing.T) {
 			resetAIQueryFlags(t)
 			require.NoError(t, aiQueryCmd.ParseFlags(c.argv))
 			err := checkQueryPersist()
@@ -148,6 +149,19 @@ func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 // takes row ids only (CHAT-04: a file's name, path or bytes never ride
 // argv); a name or a path is refused by the flag parser itself.
 func TestChat04_AIQueryAttachmentArgvCarriesIdsOnly(t *testing.T) {
+	// The project console's turn takes the same ids (#3014 A1); subtests run
+	// first: resetAIQueryFlags resets in its cleanup, after the subtests.
+	t.Run("console", func(t *testing.T) {
+		resetAIQueryFlags(t)
+		require.NoError(t, aiQueryCmd.ParseFlags([]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1",
+			"--compose", "orchestrator", "--attachment", "4", "--attachment", "5"}))
+		require.NoError(t, checkQueryPersist())
+		assert.Equal(t, []int64{4, 5}, aiFlagAttachments)
+	})
+	t.Run("console name", func(t *testing.T) {
+		resetAIQueryFlags(t)
+		assert.Error(t, aiQueryCmd.ParseFlags([]string{"--compose", "orchestrator", "--attachment", "shot.png"}))
+	})
 	resetAIQueryFlags(t)
 	assert.Equal(t, "int64Slice", aiQueryCmd.Flags().Lookup("attachment").Value.Type())
 	require.NoError(t, aiQueryCmd.ParseFlags([]string{"--attachment", "4", "--attachment", "5"}))

@@ -75,7 +75,7 @@ func TestOrchestratorTurn_KeyOutlivesClear(t *testing.T) {
 	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
 
 	text := "stop the billing session"
-	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0)
+	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0, nil)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "hub-k1")
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestOrchestratorTurn_KeyOutlivesClear(t *testing.T) {
 	assert.True(t, found, "Clear keeps the key")
 
 	other := newEmbeddedConversation(t, d)
-	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access, 0)
+	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access, 0, nil)
 	require.ErrorIs(t, err, ErrNotConsole)
 	assert.Equal(t, [][]any{{1.0}}, rowsOf(t, d, `SELECT COUNT(*) FROM orchestrator_turns`), "only console chats record keys")
 }
@@ -120,12 +120,12 @@ func TestOrchestratorTurn_RetryCopiesItsOriginal(t *testing.T) {
 	conv := newConsole(t, d)
 	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
 	text := "stop the billing session"
-	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0)
+	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0, nil)
 	require.NoError(t, err)
 	require.NoError(t, first.Finalize("error", nil))
 
 	_, err = s.BeginOrchestratorTurn(context.Background(), conv, nil, "retry-1", "", db.OrchestratorTurnAccess{Origin: "mac"},
-		first.MessageID)
+		first.MessageID, nil)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "retry-1")
 	require.NoError(t, err)
@@ -139,7 +139,7 @@ func TestOrchestratorTurn_RetryCopiesItsOriginal(t *testing.T) {
 	_, err = d.Exec(`DELETE FROM orchestrator_turns`)
 	require.NoError(t, err)
 	_, err = s.BeginOrchestratorTurn(context.Background(), conv, nil, "retry-2", "", access,
-		first.MessageID)
+		first.MessageID, nil)
 	require.NoError(t, err)
 	_, found, err = db.OrchestratorTurn(d, conv, "retry-2")
 	require.NoError(t, err)
@@ -173,15 +173,15 @@ func TestOrchestratorTurn_RetryNeverBorrowsNewerGrants(t *testing.T) {
 			conv := newConsole(t, d)
 			older := "what is running?"
 			first, err := s.BeginOrchestratorTurn(ctx, conv, &older, "phone-1", "",
-				db.OrchestratorTurnAccess{Origin: "stale"}, 0)
+				db.OrchestratorTurnAccess{Origin: "stale"}, 0, nil)
 			require.NoError(t, err)
 			require.NoError(t, first.Finalize("complete", nil))
 			newer := "stop the billing session"
-			second, err := s.BeginOrchestratorTurn(ctx, conv, &newer, "mac-1", "", mac, 0)
+			second, err := s.BeginOrchestratorTurn(ctx, conv, &newer, "mac-1", "", mac, 0, nil)
 			require.NoError(t, err)
 			require.NoError(t, second.Finalize("error", nil))
 
-			_, err = s.BeginOrchestratorTurn(ctx, conv, nil, "retry-1", "", mac, c.retry(second.MessageID))
+			_, err = s.BeginOrchestratorTurn(ctx, conv, nil, "retry-1", "", mac, c.retry(second.MessageID), nil)
 			require.NoError(t, err)
 			rec, found, err := db.OrchestratorTurn(d, conv, "retry-1")
 			require.NoError(t, err)
@@ -200,12 +200,12 @@ func TestOrchestratorTurn_RetryWithFollowUpsKeepsItsAccess(t *testing.T) {
 	conv := newConsole(t, d)
 	mac := db.OrchestratorTurnAccess{Origin: "mac"}
 	text := "stop the billing session"
-	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "mac-1", "", mac, 0)
+	first, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "mac-1", "", mac, 0, nil)
 	require.NoError(t, err)
 	require.NoError(t, first.Finalize("error", nil))
 
 	_, err = s.BeginOrchestratorTurn(context.Background(), conv, nil, "retry-1", "", db.OrchestratorTurnAccess{},
-		first.MessageID)
+		first.MessageID, nil)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "retry-1")
 	require.NoError(t, err)

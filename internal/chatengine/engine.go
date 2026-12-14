@@ -540,7 +540,7 @@ func (e *Engine) MarkRead(ctx context.Context, conv, messageID int64) error {
 }
 
 // ConversationAttachable says whether conv takes files: a main chat or a
-// Watchman goal chat (chatstore.ConversationAttachable).
+// Watchman chat (chatstore.ConversationAttachable).
 func (e *Engine) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
 	return e.store.ConversationAttachable(ctx, conv)
 }

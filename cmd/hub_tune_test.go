@@ -137,16 +137,23 @@ func TestTuneRunner_ComposedChatsAreComposeKinds(t *testing.T) {
 // gets its files as --attachment ids, parsed by `ai query`'s own flags,
 // that pass the persist check; never a path, a name or the owner's text
 // (CHAT-04).
+//
+// The project console's child (#3014 A1) gets them the same way.
 func TestChat04_TuneArgvCarriesAttachmentIdsOnly(t *testing.T) {
-	resetAIQueryFlags(t)
-	turn := handlers.TuneTurn{ConversationID: 12, ContextType: "watchman_goal", ContextID: "7", TurnID: "hub-K1",
-		Text: "look at shot.png", AttachmentIDs: []int64{4, 5}}
-	argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", turn, true)
-	require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
-	require.Equal(t, []int64{4, 5}, aiFlagAttachments)
-	require.NoError(t, checkQueryPersist())
-	for _, a := range argv {
-		require.NotContains(t, a, "shot.png")
-		require.NotContains(t, a, "look at")
+	for _, contextType := range []string{"watchman_goal", "orchestrator"} {
+		t.Run(contextType, func(t *testing.T) {
+			resetAIQueryFlags(t)
+			turn := handlers.TuneTurn{ConversationID: 12, ContextType: contextType, ContextID: "7", TurnID: "hub-K1",
+				Text: "look at shot.png", AttachmentIDs: []int64{4, 5}}
+			argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", turn, true)
+			require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
+			require.Equal(t, []int64{4, 5}, aiFlagAttachments)
+			require.Equal(t, contextType, aiFlagCompose)
+			require.NoError(t, checkQueryPersist())
+			for _, a := range argv {
+				require.NotContains(t, a, "shot.png")
+				require.NotContains(t, a, "look at")
+			}
+		})
 	}
 }

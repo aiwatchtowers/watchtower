@@ -3832,12 +3832,13 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
--- A Watchman goal chat's files are that turn's input, not knowledge (00233, #3001).
+-- A Watchman chat's files (a goal chat's, the project console's) are that
+-- turn's input, not knowledge (00233 #3001, 00234 #3014).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
  AND NOT EXISTS (SELECT 1 FROM chat_conversations c
-                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
+                 WHERE c.id = NEW.conversation_id AND c.context_type IN ('watchman_goal', 'orchestrator'))
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)

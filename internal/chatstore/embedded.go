@@ -65,9 +65,6 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 // chat that takes them (ErrNotAttachable). et.Attachments carries them.
 func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	attachmentIDs []int64) (*EmbeddedTurn, error) {
-	if len(attachmentIDs) > 0 && ownerText == nil {
-		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
-	}
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, attachmentIDs)
 }
 
@@ -78,10 +75,13 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 // its own access: retryReply is the reply it retries (`--expect-reply`,
 // checked to be the newest under the turn lock; 0 = not given), see
 // copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount.
+// and its tools do not mount. attachmentIDs are the owner's pending files,
+// bound to the owner row as BeginEmbeddedWithFiles binds them (#3014); a
+// Retry sends none of its own and resends the files of the owner message
+// whose turn it reruns.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, nil)
+	access db.OrchestratorTurnAccess, retryReply int64, attachmentIDs []int64) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, attachmentIDs)
 }
 
 // consoleTurn is a console chat turn's key material: the access of a new
@@ -106,7 +106,7 @@ func (s *Store) orchestratorTurnTime() time.Time {
 var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
 
 // ErrNotAttachable refuses files for a turn of a chat that takes none: only
-// a Watchman goal chat's turns send files (#3001).
+// a Watchman chat's turns send files (TakesFiles; #3001, #3014).
 var ErrNotAttachable = errors.New("this chat takes no files")
 
 // ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
@@ -131,8 +131,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, err
 	}
 	console, goal := contextType == db.OrchestratorContextType, contextType == db.WatchmanGoalContextType
-	if len(attachmentIDs) > 0 && !goal {
+	takesFiles := TakesFiles(contextType)
+	if len(attachmentIDs) > 0 && !takesFiles {
 		return nil, ErrNotAttachable
+	}
+	if len(attachmentIDs) > 0 && ownerText == nil {
+		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
 	}
 	files, err := pendingAttachmentsTx(tx, conv, attachmentIDs)
 	if err != nil {
@@ -164,16 +168,25 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 	} else if goal {
 		// A Retry resends the newest owner message's files.
-		if et.Attachments, err = newestOwnerAttachmentsTx(tx, conv); err != nil {
+		owner, err := newestOwnerTx(tx, conv)
+		if err != nil {
+			return nil, err
+		}
+		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 			return nil, err
 		}
 	} else if console {
-		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
+		// A Retry resends the files of the owner message whose turn it reruns.
+		owner, err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
+		if err != nil {
+			return nil, err
+		}
+		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 			return nil, err
 		}
 	}
 	var swept []string
-	if goal {
+	if takesFiles {
 		// After the link: the files this turn binds are no longer pending.
 		if swept, err = sweepStalePendingTx(tx, conv, now-stalePendingAge.Seconds()); err != nil {
 			return nil, err
@@ -191,7 +204,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
 	removeUnreferenced(swept)
-	if goal {
+	if takesFiles {
 		removeOrphanConversationDirs(ctx, s.db, filesRoot(ctx, s.db))
 	}
 	return et, nil
@@ -311,18 +324,26 @@ func contextTypeTx(tx *sql.Tx, conv int64) (string, error) {
 	return contextType.String, nil
 }
 
-// newestOwnerAttachmentsTx is the files of conv's newest owner message
-// (none when it has no owner message).
-func newestOwnerAttachmentsTx(tx *sql.Tx, conv int64) ([]chat.Attachment, error) {
+// newestOwnerTx is conv's newest owner message id (0 when it has none).
+func newestOwnerTx(tx *sql.Tx, conv int64) (int64, error) {
 	var owner int64
 	err := tx.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`, conv).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the newest owner message: %w", err)
+		return 0, fmt.Errorf("reading the newest owner message: %w", err)
 	}
-	return messageAttachmentsTx(tx, owner)
+	return owner, nil
+}
+
+// ownerAttachmentsTx is the files bound to owner message ownerID (none for 0:
+// no owner message).
+func ownerAttachmentsTx(tx *sql.Tx, ownerID int64) ([]chat.Attachment, error) {
+	if ownerID == 0 {
+		return nil, nil
+	}
+	return messageAttachmentsTx(tx, ownerID)
 }
 
 // copyRetriedTurnTx records a console Retry's turn key. A Retry that names
@@ -332,24 +353,28 @@ func newestOwnerAttachmentsTx(tx *sql.Tx, conv int64) ([]chat.Attachment, error)
 // ride along (coordinator ruling, #2731 fix round 3). Without a resolvable
 // reply the turn it reruns is unknown and the Retry reads only: its key
 // anchors to the newest reply's turn with no access (codex-2 P1). It never
-// borrows another turn's grants.
-func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, at time.Time) error {
+// borrows another turn's grants. It answers the owner message of the turn
+// it anchored to (0 when none), whose files the Retry resends (#3014).
+func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, at time.Time) (int64, error) {
 	if turnID == "" {
-		return nil
+		return 0, nil
 	}
 	of, named, err := retriedTurnTx(tx, conv, retryReply)
 	if err != nil || of == "" {
-		return err
+		return 0, err
 	}
 	rec, found, err := db.OrchestratorTurn(tx, conv, of)
 	if err != nil || !found {
-		return err
+		return 0, err
 	}
 	access := db.OrchestratorTurnAccess{}
 	if named {
 		access = rec.Access
 	}
-	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, access, at)
+	if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, access, at); err != nil {
+		return 0, err
+	}
+	return rec.OwnerMessageID, nil
 }
 
 // RetriedTurnAccess is the access a console Retry of retryReply will record

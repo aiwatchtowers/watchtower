@@ -238,11 +238,11 @@ func TestOrchestratorMCP_RetryKeepsItsOriginal(t *testing.T) {
 			fx := newOrchestratorFx(t)
 			store := chatstore.New(fx.d, db.ChatLeaseDesktop, "")
 			text := "stop the billing session"
-			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access, 0)
+			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access, 0, nil)
 			require.NoError(t, err)
 			require.NoError(t, first.Finalize("error", nil))
 			_, err = store.BeginOrchestratorTurn(context.Background(), fx.conv, nil, "r1", "",
-				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, first.MessageID)
+				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, first.MessageID, nil)
 			require.NoError(t, err)
 			fx.holdLock(t, fx.conv)
 			t.Setenv(orchestrator.TurnEnv, "r1")
@@ -581,7 +581,7 @@ func TestOrchestratorTurn_StoreKeepsTheRealClock(t *testing.T) {
 		append([]chatstore.Option{chatstore.WithClock(func() time.Time { return clock })}, orchestratorStoreOptions()...)...)
 	text := "status?"
 	et, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "",
-		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0)
+		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0, nil)
 	require.NoError(t, err)
 	require.NoError(t, et.Apply(chat.Event{Type: chat.EventTextDelta, TurnID: "t2", Text: "one "}))
 	clock = clock.Add(chatstore.FlushInterval)

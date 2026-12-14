@@ -42,8 +42,6 @@ func checkQueryPersist() error {
 		return errors.New("--persist needs --conversation")
 	case aiFlagTurn == "":
 		return errors.New("--persist needs --turn")
-	case len(aiFlagAttachments) > 0 && aiFlagCompose == db.OrchestratorContextType:
-		return errors.New("--attachment: the Watchman console takes no files")
 	}
 	return nil
 }
@@ -90,7 +88,7 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	var et *chatstore.EmbeddedTurn
 	if aiFlagCompose == db.OrchestratorContextType {
 		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
-			orchestratorTurnAccess(), aiFlagExpectReply)
+			orchestratorTurnAccess(), aiFlagExpectReply, aiFlagAttachments)
 	} else {
 		et, err = store.BeginEmbeddedWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider, aiFlagAttachments)
 	}

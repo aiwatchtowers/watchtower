@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -820,5 +821,37 @@ func TestOrchestratorSetupSlice_BoundsLimits(t *testing.T) {
 	first := limits[0].(map[string]any)["pattern"].(string)
 	if !strings.HasPrefix(first, "deploy-0 ") || len(first) > MaxSetupLimitPattern {
 		t.Fatalf("first pattern %d bytes: %.12q", len(first), first)
+	}
+}
+
+// TestOrchestratorRecord_Attachments: the chat record's owner message lists
+// its bound files (id, name, mime, size) under "attachments", so the phone
+// shows them on the bubble; a message with none leaves the key out (#3014 A6).
+func TestOrchestratorRecord_Attachments(t *testing.T) {
+	fx := newOrchFx(t)
+	ask := fx.message("user", "Look", orchNow.Add(-time.Hour))
+	fx.message("assistant", "Seen", orchNow.Add(-time.Hour+time.Second))
+	file := lastID(t, exec(t, fx.d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+		VALUES (?, ?, 'shot.png', 'image/png', 10, '/tmp/x/shot.png', 'ab', 0)`, fx.conv, ask))
+	_, p := record(t, OrchestratorChat(fx.d, fx.opts(true)))
+	entries, _ := p["entries"].([]any)
+	var files [][]any
+	for _, e := range entries {
+		msg, ok := e.(map[string]any)["message"].(map[string]any)
+		if !ok {
+			continue
+		}
+		list, has := msg["attachments"].([]any)
+		if msg["role"] == "assistant" && has {
+			t.Fatalf("a reply carries attachments: %v", msg)
+		}
+		for _, f := range list {
+			m := f.(map[string]any)
+			files = append(files, []any{m["id"], m["name"], m["mime"], m["size"]})
+		}
+	}
+	want := [][]any{{json.Number(strconv.FormatInt(file, 10)), "shot.png", "image/png", json.Number("10")}}
+	if !reflect.DeepEqual(files, want) {
+		t.Fatalf("attachments %v, want %v", files, want)
 	}
 }

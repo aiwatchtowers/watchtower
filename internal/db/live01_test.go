@@ -227,7 +227,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/conversations.go:Move":                   "the project column, an existence count, no text",
 	"chatstore/conversations.go:UsePreferred":           "routing columns only (Use preferred, #1822 T17), no text",
 	"chatstore/attachments.go:SaveAttachment":           "inserts an attachment row of an existing conversation, no text read",
-	"chatstore/conversations.go:ConversationAttachable": "reads a conversation's context_type by id (main or Watchman goal chat takes files); no text",
+	"chatstore/conversations.go:ConversationAttachable": "reads a conversation's context_type by id (a main or Watchman chat takes files); no text",
 	// The chat.* tower commands (mobile-inbox spec §8): the embedded chats'
 	// writes, ported from the Desktop's GRDB writers. They write rows and
 	// read ids, flags and counts, never text into a store.
