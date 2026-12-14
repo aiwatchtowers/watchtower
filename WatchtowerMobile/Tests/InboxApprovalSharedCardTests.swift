@@ -35,6 +35,24 @@ final class ChatAgentActionInboxTests: XCTestCase {
         XCTAssertNil(InboxApprovalState.summary(card(approval(args: "{}"))), "the per-tool body stays")
     }
 
+    /// The feed's `tool_class` reaches the card: a connector call under a tool name this phone never bundled still
+    /// takes the session-held connector path (no plain digest Approve), and its clipped input reads the connector's
+    /// note.
+    func testTheToolClassReachesTheCard() {
+        var classed = approval(args: "{\n  \"server\": \"Linear\", \"tool\": \"create_iss", complete: false,
+                               tool: "renamed_connector_call")
+        classed.toolClass = "connector_call"
+        let action = ChatAgentAction(inboxCard: card(classed))
+        XCTAssertEqual(action.toolClass, "connector_call")
+        XCTAssertTrue(ConnectorCallProposal.isConnectorCall(action))
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: action, editsSlack: false), .session)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: action), [ConnectorCallProposal.clippedNote])
+        XCTAssertFalse(ConnectorCallProposal.canApprove(action, sessionHolds: false), "no Approve unless the session holds it")
+        var plain = approval(args: "{}", tool: "renamed_connector_call")
+        plain.toolClass = ""
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: ChatAgentAction(inboxCard: card(plain)), editsSlack: false), .plain)
+    }
+
     func testNoArgsDisplayFallsBackToTheSummary() {
         let older = card(approval(args: nil))
         let action = ChatAgentAction(inboxCard: older)
