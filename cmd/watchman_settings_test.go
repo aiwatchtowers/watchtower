@@ -53,7 +53,7 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "learning_line", "pre_fill", "review_pre_fill", "reviews", "sources", "workbench_id"}, jsonKeys(t, out))
 	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all",
-		"sources":{"auto_merge":"default","review_design":"default","review_spec":"default","review_plan":"default"},
+		"sources":{"auto_merge":"default","review_design":"default","review_spec":"default","review_plan":"default","checkin_every":"default"},
 		"last_saved":{"auto_merge":"","review_design":"","review_spec":"","review_plan":""},
 		"armed":false,"learning_line":"Not learning on this project yet","pre_fill":{"auto_merge":"umbrella",
 		"hint":"Skip it and the first hand-over asks. Anything else — tell it in the chat below."},
@@ -73,7 +73,7 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Equal(t, "off", got.AutoMerge)
-	assert.Equal(t, map[string]string{"auto_merge": "project", "review_design": "default", "review_spec": "default", "review_plan": "project"}, got.Sources)
+	assert.Equal(t, map[string]string{"auto_merge": "project", "review_design": "default", "review_spec": "default", "review_plan": "project", "checkin_every": "default"}, got.Sources)
 	assert.Equal(t, map[string]string{"auto_merge": "off", "review_design": "", "review_spec": "", "review_plan": "me"}, got.LastSaved)
 	assert.Equal(t, map[string]string{"design": "watchman", "spec": "watchman", "plan": "me"}, got.Reviews)
 	assert.Equal(t, map[string]string{"design": "me", "spec": "me", "plan": "me", "hint": "All three are yours until you change them."}, got.ReviewPreFill)

@@ -3959,7 +3959,7 @@ judge_runs_day TEXT, -- local date of the counter below
 judge_runs INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
 judged_at TEXT,
 reached_at TEXT -- set by goal reached (spec §5), cleared by any owner write of the goal
-)
+, checkin_due_at TEXT, checkin_slot TEXT, checkin_failures INTEGER NOT NULL DEFAULT 0, checkin_at TEXT, checkin_ask_id INTEGER, checkin_reply_id INTEGER, checkin_armed_at TEXT)
 
 table	watchman_instructions
 CREATE TABLE "watchman_instructions" (
@@ -7723,6 +7723,13 @@ GROUP BY up.ancestor
 8	judge_runs	INTEGER	notnull=1	dflt=0	pk=0
 9	judged_at	TEXT	notnull=0	dflt=NULL	pk=0
 10	reached_at	TEXT	notnull=0	dflt=NULL	pk=0
+11	checkin_due_at	TEXT	notnull=0	dflt=NULL	pk=0
+12	checkin_slot	TEXT	notnull=0	dflt=NULL	pk=0
+13	checkin_failures	INTEGER	notnull=1	dflt=0	pk=0
+14	checkin_at	TEXT	notnull=0	dflt=NULL	pk=0
+15	checkin_ask_id	INTEGER	notnull=0	dflt=NULL	pk=0
+16	checkin_reply_id	INTEGER	notnull=0	dflt=NULL	pk=0
+17	checkin_armed_at	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## watchman_instructions
 0	scope	TEXT	notnull=1	dflt=NULL	pk=1
