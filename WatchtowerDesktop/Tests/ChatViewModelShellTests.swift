@@ -89,7 +89,7 @@ final class ChatViewModelShellTests: XCTestCase {
             default: nil
             }
         }
-        vm = ChatViewModel(client: client, dbPool: pool)
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
     }
 
     override func tearDown() {
@@ -387,7 +387,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
             }
         }
         suite = "ChatViewModelKeptBehaviourTests.\(UUID().uuidString)"
-        vm = ChatViewModel(client: client, dbPool: pool, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
     }
 
     override func tearDown() {
@@ -478,7 +478,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         vm.showLanding()
         await vm.draftStarted()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let next = ChatViewModel(client: client, dbPool: pool, defaults: defaults)
+        let next = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
         next.start()
         await next.engineCallsSettled()
         XCTAssertEqual(discards(), [9])
@@ -516,7 +516,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         XCTAssertEqual(vm.landingDraftID, 9, "stored: the app now crashes")
 
         client.disconnected = true
-        let next = ChatViewModel(client: client, dbPool: pool, defaults: defaults)
+        let next = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
         next.start()
         await next.engineCallsSettled()
         XCTAssertEqual(next.draftsToDiscard, [9], "not connected yet: kept")

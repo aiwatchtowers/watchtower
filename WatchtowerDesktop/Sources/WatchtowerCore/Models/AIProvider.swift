@@ -14,7 +14,7 @@ package struct AIProvider: RawRepresentable, Hashable, Identifiable, Sendable {
     }
 
     /// The provider of a registry id, unchecked: an id no LLM row has is an
-    /// unknown provider (`isKnown` false), kept as itself (spec P1).
+    /// unknown provider (no LLM row has it), kept as itself (spec P1).
     package init(registryID: String) {
         rawValue = registryID
     }
@@ -32,9 +32,6 @@ package struct AIProvider: RawRepresentable, Hashable, Identifiable, Sendable {
     package static var primary: Self {
         Self(registryID: AgentRegistry.shared.primaryProvider)
     }
-
-    /// Whether an LLM row has this id.
-    package var isKnown: Bool { Self(rawValue: rawValue) != nil }
 
     /// The chat provider for a config.yaml `ai.provider` value: unset or
     /// empty is the registry's primary provider (config-independent, so a

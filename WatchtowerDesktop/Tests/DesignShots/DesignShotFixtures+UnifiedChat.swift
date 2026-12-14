@@ -114,7 +114,7 @@ enum UnifiedChatShotFixtures {
         do {
             let (pool, path) = try TestDatabase.createPool()
             poolPaths.append(path)
-            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool, provider: .claude)
             chats.append(vm)
             let feed = ChatFeed(
                 conversation: ChatFeed.Conversation(id: 7, title: "Q3 roadmap summary", lease: lease),

@@ -244,7 +244,7 @@ final class SessionChatViewTests: XCTestCase {
 
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
-        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: pool, cliRunner: FakeCLIRunner())
+        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude, cliRunner: FakeCLIRunner())
         XCTAssertNil(chat.conversation.feedContext(composer: chat.composer, partActions: ChatPartActions())
             .agentTextHighlighting)
     }

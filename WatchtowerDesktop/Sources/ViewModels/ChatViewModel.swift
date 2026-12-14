@@ -139,7 +139,7 @@ final class ChatViewModel {
     init(
         client: any ChatClient,
         dbPool: DatabasePool,
-        provider: AIProvider = .primary,
+        provider: AIProvider,
         cliRunner: CLIRunnerProtocol? = nil,
         preferredProviderSource: (() -> AIProvider)? = nil,
         clock: any ChatUIClock = ContinuousChatUIClock(),

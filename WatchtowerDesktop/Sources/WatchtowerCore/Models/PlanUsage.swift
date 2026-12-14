@@ -89,7 +89,7 @@ package struct PlanUsageStatus: Equatable, Sendable {
         lastError: String,
         limits: [PlanUsageLimit],
         breakdown: [PlanUsageBreakdownRow],
-        provider: PlanUsageProvider = .primary,
+        provider: PlanUsageProvider,
         updatedAt: Date? = nil,
         identityKnown: Bool = true,
         // preserve nullable source policy
