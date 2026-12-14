@@ -21,7 +21,7 @@ import WatchtowerSync
 /// A session's Watchman chat runs on the same client: it opens with `watchman_chat_start` for the session and its target
 /// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'. It also takes files, as the
 /// main chat does: the draft's pills upload before the turn and go as its `attachment_ids`; a turn refused
-/// `attachment_missing` drops every pill (the text comes back), any other refusal keeps them.
+/// `attachment_missing` drops the files it carried (the text comes back), any other refusal keeps them.
 /// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
 /// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
 @MainActor
@@ -327,7 +327,7 @@ final class TuneChatClient: ChatClient {
             guard case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
         case .refused(.attachmentMissing, _):
-            dropFiles(request.conversationID, frozenKey: frozenKey)
+            dropFiles(files, conversation: request.conversationID, frozenKey: frozenKey)
             return .refused(code: "attachment_missing", message: Self.filesExpiredLine)
         case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
@@ -337,12 +337,18 @@ final class TuneChatClient: ChatClient {
     static let filesExpiredLine = "Attached files expired — attach them again"
 
     /// `attachment_missing`: a file of the turn is gone on the tower (swept or discarded elsewhere). The refusal names
-    /// no ids, so every pill of the draft goes, with the frozen files of a queued message; the text stays.
-    private func dropFiles(_ conversation: Int64, frozenKey: String?) {
+    /// no ids, so every file the turn carried goes and the text stays: a queued message's frozen files (the field
+    /// holds the next message's draft, whose pills stay), else the field's pills that went with the send (one added
+    /// while it was on its way stays).
+    private func dropFiles(_ sent: [ComposerAttachment], conversation: Int64, frozenKey: String?) {
         guard let drafts = center?.drafts else { return }
-        drafts.draft(conversation).attachments.forEach { ChatAttachmentPrep.discard($0.file) }
-        drafts.clearAttachments(conversation: conversation)
-        if let frozenKey { drafts.discardFrozenFiles(frozenKey) }
+        if let frozenKey {
+            drafts.discardFrozenFiles(frozenKey)
+            return
+        }
+        let ids = Set(sent.map(\.id))
+        drafts.draft(conversation).attachments.filter { ids.contains($0.id) }.forEach { ChatAttachmentPrep.discard($0.file) }
+        drafts.update(conversation) { $0.attachments.removeAll { ids.contains($0.id) } }
     }
 
     private func answer<P: ActionParams>(

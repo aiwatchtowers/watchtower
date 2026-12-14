@@ -103,18 +103,20 @@ public final class ChatAttachmentTray {
         attachments.removeAll { $0.id == id }
     }
 
-    /// The turn took these files: they belong to its owner message now, so their chips go without a discard (a file
-    /// attached after the send stays for the next message).
+    /// An owner turn started: the files it took belong to its owner message now, so their chips go without a discard
+    /// (a file attached after the send stays for the next message), and the last line (a refusal, expired files) goes
+    /// even when the turn carried none.
     public func turnStarted(_ sent: [Int64]) {
         attachments.removeAll { sent.contains($0.id) }
         setNotice(nil)
     }
 
-    /// The turn was refused because a file of the draft is gone: every chip goes (the refusal names no id), the rest
-    /// are discarded best-effort, and the line asks to attach them again.
-    public func filesExpired() {
-        let dropped = attachments
-        attachments = []
+    /// The turn was refused because a file it carried is gone: the refusal names no id, so every file of that turn
+    /// goes (discarded best-effort) and the line asks to attach them again. A file attached while the send was on its
+    /// way was not in it and stays.
+    public func filesExpired(_ sent: [Int64]) {
+        let dropped = attachments.filter { sent.contains($0.id) }
+        attachments.removeAll { sent.contains($0.id) }
         if let conversationID = currentConversation() {
             let client = client
             for file in dropped {
@@ -122,6 +124,27 @@ public final class ChatAttachmentTray {
             }
         }
         setNotice(Self.expiredLine)
+    }
+
+    /// A paste (or an Inbox card) as a file: written to a private temp folder (`attach` takes a path, spec §5.2),
+    /// attached, then removed (the engine keeps its own copy). Whether the engine took it; throws when the temp file
+    /// could not be written (the caller's line says so). The main chat and the Mac's Watchman chat share it.
+    public func attachPasted(_ data: Data, name: String) async throws -> Bool {
+        let fileManager = FileManager.default
+        let dir = fileManager.temporaryDirectory.appendingPathComponent("wt-chat-paste-\(UUID().uuidString)")
+        let file = dir.appendingPathComponent(name.isEmpty ? "pasted.txt" : name)
+        defer { try? fileManager.removeItem(at: dir) }
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try data.write(to: file, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let before = attachments.count
+        await attach(.path(file.path))
+        return attachments.count > before
+    }
+
+    /// The line of a paste whose temp file could not be written.
+    public static func pasteFailedLine(_ error: any Error) -> String {
+        "Couldn't attach the pasted text: \(error.localizedDescription)"
     }
 
     /// Waits for the files dropped or pasted just before Send: they go with it. A refused one leaves its reason,

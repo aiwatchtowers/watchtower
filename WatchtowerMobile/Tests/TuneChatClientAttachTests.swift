@@ -7,8 +7,8 @@ import XCTest
 @testable import WatchtowerMobile
 
 /// Files in the Watchman chat on the iPhone (Watchman chat attachments spec, P1): the draft's pills upload before the
-/// `tune_turn` and go as its `attachment_ids`; `attachment_missing` drops every pill and keeps the text, any other
-/// refusal keeps both; a sealed upload from `ChatUI` goes the main chat's way. The Inbox Tune sheet takes no files.
+/// `tune_turn` and go as its `attachment_ids`; `attachment_missing` drops the files that turn carried and keeps the
+/// text, any other refusal keeps both; a sealed upload from `ChatUI` goes the main chat's way. The Inbox Tune sheet takes no files.
 @MainActor
 final class TuneChatClientAttachTests: XCTestCase {
     private var sleeper: TickSleeper!
@@ -127,9 +127,59 @@ final class TuneChatClientAttachTests: XCTestCase {
         let sent = try await finished(send)
         XCTAssertFalse(sent)
         XCTAssertEqual(made.composer.draft, "Read this", "the text comes back")
-        XCTAssertTrue(center.drafts.draft(Self.chat).attachments.isEmpty, "every pill goes")
+        XCTAssertTrue(center.drafts.draft(Self.chat).attachments.isEmpty, "the sent pill goes")
         XCTAssertEqual(made.composer.line, TuneChatClient.filesExpiredLine)
         XCTAssertEqual(TuneChatClient.filesExpiredLine, "Attached files expired — attach them again")
+    }
+
+    /// Only the files the refused turn carried go: a pill added while the send was on its way stays.
+    func testMissingFilesKeepAPillAddedDuringTheSend() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: Self.chat))
+        refuse(center, try turnIndex(), .attachmentMissing, "An attached file is gone")
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(Self.chat).attachments.map(\.name), ["later.md"], "the later pill stays")
+        XCTAssertEqual(made.composer.line, TuneChatClient.filesExpiredLine)
+    }
+
+    /// A queued message's refusal drops its own frozen files, never the pills of the next message in the field.
+    func testMissingFilesOfAQueuedMessageLeaveTheFieldsPills() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
+        let frozen = try XCTUnwrap(center.drafts.freezeStagedFiles(conversation: Self.chat))
+        XCTAssertNil(center.attach(data: Data("next".utf8), fileName: "next.md", conversation: Self.chat))
+        let request = ChatTurnRequest(
+            conversationID: Self.chat, mode: .send, text: "Read this", clientKey: "queued-1",
+            draft: ChatTurnDraft(text: "Read this", frozenFilesKey: frozen.key, queued: true))
+        let answer = Task { try await made.client.send(.turn(request)) }
+        try await pollBounded({ self.uploaded.count == 1 }, "the frozen file uploads")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 502
+        center.sending.receiveUpload(echo)
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "tune_turn sent")
+        refuse(center, try turnIndex(), .attachmentMissing, "An attached file is gone")
+        let echoed = try await answer.value
+        XCTAssertEqual(echoed, .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine))
+        XCTAssertEqual(center.drafts.draft(Self.chat).attachments.map(\.name), ["next.md"], "the field's draft keeps its pill")
+        XCTAssertTrue(center.drafts.frozenFiles(frozen.key).isEmpty, "the queued message's files go")
+    }
+
+    /// Files alone are no message in the Watchman chat (the hub refuses a blank turn): Send needs text; the Inbox Tune
+    /// sheet's composer is the main chat's.
+    func testWatchmanSendNeedsTextBesideTheFiles() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        XCTAssertTrue(made.composer.filesNeedText)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
+        made.composer.hasShellAttachments = true
+        XCTAssertFalse(made.composer.canSend, "files without text")
+        made.composer.draft = "Read this"
+        XCTAssertTrue(made.composer.canSend, "files with text")
+        XCTAssertFalse(center.tuneSession(folderID: 7, deviceID: Self.phone).composer.filesNeedText)
     }
 
     func testRefusedTurnKeepsDraftAndPills() async throws {

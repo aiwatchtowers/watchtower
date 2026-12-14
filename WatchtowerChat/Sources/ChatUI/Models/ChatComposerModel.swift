@@ -123,6 +123,9 @@ public final class ChatComposerModel {
     /// The shell holds files of its own that go with the next send (the phone's staged pills, uploaded by its client):
     /// a saved chat may then send them with no text, as it may its own `attachments`.
     public var hasShellAttachments = false
+    /// Files alone never make a message here: Send needs text (the Watchman chat, whose hub refuses a blank turn).
+    /// false: a saved chat may send its files with no text.
+    public var filesNeedText = false
     /// The shell's staged files go with a queued message through these (the phone); nil: the shell has none.
     public var shellFileHooks: ChatShellFileHooks?
     public private(set) var notice: String?
@@ -241,7 +244,7 @@ public final class ChatComposerModel {
               hold == nil, fits else { return false }
         if conversation.isTurnRunning, !queuesSend { return false }
         let files = !attachments.isEmpty || !importing.isEmpty || hasShellAttachments
-        return sendText != nil || (files && conversation.conversationID != nil)
+        return sendText != nil || (files && !filesNeedText && conversation.conversationID != nil)
     }
 
     /// The caption over the queued messages: they wait for the answer's end, or for the chat to be reachable.

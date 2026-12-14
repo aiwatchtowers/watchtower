@@ -357,6 +357,8 @@ struct EmbeddedChatComposer: View {
                     dictationTargetID: dictationTargetID,
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
+                    // The engine's turn is the owner's words: files alone are no message here (#3001).
+                    filesNeedText: true,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).
                     sendBlocked: tray?.isBusy ?? false,
@@ -394,26 +396,16 @@ struct EmbeddedChatComposer: View {
         }
     }
 
-    /// A pasted image or long text becomes a file: written to a private temp folder, attached, then removed (the
-    /// engine keeps its own copy), as the main chat's `ChatViewModel.attachPasted`.
+    /// A pasted image or long text becomes a file, as in the main chat (`ChatAttachmentTray.attachPasted`).
     private func attachPasted(_ data: Data, name: String, to tray: ChatAttachmentTray) async -> Bool {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-chat-paste-\(UUID().uuidString)")
-        let file = dir.appendingPathComponent(name.isEmpty ? "pasted.txt" : name)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            let taken = try await tray.attachPasted(data, name: name)
+            pasteError = nil
+            return taken
         } catch {
-            try? FileManager.default.removeItem(at: dir)
-            pasteError = "Couldn't attach the pasted text: \(error.localizedDescription)"
+            pasteError = ChatAttachmentTray.pasteFailedLine(error)
             return false
         }
-        defer { try? FileManager.default.removeItem(at: dir) }
-        pasteError = nil
-        let before = tray.attachments.count
-        await tray.attach(.path(file.path))
-        return tray.attachments.count > before
     }
 
     /// Esc: the surface's own (close the ⌘/ panel), else Stop.
