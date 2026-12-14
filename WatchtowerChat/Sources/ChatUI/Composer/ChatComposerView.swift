@@ -136,6 +136,7 @@ public struct ChatComposerView: View {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
         config.sendBlocked = config.sendBlocked || !model.canSend
+        config.filesNeedText = config.filesNeedText || model.filesNeedText
         // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).
         config.sendWhileStreaming = true
         config.overLimit = !model.fits

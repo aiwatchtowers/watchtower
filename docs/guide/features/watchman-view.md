@@ -8,7 +8,7 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone.
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A file goes with a message, so type a line too: Send stays off for files alone.
 
 ### The side panel
 - **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.

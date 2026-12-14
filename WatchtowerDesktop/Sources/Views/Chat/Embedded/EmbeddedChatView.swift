@@ -357,6 +357,8 @@ struct EmbeddedChatComposer: View {
                     dictationTargetID: dictationTargetID,
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
+                    // The engine's turn is the owner's words: files alone are no message here (#3001).
+                    filesNeedText: true,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).
                     sendBlocked: tray?.isBusy ?? false,

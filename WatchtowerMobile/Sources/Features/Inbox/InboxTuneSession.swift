@@ -60,8 +60,9 @@ final class InboxTuneSession: Identifiable {
             center?.dropLateApplied(sent, conversation: id, from: composer, openFollowsKeptDraft: true)
         }
         // The Watchman chat takes files (the main chat's shell pills): a queued message freezes the pills staged with
-        // it. The Inbox Tune sheet takes none.
+        // it, and Send needs text beside them (the hub refuses a blank turn). The Inbox Tune sheet takes none.
         if client.watchman != nil {
+            composer.filesNeedText = true
             composer.shellFileHooks = ChatShellFileHooks(
                 freeze: { [weak center, weak conversation] in
                     center?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)
