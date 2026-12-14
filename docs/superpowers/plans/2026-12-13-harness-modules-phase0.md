@@ -152,7 +152,7 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 **Files:** every hand-written known-name list in Go (recon: ~20 sites; `rg -n '"claude"|"codex"' --type go -g '!**/harness/**' -g '!*_test.go'` drives it), `internal/providers/fallback*.go` (`ReservePeer`), `config/defaults.go`, routing config (`fallback` list), policy allow-list.
 
 **Interfaces:**
-- Produces: routing config key `ai.fallback: [claude, codex]` default; `ReservePeer(cur harness.ID, cfg) (harness.Harness, bool)` reads that list, skipping entries without `LLM` facet or `Caps.Quota`.
+- Produces: routing config key `ai.fallback.peers: [claude, codex]` default; `ReservePeer(cur harness.ID, cfg) (harness.Harness, bool)` reads that list, skipping entries without `LLM` facet or `Caps.Quota`.
 - Creates the HARNESS-03 baseline file `internal/harness/guard_baseline.txt` (may only shrink) and the Go half of the guard test `TestHARNESS03_NamesStayInModules` running in baseline mode.
 
 - [ ] Step 1: `TestFallbackDefaultPairOnly` (register a fake third LLM harness with Quota; default config never picks it; adding it to `ai.fallback` does), `TestConfigAgentPathMigration` (`claude_path` → `agents.claude.path`; both present → new wins; the first-read migration writes through the existing config writer lock that Desktop settings and `config set` use; two concurrent writers on one file lose nothing).
@@ -195,7 +195,7 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 
 ### Task 10: Swift data-driven
 
-**Files:** `WatchtowerCore/Models/AgentKind*.swift`, `AIProvider*`, `PlanUsageProvider*` (string-backed structs; static `.claude`/`.codex` only in tests + generated fixture `Tests/Support/AgentFixtures.generated.swift`), `SessionAgent/*` (`DataSessionAgent` replaces `ClaudeSessionAgent`/`CodexSessionAgent`), new `AgentRegistryLoader.swift`, `TerminalLaunch*` (launch from recipe; `launch-args` only when `caps.launch_via_cli`), `CodexLaunchArgs` → `AgentLaunchArgs`, `IntegrateStatus` (`agents[]`), plan-usage views, assistant connectors (`ClaudeAIConnectors*` → `AssistantConnectors*`, data from `chat connectors --json`), settings keys `agents.<id>.path`; widen Swift guard `HarnessNameGuardTests` with baseline `llmtransport_allow_swift.txt` → `harness_allow_swift.txt` (may only shrink).
+**Files:** `WatchtowerCore/Models/AgentKind*.swift`, `AIProvider*`, `PlanUsageProvider*` (string-backed structs; static `.claude`/`.codex` only in tests + generated fixture `Tests/Support/AgentFixtures.generated.swift`), `SessionAgent/*` (`DataSessionAgent` replaces `ClaudeSessionAgent`/`CodexSessionAgent`), new `AgentRegistryLoader.swift`, `TerminalLaunch*` (launch from recipe; `launch-args` only when `caps.launch_via_cli`), `CodexLaunchArgs` → `AgentLaunchArgs`, `IntegrateStatus` (`agents[]`), plan-usage views, assistant connectors (`ClaudeAIConnectors*` → `AssistantConnectors*`, data from `chat connectors --json`), settings keys `agents.<id>.path` (Task 10 owns the first call of `config.MigrateAgentPaths`, from the daemon start, in the same change that makes the Desktop write the new key; Task 7 only folds the keys in memory); widen Swift guard `HarnessNameGuardTests` with baseline `llmtransport_allow_swift.txt` → `harness_allow_swift.txt` (may only shrink).
 
 **Interfaces:**
 - Consumes: Task 9 JSON (`v:1`).

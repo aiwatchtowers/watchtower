@@ -179,12 +179,18 @@ func readRawAI(path string) (rawAI, error) {
 	v.SetEnvPrefix("WATCHTOWER")
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	// The list goes through the decoder config.Load uses (a YAML list or a
+	// "claude,codex" string, as `config set` writes it, both decode). An
+	// ai.fallback that does not decode keeps the default list here, as
+	// before the key existed; the other reads below report on it.
+	var fb config.AIFallbackConfig
+	_ = v.UnmarshalKey("ai.fallback", &fb)
 	r := rawAI{
 		provider:        v.GetString("ai.provider"),
 		inFile:          inFile,
 		fallback:        v.GetString("ai.fallback.provider"),
 		fallbackEnabled: v.GetBool("ai.fallback.enabled"),
-		fallbackPeers:   config.AIFallbackConfig{Peers: v.GetStringSlice("ai.fallback.peers")}.PeerList(),
+		fallbackPeers:   fb.PeerList(),
 	}
 	for id := range v.GetStringMap("ai.providers") {
 		r.buckets = append(r.buckets, id)
@@ -290,7 +296,8 @@ func reserveInvalid(peers []string, preferred, reserve string, enabled bool) boo
 		if !config.KnownAIProvider(reserve) || reserve == preferred {
 			return true
 		}
-		if _, ok := caps.Peer(peers, reserve); !ok {
+		custom := !slices.Equal(peers, config.DefaultFallbackPeers)
+		if _, ok := caps.Peer(peers, reserve); !ok && (enabled || !custom) {
 			return true
 		}
 	}

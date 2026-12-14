@@ -45,7 +45,7 @@
 
 **Status:** Enforced (Go half, phase-0 baseline)
 
-**Observable:** No non-test Go file outside `internal/harness/<id>/` and `internal/harness/all` names a registered harness beyond what `internal/harness/guard_baseline.txt` lists: a string literal equal (any case) to a registered id, label, display, product or wire name; an identifier with a registered id as one of its words (`codexHome`, `ClaudeFailure`, `agentkind.Codex`, a struct field or map key); an import of a module package. The baseline only shrinks: a site over its count and an entry with fewer hits than listed both fail. The last phase-0 task deletes the baseline, and the guard then allows nothing.
+**Observable:** No non-test Go file of the whole repository (hidden directories, `docs`, `testdata`, `vendor`, `DerivedData`, `node_modules` and nested Go modules aside) outside `internal/harness/<id>/` and `internal/harness/all` names a registered harness beyond what `internal/harness/guard_baseline.txt` lists: a string literal equal (any case) to a registered id, label, display, product or wire name; an identifier with a registered id as one of its words (`codexHome`, `ClaudeFailure`, `agentkind.Codex`, a struct field or map key); an import of a module package or of a package inside one. The baseline only shrinks: a site over its count and an entry with fewer hits than listed both fail, and the sum of its counts must equal `baselineCeiling`, a constant that may only be lowered, so an added line or a raised count fails even when the hits match. The last phase-0 task deletes the baseline, and the guard then allows nothing.
 
 **Why locked:** A name outside its module is a branch the next harness silently misses (spec D4); the old LLMTRANSPORT-01 scanner caught only comparisons.
 
@@ -60,3 +60,4 @@
 
 - 2026-12-13 — HARNESS-01, HARNESS-02 created with the harness core (plan 2026-12-13-harness-modules-phase0, Task 1).
 - 2026-12-14 — HARNESS-03 created with its phase-0 baseline (plan 2026-12-13-harness-modules-phase0, Task 7).
+- 2026-12-14 — HARNESS-03 tightened in Task 7's review round: whole-repo walk, imports of packages inside a module, `baselineCeiling` (2139).

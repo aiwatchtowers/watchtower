@@ -520,3 +520,42 @@ func TestDiagnostics_FeaturesNoHome(t *testing.T) {
 		t.Errorf("features %q", got)
 	}
 }
+
+// TestDiagnostics_FallbackPeers: ai.fallback.peers decodes as config.Load
+// decodes it — a YAML list or the "claude,codex" string `config set`
+// writes — and reserveInvalid follows a custom list the way
+// AIConfig.Validate does.
+func TestDiagnostics_FallbackPeers(t *testing.T) {
+	for body, want := range map[string][]string{
+		"ai:\n  fallback:\n    peers: \"claude,codex\"\n":  {"claude", "codex"},
+		"ai:\n  fallback:\n    peers: [claude, ollama]\n":  {"claude", "ollama"},
+		"ai:\n  fallback:\n    enabled: true\n":            config.DefaultFallbackPeers,
+		"ai:\n  fallback:\n    peers: \"claude,ollama\"\n": {"claude", "ollama"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := readRawAI(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(raw.fallbackPeers, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: peers %v, want %v", body, raw.fallbackPeers, want)
+		}
+	}
+
+	custom := []string{"claude", "ollama"}
+	if reserveInvalid(custom, "claude", "codex", false) {
+		t.Error("custom list: a disabled reserve outside it is reported invalid (Validate accepts it)")
+	}
+	if !reserveInvalid(custom, "claude", "codex", true) {
+		t.Error("custom list: an enabled reserve outside it is not reported")
+	}
+	if !reserveInvalid(config.DefaultFallbackPeers, "claude", "ollama", false) {
+		t.Error("default list: a disabled reserve outside it must stay invalid")
+	}
+	if reserveInvalid(config.DefaultFallbackPeers, "claude", "codex", true) {
+		t.Error("default pair reported invalid")
+	}
+}

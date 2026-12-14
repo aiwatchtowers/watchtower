@@ -68,7 +68,7 @@ func (p *toolRouteProvider) request(sessionID string) providerrouting.Request {
 	if sessionID != "" {
 		mode = providerrouting.Pinned
 	}
-	return providerrouting.Request{Preferred: preferred, Reserve: p.cfg.AI.Fallback.Provider, Mode: mode, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(p.cfg),
+	return providerrouting.Request{Preferred: preferred, Reserve: p.cfg.AI.Fallback.Provider, Peers: p.cfg.AI.Fallback.PeerList(), Mode: mode, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(p.cfg),
 		Model: func(id string, _ digest.Tier) string {
 			if binding.provider == id && binding.model != "" {
 				return binding.model

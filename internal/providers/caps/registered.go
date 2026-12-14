@@ -51,20 +51,6 @@ func Known(id string) bool {
 	return ok
 }
 
-// KnownIDs is every known AI provider id, sorted.
-func KnownIDs() []string {
-	out := IDs()
-	if v := loadView(); v != nil {
-		for _, id := range v.IDs() {
-			if !slices.Contains(out, id) {
-				out = append(out, id)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 // Reserves reports whether id may take part in a fallback pair: a known
 // provider with the LLM facet that reports a subscription quota (the
 // failure a fallback reacts to).

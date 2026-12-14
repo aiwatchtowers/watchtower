@@ -655,6 +655,7 @@ func Load(configPath string) (*Config, error) {
 	// Snapshot the yaml provider before any --provider flag mutation.
 	cfg.AI.ConfiguredProvider = cfg.AI.Provider
 	cfg.AI.PreserveEmptyModelBuckets(v.GetStringMap("ai.providers"))
+	cfg.markAgentPaths(v)
 	cfg.foldAgentPaths()
 	if err := cfg.AI.Validate(); err != nil {
 		return nil, err

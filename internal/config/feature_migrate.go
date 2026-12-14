@@ -179,20 +179,21 @@ func ApplyLegacyDigestOff(cfg *Config) {
 // after the sets, so a key named by both ends up absent. The caller holds
 // the write lock and made its decisions from a read inside it.
 func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, deletes []string) error {
-	return patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) {
+	return patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) error {
 		for key, value := range sets {
 			setYAMLPath(root, strings.Split(key, "."), value)
 		}
 		for _, key := range deletes {
 			deleteYAMLPath(root, strings.Split(key, "."))
 		}
+		return nil
 	})
 }
 
 // patchConfigYAMLWith re-reads configPath, lets edit change the root
 // mapping node and writes the result through lk, leaving every node edit
-// does not touch as parsed.
-func patchConfigYAMLWith(lk *WriteLock, configPath string, edit func(root *yaml.Node)) error {
+// does not touch as parsed. An error from edit writes nothing.
+func patchConfigYAMLWith(lk *WriteLock, configPath string, edit func(root *yaml.Node) error) error {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return fmt.Errorf("reading config: %w", err)
@@ -211,7 +212,9 @@ func patchConfigYAMLWith(lk *WriteLock, configPath string, edit func(root *yaml.
 		return fmt.Errorf("config root at %s is not a mapping", configPath)
 	}
 
-	edit(root)
+	if err := edit(root); err != nil {
+		return err
+	}
 
 	var buf strings.Builder
 	enc := yaml.NewEncoder(&buf)
@@ -233,11 +236,20 @@ func setYAMLPath(root *yaml.Node, path []string, value bool) {
 	setYAMLScalar(root, path, "!!bool", boolYAML(value))
 }
 
-// setYAMLScalar is setYAMLPath for a scalar of any tag.
-func setYAMLScalar(root *yaml.Node, path []string, tag, value string) {
+// setYAMLScalar is setYAMLPath for a scalar of any tag. A null node on the
+// way (`agents:` with no value) becomes a mapping; any other non-mapping
+// node on the way is left alone and setYAMLScalar reports false — it never
+// writes into a node it cannot hold a key.
+func setYAMLScalar(root *yaml.Node, path []string, tag, value string) bool {
 	node := root
 	for i, seg := range path {
 		last := i == len(path)-1
+		if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+			node.Kind, node.Tag, node.Value, node.Style = yaml.MappingNode, "!!map", "", 0
+		}
+		if node.Kind != yaml.MappingNode {
+			return false
+		}
 
 		var valNode *yaml.Node
 		for j := 0; j+1 < len(node.Content); j += 2 {
@@ -265,6 +277,7 @@ func setYAMLScalar(root *yaml.Node, path []string, tag, value string) {
 
 		node = valNode
 	}
+	return true
 }
 
 // deleteYAMLPath removes the key/value pair named by path's last segment

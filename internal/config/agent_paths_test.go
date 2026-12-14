@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
 	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 )
 
 func writeAgentConfig(t *testing.T, body string) string {
@@ -161,16 +163,30 @@ func TestConfigAgentPathMigration(t *testing.T) {
 		}
 	})
 
-	t.Run("a writer holding the lock: its key and the migration's both land", func(t *testing.T) {
+	t.Run("a writer holding the lock: the migration waits for it, then both keys land", func(t *testing.T) {
 		path := writeAgentConfig(t, "claude_path: /opt/old-claude\n")
 		release := holdFlock(t, path)
+		var released atomic.Bool
+		var sawDesktopKey atomic.Bool
+		agentPathsBeforeWrite = func() error {
+			// Inside the lock: the other writer's flock must be gone and its
+			// write already visible to the re-read.
+			if !released.Load() {
+				return errors.New("the migration got the lock while another writer held it")
+			}
+			sawDesktopKey.Store(fileKeys(t, path).GetBool("digest.enabled"))
+			return nil
+		}
+		t.Cleanup(func() { agentPathsBeforeWrite = nil })
+		started := make(chan struct{})
 		done := make(chan error, 1)
 		go func() {
+			close(started)
 			_, err := MigrateAgentPaths(path)
 			done <- err
 		}()
-		// The other writer (the Desktop) changes its own key under its lock;
-		// the migration's write can only come after the release below.
+		<-started
+		// The other writer (the Desktop) changes its own key under its lock.
 		tmp := path + ".desktop"
 		if err := os.WriteFile(tmp, []byte("claude_path: /opt/old-claude\ndigest:\n  enabled: true\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -178,16 +194,89 @@ func TestConfigAgentPathMigration(t *testing.T) {
 		if err := os.Rename(tmp, path); err != nil {
 			t.Fatal(err)
 		}
+		released.Store(true)
 		release()
 		if err := <-done; err != nil {
 			t.Fatalf("MigrateAgentPaths: %v", err)
+		}
+		if !sawDesktopKey.Load() {
+			t.Fatal("the re-read inside the lock missed the other writer's key")
 		}
 		v := fileKeys(t, path)
 		if !v.GetBool("digest.enabled") || v.GetString("agents.claude.path") != "/opt/old-claude" {
 			t.Fatalf("a write was lost:\n%s", readFileString(t, path))
 		}
 	})
+}
 
+// TestConfigAgentPathPresence: the new key counts when present in the file,
+// whatever its value or the order the keys were written in.
+func TestConfigAgentPathPresence(t *testing.T) {
+	t.Run("explicit empty new key is present: it wins and nothing migrates", func(t *testing.T) {
+		body := "claude_path: /opt/old-claude\nagents:\n  claude:\n    path: \"\"\n"
+		path := writeAgentConfig(t, body)
+		cfg := mustLoad(t, path)
+		if got := cfg.AgentPath("claude"); got != "" {
+			t.Fatalf("AgentPath = %q, want \"\" (auto-detect)", got)
+		}
+		if cfg.ClaudePath != "" {
+			t.Fatalf("folded ClaudePath = %q, want \"\"", cfg.ClaudePath)
+		}
+		wrote, err := MigrateAgentPaths(path)
+		if err != nil || wrote {
+			t.Fatalf("MigrateAgentPaths = %v, %v; want false, nil", wrote, err)
+		}
+		if got := readFileString(t, path); got != body {
+			t.Fatalf("file changed:\n%s", got)
+		}
+	})
+
+	t.Run("null agents node becomes a mapping", func(t *testing.T) {
+		path := writeAgentConfig(t, "claude_path: /opt/old-claude\nagents:\n")
+		wrote, err := MigrateAgentPaths(path)
+		if err != nil || !wrote {
+			t.Fatalf("MigrateAgentPaths = %v, %v; want true, nil", wrote, err)
+		}
+		if got := fileKeys(t, path).GetString("agents.claude.path"); got != "/opt/old-claude" {
+			t.Fatalf("agents.claude.path = %q:\n%s", got, readFileString(t, path))
+		}
+	})
+
+	t.Run("agents not a mapping: no write, no success", func(t *testing.T) {
+		for _, body := range []string{
+			"claude_path: /opt/old-claude\nagents: 5\n",
+			"claude_path: /opt/old-claude\nagents:\n  claude: /opt/x\n",
+		} {
+			path := writeAgentConfig(t, body)
+			wrote, err := MigrateAgentPaths(path)
+			if err != nil || wrote {
+				t.Fatalf("%q: MigrateAgentPaths = %v, %v; want false, nil", body, wrote, err)
+			}
+			if got := readFileString(t, path); got != body {
+				t.Fatalf("file changed:\n%s", got)
+			}
+		}
+	})
+
+	t.Run("legacy key written after the new key: the new key still wins", func(t *testing.T) {
+		path := writeAgentConfig(t, "agents:\n  claude:\n    path: /opt/pinned\n")
+		// The Desktop (legacy writer until Task 10) saves claude_path later.
+		if err := os.WriteFile(path, []byte("agents:\n  claude:\n    path: /opt/pinned\nclaude_path: /opt/desktop-later\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := mustLoad(t, path)
+		if got := cfg.AgentPath("claude"); got != "/opt/pinned" {
+			t.Fatalf("AgentPath = %q, want the new key", got)
+		}
+		if cfg.ClaudePath != "/opt/pinned" {
+			t.Fatalf("folded ClaudePath = %q", cfg.ClaudePath)
+		}
+	})
+}
+
+// TestConfigAgentPathMigrationConcurrency covers concurrent writers, a
+// killed run and an unreadable file.
+func TestConfigAgentPathMigrationConcurrency(t *testing.T) {
 	t.Run("concurrent writers in this process lose nothing", func(t *testing.T) {
 		path := writeAgentConfig(t, "claude_path: /opt/old-claude\ncodex_path: /opt/old-codex\n")
 		keys := []string{"features.a", "features.b", "features.c"}
@@ -286,19 +375,19 @@ func TestConfigAgentPathMigration(t *testing.T) {
 	})
 }
 
-func TestAgentPathAliases(t *testing.T) {
-	for key, want := range map[string]string{
-		"claude_path": "agents.claude.path", "agents.claude.path": "claude_path",
-		"CODEX_PATH": "agents.codex.path", "agents.codex.path": "codex_path",
-	} {
-		if got := AgentPathAliases(key); len(got) != 1 || got[0] != want {
-			t.Errorf("AgentPathAliases(%q) = %v, want [%s]", key, got, want)
-		}
-	}
-	if got := AgentPathAliases("agents.newagent.path"); got != nil {
-		t.Errorf("a harness without a legacy key has no alias: %v", got)
-	}
-	if !IsAgentPathKey("agents.newagent.path") || IsAgentPathKey("agents.path") || IsAgentPathKey("claude_path") {
+func TestIsAgentPathKey(t *testing.T) {
+	if !IsAgentPathKey("agents.newagent.path") || !IsAgentPathKey("AGENTS.claude.PATH") ||
+		IsAgentPathKey("agents.path") || IsAgentPathKey("claude_path") {
 		t.Error("IsAgentPathKey")
+	}
+}
+
+func TestSetYAMLScalarRefusesNonMapping(t *testing.T) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte("agents: 5\n"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if setYAMLScalar(doc.Content[0], []string{"agents", "claude", "path"}, "!!str", "/x") {
+		t.Fatal("wrote into a scalar")
 	}
 }

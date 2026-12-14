@@ -53,7 +53,7 @@ func ReadRoutingCatalog(ctx context.Context, cfg *config.Config, r *providerrout
 		}
 		row := RoutingProvider{ID: p.ID, DisplayName: p.DisplayName, Images: p.Caps.Images, PDFs: p.Caps.PDFs,
 			ReadFolder: p.Caps.ReadsFolder(), ClaudeAI: p.Caps.ClaudeAITools, ChatGate: p.Caps.ChatGate}
-		if peer := p.Caps.ReservePeer; peer != "" && allowed[peer] && providers.Pairs(p.ID, peer) {
+		if peer, ok := providers.ReservePeer(p.ID, cfg); ok && allowed[peer] {
 			row.ReservePeer = peer
 		}
 		out.Providers = append(out.Providers, row)

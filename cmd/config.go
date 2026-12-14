@@ -216,6 +216,7 @@ var knownConfigKeys = map[string]bool{
 	"ai.provider":                          true,
 	"ai.fallback.enabled":                  true,
 	"ai.fallback.provider":                 true,
+	"ai.fallback.peers":                    true,
 	"ai.providers.claude.models.light":     true,
 	"ai.providers.claude.models.strong":    true,
 	"ai.providers.codex.models.light":      true,

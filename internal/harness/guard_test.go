@@ -33,6 +33,11 @@ const modulePath = "watchtower"
 
 const baselineFile = "guard_baseline.txt"
 
+// baselineCeiling is the sum of the baseline's counts. It may only be
+// lowered: a shrink lowers it to the new sum, and an added line or a raised
+// count fails TestHARNESS03_BaselineOnlyShrinks even when the hits match.
+const baselineCeiling = 2139
+
 // shrinkBaseline rewrites the baseline to what is left: every count drops
 // to the hits that remain and entries at zero go. It never adds an entry or
 // raises a count, so it cannot hide a new site.
@@ -66,6 +71,18 @@ func TestHARNESS03_BaselineOnlyShrinks(t *testing.T) {
 		writeShrunk(t, base, hits)
 		base = readBaseline(t)
 	}
+	total := 0
+	for _, e := range base {
+		total += e.count
+	}
+	switch {
+	case total > baselineCeiling:
+		t.Errorf("%s allows %d hits in all, over the ceiling %d: the baseline only shrinks — never add "+
+			"a line or raise a count (HARNESS-03)", baselineFile, total, baselineCeiling)
+	case total < baselineCeiling:
+		t.Errorf("%s allows %d hits in all, under the ceiling %d: lower baselineCeiling to %d",
+			baselineFile, total, baselineCeiling, total)
+	}
 	for _, key := range slices.Sorted(maps.Keys(base)) {
 		if got, e := hits[key], base[key]; got < e.count {
 			t.Errorf("%s (line %d) allows %d hit(s) but %d remain: lower the count or delete the entry, "+
@@ -84,6 +101,8 @@ import (
 	"strings"
 
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/codex/codextest"
+	"watchtower/internal/harness/codexer"
 	"watchtower/internal/harness"
 )
 
@@ -113,13 +132,14 @@ func pick(p string) bool {
 	}
 	const file = "x/consumer.go | "
 	want := map[string]int{
-		file + `import watchtower/internal/harness/codex`: 1,
-		file + `ident codex`:                              1, // codex.New
-		file + `ident CodexHome`:                          1, // struct field
-		file + `literal "claude"`:                         1, // named constant
-		file + `literal "Codex CLI"`:                      1, // map key, product name
-		file + `literal "OLLAMA"`:                         1, // EqualFold argument
-		file + `literal "Claude Code"`:                    1, // HasPrefix argument, display name
+		file + `import watchtower/internal/harness/codex`:           1,
+		file + `import watchtower/internal/harness/codex/codextest`: 1, // a package inside a module
+		file + `ident codex`:           1, // codex.New
+		file + `ident CodexHome`:       1, // struct field
+		file + `literal "claude"`:      1, // named constant
+		file + `literal "Codex CLI"`:   1, // map key, product name
+		file + `literal "OLLAMA"`:      1, // EqualFold argument
+		file + `literal "Claude Code"`: 1, // HasPrefix argument, display name
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("hits:\n  %v\nwant:\n  %v", got, want)
@@ -149,6 +169,17 @@ type nameSet struct {
 	modules  map[string]bool // module import paths
 }
 
+// isModulePath reports whether p is a module package or a package inside
+// one (internal/harness/codex/codextest).
+func (s nameSet) isModulePath(p string) bool {
+	for m := range s.modules {
+		if p == m || strings.HasPrefix(p, m+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func names(t *testing.T) nameSet {
 	t.Helper()
 	s := nameSet{ids: map[string]bool{}, literals: map[string]bool{}, modules: map[string]bool{}}
@@ -174,7 +205,7 @@ func fileHits(f *ast.File, rel string, ns nameSet) []string {
 	var out []string
 	prefix := rel + " | "
 	for _, imp := range f.Imports {
-		if p, err := strconv.Unquote(imp.Path.Value); err == nil && ns.modules[p] {
+		if p, err := strconv.Unquote(imp.Path.Value); err == nil && ns.isModulePath(p) {
 			out = append(out, prefix+"import "+p)
 		}
 	}
@@ -258,9 +289,12 @@ func repoHits(t *testing.T) map[string]int {
 	return repoScan
 }
 
-// scanRepo returns every harness name in non-test Go files outside the
-// modules (internal/harness/<id>/**) and internal/harness/all, keyed
-// "<file> | <kind> <name>", with its count.
+// scanRepo returns every harness name in non-test Go files of the whole
+// repository outside the modules (internal/harness/<id>/**) and
+// internal/harness/all, keyed "<file> | <kind> <name>", with its count. It
+// skips trees that hold no source of this module: hidden directories
+// (.git, .build, .claude's worktrees), docs, testdata, vendor, DerivedData,
+// node_modules and any directory with its own go.mod.
 func scanRepo(root string, ns nameSet) (map[string]int, error) {
 	inModule := func(rel string) bool {
 		if rel == "internal/harness/all" {
@@ -268,11 +302,35 @@ func scanRepo(root string, ns nameSet) (map[string]int, error) {
 		}
 		return ns.modules[modulePath+"/"+rel]
 	}
+	skipDir := map[string]bool{"docs": true, "testdata": true, "vendor": true, "DerivedData": true, "node_modules": true}
 	fset := token.NewFileSet()
 	hits := map[string]int{}
 	files := 0
-	visit := func(rel string) error {
-		f, err := parser.ParseFile(fset, filepath.Join(root, rel), nil, parser.SkipObjectResolution)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if strings.HasPrefix(d.Name(), ".") || skipDir[d.Name()] || inModule(rel) {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !isSource(d.Name()) {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}
@@ -281,42 +339,9 @@ func scanRepo(root string, ns nameSet) (map[string]int, error) {
 			hits[h]++
 		}
 		return nil
-	}
-	top, err := os.ReadDir(root)
+	})
 	if err != nil {
 		return nil, err
-	}
-	for _, e := range top {
-		if !e.IsDir() && isSource(e.Name()) {
-			if err := visit(e.Name()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	for _, dir := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			rel = filepath.ToSlash(rel)
-			if d.IsDir() {
-				if d.Name() == "testdata" || inModule(rel) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !isSource(d.Name()) {
-				return nil
-			}
-			return visit(rel)
-		})
-		if err != nil {
-			return nil, err
-		}
 	}
 	if files == 0 {
 		return nil, os.ErrNotExist

@@ -10,6 +10,9 @@
 package transport
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -19,6 +22,7 @@ import (
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/ollama"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/caps"
 )
 
 // Options is what a caller asks of a constructed client. A transport that
@@ -97,17 +101,61 @@ func CheckConstructors() error {
 	return providers.CheckRegistryRows("internal/providers/transport's constructors", slices.Collect(maps.Keys(constructors)))
 }
 
-// For is the row of provider id. An unknown or empty id is the default
-// provider's row, as providers.ByID resolves it; a registry provider with
-// no constructors is a bug CheckConstructors catches in a test, and panics
-// here rather than run another transport.
+// ErrUnwired refuses a provider this binary knows — a registered LLM
+// harness module the config accepts (caps.Known) — but has no transport
+// for. Such an id is never run on the default provider.
+var ErrUnwired = errors.New("no transport for this AI provider")
+
+// UnwiredError is ErrUnwired naming id.
+func UnwiredError(id string) error { return fmt.Errorf("%w: %q", ErrUnwired, id) }
+
+// Unwired reports whether id is a known AI provider (caps.Known) with no
+// registry row: a registered LLM harness module that no transport builds.
+func Unwired(id string) bool {
+	return id != "" && providers.ByID(id).ID != id && caps.Known(id)
+}
+
+// For is the row of provider id. An empty id, or one no table row and no
+// registered module knows, is the default provider's row, as
+// providers.ByID resolves it. A known id without constructors (Unwired) is
+// a refusing row: its generator and querier fail with ErrUnwired, never
+// another transport. A registry provider with no constructors is a bug
+// CheckConstructors catches in a test, and panics here.
 func For(id string) Transport {
+	if Unwired(id) {
+		c, _ := caps.Row(id)
+		refuse := refused{UnwiredError(id)}
+		return Transport{ID: id, Caps: c,
+			NewGenerator: func(Options) digest.Generator { return refuse },
+			NewQuerier:   func(Options) ai.Provider { return refuse }}
+	}
 	p := providers.ByID(id)
 	c, ok := constructors[p.ID]
 	if !ok {
 		panic("transport: no constructors for provider " + p.ID)
 	}
 	return Transport{ID: p.ID, Caps: p.Caps, NewGenerator: c.newGenerator, NewQuerier: c.newQuerier}
+}
+
+// refused is the generator and querier of an Unwired provider: every call
+// fails with its error.
+type refused struct{ err error }
+
+func (r refused) Generate(context.Context, string, string, string) (string, *digest.Usage, string, error) {
+	return "", nil, "", r.err
+}
+
+func (r refused) QuerySync(context.Context, string, string, string) (string, *ai.Usage, error) {
+	return "", nil, r.err
+}
+
+func (r refused) Query(context.Context, string, string, string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	chunks, errs, ids := make(chan ai.StreamChunk), make(chan error, 1), make(chan string)
+	errs <- r.err
+	close(chunks)
+	close(errs)
+	close(ids)
+	return chunks, errs, ids
 }
 
 // models is the generator's light and strong model under o.

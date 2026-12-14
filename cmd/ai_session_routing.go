@@ -84,7 +84,7 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 					return providerrouting.Request{}, "policy_denied", err
 				}
 			}
-			req := providerrouting.Request{Preferred: cfg.AI.Provider, Reserve: cfg.AI.Fallback.Provider, Mode: providerrouting.Pinned, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(cfg)}
+			req := providerrouting.Request{Preferred: cfg.AI.Provider, Reserve: cfg.AI.Fallback.Provider, Peers: cfg.AI.Fallback.PeerList(), Mode: providerrouting.Pinned, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(cfg)}
 			reason := "fallback_disabled"
 			if mode == "pinned" {
 				req.Preferred = pinProvider

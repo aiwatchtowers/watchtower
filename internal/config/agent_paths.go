@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -16,12 +17,24 @@ type AgentConfig struct {
 	// Path is the harness binary the owner pinned (agents.<id>.path); ""
 	// = look it up on PATH.
 	Path string `mapstructure:"path"`
+	// pathSet is whether the file has agents.<id>.path at all: an explicit
+	// "" is present and wins (look the binary up on PATH) over a legacy
+	// key. Load sets it; a Config built in code counts a non-empty Path as
+	// present.
+	pathSet bool
 }
 
 // legacyAgentPathKeys are the top-level keys that held an agent's binary
-// path before agents.<id>.path. They are compat data (P3): still read when
-// the new key is absent, still written next to it, never removed.
-var legacyAgentPathKeys = map[string]string{"claude": "claude_path", "codex": "codex_path"}
+// path before agents.<id>.path, by id: "<id>_path". They are compat data
+// (P3): still read when the new key is absent, never removed. Until Task 10
+// the Desktop writes only these keys.
+var legacyAgentPathKeys = func() map[string]string {
+	m := map[string]string{}
+	for _, key := range []string{"claude_path", "codex_path"} {
+		m[strings.TrimSuffix(key, "_path")] = key
+	}
+	return m
+}()
 
 // agentPathKey is the new key of id's binary path.
 func agentPathKey(id string) string { return "agents." + id + ".path" }
@@ -39,14 +52,21 @@ func (c *Config) legacyAgentPath(id string) *string {
 }
 
 // AgentPath is the binary path the owner pinned for harness id:
-// agents.<id>.path when set, else the legacy key (claude_path, codex_path);
-// "" when neither is set. The new key wins when both are present.
+// agents.<id>.path when the file has it (an explicit "" included), else the
+// legacy key (claude_path, codex_path); "" when neither is set.
+//
+// Precedence: when both keys are present the new key wins, whichever was
+// written last — a YAML file keeps no write order. Until Task 10 moves the
+// Desktop to the new key, an owner who set agents.<id>.path by hand
+// (`watchtower config set`) therefore no longer sees the Desktop's later
+// claude_path/codex_path edits; nothing writes the new key implicitly, so
+// only that explicit act opts in.
 func (c *Config) AgentPath(id string) string {
 	if c == nil {
 		return ""
 	}
-	if p := c.Agents[id].Path; p != "" {
-		return p
+	if a, ok := c.Agents[id]; ok && (a.pathSet || a.Path != "") {
+		return a.Path
 	}
 	if f := c.legacyAgentPath(id); f != nil {
 		return *f
@@ -54,31 +74,24 @@ func (c *Config) AgentPath(id string) string {
 	return ""
 }
 
+// markAgentPaths records which agents.<id>.path keys v's file holds, so an
+// explicit "" counts as present.
+func (c *Config) markAgentPaths(v *viper.Viper) {
+	for id, a := range c.Agents {
+		a.pathSet = v.InConfig(agentPathKey(id))
+		c.Agents[id] = a
+	}
+}
+
 // foldAgentPaths makes the legacy fields hold the effective path, so every
 // reader of ClaudePath/CodexPath (and providers.RoutingRevision) sees the
 // value AgentPath gives.
 func (c *Config) foldAgentPaths() {
-	for id := range legacyAgentPathKeys {
+	for _, id := range slices.Sorted(maps.Keys(legacyAgentPathKeys)) {
 		if f := c.legacyAgentPath(id); f != nil {
 			*f = c.AgentPath(id)
 		}
 	}
-}
-
-// AgentPathAliases is the other spelling of an agent path key, for a writer
-// (`config set`) that must keep both in step: claude_path ↔
-// agents.claude.path. Empty for any other key.
-func AgentPathAliases(key string) []string {
-	key = strings.ToLower(key)
-	for id, legacy := range legacyAgentPathKeys {
-		switch key {
-		case legacy:
-			return []string{agentPathKey(id)}
-		case agentPathKey(id):
-			return []string{legacy}
-		}
-	}
-	return nil
 }
 
 // IsAgentPathKey reports whether key is agents.<id>.path for some id.
@@ -89,9 +102,10 @@ func IsAgentPathKey(key string) bool {
 
 // pendingAgentPaths is the migration's read half over a viper that read the
 // file: agents.<id>.path → the legacy value, for every id whose legacy key
-// is set in the file and whose new key is absent or empty. Nil when agents
-// (or agents.<id>) is present but not a mapping: the migration never
-// rewrites a node it cannot read.
+// is set in the file and whose new key is absent (an explicit "" is
+// present). Nil when agents (or agents.<id>) is present but neither a
+// mapping nor null: the migration never rewrites a node it cannot read. A
+// null `agents:` reads as absent and the write turns it into a mapping.
 func pendingAgentPaths(v *viper.Viper) map[string]string {
 	if a := v.Get("agents"); a != nil {
 		if _, ok := a.(map[string]any); !ok {
@@ -99,12 +113,7 @@ func pendingAgentPaths(v *viper.Viper) map[string]string {
 		}
 	}
 	var sets map[string]string
-	ids := make([]string, 0, len(legacyAgentPathKeys))
-	for id := range legacyAgentPathKeys {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
+	for _, id := range slices.Sorted(maps.Keys(legacyAgentPathKeys)) {
 		if !v.InConfig(legacyAgentPathKeys[id]) {
 			continue
 		}
@@ -117,7 +126,7 @@ func pendingAgentPaths(v *viper.Viper) map[string]string {
 				continue
 			}
 		}
-		if cur, _ := v.Get(agentPathKey(id)).(string); cur != "" {
+		if v.InConfig(agentPathKey(id)) {
 			continue
 		}
 		if sets == nil {
@@ -150,10 +159,15 @@ var agentPathsBeforeWrite func() error
 // MigrateAgentPaths copies claude_path/codex_path into agents.<id>.path
 // (spec 2026-12-13-harness-modules, Config). It returns whether it wrote.
 //
+// Nothing calls it yet: Task 10 wires it, in the same change that moves the
+// Desktop's settings and onboarding to write agents.<id>.path. Running it
+// before then would freeze the path — the Desktop still writes only
+// claude_path/codex_path, and the copied new key would win over its edits.
+//
 // Writers of config.yaml agents.* and of the legacy keys: the Desktop's
-// settings and onboarding (claude_path/codex_path, ConfigFileLock.swift),
-// `watchtower config set` (either spelling; it writes both), and this
-// migration. All take the one config write lock (WithWriteLock on
+// settings and onboarding (claude_path/codex_path only, ConfigFileLock.swift),
+// `watchtower config set` (exactly the key it is given, either spelling),
+// and this migration. All take the one config write lock (WithWriteLock on
 // <config>.lock) and re-read the file inside it, changing only their own
 // keys, so no writer loses another's key. Who wins a race on the path
 // itself: the migration only fills an absent agents.<id>.path from the
@@ -162,13 +176,13 @@ var agentPathsBeforeWrite func() error
 //
 // Load never writes (a read-only command such as `ai routing-status` must
 // leave config.yaml byte-identical): it folds the legacy value in memory
-// (foldAgentPaths), so an unmigrated file reads the same. The daemon start
-// runs this migration, next to the other config migrations.
+// (foldAgentPaths), so an unmigrated file reads the same.
 //
 // The pending check runs once without the lock (the usual nothing-to-do
 // case takes no lock) and again inside it. A process killed between the
 // re-read and the write leaves the file as it was (the write is an atomic
-// rename); the next daemon start migrates again.
+// rename); the next run migrates again. It reports true only when every
+// pending key was written.
 func MigrateAgentPaths(configPath string) (bool, error) {
 	sets, err := readAgentPaths(configPath)
 	if err != nil || len(sets) == 0 {
@@ -185,10 +199,14 @@ func MigrateAgentPaths(configPath string) (bool, error) {
 				return err
 			}
 		}
-		err = patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) {
-			for key, value := range sets {
-				setYAMLScalar(root, strings.Split(key, "."), "!!str", value)
+		keys := slices.Sorted(maps.Keys(sets))
+		err = patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) error {
+			for _, key := range keys {
+				if !setYAMLScalar(root, strings.Split(key, "."), "!!str", sets[key]) {
+					return fmt.Errorf("config %s: %s is not a mapping; nothing was written", configPath, key)
+				}
 			}
+			return nil
 		})
 		wrote = err == nil
 		return err

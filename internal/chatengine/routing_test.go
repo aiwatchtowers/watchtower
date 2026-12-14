@@ -324,3 +324,30 @@ func TestChatengine_RoutingCatalogFixture(t *testing.T) {
 	require.NoError(t, err, "run with -update to write it")
 	assert.Equal(t, strings.TrimSpace(string(want)), strings.TrimSpace(string(got)))
 }
+
+// TestChatengine_RoutingCatalogFollowsFallbackPeers: each row's reserve_peer
+// comes from the config's ai.fallback.peers. The default list — absent,
+// empty or spelled out — gives the same catalog byte for byte; a list
+// without codex leaves claude with no peer.
+func TestChatengine_RoutingCatalogFollowsFallbackPeers(t *testing.T) {
+	var want []byte
+	for i, peers := range [][]string{nil, {}, {"claude", "codex"}} {
+		cfg := catalogConfig()
+		cfg.AI.Fallback.Peers = peers
+		raw, err := json.Marshal(ReadRoutingCatalog(context.Background(), cfg, quotaRouter(t)))
+		require.NoError(t, err)
+		if i == 0 {
+			want = raw
+			continue
+		}
+		assert.Equal(t, string(want), string(raw), "peers %v", peers)
+	}
+
+	cfg := catalogConfig()
+	cfg.AI.Fallback.Peers = []string{"claude", "ollama"}
+	c := ReadRoutingCatalog(context.Background(), cfg, quotaRouter(t))
+	require.NotNil(t, catalogRow(c, "claude"))
+	assert.Empty(t, catalogRow(c, "claude").ReservePeer, "codex is not in the list")
+	require.NotNil(t, catalogRow(c, "codex"))
+	assert.Empty(t, catalogRow(c, "codex").ReservePeer)
+}

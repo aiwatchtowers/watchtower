@@ -39,19 +39,22 @@ func RunsChild(id string) bool {
 
 // Pairs reports whether preferred and reserve form a fallback pair under
 // the default fallback list (config.DefaultFallbackPeers); "" is the
-// default provider. Callers without the owner's config (the router's
-// request, the chat catalog) ask this; PairsFor reads the config's list.
+// default provider.
 func Pairs(preferred, reserve string) bool {
 	return PairsFor(nil, preferred, reserve)
 }
 
-// PairsFor is Pairs under cfg's ai.fallback.peers list (nil cfg = the
-// default list).
-func PairsFor(cfg *config.Config, preferred, reserve string) bool {
+// PairsFor is Pairs under the fallback list peers — the routing config's
+// effective ai.fallback.peers (config.AIFallbackConfig.PeerList); nil or
+// empty = the default list.
+func PairsFor(peers []string, preferred, reserve string) bool {
 	if preferred == "" {
 		preferred = rows()[0].ID
 	}
-	return caps.PairsIn(fallbackPeers(cfg), preferred, reserve)
+	if len(peers) == 0 {
+		peers = config.DefaultFallbackPeers
+	}
+	return caps.PairsIn(peers, preferred, reserve)
 }
 
 // Satisfies reports whether c offers what profile needs: a batch call

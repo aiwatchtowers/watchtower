@@ -32,6 +32,33 @@ their more specific lifecycle guarantees; this feature adds no generic queue.
   boundaries. The approved change replaces the earlier conservative automatic
   native-mode requirement; no new sign-in or model probe is involved.
 
+## Fallback list and agent paths (harness modules, Task 7)
+
+`ai.fallback.peers` lists the providers that may stand in for each other on
+quota. Absent, empty or `[claude, codex]` all mean the default pair, and the
+routing revision, validation errors and diagnostics are byte-identical to the
+time before the key existed (`TestRoutingRevisionDefaultPeers` pins the hash).
+A custom list drives every reserve decision: `providers.ReservePeer`,
+`providers.PairsFor` in the router (chat, tools, automations, generators) and
+the chat engine's routing catalog. An entry counts only when its module has the
+`LLM` facet and `Caps.Quota`; a registered harness that is not in the list is
+never picked (`TestRouterCustomPeersDriveTheReserve`). With a custom list, a
+disabled fallback may name a reserve outside the list (validation fails only
+when fallback is enabled); errors name the effective list. `watchtower config
+set ai.fallback.peers` accepts a list or a `claude,codex` string.
+
+A known harness id with no transport wired in this build is refused with
+`transport.ErrUnwired` — never run on Claude (`TestHARNESS02_TransportRefusesUnwiredModule`).
+
+`agents.<id>.path` is the new spelling of `claude_path`/`codex_path`. Load
+folds them in memory: the new key wins when present, even when it is an
+explicit empty string, and the legacy key is read only when it is absent.
+Nothing writes the new key implicitly yet: the Desktop writes only the legacy
+keys, and `config set` writes exactly the key it is given.
+`config.MigrateAgentPaths` (copies legacy keys under the config writer lock,
+never removes them) exists and is tested, but is first called in Task 10,
+together with the Desktop writing the new key.
+
 ## Safe routing core (Task 4)
 
 `internal/providerrouting.Router` accepts a request with configured preferred,

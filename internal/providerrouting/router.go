@@ -37,7 +37,10 @@ const (
 // Request describes an operation, not a physical CLI session. Deadline is a
 // total deadline and can only shorten the context's existing deadline.
 type Request struct {
-	Preferred, Reserve    string
+	Preferred, Reserve string
+	// Peers is the routing config's fallback list
+	// (cfg.AI.Fallback.PeerList()); nil = the default list.
+	Peers                 []string
 	Mode                  Mode
 	Tier                  digest.Tier
 	Profile               providers.InvocationProfile
@@ -291,9 +294,15 @@ func (r *Router) capability(req Request, p string) error {
 	return nil
 }
 
-// validPair reports whether the request's providers are each other's
-// reserve peers (the capability table).
-func validPair(req Request) bool { return providers.Pairs(req.Preferred, req.Reserve) }
+// validPair reports whether the request's providers form a pair under its
+// fallback list (Request.Peers, the routing config's ai.fallback.peers).
+func validPair(req Request) bool { return providers.PairsFor(req.Peers, req.Preferred, req.Reserve) }
+
+// pairError is the refusal of a request whose providers are not a pair; it
+// names the request's list ("Claude/Codex" for the default one).
+func pairError(req Request) error {
+	return fmt.Errorf("fallback requires a %s pair", config.FallbackPairName(req.Peers))
+}
 
 // Select chooses before a tool child starts. It does not claim recovery probes,
 // invoke a model, or enable replay. Callers must check policy again at dispatch.
@@ -311,7 +320,7 @@ func (r *Router) Select(ctx context.Context, req Request) (string, error) {
 		return req.Preferred, nil
 	}
 	if !validPair(req) {
-		return "", errors.New("fallback requires a Claude/Codex pair")
+		return "", pairError(req)
 	}
 	// A known-blocked candidate will not run this turn. Check its health before
 	// requiring turn capabilities, then validate the available selected candidate.
@@ -347,7 +356,7 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 		defer cancel()
 	}
 	if req.Mode == PreferredReserve && !validPair(req) {
-		return Result{}, errors.New("fallback requires a Claude/Codex pair")
+		return Result{}, pairError(req)
 	}
 	if req.OperationID == "" {
 		req.OperationID = operationID()
@@ -434,7 +443,7 @@ func (r *Router) Check(ctx context.Context, req Request) error {
 		return r.allowed(req.Preferred)
 	}
 	if !validPair(req) {
-		return errors.New("fallback requires a Claude/Codex pair")
+		return pairError(req)
 	}
 	candidates := []string{req.Preferred}
 	if req.Retry == Isolated && req.Profile.ReplaySafe() && req.Reserve != "" {
