@@ -314,9 +314,10 @@ func (a *applier) haltOnLiveUnreadable(err error) {
 // holdsForeignGit walks a find without following symlinks for the first `.git`
 // entry of any kind (a directory, a gitfile of a linked worktree or
 // submodule checkout, anything of that name) outside its kind's managed
-// folders, whose children it does not enter — in an added folder or a new
-// kind's (guardsProtected), or a guarded find, for the first protected name (.superpowers,
-// .env*, .watchtower, …; spec §3.2): a path found keeps the find, whose
+// folders, whose children it does not enter unless the find is guarded
+// (then only their own .git is passed over) — in an added folder, a new
+// kind's (guardsProtected) or a guarded find, for the first protected name
+// (.superpowers, .env*, .watchtower, …; spec §3.2): a path found keeps the find, whose
 // .git or ledger could be anyone's work.
 // Over budget, or on an unreadable entry, it fails, and the find is kept.
 func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (string, error) {
@@ -339,10 +340,20 @@ func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (s
 		if path == f.path {
 			return nil
 		}
-		if d.IsDir() && f.managedChild(path) {
+		guards := f.guarded || f.kind.guardsProtected()
+		if d.IsDir() && f.managedChild(path) && !guards {
 			return filepath.SkipDir // the tool's own clone or mirror of a package
 		}
-		if d.Name() == ".git" || (f.guarded || f.kind.guardsProtected()) && protectedName(d.Name()) {
+		if d.Name() == ".git" && f.inManaged(path) {
+			// A package clone's own .git (or a submodule's) is the tool's: a
+			// guarded scan only looks past it for protected names (fix
+			// round 3).
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == ".git" || guards && protectedName(d.Name()) {
 			found = path
 			return errFound
 		}
@@ -369,6 +380,25 @@ func (f foundBuild) managedChild(path string) bool {
 		return false
 	}
 	return slices.Contains(f.kind.managed, filepath.Dir(rel))
+}
+
+// inManaged: path is a managed folder's child or lies below one.
+func (f foundBuild) inManaged(path string) bool {
+	content := f.path
+	if f.trash {
+		content = filepath.Join(f.path, f.name)
+	}
+	rel, err := filepath.Rel(content, path)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i := 1; i < len(parts); i++ {
+		if slices.Contains(f.kind.managed, filepath.Join(parts[:i]...)) {
+			return true
+		}
+	}
+	return false
 }
 
 // inSet: the find is still a cache folder of cs, read afresh — an added

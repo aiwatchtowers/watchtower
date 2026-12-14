@@ -802,3 +802,60 @@ func TestProj18_TargetOfDerivedDataContentHoldingAnEnvIsKeptByThePrune(t *testin
 		t.Fatalf("DerivedData (a silent built-in) not pruned: %+v", it)
 	}
 }
+
+// TestProj18_ProtectedNameInAPackageCloneOfARenamedDerivedDataKeepsIt: the
+// protected scan of a guarded find walks its managed folders too (only the
+// package's own .git there is exempt); a real DerivedData keeps today's
+// behaviour (fix round 3).
+func TestProj18_ProtectedNameInAPackageCloneOfARenamedDerivedDataKeepsIt(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("xcbuild/\nDerivedData/\n")
+	xc := derivedData(t, filepath.Join(root, "xcbuild"), "Logs")
+	env := filepath.Join(xc, "SourcePackages", "checkouts", "pkg", ".env.local")
+	writeFile(t, env, "SECRET=1\n")
+	writeFile(t, filepath.Join(xc, "SourcePackages", "checkouts", "pkg", ".git", "HEAD"), "ref\n")
+	dd := derivedData(t, filepath.Join(root, "DerivedData"), "Logs")
+	writeFile(t, filepath.Join(dd, "SourcePackages", "checkouts", "pkg", ".env.local"), "x\n")
+	it := f.pruned(root, Request{})
+	if !slices.Equal(it.BuildsKept, []string{xc}) || !exists(env) {
+		t.Fatalf("item %+v; .env.local there: %v", it, exists(env))
+	}
+	if !slices.Equal(it.BuildsRemoved, []string{dd}) {
+		t.Fatalf("DerivedData (a silent built-in) not pruned: %+v", it)
+	}
+
+	g := newFixture(t)
+	done := g.doneWith("xcbuild/\n")
+	xc = derivedData(t, filepath.Join(done, "xcbuild"), "Logs")
+	writeFile(t, filepath.Join(xc, "SourcePackages", "checkouts", "pkg", "Package.swift"), "x\n")
+	wantItem(t, g.plan(Request{}), "worktree:"+done, ActionRemove, "")
+	writeFile(t, filepath.Join(xc, "SourcePackages", "checkouts", "pkg", ".env.local"), "SECRET=1\n")
+	wantItem(t, g.plan(Request{}), "worktree:"+done, ActionKeep, ReasonIgnoredFiles)
+}
+
+// TestProj18_UnreadableEntryInAGuardedScanIsACheckFailure: a protected
+// scan that cannot finish is a failed check (check_failed), not a folder
+// judged as work (fix round 3). The unreadable folder sits in a package
+// clone of a renamed DerivedData, which W9's nested scan skips, so only
+// W10's protected scan meets it.
+func TestProj18_UnreadableEntryInAGuardedScanIsACheckFailure(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.doneWith("xcbuild/\n")
+	xc := derivedData(t, filepath.Join(root, "xcbuild"), "Logs")
+	locked := filepath.Join(xc, "SourcePackages", "checkouts", "pkg", "z")
+	writeFile(t, filepath.Join(locked, "b.o"), "o\n")
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionRemove, "")
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	it := wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonCheckFailed)
+	if !strings.Contains(it.Detail, "xcbuild") {
+		t.Fatalf("detail %q", it.Detail)
+	}
+}

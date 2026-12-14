@@ -564,8 +564,8 @@ func TestIgnoredJudge_CacheName(t *testing.T) {
 		"buildnotes.md":                false,
 		".superpowers/sdd":             false,
 	} {
-		if got := j.cacheName(rel); got != want {
-			t.Errorf("cacheName(%q) = %v, want %v", rel, got, want)
+		if got, err := j.cacheName(rel); err != nil || got != want {
+			t.Errorf("cacheName(%q) = %v, %v, want %v", rel, got, err, want)
 		}
 	}
 }
