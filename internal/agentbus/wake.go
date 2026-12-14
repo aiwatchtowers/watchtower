@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"time"
 
-	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionagent"
 )
 
 // Wake limits (spec §4.4): every session_wakes row in the window counts,
@@ -125,7 +125,7 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 	if !on {
 		return wait("agent wakes are off for this workbench"), nil
 	}
-	if r.kind != string(agentkind.Claude) {
+	if !sessionagent.CapsOf(r.kind).Wake {
 		return wait(notWakeableKind(r.kind)), nil
 	}
 	if !r.ran {
