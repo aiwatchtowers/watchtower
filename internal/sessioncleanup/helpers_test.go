@@ -200,8 +200,9 @@ type fakeStore struct {
 	// bench is the workbench's live folders (BenchFolders), home first;
 	// nil = its home folder alone.
 	bench []string
-	// benchErr fails BenchFolders.
+	// benchErr fails BenchFolders; benchErrOf fails it for one workbench.
 	benchErr   error
+	benchErrOf map[int64]error
 	activity   []SessionActivity
 	rootOwners map[string][]int64
 	// ledgerOwners are the owners of every workbench's ledger
@@ -241,9 +242,18 @@ type fakeStore struct {
 	cleanupErr    error
 	cleanupReads  int
 	onCleanupRead func(n int, s *fakeStore)
+	// cleanupModes and cleanupRowsOf are per-workbench modes and rows
+	// (#2987); a workbench absent from cleanupModes has the default mode,
+	// one absent from cleanupRowsOf cleanupRows. goneWorkbenches read as
+	// db.ErrWorkbenchNotFound.
+	cleanupModes    map[int64]db.WorktreeCleanupMode
+	cleanupRowsOf   map[int64][]db.CacheFolderRow
+	goneWorkbenches map[int64]bool
+	// cleanupErrOf fails the read of one workbench's settings.
+	cleanupErrOf map[int64]error
 }
 
-func (s *fakeStore) WorktreeCleanup(context.Context, int64) (db.WorktreeCleanupSettings, error) {
+func (s *fakeStore) WorktreeCleanup(_ context.Context, id int64) (db.WorktreeCleanupSettings, error) {
 	s.cleanupReads++
 	if s.onCleanupRead != nil {
 		s.onCleanupRead(s.cleanupReads, s)
@@ -251,8 +261,21 @@ func (s *fakeStore) WorktreeCleanup(context.Context, int64) (db.WorktreeCleanupS
 	if s.cleanupErr != nil {
 		return db.WorktreeCleanupSettings{}, s.cleanupErr
 	}
-	return db.WorktreeCleanupSettings{Mode: db.CleanupRemoveMerged, ModeIsDefault: true,
-		Rows: slices.Clone(s.cleanupRows)}, nil
+	if s.goneWorkbenches[id] {
+		return db.WorktreeCleanupSettings{}, db.ErrWorkbenchNotFound
+	}
+	if err := s.cleanupErrOf[id]; err != nil {
+		return db.WorktreeCleanupSettings{}, err
+	}
+	rows, ok := s.cleanupRowsOf[id]
+	if !ok {
+		rows = s.cleanupRows
+	}
+	mode, set := s.cleanupModes[id]
+	if !set {
+		mode = db.CleanupRemoveMerged
+	}
+	return db.WorktreeCleanupSettings{Mode: mode, ModeIsDefault: !set, Rows: slices.Clone(rows)}, nil
 }
 
 func (s *fakeStore) CleanupSession(_ context.Context, id int64) (SessionInfo, error) {
@@ -307,6 +330,9 @@ func (s *fakeStore) WorkbenchFolders(context.Context) ([]string, error) {
 func (s *fakeStore) BenchFolders(_ context.Context, id int64) ([]string, error) {
 	if s.benchErr != nil {
 		return nil, s.benchErr
+	}
+	if err := s.benchErrOf[id]; err != nil {
+		return nil, err
 	}
 	if s.bench == nil {
 		return []string{s.folders[id]}, nil

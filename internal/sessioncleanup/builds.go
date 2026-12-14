@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"watchtower/internal/db"
 )
 
 // Build output of an ended session's kept worktrees (board #2131, owner
@@ -46,7 +48,8 @@ const (
 )
 
 // pruneReasons are the keep reasons of a worktree kept only for the work
-// in it, or for its lock (#2402 §4): its build output can go. In the
+// in it, or for its lock (#2402 §4), or by its workbench's cleanup mode
+// (caches_only, #2987): its build output can go. In the
 // repository pass session_recent joins them (pruneBuilds): a session that
 // recorded the worktree lately holds the worktree, not its idle build
 // (#2632). Every other reason (in use, an operation in progress, not the
@@ -57,6 +60,7 @@ var pruneReasons = map[string]bool{
 	ReasonIgnoredFiles:       true,
 	ReasonContainsWorktree:   true,
 	ReasonLocked:             true,
+	ReasonCleanupSetting:     true,
 }
 
 // pruneCatches are the checks a kept worktree passes again, on fresh
@@ -260,7 +264,7 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 		if holder := b.worktreeInside(f.path); holder != "" {
 			continue // a linked worktree lives in it: its work is not build output
 		}
-		if w, _ := b.listedWorktree(root); !f.inSet(b.cacheSet(w), root) {
+		if !f.inSet(b.cacheSet(worktree{Root: root}), root) {
 			continue // the list changed since the walk: no longer a cache (F10)
 		}
 		outcome, err := b.pruneBuildDir(ctx, root, f, func(ctx context.Context) (bool, error) {
@@ -302,11 +306,18 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 // fix round 2, R2-7):
 // the repository pass skips the rest of the repository then, as it does
 // when they cannot be read before a batch. A real occupant is a keep, not
-// an error, and never gets here.
+// an error, and never gets here. A switch to leave (errSettingChanged, an
+// automatic apply only) stops any apply the same way (#2987 spec §4.2): the
+// rest is not attempted and the next pass runs under the new setting; so
+// do settings that cannot be read (errSettingsUnreadable, F6).
 func (a *applier) haltOnLiveUnreadable(err error) {
 	// The repository pass only (R4-4): a session-end or owner apply keeps
 	// recording the BuildError and goes on, as before.
-	if a.req.repoPass && errors.Is(err, errLiveUnreadable) && a.halt == nil {
+	// Settings that cannot be read stop an automatic apply too (F6:
+	// nothing more is removed or pruned; the next pass retries).
+	stop := a.req.repoPass && errors.Is(err, errLiveUnreadable) || errors.Is(err, errSettingChanged) ||
+		a.req.keepWorktrees && errors.Is(err, errSettingsUnreadable)
+	if stop && a.halt == nil {
 		a.halt = err
 	}
 }
@@ -428,6 +439,11 @@ func (a *applier) mayPrune(ctx context.Context, root string) (*builder, bool, er
 	w, ok := b.listedWorktree(root)
 	if !ok {
 		return nil, false, nil
+	}
+	// An automatic apply prunes only while the worktree's mode is not
+	// leave (spec §3.1): a switch since the evaluation stops the prune.
+	if mode, _ := b.settingsOf(w); a.req.keepWorktrees && mode == db.CleanupLeave {
+		return nil, false, errSettingChanged
 	}
 	for _, c := range b.pruneCatches() {
 		reason, _, err := c(ctx, b, w)
