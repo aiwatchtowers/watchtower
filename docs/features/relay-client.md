@@ -198,7 +198,7 @@ Signed URLs are never logged.
 
 **`relayEvents` (R11).** `TransportEvent` gets no new cases, and `MAILBOX_QUOTA_EXCEEDED` is today's `.quotaExceeded`. Relay-only signals go on `HostedRelayTransport.relayEvents` (`HostedRelayEvent`, newest 256 kept):
 
-- `.control(kind:detail:)` (every control as it comes; nothing on the phone acts on the hub-only `SLOT_ADDED` or `PUSH_HEALTH_CHANGED`; #2837: the relay sends `PUSH_HEALTH_CHANGED` to the account's Macs when a phone's last alert-push APNs outcome changes, and the account state's `SlotHolder` carries `push_failure` (APNs's reason, "" = none) and `push_failure_at` (ms) for the hub to show);
+- `.control(kind:detail:)` (every control as it comes; nothing on the phone acts on the hub-only `SLOT_ADDED` or `PUSH_HEALTH_CHANGED`; #2837: the relay sends `PUSH_HEALTH_CHANGED` to the account's Macs when a phone's last alert-push APNs outcome changes, and the account state's `SlotHolder` carries `push_failure` (APNs's reason, "" = none) and `push_failure_at` (ms; when the current failure first appeared, repeats of the same reason keep it) for the hub to show);
 - `.entitlementInactive`;
 - `.forbidden(zone:)`;
 - `.unsupportedVersion`;
