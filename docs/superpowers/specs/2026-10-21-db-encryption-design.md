@@ -2,7 +2,9 @@
 
 Date: 2026-10-21. Status: **approved by the owner on 2026-10-21 (ask #483), with option (a) for Q1–Q4** (§12); no code yet.
 **Revised 2026-12-12 (owner decision, board #1277; revision approved, ask #1227, O1–O10 as recommended):** moving to a new Mac works through Migration Assistant
-plus a recovery phrase (§5.8, §8); the transfer export/import file is dropped. Depends on the spike #602
+plus a recovery phrase (§5.8, §8); the transfer export/import file is dropped.
+**Stage 3 revision 2026-12-14 (board #1279, pending ask):** §6 refined and extended (§6.4–6.6), §8.1 and §9
+gain Stage 3 notes, questions O11–O16 (§12.2), refinements R1–R12 (§13); none is approved yet. Depends on the spike #602
 (`docs/superpowers/specs/2026-10-21-sqlcipher-spike.md` on `spike/602-sqlcipher`); the owner chose its
 option **A — SQLCipher in stages**. Closes the Slack "strong encryption" requirement and the CASA item on
 data at rest. #604 owns the plaintext files around the database; #601 owns revoke/lease purge.
@@ -427,42 +429,104 @@ cannot create, unlock or forget (§5.7).
 
 ## 6. Stage 3 — one-time encryption of existing installs
 
+**Stage 3 revision (2026-12-14, board #1279, plan `docs/superpowers/plans/2026-12-14-db-encryption-stage3.md`):**
+the plan's pre-flight read this section against the Stage 2 code. It keeps every rule of the approved
+text and refines it where the code showed a gap: where the key comes from on a re-run (§6.2 step 0),
+openers that re-read the header for each new connection (§6.4), the retire of the swapped-out
+plaintext under the step's lock (§6.2 step 6), a swap back when the key no longer loads after a crash
+(§6.3), one run at a time, a disk without an atomic swap, the plaintext-copies rule (§9), the UI text
+(§6.5) and the failure exits (§6.6). The refinements are listed in §13 as R1–R12 and the new owner
+questions in §12.2 as O11–O16. **All of them wait for the plan-review ask (pending ask)**; until it is
+answered they are proposals, and the approved text above each refinement still describes the intent.
+
 ### 6.1 Where it runs
 
 The step goes into the Desktop launch sequence, next to compaction:
-**migrate → encrypt → compact → open → daemon**. It is `watchtower db encrypt --if-due --json`, with the
-same exit-code and JSON-last-line conventions as `db compact` and the same splash with **Skip for now**
-at 15 s.
+**migrate → encrypt → compact → open → daemon**. It is `watchtower db encrypt --check --json`, then
+`watchtower db encrypt --if-due --json`, with the same exit-code and JSON-last-line conventions as
+`db compact` and the same splash with **Skip for now** at 15 s (SIGKILL 10 s after a Skip the child
+ignored, as compaction does).
 
 - **Due when:** `watchtower.db` or `agentlog.db` starts with `SQLite format 3\0`, or a crash leftover
   exists (§6.3). It is never due on a dev-kind or an unsigned build (G5 → the step reports
-  `skipped: no_keychain`).
-- **The daemon stops first** (bounded stop, `databaseCompactionInProgress`-style start gate). The Desktop
-  has not opened the database yet.
+  `skipped: no_keychain`). *Refined (R8):* "dev-kind" is read from the workspace's files: with no
+  `dbkey.json`, a new key is minted only when `dbkey.Store.Capability()` is `mac`; a dev or unsigned
+  build and Linux (O1 (a)) report `no_keychain` and write nothing. A workspace that already has a
+  sidecar (a new `watchtower.db` beside an old plaintext `agentlog.db`) encrypts the plaintext file
+  with that sidecar's key, `mac` or `dev`, and never mints a second key. After three failed runs under
+  one CLI version the step is not due until the version changes (`gave_up`, O12).
+- **Before the step** the Desktop ends chat sessions (`watchtower chat shutdown`, bounded) and stops
+  the daemon (bounded stop on the daemon-start queue, the `databaseCompactionInProgress`-style start
+  gate). The Desktop has not opened the database yet. The CLI itself refuses with exit 3
+  (`daemon_running`) while a daemon runs, as `db compact` does; `--force` overrides.
+- **One run at a time (R7).** The step holds a non-blocking flock on `<workspace>/dbencrypt.lock` for its
+  whole run. A second `db encrypt` (a manual one during the launch's) reports `skipped: busy` and writes
+  nothing.
 - **Disk:** at least 2 × (`db_bytes` + `wal_bytes`) must be free on the volume (compaction's
-  `freeDiskBytes`). If not, the step is skipped with a notice, as compaction's D3 does, and stays due.
+  `freeDiskBytes`), summed over the files that are due (R10). If not, the step is skipped with a notice,
+  as compaction's D3 does, and stays due. A copy that still fails with `SQLITE_FULL` is removed, and the
+  run ends `skipped: disk` as well.
 - **No other process may hold the file.** `PRAGMA wal_checkpoint(TRUNCATE)`, then
-  `PRAGMA journal_mode=DELETE`. Leaving WAL needs exclusive access and fails while any other connection
-  is open anywhere. On failure the step is skipped with `skipped: in_use` and a notice: "Some Claude Code
-  sessions started before this update keep the database open; restart them to finish encryption."
-  Thanks to Stage 1's idle close, current MCP servers hold no handle while idle.
-- **SIGTERM** interrupts the export (`sqlite3_interrupt`). The temp file is removed, and the step stays
-  due.
+  `PRAGMA journal_mode=DELETE`, with a 2 s busy timeout. Leaving WAL needs exclusive access and fails
+  while any other connection is open anywhere. On failure the step is skipped with `skipped: in_use` and
+  a notice: "Some Claude Code sessions started before this update keep the database open; restart them
+  to finish encryption." Thanks to Stage 1's idle close, current MCP servers hold no handle while idle.
+  Any abort after the switch sets `journal_mode=WAL` back on the plaintext file before the step ends
+  (R11).
+- **SIGTERM** interrupts the export and the verification (`sqlite3_interrupt`). The temp file is
+  removed, and the step stays due. *Refined (R5):* from the swap (§6.2 step 4) to the end of that
+  file's retire (step 6) a SIGTERM is held, not acted on: those steps take milliseconds and every state
+  in between is in §6.3, but an interrupted half is a crash state a running process can avoid. The
+  held signal ends the run right after that file; the next file is not started.
+- **A disk without an atomic swap (R6).** `renameatx_np(RENAME_SWAP)` failing with `ENOTSUP` or
+  `EINVAL` (a volume that is not APFS or HFS+) skips the step with `skipped: unsupported_fs` and a
+  notice; nothing is written. There is no two-rename fallback: between the two renames there would be
+  no `watchtower.db`, and a creating open in another process would make an empty one.
+- **A Mac without the app** (the CLI-only `Watchtower CLI.app`): O13.
 
 ### 6.2 Steps (per file: `watchtower.db`, then `agentlog.db`)
 
+0. *(R1)* **The key**, once for both files, from the workspace's files alone:
+   - a `dbkey.json` → its key (`Store.Existing`); a key that fails to load ends the run with that key
+     error and writes nothing (no automatic re-key, §5.2);
+   - no `dbkey.json`, a `dbkey.json.pending` → `Store.Resume`: a pending key that loads is used as it
+     is (a crashed earlier run minted it); one that is gone, with no encrypted database, is cleared and
+     minted again, as `Store.ForNew` already does;
+   - neither → `Store.Mint` (`mac` only, §6.1).
 1. Hold `PRAGMA locking_mode=EXCLUSIVE` on the source connection (one `*sql.Conn`, not `BEGIN EXCLUSIVE`:
-   SQLite refuses the `ATTACH` of step 2 inside a transaction, Stage 2 Task 3). A hook arriving in the
-   next ~2 s waits its 500 ms / 1 s and fails open; that is accepted, as in compaction.
+   SQLite refuses the `ATTACH` of step 2 inside a transaction, Stage 2 Task 3). *Refined:* after the
+   checkpoint and the switch to `journal_mode=DELETE` (§6.1), the connection sets the locking mode and
+   runs one empty write transaction, so it holds SQLite's EXCLUSIVE lock until step 6 releases it:
+   from then on no other process reads or writes the file. A hook arriving in the next ~2 s waits its
+   500 ms / 1 s and fails open; that is accepted, as in compaction.
 2. `ATTACH 'watchtower.db.encrypting' KEY x'…'` → `sqlcipher_export('enc')` → `user_version` copied →
-   `DETACH`.
+   `DETACH` (`db.ExportEncrypted`).
 3. Open the new file with the key and verify: `PRAGMA cipher_integrity_check`, `PRAGMA quick_check`,
    the same goose max version, the same `sqlite_master` count, and the same `count(*)` on a few big
-   tables. Then set `journal_mode=WAL` and `fsync`.
+   tables (`db.VerifyCopy`). Then set `journal_mode=WAL` and `fsync`. *Refined (R4):* for
+   `watchtower.db` the copy also gets its `db_maintenance` record here (`last_compacted_version`,
+   `compacted_at`, the encryption failure counter removed), so the swap carries it and nothing is
+   written after the swap; and the verification connection is **closed** before the swap, which
+   checkpoints the copy's WAL and removes `watchtower.db.encrypting-wal`/`-shm` (a WAL named after the
+   temp file would otherwise stay behind, unpaired). A verification failure deletes the copy; there is
+   no swap.
 4. `renameatx_np(RENAME_SWAP)` swaps the two names atomically, then `fsync` the directory.
-5. Write `dbkey.json` (only after the swap of `watchtower.db`; the key itself already exists) and delete
-   the swapped-out plaintext file and its `-wal`/`-shm`. Record `last_compacted_version` in
-   `db_maintenance`: the export is a fresh copy, so compaction is not due straight after.
+5. Write `dbkey.json` (only after the swap of `watchtower.db`; the key itself already exists:
+   `Pending.Commit`, a no-op when `dbkey.json` already names this key) and delete the swapped-out
+   plaintext file and its `-wal`/`-shm`. Record `last_compacted_version` in `db_maintenance`: the export
+   is a fresh copy, so compaction is not due straight after (*refined:* written in step 3).
+   *Refined (R3):* before anything is deleted, `db.VerifyKey` opens the swapped-in file with the key
+   `dbkey.json` now names.
+6. *(R3)* **Retire the plaintext**, still under step 1's lock (that connection now points at the file
+   renamed `<file>.encrypting`): overwrite its first page with zeros and truncate it to one page,
+   `fsync`, close the source connection (which releases the lock), unlink `<file>.encrypting` and
+   `fsync` the directory. A process that opened the plaintext before the swap and was waiting for the
+   lock now reads a file that is not a database and fails (`SQLITE_NOTADB`); it never writes into a
+   file about to be deleted, and it never creates a `-wal`/`-shm`/`-journal` under the live name that
+   would pair with the new file. An empty file would not do: SQLite treats it as a new database and
+   would switch it to WAL.
+
+The plaintext copies beside the database (§9) are listed after the last file.
 
 ### 6.3 Crash safety and rollback
 
@@ -482,13 +546,111 @@ the Mac (scratch ones, set-aside ones) has its own item in the same group, and a
 one more. The pending file names the key, so the state is read from the workspace's files alone. Stage 3's
 plan must use it: `dbkey.Store.Mint` before the swap, `Pending.Commit` after it, never a Keychain search.
 
+*Refined (Stage 3 plan, R1–R3).* The same table, per file F (`watchtower.db` or `agentlog.db`), read
+under `dbencrypt.lock` before the steps run, with what the code found missing:
+
+| Found | Meaning | Action |
+|---|---|---|
+| F plaintext + `F.encrypting` (any content), with its `-wal`/`-shm` | crashed before the swap | delete them, then the steps; the key is resumed (§6.2 step 0), never minted twice |
+| `dbkey.json.pending`, `watchtower.db` plaintext, no `.encrypting` | crashed between the mint and the export | the steps, resuming the pending key |
+| F encrypted + `F.encrypting` plaintext | crashed after the swap, before the retire | the key loads (from `dbkey.json`, or the pending key, then `Commit`) and `db.VerifyKey(F)` passes → the retire (step 6) |
+| F encrypted + `F.encrypting` plaintext, and the key is missing or does not open F (`ErrKeyMissing`, `ErrWrongKey`) | the key was lost between the swap and now | **rollback:** swap back, delete the encrypted file now at `F.encrypting`; for `watchtower.db`, clear the pending key as `ForNew` clears a pending key that is gone. The plaintext is as it was and the step is due again |
+| the same, but the key is locked or the Keychain errs | not known yet | nothing changes; the run ends with the key error (the Desktop's open then shows the key screen's "not available yet" or "couldn't read" variant, with Try Again) |
+| F encrypted + `F.encrypting` that is not plaintext (the retired, zeroed file, or a copy) | crashed during the retire | delete `F.encrypting` and its `-wal`/`-shm` |
+| `watchtower.db` encrypted, no `dbkey.json`, `dbkey.json.pending` whose key loads | crashed before the sidecar | `Pending.Commit`; **every opener does the same** (`Store.Existing` promotes it under `dbkey.lock`), so this state never reaches the key screen or stops the daemon |
+
+**The invariant:** a plaintext file is retired only after its encrypted copy has taken its name, the
+key is committed in `dbkey.json`, and that key has opened the copy in this run. So no state loses data:
+until then the plaintext is either under its own name or one swap away from it.
+
 The plaintext original exists until the verified encrypted file has taken its name, so no state loses
 data.
 
 - **Rollback:** a binary from before Stage 2 cannot open an encrypted file. Problems in Stage 3 are fixed
   forward, never by a downgrade. Stage 1 and 2 binaries already carry the SQLCipher engine, so a
   downgrade to them still opens the file once they have the key. The release notes of the Stage 3
-  version say that older versions cannot read the database.
+  version say that older versions cannot read the database. *Refined:* within a run, "rollback" also
+  names the swap back of the table above, the only case where the step undoes a swap.
+
+### 6.4 Other processes during the step (R2, R3)
+
+- **The daemon** is stopped first; the CLI refuses while one runs (§6.1). A daemon launchd starts
+  during the step fails its open and is restarted by the launch's own `ensureDaemonRunning`.
+- **Chat sessions** end first (`chat shutdown`), as before a compaction.
+- **`watchtower mcp` servers.** An idle one holds no handle (Stage 1's idle close); a busy one makes
+  the step `in_use`. *Refined (R2):* an opener decides plaintext or encrypted by the header **for each
+  new connection**, not once per handle, so an MCP server that opened the file plaintext before the
+  step keys its next connection after it, instead of failing every tool call with "file is not a
+  database" until it is restarted. A connection that classified the file just before the swap and
+  opened it just after fails with `SQLITE_NOTADB` and is retried once with the header read again.
+- **Hooks** during the exclusive window wait and fail open (accepted, as in compaction). One that
+  opened the file before the swap and waited meets the retired file (step 6) and fails open the same
+  way.
+- **Another `db encrypt`:** `skipped: busy`. A manual `db compact` at the same moment meets `in_use`
+  or a busy error; the launch's own compaction runs after the step. `db start-fresh` and
+  `db key recovery …` see a plaintext file as `not_needed`; in the window between the swap and the
+  sidecar they reach the pending key through `Store.Existing` like every opener.
+- **The Desktop** opens the database only after the step.
+- **Time Machine and other backups.** `db migrate` re-applies the Time Machine exclusion right before
+  the step (BACKUP-01), and `.encrypting` lives in the same excluded folder; the retired plaintext is
+  zeroed before it is unlinked. Earlier backups, local APFS snapshots and freed blocks keep what they
+  held (§1 "History").
+
+### 6.5 UI text (canonical for Stage 3, O11)
+
+- **Splash** (the launch splash, as compaction's): "Encrypting your database — <size>, <m:ss>" with
+  "This happens once, after this update." under it; **Skip for now** from 15 s.
+- **Notices** (the main window's detail header, where compaction's notice shows; non-blocking, shown
+  once per launch until dismissed):
+  - disk: "Watchtower could not encrypt its database: it needs <N> free, <M> available."
+  - in use: "Some Claude Code sessions started before this update keep the database open; restart them
+    to finish encryption." (§6.1)
+  - failed: "Watchtower could not encrypt its database. It will try again at the next launch."
+  - gave up (O12): "Watchtower could not encrypt its database after 3 attempts. It will try again
+    after the next update."
+  - no atomic swap: "Watchtower could not encrypt its database: the disk it is on can't swap files
+    safely."
+  - Not due, `no_keychain`, Skip (interrupted), `daemon_running` and `busy` show nothing; they are
+    logged.
+- **Done notice** (Q3 (a), Q4 (a)): in the same slot, after a run that encrypted `watchtower.db` (not
+  one that only encrypted `agentlog.db` beside a Stage 2 database), once per key, kept across launches
+  until the owner answers it. "Your database is now encrypted, and its key stays on this Mac. Before you replace
+  this Mac, prepare to move to the new one." **Prepare to move to a new Mac…** (opens Settings → System
+  → Database with the Prepare sheet open, as the Home card's Create does, and ends the notice) and a
+  close button (ends the notice).
+  - With plaintext copies (§9), a second line: "Older unencrypted copies of your database are still in
+    its folder: <names>." and **Delete N plaintext backups (<size>)…**, which asks first: title
+    "Delete N plaintext backups?", message "They hold your Watchtower data without encryption. They
+    are deleted from this Mac for good."; **Delete** (destructive) and **Cancel** (default). Done, the
+    copies line goes and the rest of the notice stays. A refusal or failure keeps the line and shows
+    the CLI's sentence under it.
+- **Precedence in the slot:** the daemon banner, then a Stage 3 notice, then compaction's notice
+  (shown once the Stage 3 one is dismissed).
+- **The key screen after a crash (R9).** An encrypted `watchtower.db` with no `dbkey.json` but a
+  `dbkey.json.pending` (the sidecar commit did not happen) is never key loss: the Desktop, which never
+  writes key files, shows the "couldn't read its database key" variant (**Try Again**,
+  **Report a Problem…**, **Quit**; no OSStatus line), never Start fresh, and **Try Again** runs the
+  launch's database steps again, whose `db migrate` and `db encrypt` commit the pending key.
+- New Stage 3 installs do not get the Home card (§8.1): their key was not minted by onboarding. The
+  done notice is their one-time prompt.
+
+### 6.6 Failure exits
+
+Each has its test in the plan (Tasks 4–6, 8–10).
+
+| Failure | CLI exit, `skipped` | State after | Desktop |
+|---|---|---|---|
+| a call fails during export or verification | 1, — (`error`; counted toward O12's cap) | the copy removed, `journal_mode=WAL` back, due | failed notice |
+| the export or a check hangs | Skip at 15 s → SIGTERM → 4 `interrupted`; SIGKILL 10 s later | as a crash before the swap (§6.3 row 1), cleaned by the next run | nothing; the launch continues plaintext |
+| crash or SIGKILL at any step | — | a §6.3 state | the next launch's step repairs it; an unfinished sidecar shows "couldn't read" with Try Again (§6.5) |
+| two processes (daemon, hooks, MCP, CLI, a second `db encrypt`) | 3 `daemon_running` / 5 `in_use` / 6 `busy` | nothing written | in use: notice; the others: logged |
+| a retry after any of these | — | §6.3 | — |
+| a full disk | 2 `disk` (before or during the export) | nothing written / the copy removed | disk notice |
+| a locked Keychain (before the first login) | 1, `error` with the key sentence (`locked`; not counted) | nothing written; a pending file from `Mint` is resumed or cleared next time | — (the Desktop does not run before login) |
+| a Keychain error at mint (`OSStatus`) | 1, `error` (not counted) | the pending file stays, resumed or cleared next time | failed notice |
+| no atomic swap on this disk | 7 `unsupported_fs` | nothing written | notice |
+| a Time Machine or backup window | — | the folder is excluded (§6.4) | — |
+| SIGTERM after the swap | held to the end of that file, then 4 `interrupted` | that file done, the next one due | — |
 
 ## 7. Interaction with #601 (revoke purge, lease)
 
@@ -610,6 +772,30 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
   Mac."; **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open;
   **Not Now** dismisses it for this key: it never returns for the same key, and only a new key minted by
   the onboarding after Start fresh shows it once more (plan review round 3, ask #1230).
+  *Stage 3 note:* "made at onboarding" means minted while that onboarding ran: the key id onboarding
+  started with is remembered, and a finish on the same key records nothing, so a re-run of onboarding
+  on an install that Stage 3 encrypted never makes its key eligible (a Stage 2 deferral, fixed in the
+  Stage 3 plan; no text changes).
+
+**Stage 3 additions (pending ask; O15, O16).** Proposed strings, used only if the owner approves the
+question named:
+
+- **Damaged database** (O15). A file that a loading key does not open, and that cannot be a SQLCipher
+  database (shorter than one page, or a size that is not a whole number of pages), or whose sibling
+  file opens with the same key, is reported as damaged, not as a wrong key. Key screen: the title as
+  for key loss, body "This database file is damaged and can't be opened. Start fresh, or send a report
+  with Report a Problem… so we can look into it."; **Start fresh**, **Report a Problem…** (default),
+  **Quit**. CLI sentence: "The database file is damaged and can't be opened." (code `damaged`).
+- **Settings → System → Database, a `mac` key that does not load** (O16, m8): a third line under the
+  two, the key screen's title for that failure ("Watchtower's database key is not available yet." /
+  "Watchtower couldn't read its database key." / …); Prepare stays hidden, as now.
+- **The recovery commands cannot run** (O16, m9): the Prepare sheet's error state and the Forget error
+  show "Watchtower couldn't run its watchtower command: <the system's reason>." instead of the
+  system's text alone.
+- **A recovery file that exists but cannot be read** (O16, m10: permissions, an I/O error) is no
+  longer "damaged": "Recovery phrase: couldn't read the recovery file", and `db key status --json`
+  reports `recovery: "unreadable"` (Swift's `RecoveryFileState.unreadable`). The key screen treats it
+  as the damaged variant, whose advice (make a new phrase on the old Mac) still holds.
 
 ## 9. Plaintext copies around the database (list only — #604 decides)
 
@@ -618,6 +804,15 @@ Owned by #603 (handled in Stage 3):
 - **`watchtower.db.bak-*` and other plaintext SQLite copies beside the database.** No code here writes
   them, but installs have them (one held 586 MB). The step finds them by the `SQLite format 3` header
   and does not delete them silently (Q4).
+  *Refined (Stage 3 plan, R12):* a plaintext copy is a regular file directly in the workspace folder
+  (no symlink, no subfolder: the hub's `.hub/` files are not looked at) whose first 16 bytes are
+  `SQLite format 3\0`, other than `watchtower.db`, `agentlog.db`, their `-wal`/`-shm`/`-journal` and the
+  step's own `.encrypting` files. `watchtower db plaintext-copies [--json]` lists them;
+  `watchtower db plaintext-copies --delete <name>… [--json]` deletes the named ones with their
+  `-wal`/`-shm`/`-journal`, after checking each again (still a plaintext copy by this rule; if any
+  named file is not one, nothing is deleted: "<name> is not a plaintext copy of the database any more;
+  nothing was deleted."). `--delete` is refused under an AI agent's markers, as `db start-fresh` is (§5.7).
+  The done notice (§6.5) offers the delete.
 - **The step's own leftovers** (`.encrypting`, the swapped-out plaintext, `-wal`/`-shm`), handled by
   §6.3.
 - **`agentlog.db`**, encrypted with the same key in Stage 3. The emptied legacy 00116 tables sit inside
@@ -674,6 +869,15 @@ the owner made.
   - the verification failure path (a corrupted export → no swap);
   - rowids preserved (the `TestCompact_PreservesRowids` shape);
   - one run on a copy of a real install (never on the live file).
+  - *Added by the Stage 3 plan:* every row of the refined §6.3 table (rollback included) and every row of
+    §6.6; the key's origin (sidecar, resumed pending key, new `mac` key; `no_keychain` for dev, unsigned
+    and Linux); `Store.Existing` promoting a pending key; an MCP-style pool that opened the file
+    plaintext keying its next connection after the swap; a process that opened the plaintext before the
+    swap meeting the retired file (`SQLITE_NOTADB`, no `-wal`/`-journal` created under the live name);
+    no `.encrypting-wal` left after the swap; `journal_mode=WAL` restored after an abort; a SIGTERM
+    after the swap held to the end of that file; `busy`, `unsupported_fs`, the failure cap; the
+    plaintext-copies rule and its delete (refused under an agent); the Desktop step (splash, notices,
+    Skip, quit, Try Again after an unfinished sidecar) with stub CLIs.
 - **Tests that spawn processes** (the in_use probe holder, hooks during the exclusive window) reap their
   process group, per CLAUDE.md.
 
@@ -811,6 +1015,74 @@ the file and the success text changes.
 reads), which G6 checked. *If (b):* the Swift side gets the create/unlock code and the fixture runs both
 ways; Tasks 11, 12 and 14 grow.
 
+### 12.2 Stage 3 questions (pending ask)
+
+These came up while planning Stage 3 (board #1279) and go to the owner in one ask with the plan review.
+**None is answered yet (pending ask).** Each names what the plan does if the owner refuses.
+
+**O11. The Stage 3 screens and text (§6.5).** Q3 (a) and Q4 (a) decided that a notice follows the
+encryption and lists the plaintext backups with a delete button; §6.5 is the first concrete text and
+placement: the splash line, five failure notices, the done notice with **Prepare to move to a new
+Mac…** and **Delete N plaintext backups (<size>)…** behind a confirm, the slot precedence, the done
+notice kept across launches until answered, and the CLI `db plaintext-copies` that the delete runs
+(refused under an agent).
+- (a) As in §6.5 and the mockups (`docs/design/mockups/db-encryption-stage3/`).
+- (b) Other text or placement, given by the owner.
+
+**Recommendation: (a).** It reuses the compaction splash and notice slot the owner already knows, and
+the Prepare route the Home card already uses. *If (b):* the Desktop tasks (8–10) wait for the new text;
+the Go engine and commands ship unchanged.
+
+**O12. A failure cap for the step.** A run that fails (an export or verification error) costs a few
+seconds at every launch until the next update fixes the cause.
+- (a) As compaction: after 3 failures under one CLI version the step is not due (`gave_up`) and the
+  gave-up notice shows once; a new version tries again. Busy, disk, in use, interrupted and Keychain
+  failures are not counted.
+- (b) No cap: every launch tries again and shows the failed notice.
+
+**Recommendation: (a).** *If (b):* the counter and the gave-up notice are dropped from Tasks 4, 6 and
+8; nothing else changes.
+
+**O13. Macs that run Watchtower without the app** (the CLI-only `Watchtower CLI.app`, O2). The step is
+a Desktop launch step, so such a Mac stays plaintext.
+- (a) The owner runs `watchtower db encrypt` once (the guide's headless page says when and how); the
+  daemon logs one line at its start while the step is due: "The database is not encrypted yet. Stop
+  the background sync and run `watchtower db encrypt` to encrypt it."
+- (b) The daemon runs the step itself at its start, before it opens the database, with the same rules.
+
+**Recommendation: (a).** Few installs, an owner at a terminal anyway, and no surprise exclusive window
+on a host that serves a phone. *If (b):* Task 7 adds the step to `runSyncDaemon`'s start (the daemon
+holds no handle yet), with a test that a due workspace is encrypted before the first cycle.
+
+**O14. `watchtower service install` starts a loaded but stopped agent.** After a permanent key failure
+the daemon exits cleanly and launchd leaves its agent loaded and stopped; `service install` does
+nothing for it today, so the daemon's hint names `launchctl kickstart gui/<uid>/…`, which is wrong on
+a Mac with no console login (the agent sits in `user/<uid>`).
+- (a) `service install` kickstarts the agent in the domain it is loaded in when it is loaded but not
+  running; the hint and the guide then say "run `watchtower service install`, or open the Watchtower
+  app".
+- (b) `service install` unchanged; the hint names the domain the agent is really loaded in.
+
+**Recommendation: (a).** One command that always works. *If (b):* Task 7 only fixes the hint's domain.
+
+**O15. A damaged database is not a wrong key** (Stage 2 final review m7). Today a damaged file that a
+loading key cannot open reads as "The key on this Mac doesn't open this database…".
+- (a) A `damaged` code and key-screen body (§8.1 Stage 3 additions), told apart by the file's size
+  (not a whole number of pages) or by the same key opening `agentlog.db`.
+- (b) Keep the wrong-key text for both.
+
+**Recommendation: (a)** — the same buttons, a truthful sentence for support. *If (b):* Task 12 is
+dropped.
+
+**O16. Wording on three rare failures** (Stage 2 final review m8–m10): Settings → Database with a key
+that does not load, the recovery commands failing to run, and a recovery file that exists but cannot
+be read (§8.1 Stage 3 additions; m10 adds the `unreadable` value to `db key status --json`'s
+`recovery`).
+- (a) As in §8.1's Stage 3 additions.
+- (b) Leave them.
+
+**Recommendation: (a).** *If (b):* Task 11's m8–m10 part is dropped.
+
 ## 13. Decisions
 
 | Decision | Source |
@@ -826,3 +1098,16 @@ ways; Tasks 11, 12 and 14 grow.
 | G9 runs Mac to Mac through Migration Assistant; a second macOS user is only an earlier dry run of the phrase unlock | plan refinement (Stage 2 plan Task 18), shown to the owner in the plan review (ask #1228) |
 | The Home card's dismissal belongs to one key: after Start fresh the new key shows it once more (§8.1, O7) | plan review round 3, approved by the owner (ask #1230); spec text aligned in the pre-flight scan |
 | §5.8's key-loss failure bullets offer Check Again as §8.1 does; Swift reads the Keychain through its own no-prompt queries, not the Kit's backend (§5.1) | pre-flight scan of the Stage 2 plan (consistency fixes, no behaviour change) |
+| R1: Stage 3 takes its key from the workspace's files (an existing sidecar, a pending key resumed after a crash, else a new `mac` key); `Pending.Commit` is a no-op when `dbkey.json` already names the key; `Store.Existing` promotes a pending key that loads beside an encrypted `watchtower.db` (§6.2 step 0, §6.3) | plan refinement (Stage 3 plan), to be shown in the plan review (pending ask); *if refused:* a crash between mint and swap needs a manual cleanup, and one between swap and sidecar shows the key screen until the next launch's step |
+| R2: openers read the header for each new connection, so a process that opened a plaintext file keys its connections after Stage 3 (§6.4) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* MCP servers and other long-lived processes fail with "file is not a database" until restarted |
+| R3: the swapped-out plaintext is retired under the step's lock (first page zeroed, then unlinked) only after the sidecar is committed and the key opened the copy; a crash after the swap with a key that no longer loads swaps back (§6.2 steps 5–6, §6.3) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the approved order (delete after the sidecar) stands, and a process that waited on the old file can write into it or pair a journal with the new file |
+| R4: the copy gets its `db_maintenance` record before the swap, and its verification connection is closed before the swap (no `.encrypting-wal` left) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the record is written after the swap, as §6.2 step 5 first said |
+| R5: a SIGTERM from the swap to the end of that file's retire is held, then ends the run | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* a SIGTERM there leaves a §6.3 crash state for the next run |
+| R6: a volume without an atomic swap is `skipped: unsupported_fs` with a notice, never a two-rename fallback | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the owner names the fallback, which needs its own crash analysis |
+| R7: one run at a time under `dbencrypt.lock` (`skipped: busy`) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* two runs rely on SQLite's locks alone and the loser reports `in_use` |
+| R8: "never due on a dev-kind build" is read from the files: no mint unless `Capability()` is `mac`; a workspace with a sidecar (`mac` or `dev`) encrypts a plaintext `agentlog.db` with that key | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* a `dev` workspace's plaintext `agentlog.db` stays plaintext |
+| R9: an encrypted `watchtower.db` with only a pending sidecar shows the key screen's "couldn't read its database key" variant with Try Again (which re-runs the launch's database steps), never Start fresh (§6.5) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* that state shows the key-loss variant with Start fresh until the next launch repairs it |
+| R10: the disk rule sums the files that are due; R11: `journal_mode=WAL` is set back after an abort | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the rule counts `watchtower.db` only, and an aborted file stays in rollback-journal mode until its next `db.Open` |
+| R12: the plaintext-copies rule and `db plaintext-copies` (§9), refused under an agent with `--delete` | plan refinement (Stage 3 plan), plan review (pending ask), decided together with O11 |
+| The Codex `PreToolUse` ask guard prints nothing on stderr on a failure before its denial, as PROJ-13 already says for every agent (Stage 2 parked item); a supporting guard test is added, no contract text changes | Stage 3 plan; PROJ-13's text already requires it (owner-approved, ask #189); listed in the plan review (pending ask) |
+| O11–O16 (§12.2) | pending ask (the Stage 3 plan review) |
