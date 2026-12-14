@@ -40,6 +40,34 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertEqual(read["port"] as? Int, 12, out)
     }
 
+    /// A `!!binary` scalar is written as the text Go reads from it, never
+    /// as its bare base64: UTF-8 text stays that text (a string even when it
+    /// looks like a number); bytes that are not UTF-8, or start with a BOM,
+    /// become "binary <base64>" (an unknown id in Go and Swift alike).
+    func testSettingWritesABinaryScalarAsTheTextGoReads() throws {
+        let existing = "workbench:\n  default_agent: !!binary Y29kZXg=\nnum: !!binary MTI=\n"
+            + "bom: !!binary 77u/Y29kZXg=\nbad: !!binary /w==\n"
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+        XCTAssertEqual((read["workbench"] as? [String: Any])?["default_agent"] as? String, "codex", out)
+        XCTAssertEqual(read["num"] as? String, "12", out)
+        XCTAssertEqual(read["bom"] as? String, "binary 77u/Y29kZXg=", out)
+        XCTAssertEqual(read["bad"] as? String, "binary /w==", out)
+    }
+
+    /// A `!!float` on an integer's text reads back as a float (`12.0`), in
+    /// either style.
+    func testSettingKeepsAFloatTaggedInteger() throws {
+        let existing = "ratio: !!float 12\nquoted: !!float \"3\"\nplain: !!float 2.5\n"
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+        XCTAssertEqual(read["ratio"] as? Double, 12.0, out)
+        XCTAssertNil(read["ratio"] as? Int, out)
+        XCTAssertTrue(out.contains("ratio: 12.0"), out)
+        XCTAssertEqual(read["quoted"] as? Double, 3.0, out)
+        XCTAssertEqual(read["plain"] as? Double, 2.5, out)
+    }
+
     /// A path YAML would read as another type is written quoted.
     func testSettingQuotesAPathThatReadsAsAnotherType() throws {
         XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("on", for: .claude, in: nil), "agents:\n  claude:\n    path: 'on'\n")

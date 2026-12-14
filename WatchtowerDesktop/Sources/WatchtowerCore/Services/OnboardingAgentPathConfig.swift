@@ -10,8 +10,9 @@ package enum OnboardingAgentPathConfig {
     /// `agents.<id>.path` node is patched in the composed YAML tree: every
     /// other key keeps its place and every scalar its written form (`on`
     /// stays a bare `on`, a quoted string stays quoted, `0123` is not turned
-    /// into a number; an explicitly tagged scalar reads back as its type,
-    /// `keepingTagTypes`). Comments are not kept. Keys match case-insensitively,
+    /// into a number; an explicitly tagged scalar reads back as its type or,
+    /// for `!!binary`, as the text Go reads from it: `keepingTagTypes`).
+    /// Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
     /// not a YAML mapping, or a non-mapping on the way to the key throws. A
     /// null `agents:` or `agents.<id>:` is an absent mapping.
@@ -32,18 +33,31 @@ package enum OnboardingAgentPathConfig {
         return try Yams.serialize(node: keepingTagTypes(.mapping(updated)), allowUnicode: true)
     }
 
-    /// The serializer drops a scalar's explicit tag (`!!str 0123`). Such a
-    /// scalar is one whose tag disagrees with its written form (a plain one
-    /// whose text resolves to another type, a quoted one that is no string);
-    /// it is re-styled to read back as its type without the tag: plain when
-    /// its plain text resolves to its tag, single-quoted for a string. Every
-    /// other node, anchors included, stays as composed.
+    /// The serializer drops a scalar's explicit tag (`!!str 0123`), so a
+    /// scalar whose tag disagrees with its written form is rewritten to read
+    /// back without it. Kept this way: `!!str` (single-quoted when its plain
+    /// text reads as another type), a tag its plain text resolves to (plain,
+    /// `!!int "12"` → `12`), `!!float` on an integer's text (written as a
+    /// float, `!!float 12` → `12.0`) and `!!binary` (written as a string of
+    /// the text Go reads from it, `goText(binary:)`). Any other tag that
+    /// disagrees with its text is dropped. Every other node, anchors
+    /// included, stays as composed.
     private static func keepingTagTypes(_ node: Node) -> Node {
         switch node {
         case var .scalar(scalar):
             let tag = scalar.tag.rawValue
             let str = Tag.Name.str.rawValue
+            if tag == Tag.Name.binary.rawValue,
+               let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters) {
+                return .scalar(Node.Scalar(goText(binary: data), Tag(.str), .doubleQuoted))
+            }
             let plainReads = Node(scalar.string).tag.rawValue
+            if tag == Tag.Name.float.rawValue, plainReads != tag, let number = Double(scalar.string),
+               Node("\(number)").tag.rawValue == tag {
+                scalar.string = "\(number)"
+                scalar.style = .plain
+                return .scalar(scalar)
+            }
             let plain = scalar.style == .plain || scalar.style == .any
             if plain, tag != plainReads, tag == str {
                 scalar.style = .singleQuoted
@@ -62,6 +76,15 @@ package enum OnboardingAgentPathConfig {
         default:
             return node
         }
+    }
+
+    /// `!!binary` bytes as Go reads them into a string: their UTF-8 text;
+    /// bytes that are not UTF-8, or start with a BOM (Go keeps it, Foundation
+    /// drops it), read as "binary <base64>", an id no row has. The same rule
+    /// as the Settings writer's `goString`.
+    private static func goText(binary data: Data) -> String {
+        if !data.starts(with: [0xEF, 0xBB, 0xBF]), let text = String(bytes: data, encoding: .utf8) { return text }
+        return "binary " + data.base64EncodedString()
     }
 
     private static func setting(
