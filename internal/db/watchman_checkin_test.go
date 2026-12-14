@@ -96,7 +96,7 @@ func TestClaimWatchmanCheckins_SchedulesNullDue(t *testing.T) {
 
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
-	assert.Equal(t, WatchmanCheckinClaim{TargetID: goal, WorkbenchID: wb, Slot: due, Interval: 2 * time.Hour}, got[0])
+	assert.Equal(t, WatchmanCheckinClaim{TargetID: goal, WorkbenchID: wb, Slot: due, Lease: due.Add(WatchmanCheckinLease), Interval: 2 * time.Hour}, got[0])
 	s := readCheckin(t, d, goal)
 	assert.Equal(t, nullTime(due.Add(WatchmanCheckinLease)), s.Due)
 	assert.Equal(t, nullTime(due), s.Slot)
@@ -255,27 +255,38 @@ func TestClaimWatchmanCheckins_AfterPauseOneSlot(t *testing.T) {
 	assert.Empty(t, claimCheckins(t, d, now))
 }
 
-// answeredCheckinAsk files an ask for goal's check-in, answered at.
-func answeredCheckinAsk(t *testing.T, d *DB, wb, goal int64, at time.Time) int64 {
+// checkinAsk files an ask, answered at when it is not zero.
+func checkinAsk(t *testing.T, d *DB, wb, goal int64, at time.Time) int64 {
 	t.Helper()
+	status, answer, answeredAt := "open", "", ""
+	if !at.IsZero() {
+		status, answer, answeredAt = "answered", `{"note":"left"}`, wmTime(at)
+	}
 	res, err := d.Exec(`INSERT INTO owner_asks (project_id, target_id, kind, title, status, answer, answered_at)
-		VALUES (?, ?, 'question', 'Which way?', 'answered', '{"note":"left"}', ?)`, wb, goal, wmTime(at))
+		VALUES (?, ?, 'question', 'Which way?', ?, ?, ?)`, wb, goal, status, answer, answeredAt)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, goal, id) }))
+	return id
+}
+
+// answeredCheckinAsk files claim c's check-in ask, answered at.
+func answeredCheckinAsk(t *testing.T, d *DB, c WatchmanCheckinClaim, at time.Time) int64 {
+	t.Helper()
+	id := checkinAsk(t, d, c.WorkbenchID, c.TargetID, at)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, c, id) }))
 	return id
 }
 
 func TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce(t *testing.T) {
 	d := openTestDB(t)
-	wb, goal := checkinGoal(t, d)
+	_, goal := checkinGoal(t, d)
 	due := scheduled(t, d, goal)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
 	replyAt := due.Add(time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), goal, got[0].Slot, replyAt, 7))
-	answeredCheckinAsk(t, d, wb, goal, replyAt.Add(10*time.Minute))
+	answeredCheckinAsk(t, d, got[0], replyAt.Add(10*time.Minute))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
 
 	now := replyAt.Add(20 * time.Minute)
 	got = claimCheckins(t, d, now)
@@ -289,23 +300,23 @@ func TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce(t *testing.T) {
 
 func TestClaimWatchmanCheckins_AnsweredAskBeforeLastCheckinIgnored(t *testing.T) {
 	d := openTestDB(t)
-	wb, goal := checkinGoal(t, d)
+	_, goal := checkinGoal(t, d)
 	due := scheduled(t, d, goal)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
-	ask := answeredCheckinAsk(t, d, wb, goal, due.Add(-time.Hour))
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), goal, got[0].Slot, due.Add(time.Minute), 7))
+	ask := answeredCheckinAsk(t, d, got[0], due.Add(-time.Hour))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], due.Add(time.Minute), 7))
 	assert.Empty(t, claimCheckins(t, d, due.Add(20*time.Minute)))
 	assert.Equal(t, sql.NullInt64{Int64: ask, Valid: true}, readCheckin(t, d, goal).AskID)
 }
 
 func TestClaimWatchmanCheckins_AnsweredAskWaitsForSlotInFlight(t *testing.T) {
 	d := openTestDB(t)
-	wb, goal := checkinGoal(t, d)
+	_, goal := checkinGoal(t, d)
 	due := scheduled(t, d, goal)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
-	ask := answeredCheckinAsk(t, d, wb, goal, due.Add(time.Minute))
+	ask := answeredCheckinAsk(t, d, got[0], due.Add(time.Minute))
 
 	assert.Empty(t, claimCheckins(t, d, due.Add(5*time.Minute)))
 	s := readCheckin(t, d, goal)
@@ -340,7 +351,7 @@ func TestClaimWatchmanCheckins_IntervalChangeAppliesAfterNextFinish(t *testing.T
 	require.Len(t, got, 1)
 	assert.Equal(t, time.Hour, got[0].Interval)
 	replyAt := due.Add(2 * time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), goal, got[0].Slot, replyAt, 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
 	assert.Equal(t, nullTime(replyAt.Add(time.Hour)), readCheckin(t, d, goal).Due)
 }
 
@@ -350,45 +361,72 @@ func TestFinishWatchmanCheckin_RecordsReply(t *testing.T) {
 	due := scheduled(t, d, goal)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
-	_, err := d.FailWatchmanCheckin(context.Background(), goal, got[0].Slot, due)
+	_, err := d.FailWatchmanCheckin(context.Background(), got[0], due)
 	require.NoError(t, err)
 	replyAt := due.Add(3 * time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), goal, got[0].Slot, replyAt, 42))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 42))
 	s := readCheckin(t, d, goal)
 	assert.Equal(t, checkinState{Due: nullTime(replyAt.Add(2 * time.Hour)), ArmedAt: s.ArmedAt, At: nullTime(replyAt),
 		ReplyID: sql.NullInt64{Int64: 42, Valid: true}}, s)
 }
 
-func TestFinishWatchmanCheckin_OffLeavesDueUnset(t *testing.T) {
+func TestFinishWatchmanCheckin_OffKeepsClaimedInterval(t *testing.T) {
 	d := openTestDB(t)
 	wb, goal := checkinGoal(t, d)
 	due := scheduled(t, d, goal)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
 	setCheckinEvery(t, d, wb, "off")
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), goal, got[0].Slot, due.Add(time.Minute), 7))
+	replyAt := due.Add(time.Minute)
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
 	s := readCheckin(t, d, goal)
-	assert.False(t, s.Due.Valid)
+	next := replyAt.Add(2 * time.Hour)
+	assert.Equal(t, nullTime(next), s.Due, "the next due time comes from the claimed interval")
 	assert.False(t, s.Slot.Valid)
+	assert.Empty(t, claimCheckins(t, d, next.Add(time.Hour)), "never claimed while off")
 
 	setCheckinEvery(t, d, wb, "3h")
-	now := due.Add(time.Hour)
-	assert.Empty(t, claimCheckins(t, d, now))
-	assert.Equal(t, nullTime(now.Add(3*time.Hour)), readCheckin(t, d, goal).Due)
+	now := next.Add(2 * time.Hour)
+	again := claimCheckins(t, d, now)
+	require.Len(t, again, 1, "switched back on, the past due time fires on the next pass")
+	assert.Equal(t, next, again[0].Slot)
+}
+
+func TestWatchmanCheckin_ThirdFailureWhileOffKeepsClaimedInterval(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	now := scheduled(t, d, goal)
+	ctx := context.Background()
+	for range WatchmanCheckinMaxFailures - 1 {
+		got := claimCheckins(t, d, now)
+		require.Len(t, got, 1)
+		_, err := d.FailWatchmanCheckin(ctx, got[0], now)
+		require.NoError(t, err)
+		now = now.Add(WatchmanCheckinLease)
+	}
+	got := claimCheckins(t, d, now)
+	require.Len(t, got, 1)
+	setCheckinEvery(t, d, wb, "off")
+	skipped, err := d.FailWatchmanCheckin(ctx, got[0], now)
+	require.NoError(t, err)
+	assert.True(t, skipped)
+	assert.Equal(t, nullTime(now.Add(2*time.Hour)), readCheckin(t, d, goal).Due)
 }
 
 func TestFinishWatchmanCheckin_StaleSlotNoop(t *testing.T) {
 	d := openTestDB(t)
 	_, goal := checkinGoal(t, d)
 	due := scheduled(t, d, goal)
-	require.Len(t, claimCheckins(t, d, due), 1)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
 	before := readCheckin(t, d, goal)
 	ctx := context.Background()
-	stale := due.Add(-2 * time.Hour)
-	require.NoError(t, d.FinishWatchmanCheckin(ctx, goal, stale, due.Add(time.Minute), 7))
-	require.NoError(t, d.DeferWatchmanCheckin(ctx, goal, stale, due))
-	require.NoError(t, d.DropWatchmanCheckin(ctx, goal, stale))
-	skipped, err := d.FailWatchmanCheckin(ctx, goal, stale, due)
+	stale := got[0]
+	stale.Slot = due.Add(-2 * time.Hour)
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, stale, due.Add(time.Minute), 7))
+	require.NoError(t, d.DeferWatchmanCheckin(ctx, stale, due))
+	require.NoError(t, d.DropWatchmanCheckin(ctx, stale))
+	skipped, err := d.FailWatchmanCheckin(ctx, stale, due)
 	require.NoError(t, err)
 	assert.False(t, skipped)
 	assert.Equal(t, before, readCheckin(t, d, goal))
@@ -401,7 +439,7 @@ func TestWatchmanCheckin_BusyRetriesWithoutCounting(t *testing.T) {
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
 	now := due.Add(time.Minute)
-	require.NoError(t, d.DeferWatchmanCheckin(context.Background(), goal, got[0].Slot, now))
+	require.NoError(t, d.DeferWatchmanCheckin(context.Background(), got[0], now))
 	s := readCheckin(t, d, goal)
 	assert.Equal(t, nullTime(now.Add(WatchmanCheckinBusyBackoff)), s.Due)
 	assert.Equal(t, 0, s.Failures)
@@ -425,7 +463,7 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 		require.Len(t, got, 1)
 		assert.Equal(t, i, got[0].Failures)
 		slot = got[0].Slot
-		skipped, err := d.FailWatchmanCheckin(ctx, goal, slot, now.Add(time.Minute))
+		skipped, err := d.FailWatchmanCheckin(ctx, got[0], now.Add(time.Minute))
 		require.NoError(t, err)
 		assert.False(t, skipped)
 		assert.Equal(t, nullTime(now.Add(WatchmanCheckinLease)), readCheckin(t, d, goal).Due, "the lease stays")
@@ -439,7 +477,7 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 	got := claimCheckins(t, d, now)
 	require.Len(t, got, 1)
 	assert.Equal(t, 2, got[0].Failures, "the count survives a restart")
-	skipped, err := d.FailWatchmanCheckin(ctx, goal, got[0].Slot, now)
+	skipped, err := d.FailWatchmanCheckin(ctx, got[0], now)
 	require.NoError(t, err)
 	assert.True(t, skipped)
 	s := readCheckin(t, d, goal)
@@ -455,9 +493,9 @@ func TestDropWatchmanCheckin_ReachedInFlight(t *testing.T) {
 	due := scheduled(t, d, goal)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
-	_, err := d.FailWatchmanCheckin(context.Background(), goal, got[0].Slot, due)
+	_, err := d.FailWatchmanCheckin(context.Background(), got[0], due)
 	require.NoError(t, err)
-	require.NoError(t, d.DropWatchmanCheckin(context.Background(), goal, got[0].Slot))
+	require.NoError(t, d.DropWatchmanCheckin(context.Background(), got[0]))
 	s := readCheckin(t, d, goal)
 	assert.False(t, s.Slot.Valid)
 	assert.Equal(t, 0, s.Failures)
@@ -483,4 +521,123 @@ func TestClaimWatchmanCheckins_DisarmedWithLeaseKeepsSlotForDrop(t *testing.T) {
 	s = readCheckin(t, d, goal)
 	assert.False(t, s.Slot.Valid)
 	assert.False(t, s.Due.Valid)
+}
+
+func TestFinishWatchmanCheckin_LateRunAfterReclaimIsNoop(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	ctx := context.Background()
+	late := claimCheckins(t, d, due)
+	require.Len(t, late, 1)
+	reclaim := claimCheckins(t, d, due.Add(WatchmanCheckinLease))
+	require.Len(t, reclaim, 1)
+	require.Equal(t, late[0].Slot, reclaim[0].Slot, "the same slot, claimed again")
+	before := readCheckin(t, d, goal)
+
+	// The run that outlived its lease ends late: none of its writes land.
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute), 7))
+	require.NoError(t, d.DeferWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute)))
+	require.NoError(t, d.DropWatchmanCheckin(ctx, late[0]))
+	skipped, err := d.FailWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute))
+	require.NoError(t, err)
+	assert.False(t, skipped)
+	ask := checkinAsk(t, d, late[0].WorkbenchID, goal, time.Time{})
+	assert.ErrorIs(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, late[0], ask) }), ErrWatchmanCheckinLeaseLost)
+	assert.Equal(t, before, readCheckin(t, d, goal))
+
+	replyAt := due.Add(20 * time.Minute)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, reclaim[0], ask) }))
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, reclaim[0], replyAt, 9))
+	s := readCheckin(t, d, goal)
+	assert.Equal(t, nullTime(replyAt), s.At)
+	assert.Equal(t, sql.NullInt64{Int64: 9, Valid: true}, s.ReplyID)
+	assert.Equal(t, sql.NullInt64{Int64: ask, Valid: true}, s.AskID)
+	assert.False(t, s.Slot.Valid)
+}
+
+func TestClaimWatchmanCheckins_ReachedThenSessionRearmStartsFresh(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	goal := childTarget(t, d, wb, 0)
+	plantGoal(t, d, goal)
+	s1 := driveSession(t, d, wb, goal)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s1, ArmedAt: checkinT0, ArmedBy: "desktop"}))
+	scheduled(t, d, goal)
+	_, err := d.Exec(`UPDATE watchman_goals SET reached_at = ? WHERE target_id = ?`, wmTime(checkinT0), goal)
+	require.NoError(t, err)
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Hour)))
+	s := readCheckin(t, d, goal)
+	assert.False(t, s.Due.Valid, "a reached goal's schedule is cleared")
+	assert.False(t, s.ArmedAt.Valid)
+
+	_, err = d.Exec(`UPDATE watchman_goals SET reached_at = NULL WHERE target_id = ?`, goal)
+	require.NoError(t, err)
+	now := checkinT0.Add(5 * time.Hour) // past the old due time
+	s2 := driveSession(t, d, wb, goal)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s2, ArmedAt: now, ArmedBy: "desktop"}))
+	assert.Empty(t, claimCheckins(t, d, now), "the goal starts fresh, it does not fire at once")
+	assert.Equal(t, nullTime(now.Add(2*time.Hour)), readCheckin(t, d, goal).Due)
+}
+
+func TestClaimWatchmanCheckins_IdlePassWritesNothing(t *testing.T) {
+	d := openTestDB(t)
+	wb, reached := checkinGoal(t, d)
+	disarmed := childTarget(t, d, wb, 0)
+	plantGoal(t, d, disarmed)
+	armed := childTarget(t, d, wb, 0)
+	plantGoal(t, d, armed)
+	armCheckinTarget(t, d, armed, checkinT0)
+	assert.Empty(t, claimCheckins(t, d, checkinT0)) // schedules both armed goals
+	_, err := d.Exec(`UPDATE watchman_goals SET reached_at = ? WHERE target_id = ?`, wmTime(checkinT0), reached)
+	require.NoError(t, err)
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Minute))) // clears the reached goal once
+
+	// Count every UPDATE of a goal row, a no-op one included.
+	for _, q := range []string{
+		`CREATE TABLE checkin_test_writes (n INTEGER NOT NULL)`,
+		`INSERT INTO checkin_test_writes VALUES (0)`,
+		`CREATE TRIGGER checkin_test_count AFTER UPDATE ON watchman_goals BEGIN UPDATE checkin_test_writes SET n = n + 1; END`,
+	} {
+		_, err := d.Exec(q)
+		require.NoError(t, err)
+	}
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(2*time.Minute)))
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(3*time.Minute)))
+	assert.Equal(t, 0, countRows(t, d, `SELECT n FROM checkin_test_writes`), "an idle pass writes no goal row")
+}
+
+func TestClaimWatchmanCheckins_PersonalGoalDoesNotBlock(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	personal := childTarget(t, d, wb, 0)
+	plantGoal(t, d, personal)
+	armCheckinTarget(t, d, personal, checkinT0)
+	_, err := d.Exec(`UPDATE targets SET project_id = NULL WHERE id = ?`, personal)
+	require.NoError(t, err)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	assert.Equal(t, goal, got[0].TargetID)
+	assert.False(t, readCheckin(t, d, personal).Due.Valid, "a personal goal has no check-in")
+}
+
+func TestClaimWatchmanCheckins_RearmKeepsOpenAsk(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	ask := checkinAsk(t, d, got[0].WorkbenchID, goal, time.Time{})
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, got[0], ask) }))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], due.Add(time.Minute), 7))
+
+	_, err := d.DeleteWatchmanArming("target", goal) // taken back ...
+	require.NoError(t, err)
+	now := due.Add(time.Hour)
+	armCheckinTarget(t, d, goal, now) // ... and handed over again
+	assert.Empty(t, claimCheckins(t, d, now))
+	s := readCheckin(t, d, goal)
+	assert.Equal(t, nullTime(now.Add(2*time.Hour)), s.Due, "the new hand-over starts fresh")
+	assert.Equal(t, sql.NullInt64{Int64: ask, Valid: true}, s.AskID, "the open ask is still the check-in's")
 }

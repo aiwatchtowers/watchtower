@@ -110,7 +110,7 @@ func settingNeedsConfirm(key, from, to string) bool {
 
 func setWatchmanSettingTool(deps ToolDeps) *tools.Tool {
 	t := writeTool("set_watchman_setting",
-		"Change one of this project's Watchman settings: who merges (auto_merge) or who approves the design, the spec or the plan (review_design, review_spec, review_plan). A change that gives the Watchman more freedom waits for the owner's Confirm.",
+		"Change one of this project's Watchman settings: who merges (auto_merge) or who approves the design, the spec or the plan (review_design, review_spec, review_plan), or how often the Watchman posts a progress report in a goal's chat (checkin_every: off, 6h, 4h, 3h, 2h, 1h). A change that gives the Watchman more freedom waits for the owner's Confirm.",
 		deps,
 		func(a *settingArgs) error {
 			if err := needReason(&a.Reason); err != nil {
