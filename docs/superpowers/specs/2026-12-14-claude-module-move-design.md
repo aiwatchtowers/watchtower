@@ -23,7 +23,7 @@ Recon on the base commit:
 - **Two import cycles.** After the move `internal/harness/claude` imports `internal/ai`, `internal/digest`, `internal/chat` and `internal/agentlog`. Two packages those already depend on import the module today:
   - `internal/logredact` (`Body` = `claude.DescribeOutput`), imported by `ai`, `digest`, `chat`;
   - `internal/devpack` (`claudeHookSpec` reads `claude.HookSpecs()`, `claude.New()`, `WorkbenchAgent = claude.ID`), reached through `chat → tools → devpack`.
-- **No new import lines.** `internal/providers/transport/transport.go` (`digest.NewClaudeGenerator`, `ai.NewClient`) and `internal/repl/repl.go` (`ai.NewClient` fallback) do not import the module today; importing it would add a baseline line (D5). They must reach the Claude constructors through the registry. `cmd/transport_wiring.go` and `cmd/ai_session*.go` already import the module (baseline line exists), so they call the moved constructors as `claude.X`.
+- **No new import lines.** `internal/providers/transport/transport.go` (`digest.NewClaudeGenerator`, `ai.NewClient`) and `internal/repl/repl.go` (`ai.NewClient` fallback) do not import the module today; importing it would add a baseline line (D5). They must reach the Claude constructors through the registry. Of the `cmd` files only `cmd/transport_wiring.go` builds the moved objects, and it already imports the module (baseline line exists), so it calls them as `claude.X`. `cmd/ai_session_gate.go` and `cmd/chat_workdir.go` do not import the module and name only the backend's options type (`chat.ClaudeOptions`): that type stays in `chat` under a neutral name (see "Chat decoupling"), so neither file gains an import.
 - **Chat is coupled both ways.** The warm Claude backend uses ~50 unexported names of `chat` (`errorEvent`, `decodeObject`, `answerControl`, `newGate`, `connectorCatalog`, …), and generic chat code names the backend: `gate.go` (16× `claudeProc`), `stream_gate.go`, `connectors.go` (`claudeBackend`, `claudeProc`), `session.go` and `failure_code.go` (`ClassifyClaudeError`).
 - **agentlog's scanner calls `ParseClaude` directly** (`scan.go:478`), the same shape the Codex move solved with a host-declared seam (`agentlog.CodexRollouts` + `harness.Lookup`).
 
@@ -41,7 +41,7 @@ internal/harness/claude/
   (their tests move with them; file names are the builder's call)
 ```
 
-What stays in the host packages is the generic side they already own: `ai.Provider`, `ai.StreamChunk`, `ai.ConfigureChild`, `ai.ExternalMCPServer` and the chat built-in tool lists whose names carry no harness word (`ChatBuiltinTools`, `SessionBuiltins`, …: they are used by files that do not import the module, and the guard does not flag them — moving them is Task 11's call); `digest.Generator`/`Usage`; `chat.Backend`, `chat.Event`, the permission gate, the control-protocol parser, attachments; `agentlog.ParseResult`/`ParseOptions` and the scanner.
+What stays in the host packages is the generic side they already own: `ai.Provider`, `ai.StreamChunk`, `ai.ConfigureChild`, `ai.ExternalMCPServer` and the chat built-in tool lists whose names carry no harness word (`ChatBuiltinTools`, `SessionBuiltins`, …: they are used by files that do not import the module, and the guard does not flag them — moving them is Task 11's call); `digest.Generator`/`Usage`; `chat.Backend`, `chat.Event`, `chat.ProcessOptions` (today's `ClaudeOptions`), `chat.ClassifyErrorText` (today's `ClassifyClaudeError`), the permission gate, the control-protocol parser, attachments; `agentlog.ParseResult`/`ParseOptions` and the scanner.
 
 ### Cycle breaks (Task 1)
 
@@ -55,28 +55,31 @@ What stays in the host packages is the generic side they already own: `ai.Provid
   }
   ```
 
-  and finds the one registered module implementing it through `harness.All()` + `harness.As`, lazily (`sync.OnceValues`), because module `init` runs after devpack's package vars. The package-level spec vars (`sessionStartSpec`, `stopSpec`, `stateHookSpecs`, `askGuardSpec`, …) become fields of one lazily built table; `WorkbenchAgent` (a const today) becomes `WorkbenchAgent() harness.ID`. The generic event of a legacy line is read through `harness.SessionAgent.LegacyHookCommands()` of that same module, as today. Install output (settings JSON, hook lines) is byte-identical: the existing devpack goldens and `TestHookLegacyCommandAliases` prove it. devpack's internal tests get the real module by an external test file (`package devpack_test`, blank import of `internal/harness/all`), which is legal where an internal import would cycle.
+  The choice of workbench agent is explicit, not "whoever implements the method": the Claude module's `init` calls `devpack.UseWorkbenchHooks(ID, hooks)` (the module may import devpack once devpack no longer imports it; no package devpack depends on imports the module). devpack keeps the one registration; a second call panics at `init` naming both ids, so another module lifting a `HookSpecs` method onto itself (Codex has one on its session adapter today) changes nothing. The table is built lazily (`sync.OnceValues`) on first use, because module `init` runs after devpack's package vars. The package-level spec vars (`sessionStartSpec`, `stopSpec`, `stateHookSpecs`, `askGuardSpec`, …) become fields of one lazily built table; `WorkbenchAgent` (a const today) becomes `WorkbenchAgent() harness.ID`. The generic event of a legacy line is read through `harness.SessionAgent.LegacyHookCommands()` of the registered id's module (`harness.Lookup`), as today. Install output (settings JSON, hook lines) is byte-identical: the existing devpack goldens and `TestHookLegacyCommandAliases` prove it. devpack's internal tests get the real module by an external test file (`package devpack_test`, blank import of `internal/harness/all`), which is legal where an internal import would cycle.
 
 ### Seams for the files that may not import the module (Tasks 3, 4)
 
-`internal/providers/transport` declares the constructors it needs as a host interface and finds them on the module registered under the provider id it is building for (`harness.Lookup(id)` + `harness.As`), never under a literal:
+`internal/providers/transport` stops keeping its own constructor table (today's `constructors` map: `claude`, `codex`, `ollama`, each a pair of functions in `transport.go`). It declares the pair as a host interface and finds it on the module registered under the provider id it builds for, for **every** provider — one construction path, no Claude-only branch:
 
 ```go
-type llmConstructors interface {
-    NewGenerator(light, strong string, cfg *config.Config) digest.Generator
-    NewQuerier(model, dbPath string, cfg *config.Config) ai.Provider
+// Constructors is a module's LLM constructors; Options is today's transport.Options.
+type Constructors interface {
+    NewGenerator(o Options) digest.Generator
+    NewQuerier(o Options) ai.Provider
 }
 ```
 
-The Claude module implements it; Codex and Ollama keep their direct constructors for now (Task 11 decides). `repl` drops its own `ai.NewClient` fallback and asks `providers/transport` for the configured provider's querier, the same call `cmd` uses. The constructors' arguments and returned objects are the same as today's, so every call site behaves the same.
+Each of the three modules implements it with today's function bodies moved verbatim (`newClaudeGenerator`/`newClaudeQuerier` into `harness/claude`, the Codex pair into `harness/codex`, the Ollama pair into `harness/ollama`); `Options.models`/`model` are exported (`Models`, `Model`) so the bodies keep resolving tiers the same way. `For` replaces the map lookup with `harness.Lookup(id)` + `harness.As[Constructors]`; `CheckConstructors` checks the same thing against the registered modules, so a registry provider without a module that builds it is still the panic in `For` and the failure `CheckConstructors` reports today (`TestLLMTRANSPORT01_*`, `cmd/transport_wiring_test.go`). `transport.go` then imports neither `codex` nor `ollama` (both baseline import lines go). Its own tests see the modules through an external test file (`package transport_test`, blank import of `internal/harness/all`), which is legal where an internal import would cycle.
+
+`repl` keeps today's fallback exactly: with no `deps.AIProvider` it still checks `providers.Allowed("claude")` and still builds **Claude** with the strong Claude model and `cfg.ClaudePath`, whatever `cfg.AI.Provider` says — only the call changes from `ai.NewClient(strong, dbPath, cfg.ClaudePath)` to `transport.For("claude").NewQuerier(transport.Options{Config: cfg, DBPath: dbPath})`, which builds the same client (the querier's model is the strong tier; the other options are zero, as the fallback sets none). The `"claude"` literals there are today's (baseline count unchanged or lower).
 
 ### Chat decoupling (Task 5)
 
 - The permission gate stays generic in `chat` and stops naming the backend's process: it takes a narrow writer interface (`controlWriter`: write one control-response line, report closed) that the Claude process implements in the module. `stream_gate.go` the same.
 - `connectors.go` (the claude.ai connector catalog over Claude's control protocol) is Claude's (parent spec: "the claude.ai connector feature: its code moves into the Claude module") and moves with the backend; the generic chat session reaches it only through an optional interface on `chat.Backend` it already type-asserts for other optional abilities.
-- `ClassifyClaudeError` splits: the text-matching fallback the generic session uses for any backend's raw error stays in `chat` under a neutral name (same rules, same codes); the Claude-only part moves.
+- `ClassifyClaudeError` does not split: the whole function (session-lost, auth, rate-limit, provider-unavailable, catch-all internal; `containsAny`, `httpStatusRe`) is already the text classifier the generic session (`session.go`, `failure_code.go`) applies to any backend's error. It stays in `chat`, body unchanged, renamed `ClassifyErrorText`; the moved translator and backend call `chat.ClassifyErrorText`. No rule moves, no rule changes; its tests stay in `chat`.
 - The unexported chat helpers the backend needs are exported under neutral names or the backend keeps its own copy when it is a few lines; the builder picks per helper, but no exported name may carry a harness word.
-- `cmd/transport_wiring.go` builds the backend as `claude.NewChatBackend(opts)` (options type `claude.ChatOptions`, today's `chat.ClaudeOptions`).
+- The backend's options type stays in `chat`, renamed `chat.ProcessOptions` (fields unchanged): `cmd/ai_session_gate.go` (`withClaudeAI`, `withChatBuiltins`) and `cmd/chat_workdir.go` (`withoutBuiltins`) build it without importing the module, and their `ClaudeOptions` ident lines drop out of the baseline. `cmd/transport_wiring.go` builds the backend as `claude.NewChatBackend(opts chat.ProcessOptions)`.
 
 ### agentlog (Task 2)
 
@@ -86,15 +89,16 @@ The Claude module implements it; Codex and Ollama keep their direct constructors
 
 | Path | Failure | Behaviour | Test |
 |---|---|---|---|
-| devpack table lookup | no module implements `WorkbenchHooks` (a binary or test without `harness/all`) | panic naming the missing seam on first use — the same class as today's "the claude session adapter has no … hook" programming-error panic; never a silent empty install | `TestWorkbenchHooks_NoModulePanics` (temporary registry, no module) |
-| devpack table lookup | two modules implement it | panic naming both ids at first use | `TestWorkbenchHooks_TwoModulesPanics` |
+| devpack table lookup | no module called `UseWorkbenchHooks` (a binary or test without `harness/all`) | panic naming the missing registration on first use — the same class as today's "the claude session adapter has no … hook" programming-error panic; never a silent empty install | `TestWorkbenchHooks_NoneRegisteredPanics` |
+| devpack registration | a second module calls `UseWorkbenchHooks` | panic at `init` naming both ids | `TestWorkbenchHooks_SecondRegistrationPanics` |
 | devpack lazy table | first use from two goroutines | `sync.OnceValues`: one build, both see the same table | `-race` run of the devpack suite |
 | agentlog seam | Claude module not registered | `ErrNoClaudeModule`, returned for that file as a parse error is today: nothing stored, the file's offset unchanged, the next scan retries it | `TestScan_NoClaudeModuleLeavesCursor` |
 | agentlog scan | host closed / killed mid-scan, restart | unchanged from today: `storeSlice` commits each slice's rows with its offset (and yields when another writer moved the offset); a restart re-reads from the last committed offset | existing `scan_test.go` cursor tests, moved paths only |
-| transport seam | provider id registered but its module has no `llmConstructors` | `transport.ErrUnwired` (existing typed error, "no transport for <id>"), never another transport | `TestTransport_ModuleWithoutConstructorsIsUnwired` |
+| transport seam | a registry provider whose module is not registered or does not implement `Constructors` (a binary without `harness/all`) | unchanged class: `For` panics "no constructors for provider <id>" and `CheckConstructors` reports it, as for a missing map row today; never another provider's transport | `TestTransport_ModuleWithoutConstructorsReported` (test registry) + existing `TestLLMTRANSPORT01_*` |
 | transport seam | unknown id | unchanged: `providers.ByID` / P1 rules decide before the seam is asked | existing `TestHARNESS02_UnknownIDNeverFallsBack` |
 | chat warm backend | Claude child dies mid-turn, host closes, chat restarted | unchanged (same code, new package): the turn ends with the typed failure, the next turn starts a new child; the gate answers deny on a closed writer | existing `claude_backend_test.go`/`gate_test.go` scenarios, moved; `TestGate_ClosedWriterDenies` stays in `chat` against the new interface |
-| `repl` querier | provider unavailable | the error `providers/transport` returns, shown as today's message | `TestREPL_QuerierFromTransport` |
+| `repl` fallback | no `deps.AIProvider`, configured provider is Codex/Ollama | still Claude, as today | `TestREPL_FallbackStaysClaude` (config with `ai.provider: codex` → a Claude client with the strong Claude model) |
+| `repl` fallback | Claude refused by policy | today's refusing provider, unchanged | existing policy test |
 
 The move adds no process, no file, no table and no persisted state: no new crash-mid-write path exists beyond the ones above.
 
@@ -111,7 +115,7 @@ The move adds no process, no file, no table and no persisted state: no new crash
 
 | Guard | Breaks? | Fix |
 |---|---|---|
-| `internal/harness/guard_test.go` HARNESS-03 + `guard_baseline.txt` | no — lines for moved files vanish | run `-harness03.shrink`; the lines of `internal/chat/{claude_backend,claude_translate,claudeai}.go`, `internal/ai/{client,client_streamjson,llmusage_record}.go`, `internal/digest/{generator,image,llmusage_record}.go`, `internal/agentlog/{claude,claude_tools}.go` (101 lines), `internal/logredact/logredact.go` (2), `internal/devpack/workbench_settings.go` (4) go away; counts in `chat/gate.go`, `stream_gate.go`, `connectors.go`, `session.go`, `failure_code.go`, `agentlog/scan.go`, `providers/transport/transport.go`, `repl/repl.go`, `cmd/transport_wiring.go` only drop. `TestHARNESS03_BaselineOnlyShrinks` proves no line is added. |
+| `internal/harness/guard_test.go` HARNESS-03 + `guard_baseline.txt` | no — lines for moved files vanish | run `-harness03.shrink`; the lines of `internal/chat/{claude_backend,claude_translate,claudeai}.go`, `internal/ai/{client,client_streamjson,llmusage_record}.go`, `internal/digest/{generator,image,llmusage_record}.go`, `internal/agentlog/{claude,claude_tools}.go` (101 lines), `internal/logredact/logredact.go` (2), `internal/devpack/workbench_settings.go` (4) go away, plus `transport.go`'s `codex`/`ollama` import lines and the `ClaudeOptions` ident lines of `cmd/ai_session_gate.go`/`cmd/chat_workdir.go`; counts in `chat/gate.go`, `stream_gate.go`, `connectors.go`, `session.go`, `failure_code.go`, `agentlog/scan.go`, `providers/transport/transport.go`, `repl/repl.go`, `cmd/transport_wiring.go` only drop. `TestHARNESS03_BaselineOnlyShrinks` proves no line is added. |
 | `transporttest/guard_test.go` LLMTRANSPORT-01 `adapterDirs` / `adapterFiles` | yes — `adapterFiles` names `chat/claude_backend.go`, `chat/claude_translate.go`, which no longer exist | remove the two moved files from `adapterFiles` (path update for a moved file); add `internal/harness/claude` to `adapterDirs` (approved by decision #129: `adapterDirs` → `internal/harness/*`); `llmtransport_allow.txt` only shrinks |
 | `llmusage/leaves_test.go` `knownNonLLMExec` key `chat.startClaudeProcess` | yes — key moves | key becomes `claude.startClaudeProcess` (same function, same exemption, parent spec rule) |
 | `daemon/bgai_spawn_test.go` `modelLeafImports` | no — already lists `internal/harness/claude`, `ai`, `digest` | — |
@@ -127,11 +131,11 @@ The move adds no process, no file, no table and no persisted state: no new crash
 
 | Promise | Task | Test |
 |---|---|---|
-| logredact and devpack no longer import the module; hook install byte-identical | 1 | devpack goldens, `TestHookLegacyCommandAliases`, `TestWorkbenchHooks_NoModulePanics`, `TestWorkbenchHooks_TwoModulesPanics`, moved `DescribeOutput` tests |
+| logredact and devpack no longer import the module; hook install byte-identical | 1 | devpack goldens, `TestHookLegacyCommandAliases`, `TestWorkbenchHooks_NoneRegisteredPanics`, `TestWorkbenchHooks_SecondRegistrationPanics`, moved `DescribeOutput` tests |
 | Claude transcript parser lives in the module; analytics rows unchanged | 2 | moved `claude_test.go`/`claude_tools_test.go` (inventory guards), `scan_test.go`, `TestScan_NoClaudeModuleLeavesCursor` |
-| Claude digest generator in the module; transport builds it through the seam | 3 | moved generator tests incl. FILES01 and llmusage, `transporttest` suite + `matrix.golden`, `TestTransport_ModuleWithoutConstructorsIsUnwired` |
-| Claude CLI client in the module; repl and transport reach it through the seam | 4 | moved `ai/client*_test.go`, `TestBuildMCPConfig_ZeroExternalUnchanged` (inventory), `TestREPL_QuerierFromTransport`, `cmd -run 'LLMTRANSPORT01\|Wiring'` |
-| Warm Claude chat backend, translator, claude.ai mode and connectors in the module; gate generic | 5 | moved chat tests (inventory-pinned ones by name), `TestGate_ClosedWriterDenies`, `cmd/chat_builtin_gate_test.go`, `cmd/chat_child_sandbox_test.go` |
+| One construction path: transport builds every provider through its module's `Constructors`; Claude digest generator in the module | 3 | moved generator tests incl. FILES01 and llmusage, `transporttest` suite + `matrix.golden`, `TestTransport_ModuleWithoutConstructorsReported`, `TestLLMTRANSPORT01_*` |
+| Claude CLI client in the module; the REPL fallback still runs Claude | 4 | moved `ai/client*_test.go`, `TestBuildMCPConfig_ZeroExternalUnchanged` (inventory), `TestREPL_FallbackStaysClaude`, `cmd -run 'LLMTRANSPORT01\|Wiring'` |
+| Warm Claude chat backend, translator, claude.ai mode and connectors in the module; gate generic; error classifier unchanged in chat | 5 | `ClassifyErrorText` tests (today's `ClassifyClaudeError` cases, renamed only), moved chat tests (inventory-pinned ones by name), `TestGate_ClosedWriterDenies`, `cmd/chat_builtin_gate_test.go`, `cmd/chat_child_sandbox_test.go` |
 | Baseline only shrinks, no guard weakened | every task | `TestHARNESS03_BaselineOnlyShrinks`, LLMTRANSPORT-01, `inventory` guard |
 | No visible change | every task | the full gate before the merge into the umbrella: `make test`, `make test-swift`, `make lint-all`, leak check, every workflow job |
 
@@ -142,4 +146,3 @@ Task 1 first (both cycles); Task 2 (agentlog) is independent and may run in para
 ## Left to the builder
 
 - New file names inside the module and per-helper export-vs-copy in Task 5 (no harness word in any exported host name).
-- Whether `ClassifyClaudeError`'s generic half needs a new name or already matches a generic helper.
