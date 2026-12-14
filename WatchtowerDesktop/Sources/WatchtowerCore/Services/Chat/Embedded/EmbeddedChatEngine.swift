@@ -688,10 +688,11 @@ package final class EmbeddedChatEngine {
             }
             if EmbeddedChatErrorClassifier.isAttachmentMissing(error) {
                 // A file of the draft was swept or discarded elsewhere:
-                // nothing was written, the text is back, every chip goes and
-                // the tray's line asks to attach them again (#3001).
+                // nothing was written, the text is back, the turn's chips go
+                // (one attached meanwhile stays) and the tray's line asks to
+                // attach them again (#3001).
                 log("send refused: \(EmbeddedChatErrorClassifier.attachmentMissingReason)")
-                attachmentTray?.filesExpired()
+                attachmentTray?.filesExpired(request.attachmentIDs)
                 bannerError = nil
                 onTurnFinished?(.notStarted(message: (error as? ChatSessionError)?.message ?? ""))
                 return
@@ -714,7 +715,9 @@ package final class EmbeddedChatEngine {
         isStarting = false
         pendingOwnerText = nil  // the stored row replaces it in this same pass
         if request.ownerText != nil { draftMirror?.clear(for: spec.key) }
-        if !request.attachmentIDs.isEmpty { attachmentTray?.turnStarted(request.attachmentIDs) }
+        // An owner turn takes its files and ends the tray's last line (a
+        // refused file, expired files), files or not.
+        if request.ownerText != nil { attachmentTray?.turnStarted(request.attachmentIDs) }
         if let text = request.ownerText, let ownerID = ids.ownerID, spec.showsRememberMarks,
            case .database(let conversationID) = spec.persistence {
             onOwnerMessageStored?(text, conversationID, ownerID)

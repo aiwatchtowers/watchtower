@@ -103,18 +103,20 @@ public final class ChatAttachmentTray {
         attachments.removeAll { $0.id == id }
     }
 
-    /// The turn took these files: they belong to its owner message now, so their chips go without a discard (a file
-    /// attached after the send stays for the next message).
+    /// An owner turn started: the files it took belong to its owner message now, so their chips go without a discard
+    /// (a file attached after the send stays for the next message), and the last line (a refusal, expired files) goes
+    /// even when the turn carried none.
     public func turnStarted(_ sent: [Int64]) {
         attachments.removeAll { sent.contains($0.id) }
         setNotice(nil)
     }
 
-    /// The turn was refused because a file of the draft is gone: every chip goes (the refusal names no id), the rest
-    /// are discarded best-effort, and the line asks to attach them again.
-    public func filesExpired() {
-        let dropped = attachments
-        attachments = []
+    /// The turn was refused because a file it carried is gone: the refusal names no id, so every file of that turn
+    /// goes (discarded best-effort) and the line asks to attach them again. A file attached while the send was on its
+    /// way was not in it and stays.
+    public func filesExpired(_ sent: [Int64]) {
+        let dropped = attachments.filter { sent.contains($0.id) }
+        attachments.removeAll { sent.contains($0.id) }
         if let conversationID = currentConversation() {
             let client = client
             for file in dropped {

@@ -101,6 +101,56 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         await client.sent(2) { if case .attachDiscard = $0 { true } else { false } }
     }
 
+    /// Only the files the refused turn carried go: one attached while the send was on its way was not in it and stays.
+    func testMissingFilesKeepAPillAttachedDuringTheSend() async throws {
+        let engine = makeEngine()
+        await tray.attach(.path("/tmp/acme-plan.png"))
+        ai.holdPersistStart()
+        ai.persistStartSessionError = ChatSessionError(
+            turnID: nil, code: .internalError, message: "A file of this message is no longer attached. Attach it again.",
+            retryable: false, reason: EmbeddedChatErrorClassifier.attachmentMissingReason)
+        XCTAssertTrue(engine.send("look at this"))
+        await ai.untilCalls(1)
+        await tray.attach(.path("/tmp/acme-notes.txt"))
+        ai.releasePersistStart()
+        await engine.finished()
+        XCTAssertEqual(tray.attachments.map(\.id), [32], "the pill attached during the send stays")
+        XCTAssertEqual(tray.notice, ChatAttachmentTray.expiredLine)
+        await client.sent(1) { if case .attachDiscard = $0 { true } else { false } }
+        let discarded = client.ops.filter { if case .attachDiscard = $0 { true } else { false } }
+        XCTAssertEqual(discarded, [.attachDiscard(conversationID: conversationID, attachmentID: 31)])
+    }
+
+    /// The tray's line (expired files, a refused file) goes with the next owner turn, even one with no files: it is
+    /// never left on screen as an error over a chat that sends.
+    func testATextOnlyTurnClearsTheTraysLine() async throws {
+        let engine = makeEngine()
+        await tray.attach(.path("/tmp/acme-plan.png"))
+        tray.filesExpired([31])
+        XCTAssertEqual(EmbeddedChatComposer.status(of: engine), .error(ChatAttachmentTray.expiredLine))
+        XCTAssertTrue(engine.send("never mind the file"))
+        await engine.started()
+        XCTAssertEqual(ai.calls.last?.persist?.attachmentIDs, [])
+        XCTAssertNil(tray.notice)
+        ai.finish()
+        await engine.finished()
+        XCTAssertNil(EmbeddedChatComposer.status(of: engine))
+    }
+
+    /// Files alone are no message in the Watchman chat (the engine sends the owner's words): Send needs text.
+    func testSendNeedsTextBesideTheFiles() async throws {
+        let engine = makeEngine()
+        await attachTwo()
+        func sendDisabled() throws -> Bool {
+            let view = EmbeddedChatComposer(engine: engine, placeholder: "Ask")
+            let send = try view.inspect().find(ViewType.Button.self) { try $0.accessibilityLabel().string() == "Send" }
+            return try send.isDisabled()
+        }
+        XCTAssertTrue(try sendDisabled(), "files without text")
+        engine.draft = "look at these"
+        XCTAssertFalse(try sendDisabled(), "files with text")
+    }
+
     /// Any other refusal (a provider that cannot take the file): the text comes back and the pills stay.
     func testAnotherRefusalKeepsThePills() async throws {
         let engine = makeEngine()

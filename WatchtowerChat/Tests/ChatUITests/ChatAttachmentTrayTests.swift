@@ -59,19 +59,31 @@ final class ChatAttachmentTrayTests: XCTestCase {
         XCTAssertEqual(client.ops.count, 2, "no attach_discard")
     }
 
-    func testFilesExpiredDropsEveryChipAndAsksAgain() async {
+    func testFilesExpiredDropsTheTurnsChipsAndAsksAgain() async {
         client.respond { _ in .applied(.attachment(id: 31)) }
         client.respond { _ in .applied(.attachment(id: 32)) }
+        client.respond { _ in .applied(.attachment(id: 33)) }
         await tray.attach(.path("/tmp/acme-plan.png"))
         await tray.attach(.path("/tmp/acme-notes.txt"))
-        tray.filesExpired()
-        XCTAssertTrue(tray.attachments.isEmpty)
+        await tray.attach(.path("/tmp/acme-later.txt"))
+        tray.filesExpired([31, 32])
+        XCTAssertEqual(tray.attachments.map(\.id), [33], "a file attached while the send was on its way stays")
         XCTAssertEqual(tray.notice, ChatAttachmentTray.expiredLine)
         var discarded: Set<Int64> = []
         while discarded.count < 2, let op = await client.nextOp() {
             if case let .attachDiscard(conversationID: 7, attachmentID: id) = op { discarded.insert(id) }
         }
-        XCTAssertEqual(discarded, [31, 32], "the rest are discarded best-effort")
+        XCTAssertEqual(discarded, [31, 32], "the turn's files are discarded best-effort")
+    }
+
+    /// Any started owner turn ends the line, one with no files too.
+    func testTurnStartedWithoutFilesClearsTheLine() async {
+        client.respond { _ in .applied(.attachment(id: 31)) }
+        await tray.attach(.path("/tmp/acme-plan.png"))
+        tray.filesExpired([31])
+        XCTAssertEqual(tray.notice, ChatAttachmentTray.expiredLine)
+        tray.turnStarted([])
+        XCTAssertNil(tray.notice)
     }
 
     func testSendWaitsForImportsAndGetsTheRefusal() async {
