@@ -1152,6 +1152,13 @@ extension WorkbenchesViewModel {
         // phone, drift Fix, an automation's session()): an agent the
         // organization's policy forbids (#608) is never started — nor counts
         // as a start, so the start in flight stays the latest (#1190).
+        // An agent no registry row has (an unknown `workbench.default_agent`)
+        // is refused by name before the policy reads it: never run as another.
+        if case let .agent(agent) = new.kind, !agent.isKnown {
+            let refusal = AgentChoicePresentation.unknownDefaultAgentRefusal(agent)
+            reportStartError(refusal, projectID: new.projectID, ticket: ticket)
+            throw TargetStartError.failed(refusal)
+        }
         if let agent = new.kind.agent,
            let refusal = ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy()) {
             reportStartError(refusal, projectID: new.projectID, ticket: ticket)

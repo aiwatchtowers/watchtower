@@ -29,4 +29,25 @@ extension WorkbenchesViewModelSessionsTests {
         let count = try await pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM terminal_sessions") }
         XCTAssertEqual(count, 1, "no new row for the refused start")
     }
+
+    /// A configured default agent no row has (`workbench.default_agent:
+    /// sample-agent`, or `Codex`) refuses the start, naming the id and
+    /// Settings → Workbench — never the generic "Only a workbench agent
+    /// session…", never a policy refusal, never run as another agent.
+    func testAnUnknownDefaultAgentRefusesTheStartNamingIt() async throws {
+        let p = try await workbenchWithFolder()
+        for id in ["sample-agent", "Codex"] {
+            for policy in [ManagedPolicy.none, ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])] {
+                let vm = makeVM()
+                vm.readDefaultAgent = { AgentKind(registryID: id) }
+                vm.managedPolicy = { policy }
+                await vm.newSession(projectID: p)
+                XCTAssertEqual(vm.sessionErrors[p], AgentChoicePresentation.unknownDefaultAgentRefusal(AgentKind(registryID: id)))
+                XCTAssertTrue(vm.sessionErrors[p]?.contains("\"\(id)\"") == true)
+            }
+        }
+        XCTAssertTrue(launches.isEmpty)
+        let count = try await pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM terminal_sessions") }
+        XCTAssertEqual(count, 0, "no row for a refused start")
+    }
 }

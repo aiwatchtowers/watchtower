@@ -44,10 +44,16 @@ final class ConfigService {
     let providerHealth = ProviderSettingsHealth()
     var claudePath: String?
     var codexPath: String?
+    /// Path settings of other session agents, by their row's `path_key`
+    /// (dots name nested keys), edited here and written by `save()`; ""
+    /// removes the key. `claude_path`/`codex_path` stay `claudePath`/`codexPath`.
+    private var agentPathEdits: [String: String] = [:]
     /// `workbench.default_agent` (board #399, D1): the agent a new workbench
     /// session, Work on It and a phone start launch unless the owner picks
-    /// the other one. Go twin: `config.WorkbenchConfig.Agent()` — a missing,
-    /// empty, unknown or wrong-case value reads Claude Code.
+    /// another. A missing or empty value reads the registry's primary agent;
+    /// any other value is kept as written, so an id no row has (or a
+    /// wrong-case one) refuses the start, naming the id, and is never read as
+    /// another agent. Go twin: `sessionstart.startAgent` and `harness.Resolve`.
     var workbenchDefaultAgent: AgentKind = .primary
     var calendarEnabled: Bool = true
     /// Mirrors Go's `DefaultCalendarSyncDaysAhead` (internal/config/defaults.go).
@@ -475,7 +481,45 @@ final class ConfigService {
         ]]
     }
 
+    /// The CLI path saved under a row's `path_key`, as Settings edits it.
+    func agentPath(forKey key: String) -> String? {
+        switch key {
+        case "claude_path": return claudePath
+        case "codex_path": return codexPath
+        default:
+            if let edit = agentPathEdits[key] { return edit.isEmpty ? nil : edit }
+            return Self.nestedValue(rawYAML, key) as? String
+        }
+    }
+
+    func setAgentPath(_ path: String?, forKey key: String) {
+        let value = path?.isEmpty == false ? path : nil
+        switch key {
+        case "claude_path": claudePath = value
+        case "codex_path": codexPath = value
+        default: agentPathEdits[key] = value ?? ""
+        }
+    }
+
+    private static func nestedValue(_ yaml: [String: Any], _ key: String) -> Any? {
+        var node: Any? = yaml
+        for part in key.split(separator: ".") { node = (node as? [String: Any])?[String(part)] }
+        return node
+    }
+
+    private static func setNested(_ yaml: inout [String: Any], _ parts: ArraySlice<Substring>, _ value: String?) {
+        guard let head = parts.first.map(String.init) else { return }
+        if parts.count == 1 {
+            if let value { yaml[head] = value } else { yaml.removeValue(forKey: head) }
+            return
+        }
+        var child = (yaml[head] as? [String: Any]) ?? [:]
+        setNested(&child, parts.dropFirst(), value)
+        if child.isEmpty { yaml.removeValue(forKey: head) } else { yaml[head] = child }
+    }
+
     private func loadCLIPaths(_ yaml: [String: Any]) {
+        agentPathEdits = [:]
         claudePath = yaml["claude_path"] as? String
         codexPath = yaml["codex_path"] as? String
         workbenchDefaultAgent = Self.agent(fromYAML: yaml)
@@ -747,6 +791,7 @@ final class ConfigService {
             providerBuckets = ai["providers"] as? [String: [String: Any]] ?? [:]
             loadProviderModels()
         }
+        agentPathEdits = [:]
         resetModelEditTracking()
     }
 
@@ -810,6 +855,9 @@ final class ConfigService {
 
         // Codex path override
         if let val = codexPath, !val.isEmpty { yaml["codex_path"] = val } else { yaml.removeValue(forKey: "codex_path") }
+        for (key, val) in agentPathEdits {
+            Self.setNested(&yaml, key.split(separator: ".")[...], val.isEmpty ? nil : val)
+        }
 
         applyWorkbenchSection(to: &yaml)
 

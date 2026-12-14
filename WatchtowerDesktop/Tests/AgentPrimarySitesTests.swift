@@ -68,9 +68,71 @@ final class AgentPrimarySitesTests: XCTestCase {
     }
 
     func testTheWorkbenchPathFieldIsCodexsAsBefore() {
-        XCTAssertTrue(AgentChoicePresentation.showsWorkbenchPathField(.codex))
-        XCTAssertFalse(AgentChoicePresentation.showsWorkbenchPathField(.claude))
-        XCTAssertFalse(AgentChoicePresentation.showsWorkbenchPathField(AgentKind(registryID: "gemini")))
+        let codex = AgentChoicePresentation.workbenchPathField(.codex)
+        XCTAssertEqual(codex?.key, AgentKind.codex.row?.setup.pathKey)
+        XCTAssertEqual(codex?.label, "Codex CLI path")
+        XCTAssertNil(AgentChoicePresentation.workbenchPathField(.claude), "the primary agent's path is elsewhere")
+        XCTAssertNil(AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "gemini")))
+    }
+
+    /// The field follows the row: any other session agent with a path
+    /// setting gets its own, under its own key, whatever the key is.
+    func testAThirdAgentWithAPathSettingGetsItsOwnField() throws {
+        var snapshot = AgentRegistry.Snapshot.bundled(adding: "sample-agent", displayName: "Sample")
+        var row = try XCTUnwrap(snapshot.row("sample-agent"))
+        row.setup.pathKey = "agents.sample-agent.path"
+        snapshot.rows[snapshot.rows.count - 1] = row
+        AgentRegistry.shared.replace(snapshot)
+        let field = AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "sample-agent"))
+        XCTAssertEqual(field?.key, "agents.sample-agent.path")
+        XCTAssertEqual(field?.label, ProviderSettingsCopy.path("sample-agent"))
+
+        row.setup.pathKey = ""
+        snapshot.rows[snapshot.rows.count - 1] = row
+        AgentRegistry.shared.replace(snapshot)
+        XCTAssertNil(AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "sample-agent")), "no path setting, no field")
+    }
+
+    /// An unknown configured default stays in the picker as its own row, so
+    /// the owner sees why a start is refused; a known one adds nothing.
+    func testThePickerShowsAnUnknownDefaultAsItsOwnRow() {
+        let unknown = AgentKind(registryID: "sample-agent")
+        let choices = AgentChoicePresentation.defaultAgentChoices(current: unknown)
+        XCTAssertEqual(choices, AgentKind.allCases + [unknown])
+        XCTAssertEqual(choices.last?.displayName, "unknown agent sample-agent")
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .codex), AgentKind.allCases)
+    }
+
+    /// The refusal of a start whose default agent is unknown names the id
+    /// and where to change it.
+    func testAnUnknownDefaultsRefusalNamesItAndSettings() {
+        let refusal = AgentChoicePresentation.unknownDefaultAgentRefusal(AgentKind(registryID: "sample-agent"))
+        XCTAssertTrue(refusal.contains("\"sample-agent\""), refusal)
+        XCTAssertTrue(refusal.contains("Settings → Workbench"), refusal)
+    }
+
+    /// Settings edits a path setting by its row's key: the two it always
+    /// had, and any other, written back under that key.
+    func testConfigEditsAnAgentPathByItsKey() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-path-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        try "codex_path: /opt/codex\nsample_path: /opt/sample\n".write(toFile: path, atomically: true, encoding: .utf8)
+        let config = ConfigService(configPath: path)
+        XCTAssertEqual(config.agentPath(forKey: "codex_path"), "/opt/codex")
+        XCTAssertEqual(config.agentPath(forKey: "sample_path"), "/opt/sample")
+        config.setAgentPath("/usr/local/codex", forKey: "codex_path")
+        XCTAssertEqual(config.codexPath, "/usr/local/codex")
+        config.setAgentPath("/usr/local/sample", forKey: "sample_path")
+        config.setAgentPath(nil, forKey: "claude_path")
+        try config.save()
+        let saved = try String(contentsOfFile: path, encoding: .utf8)
+        XCTAssertTrue(saved.contains("sample_path: /usr/local/sample"), saved)
+        XCTAssertTrue(saved.contains("codex_path: /usr/local/codex"), saved)
+        config.setAgentPath(nil, forKey: "sample_path")
+        try config.save()
+        XCTAssertFalse(try String(contentsOfFile: path, encoding: .utf8).contains("sample_path"))
     }
 
     func testAConfigWithoutADefaultAgentReadsClaudeCodeAndWritesNothing() throws {

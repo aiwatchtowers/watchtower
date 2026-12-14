@@ -61,13 +61,35 @@ package enum AgentChoicePresentation {
         return AgentKind.allCases.first(where: runsStandalone)
     }
 
-    /// Whether Settings → Workbench shows the default agent's CLI path field
-    /// beside a local AI server (the cloud AI settings show both paths, a
-    /// local server none): for an agent whose row saves its path under
-    /// `codex_path`, the one key that field edits. Read from the row, never
-    /// from which agent the registry calls the default.
-    package static func showsWorkbenchPathField(_ agent: AgentKind) -> Bool {
-        agent.row?.setup.pathKey == "codex_path"
+    /// The CLI path field Settings → Workbench shows for the default agent
+    /// beside a local AI server (the cloud AI settings show the primary
+    /// agent's and Codex's, a local server none): any session agent but the
+    /// primary whose row has a path setting gets one, under the row's key and
+    /// labelled with its name. Read from the row, whatever the key is called.
+    package struct PathField: Equatable, Sendable {
+        package let key: String
+        package let label: String
+    }
+
+    @MainActor
+    package static func workbenchPathField(_ agent: AgentKind) -> PathField? {
+        guard agent != .primary, let key = agent.row?.setup.pathKey, !key.isEmpty else { return nil }
+        return PathField(key: key, label: ProviderSettingsCopy.path(agent.rawValue))
+    }
+
+    /// Settings' Default Agent choices: every session agent, plus the
+    /// configured value when no row has it, so the picker shows it as
+    /// "unknown agent <id>" instead of an empty selection.
+    package static func defaultAgentChoices(current: AgentKind) -> [AgentKind] {
+        let known = AgentKind.allCases
+        return known.contains(current) ? known : known + [current]
+    }
+
+    /// A start refused because the configured default agent is one this
+    /// version has no row for: never run as another agent.
+    package static func unknownDefaultAgentRefusal(_ agent: AgentKind) -> String {
+        "The default agent \"\(agent.rawValue)\" is unknown to this version of Watchtower. "
+            + "Pick another in Settings → Workbench."
     }
 
     /// Delete Session's confirmation: the agent's own record stays, in its
