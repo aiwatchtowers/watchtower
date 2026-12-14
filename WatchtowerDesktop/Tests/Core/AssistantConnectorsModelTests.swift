@@ -104,8 +104,9 @@ final class AssistantConnectorsModelTests: XCTestCase {
         XCTAssertTrue(error.hasPrefix("Couldn't read the claude.ai connector list: "), error)
     }
 
-    /// A cancelled read (the section left the screen) changes nothing: no
-    /// error, the list and the switches as they were.
+    /// A cancelled list read (the section left the screen) changes nothing
+    /// more: no error, the list as it was. The switches were read first, on
+    /// their own, so they are the saved ones.
     func testCancelledReloadTouchesNothing() async throws {
         let runner = ConfigSetRunner(configPath: configPath, list: .success(Data(Self.listedA.utf8)))
         let model = try Self.makeModel(configPath: configPath, runner: runner)
@@ -115,11 +116,11 @@ final class AssistantConnectorsModelTests: XCTestCase {
         await model.reload()
         XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
         XCTAssertNil(model.readError)
-        XCTAssertTrue(model.switches.connectors, "the switches are not re-read either")
+        XCTAssertFalse(model.switches.connectors, "the switches were read before the list")
     }
 
-    /// The CLI is found and run off the main actor: the section's 5 s loop
-    /// never stats the filesystem or spawns on main.
+    /// The CLI is found and run off the main actor, for the list and for a
+    /// switch.
     func testTheCLIIsFoundAndRunOffTheMainActor() async throws {
         final class Threads: @unchecked Sendable {
             let lock = NSLock()
@@ -145,6 +146,90 @@ final class AssistantConnectorsModelTests: XCTestCase {
         await model.reload()
         await model.setAllEnabled(false)
         XCTAssertEqual(threads.onMain, [false, false, false, false], "find + list, find + config set")
+    }
+
+    /// The section's 5 s loop reads config.yaml (and parses it) off the main
+    /// actor.
+    func testTheSwitchesAreReadOffTheMainActor() async throws {
+        final class Threads: @unchecked Sendable {
+            let lock = NSLock()
+            var onMain: [Bool] = []
+            func record() { lock.lock(); onMain.append(Thread.isMainThread); lock.unlock() }
+        }
+        let threads = Threads()
+        let runner = ConfigSetRunner(configPath: configPath)
+        let makeRunner: @Sendable () -> (any CLIRunnerProtocol)? = { runner }
+        let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches = { path, copy in
+            threads.record()
+            return try AssistantConnectorSwitches.read(configPath: path, copy: copy)
+        }
+        let model = AssistantConnectorsModel(
+            dbPath: { nil }, configPath: configPath, makeRunner: makeRunner, readSwitches: readSwitches)
+        await model.reload()
+        XCTAssertEqual(threads.onMain, [false])
+    }
+
+    /// Stands in for `chat connectors`: holds its answer until released, and
+    /// says when it was asked.
+    final class GatedListRunner: CLIRunnerProtocol, @unchecked Sendable {
+        let asked: AsyncStream<Void>
+        private let askedContinuation: AsyncStream<Void>.Continuation
+        private let lock = NSLock()
+        private var release: CheckedContinuation<Void, Never>?
+
+        init() {
+            (asked, askedContinuation) = AsyncStream.makeStream()
+        }
+
+        func open() {
+            lock.lock()
+            let release = self.release
+            self.release = nil
+            lock.unlock()
+            release?.resume()
+        }
+
+        func run(args: [String]) async throws -> Data {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                release = continuation
+                lock.unlock()
+                askedContinuation.yield()
+            }
+            return ConfigSetRunner.notListed
+        }
+    }
+
+    /// The switches are read first and on their own: while the list is still
+    /// being asked, the saved values are already shown; before they are
+    /// known, nothing shows on.
+    func testTheSwitchesAreKnownBeforeTheListAnswers() async throws {
+        try "ai:\n  claude_ai:\n    connectors: false\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        let runner = GatedListRunner()
+        let model = try Self.makeModel(configPath: configPath, runner: runner)
+        XCTAssertFalse(model.switchesKnown)
+        XCTAssertFalse(model.connectorsOn, "unknown: the master switch does not show on")
+        XCTAssertFalse(model.isEnabled("Connector A"), "unknown: a connector does not show on")
+        let reload = Task { await model.reload() }
+        var asked = runner.asked.makeAsyncIterator()
+        _ = await asked.next()
+        XCTAssertTrue(model.switchesKnown, "read before the CLI answers")
+        XCTAssertFalse(model.connectorsOn)
+        runner.open()
+        await reload.value
+        XCTAssertTrue(model.switchesKnown)
+    }
+
+    /// Switches that can't be read stay unknown (never shown as the
+    /// defaults), whatever the list says.
+    func testUnreadableSwitchesStayUnknown() async throws {
+        try "ai: [".write(toFile: configPath, atomically: true, encoding: .utf8)
+        let model = try Self.makeModel(list: .success(Data(Self.listedA.utf8)), configPath: configPath)
+        await model.reload()
+        XCTAssertFalse(model.switchesKnown)
+        XCTAssertFalse(model.connectorsOn)
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+        XCTAssertNotNil(model.readError)
     }
 
     /// The copy is the registry's at each read: a replaced registry changes

@@ -23,10 +23,11 @@ struct AssistantConnectorsSection: View {
                     .foregroundStyle(.secondary)
             }
             Toggle("Connectors", isOn: Binding(
-                get: { !lockedOff && model.switches.connectors },
+                get: { !lockedOff && model.connectorsOn },
                 set: { on in Task { await model.setAllEnabled(on) } }
             ))
-            .disabled(model.isWriting)
+            // Locked until the saved values are known (`switchesKnown`).
+            .disabled(model.isWriting || !model.switchesKnown)
             .managedByOrganization(lockedOff)
             if model.file == nil, model.readError == nil {
                 Text(copy.empty)
@@ -69,7 +70,7 @@ struct AssistantConnectorsSection: View {
                     set: { on in Task { await model.setEnabled(name: server.name, on) } }
                 ))
                 .labelsHidden()
-                .disabled(lockedOff || model.isWriting || !model.switches.connectors)
+                .disabled(lockedOff || model.isWriting || !model.connectorsOn)
             }
             let tools = AssistantConnectorsModel.toolsText(server.tools)
             if !tools.isEmpty {

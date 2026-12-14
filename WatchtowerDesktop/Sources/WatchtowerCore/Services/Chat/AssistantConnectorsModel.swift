@@ -15,6 +15,10 @@ package final class AssistantConnectorsModel {
     /// The last list read; nil when there is none yet or it could not be read.
     package private(set) var file: AssistantConnectorsList?
     package private(set) var switches: AssistantConnectorSwitches
+    /// Whether `switches` holds the saved values: false until config.yaml
+    /// was read once. Until then nothing shows on and the switches are
+    /// locked, so a config that turned the connectors off never shows them on.
+    package private(set) var switchesKnown = false
     package private(set) var isWriting = false
     /// Why the list or the switches could not be read; reset by each read.
     package private(set) var readError: String?
@@ -35,6 +39,8 @@ package final class AssistantConnectorsModel {
     @ObservationIgnored private let configPath: String
     /// Finds the CLI; called off the main actor, as is the run.
     @ObservationIgnored private let makeRunner: @Sendable () -> (any CLIRunnerProtocol)?
+    /// Reads and parses config.yaml; called off the main actor.
+    @ObservationIgnored private let readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
     /// Writes run one after another, each from the state the previous one left.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
 
@@ -46,13 +52,16 @@ package final class AssistantConnectorsModel {
         copy: @escaping () -> AssistantConnectorsCopy? = { AssistantConnectorsCopy.current() },
         dbPath: @escaping () -> String?,
         configPath: String = Constants.configPath,
-        makeRunner: @escaping @Sendable () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() }
+        makeRunner: @escaping @Sendable () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() },
+        readSwitches: @escaping @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
+            = { try AssistantConnectorSwitches.read(configPath: $0, copy: $1) }
     ) {
         self.copySource = copy
         self.switches = AssistantConnectorSwitches(serverPrefix: copy()?.serverPrefix ?? "")
         self.dbPath = dbPath
         self.configPath = configPath
         self.makeRunner = makeRunner
+        self.readSwitches = readSwitches
     }
 
     /// The section's text and the switches' keys: the current registry row's
@@ -67,18 +76,31 @@ package final class AssistantConnectorsModel {
         ["chat", "connectors", "--json"] + (dbPath().map { ["--db-path", $0] } ?? [])
     }
 
-    /// Whether the owner's own switch for this connector is on.
-    package func isEnabled(_ name: String) -> Bool { !switches.isDisabled(name) }
+    /// Whether the master switch is on as saved; false while not known.
+    package var connectorsOn: Bool { switchesKnown && switches.connectors }
+
+    /// Whether the owner's own switch for this connector is on as saved;
+    /// false while not known.
+    package func isEnabled(_ name: String) -> Bool { switchesKnown && !switches.isDisabled(name) }
 
     /// Whether the next chat turn gets this connector: both switches on.
-    package func isActive(_ name: String) -> Bool { switches.connectors && isEnabled(name) }
+    package func isActive(_ name: String) -> Bool { connectorsOn && isEnabled(name) }
 
-    /// Re-reads the list and the switches under the registry's copy of now.
-    /// A failed read keeps what was shown and reports it; a cancelled one
-    /// (the section left the screen) changes nothing.
+    /// Re-reads the switches, then the list, under the registry's copy of
+    /// now, both off the main actor. The switches don't wait for the CLI, and
+    /// a failure of one never holds back the other. A failed read keeps what
+    /// was shown and reports it; a cancelled one (the section left the
+    /// screen) changes nothing more.
     package func reload() async {
         guard let copy else { return }
         var errors: [String] = []
+        do {
+            switches = try await Self.read(configPath, copy, readSwitches)
+            switchesKnown = true
+        } catch {
+            errors.append("\(copy.switchesError): \(error.localizedDescription)")
+        }
+        if Task.isCancelled { return }
         do {
             file = try AssistantConnectorsList.decode(
                 await Self.run(listArgs(), timeout: Self.readTimeout, makeRunner: makeRunner))
@@ -86,11 +108,6 @@ package final class AssistantConnectorsModel {
             return
         } catch {
             errors.append("\(copy.listError): \(error.localizedDescription)")
-        }
-        do {
-            switches = try AssistantConnectorSwitches.read(configPath: configPath, copy: copy)
-        } catch {
-            errors.append("\(copy.switchesError): \(error.localizedDescription)")
         }
         let error = errors.isEmpty ? nil : errors.joined(separator: "\n")
         // The section re-reads every few seconds: log a failure once, not per read.
@@ -101,10 +118,11 @@ package final class AssistantConnectorsModel {
     /// `<configKey>.connectors`: every connector on or off at once.
     package func setAllEnabled(_ on: Bool) async {
         await serialized {
-            guard let copy = self.copy, var current = self.currentSwitches(copy),
+            guard let copy = self.copy, var current = await self.currentSwitches(copy),
                   await self.write(key: "\(copy.configKey).connectors", value: on ? "true" : "false") else { return }
             current.connectors = on
             self.switches = current
+            self.switchesKnown = true
         }
     }
 
@@ -118,12 +136,13 @@ package final class AssistantConnectorsModel {
                 self.writeError = "\"\(name)\" has a comma in its name, so it can't be switched here."
                 return
             }
-            guard let copy = self.copy, var current = self.currentSwitches(copy) else { return }
+            guard let copy = self.copy, var current = await self.currentSwitches(copy) else { return }
             let disabled = current.disabling(name, !on)
             guard await self.write(key: "\(copy.configKey).disabled_connectors",
                                    value: disabled.joined(separator: ",")) else { return }
             current.disabled = disabled
             self.switches = current
+            self.switchesKnown = true
         }
     }
 
@@ -141,9 +160,9 @@ package final class AssistantConnectorsModel {
 
     /// The switches on disk now, for a read-modify-write; nil (and the
     /// error shown) when they can't be read.
-    private func currentSwitches(_ copy: AssistantConnectorsCopy) -> AssistantConnectorSwitches? {
+    private func currentSwitches(_ copy: AssistantConnectorsCopy) async -> AssistantConnectorSwitches? {
         do {
-            return try AssistantConnectorSwitches.read(configPath: configPath, copy: copy)
+            return try await Self.read(configPath, copy, readSwitches)
         } catch {
             writeError = Self.logged("The switch was not saved: couldn't read config.yaml: \(error.localizedDescription)")
             return nil
@@ -163,6 +182,15 @@ package final class AssistantConnectorsModel {
         writeError = nil
         onSwitched?()
         return true
+    }
+
+    /// Reads (and parses) config.yaml off the main actor.
+    nonisolated private static func read(
+        _ path: String,
+        _ copy: AssistantConnectorsCopy,
+        _ readSwitches: @Sendable (String, AssistantConnectorsCopy) throws -> AssistantConnectorSwitches
+    ) async throws -> AssistantConnectorSwitches {
+        try readSwitches(path, copy)
     }
 
     /// Finds the CLI and runs `watchtower <args>`, both off the main actor.
