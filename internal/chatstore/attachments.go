@@ -368,6 +368,12 @@ func saveAttachment(ctx context.Context, d *db.DB, root string, o attachmentOwne
 				_ = os.Remove(path)
 			}
 			if errors.Is(err, o.gone) {
+				// The owner's delete may have removed its folder before this
+				// write made it again: the empty folder goes too (one with
+				// another file in it is refused and stays).
+				if fresh {
+					_ = os.Remove(filepath.Dir(path))
+				}
 				return 0, err
 			}
 			return 0, fmt.Errorf("saving a chat attachment: %w", err)

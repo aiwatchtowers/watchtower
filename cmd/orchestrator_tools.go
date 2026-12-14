@@ -46,6 +46,9 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			},
 		},
 		WakeLearner: func() { watchmanLearnerWake(quiet, cfg) },
+		// A goal undo's cleared chats: their file folders go after its commit
+		// (#3014 F1).
+		ChatsGone: func(ids []int64) { removeChatFolders(cfg, ids, os.Stderr) },
 		Run: func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
 			// The dial-only list first: a read never starts a session host.
 			live, err := sessioncleanup.LiveRows(portOf().Runs(ctx))

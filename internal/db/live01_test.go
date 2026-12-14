@@ -248,6 +248,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
 	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
+	"db/targets.go:DeleteTargetChats":                     "ids of the target's Watchman chats its delete takes, no text read",
 	// The orchestrator chat's retention and its workbench delete/merge (#2731): deletes and
 	// existence checks on conversation rows, no text read.
 	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",
@@ -270,6 +271,7 @@ var displayOnlyReadersAt = map[string]string{
 	"orchestrator/commands.go:confirm":               "orchestrator.confirm: an existence count of the action's conversation; no text",
 	"hub/slices/sources/orchestrator.go:Read":        "the orchestrator_chat timer's signature: the orchestrator conversations' ids, no text",
 	"watchmangoal/goal.go:ClearTx":                   "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
+	"watchmangoal/goal.go:deleteGoalChatsTx":         "deletes a cleared goal's chats and reads their ids (RETURNING id); no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

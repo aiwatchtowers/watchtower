@@ -122,10 +122,7 @@ func TestSaveAttachment_DedupesPerConversationAndWrites0600(t *testing.T) {
 	_, err = SaveAttachment(ctx, d, root, 9999, "x.txt", kind, []byte("other"), 4)
 	require.ErrorIs(t, err, ErrConversationGone)
 	_, statErr := os.Stat(filepath.Join(root, "conversations", "9999"))
-	if statErr == nil {
-		entries, _ := os.ReadDir(filepath.Join(root, "conversations", "9999"))
-		assert.Empty(t, entries, "the file of a refused row is removed")
-	}
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the file of a refused row and the folder it made are removed")
 
 	require.NoError(t, RemoveConversationFiles(root, a))
 	_, err = os.Stat(filepath.Dir(path(id3)))

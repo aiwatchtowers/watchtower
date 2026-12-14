@@ -604,18 +604,54 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 
 // DeleteTarget removes a target by ID.
 func (db *DB) DeleteTarget(id int) error {
-	var parentID sql.NullInt64
-	_ = db.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
+	_, err := db.DeleteTargetChats(id)
+	return err
+}
 
-	_, err := db.Exec(`DELETE FROM targets WHERE id = ?`, id)
+// DeleteTargetChats is DeleteTarget answering the target's Watchman chats
+// the delete took (trigger targets_watchman_chat_ad), read in the delete's
+// transaction so a chat opened meanwhile is named too: the caller removes
+// their file folders after the commit (#3014 F2).
+func (db *DB) DeleteTargetChats(id int) (chats []int64, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		// The parent is read in the delete's transaction: a reparent
+		// committed meanwhile cannot make the rollup walk the old parent.
+		var parentID sql.NullInt64
+		_ = tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
+		rows, err := tx.Query(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
+			WatchmanGoalContextType, id)
+		if err != nil {
+			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var c int64
+			if err := rows.Scan(&c); err != nil {
+				return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
+			}
+			chats = append(chats, c)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM targets WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("deleting target %d: %w", id, err)
+		}
+		// A failed rollup never undoes the delete (as before #3014).
+		if parentID.Valid {
+			if err := recomputeParentProgressOn(tx, parentID.Int64); err != nil {
+				log.Printf("db: recomputing the parent's progress after deleting target %d failed: %v", id, err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("deleting target %d: %w", id, err)
+		return nil, err
 	}
-
-	if parentID.Valid {
-		_ = db.RecomputeParentProgress(parentID.Int64)
-	}
-	return nil
+	return chats, nil
 }
 
 // GetTargetCounts returns (active, overdue) target counts.

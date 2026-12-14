@@ -557,6 +557,9 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	if werr := chat.RemoveFreeChatWorkDirs(database, chats); werr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's chat folders failed: %v (the workbench is deleted anyway)\n", werr)
 	}
+	// Their attached files go too: the console chat and the goal chats of
+	// its targets among them (#3014 F3).
+	removeChatFolders(cfg, chats, cmd.ErrOrStderr())
 	// The rows are gone; the target images' stored copies go next (PROJ-02).
 	// A failure leaves only files no row names — reported, never undoing the
 	// delete.

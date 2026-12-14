@@ -1217,7 +1217,8 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		Act:              act,
 		// The registry inbox.act decides with: it has the orchestrator's
 		// write tools (buildDeliveringRegistry).
-		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh},
+		// A console Clear's sent files go after its commit (#3014 F4).
+		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh, FilesGone: chatstore.RemoveUnreferenced},
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
