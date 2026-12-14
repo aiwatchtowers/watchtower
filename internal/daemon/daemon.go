@@ -137,6 +137,7 @@ type Daemon struct {
 	watchmanTwinOn      atomic.Bool                                    // the twin worker's loop runs (WatchmanTwinRunning)
 	watchmanTwinCycle   chan struct{}                                  // each cycle's nudge to the twin worker (nudgeWatchmanTwin)
 	watchmanJudge       func(ctx context.Context, now time.Time) error // nil = the goal judge is not wired (SetWatchmanJudge)
+	watchmanCheckin     *CheckinDeps                                   // nil = the goal check-in is not wired (SetWatchmanCheckin)
 	watchmanRelWake     chan struct{}                                  // the relevance pass's wake (wakeWatchmanRelevance)
 	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
 	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)
@@ -658,6 +659,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// The goal judge, stopped (a run in hand put back) before the twin.
 	stopJudge := d.startWatchmanJudge(ctx)
 	defer stopJudge()
+	// The goal check-in beside it: stopped (a run in hand put back, its
+	// lease holding the slot) before the judge.
+	stopCheckin := d.startWatchmanCheckin(ctx)
+	defer stopCheckin()
 	// The learner, woken with the twin: stopped (its pass ended) before the
 	// twin, which it nudges when a workbench is learned.
 	stopLearner := d.startWatchmanLearner(ctx)
