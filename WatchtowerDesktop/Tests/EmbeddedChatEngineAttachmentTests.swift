@@ -137,18 +137,64 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         XCTAssertNil(EmbeddedChatComposer.status(of: engine))
     }
 
-    /// Files alone are no message in the Watchman chat (the engine sends the owner's words): Send needs text.
+    /// A Watchman chat sends a message of files only (#3014 B1): Send goes with files and no text; a surface whose
+    /// spec keeps `filesNeedText` still needs text beside the files, in the composer and in the engine.
     func testSendNeedsTextBesideTheFiles() async throws {
-        let engine = makeEngine()
-        await attachTwo()
-        func sendDisabled() throws -> Bool {
+        func sendDisabled(_ engine: EmbeddedChatEngine) throws -> Bool {
             let view = EmbeddedChatComposer(engine: engine, placeholder: "Ask")
             let send = try view.inspect().find(ViewType.Button.self) { try $0.accessibilityLabel().string() == "Send" }
             return try send.isDisabled()
         }
-        XCTAssertTrue(try sendDisabled(), "files without text")
-        engine.draft = "look at these"
-        XCTAssertFalse(try sendDisabled(), "files with text")
+        let watchman = makeEngine()
+        XCTAssertTrue(try sendDisabled(watchman), "no files, no text")
+        await attachTwo()
+        XCTAssertFalse(try sendDisabled(watchman), "the Watchman chat: files without text")
+
+        let base = WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {}
+        let needsText = EmbeddedChatEngine(
+            spec: ChatSurfaceSpec(key: base.key, persistence: base.persistence, toolAccess: .draftOnly,
+                                  ownerInstructions: false, systemPrompt: { "" }, historyInPrompt: false,
+                                  compose: base.compose, emptyHint: "", attachments: true),
+            store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
+            aiService: ai, gate: EmbeddedStreamGate(limit: 3))
+        needsText.attachmentTray = tray
+        XCTAssertTrue(try sendDisabled(needsText), "files without text")
+        XCTAssertFalse(needsText.send("  "), "the engine refuses it too")
+        XCTAssertTrue(ai.calls.isEmpty)
+        needsText.draft = "look at these"
+        XCTAssertFalse(try sendDisabled(needsText), "files with text")
+    }
+
+    /// A message of files only goes as an owner turn with empty text and the files' ids on argv (CHAT-04: ids only).
+    func testFilesWithoutTextAreSent() async throws {
+        let engine = makeEngine()
+        XCTAssertFalse(engine.send("   "), "no files, no text: nothing to send")
+        await attachTwo()
+        engine.draft = "  \n"
+        XCTAssertTrue(engine.sendDraft())
+        await engine.started()
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(persist.ownerText, "")
+        XCTAssertEqual(persist.attachmentIDs, [31, 32])
+        let argv = WatchtowerAIService.persistArgs(persist)
+        XCTAssertEqual(Array(argv.suffix(4)), ["--attachment", "31", "--attachment", "32"])
+        XCTAssertTrue(tray.attachments.isEmpty, "the owner message holds the files now")
+        XCTAssertEqual(engine.draft, "")
+        ai.finish()
+        await engine.finished()
+    }
+
+    /// A refused message of files only gives back no stray text: the draft stays as it was.
+    func testRefusedFilesOnlySendLeavesTheDraftEmpty() async throws {
+        let engine = makeEngine()
+        await attachTwo()
+        ai.persistStartSessionError = ChatSessionError(
+            turnID: nil, code: .attachmentUnsupported, message: "This model can't see images.", retryable: false,
+            reason: nil)
+        XCTAssertTrue(engine.send(""))
+        await engine.finished()
+        XCTAssertEqual(engine.draft, "")
+        XCTAssertEqual(tray.attachments.map(\.id), [31, 32])
     }
 
     /// Any other refusal (a provider that cannot take the file): the text comes back and the pills stay.
@@ -186,7 +232,7 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         await engine.finished()
     }
 
-    /// Only the Watchman chat takes files: every other embedded chat gets no tray, so its composer draws no paperclip.
+    /// Only the Watchman chats take files: every other embedded chat gets no tray, so its composer draws no paperclip.
     func testASurfaceWithoutAttachmentsHasNoPaperclip() throws {
         let factory = EmbeddedChatEngineFactory()
         factory.chatWrites = .fake(pool)

@@ -357,8 +357,8 @@ struct EmbeddedChatComposer: View {
                     dictationTargetID: dictationTargetID,
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
-                    // The engine's turn is the owner's words: files alone are no message here (#3001).
-                    filesNeedText: true,
+                    // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
+                    filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).
                     sendBlocked: tray?.isBusy ?? false,

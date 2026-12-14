@@ -313,13 +313,17 @@ package final class EmbeddedChatEngine {
         return true
     }
 
-    /// An owner turn. Ignored while a turn is busy.
+    /// An owner turn. Ignored while a turn is busy. Blank text goes only with
+    /// files, on a surface that sends a message of files only
+    /// (`ChatSurfaceSpec.filesNeedText` false, #3014 B1): its owner row is
+    /// stored with empty text, as the main chat stores one.
     @discardableResult
     package func send(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filesOnly = !spec.filesNeedText && !(attachmentTray?.sendableIDs.isEmpty ?? true)
         // A file still attaching or being removed would be missed or sent
         // discarded: the send waits for the tray.
-        guard !trimmed.isEmpty, !isBusy, attachmentTray?.isBusy != true, historyLoaded(),
+        guard !trimmed.isEmpty || filesOnly, !isBusy, attachmentTray?.isBusy != true, historyLoaded(),
               spec.willSend(trimmed) else { return false }
         let previous = messages.last { $0.message.isUser }?.message.createdDate
         var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
@@ -375,7 +379,7 @@ package final class EmbeddedChatEngine {
 
     package func cancelQueued() {
         guard let request = withdrawQueued() else { return }
-        if let text = request.ownerText {
+        if let text = request.ownerText, !text.isEmpty {
             draft = draft.isEmpty ? text : "\(text)\n\(draft)"
         }
         draftMirror?.clear(for: spec.key)
@@ -683,7 +687,8 @@ package final class EmbeddedChatEngine {
             // (ahead of anything typed meanwhile), its follow-ups back to the queue.
             gate.release(request.slot)
             if let text = request.ownerText {
-                draft = draft.isEmpty ? text : "\(text)\n\(draft)"
+                // A message of files only gives back no text (its files stay in the tray).
+                if !text.isEmpty { draft = draft.isEmpty ? text : "\(text)\n\(draft)" }
                 draftMirror?.clear(for: spec.key)  // back in the composer: an ordinary draft
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)

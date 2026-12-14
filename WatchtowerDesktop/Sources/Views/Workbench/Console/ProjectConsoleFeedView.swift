@@ -1,4 +1,6 @@
 import AppKit
+import ChatUI
+import ChatWire
 import DesignKit
 import SwiftUI
 import WatchtowerCore
@@ -164,7 +166,7 @@ struct OrchestratorEntryView: View {
 
     var body: some View {
         if let message = entry.message {
-            OrchestratorMessageView(message: message, note: model.note(message))
+            OrchestratorMessageView(message: message, note: model.note(message), attachments: entry.attachments)
         } else if let action = entry.action {
             OrchestratorActionView(model: model, action: action)
         } else if let group = model.group(entry) {
@@ -179,11 +181,13 @@ struct OrchestratorEntryView: View {
 
 // MARK: - Messages
 
-/// The owner's words on the right in an accent bubble; Watchman's on the left.
+/// The owner's words on the right in an accent bubble, the files they sent above it; Watchman's on the left.
 struct OrchestratorMessageView: View {
     let message: OrchestratorMessageEntry
     /// The line under a failed or cut-off reply (`OrchestratorFeedViewModel.note`).
     var note: String?
+    /// The owner message's files (#3014 A5); a message of files only has no bubble.
+    var attachments: [ChatFeed.Attachment] = []
 
     var body: some View {
         let owner = message.role == "user"
@@ -192,14 +196,20 @@ struct OrchestratorMessageView: View {
             // The owner's bubble: right-aligned, at most 70% of the feed's width.
             HStack(spacing: 0) {
                 Spacer(minLength: Spacing.hero)
-                text
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, Spacing.medium)
-                    .padding(.vertical, Spacing.regular)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-                    .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in
-                        Self.bubbleWidth(width)
+                VStack(alignment: .trailing, spacing: Spacing.small) {
+                    ForEach(attachments) { AttachmentPartView(attachment: $0) }
+                    if !message.text.isEmpty {
+                        text
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, Spacing.medium)
+                            .padding(.vertical, Spacing.regular)
+                            .background(Color.accentColor,
+                                        in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
                     }
+                }
+                .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in
+                    Self.bubbleWidth(width)
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: Spacing.small) {

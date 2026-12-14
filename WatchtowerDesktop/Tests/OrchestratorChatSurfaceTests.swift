@@ -1,8 +1,11 @@
+import ChatUI
+import ChatWire
 import SwiftUI
 import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// The console chat's surface (#2731 §6.1): Go composes the turn, the Mac
@@ -19,6 +22,32 @@ final class OrchestratorChatSurfaceTests: XCTestCase {
         XCTAssertEqual(spec.runOptions().purpose, "orchestrator.chat")
         XCTAssertTrue(LLMPurposeNames.knownPurposes.contains("orchestrator.chat"))
         XCTAssertTrue(LLMPurposeNames.knownPurposes.contains("orchestrator.now"))
+    }
+
+    /// The console takes files like the goal chat (#3014 A5) and sends a message of files only (B1).
+    func testTakesFiles() {
+        let spec = OrchestratorChatSurface.spec(workbenchID: 7, conversationID: 5)
+        XCTAssertTrue(spec.attachments)
+        XCTAssertFalse(spec.filesNeedText)
+        let goal = WatchmanChatSurface.spec(target: 1, conversationID: 5, tools: false) {}
+        XCTAssertFalse(goal.filesNeedText)
+    }
+
+    /// The console draws an owner message's files; a message of files only has no empty bubble.
+    func testMessageDrawsItsFiles() throws {
+        let files = [ChatFeed.Attachment(id: 1, name: "plan.png", mime: "image/png", size: 2048),
+                     ChatFeed.Attachment(id: 2, name: "notes.md", mime: "text/markdown", size: 12)]
+        let filesOnly = OrchestratorMessageView(
+            message: OrchestratorMessageEntry(messageID: 9, role: "user", text: "", status: "complete", turnID: "t"),
+            attachments: files)
+        XCTAssertEqual(try filesOnly.inspect().findAll(AttachmentPartView.self).count, 2)
+        XCTAssertTrue(try filesOnly.inspect().findAll(ViewType.Text.self).allSatisfy { try !$0.string().isEmpty },
+                      "no empty bubble")
+        let withText = OrchestratorMessageView(
+            message: OrchestratorMessageEntry(messageID: 9, role: "user", text: "look", status: "complete", turnID: "t"),
+            attachments: files)
+        XCTAssertNoThrow(try withText.inspect().find(text: "look"))
+        XCTAssertEqual(try withText.inspect().findAll(AttachmentPartView.self).count, 2)
     }
 
     /// The console's composer marks its engine shown: the center's idle sweep
