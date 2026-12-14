@@ -31,9 +31,37 @@ type Presentation struct {
 	// its neutral class (ToolClassConnectorCall, …). The stored name is
 	// data and never changes; readers key on the class.
 	ToolClasses map[string]string `json:"tool_classes,omitempty"`
+	// Connectors is the Desktop's assistant-connectors section: set exactly
+	// when Caps declare AssistantConnectors.
+	Connectors *ConnectorsCopy `json:"connectors,omitempty"`
 	// Setup is the Desktop's onboarding data beyond Setup's install and
 	// sign-in: the zero value for a module without a session.
 	Setup SetupCopy `json:"-"`
+}
+
+// ConnectorsCopy is the Desktop's Settings section for the owner's
+// assistant connectors: its text, and where the owner's switches live.
+type ConnectorsCopy struct {
+	// Title heads the section; Footer explains it.
+	Title  string `json:"title"`
+	Footer string `json:"footer"`
+	// Empty: no connector listed yet. Off: the list says the tools are off
+	// and gives no reason.
+	Empty string `json:"empty"`
+	Off   string `json:"off"`
+	// ConnectLabel and ConnectURL: the link beside a connector that is not
+	// connected.
+	ConnectLabel string `json:"connect_label"`
+	ConnectURL   string `json:"connect_url"`
+	// ListError and SwitchesError lead the line when the list or the
+	// switches cannot be read.
+	ListError     string `json:"list_error"`
+	SwitchesError string `json:"switches_error"`
+	// ConfigKey is the config section of the switches (its "connectors"
+	// and "disabled_connectors" keys); ServerPrefix is the prefix a
+	// connector's server name carries before its display name.
+	ConfigKey    string `json:"config_key"`
+	ServerPrefix string `json:"server_prefix"`
 }
 
 // SetupCopy is how the Desktop's onboarding checks and updates the CLI.

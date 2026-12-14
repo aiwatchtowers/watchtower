@@ -64,6 +64,27 @@ func TestStaticRowsFromModules(t *testing.T) {
 	}
 }
 
+// A row with assistant connectors carries the Settings section's copy and
+// the config key and server prefix the Desktop's switches use; a row
+// without them carries none (plan Task 10: Swift names no harness).
+func TestStaticRowsCarryConnectorsData(t *testing.T) {
+	for _, r := range Static().Harnesses {
+		if !r.Caps.AssistantConnectors {
+			assert.Nil(t, r.Connectors, r.ID)
+			continue
+		}
+		c := r.Connectors
+		if !assert.NotNil(t, c, r.ID) {
+			continue
+		}
+		for name, v := range map[string]string{"title": c.Title, "footer": c.Footer, "empty": c.Empty, "off": c.Off,
+			"connect_label": c.ConnectLabel, "connect_url": c.ConnectURL, "list_error": c.ListError,
+			"switches_error": c.SwitchesError, "config_key": c.ConfigKey, "server_prefix": c.ServerPrefix} {
+			assert.NotEmpty(t, v, "%s %s", r.ID, name)
+		}
+	}
+}
+
 // Every session row carries what the Desktop's setup, composer and launch
 // read from it (plan Task 10: Swift names no harness), and a row with plan
 // usage carries its panel's storage and messages.

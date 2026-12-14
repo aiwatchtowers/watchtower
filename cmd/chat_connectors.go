@@ -26,13 +26,13 @@ var chatConnectorsCmd = &cobra.Command{
 	Long: `Prints the connectors the main chat's harness reaches on the owner's account
 (the harness whose caps carry assistant_connectors), as the chat last saw
 them. Reads the connector file beside the database; opens no database and
-starts no chat. No file yet, or no such harness: available is false and the
-list is empty.
+starts no chat. No file yet, or no such harness: listed and available are
+false and the list is empty.
 
 --json is the only output (the flag is accepted for symmetry with the other
 data commands):
 
-  {"agent": "<harness id or empty>", "updated_at": "...", "available": true,
+  {"agent": "<harness id or empty>", "listed": true, "updated_at": "...", "available": true,
    "unavailable_reason": "", "servers": [{"name", "status", "tools": [...]}]}`,
 	Args: cobra.NoArgs,
 	RunE: runChatConnectors,
@@ -46,7 +46,9 @@ func init() {
 
 // chatConnectorsJSON is the sidecar's document plus the harness that owns it.
 type chatConnectorsJSON struct {
-	Agent             string                `json:"agent"`
+	Agent string `json:"agent"`
+	// Listed: the chat has written the list (false: no connector file yet).
+	Listed            bool                  `json:"listed"`
 	UpdatedAt         time.Time             `json:"updated_at"`
 	Available         bool                  `json:"available"`
 	UnavailableReason string                `json:"unavailable_reason"`
@@ -102,6 +104,8 @@ func runChatConnectors(cmd *cobra.Command, _ []string) error {
 }
 
 func fillChatConnectors(out *chatConnectorsJSON, s chat.ConnectorSnapshot) {
+	// The chat stamps every list it writes: a zero time is no file.
+	out.Listed = !s.UpdatedAt.IsZero()
 	out.UpdatedAt, out.Available, out.UnavailableReason = s.UpdatedAt.UTC(), s.Available, s.UnavailableReason
 	for _, srv := range s.Servers {
 		row := chatConnectorServer{Name: chat.ConnectorDisplayName(srv.Name), Status: srv.Status, Tools: []chatConnectorTool{}}

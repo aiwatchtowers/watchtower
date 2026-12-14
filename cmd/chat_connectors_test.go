@@ -37,7 +37,7 @@ func runChatConnectorsFor(t *testing.T, dbPath string) chatConnectorsJSON {
 func TestChatConnectorsJSON(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "watchtower.db")
 	got := runChatConnectorsFor(t, dbPath)
-	if got.Agent != "claude" || got.Available || len(got.Servers) != 0 {
+	if got.Agent != "claude" || got.Listed || got.Available || len(got.Servers) != 0 {
 		t.Fatalf("no file: %+v", got)
 	}
 	ro := true
@@ -48,11 +48,36 @@ func TestChatConnectorsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = runChatConnectorsFor(t, dbPath)
-	if !got.Available || len(got.Servers) != 1 || got.Servers[0].Name != "Acme Docs" ||
+	if !got.Listed || !got.Available || len(got.Servers) != 1 || got.Servers[0].Name != "Acme Docs" ||
 		got.Servers[0].Status != chat.ConnectorConnected || len(got.Servers[0].Tools) != 1 ||
 		got.Servers[0].Tools[0].ReadOnly == nil || !*got.Servers[0].Tools[0].ReadOnly {
 		t.Fatalf("with file: %+v", got)
 	}
+}
+
+// TestChatConnectorsJSONGolden: the Go connector-file fixture as `chat
+// connectors --json` prints it — the document the Desktop's
+// AssistantConnectorsListTests decode (cmd/testdata/chat_connectors.json,
+// rewritten with -update).
+func TestChatConnectorsJSONGolden(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "watchtower.db")
+	fixture, err := os.ReadFile(filepath.Join("..", "internal", "chat", "testdata", "claude_ai_connectors.json"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(connectorsFilePath(dbPath), fixture, 0o600))
+	old := chatConnectorsFlagDBPath
+	chatConnectorsFlagDBPath = dbPath
+	t.Cleanup(func() { chatConnectorsFlagDBPath = old })
+	var buf bytes.Buffer
+	chatConnectorsCmd.SetOut(&buf)
+	t.Cleanup(func() { chatConnectorsCmd.SetOut(nil) })
+	require.NoError(t, runChatConnectors(chatConnectorsCmd, nil))
+	golden := filepath.Join("testdata", "chat_connectors.json")
+	if *updateSessionReportGolden {
+		require.NoError(t, os.WriteFile(golden, buf.Bytes(), 0o644))
+	}
+	want, err := os.ReadFile(golden)
+	require.NoError(t, err)
+	require.Equal(t, string(want), buf.String(), "run go test ./cmd -run TestChatConnectorsJSONGolden -update")
 }
 
 // TestChatConnectors_SkipsRootSchemaFormatPreRun: a read the Desktop makes

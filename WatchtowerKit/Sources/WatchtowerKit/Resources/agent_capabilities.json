@@ -245,6 +245,18 @@
       },
       "tool_classes": {
         "claude_ai_connector_call": "connector_call"
+      },
+      "connectors": {
+        "title": "claude.ai tools",
+        "footer": "The main chat on the Claude provider can use your claude.ai account's connectors. A write through one waits for your approval, except a private Claude Docs doc the chat made itself. Switches apply to new chat turns — a turn already running keeps the tools it started with.",
+        "empty": "No connectors listed yet. They appear once a main chat on the Claude provider has started.",
+        "off": "claude.ai tools are off in the chat.",
+        "connect_label": "Connect on claude.ai",
+        "connect_url": "https://claude.ai/customize/connectors",
+        "list_error": "Couldn't read the claude.ai connector list",
+        "switches_error": "Couldn't read the claude.ai switches",
+        "config_key": "ai.claude_ai",
+        "server_prefix": "claude.ai "
       }
     },
     {
