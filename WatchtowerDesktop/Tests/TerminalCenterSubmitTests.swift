@@ -67,7 +67,7 @@ final class TerminalCenterSubmitTests: XCTestCase {
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: p, sessionID: s.id, payload: Self.questions)
             return (p, s, ask)
         }
-        center.start(seeded.1, fresh: true, codex: CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
+        center.start(seeded.1, fresh: true, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
         return seeded
     }
 

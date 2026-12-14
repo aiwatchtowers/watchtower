@@ -319,14 +319,14 @@ final class LLMTransportGuardTests: XCTestCase {
             .deletingLastPathComponent() // repository root
     }
 
-    /// The session adapters (`SessionAgent`, the twin of Go's
+    /// The session adapter (`SessionAgent`, the twin of Go's
     /// `internal/sessionagent` in the Go guard's `adapterDirs`): the only
     /// place outside the decoders where an agent kind maps to its start
-    /// command, transcript lookup and capability row.
+    /// command, transcript lookup and capability row. The per-agent adapters
+    /// are gone (#2850): `DataSessionAgent` reads the registry row and
+    /// names no agent.
     private static let capabilityFiles: Set<String> = [
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/SessionAgent.swift",
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/ClaudeSessionAgent.swift",
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/CodexSessionAgent.swift"
+        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/SessionAgent.swift"
     ]
 
     nonisolated(unsafe) private static var cachedHits: [String: Int]?

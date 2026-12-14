@@ -18,8 +18,8 @@ final class TerminalLaunchCodexTests: XCTestCase {
     ]
 
     private func args(binary: String = "/Users/example/.nvm/bin/codex", pathPrepend: String = "/Users/example/.nvm/bin")
-        -> CodexLaunchArgs {
-        CodexLaunchArgs(binary: binary, pathPrepend: pathPrepend, args: rawArgs)
+        -> AgentLaunchArgs {
+        AgentLaunchArgs(binary: binary, pathPrepend: pathPrepend, args: rawArgs)
     }
 
     // MARK: - Claude, unchanged
@@ -46,7 +46,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
     /// environment, every value single-quoted for `/bin/sh`.
     func testCodexNewArgvQuotesEveryArg() throws {
         let l = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp", mode: .newAgent(.codex, sessionID: nil, prompt: nil),
-                                    rowID: 9, codex: args())
+                                    rowID: 9, launchArgs: args())
         let quoted = rawArgs.map { "'" + $0.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }.joined(separator: " ")
         let script = #"PATH='/Users/example/.nvm/bin':"$PATH" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND "#
             + #"'/Users/example/.nvm/bin/codex' "# + quoted
@@ -63,9 +63,9 @@ final class TerminalLaunchCodexTests: XCTestCase {
         for mode in [TerminalLaunch.Mode.newAgent(.codex, sessionID: nil, prompt: "It's `x` $y\n-z"),
                      .resumeAgent(.codex, sessionID: codexID)] {
             let l = TerminalLaunch.make(shell: "/opt/homebrew/bin/fish", folder: "/tmp", mode: mode,
-                                        codex: args(binary: "/Users/example/it's/codex", pathPrepend: "/Users/example/it's"))
+                                        launchArgs: args(binary: "/Users/example/it's/codex", pathPrepend: "/Users/example/it's"))
             let command = l.args[2]
-            XCTAssertEqual(command, TerminalLaunch.codexLoginCommand)
+            XCTAssertEqual(command, TerminalLaunch.agentCommandLauncher)
             XCTAssertFalse(command.contains("\\"))
             XCTAssertEqual(command.filter { $0 == "'" }.count, 2)
         }
@@ -75,7 +75,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
     /// `-c` after the subcommand would drop the hooks and the MCP server.
     func testCodexResumeArgv() throws {
         let l = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp", mode: .resumeAgent(.codex, sessionID: codexID),
-                                    rowID: 9, codex: args())
+                                    rowID: 9, launchArgs: args())
         XCTAssertTrue(script(l).hasSuffix(" resume '\(codexID)'"), script(l))
         XCTAssertEqual(try run(.resumeAgent(.codex, sessionID: codexID)).argv, rawArgs + ["resume", codexID],
                        "nothing follows resume <id>")
@@ -87,7 +87,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
     func testCodexPromptViaEnvNotArgv() throws {
         let prompt = "-Work on target #4.\nIt's $(rm -rf ~) `x` \"y\" \\ $HOME '\\''"
         let l = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp", mode: .newAgent(.codex, sessionID: nil, prompt: prompt),
-                                    rowID: 9, codex: args())
+                                    rowID: 9, launchArgs: args())
         XCTAssertFalse(l.args.joined().contains("rm -rf"), "no prompt text in the command")
         XCTAssertFalse(script(l).contains("rm -rf"), "nor in the script")
         XCTAssertTrue(script(l).hasSuffix(#" -- "$WATCHTOWER_FIRST_PROMPT""#))
@@ -104,7 +104,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
     func testCodexLeadingDashPromptGuarded() throws {
         let prompt = "--dangerously-bypass-approvals-and-sandbox"
         let l = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp", mode: .newAgent(.codex, sessionID: nil, prompt: prompt),
-                                    codex: args())
+                                    launchArgs: args())
         XCTAssertEqual(l.environment.last, "WATCHTOWER_FIRST_PROMPT=\(prompt)")
         XCTAssertEqual(try run(.newAgent(.codex, sessionID: nil, prompt: prompt)).argv, rawArgs + ["--", prompt])
     }
@@ -113,7 +113,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
         let launched = try run(.newAgent(.codex, sessionID: nil, prompt: nil), pathPrepend: "/Users/example/it's node/bin")
         XCTAssertEqual(launched.path, "/Users/example/it's node/bin:/usr/bin:/bin")
         let bare = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp", mode: .newAgent(.codex, sessionID: nil, prompt: nil),
-                                       codex: args(pathPrepend: ""))
+                                       launchArgs: args(pathPrepend: ""))
         XCTAssertFalse(script(bare).contains("PATH="), "no prefix, PATH untouched")
         XCTAssertEqual(try run(.newAgent(.codex, sessionID: nil, prompt: nil), pathPrepend: "").path, "/usr/bin:/bin")
     }
@@ -135,7 +135,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
     }
 
     private func script(_ launch: TerminalLaunch) -> String {
-        let prefix = "\(TerminalLaunch.codexCommandEnv)="
+        let prefix = "\(TerminalLaunch.agentCommandEnv)="
         return launch.environment.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } ?? ""
     }
 
@@ -165,9 +165,9 @@ final class TerminalLaunchCodexTests: XCTestCase {
 
     func testLaunchArgsDecode() throws {
         let json = #"{"binary":"/opt/codex","path_prepend":"/opt","args":["-c","a=b"]}"#
-        XCTAssertEqual(try JSONDecoder().decode(CodexLaunchArgs.self, from: Data(json.utf8)),
-                       CodexLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
-        XCTAssertThrowsError(try JSONDecoder().decode(CodexLaunchArgs.self, from: Data(#"{"error":"codex_not_found"}"#.utf8)))
+        XCTAssertEqual(try JSONDecoder().decode(AgentLaunchArgs.self, from: Data(json.utf8)),
+                       AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
+        XCTAssertThrowsError(try JSONDecoder().decode(AgentLaunchArgs.self, from: Data(#"{"error":"codex_not_found"}"#.utf8)))
     }
 
     // MARK: - Running the command
@@ -196,7 +196,7 @@ final class TerminalLaunchCodexTests: XCTestCase {
         try script.write(to: stub, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
         let launch = TerminalLaunch.make(shell: shell, folder: dir.path, mode: mode,
-                                         codex: args(binary: stub.path, pathPrepend: pathPrepend))
+                                         launchArgs: args(binary: stub.path, pathPrepend: pathPrepend))
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.args.filter { $0 != "-l" }  // csh takes -l only alone

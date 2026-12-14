@@ -1,13 +1,37 @@
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
-/// The Swift twin of Go's `sessionagent.Caps`, pinned to the shared
-/// `internal/sessionagent/agent_capabilities.json` (plan Task A5; WatchtowerCore
-/// stays Kit-free, so it mirrors the rows and this test reads Go's fixture).
+/// The Swift twin of Go's `sessionagent.Caps`, decoded from the agent
+/// registry and pinned to Go's generated fixture and to the shared
+/// `internal/sessionagent/agent_capabilities.json` (plan Task A5).
 final class AgentSessionCapsTests: XCTestCase {
     func testTerminalPermissionPromptSupport() {
         XCTAssertTrue(AgentKind.codex.session.reportsTerminalPermissionPrompt)
         XCTAssertFalse(AgentKind.claude.session.reportsTerminalPermissionPrompt)
+        for kind in AgentKind.allCases {
+            let row = AgentFixtures.row(kind.rawValue)
+            XCTAssertEqual(kind.session.reportsTerminalPermissionPrompt, !(row?.permissionPrompt.isEmpty ?? true), kind.rawValue)
+        }
+    }
+
+    /// The decoded registry's caps equal the generated fixture's, key by key.
+    func testDecodedRegistryEqualsTheGeneratedFixture() throws {
+        XCTAssertEqual(AgentKind.allCases.map(\.rawValue), AgentFixtures.sessionKinds)
+        for kind in AgentKind.allCases {
+            let row = try XCTUnwrap(AgentFixtures.row(kind.rawValue), kind.rawValue)
+            let caps = AgentSessionCaps.of(kind)
+            XCTAssertEqual(row.sessionCaps["midturn_input"], caps.midturnInput, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["phone_input"], caps.phoneInput, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["permission_wait"], caps.permissionWait, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["idle_signal"], caps.idleSignal, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["elicitation"], caps.elicitation, kind.rawValue)
+            XCTAssertEqual(row.failureSignal == "pull", caps.rolloutWatch, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["launch_hooks"], caps.launchHooks, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["app_session_id"], caps.appSessionID, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["analytics_context"], caps.analyticsContext, kind.rawValue)
+        }
+        XCTAssertEqual(AgentSessionCaps.of(AgentKind(registryID: "gemini")), .none, "an unknown agent has no caps")
     }
 
     /// Every row the Desktop decides by equals the Go adapters' fixture, and
@@ -67,8 +91,8 @@ final class AgentSessionCapsTests: XCTestCase {
                                    elicitation: false, analyticsContext: true)
         XCTAssertNil(AgentSessionCaps.contextNotMeasuredCaption { _ in all })
     }
-    func testSubscriptionCapabilitiesMatchPublishedContracts() {
-        let legacy = ClaudeSessionAgent().subscriptionUsage
+    func testSubscriptionCapabilitiesMatchPublishedContracts() throws {
+        let legacy = AgentKind.claude.session.subscriptionUsage
         XCTAssertEqual(legacy.title, "Claude")
         XCTAssertEqual(legacy.layout, .compact)
         XCTAssertFalse(legacy.scopedIdentity)
@@ -78,7 +102,7 @@ final class AgentSessionCapsTests: XCTestCase {
         XCTAssertTrue(legacy.sendsNotifications)
         XCTAssertEqual(PlanUsageProvider.claude.subscription.title, legacy.title)
 
-        let scoped = CodexSessionAgent().subscriptionUsage
+        let scoped = AgentKind.codex.session.subscriptionUsage
         XCTAssertEqual(scoped.title, "Codex")
         XCTAssertEqual(scoped.layout, .grouped)
         XCTAssertTrue(scoped.scopedIdentity)
@@ -87,6 +111,19 @@ final class AgentSessionCapsTests: XCTestCase {
         XCTAssertFalse(scoped.suppliesSurfaceBreakdown)
         XCTAssertFalse(scoped.sendsNotifications)
         XCTAssertEqual(PlanUsageProvider.codex.subscription.title, scoped.title)
+
+        for kind in AgentKind.allCases {
+            let row = try XCTUnwrap(AgentFixtures.row(kind.rawValue), kind.rawValue)
+            let usage = kind.session.subscriptionUsage
+            XCTAssertEqual(usage.title, row.planTitle, kind.rawValue)
+            XCTAssertEqual(usage.layout == .grouped ? "grouped" : "compact", row.planLayout, kind.rawValue)
+            XCTAssertEqual(usage.scopedIdentity ? "identity_scoped" : "legacy", row.planStorage, kind.rawValue)
+            XCTAssertEqual(usage.defaultQuotaBucket, row.planDefaultBucket, kind.rawValue)
+            XCTAssertEqual(usage.suppliesSurfaceBreakdown, row.planSurfaceBreakdown, kind.rawValue)
+            XCTAssertEqual(usage.sendsNotifications, row.planNotify, kind.rawValue)
+            XCTAssertEqual(usage.tint, row.tint, kind.rawValue)
+            XCTAssertEqual(usage.icon, row.icon, kind.rawValue)
+        }
     }
 
 }

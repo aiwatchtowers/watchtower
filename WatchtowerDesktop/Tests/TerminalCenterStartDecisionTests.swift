@@ -20,10 +20,10 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     private var rollouts: Set<String> = [] // ids with a rollout under the Codex home
     private var storedFiles: Set<String> = [] // stored rollout paths that are still files
     private var argsCalls: [Int64] = []
-    private var argsResult: Result<CodexLaunchArgs, Error> = .success(TerminalCenterStartDecisionTests.codexArgs)
+    private var argsResult: Result<AgentLaunchArgs, Error> = .success(TerminalCenterStartDecisionTests.codexArgs)
     private var clock = Date(timeIntervalSince1970: 1_000_000)
 
-    nonisolated static let codexArgs = CodexLaunchArgs(
+    nonisolated static let codexArgs = AgentLaunchArgs(
         binary: "/Users/example/bin/codex", pathPrepend: "/Users/example/bin",
         args: ["-c", "check_for_update_on_startup=false"]
     )
@@ -46,7 +46,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         }
         center.shell = { "/bin/zsh" }
         center.transcriptExists = { _ in false }
-        center.codexRolloutExists = { [weak self] id, path, home in
+        center.rolloutExists = { [weak self] id, path, home in
             guard let self else { return false }
             return path.map { self.storedFiles.contains($0) } ?? false || (home != nil && rollouts.contains(id))
         }
@@ -62,7 +62,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     // MARK: - Helpers
 
     private func stubLaunchArgs() {
-        center.codexLaunchArgs = { [weak self] workbenchID in
+        center.agentLaunchArgs = { [weak self] _, workbenchID in
             guard let self else { throw CancellationError() }
             argsCalls.append(workbenchID)
             return try argsResult.get()
@@ -104,9 +104,9 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
     private var launches: [TerminalLaunch] { processes.flatMap(\.launches) }
 
-    /// The `/bin/sh` script of the last Codex launch (`TerminalLaunch.codexCommandEnv`).
+    /// The `/bin/sh` script of the last Codex launch (`TerminalLaunch.agentCommandEnv`).
     private var lastScript: String {
-        let prefix = "\(TerminalLaunch.codexCommandEnv)="
+        let prefix = "\(TerminalLaunch.agentCommandEnv)="
         return launches.last?.environment.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } ?? ""
     }
 
@@ -219,7 +219,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let p = try await workbench()
         let row = try await codexRow(p, id: storedID, transcript: "/Users/example/gone/rollout-x-\(storedID).jsonl")
         var homes: [URL] = []
-        center.codexRolloutExists = { _, _, home in
+        center.rolloutExists = { _, _, home in
             if let home { homes.append(home) }
             return false
         }
@@ -279,7 +279,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     func testCodexRelaunchLooksInTheResolvedHome() async throws {
         let row = try await codexRow(try await workbench(), id: storedID)
         var homes: [String] = []
-        center.codexRolloutExists = { _, _, home in
+        center.rolloutExists = { _, _, home in
             guard let home else { return false }
             homes.append(home.path)
             return true
@@ -297,7 +297,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     func testCodexUnreadableRolloutsKeepTheID() async throws {
         let p = try await workbench()
         let row = try await codexRow(p, id: storedID)
-        center.codexRolloutExists = { _, _, _ in throw CocoaError(.fileReadNoPermission) }
+        center.rolloutExists = { _, _, _ in throw CocoaError(.fileReadNoPermission) }
         let vm = makeVM()
 
         await vm.open(row)
@@ -315,7 +315,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         // Tree walks only (a home given); the title refresh of the session
         // left also looks: count per id.
         var lookups: [String] = []
-        center.codexRolloutExists = { [weak self] id, _, home in
+        center.rolloutExists = { [weak self] id, _, home in
             guard home != nil else { return false }
             lookups.append(id)
             return self?.rollouts.contains(id) ?? false
@@ -390,7 +390,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertEqual(center.states[standalone.id], .unavailable("Codex sessions run in a workbench."))
 
         let row = try await codexRow(try await workbench())
-        center.codexLaunchArgs = nil
+        center.agentLaunchArgs = nil
         let launched4 = await center.launch(row, fresh: true)
         XCTAssertNil(launched4)
         XCTAssertTrue(argsCalls.isEmpty)
@@ -401,7 +401,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     /// starts nothing more.
     func testACloseWhileWaitingStartsNothing() async throws {
         let row = try await codexRow(try await workbench())
-        center.codexLaunchArgs = { [weak self] _ in
+        center.agentLaunchArgs = { [weak self] _, _ in
             await self?.center.close(sessionID: row.id)
             return Self.codexArgs
         }
@@ -411,7 +411,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertNil(center.states[row.id])
 
         var second: TerminalLaunch.Mode?? = .none
-        center.codexLaunchArgs = { [weak self] _ in
+        center.agentLaunchArgs = { [weak self] _, _ in
             second = await self?.center.launch(row, fresh: true)
             return Self.codexArgs
         }
@@ -495,7 +495,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let vm = makeVM()
         await vm.reload()
         vm.selectedWorkbenchID = a
-        center.codexLaunchArgs = { [weak vm] _ in
+        center.agentLaunchArgs = { [weak vm] _, _ in
             vm?.selectedWorkbenchID = b  // the owner leaves mid-launch
             return Self.codexArgs
         }
@@ -525,7 +525,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let json = #"{"binary":"/opt/codex","path_prepend":"/opt","args":["-c","a=b"]}"#
         let runner = FakeCLIRunner(stdout: Data(json.utf8))
         let args = try await WorkbenchCLI(runner: runner).launchArgs(agent: .codex, workbenchID: 7)
-        XCTAssertEqual(args, CodexLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
+        XCTAssertEqual(args, AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
         XCTAssertEqual(runner.invocations, [["workbench", "launch-args", "--agent", "codex", "--workbench", "7", "--json"]])
 
         let missing = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 3, stderr: ""))

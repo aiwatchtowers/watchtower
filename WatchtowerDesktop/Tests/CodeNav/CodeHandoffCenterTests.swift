@@ -630,7 +630,7 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// with Codex the default a new session is Codex's.
     func testHandToSessionListsBothAgents() async throws {
         let (handoff, vm, project) = try await makeHandoffFixture()
-        terminals.codexLaunchArgs = { _ in CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
+        terminals.agentLaunchArgs = { _, _ in AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
         await vm.newSession(projectID: project.id, agent: .claude)
         await vm.newSession(projectID: project.id, agent: .codex)
         let kinds = handoff.choices(workbenchID: project.id).map(\.session.kind)
