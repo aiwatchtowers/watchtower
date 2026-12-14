@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"strconv"
@@ -503,6 +504,31 @@ func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("#%d was not running; started #%d", s, res.SessionID), res.Line)
 }
 
+// TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText: a
+// restart whose worktree hand-over fails (the new session's folder holds a
+// ".git" that is neither a git directory nor a gitdir file) says so in a
+// fixed phrase; the error's path never reaches the phone's line.
+func TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	fx.running(s, 2)
+	bad := filepath.Join(t.TempDir(), "My Project")
+	require.NoError(t, os.MkdirAll(bad, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bad, ".git"), []byte("denied\n"), 0o600))
+	// Only the replacement, inserted after this, lands in that folder.
+	exec(t, fx.d, `CREATE TRIGGER bad_folder AFTER INSERT ON terminal_sessions
+		BEGIN UPDATE terminal_sessions SET folder_path = '`+bad+`' WHERE id = NEW.id; END`)
+	rc, err := fx.call("restart_session", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := resultOf(t, rc)
+	assert.Equal(t, fmt.Sprintf("Restarted session #%d as #%d; its worktree stays with #%d: the worktree could not be handed over",
+		s, res.SessionID, s), res.Line)
+	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
+	assert.NotContains(t, res.Line, "Project")
+}
+
 // TestOrchestratorRestart_InTheAgentsWorktree: the new session starts where
 // the agent works — the worktree Watchtower placed the session in, or the
 // linked worktree the agent moved to — and takes over what the stopped one
@@ -738,10 +764,10 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	assert.Equal(t, next, resultOf(t, rc).SessionID)
 }
 
-// TestOrchestratorAnswer_QueueFailureLineKeepsErrorText: a held line that
+// TestOrchestratorAnswer_QueueFailureLineOmitsErrorText: a held line that
 // cannot be queued says so in a fixed phrase; the error's path never reaches
 // the phone's line.
-func TestOrchestratorAnswer_QueueFailureLineKeepsErrorText(t *testing.T) {
+func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
 	fx := newToolFx(t)
 	s := newSession(t, fx.d, fx.wb, "billing", 0)
 	fx.running(s, 1)

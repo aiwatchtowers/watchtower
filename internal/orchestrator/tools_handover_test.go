@@ -338,6 +338,28 @@ func TestOrchestratorStart_HandOverFailureKeepsSession(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM orchestrator_undo WHERE action_id = ? AND kind = 'hand_over'`, rc.ActionID))
 }
 
+// TestOrchestratorStart_HandOverRefusalKeepsItsLine: a start whose hand-over
+// meets a typed refusal under the write lock (who approves the spec deleted
+// after the check) keeps the session and says the refusal's own line, which
+// tells the owner what to do.
+func TestOrchestratorStart_HandOverRefusalKeepsItsLine(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	fx.fake.beforeWrite = func() error {
+		_, err := fx.d.Exec(`DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = 'review_spec'`, fx.wb)
+		return err
+	}
+	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page",
+		"watchman": map[string]any{"goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := resultOf(t, rc)
+	require.Positive(t, res.SessionID)
+	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: ", res.SessionID)+reviewsRefusal(false).Line, res.Line)
+	assert.False(t, fx.armed(res.SessionID))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM terminal_sessions WHERE id = ?`, res.SessionID))
+}
+
 // TestOrchestratorTakeBack_UndoUntil: a take-back's result says until when
 // it can be undone: its TakenAt plus the kept 38 seconds.
 func TestOrchestratorTakeBack_UndoUntil(t *testing.T) {
