@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/chat/connectorpolicy"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -230,11 +231,13 @@ func (s *registrySink) ProposeConnectorCall(ctx context.Context, c chat.Connecto
 	if err := enc.Encode(connectorCallRecord{Server: c.Server, Tool: c.Tool, Input: c.Input, Reason: c.Reason}); err != nil {
 		return 0, fmt.Errorf("encoding the connector call: %w", err)
 	}
-	names := tools.ConnectorCallTools()
-	if len(names) == 0 {
-		return 0, errors.New("no harness module records connector calls")
+	// The module that reaches assistant connectors owns this gate, so the row
+	// carries its own connector tool, whatever else is registered.
+	tool, err := harness.AssistantConnectorCallTool()
+	if err != nil {
+		return 0, err
 	}
-	return s.proposePending(ctx, names[0], buf.Bytes(), c.TurnID, "connector call")
+	return s.proposePending(ctx, tool, buf.Bytes(), c.TurnID, "connector call")
 }
 
 // ProposeBuiltinCall records a built-in call as a pending session-applied

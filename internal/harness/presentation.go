@@ -2,6 +2,7 @@ package harness
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -146,6 +147,43 @@ func toolClasses(r *registry) map[string]string {
 	}
 	r.mu.Unlock()
 	return out
+}
+
+// AssistantConnectorCallTool is the stored tool name a chat's assistant
+// connector gate records a held call under: the connector_call tool of the
+// one module whose Caps declare AssistantConnectors. No such module, two of
+// them, or a module declaring other than one such tool is an error (two
+// modules would need the chat's own harness to choose).
+func AssistantConnectorCallTool() (string, error) { return assistantConnectorCallTool(global) }
+
+func assistantConnectorCallTool(r *registry) (string, error) {
+	var owner *entry
+	for _, e := range r.entries() {
+		if !e.caps.AssistantConnectors {
+			continue
+		}
+		if owner != nil {
+			return "", fmt.Errorf("harness: %q and %q both reach assistant connectors", owner.h.ID(), e.h.ID())
+		}
+		owner = &e
+	}
+	if owner == nil {
+		return "", errors.New("harness: no module reaches assistant connectors")
+	}
+	p, ok := As[Presenter](owner.h)
+	if !ok {
+		return "", fmt.Errorf("harness: %q declares no connector call tool", owner.h.ID())
+	}
+	var names []string
+	for name, class := range p.Presentation().ToolClasses {
+		if class == ToolClassConnectorCall {
+			names = append(names, name)
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("harness: %q declares %d connector call tools, want 1", owner.h.ID(), len(names))
+	}
+	return names[0], nil
 }
 
 func classOf(r *registry, tool string) string { return toolClasses(r)[tool] }

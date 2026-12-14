@@ -46,3 +46,26 @@ func TestToolClassesBuiltOncePerRegistryState(t *testing.T) {
 		t.Fatalf("Presentation read %d times, want one per registry state (3)", n)
 	}
 }
+
+// The connector call a chat's assistant-connector gate records is the tool
+// the module with assistant connectors declares, never another module's
+// connector name; no such module, or two, is an error.
+func TestAssistantConnectorCallTool(t *testing.T) {
+	var reads atomic.Int32
+	r := &registry{}
+	if _, err := assistantConnectorCallTool(r); err == nil {
+		t.Fatal("no module: want an error")
+	}
+	r.register(fakePresenter{fake: fake{id: "other"}, classes: map[string]string{"other_call": ToolClassConnectorCall}, reads: &reads})
+	r.register(fakePresenter{fake: fake{id: "owner", caps: Caps{AssistantConnectors: true}},
+		classes: map[string]string{"owner_call": ToolClassConnectorCall, "plain": ""}, reads: &reads})
+	got, err := assistantConnectorCallTool(r)
+	if err != nil || got != "owner_call" {
+		t.Fatalf("assistantConnectorCallTool = %q, %v; want owner_call", got, err)
+	}
+	r.register(fakePresenter{fake: fake{id: "second", caps: Caps{AssistantConnectors: true}},
+		classes: map[string]string{"second_call": ToolClassConnectorCall}, reads: &reads})
+	if _, err := assistantConnectorCallTool(r); err == nil {
+		t.Fatal("two modules with assistant connectors: want an error")
+	}
+}
