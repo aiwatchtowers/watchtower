@@ -152,6 +152,17 @@ final class WelcomeTourKeyboardTests: XCTestCase {
         await model.timeout?.value
         XCTAssertEqual(model.phase, .slow)
 
+        // The page's ready is held until the slow screen has been checked.
+        var release: CheckedContinuation<Void, Never>?
+        let held = expectation(description: "the page posted ready")
+        WelcomeTourWebView.Coordinator.readyHold = {
+            await withCheckedContinuation { continuation in
+                release = continuation
+                held.fulfill()
+            }
+        }
+        defer { WelcomeTourWebView.Coordinator.readyHold = nil }
+
         let host = NSHostingView(rootView: WelcomeTourScreen(model: model).environment(AppState.isolated()))
         host.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -159,24 +170,20 @@ final class WelcomeTourKeyboardTests: XCTestCase {
         window.contentView = host
         addTeardownBlock { window.contentView = nil; window.close() }
         host.layoutSubtreeIfNeeded()
-        // Yield, not a nested run loop: the holder's keyboard request and the
-        // page's load run on the main queue.
-        try await Task.sleep(for: .milliseconds(50))
+        await fulfillment(of: [held], timeout: 20) // a cold WebKit start under load
 
         let webView = try XCTUnwrap(Self.first(WKWebView.self, in: host), "the slow page is still in the hierarchy")
         let holder = try XCTUnwrap(Self.first(WelcomeTourKeyboardHolder.HolderView.self, in: host))
-        XCTAssertEqual(model.phase, .slow, "the page answered before the check; the test raced it")
+        XCTAssertEqual(model.phase, .slow)
         XCTAssertTrue(window.firstResponder === holder, "the fallback's holder has the keyboard, not the hidden page")
-        XCTAssertTrue(webView is WelcomeTourPageWebView)
-        XCTAssertEqual((webView as? WelcomeTourPageWebView)?.inert, true, "the hidden page takes no mouse")
+        XCTAssertEqual((webView as? WelcomeTourPageWebView)?.inert, true, "the hidden page takes no mouse or keyboard")
 
-        let deadline = Date().addingTimeInterval(20) // a cold WebKit start under load
+        release?.resume()
+        let deadline = Date().addingTimeInterval(5)
         while model.phase != .ready, Date() < deadline {
-            try await Task.sleep(for: .milliseconds(50))
+            await Task.yield()
         }
         XCTAssertEqual(model.phase, .ready, "a late ready brings the map")
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(Self.first(WKWebView.self, in: host) === webView, "the same page, not a reload")
         XCTAssertEqual((webView as? WelcomeTourPageWebView)?.inert, false)
         let responder = window.firstResponder as? NSView

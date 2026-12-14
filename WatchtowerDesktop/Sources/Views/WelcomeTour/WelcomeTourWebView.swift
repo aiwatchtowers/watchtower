@@ -196,6 +196,22 @@ struct WelcomeTourWebView: NSViewRepresentable {
                 welcomeTourLog.error("Welcome tour posted a message the app does not take")
                 return
             }
+            if case .ready = parsed, let hold = Self.readyHold {
+                Task { @MainActor [weak self] in
+                    await hold()
+                    self?.deliver(parsed)
+                }
+                return
+            }
+            deliver(parsed)
+        }
+
+        /// Test seam, nil in the app: awaited before the page's `ready` is
+        /// acted on, so a test can look at the screen while the page is
+        /// loaded but has not yet answered.
+        static var readyHold: (@MainActor () async -> Void)?
+
+        private func deliver(_ parsed: WelcomeTourMessage) {
             switch parsed {
             case .ready:
                 shown = .explore
