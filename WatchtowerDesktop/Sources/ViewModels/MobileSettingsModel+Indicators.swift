@@ -100,7 +100,42 @@ extension MobileSettingsModel {
         }
     }
 
-    /// A phone's row with its four lines from `hub phones`, each nil when its
+    nonisolated static let notificationsOffLine = HubLine(
+        text: "Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower.", tone: .warning
+    )
+
+    /// The APNs reasons the relay's key or topic causes: every phone gets
+    /// them, so the line says it is not the phone.
+    nonisolated static let relaySetupReasons: Set<String> = [
+        "BadEnvironmentKeyInToken", "InvalidProviderToken", "TopicDisallowed", "BadTopic"
+    ]
+
+    /// "Apple refuses alerts to this iPhone (<reason>) since <time>.", the
+    /// reason as APNs said it; nil for "" (none). A time that does not read
+    /// as RFC 3339 drops the "since …" and keeps the line.
+    nonisolated static func apnsFailureLine(reason: String, at: String) -> HubLine? {
+        guard !reason.isEmpty else { return nil }
+        let since = MobileHubCLI.date(at).map { " since \(failureTime($0))" } ?? ""
+        let relay = relaySetupReasons.contains(reason) || reason.hasPrefix("provider_token_")
+        return HubLine(
+            text: "Apple refuses alerts to this iPhone (\(reason))\(since)."
+                + (relay ? " This is a relay setup problem, not your phone." : ""),
+            tone: .error
+        )
+    }
+
+    /// A refusal's time as the line says it, `d MMM, HH:mm` ("12 Dec, 14:05"):
+    /// the month named in the owner's locale, the clock in their time zone.
+    /// A fixed pattern, as a localized template would add "at" in English.
+    nonisolated static func failureTime(_ date: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "d MMM, HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// A phone's row with its six lines from `hub phones`, each nil when its
     /// key is null (not known). The updates line needs a hub on Relay and
     /// `paying` false (never null); a phone without a subscription shows no
     /// "Last alert: …".
@@ -111,6 +146,8 @@ extension MobileSettingsModel {
         row.undeliveredLine = phone.undelivered.flatMap(undeliveredLine)
         row.mailboxLine = phone.mailboxFull == true ? mailboxLine(name: phone.name) : nil
         row.alertsLine = free ? nil : phone.alerts.flatMap(alertsLine)
+        row.notificationsOffLine = phone.notificationsOff == true ? notificationsOffLine : nil
+        row.apnsFailureLine = phone.apnsFailure.flatMap { apnsFailureLine(reason: $0, at: phone.apnsFailureAt ?? "") }
         return row
     }
 }
@@ -118,6 +155,6 @@ extension MobileSettingsModel {
 extension MobileSettingsModel.PhoneRow {
     /// The row's indicator lines in their order, the unknown and absent ones left out.
     var indicatorLines: [MobileSettingsModel.HubLine] {
-        [mailboxLine, updatesLine, undeliveredLine, alertsLine].compactMap { $0 }
+        [notificationsOffLine, apnsFailureLine, mailboxLine, updatesLine, undeliveredLine, alertsLine].compactMap { $0 }
     }
 }

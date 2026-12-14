@@ -1404,6 +1404,137 @@ final class MobileSettingsModelTests: XCTestCase {
         XCTAssertEqual(rows(model).first?.undeliveredLine?.text, Model.undeliveredLine(1)?.text)
     }
 
+    // MARK: - APNs refusal and notifications off (push failure visible, #2837)
+
+    private let notificationsOff = Model.HubLine(
+        text: "Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower.", tone: .warning
+    )
+
+    /// A subscribed relay phone with the `hub phones` push keys, each a JSON
+    /// literal; "" leaves the key out (an older CLI).
+    private func pushPhone(
+        _ id: String, _ name: String, failure: String = "", failureAt: String = "", off: String = "", alerts: String = #""accepted""#
+    ) -> String {
+        var keys = ""
+        if !failure.isEmpty { keys += #","apns_failure":\#(failure)"# }
+        if !failureAt.isEmpty { keys += #","apns_failure_at":\#(failureAt)"# }
+        if !off.isEmpty { keys += #","notifications_off":\#(off)"# }
+        return MobileHubFixture.phone(id: id, name: name, transport: "relay", indicators: MobileHubFixture.indicators(
+            paying: "true", undelivered: "0", mailboxFull: "false", alerts: alerts
+        ) + keys)
+    }
+
+    private func refusal(_ reason: String, at: Date, relay: Bool = false) -> Model.HubLine {
+        Model.HubLine(
+            text: "Apple refuses alerts to this iPhone (\(reason)) since \(Model.failureTime(at))."
+                + (relay ? " This is a relay setup problem, not your phone." : ""),
+            tone: .error
+        )
+    }
+
+    func testNotificationsOffLine() async {
+        let model = await loaded(connected, pushPhone("AAAA0001", "Phone A", off: "true"),
+                                 pushPhone("BBBB0002", "Phone B", off: "false"))
+        XCTAssertEqual(rows(model).map(\.notificationsOffLine), [notificationsOff, nil])
+        XCTAssertEqual(rows(model).first?.indicatorLines.first, notificationsOff)
+    }
+
+    func testApnsFailureLine() async {
+        let at = t0.addingTimeInterval(-3_600)
+        let model = await loaded(
+            connected,
+            pushPhone("AAAA0001", "Phone A", failure: #""PayloadTooLarge""#, failureAt: "\"\(rfc(at))\""),
+            pushPhone("BBBB0002", "Phone B", failure: #""SomethingNewFromApple""#, failureAt: "\"\(rfc(at))\""),
+            pushPhone("CCCC0003", "Phone C", failure: #""""#, failureAt: #""""#),
+            pushPhone("DDDD0004", "Phone D", failure: "null", failureAt: "null"),
+            // An unreadable time keeps the line, without its "since …".
+            pushPhone("EEEE0005", "Phone E", failure: #""Unregistered""#, failureAt: #""yesterday""#),
+            pushPhone("FFFF0006", "Phone F", failure: #""Unregistered""#, failureAt: #""""#)
+        )
+        XCTAssertEqual(rows(model).map(\.apnsFailureLine), [
+            refusal("PayloadTooLarge", at: at),
+            refusal("SomethingNewFromApple", at: at),
+            nil, nil,
+            Model.HubLine(text: "Apple refuses alerts to this iPhone (Unregistered).", tone: .error),
+            Model.HubLine(text: "Apple refuses alerts to this iPhone (Unregistered).", tone: .error)
+        ])
+        // The time reads in the owner's locale and time zone, day and month first in en_GB.
+        let pinned = Date(timeIntervalSince1970: 1_797_084_300) // 2026-12-12 14:05 UTC
+        XCTAssertEqual(Model.failureTime(pinned, locale: Locale(identifier: "en_GB"), timeZone: .gmt), "12 Dec, 14:05")
+    }
+
+    /// F10: a reason the relay's key or topic causes says it is not the phone.
+    func testApnsFailureLineNamesRelayProblem() {
+        let at = t0.addingTimeInterval(-600)
+        for reason in ["BadEnvironmentKeyInToken", "InvalidProviderToken", "TopicDisallowed", "BadTopic", "provider_token_expired"] {
+            XCTAssertEqual(Model.apnsFailureLine(reason: reason, at: rfc(at)), refusal(reason, at: at, relay: true), reason)
+        }
+        for reason in ["PayloadTooLarge", "Unregistered", "BadDeviceToken", "provider_token", "XBadTopic"] {
+            XCTAssertEqual(Model.apnsFailureLine(reason: reason, at: rfc(at)), refusal(reason, at: at), reason)
+        }
+        XCTAssertNil(Model.apnsFailureLine(reason: "", at: rfc(at)))
+    }
+
+    /// Mockup C: both lines, notifications first, today's line under them.
+    func testBothLinesShowTogether() async {
+        let at = t0.addingTimeInterval(-600)
+        let model = await loaded(connected, pushPhone(
+            "AAAA0001", "Phone A", failure: #""BadEnvironmentKeyInToken""#, failureAt: "\"\(rfc(at))\"", off: "true"
+        ))
+        XCTAssertEqual(rows(model).first?.indicatorLines, [
+            notificationsOff,
+            refusal("BadEnvironmentKeyInToken", at: at, relay: true),
+            Model.HubLine(text: Model.alertAcceptedLine, tone: .neutral)
+        ])
+    }
+
+    /// The new lines go above every older one, in the plan's order.
+    func testNewLinesLeadEveryOtherLine() async {
+        let at = t0.addingTimeInterval(-600)
+        let phone = MobileHubFixture.phone(id: "AAAA0001", name: "Phone A", transport: "relay", indicators: MobileHubFixture.indicators(
+            paying: "false", undelivered: "3", mailboxFull: "true", alerts: #""accepted""#
+        ) + #","apns_failure":"BadTopic","apns_failure_at":"\#(rfc(at))","notifications_off":true"#)
+        let model = await loaded(connected, phone)
+        XCTAssertEqual(rows(model).first?.indicatorLines.map(\.text), [
+            notificationsOff.text, refusal("BadTopic", at: at, relay: true).text,
+            "Phone A's Relay mailbox is full.", Model.updatesLine(name: "Phone A").text, Model.undeliveredLine(3)?.text ?? ""
+        ])
+    }
+
+    func testAlertsLineKeptUnderRefusal() async {
+        let at = t0.addingTimeInterval(-600)
+        let model = await loaded(
+            connected,
+            pushPhone("AAAA0001", "Phone A", failure: #""Unregistered""#, failureAt: "\"\(rfc(at))\""),
+            pushPhone("BBBB0002", "Phone B", failure: #""Unregistered""#, failureAt: "\"\(rfc(at))\"", alerts: #""no_token""#)
+        )
+        XCTAssertEqual(rows(model).map(\.indicatorLines), [
+            [refusal("Unregistered", at: at), Model.HubLine(text: Model.alertAcceptedLine, tone: .neutral)],
+            [refusal("Unregistered", at: at), Model.HubLine(text: Model.noTokenLine, tone: .warning)]
+        ])
+    }
+
+    /// F4/F7 from the Mac's side: a CLI without the keys reads as before.
+    func testOlderCLIWithoutNewKeys() async throws {
+        cli.phones("[" + pushPhone("AAAA0001", "Phone A") + "]")
+        let phone = try await MobileHubCLI(runner: cli).phones().first
+        XCTAssertNil(phone?.apnsFailure)
+        XCTAssertNil(phone?.apnsFailureAt)
+        XCTAssertNil(phone?.notificationsOff)
+        let model = await loaded(connected, pushPhone("AAAA0001", "Phone A"))
+        XCTAssertNil(rows(model).first?.notificationsOffLine)
+        XCTAssertNil(rows(model).first?.apnsFailureLine)
+        XCTAssertEqual(rows(model).first?.indicatorLines, [Model.HubLine(text: Model.alertAcceptedLine, tone: .neutral)])
+    }
+
+    func testDecodesPushKeys() async throws {
+        cli.phones("[" + pushPhone("AAAA0001", "Phone A", failure: #""BadTopic""#, failureAt: #""2026-12-12T14:05:00Z""#, off: "true") + "]")
+        let phone = try await MobileHubCLI(runner: cli).phones().first
+        XCTAssertEqual(phone?.apnsFailure, "BadTopic")
+        XCTAssertEqual(phone?.apnsFailureAt, "2026-12-12T14:05:00Z")
+        XCTAssertEqual(phone?.notificationsOff, true)
+    }
+
     // MARK: - Source guards
 
     func testEveryUIStringLivesInTheModel() throws {

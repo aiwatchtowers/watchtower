@@ -207,10 +207,20 @@ struct MobileHubCLI {
         /// The `chat` grant (spec 2026-11-15, ask #1340: on by default); nil
         /// from a hub that does not report it yet.
         let chatAllowed: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        /// Push failure visible (#2837), each nil from a CLI that predates
+        /// it: the reason Apple refuses this phone's alerts ("" = none; also
+        /// nil while the hub's status is not read), since when (RFC 3339,
+        /// minute-rounded; "" = none), and the phone's notifications off.
+        let apnsFailure: String?
+        let apnsFailureAt: String?
+        let notificationsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
         enum CodingKeys: String, CodingKey {
             case name, scope, transport, paying, undelivered, alerts
             case chatAllowed = "chat_allowed"
+            case apnsFailure = "apns_failure"
+            case apnsFailureAt = "apns_failure_at"
+            case notificationsOff = "notifications_off"
             case mailboxFull = "mailbox_full"
             case deviceID = "device_id"
             case linkedAt = "linked_at"
@@ -238,7 +248,10 @@ struct MobileHubCLI {
             undelivered: Int? = nil,
             mailboxFull: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
             alerts: String? = nil,
-            chatAllowed: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+            chatAllowed: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+            apnsFailure: String? = nil,
+            apnsFailureAt: String? = nil,
+            notificationsOff: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
         ) {
             self.deviceID = deviceID
             self.name = name
@@ -256,6 +269,9 @@ struct MobileHubCLI {
             self.mailboxFull = mailboxFull
             self.alerts = alerts
             self.chatAllowed = chatAllowed
+            self.apnsFailure = apnsFailure
+            self.apnsFailureAt = apnsFailureAt
+            self.notificationsOff = notificationsOff
         }
     }
 
