@@ -129,11 +129,17 @@ struct ProjectSetupWorktreesSection: View {
         }
     }
 
+    /// After an accepted add the field empties, unless the owner typed
+    /// something else while the write ran.
+    static func shouldClearDraft(_ draft: String, submitted: String) -> Bool {
+        draft.trimmingCharacters(in: .whitespaces) == submitted
+    }
+
     private func add() {
         let text = draft.trimmingCharacters(in: .whitespaces)
         guard !busy, !text.isEmpty else { return }
         write(.add(text)) {
-            if draft.trimmingCharacters(in: .whitespaces) == text { draft = "" }
+            if Self.shouldClearDraft(draft, submitted: text) { draft = "" }
         }
     }
 

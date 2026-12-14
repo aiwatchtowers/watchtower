@@ -284,6 +284,57 @@ final class WorktreeCleanupSettingsTests: XCTestCase {
         XCTAssertEqual(vm.worktreeCleanup[1]?.mode, "leave", "the older read, answered after the write, is dropped")
     }
 
+    func testAWriteDuringTheSettingsReadStillLetsTheDiskScanRun() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(mode: "remove_merged", folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.holdNextSettingsRead()
+        let load = Task { await vm.loadWorktreeCleanup(projectID: 1) }
+        await runner.readStarted.wait()
+        runner.settings = Self.json(mode: "leave", folders: [Self.build])
+        await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave"))
+        runner.setDisk(#"{"worktrees":3,"idle":1,"cache_bytes":1000,"total_bytes":2000,"partial":false}"#)
+        runner.releaseRead()
+        await load.value
+        XCTAssertEqual(vm.worktreeCleanup[1]?.mode, "leave", "the write's state stays")
+        XCTAssertEqual(vm.worktreeDisk[1]?.worktrees, 3, "the latest load still scanned the disk")
+    }
+
+    func testALoadThatStartsWhileAWriteIsInFlightDoesNotOverwriteIt() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(mode: "remove_merged", folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.holdNextWrite()
+        let write = Task { await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave")) }
+        await runner.writeStarted.wait()
+        runner.settings = Self.json(mode: "caches_only", folders: [Self.build])
+        await vm.loadWorktreeCleanup(projectID: 1)
+        XCTAssertEqual(vm.worktreeCleanup[1]?.mode, "remove_merged", "a read taken while a write ran is dropped")
+        runner.settings = Self.json(mode: "leave", folders: [Self.build])
+        runner.releaseWrite()
+        _ = await write.value
+        XCTAssertEqual(vm.worktreeCleanup[1]?.mode, "leave", "the write's answer lands")
+    }
+
+    func testAFailedWriteRereadsWhatIsStored() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.settings = Self.json(folders: [Self.build, Self.agentRow])
+        runner.failNextWrite(CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked\n"))
+        let applied = await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave"))
+        XCTAssertFalse(applied)
+        XCTAssertEqual(vm.worktreeCleanup[1]?.folders.map(\.path), [".build", ".derived-mobile"],
+                       "the screen shows what is stored, not what it last held")
+        XCTAssertEqual(vm.worktreeCleanupErrors[1], "database is locked", "the write's error stays")
+    }
+
+    func testTheDraftClearsOnlyWhenItIsStillTheSubmittedText() {
+        XCTAssertTrue(ProjectSetupWorktreesSection.shouldClearDraft("  src/gen ", submitted: "src/gen"))
+        XCTAssertFalse(ProjectSetupWorktreesSection.shouldClearDraft("src/gen2", submitted: "src/gen"))
+        XCTAssertFalse(ProjectSetupWorktreesSection.shouldClearDraft("", submitted: "src/gen"))
+    }
+
     func testALoadClearsAnOldRefusal() async throws {
         let refusal = #"{"code":"not_ignored","message":"git does not ignore x."}"#
         let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build], refused: refusal), disk: Self.disk)
@@ -315,8 +366,12 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
     private var _settings: String
     private var _failure: Error?
     private var calls: [[String]] = []
-    private let disk: String
+    private var disk: String
     private var holdDisk: Bool
+    private var _writeFailure: Error?
+    private var holdWrite = false
+    private var _writeStarted = Signal()
+    private var _writeGate = Signal()
     private var _diskFailure: Error?
     private var holdRead = false
     private var _diskStarted = Signal()
@@ -331,6 +386,23 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
     }
 
     var diskStarted: Signal { lock.withLock { _diskStarted } }
+    var writeStarted: Signal { lock.withLock { _writeStarted } }
+
+    func setDisk(_ json: String) { lock.withLock { disk = json } }
+
+    /// The next write call fails with `error` (reads are untouched).
+    func failNextWrite(_ error: Error) { lock.withLock { _writeFailure = error } }
+
+    /// The next write call waits for `releaseWrite`; its answer is taken after the wait.
+    func holdNextWrite() {
+        lock.withLock {
+            holdWrite = true
+            _writeStarted = Signal()
+            _writeGate = Signal()
+        }
+    }
+
+    func releaseWrite() { lock.withLock { _writeGate }.fire() }
     var readStarted: Signal { lock.withLock { _readStarted } }
 
     var diskFailure: Error? {
@@ -379,11 +451,26 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
             if hold { await gate.wait() }
             try Task.checkCancellation()
             if let failure { throw failure }
-            return Data(disk.utf8)
+            return Data(lock.withLock { disk }.utf8)
         }
         if let failure { throw failure }
-        let answer = settings
         let isRead = !args.contains { $0.hasPrefix("--") && $0 != "--json" }
+        if !isRead {
+            let (fail, hold, started, gate) = lock.withLock { () -> (Error?, Bool, Signal, Signal) in
+                defer {
+                    _writeFailure = nil
+                    holdWrite = false
+                }
+                return (_writeFailure, holdWrite, _writeStarted, _writeGate)
+            }
+            if let fail { throw fail }
+            if hold {
+                started.fire()
+                await gate.wait()
+            }
+            return Data(settings.utf8)
+        }
+        let answer = settings
         let (hold, started, gate) = lock.withLock { () -> (Bool, Signal, Signal) in
             let hold = holdRead && isRead
             if hold { holdRead = false }
