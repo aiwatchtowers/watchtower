@@ -73,8 +73,8 @@ package enum AgentChoicePresentation {
 
     @MainActor
     package static func workbenchPathField(_ agent: AgentKind) -> PathField? {
-        guard agent != .primary, let key = agent.row?.setup.pathKey, !key.isEmpty else { return nil }
-        return PathField(key: key, label: ProviderSettingsCopy.path(agent.rawValue))
+        guard agent != .primary, let row = agent.row, !row.setup.pathKey.isEmpty else { return nil }
+        return PathField(key: row.setup.pathKey, label: ProviderSettingsCopy.path(named: row.displayName))
     }
 
     /// Settings' Default Agent choices: every session agent, plus the
@@ -89,7 +89,7 @@ package enum AgentChoicePresentation {
     /// version has no row for: never run as another agent.
     package static func unknownDefaultAgentRefusal(_ agent: AgentKind) -> String {
         "The default agent \"\(agent.rawValue)\" is unknown to this version of Watchtower. "
-            + "Pick another in Settings → Workbench."
+            + "Pick another in Settings → System → Workbench."
     }
 
     /// Delete Session's confirmation: the agent's own record stays, in its

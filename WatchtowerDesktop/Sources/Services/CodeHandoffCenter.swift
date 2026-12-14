@@ -170,6 +170,13 @@ final class CodeHandoffCenter {
             finish(request)
             await vm.open(session, placement: .beside(.files))
         case let .newSession(agent):
+            // An agent no registry row has (an unknown configured default)
+            // is refused by name before the request closes: the sheet stays
+            // with the refusal, never closed as sent (spec P1).
+            guard agent.isKnown else {
+                errors[workbenchID] = AgentChoicePresentation.unknownDefaultAgentRefusal(agent)
+                return false
+            }
             finish(request)
             await vm.startNewSession(project: request.project, title: TerminalSessionNaming.provisional(now: now()),
                                      prompt: request.text, placement: .beside(.files), agent: agent,

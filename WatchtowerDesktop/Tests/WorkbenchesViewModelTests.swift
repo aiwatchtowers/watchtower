@@ -787,6 +787,37 @@ final class WorkbenchesViewModelTests: XCTestCase {
         try await assertSetupSessionStartsFresh(defaultAgent: .codex)
     }
 
+    /// An unknown configured default agent is no "agent without its part":
+    /// the setup session reaches the start's guard and is refused naming the
+    /// id — no Claude Code in its place, no session row (spec P1, #2850).
+    func testTheSetupWithAnUnknownDefaultAgentIsRefusedByName() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-create-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0, name: "acme", folder: folder.path) }
+        let scripted = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)),
+            .success(Data()),
+            .success(Data(#"{"skill":"installed","hook":true,"mcp":true}"#.utf8))
+        ])
+        let runner = ScriptedSessionStartRunner(pool: pool, base: scripted)
+        let appState = AppState.isolated()
+        appState.initWorkbenches(
+            dbPool: pool, cliRunner: runner, notifier: RecordingWorkbenchNotifier(),
+            sessionNotifier: RecordingSessionNotifier()
+        )
+        let vm = try XCTUnwrap(appState.workbenchesViewModel)
+        let unknown = AgentKind(registryID: "sample-agent")
+        vm.readDefaultAgent = { unknown }
+
+        await vm.createWorkbench(folder: folder)
+
+        XCTAssertEqual(vm.sessionErrors[id], AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
+        XCTAssertTrue(rows.isEmpty, "no session row, no Claude Code in its place")
+        XCTAssertFalse(runner.invocations.contains { $0.starts(with: ["workbench", "session", "start"]) })
+    }
+
     private func assertSetupSessionStartsFresh(
         defaultAgent: AgentKind?, file: StaticString = #filePath, line: UInt = #line
     ) async throws {

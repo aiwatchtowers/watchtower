@@ -274,6 +274,26 @@ final class AgentRegistryLoaderTests: XCTestCase {
         XCTAssertTrue(logged.isEmpty, "a stopped load is no failure")
     }
 
+    /// A load stopped before it reached the CLI — no CLI on this Mac — ends
+    /// as stopped: the stop check comes before the not-found outcome, so
+    /// nothing is logged and no tool names are handed.
+    func testALoadStoppedBeforeItsCLILookupLogsNothing() async {
+        let registry = AgentRegistry()
+        var handed: [Set<String>] = []
+        var lookups = 0
+        let loader = AgentRegistryLoader(
+            registry: registry, runner: { lookups += 1; return nil },
+            setToolNames: { handed.append($0) }, log: { [weak self] in self?.logged.append($0) }
+        )
+        let stopped = loader.foreground()
+        loader.stop()
+        await stopped?.value
+        XCTAssertEqual(lookups, 0, "a stopped load looks for no CLI")
+        XCTAssertTrue(logged.isEmpty, "a stopped load is no failure")
+        XCTAssertTrue(handed.isEmpty, "a stopped load hands nothing")
+        XCTAssertEqual(registry.version, 0)
+    }
+
     /// A success re-arms the failure log: a failure after one is logged again.
     func testAFailureAfterASuccessIsLoggedAgain() async throws {
         let registry = AgentRegistry()

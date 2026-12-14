@@ -96,7 +96,7 @@ package final class AgentRegistryLoader {
         let started = generation
         let task = Task { [weak self] in
             guard let self else { return }
-            await load()
+            await load(since: started)
             if generation == started { inFlight = nil }
         }
         inFlight = task
@@ -105,8 +105,11 @@ package final class AgentRegistryLoader {
 
     /// One load; returns how it ended.
     @discardableResult
-    package func load() async -> Outcome {
-        let started = generation
+    package func load() async -> Outcome { await load(since: generation) }
+
+    /// One load begun at generation `started`: a `stop` since then, or a
+    /// cancel, ends it as `.stopped` before any other outcome.
+    private func load(since started: Int) async -> Outcome {
         let outcome = await read(started)
         switch outcome {
         case .stopped:
@@ -124,6 +127,7 @@ package final class AgentRegistryLoader {
     }
 
     private func read(_ started: Int) async -> Outcome {
+        if generation != started || Task.isCancelled { return .stopped }
         guard let cli = runner() else { return .bundled("CLI not found") }
         let data: Data
         let failure: Error?

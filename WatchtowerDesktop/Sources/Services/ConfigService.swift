@@ -651,14 +651,31 @@ final class ConfigService {
         return agent(fromYAML: yaml)
     }
 
-    /// Go reads the value exactly (no trimming, no case folding). Absent or
-    /// empty is the primary agent (Go's `harness.DefaultID`); an id no session
-    /// row has stays that unknown kind, refused where it would start (spec
-    /// P1, Go's `harness.ErrUnknown`), never read as another agent.
+    /// Go reads the value exactly (no trimming, no case folding). Absent,
+    /// null or empty is the primary agent (Go's `harness.DefaultID`); an id
+    /// no session row has stays that unknown kind, refused where it would
+    /// start (spec P1, Go's `harness.ErrUnknown`), never read as another
+    /// agent. A number or a boolean is the string Go's config decoding
+    /// (viper's weakly typed unmarshal) makes of it — `3` → "3", `true` →
+    /// "1" — so it is unknown too, never the primary agent.
     nonisolated private static func agent(fromYAML yaml: [String: Any]) -> AgentKind {
         guard let workbench = yaml["workbench"] as? [String: Any],
-              let raw = workbench["default_agent"] as? String, !raw.isEmpty else { return .primary }
+              let raw = workbench["default_agent"].flatMap(goString), !raw.isEmpty else { return .primary }
         return AgentKind(registryID: raw)
+    }
+
+    /// A YAML scalar as Go's weakly typed decode into a string reads it; nil
+    /// for null. Any other shape keeps its description: unknown, refused.
+    nonisolated private static func goString(_ value: Any) -> String? {
+        switch value {
+        case let s as String: return s
+        case is NSNull: return nil
+        case let b as Bool where type(of: value) == Bool.self: return b ? "1" : "0"
+        case let i as Int: return String(i)
+        case let d as Double:
+            return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : String(d)
+        default: return String(describing: value)
+        }
     }
 
     /// `workbench.default_agent`: Claude Code, the default, is written only

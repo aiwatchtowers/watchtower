@@ -8,7 +8,9 @@ package enum ProviderSettingsCopy {
     package static let defaultOllamaURL = "http://localhost:11434"
     package static let localExplanation = "Any OpenAI-compatible server: Ollama, LM Studio, vLLM. Reserve is unavailable for local providers."
     package static let autoDetect = "Auto-detect"
-    package static func path(_ id: String) -> String { ProviderConnection.name(id) + " CLI path" }
+    package static func path(_ id: String) -> String { path(named: ProviderConnection.name(id)) }
+    /// The CLI path label of an agent known by its display name.
+    package static func path(named name: String) -> String { name + " CLI path" }
     package static func provider(_ id: String, allowed: Bool) -> String {
         ProviderConnection.name(id) + (allowed ? "" : " (not allowed)")
     }

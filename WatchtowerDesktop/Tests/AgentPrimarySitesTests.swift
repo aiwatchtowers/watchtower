@@ -85,7 +85,7 @@ final class AgentPrimarySitesTests: XCTestCase {
         AgentRegistry.shared.replace(snapshot)
         let field = AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "sample-agent"))
         XCTAssertEqual(field?.key, "agents.sample-agent.path")
-        XCTAssertEqual(field?.label, ProviderSettingsCopy.path("sample-agent"))
+        XCTAssertEqual(field?.label, "Sample CLI path", "the row's name, never the raw id")
 
         row.setup.pathKey = ""
         snapshot.rows[snapshot.rows.count - 1] = row
@@ -108,7 +108,8 @@ final class AgentPrimarySitesTests: XCTestCase {
     func testAnUnknownDefaultsRefusalNamesItAndSettings() {
         let refusal = AgentChoicePresentation.unknownDefaultAgentRefusal(AgentKind(registryID: "sample-agent"))
         XCTAssertTrue(refusal.contains("\"sample-agent\""), refusal)
-        XCTAssertTrue(refusal.contains("Settings → Workbench"), refusal)
+        XCTAssertEqual(refusal, "The default agent \"sample-agent\" is unknown to this version of Watchtower. "
+            + "Pick another in Settings → System → Workbench.")
     }
 
     /// Settings edits a path setting by its row's key: the two it always

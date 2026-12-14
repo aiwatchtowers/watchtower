@@ -1284,21 +1284,25 @@ struct ConfigServiceTests {
         #expect(ConfigService(configPath: path).workbenchDefaultAgent == .codex)
     }
 
-    /// Missing, empty or non-string values read Claude Code, the primary
-    /// agent (Go's `harness.DefaultID`), and a fresh config gains no section.
-    /// An id no session row has (unknown or wrong-case) stays that unknown
-    /// kind, refused where it would start (spec P1, Go's `harness.ErrUnknown`):
-    /// never read as Claude Code (#2850).
-    @Test("Default agent degenerate values read Claude Code, unknown ids stay unknown")
+    /// Missing or empty values read Claude Code, the primary agent (Go's
+    /// `harness.DefaultID`), and a fresh config gains no section. An id no
+    /// session row has (unknown or wrong-case) stays that unknown kind,
+    /// refused where it would start (spec P1, Go's `harness.ErrUnknown`):
+    /// never read as Claude Code. A number or a boolean is read as the string
+    /// Go's config decoding makes of it (`3` → "3", `true` → "1"), so it is
+    /// an unknown id too, in both readers (#2850).
+    @Test("Default agent missing or empty reads Claude Code; unknown ids and non-strings stay unknown")
     func testDefaultAgentDegenerateValuesReadClaude() throws {
         for yaml in ["sync:\n  workers: 1", "workbench: {}", "workbench:\n  default_agent: \"\"",
-                     "workbench:\n  default_agent: 3", "workbench: codex"] {
+                     "workbench:\n  default_agent:", "workbench: codex"] {
             #expect(ConfigService(configPath: makeTempConfig(yaml)).workbenchDefaultAgent == .claude, "\(yaml)")
         }
-        for raw in ["Codex", "gemini"] {
-            let agent = ConfigService(configPath: makeTempConfig("workbench:\n  default_agent: \(raw)")).workbenchDefaultAgent
-            #expect(agent.rawValue == raw)
-            #expect(!agent.isKnown, "\(raw) is no session agent")
+        for (raw, id) in [("Codex", "Codex"), ("gemini", "gemini"), ("3", "3"), ("true", "1"), ("false", "0"), ("3.5", "3.5")] {
+            let path = makeTempConfig("workbench:\n  default_agent: \(raw)")
+            for agent in [ConfigService(configPath: path).workbenchDefaultAgent, ConfigService.readWorkbenchDefaultAgent(configPath: path)] {
+                #expect(agent.rawValue == id, "\(raw)")
+                #expect(!agent.isKnown, "\(raw) is no session agent")
+            }
         }
         let path = makeTempConfig("sync:\n  workers: 1")
         try ConfigService(configPath: path).save()

@@ -568,6 +568,23 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertTrue(processes[0].inputs.isEmpty, "nothing is typed into a new session")
     }
 
+    /// A new session of an agent no registry row has (an unknown configured
+    /// default) is refused by name: the sheet stays with the refusal, the
+    /// request is not closed as sent, nothing starts (spec P1, #2850).
+    func testANewSessionOfAnUnknownAgentKeepsTheSheetWithTheRefusal() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        let unknown = AgentKind(registryID: "sample-agent")
+
+        let sent = await handoff.send(to: .newSession(unknown), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
+        XCTAssertEqual(handoff.errors[project.id], AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
     /// A session waiting on a permission prompt is never sent a Return —
     /// it would answer the prompt.
     func testASessionWaitingForApprovalIsRefused() async throws {

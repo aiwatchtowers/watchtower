@@ -32,7 +32,7 @@ extension WorkbenchesViewModelSessionsTests {
 
     /// A configured default agent no row has (`workbench.default_agent:
     /// sample-agent`, or `Codex`) refuses the start, naming the id and
-    /// Settings → Workbench — never the generic "Only a workbench agent
+    /// Settings → System → Workbench — never the generic "Only a workbench agent
     /// session…", never a policy refusal, never run as another agent.
     func testAnUnknownDefaultAgentRefusesTheStartNamingIt() async throws {
         let p = try await workbenchWithFolder()
