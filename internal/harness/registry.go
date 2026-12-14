@@ -185,7 +185,7 @@ func (r *registry) lookup(id ID) (Harness, error) {
 			return e.h, nil
 		}
 	}
-	return nil, unknown(id)
+	return nil, Unknown(id)
 }
 
 func (r *registry) resolve(id ID, cfg *config.Config) (Harness, error) {

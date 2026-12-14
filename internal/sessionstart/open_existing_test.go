@@ -148,6 +148,25 @@ func TestPhoneStartRefusesAnUnknownDefaultAgent(t *testing.T) {
 	}
 }
 
+// An unknown configured default only refuses a new session: open_existing
+// with a stopped session of a known agent reopens it — the stored agent is
+// what runs, so the default is never read (spec P1, #2850).
+func TestOpenExistingWithAnUnknownDefaultReopensTheSession(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	existing := w.existingSession(tid)
+	d := w.deps()
+	d.DefaultAgent = func() agentkind.Kind { return "sample-agent" }
+
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	assert.Equal(t, existing, res.SessionID)
+	assert.Equal(t, StateRunning, res.State)
+	assert.Equal(t, 1, w.sessionCount(), "no new row")
+	w.launched(existing)
+	assert.Equal(t, "--resume\n"+existingClaudeID, w.stubFile("argv", existing), "the stored Claude session resumes")
+}
+
 // twin of SessionStartHandlerTests.testOpenExistingOnAnUnknownKindIsRefusedNotSupported
 // (A7b, main #686): the target's latest session runs an agent kind this
 // version does not know (a newer Mac wrote it). open_existing refuses it

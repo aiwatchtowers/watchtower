@@ -616,9 +616,14 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 			return nil, nil, res, fmt.Errorf("the start directory %q is not an existing absolute directory", r.Dir)
 		}
 	}
-	agent, err := startAgent(d, r.Agent)
-	if err != nil {
-		return nil, nil, res, err
+	// A named agent is checked at once; the configured default only when a
+	// new session starts — open_existing reopens the stored agent, which
+	// reopen checks itself.
+	var agent agentkind.Kind
+	if r.Agent != "" {
+		if agent, err = startAgent(d, r.Agent); err != nil {
+			return nil, nil, res, err
+		}
 	}
 	wb, err := loadWorkbench(ctx, d.DB, r.Workbench, r.FolderID)
 	if err != nil {
@@ -653,6 +658,12 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		if found {
 			defer release()
 			res, err = reopen(ctx, d, existing)
+			return nil, nil, res, err
+		}
+	}
+	if agent == "" {
+		if agent, err = startAgent(d, ""); err != nil {
+			release()
 			return nil, nil, res, err
 		}
 	}
@@ -707,7 +718,7 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 			if !ok {
 				// harness.Resolve's lookup error: an unknown configured
 				// default is refused, never run as Claude Code (spec P1).
-				return "", fmt.Errorf("%w: unknown agent %q", harness.ErrUnknown, def)
+				return "", harness.Unknown(harness.ID(def))
 			}
 			agent = k
 		}
