@@ -699,13 +699,24 @@ final class ConfigService {
     /// unedited one keeps the value Yams parsed from the file Save re-reads
     /// under the lock, never the model's `goString` text of it. Yams then
     /// re-serialises that value like every other scalar of the file (`yes`
-    /// is written `true`, a `!!binary` tag is dropped): pre-existing
-    /// ConfigService behaviour, not this key's. Claude Code, the default, is written
+    /// is written `true`): pre-existing ConfigService behaviour, not this
+    /// key's. The exception is a `!!binary` value: Yams's dump drops the tag,
+    /// which would turn the bytes into another value (their base64 text, an
+    /// unknown id), so the bytes are written as their `goString` text — the
+    /// UTF-8 text Go reads from them; invalid UTF-8 keeps its unknown
+    /// `binary <base64>` id. A fresh read then resolves as before the Save.
+    /// Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
     /// Other `workbench` keys are kept.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) {
-        guard defaultAgentEdited else { return }
         var workbench = (yaml["workbench"] as? [String: Any]) ?? [:]
+        guard defaultAgentEdited else {
+            if let data = workbench["default_agent"] as? Data {
+                workbench["default_agent"] = Self.goString(data)
+                yaml["workbench"] = workbench
+            }
+            return
+        }
         if workbenchDefaultAgent == .primary, workbench["default_agent"] == nil { return }
         workbench["default_agent"] = workbenchDefaultAgent.rawValue
         yaml["workbench"] = workbench

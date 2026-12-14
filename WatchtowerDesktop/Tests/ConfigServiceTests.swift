@@ -1337,8 +1337,12 @@ struct ConfigServiceTests {
             ("'gemini' # a comment", { $0 as? String == "gemini" }),
             ("3", { $0 as? Int == 3 }),
             ("yes", { $0 as? String != "1" && $0 != nil }),
-            ("!!binary Y29kZXg=", { $0 as? String != "codex" && $0 != nil }),
-            ("!!binary //79", { ($0 as? String).map { !$0.hasPrefix("binary ") && !$0.hasSuffix("bytes") } ?? ($0 != nil) })
+            // Yams drops the `!!binary` tag on dump, so the bytes are written
+            // as the text Go reads from them (`goString`): a fresh read after
+            // the Save resolves to the same agent as before it.
+            ("!!binary Y29kZXg=", { $0 as? String == "codex" }),
+            // Invalid UTF-8 keeps its unknown id, never another agent.
+            ("!!binary //79", { $0 as? String == "binary //79" })
         ]
         for (raw, kept) in cases {
             let path = makeTempConfig("workbench:\n  default_agent: \(raw)\n  other_key: kept\nsync:\n  workers: 1\n")
@@ -1349,7 +1353,11 @@ struct ConfigServiceTests {
             let saved = try Yams.load(yaml: text) as? [String: Any]
             let workbench = saved?["workbench"] as? [String: Any]
             #expect(kept(workbench?["default_agent"]), "\(raw): \(text)")
-            #expect(!text.contains("binary "), "\(raw): \(text)")
+            #expect(!text.contains("!!binary"), "\(raw): \(text)")
+            let before = ConfigService.readWorkbenchDefaultAgent(configPath: makeTempConfig(
+                "workbench:\n  default_agent: \(raw)\n"))
+            #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == before,
+                    "\(raw): a fresh read resolves as before the Save: \(text)")
             #expect((saved?["sync"] as? [String: Any])?["workers"] as? Int == 2, "\(raw)")
             #expect(workbench?["other_key"] as? String == "kept", "\(raw)")
         }
