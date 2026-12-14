@@ -116,6 +116,24 @@ func TestClose_LostTheMark(t *testing.T) {
 	mark, gone := fx.mark(fx.in)
 	require.False(t, gone)
 	assert.Equal(t, theirs, mark, "the other close's mark stays")
+
+	// A parent with a stopped sub-session is never marked by this close, so
+	// another close's claim refuses it before its unmarked cleanup.
+	fx = newGoalFx(t)
+	child := fx.subSession("child", 0, fx.in)
+	fx.finished(child)
+	fx.fake.probe = func(where string) {
+		if where == "stop" {
+			exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, theirs, fx.in)
+		}
+	}
+	rc = fx.closeOn(fx.in)
+	require.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d is already being closed elsewhere; nothing was cleaned", fx.in))
+	assert.Empty(t, fx.fake.closes, "no cleanup ran under another close's claim")
+	mark, gone = fx.mark(fx.in)
+	require.False(t, gone)
+	assert.Equal(t, theirs, mark)
 }
 
 func TestClose_CleanupFailsClearsMark(t *testing.T) {
@@ -193,8 +211,9 @@ func TestClose_RefusesParentWithRunningChild(t *testing.T) {
 // given time, with the deps' clock at now.
 func (fx *goalFx) startingAt(id int64, created, now time.Time) {
 	fx.t.Helper()
-	exec(fx.t, fx.d, `UPDATE terminal_sessions SET agent_state = NULL, finished_at = NULL, created_at = ? WHERE id = ?`,
-		created.UTC().Format(time.RFC3339), id)
+	at := created.UTC().Format(time.RFC3339)
+	exec(fx.t, fx.d, `UPDATE terminal_sessions SET agent_state = NULL, finished_at = NULL, created_at = ?, last_active_at = ? WHERE id = ?`,
+		at, at, id)
 	fx.fake.now = func() time.Time { return now }
 }
 
@@ -215,6 +234,14 @@ func TestClose_StartingChild(t *testing.T) {
 		assert.Empty(t, fx.fake.stops, "refused before the stop")
 		fx.untouched(fx.in)
 	})
+	t.Run("a slow launch three minutes in, no run: refused", func(t *testing.T) {
+		fx := newGoalFx(t)
+		c := fx.subSession("child", 0, fx.in)
+		fx.startingAt(c, now.Add(-3*time.Minute), now)
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "failed", rc.Status, "the grace is five minutes")
+		assert.Empty(t, fx.fake.stops)
+	})
 	t.Run("stale, no run: not counted", func(t *testing.T) {
 		fx := newGoalFx(t)
 		c := fx.subSession("child", 0, fx.in)
@@ -222,6 +249,32 @@ func TestClose_StartingChild(t *testing.T) {
 		rc := fx.closeOn(fx.in)
 		require.Equal(t, "applied", rc.Status, rc.Error)
 		assert.Contains(t, resultOf(t, rc).Line, fmt.Sprintf("kept the row: sub-sessions #%d still exist", c))
+	})
+	t.Run("old row relaunched just now, no run: refused", func(t *testing.T) {
+		fx := newGoalFx(t)
+		c := fx.subSession("child", 0, fx.in)
+		fx.startingAt(c, now.Add(-24*time.Hour), now)
+		// A reopen or a Start fresh writes last_active_at, not created_at.
+		exec(t, fx.d, `UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`,
+			now.Add(-time.Minute).Format(time.RFC3339), c)
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "failed", rc.Status)
+		assert.Contains(t, rc.Error, fmt.Sprintf("#%d has running sub-sessions #%d; stop or close them first", fx.in, c))
+		assert.Empty(t, fx.fake.stops)
+	})
+	t.Run("a starting child deleted after the tree read: not running", func(t *testing.T) {
+		fx := newGoalFx(t)
+		c := fx.subSession("child", 0, fx.in)
+		fx.startingAt(c, now.Add(-time.Second), now)
+		// The clock is read between the tree read and the start read.
+		fx.fake.now = func() time.Time {
+			exec(t, fx.d, `DELETE FROM terminal_sessions WHERE id = ?`, c)
+			return now
+		}
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		_, gone := fx.mark(fx.in)
+		assert.True(t, gone, "a child gone meanwhile neither runs nor holds the row")
 	})
 	t.Run("stale, live on the host: refused", func(t *testing.T) {
 		fx := newGoalFx(t)
@@ -346,6 +399,32 @@ func TestClose_ChildAddedDuringCleanupKeepsRow(t *testing.T) {
 // TestClose_PanicPastCleanupClearsMark: a panic in the re-checks between
 // the mark and the delete (here the host read) takes the mark back and
 // fails the close.
+// TestClose_ChildAddedBeforeDeleteKeepsRow: a sub-session launched after
+// the last child check (here at the host read just before the delete) keeps
+// the row; the close takes its own mark back.
+func TestClose_ChildAddedBeforeDeleteKeepsRow(t *testing.T) {
+	fx := newGoalFx(t)
+	cleaned := false
+	var child int64
+	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+		cleaned = true
+		return CloseOutcome{Summary: "removed the worktree"}, nil
+	}
+	fx.fake.probe = func(where string) {
+		if where == "run" && cleaned && child == 0 {
+			child = fx.subSession("late child", 0, fx.in)
+		}
+	}
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	require.NotZero(t, child, "the seam ran")
+	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept the row: sub-sessions #%d still exist", fx.in, child), resultOf(t, rc).Line)
+	mark, gone := fx.mark(fx.in)
+	require.False(t, gone)
+	assert.Empty(t, mark, "the close's own mark is cleared")
+	assert.Equal(t, fx.in, fx.parentOf(child), "the child stays on the tree")
+}
+
 func TestClose_PanicPastCleanupClearsMark(t *testing.T) {
 	fx := newGoalFx(t)
 	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {

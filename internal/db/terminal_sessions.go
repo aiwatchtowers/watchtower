@@ -327,6 +327,23 @@ func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp s
 	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
 }
 
+// DeleteMarkedChildlessTerminalSession is DeleteMarkedTerminalSession for
+// the Watchman's close_session: the row goes only while it still carries
+// stamp and no agent row (a row being deleted included) names it as its
+// parent, checked in the same statement, so a sub-session launched after the
+// close's own check keeps the row (deleting it would set the child's parent
+// to NULL and cut it off the tree). False when a child holds it, the mark
+// was cleared or replaced, or the row is gone. The phone close keeps
+// DeleteMarkedTerminalSession: its semantics do not change.
+func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, id, stamp)
+	if err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
+}
+
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when
 // agent_turns is NULL or not JSON (json_extract would fail on it).
 const runStartExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.since') END`

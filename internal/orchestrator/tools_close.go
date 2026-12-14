@@ -82,6 +82,15 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 		return nil, fmt.Errorf("#%d was stopped but not closed: %w", id, err)
 	}
 	if len(children) > 0 {
+		// Another close (the phone's, a Desktop delete) that claimed the row
+		// owns its cleanup: this one runs none of its own.
+		mark, err := d.TerminalDeleteRequestedAt(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("#%d was stopped but not closed: %w", id, err)
+		}
+		if mark != "" {
+			return nil, fmt.Errorf("#%d is already being closed elsewhere; nothing was cleaned", id)
+		}
 		res, err := cleanUnmarked(ctx, deps, wb, id, children)
 		if err != nil {
 			return nil, err
@@ -210,7 +219,9 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, st
 	if _, live, err := runOf(ctx, deps, id); err != nil || live {
 		return kept(ctx, d, id, stamp, "kept the row: its agent is running again"), "", false, nil
 	}
-	deleted, err := d.DeleteMarkedTerminalSession(ctx, id, stamp)
+	// The delete re-checks the children in its own statement: a sub-session
+	// launched since the check above keeps the row.
+	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp)
 	if err != nil {
 		log.Printf("orchestrator: close_session: deleting #%d failed (%T)", id, err)
 		return kept(ctx, d, id, stamp, "kept the row: deleting it failed"), "", false, nil
@@ -222,6 +233,12 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, st
 			return sessionResult{}, out.Summary, true, nil
 		case mark == "":
 			return kept(ctx, d, id, stamp, "kept the row: it was reopened meanwhile"), "", false, nil
+		case mark == stamp:
+			// Still this close's own claim: only a child held the delete.
+			if children, err := childRows(ctx, d, id); err == nil && len(children) > 0 {
+				return kept(ctx, d, id, stamp, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
+			}
+			return kept(ctx, d, id, stamp, "kept the row: a sub-session holds it"), "", false, nil
 		}
 		return kept(ctx, d, id, stamp, "kept the row: another delete holds it"), "", false, nil
 	}
@@ -310,13 +327,14 @@ func closeRowMark(ctx context.Context, d *db.DB, id int64) (gone bool, mark stri
 	return false, mark
 }
 
-// startingGrace is how long a sub-session row stays "starting" while its
-// run may not be on the host yet: a younger one counts as running.
-const startingGrace = 2 * time.Minute
+// startingGrace is how long a sub-session row stays "starting" after its
+// launch while its run may not be on the host yet: a younger one counts as
+// running.
+const startingGrace = 5 * time.Minute
 
 // runningChildren are the session's sub-sessions in the goal's tree that
 // run: one the host lists live (running or starting), and a starting one
-// created less than startingGrace ago (by deps' clock) even with no run on
+// launched less than startingGrace ago (by deps' clock) even with no run on
 // the host yet. An older starting row with no run is stopped, so a launch
 // that never came up does not block the close. A host or a row that cannot
 // be read refuses the close.
@@ -358,15 +376,23 @@ func runningChildren(ctx context.Context, d *db.DB, deps ToolDeps, goal, id int6
 	return out, nil
 }
 
-// startedWithin: row id was created less than grace before now. A
-// creation stamp that cannot be parsed counts as fresh (the close is
-// refused rather than cut a launch off).
+// startedWithin: row id was launched less than grace before now. The
+// launch is the later of created_at and last_active_at: every launch writes
+// one of them — an insert both, a reopen or a Start fresh (the Desktop's
+// TerminalSessionQueries.touch, sessionstart's reopen) last_active_at, a
+// placement created_at — so an old row relaunched just now is fresh. A row
+// gone meanwhile is not running; a stamp that cannot be parsed counts as
+// fresh (the close is refused rather than cut a launch off).
 func startedWithin(ctx context.Context, d *db.DB, id int64, now time.Time, grace time.Duration) (bool, error) {
-	var created string
-	if err := d.QueryRowContext(ctx, `SELECT created_at FROM terminal_sessions WHERE id = ?`, id).Scan(&created); err != nil {
+	var launched string
+	err := d.QueryRowContext(ctx, `SELECT MAX(created_at, last_active_at) FROM terminal_sessions WHERE id = ?`, id).Scan(&launched)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, fmt.Errorf("reading sub-session #%d's start: %w", id, err)
 	}
-	at, err := time.Parse(time.RFC3339, created)
+	at, err := time.Parse(time.RFC3339, launched)
 	if err != nil {
 		return true, nil //nolint:nilerr // an unreadable stamp counts as a fresh launch
 	}
