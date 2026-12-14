@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sync"
 
 	"watchtower/internal/config"
@@ -46,6 +47,16 @@ var global = newRegistry()
 // that promise a facet the module does not implement (or the reverse), so
 // a bad module fails at start and in its unit test, never in use.
 func Register(h Harness) { global.register(h) }
+
+// RegisterTemporary is Register for a test's fake module: it returns the
+// function that removes the module again, so the program's registry holds
+// only its real modules after the test. Only tests call it, through
+// internal/harness/harnesstest.
+func RegisterTemporary(h Harness) (unregister func()) {
+	global.register(h)
+	id := h.ID()
+	return func() { global.unregister(id) }
+}
 
 // Lookup is the registered module with id; ErrUnknown for any id no module
 // registers, the empty id included.
@@ -108,6 +119,12 @@ func (r *registry) register(h Harness) {
 		}
 	}
 	r.list = append(r.list, e)
+}
+
+func (r *registry) unregister(id ID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list = slices.DeleteFunc(r.list, func(e entry) bool { return e.h.ID() == id })
 }
 
 func (r *registry) order(ids []ID) {

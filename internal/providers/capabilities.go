@@ -1,6 +1,9 @@
 package providers
 
-import "watchtower/internal/providers/caps"
+import (
+	"watchtower/internal/config"
+	"watchtower/internal/providers/caps"
+)
 
 // Capabilities is what a provider's transport offers (spec §3.3); the
 // table is internal/providers/caps. Consumers read it, never a name.
@@ -34,16 +37,18 @@ func RunsChild(id string) bool {
 	return false
 }
 
-// Pairs reports whether preferred and reserve form a fallback pair; ""
-// is the default provider. It reads the caps table, not the harness view:
-// ReservePeer leaves the module rows for the routing config's ai.fallback
-// list (plan 2026-12-13-harness-modules-phase0), so a module's row never
-// changes a pair.
-func Pairs(preferred, reserve string) bool {
+// PairsFor reports whether preferred and reserve form a fallback pair under
+// the fallback list peers — the routing config's effective
+// ai.fallback.peers (config.AIFallbackConfig.PeerList); nil or empty = the
+// default list. "" is the default provider.
+func PairsFor(peers []string, preferred, reserve string) bool {
 	if preferred == "" {
 		preferred = rows()[0].ID
 	}
-	return caps.Pairs(preferred, reserve)
+	if len(peers) == 0 {
+		peers = config.DefaultFallbackPeers
+	}
+	return caps.PairsIn(peers, preferred, reserve)
 }
 
 // Satisfies reports whether c offers what profile needs: a batch call

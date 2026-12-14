@@ -32,6 +32,62 @@ their more specific lifecycle guarantees; this feature adds no generic queue.
   boundaries. The approved change replaces the earlier conservative automatic
   native-mode requirement; no new sign-in or model probe is involved.
 
+## Fallback list and agent paths (harness modules, Task 7)
+
+`ai.fallback.peers` lists the providers that may stand in for each other on
+quota. Absent, empty or `[claude, codex]` all mean the default pair, and the
+routing revision, validation errors and diagnostics are byte-identical to the
+time before the key existed (`TestRoutingRevisionDefaultPeers` pins the hash).
+A custom list drives every reserve decision: `providers.ReservePeer`,
+`providers.PairsFor` in the router (chat, tools, automations, generators) and
+the chat engine's routing catalog. An entry counts only when its module has the
+`LLM` facet and `Caps.Quota`; a registered harness that is not in the list is
+never picked (`TestRouterCustomPeersDriveTheReserve`). A custom list never
+fails Load, so a pair the Desktop writes cannot lock the owner out: a reserve
+outside the list, an enabled fallback without a reserve, or an entry no
+provider knows is reported by diagnostics as "reserve invalid"
+(`config.FallbackPeersProblem`), and such a pair is fallback off
+(`AIConfig.FallbackOn`, `FallbackPairBroken`): the preferred provider runs
+alone, so a narrowed list never stops AI. The callers that choose a routed
+path (the query and tool wrapper, chat sessions, automations, the
+generator wrapper `WrapGenerator`) ask `FallbackOn`, as do `ai routing status`
+(`enabled`) and the background-AI consent text, so an Ollama preference is never handed to the router and a
+chat's sticky reserve is never swapped in for such a pair; the router itself
+downgrades a request it still gets and reports "fallback off: <preferred>/<reserve>
+is not a pair under ai.fallback.peers" to its Diagnostic hook
+(`TestRouterCustomPeersInvalidPairRunsPreferredAlone`,
+`TestAISessionRoutingBrokenCustomPairIgnoresSticky`,
+`TestToolRoutingOffForBrokenCustomPair`). The default list keeps today's
+validation refusals and their texts. Load and
+diagnostics read the same value, `WATCHTOWER_AI_FALLBACK_PEERS` included;
+`PeerList` trims each entry and drops blank ones, so "claude, codex" is the
+default list.
+`watchtower config set ai.fallback.peers claude,codex` stores a list and
+refuses an entry no provider knows. Setting any key of the pair
+(`ai.provider`, `ai.fallback.provider`, `ai.fallback.enabled`,
+`ai.fallback.peers`) is refused when the staged file, under the config write
+lock, leaves the enabled fallback with no pair under a custom list (disable
+fallback or change the reserve first); env overrides do not hide it, and other
+keys still save on such a file (`TestConfigSetFallbackPairJudgedOnStagedFile`). The catalog's `reserve_peer` (chat engine
+and `ai models --json`) is the configured reserve when it pairs under the list
+and runs in this build, else the first runnable paired entry in list order
+(`providers.CatalogPeer`); an unwired entry is never published.
+
+A known harness id with no transport wired in this build is refused with
+`transport.ErrUnwired` by every dispatch — never run on Claude or in the
+in-process loop (`TestHARNESS02_TransportRefusesUnwiredModule`,
+`TestHARNESS02_UnwiredProviderRefusedByEveryDispatch`). An unknown `--provider`
+is refused where it is applied (`applyProviderOverride`), never read as Claude.
+
+`agents.<id>.path` is the new spelling of `claude_path`/`codex_path`. Load
+folds them in memory: the new key wins when present, even when it is an
+explicit empty string, and the legacy key is read only when it is absent.
+Nothing writes the new key implicitly yet: the Desktop writes only the legacy
+keys, and `config set` writes exactly the key it is given.
+`config.MigrateAgentPaths` (copies legacy keys under the config writer lock,
+never removes them) exists and is tested, but is first called in Task 10,
+together with the Desktop writing the new key.
+
 ## Safe routing core (Task 4)
 
 `internal/providerrouting.Router` accepts a request with configured preferred,

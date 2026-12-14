@@ -423,7 +423,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
 		return nil
@@ -609,7 +612,11 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if applyProviderOverride(cfg) != nil {
+		// The Desktop's onboarding parses this probe's JSON: an unknown
+		// --provider keeps its "Unknown AI provider" answer below.
+		cfg.AI.Provider = flagProvider
+	}
 	wireLLMUsage(cfg)
 
 	_, model := providers.ResolveModelsFor(cfg, cfg.AI.Provider)
@@ -628,6 +635,7 @@ func runAITest(_ *cobra.Command, _ []string) error {
 			return enc.Encode(map[string]any{"ok": false, "error": "CLI path is unavailable for HTTP providers", "provider": cfg.AI.Provider, "model": model})
 		}
 		leafCfg.ClaudePath, leafCfg.CodexPath = aiTestCLIPath, aiTestCLIPath
+		leafCfg.Agents = nil // so AgentPath answers the test path too
 	}
 	// Consent and the policy per call (BGAI-02): the owner's own test runs;
 	// a background child of this command is refused while paused.
@@ -714,7 +722,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 
 	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
 	defer cancel()
@@ -722,6 +732,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	out := aiModelsOutput{ActiveProvider: providers.ByID(cfg.AI.Provider).ID}
 	for _, p := range providers.All() {
 		entry := aiModelsProvider{Provider: p}
+		// The Desktop's reserve picker reads capabilities.reserve_peer:
+		// derived from the effective fallback list, never the table's.
+		entry.Caps.ReservePeer = providers.CatalogPeer(p.ID, cfg, providers.Wired)
 		entry.ResolvedLight, entry.ResolvedStrong = providers.ResolveModelsFor(cfg, p.ID)
 		entry.Models = p.KnownModels
 		if sub := p.Subscription; sub != (providers.Subscription{}) {

@@ -268,7 +268,7 @@ ai:
 	oldFlag := flagProvider
 	flagProvider = "codex"
 	defer func() { flagProvider = oldFlag }()
-	applyProviderOverride(cfg)
+	require.NoError(t, applyProviderOverride(cfg))
 	require.Equal(t, "codex", cfg.AI.Provider)
 
 	light, strong := providers.ResolveModelsFor(cfg, cfg.AI.Provider)
@@ -280,4 +280,27 @@ ai:
 	light, strong = providers.ResolveModelsFor(cfg, "claude")
 	assert.Equal(t, "haiku", light)
 	assert.Equal(t, "opus", strong)
+}
+
+// An unknown non-empty --provider is refused, never run on the default
+// provider; a known one, or none, applies as before.
+func TestApplyProviderOverride_UnknownRefused(t *testing.T) {
+	orig := flagProvider
+	t.Cleanup(func() { flagProvider = orig })
+
+	cfg := &config.Config{}
+	cfg.AI.Provider = "claude"
+	flagProvider = "no-such-provider"
+	err := applyProviderOverride(cfg)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"no-such-provider"`)
+	assert.Equal(t, "claude", cfg.AI.Provider, "a refused flag leaves the config alone")
+
+	flagProvider = ""
+	require.NoError(t, applyProviderOverride(cfg))
+	assert.Equal(t, "claude", cfg.AI.Provider)
+
+	flagProvider = "codex"
+	require.NoError(t, applyProviderOverride(cfg))
+	assert.Equal(t, "codex", cfg.AI.Provider)
 }

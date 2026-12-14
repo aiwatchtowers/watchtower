@@ -101,11 +101,3 @@ func (c Capabilities) HasTools() bool { return c.Tools != "" && c.Tools != Tools
 
 // ReadsFolder reports whether the transport can read a folder's files.
 func (c Capabilities) ReadsFolder() bool { return c.ReadFolder != "" && c.ReadFolder != ReadFolderNone }
-
-// Pairs reports whether preferred and reserve form a fallback pair: each
-// is the other's reserve peer.
-func Pairs(preferred, reserve string) bool {
-	p, ok := For(preferred)
-	r, rok := For(reserve)
-	return ok && rok && reserve != "" && p.ReservePeer == reserve && r.ReservePeer == preferred
-}

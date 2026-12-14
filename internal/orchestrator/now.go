@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
@@ -65,19 +66,21 @@ type NowDeps struct {
 // still rebuilds. Shell sessions do not
 // count, nor a session being deleted: the brief lists live agent sessions
 // only.
-const nowEvents = `
+func nowEvents() string {
+	return `
 	SELECT 'started' AS kind, id AS ref, '' AS status, created_at AS at FROM terminal_sessions
-		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND ` + db.NotDeletingSQL + `
+		WHERE project_id = :wb AND kind IN ` + agentkind.SQLKinds() + ` AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'finished', id, '', finished_at FROM terminal_sessions
-		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL AND ` + db.NotDeletingSQL + `
+		WHERE project_id = :wb AND kind IN ` + agentkind.SQLKinds() + ` AND finished_at IS NOT NULL AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'failed', id, '', agent_failed_at FROM terminal_sessions
-		WHERE project_id = :wb AND kind IN ('claude', 'codex') AND agent_failed_at IS NOT NULL AND ` + db.NotDeletingSQL + `
+		WHERE project_id = :wb AND kind IN ` + agentkind.SQLKinds() + ` AND agent_failed_at IS NOT NULL AND ` + db.NotDeletingSQL + `
 	UNION ALL SELECT 'ask_opened', id, '', created_at FROM owner_asks WHERE project_id = :wb
 	UNION ALL SELECT 'ask_answered', id, '', answered_at FROM owner_asks WHERE project_id = :wb AND answered_at != ''
 	UNION ALL SELECT 'item_done', id, '', decided_at FROM watchman_items
 		WHERE workbench_id = :wb AND state = 'done' AND decided_at IS NOT NULL
 	UNION ALL SELECT 'target_moved', h.target_id, h.to_status, h.changed_at FROM target_status_history h
 		JOIN targets t ON t.id = h.target_id WHERE t.project_id = :wb AND h.from_status IS NOT NULL`
+}
 
 // NowDue reports whether workbench wb's Now is due at now, and the newest
 // event that makes it so: one at or after built_at (an event in the same
@@ -104,7 +107,7 @@ func NowDue(ctx context.Context, d *db.DB, wb int64, now time.Time) (trigger str
 	}
 	var kind, status string
 	var ref int64
-	err = d.QueryRowContext(ctx, `SELECT kind, ref, status FROM (`+nowEvents+`)
+	err = d.QueryRowContext(ctx, `SELECT kind, ref, status FROM (`+nowEvents()+`)
 		WHERE julianday(at) >= julianday(:since) ORDER BY julianday(at) DESC, kind LIMIT 1`,
 		sql.Named("wb", wb), sql.Named("since", since.UTC().Format(time.RFC3339))).Scan(&kind, &ref, &status)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -126,7 +129,7 @@ func NowStale(ctx context.Context, d *db.DB, wb int64, builtAt string) (bool, er
 		return false, nil
 	}
 	var stale bool
-	err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+nowEvents+`) WHERE julianday(at) >= julianday(:built))`,
+	err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+nowEvents()+`) WHERE julianday(at) >= julianday(:built))`,
 		sql.Named("wb", wb), sql.Named("built", built.UTC().Format(time.RFC3339Nano))).Scan(&stale)
 	if err != nil {
 		return false, fmt.Errorf("reading workbench %d's events since its Now: %w", wb, err)
@@ -135,7 +138,9 @@ func NowStale(ctx context.Context, d *db.DB, wb int64, builtAt string) (bool, er
 }
 
 // agentSessionsOf is workbench ?'s agent sessions not being deleted.
-const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND s.` + db.NotDeletingSQL
+func agentSessionsOf() string {
+	return `FROM terminal_sessions s WHERE s.project_id = ? AND s.kind IN ` + agentkind.SQLKinds() + ` AND s.` + db.NotDeletingSQL
+}
 
 // nowResumed is the resume event, which has no time of its own: a session
 // in the set saved by the last good build (orchestrator_now.finished_ids),
@@ -152,7 +157,7 @@ const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.k
 // resume.
 func nowResumed(ctx context.Context, d *db.DB, wb int64) (string, bool, error) {
 	var id int64
-	err := d.QueryRowContext(ctx, `SELECT s.id `+agentSessionsOf+` AND s.finished_at IS NULL AND s.agent_failed_at IS NULL
+	err := d.QueryRowContext(ctx, `SELECT s.id `+agentSessionsOf()+` AND s.finished_at IS NULL AND s.agent_failed_at IS NULL
 			AND s.id IN (SELECT j.value FROM orchestrator_now n, json_each(n.finished_ids) j WHERE n.workbench_id = ?)
 		ORDER BY s.id DESC LIMIT 1`, wb, wb).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

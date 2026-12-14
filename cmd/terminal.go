@@ -173,7 +173,9 @@ func openTerminalTitleDB() (*config.Config, *db.DB, error) {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, nil, err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, nil, err
 	}

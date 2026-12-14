@@ -5,7 +5,19 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+
+	"watchtower/internal/providers/caps"
 )
+
+// DefaultFallbackPeers is the default fallback list (ai.fallback.peers):
+// the default provider and its peer in the capability table (Claude and
+// Codex) stand in for each other, as before the list existed.
+var DefaultFallbackPeers = defaultFallbackPeers()
+
+func defaultFallbackPeers() []string {
+	row, _ := caps.For(DefaultAIProvider)
+	return []string{DefaultAIProvider, row.ReservePeer}
+}
 
 // DefaultClaudeAIConnectors loads the account's claude.ai connectors into the
 // main chat unless the owner switches them off (ask #236).

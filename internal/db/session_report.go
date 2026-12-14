@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // PRState is a workbench_pr_states row: the cached state of a PR or branch a
@@ -102,7 +104,7 @@ func (db *DB) SessionLeafOwners(workbenchID int64) (map[int64]LeafStamp, error) 
 				ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY l.status_at DESC, l.session_id DESC) AS rn
 			FROM terminal_session_targets l
 			JOIN terminal_sessions s ON s.id = l.session_id
-			WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND l.status_at IS NOT NULL
+			WHERE s.project_id = ? AND s.kind IN `+agentkind.SQLKinds()+` AND l.status_at IS NOT NULL
 		) WHERE rn = 1`, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading leaf owners of workbench %d: %w", workbenchID, err)
@@ -136,7 +138,7 @@ type SessionBinding struct {
 // workbenchID that has a target, in session id order.
 func (db *DB) SessionBindings(workbenchID int64) ([]SessionBinding, error) {
 	rows, err := db.Query(`SELECT id, target_id, COALESCE(target_bound_at, created_at) FROM terminal_sessions
-		WHERE project_id = ? AND kind IN ('claude', 'codex') AND target_id IS NOT NULL ORDER BY id`, workbenchID)
+		WHERE project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND target_id IS NOT NULL ORDER BY id`, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading session bindings of workbench %d: %w", workbenchID, err)
 	}

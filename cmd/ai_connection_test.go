@@ -285,3 +285,18 @@ func TestAIConnectionPolicyRefusesBeforeChildStart(t *testing.T) {
 	_, err := os.Stat(marker)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+// `ai test --json --provider <unknown>` answers with the JSON the Desktop's
+// onboarding parses (WatchtowerAIService), byte for byte, not a CLI error.
+func TestAITestUnknownProviderJSONGolden(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("ai: {provider: claude}"), 0600))
+	oldConfig, oldPath, oldModel, oldProvider := flagConfig, aiTestCLIPath, aiFlagModel, flagProvider
+	t.Cleanup(func() {
+		flagConfig, aiTestCLIPath, aiFlagModel, flagProvider = oldConfig, oldPath, oldModel, oldProvider
+	})
+	flagConfig, aiTestCLIPath, aiFlagModel, flagProvider = cfg, "", "form-model", "no-such-provider"
+	output := captureStdout(t, func() { require.NoError(t, runAITest(aiTestCmd, nil)) })
+	require.Equal(t, `{"error":"Unknown AI provider","model":"form-model","ok":false,"provider":"no-such-provider"}`+"\n", output)
+}

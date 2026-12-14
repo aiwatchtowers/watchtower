@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providerhealth"
@@ -36,7 +38,10 @@ const (
 // Request describes an operation, not a physical CLI session. Deadline is a
 // total deadline and can only shorten the context's existing deadline.
 type Request struct {
-	Preferred, Reserve    string
+	Preferred, Reserve string
+	// Peers is the routing config's fallback list
+	// (cfg.AI.Fallback.PeerList()); nil = the default list.
+	Peers                 []string
 	Mode                  Mode
 	Tier                  digest.Tier
 	Profile               providers.InvocationProfile
@@ -122,7 +127,7 @@ func (r *Router) allowed(provider string) error {
 	}
 	return providers.Allowed(provider)
 }
-func configProvider(p string) bool { return p == "claude" || p == "codex" || p == "ollama" }
+func configProvider(p string) bool { return config.KnownAIProvider(p) }
 func (r *Router) diagnostic(err error) {
 	if err != nil && r.Diagnostic != nil {
 		r.Diagnostic(err)
@@ -290,9 +295,34 @@ func (r *Router) capability(req Request, p string) error {
 	return nil
 }
 
-// validPair reports whether the request's providers are each other's
-// reserve peers (the capability table).
-func validPair(req Request) bool { return providers.Pairs(req.Preferred, req.Reserve) }
+// validPair reports whether the request's providers form a pair under its
+// fallback list (Request.Peers, the routing config's ai.fallback.peers).
+func validPair(req Request) bool { return providers.PairsFor(req.Peers, req.Preferred, req.Reserve) }
+
+// pairRequest is req as the router runs it. Providers that are no pair
+// under a custom fallback list run the preferred provider alone, fallback
+// off: a list the owner narrowed never stops AI, and diagnostics report the
+// pair as "reserve invalid"; the Diagnostic hook hears of each downgrade.
+// Under the default list such a request is refused as before.
+func (r *Router) pairRequest(req Request) (Request, error) {
+	if req.Mode != PreferredReserve || validPair(req) {
+		return req, nil
+	}
+	if len(req.Peers) > 0 && !slices.Equal(req.Peers, config.DefaultFallbackPeers) {
+		if r.Diagnostic != nil {
+			r.Diagnostic(fmt.Errorf("fallback off: %s/%s is not a pair under ai.fallback.peers", req.Preferred, req.Reserve))
+		}
+		req.Mode, req.Reserve = Pinned, ""
+		return req, nil
+	}
+	return req, pairError(req)
+}
+
+// pairError is the refusal of a request whose providers are not a pair; it
+// names the request's list ("Claude/Codex" for the default one).
+func pairError(req Request) error {
+	return fmt.Errorf("fallback requires a %s pair", config.FallbackPairName(req.Peers))
+}
 
 // Select chooses before a tool child starts. It does not claim recovery probes,
 // invoke a model, or enable replay. Callers must check policy again at dispatch.
@@ -303,19 +333,20 @@ func (r *Router) Select(ctx context.Context, req Request) (string, error) {
 	if err := r.allowed(req.Preferred); err != nil {
 		return "", err
 	}
+	req, err := r.pairRequest(req)
+	if err != nil {
+		return "", err
+	}
 	if req.Mode != PreferredReserve {
 		if err := r.capability(req, req.Preferred); err != nil {
 			return "", err
 		}
 		return req.Preferred, nil
 	}
-	if !validPair(req) {
-		return "", errors.New("fallback requires a Claude/Codex pair")
-	}
 	// A known-blocked candidate will not run this turn. Check its health before
 	// requiring turn capabilities, then validate the available selected candidate.
 	// Policy always precedes both health I/O and capability checks.
-	_, err := r.gate(ctx, req, req.Preferred, false)
+	_, err = r.gate(ctx, req, req.Preferred, false)
 	if err == nil {
 		if err := r.capability(req, req.Preferred); err != nil {
 			return "", err
@@ -345,8 +376,9 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 		ctx, cancel = context.WithDeadline(ctx, req.Deadline)
 		defer cancel()
 	}
-	if req.Mode == PreferredReserve && !validPair(req) {
-		return Result{}, errors.New("fallback requires a Claude/Codex pair")
+	req, err := r.pairRequest(req)
+	if err != nil {
+		return Result{}, err
 	}
 	if req.OperationID == "" {
 		req.OperationID = operationID()
@@ -429,11 +461,12 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 // marker. It never acquires a recovery lease or invokes a model. A due safe
 // probe is allowed to proceed to Run, which arbitrates its lease atomically.
 func (r *Router) Check(ctx context.Context, req Request) error {
+	req, err := r.pairRequest(req)
+	if err != nil {
+		return err
+	}
 	if req.Mode != PreferredReserve {
 		return r.allowed(req.Preferred)
-	}
-	if !validPair(req) {
-		return errors.New("fallback requires a Claude/Codex pair")
 	}
 	candidates := []string{req.Preferred}
 	if req.Retry == Isolated && req.Profile.ReplaySafe() && req.Reserve != "" {

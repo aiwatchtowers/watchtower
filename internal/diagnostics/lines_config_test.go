@@ -520,3 +520,97 @@ func TestDiagnostics_FeaturesNoHome(t *testing.T) {
 		t.Errorf("features %q", got)
 	}
 }
+
+// TestDiagnostics_FallbackPeers: ai.fallback.peers decodes as config.Load
+// decodes it — a YAML list or the "claude,codex" string `config set`
+// writes — and reserveInvalid follows a custom list the way
+// AIConfig.Validate does.
+func TestDiagnostics_FallbackPeers(t *testing.T) {
+	for body, want := range map[string][]string{
+		"ai:\n  fallback:\n    peers: \"claude,codex\"\n":  {"claude", "codex"},
+		"ai:\n  fallback:\n    peers: [claude, ollama]\n":  {"claude", "ollama"},
+		"ai:\n  fallback:\n    enabled: true\n":            config.DefaultFallbackPeers,
+		"ai:\n  fallback:\n    peers: \"claude,ollama\"\n": {"claude", "ollama"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := readRawAI(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(raw.fallbackPeers, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: peers %v, want %v", body, raw.fallbackPeers, want)
+		}
+	}
+
+	custom := []string{"claude", "ollama"}
+	if reserveInvalid(custom, "claude", "codex", false) {
+		t.Error("custom list: a disabled reserve outside it is reported invalid (Validate accepts it)")
+	}
+	if !reserveInvalid(custom, "claude", "codex", true) {
+		t.Error("custom list: an enabled reserve outside it is not reported")
+	}
+	if !reserveInvalid(config.DefaultFallbackPeers, "claude", "ollama", false) {
+		t.Error("default list: a disabled reserve outside it must stay invalid")
+	}
+	if reserveInvalid(config.DefaultFallbackPeers, "claude", "codex", true) {
+		t.Error("default pair reported invalid")
+	}
+}
+
+// A custom fallback list Load accepts but routing cannot use (a pair it
+// does not hold, an unknown entry) shows "reserve invalid" on the AI line;
+// the list is read with the WATCHTOWER_AI_FALLBACK_PEERS override, as Load
+// reads it.
+func TestDiagnostics_FallbackPeersAILine(t *testing.T) {
+	const pairOn = "ai:\n  provider: claude\n  fallback:\n    enabled: true\n    provider: codex\n"
+	cases := []struct {
+		name, yaml, env, want string
+	}{
+		{name: "default_list", yaml: pairOn, want: "Claude Code · reserve Codex, automatic"},
+		{name: "custom_list_holds_the_pair", yaml: pairOn + "    peers: [claude, codex, ollama]\n",
+			want: "Claude Code · reserve Codex, automatic"},
+		{name: "custom_list_without_the_pair", yaml: pairOn + "    peers: [claude, ollama]\n",
+			want: "Claude Code · reserve invalid"},
+		{name: "env_list_without_the_pair", yaml: pairOn, env: "claude,ollama",
+			want: "Claude Code · reserve invalid"},
+		{name: "env_list_holds_the_pair", yaml: pairOn, env: "claude,codex",
+			want: "Claude Code · reserve Codex, automatic"},
+		{name: "unknown_entry", yaml: "ai:\n  provider: claude\n  fallback:\n    peers: [claude, " + canary + "]\n",
+			want: "Claude Code · reserve invalid"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfgPath, _ := testInstall(t)
+			writeFile(t, cfgPath, c.yaml)
+			if c.env != "" {
+				t.Setenv("WATCHTOWER_AI_FALLBACK_PEERS", c.env)
+			}
+			env := Env{ConfigPath: cfgPath}
+			r := Resolve(env)
+			if r.ConfigState != ConfigStateOK {
+				t.Fatalf("config state %v, want OK: a custom list never fails Load", r.ConfigState)
+			}
+			if text, _ := AILine(env, r); text != c.want {
+				t.Errorf("AI line %q, want %q", text, c.want)
+			}
+		})
+	}
+
+	// The raw read applies the env override even with no list in the file.
+	cfgPath, _ := testInstall(t)
+	writeFile(t, cfgPath, pairOn)
+	t.Setenv("WATCHTOWER_AI_FALLBACK_PEERS", "claude,ollama")
+	raw, err := readRawAI(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(raw.fallbackPeers, ",") != "claude,ollama" {
+		t.Errorf("raw peers %v, want the env list", raw.fallbackPeers)
+	}
+	if !reserveInvalid(raw.fallbackPeers, "claude", raw.fallback, raw.fallbackEnabled) {
+		t.Error("env list without the pair: reserve not reported invalid")
+	}
+}

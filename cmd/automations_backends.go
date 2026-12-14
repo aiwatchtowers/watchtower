@@ -29,6 +29,7 @@ import (
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
 
@@ -149,12 +150,27 @@ func newAutomationAgentRunner(cfg *config.Config, configPath, dbPath string, dat
 	if provider == "" {
 		provider = providers.ByID("").ID
 	}
+	// A registered module no transport builds runs nothing: neither the
+	// default CLI child nor the in-process loop.
+	if transport.Unwired(provider) {
+		return unwiredAgentRunner{provider: provider}
+	}
 	// Not providers.ByID(provider): an unknown id runs the in-process loop,
 	// never the default CLI child.
 	if providers.RunsChild(provider) {
 		return &cliAgentRunner{cfg: cfg, configPath: configPath, dbPath: dbPath, provider: provider, database: database}
 	}
 	return &runtimeBAgentRunner{cfg: cfg, database: database, reg: buildAutomationRegistry(cfg, database)}
+}
+
+// unwiredAgentRunner is agent()'s runner for a provider this build knows
+// but has no transport for: every run fails with transport.ErrUnwired.
+type unwiredAgentRunner struct{ provider string }
+
+func (r unwiredAgentRunner) Name() string { return r.provider }
+
+func (r unwiredAgentRunner) Run(context.Context, automations.AgentRequest) (automations.AgentResult, error) {
+	return automations.AgentResult{}, transport.UnwiredError(r.provider)
 }
 
 // tierModel is the provider's model for an agent() tier.
@@ -194,7 +210,7 @@ func (r *cliAgentRunner) Name() string { return r.provider }
 func (r *cliAgentRunner) Prepare(ctx context.Context, tier string) (automations.AgentRunner, error) {
 	selected := *r
 	selected.prepared = true
-	if !r.cfg.AI.Fallback.Enabled || flagProvider != "" || aiFlagModel != "" || (r.cfg.AI.ConfiguredProvider != "" && r.cfg.AI.Provider != r.cfg.AI.ConfiguredProvider) {
+	if !r.cfg.AI.FallbackOn() || flagProvider != "" || aiFlagModel != "" || (r.cfg.AI.ConfiguredProvider != "" && r.cfg.AI.Provider != r.cfg.AI.ConfiguredProvider) {
 		selected.router = nil
 		return &selected, nil
 	}
@@ -225,7 +241,7 @@ func (r *cliAgentRunner) routingRequest(tier string) providerrouting.Request {
 	if tier == "strong" {
 		t = digest.TierStrong
 	}
-	return providerrouting.Request{Preferred: r.cfg.AI.Provider, Reserve: r.cfg.AI.Fallback.Provider,
+	return providerrouting.Request{Preferred: r.cfg.AI.Provider, Reserve: r.cfg.AI.Fallback.Provider, Peers: r.cfg.AI.Fallback.PeerList(),
 		Mode: providerrouting.PreferredReserve, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild,
 		Tier: t, Revision: providers.RoutingRevision(r.cfg), Model: func(p string, _ digest.Tier) string { return tierModel(r.cfg, p, tier) },
 		Capable: func(p string, profile providers.InvocationProfile) bool {

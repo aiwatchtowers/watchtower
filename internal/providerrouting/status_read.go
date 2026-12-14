@@ -26,7 +26,7 @@ type Output struct {
 // health is read (Status), never claiming a probe.
 func ReadStatus(ctx context.Context, cfg *config.Config, r *Router, checkAgain bool) (Output, error) {
 	out := Output{Revision: providers.RoutingRevision(cfg), PreferredProvider: cfg.AI.ConfiguredProviderID(),
-		Enabled: cfg.AI.Fallback.Enabled, Providers: []Status{}}
+		Enabled: cfg.AI.FallbackOn(), Providers: []Status{}}
 	req := Request{Tier: digest.TierStrong, Model: func(p string, _ digest.Tier) string {
 		_, model := providers.ResolveModelsFor(cfg, p)
 		return model

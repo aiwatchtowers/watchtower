@@ -160,7 +160,7 @@ jobs:
               - 'internal/features/registry.go'
               - 'internal/inboxfolders/icons.json'
               - 'internal/slackmanifest/slack-app-manifest.json'
-              - 'internal/providers/{registry,capabilities,capabilities_test}.go'
+              - 'internal/providers/{registry,capabilities,capabilities_test,fallback}.go'
               - 'internal/sessionagent/agent_capabilities.json'
               - '.github/ISSUE_TEMPLATE/**'
               - '.claude/settings.json'

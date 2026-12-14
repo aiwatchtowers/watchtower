@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 	"watchtower/internal/slacklive"
 	"watchtower/internal/specreview"
 	"watchtower/internal/tools"
@@ -93,11 +94,21 @@ var wirings = map[string]transportWiring{
 	"ollama": {newChatBackend: newRuntimeBChatBackend},
 }
 
-// wiringFor is provider id's wiring. An unknown or empty id is the default
-// provider's, as providers.ByID resolves it; a registry provider with no
-// row is a bug the completeness test catches, and panics here rather than
-// run another transport.
+// wiringFor is provider id's wiring. An empty id, or one nothing knows, is
+// the default provider's, as providers.ByID resolves it. A known id with no
+// transport (transport.Unwired: a registered LLM harness module this
+// binary does not wire) gets a refusing wiring — its chat backend and agent
+// client fail with transport.ErrUnwired — never another transport's. A
+// registry provider with no row is a bug the completeness test catches,
+// and panics here.
 func wiringFor(id string) transportWiring {
+	if transport.Unwired(id) {
+		err := transport.UnwiredError(id)
+		return transportWiring{
+			newChatBackend: func(sessionWiring) (chat.Backend, error) { return nil, err },
+			newAgentClient: func(agentClientWiring) (ai.Provider, func(), error) { return nil, func() {}, err },
+		}
+	}
 	p := providers.ByID(id).ID
 	w, ok := wirings[p]
 	if !ok {
@@ -430,6 +441,10 @@ func newCodexAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
 // configured provider (claude or codex; the caller checked the capability)
 // and returns its answer. The error is already labelled for the caller.
 func specReviewReadFolder(ctx context.Context, cfg *config.Config, model, folder, system, user string) (string, error) {
+	if transport.Unwired(cfg.AI.Provider) {
+		// providers.ByID would read such an id as Claude.
+		return "", wrapSpecReviewErr("reviewer", transport.UnwiredError(cfg.AI.Provider))
+	}
 	if providers.ByID(cfg.AI.Provider).ID == "codex" {
 		home, removeHome, err := specReviewCodexHome()
 		if err != nil {

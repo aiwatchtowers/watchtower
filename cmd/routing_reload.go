@@ -69,6 +69,7 @@ func (r *daemonRouting) publish(saved *config.Config) {
 	cfg.AI.ConfiguredProvider = saved.AI.ConfiguredProviderID()
 	cfg.AI.Providers = maps.Clone(saved.AI.Providers)
 	cfg.ClaudePath, cfg.CodexPath = saved.ClaudePath, saved.CodexPath
+	cfg.Agents = maps.Clone(saved.Agents) // agents.<id>.path wins over the fields above
 	savedRevision := providers.RoutingRevision(saved)
 	if r.providerPin != "" {
 		cfg.AI.Provider = r.providerPin

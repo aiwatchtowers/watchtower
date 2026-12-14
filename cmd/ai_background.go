@@ -173,7 +173,7 @@ func runAIBackgroundPause(cmd *cobra.Command, _ []string) error {
 // asks; anything but y/yes is no.
 func confirmBackgroundAI(in io.Reader, out io.Writer, cfg *config.Config) (bool, error) {
 	reserve := ""
-	if cfg.AI.Fallback.Enabled {
+	if cfg.AI.FallbackOn() {
 		reserve = cfg.AI.Fallback.Provider
 	}
 	poll := max(1, int(cfg.Sync.PollInterval/time.Minute))

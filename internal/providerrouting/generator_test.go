@@ -392,3 +392,17 @@ func TestContextGeneratorForwardsExactContextTextImageAndHooks(t *testing.T) {
 		t.Fatal(text, usage, calls, err)
 	}
 }
+
+// An Ollama preference with fallback enabled and a custom list holding no
+// pair is fallback off: the legacy generator itself, never the wrapper
+// that would pin Ollama and refuse (coach AI keeps running).
+func TestWrapGeneratorBrokenCustomPairIsLegacy(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.AI.Provider = "ollama"
+	cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex", Peers: []string{"codex"}}
+	legacy := &fakeLeaf{}
+	factory := func(string) digest.Generator { t.Fatal("the wrapper built a leaf"); return nil }
+	if gen := WrapGenerator(cfg, legacy, factory, GeneratorOptions{Router: &Router{Allowed: func(string) error { return nil }}}); gen != digest.Generator(legacy) {
+		t.Fatalf("got %T, want the legacy generator", gen)
+	}
+}

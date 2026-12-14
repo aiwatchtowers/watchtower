@@ -164,6 +164,7 @@ type rawAI struct {
 	inFile          bool   // ai.provider set to a non-empty value in the file
 	fallback        string
 	fallbackEnabled bool
+	fallbackPeers   []string // the effective ai.fallback.peers list
 	buckets         []string
 }
 
@@ -178,11 +179,20 @@ func readRawAI(path string) (rawAI, error) {
 	v.SetEnvPrefix("WATCHTOWER")
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	// The leaf key, read as config.Load reads it: the same binding (so
+	// WATCHTOWER_AI_FALLBACK_PEERS applies when the file holds no list) and
+	// the same decoder (a YAML list or a "claude,codex" string, as `config
+	// set` writes it). A value that does not decode keeps the default list
+	// here; Load refuses it and the other reads report on it.
+	_ = v.BindEnv("ai.fallback.peers", "WATCHTOWER_AI_FALLBACK_PEERS")
+	var fb config.AIFallbackConfig
+	_ = v.UnmarshalKey("ai.fallback.peers", &fb.Peers)
 	r := rawAI{
 		provider:        v.GetString("ai.provider"),
 		inFile:          inFile,
 		fallback:        v.GetString("ai.fallback.provider"),
 		fallbackEnabled: v.GetBool("ai.fallback.enabled"),
+		fallbackPeers:   fb.PeerList(),
 	}
 	for id := range v.GetStringMap("ai.providers") {
 		r.buckets = append(r.buckets, id)
@@ -224,7 +234,13 @@ func AILine(env Env, r Resolved) (text, jsonProvider string) {
 	raw, rawErr := readRawAI(env.ConfigPath)
 	name, option, _ := providerName(ai.ConfiguredProviderID())
 	first := name + providerOrigin(env, raw, rawErr == nil)
-	return JoinParts(first, reservePart(ai.Fallback.Provider, ai.Fallback.Enabled)), option
+	reserve := reservePart(ai.Fallback.Provider, ai.Fallback.Enabled)
+	if config.FallbackPeersProblem(ai.Fallback.PeerList(), ai.Provider, ai.Fallback.Provider, ai.Fallback.Enabled) {
+		// Load accepts a custom list it cannot route (an unknown entry, a
+		// pair it does not hold); the router never falls back on it.
+		reserve = AIReserveInvalid
+	}
+	return JoinParts(first, reserve), option
 }
 
 // providerOrigin is the suffix after the provider name: from the
@@ -269,7 +285,7 @@ func invalidAILine(env Env) (string, string) {
 		first, option = name+providerOrigin(env, raw, true), opt
 	}
 	reserve := reservePart(raw.fallback, raw.fallbackEnabled)
-	if reserveInvalid(preferred, raw.fallback, raw.fallbackEnabled) {
+	if reserveInvalid(raw.fallbackPeers, preferred, raw.fallback, raw.fallbackEnabled) {
 		reserve = AIReserveInvalid
 	}
 	settings := ""
@@ -281,18 +297,22 @@ func invalidAILine(env Env) (string, string) {
 
 // reserveInvalid applies AIConfig.Validate's fallback rules on their own,
 // so a bad reserve is reported even when the preferred provider is also
-// unknown. config.AIConfig.Validate (internal/config/ai_routing.go) is the
+// unknown, plus config.FallbackPeersProblem for a custom list Validate
+// accepts. config.AIConfig.Validate (internal/config/ai_routing.go) is the
 // source of truth: a change to its fallback rules must be mirrored here.
-func reserveInvalid(preferred, reserve string, enabled bool) bool {
+func reserveInvalid(peers []string, preferred, reserve string, enabled bool) bool {
+	if reserve != "" && (!config.KnownAIProvider(reserve) || reserve == preferred) {
+		return true
+	}
+	if !slices.Equal(peers, config.DefaultFallbackPeers) {
+		return config.FallbackPeersProblem(peers, preferred, reserve, enabled)
+	}
 	if reserve != "" {
-		if !config.KnownAIProvider(reserve) || reserve == preferred {
-			return true
-		}
-		if c, ok := caps.For(reserve); !ok || c.ReservePeer == "" {
+		if _, ok := caps.Peer(peers, reserve); !ok {
 			return true
 		}
 	}
-	return enabled && (reserve == "" || !caps.Pairs(preferred, reserve))
+	return enabled && (reserve == "" || !caps.PairsIn(peers, preferred, reserve))
 }
 
 // FeaturesLine returns the Features on: line's text (after LabelFeatures):

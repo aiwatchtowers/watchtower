@@ -32,7 +32,7 @@ type toolRouteProvider struct {
 type toolNativeSession struct{ provider, model string }
 
 func toolRoutingEnabled(cfg *config.Config, model string) bool {
-	return cfg.AI.Fallback.Enabled && flagProvider == "" && model == "" && (cfg.AI.ConfiguredProvider == "" || cfg.AI.ConfiguredProvider == cfg.AI.Provider)
+	return cfg.AI.FallbackOn() && flagProvider == "" && model == "" && (cfg.AI.ConfiguredProvider == "" || cfg.AI.ConfiguredProvider == cfg.AI.Provider)
 }
 func newToolRouteProvider(cfg *config.Config, build func(*config.Config) (ai.Provider, func(), error)) *toolRouteProvider {
 	health, err := providerhealth.Installation()
@@ -68,7 +68,7 @@ func (p *toolRouteProvider) request(sessionID string) providerrouting.Request {
 	if sessionID != "" {
 		mode = providerrouting.Pinned
 	}
-	return providerrouting.Request{Preferred: preferred, Reserve: p.cfg.AI.Fallback.Provider, Mode: mode, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(p.cfg),
+	return providerrouting.Request{Preferred: preferred, Reserve: p.cfg.AI.Fallback.Provider, Peers: p.cfg.AI.Fallback.PeerList(), Mode: mode, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(p.cfg),
 		Model: func(id string, _ digest.Tier) string {
 			if binding.provider == id && binding.model != "" {
 				return binding.model
