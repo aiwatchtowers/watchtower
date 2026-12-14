@@ -46,7 +46,8 @@ different from the work chat (the main AI chat):
   (D-M4: the chat's picked provider instead of the configured one); #438 confirmed it touches none of those lines
   (message from #438, 2026-12-14). The pick is limited to tool runtimes (D11, ask #2574).
 - D9b — A turn reads the chat's history once, at its start; a branch switch during a running turn does not change
-  that turn (same as the work chat). Source: conversation (parity, D5).
+  that turn (same as the work chat): its history is the path to its own owner row (D3b), not to the leaf.
+  Source: conversation (parity, D5).
 - D9c — A message of files only is replayed to later turns as `[files: a.png, notes.pdf]` (B5): the file names go
   into the model's prompt. My call: without it a later turn does not know the owner sent anything; the model already
   got the files themselves in that turn.
@@ -186,8 +187,12 @@ parent) and sets each chat's leaf to its highest id. A flat chat so reads the sa
 only, in goose's transaction; Down sets those parents and leaves back to NULL. No schema change, so no `schema.sql`
 diff; the golden snapshot is unchanged.
 
-**D3b. The replays walk the branch.** `watchmangoal.chatHistory` and `orchestrator.history` read
-`db.ActiveChatPath(conv)` (root → leaf) instead of `ORDER BY created_at`. Their other filters stay (the current turn's
+**D3b. The replays walk the turn's own branch.** `watchmangoal.chatHistory` and `orchestrator.history` read
+`db.ChatPathFrom(conv, ownerRowID)` (root → the turn's owner row) instead of `ORDER BY created_at`. `ChatPathFrom` is
+the parent-chain walk `ActiveChatPath` already runs, split out so it starts at a given row; `ActiveChatPath` calls it
+with the leaf. The walk starts at the row this turn linked (for a regenerate, the owner row it regenerates), never at
+the conversation's leaf, so a branch switch that commits between the turn's begin and its history read cannot hand
+the turn another branch's history. Their other filters stay (the current turn's
 rows, Watchman notes out of the goal replay, console owner rows only when `orchestrator_turns` names them). Because the
 turn's own rows are linked before the compose runs, the path from the new leaf is the right history for an edit and a
 regenerate too: the edited branch's later rows are not on it.
@@ -331,6 +336,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D4b | host dies after commit | the new owner/reply rows and the leaf stay; the reply is `partial` with Retry, as a send | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf` (rows before spawn) |
 | D8b phone edit/regenerate | the phone resends the same action after a lost answer or an app restart | the hub answers the first turn (`already: true`), no second sibling | `TestTuneTurn_EditResendIsOneTurn`, `TestTuneTurn_RegenerateResendIsOneTurn` |
 | D2b migration | crash mid-migration | goose's transaction: chats stay flat, the next start runs it again | `TestMigration00235_ChainsWatchmanChats` (up, down, a flat chat reads the same) |
+| D3b replay | a branch select commits after the turn linked its rows and before it read its history | the turn reads the path to its own owner row; the select only moves the leaf | `TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch` (goal and console) |
 | D5b branch select | a turn is running | the leaf moves; the running reply keeps writing into its own row on the old branch | `TestSelectEmbeddedBranch_MidTurnKeepsTheRunningReply` |
 | D6b | old tower, new phone | no `siblings` in the feed → no Edit, Regenerate, switcher; no `models` → no pill | `InboxTuneSessionBranchTests.testOldTowerFeedHidesBranchControls`, `…testOldTowerFeedHasNoPill` |
 | D-M2 | stored provider no longer offered | that turn runs Auto, class logged; pill shows Auto | `TestQueryCompose_UnknownStoredProviderRunsAuto` |
@@ -357,7 +363,9 @@ A folder removal that fails is logged by class only and never undoes the delete;
   write lock, so each reads the leaf and moves it atomically; the order of the commits decides. A note or a turn's rows
   committed just before a branch select end up on the branch the select leaves (visible by switching back) — accepted,
   as in the work chat, nothing is lost. Mac vs phone select at the same moment: the second commit wins (last writer).
-  A select during a running turn: the turn's reply stays on its branch (D5b).
+  A select during a running turn: the turn's reply stays on its branch (D5b), and its prompt is built from the path
+  to its own owner row (D3b), so a select landing between the turn's begin and its history read changes nothing in
+  that turn.
 - **A chat's model pick:** Mac `chat.set_model`, hub `tune_turn` `routing`. Last write wins; a turn reads the pick once,
   at its start, so a pick made mid-turn applies to the next turn on both devices.
 
@@ -415,7 +423,7 @@ D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges.
 | B5 replay | file-only rows named | `TestChatHistory_FileOnlyRowNamesItsFiles` (goal, console) |
 | C1–C3 quotes | quote in both chats, both devices | `EmbeddedChatEngineQuoteTests` (compose, refused send keeps quotes, quotes-only send), `ProjectConsoleQuoteTests`, phone `WatchmanQuoteTests` |
 | F1–F4 cleanup | files go at once | `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles`, `TargetsViewModelDeleteTests.testDeleteGoesThroughTheCLI`, `TestTargetsDelete_RemovesGoalChatFiles`, `TestWorkbenchDelete_RemovesConsoleFiles`, `TestOrchestratorClear_RemovesSentFilesKeepsPending`, `TestGoalClear_ReturnsTheDeletedChats` |
-| D1b–D3b tree | link rule, migration 00235, branch replays | `TestLinkChatRowTx_*`, `TestChatMessageInserts_AllLink` (scan), `TestMigration00235_ChainsWatchmanChats`, `TestChatHistory_WalksTheActiveBranch` (goal, console), `TestOrchestratorClear_ResetsTheLeaf` |
+| D1b–D3b tree | link rule, migration 00235, branch replays | `TestLinkChatRowTx_*`, `TestChatMessageInserts_AllLink` (scan), `TestMigration00235_ChainsWatchmanChats`, `TestChatPathFrom_*`, `TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch`, `TestChatHistory_WalksTheActiveBranch` (goal, console), `TestOrchestratorClear_ResetsTheLeaf` |
 | D4b `ai query` forms | edit, regenerate, stale refusals, files resent | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf`, `…RegenerateIsASiblingReply`, `TestQueryCompose_EditOffThePathWritesNothing`, `…RegenerateOffThePathWritesNothing`, `…EditRegenerateExpectReplyExclusive`, `TestChat04_AIQueryEditArgvCarriesIdsOnly` |
 | D5b–D6b select + feeds | one select function, siblings in both feeds | `TestSelectEmbeddedBranch_*`, `TestTuneFeed_SiblingsOnTheActivePath`, `TestFeed_MessagesOnTheActivePathWithSiblings`, `TestTuneBranchSelect_*` |
 | D7b Mac | edit, regenerate, switcher in both chats | `EmbeddedChatEngineBranchTests`, `ProjectConsoleBranchTests`, `ChatBranchSwitcherTests` |
