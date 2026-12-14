@@ -118,8 +118,8 @@ const watchmanCheckinCandidatesWhere = `t.project_id IS NOT NULL AND (g.reached_
 //     row already clear is not written;
 //   - armed under another handover than checkin_armed_at (a new hand-over,
 //     even one taken back and given again between two passes): due =
-//     now + interval, failures 0, the old slot dropped (the open ask's id
-//     stays) — unless a run still holds its lease, which ends first;
+//     now + interval, failures 0, the old slot dropped, the ask id kept only
+//     while that ask is open — unless a run still holds its lease, which ends first;
 //   - no due time yet: due = now + interval, nothing claimed;
 //   - the last check-in's ask answered and no slot in flight: due = now,
 //     the ask id cleared (one early check-in).
@@ -264,8 +264,12 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 		if interval > 0 {
 			g.due = sql.NullString{String: wmTime(now.Add(interval)), Valid: true}
 		}
-		return nil, set(`UPDATE watchman_goals SET checkin_armed_at = ?, checkin_due_at = ?, checkin_slot = NULL,
-			checkin_failures = 0 WHERE target_id = ?`, key, g.due)
+		// The ask id stays only while that ask is open: an answer given
+		// before the new hand-over must not bring its first check-in forward.
+		return nil, set(`UPDATE watchman_goals SET checkin_armed_at = ?, checkin_due_at = ?, checkin_slot = NULL, checkin_failures = 0,
+			checkin_ask_id = CASE WHEN EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = checkin_ask_id AND a.status = 'open')
+				THEN checkin_ask_id END
+			WHERE target_id = ?`, key, g.due)
 	}
 	if interval == 0 {
 		return nil, nil
@@ -319,13 +323,14 @@ func (db *DB) endWatchmanCheckin(ctx context.Context, query string, c WatchmanCh
 
 // watchmanCheckinNextDue is from + the project's interval at this moment;
 // while checkin_every is off, from + the claim's interval, so the setting
-// switched back on fires a due time already past on the next pass.
+// switched back on fires a due time already past on the next pass, and
+// when the claim's workbench is gone (merged away while the slot ran).
 func (db *DB) watchmanCheckinNextDue(c WatchmanCheckinClaim, from time.Time) (string, error) {
 	interval, err := watchmanCheckinIntervalOf(db, c.WorkbenchID)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrWorkbenchNotFound) {
 		return "", err
 	}
-	if interval == 0 {
+	if interval == 0 { // off, or the workbench was merged away mid-flight
 		interval = c.Interval
 	}
 	return wmTime(from.Add(interval)), nil

@@ -641,3 +641,50 @@ func TestClaimWatchmanCheckins_RearmKeepsOpenAsk(t *testing.T) {
 	assert.Equal(t, nullTime(now.Add(2*time.Hour)), s.Due, "the new hand-over starts fresh")
 	assert.Equal(t, sql.NullInt64{Int64: ask, Valid: true}, s.AskID, "the open ask is still the check-in's")
 }
+
+func TestClaimWatchmanCheckins_RearmDropsAnsweredAsk(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	replyAt := due.Add(time.Minute)
+	answeredCheckinAsk(t, d, got[0], replyAt.Add(10*time.Minute))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
+
+	_, err := d.DeleteWatchmanArming("target", goal) // taken back ...
+	require.NoError(t, err)
+	now := replyAt.Add(time.Hour)
+	armCheckinTarget(t, d, goal, now) // ... and handed over again
+	assert.Empty(t, claimCheckins(t, d, now))
+	assert.Empty(t, claimCheckins(t, d, now.Add(time.Minute)), "the old answer does not bring the new hand-over forward")
+	s := readCheckin(t, d, goal)
+	assert.Equal(t, nullTime(now.Add(2*time.Hour)), s.Due)
+	assert.False(t, s.AskID.Valid)
+}
+
+func TestFinishWatchmanCheckin_WorkbenchGoneUsesClaimedInterval(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	ctx := context.Background()
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	gone := got[0]
+	gone.WorkbenchID = 1 << 40 // merged away while the slot ran
+	replyAt := due.Add(time.Minute)
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, gone, replyAt, 7))
+	assert.Equal(t, nullTime(replyAt.Add(2*time.Hour)), readCheckin(t, d, goal).Due)
+
+	now := replyAt.Add(2 * time.Hour)
+	for range WatchmanCheckinMaxFailures {
+		got = claimCheckins(t, d, now)
+		require.Len(t, got, 1)
+		gone = got[0]
+		gone.WorkbenchID = 1 << 40
+		_, err := d.FailWatchmanCheckin(ctx, gone, now)
+		require.NoError(t, err)
+		now = now.Add(WatchmanCheckinLease)
+	}
+	assert.Equal(t, nullTime(now.Add(-WatchmanCheckinLease).Add(2*time.Hour)), readCheckin(t, d, goal).Due, "the third failure skips with the claimed interval")
+}

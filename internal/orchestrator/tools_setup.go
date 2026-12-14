@@ -69,8 +69,8 @@ func setupWrite(ctx context.Context, d *db.DB, action int64, kind string,
 // --- set_watchman_setting ---
 
 type settingArgs struct {
-	Key   string `json:"key" jsonschema:"auto_merge (who merges), review_design, review_spec or review_plan (who approves that document)"`
-	Value string `json:"value" jsonschema:"auto_merge: off (the owner merges), umbrella (Watchman merges into the umbrella branch only) or all (Watchman merges, main included); review_*: me or watchman"`
+	Key   string `json:"key" jsonschema:"auto_merge (who merges), review_design, review_spec or review_plan (who approves that document), or checkin_every (how often the Watchman posts a progress report in a goal's chat)"`
+	Value string `json:"value" jsonschema:"auto_merge: off (the owner merges), umbrella (Watchman merges into the umbrella branch only) or all (Watchman merges, main included); review_*: me or watchman; checkin_every: off, 6h, 4h, 3h, 2h or 1h"`
 	From  string `json:"from,omitempty" jsonschema:"filled in by Watchtower with the value it changes from; leave it empty"`
 	// Reason is why the chat makes the change.
 	Reason string `json:"reason"`
