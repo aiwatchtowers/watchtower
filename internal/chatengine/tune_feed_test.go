@@ -3,6 +3,7 @@ package chatengine
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,4 +113,38 @@ func TestTuneFeed_GoalWindowIsTheNewestPage(t *testing.T) {
 	require.Len(t, f.Feed.Messages, PageSize)
 	assert.True(t, f.Feed.HasMore)
 	assert.Equal(t, last, f.Feed.Messages[PageSize-1].ID)
+}
+
+// TestGoalSiblingsSQL_UsesTheParentIndex: the sibling read finds the path's
+// parents' children through idx_chat_messages_parent, not by walking the
+// whole goal chat through idx_chat_messages_conversation (codex P2, #3014);
+// only the roots branch reads by conversation.
+func TestGoalSiblingsSQL_UsesTheParentIndex(t *testing.T) {
+	d := openDB(t)
+	plan := func(parents []int64, roots bool) []string {
+		t.Helper()
+		q, args := goalSiblingsSQL(7, parents, roots)
+		rows, err := d.Query(`EXPLAIN QUERY PLAN `+q, args...)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var out []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+			if strings.HasPrefix(detail, "SEARCH") || strings.HasPrefix(detail, "SCAN") {
+				out = append(out, detail)
+			}
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	children := plan([]int64{1, 2}, false)
+	require.Len(t, children, 1)
+	assert.Contains(t, children[0], "USING INDEX idx_chat_messages_parent (parent_id=?)")
+	both := plan([]int64{1, 2}, true)
+	require.Len(t, both, 2, "%q", both)
+	assert.Contains(t, both[0], "USING INDEX idx_chat_messages_parent (parent_id=?)")
+	assert.Contains(t, both[1], "USING INDEX idx_chat_messages_conversation (conversation_id=?)")
+	assert.Len(t, plan(nil, true), 1)
 }

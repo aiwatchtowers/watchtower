@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"watchtower/internal/chatstore"
@@ -214,19 +215,8 @@ func goalSiblingsTx(ctx context.Context, tx *sql.Tx, conv int64, nodes []chatNod
 	if len(parents) == 0 && !roots {
 		return out, nil
 	}
-	cond, args := "0", []any{conv}
-	if len(parents) > 0 {
-		var in string
-		in, args = inList(parents)
-		args = append([]any{conv}, args...)
-		cond = "parent_id IN (" + in + ")"
-	}
-	if roots {
-		cond += " OR parent_id IS NULL"
-	}
-	//nolint:gosec // G202: cond is fixed text and "?,?,…" placeholders only
-	rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(parent_id, 0) FROM chat_messages
-		WHERE conversation_id = ? AND (`+cond+`) ORDER BY id`, args...)
+	q, args := goalSiblingsSQL(conv, parents, roots)
+	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
 	}
@@ -245,6 +235,26 @@ func goalSiblingsTx(ctx context.Context, tx *sql.Tx, conv int64, nodes []chatNod
 		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
 	}
 	return out, nil
+}
+
+// goalSiblingsSQL is goalSiblingsTx's read: the parents' children through
+// idx_chat_messages_parent (the unary + keeps the conversation index from
+// driving it: with a plain conversation_id = ? SQLite walks the whole chat,
+// TestGoalSiblingsSQL_UsesTheParentIndex), and with roots the chat's rows
+// with no parent, through the conversation index, in one UNION ALL.
+func goalSiblingsSQL(conv int64, parents []int64, roots bool) (string, []any) {
+	var parts []string
+	var args []any
+	if len(parents) > 0 {
+		in, ids := inList(parents)
+		parts = append(parts, `SELECT id, parent_id FROM chat_messages WHERE parent_id IN (`+in+`) AND +conversation_id = ?`)
+		args = append(ids, conv)
+	}
+	if roots {
+		parts = append(parts, `SELECT id, 0 FROM chat_messages WHERE conversation_id = ? AND parent_id IS NULL`)
+		args = append(args, conv)
+	}
+	return strings.Join(parts, " UNION ALL ") + " ORDER BY 1", args
 }
 
 // rememberOutcomesTx is each owner message's recorded remember outcome
