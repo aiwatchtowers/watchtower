@@ -2,13 +2,13 @@ package watchmangoal
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 )
 
@@ -16,10 +16,9 @@ import (
 // each proposal of this chat.
 func TestWatchmanCompose_EarlierProposals(t *testing.T) {
 	e := newChatEnv(t)
-	e.delivery = askanswer.DeliverySubmitted
 	applied := e.propose(t, agentLineName, e.lineArgs())
 	e.decide(t, applied)
-	e.delivery = askanswer.DeliveryCannotType
+	e.sendErr = errors.New("#1 is not running")
 	failed := e.propose(t, agentLineName, e.lineArgs())
 	e.decide(t, failed)
 	rejected := e.propose(t, instructionSetName, e.instructionArgs("target", e.target))
@@ -45,8 +44,8 @@ func TestWatchmanCompose_EarlierProposals(t *testing.T) {
 	assert.Equal(t, []string{"watchman_agent_line applied", "watchman_agent_line failed",
 		"watchman_instruction_set rejected", "watchman_goal_set pending"}, got)
 	assert.Contains(t, data.Proposals[0].Args, "Please run the tests.")
-	assert.Contains(t, data.Proposals[0].Result, askanswer.DeliverySubmitted)
-	assert.Contains(t, data.Proposals[1].Error, "nothing was typed")
+	assert.Contains(t, data.Proposals[0].Result, `"state":"queued"`)
+	assert.Contains(t, data.Proposals[1].Error, "nothing was queued")
 	assert.Contains(t, system, "Only an applied one is done")
 	assert.Contains(t, system, "Do not propose again what is pending")
 }

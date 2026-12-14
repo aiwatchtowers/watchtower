@@ -76,11 +76,12 @@ func SettleInterrupted(ctx context.Context, d *db.DB, dbDir string) (int, error)
 }
 
 // settledRowsWhere is the agent_actions condition of the rows a settle may
-// close: every console row, and a Watchman goal chat's rows of the session
-// tools (ToolGrants, GoalToolGrants), which run under the conversation's
-// apply lock as on the console. The goal chat's card tools take no apply
-// lock, and an approved line stays executing while the daemon holds it, so
-// they are never settled here.
+// close: every console row, and a Watchman goal chat's rows of the tools in
+// ToolGrants and GoalToolGrants (its session tools and, since ask #2543, its
+// three watchman_* tools), which all run under the conversation's apply lock
+// and finish inside their Execute (a line is one queued session_messages
+// row, typed later by the deliverer), so a row still executing once the lock
+// is free really was interrupted.
 func settledRowsWhere() (string, []any) {
 	args := []any{db.OrchestratorContextType, db.WatchmanGoalContextType}
 	marks := make([]string, 0, len(ToolGrants)+len(GoalToolGrants))

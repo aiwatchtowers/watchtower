@@ -52,10 +52,10 @@ var goalSessionTools = []string{"message_session", "stop_session", "restart_sess
 // TestAgent04_WatchmanChatMountsExactlyTheSpecSet: the real registry behind
 // the real server (with the server's own tools, get_action and the dependent
 // reads) lists the goal chat's spec set (§3.1: its three cards, its session
-// reads and writes) and refuses any other by name. The three cards are
-// proposals the owner approves (ask #2543 keeps them so); the session writes
-// pass only a turn's gate. close_session is in the row and on no other
-// surface.
+// reads and writes) and refuses any other by name. Since ask #2543 the three
+// watchman_* tools are no longer AlwaysAsk (trust decides, as for the session
+// tools) and stay NoRetry; every write, theirs included, passes only a
+// turn's gate. close_session is in the row and on no other surface.
 func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
@@ -68,10 +68,10 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	require.NoError(t, err)
 	names, session := localToolNames(t, database, opts)
 	cards := map[string]bool{}
-	for _, tool := range watchmangoal.ChatTools(nil) {
+	for _, tool := range watchmangoal.ChatTools(watchmangoal.ChatDeps{}) {
 		cards[tool.Name] = true
-		assert.True(t, tool.AlwaysAsk && tool.NoRetry, tool.Name)
 	}
+	require.Len(t, cards, 3)
 	want := maps.Clone(cards)
 	want["get_agent_session"] = true
 	for _, name := range goalSessionTools {
@@ -86,6 +86,12 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 
 	// Every other registered tool, named through the server or the registry.
 	reg := buildToolRegistry(cfg, database)
+	for name := range cards {
+		tool, ok := reg.Get(name)
+		require.True(t, ok, name)
+		assert.False(t, tool.AlwaysAsk, "%s acts without a card (ask #2543)", name)
+		assert.True(t, tool.NoRetry, "%s never runs twice", name)
+	}
 	b := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: mcpFlagConversation, ContextType: mcpFlagContextType, ContextID: mcpFlagContextID}
 	for _, tool := range reg.All() {
 		if want[tool.Name] {
@@ -98,11 +104,11 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 		}
 		assert.ErrorContains(t, err, "is not available on the watchman surface", tool.Name)
 	}
-	// A session write needs the turn's gate: with none the turn only reads,
-	// and a stale phone turn only reads too.
+	// Every write needs the turn's gate, the three watchman_* tools included:
+	// with none the turn only reads, and a stale phone turn only reads too.
 	stale := b
 	stale.TurnGate = orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(orchestrator.OriginStale, ""))
-	for _, name := range goalSessionTools {
+	for _, name := range append(slices.Sorted(maps.Keys(cards)), goalSessionTools...) {
 		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), b)
 		assert.ErrorContains(t, err, "only reads", name)
 		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), stale)

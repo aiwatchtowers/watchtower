@@ -209,6 +209,17 @@ func Send(ctx context.Context, d *db.DB, live LiveFunc, from, to int64, text str
 // agent session of wb; one of another workbench is "not found". Every
 // refusal is a *workbenchfolders.Refusal and writes nothing.
 func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string) (id int64, state string, err error) {
+	return sendOwner(ctx, d, live, wb, to, text, OwnerChatHeader+"\n")
+}
+
+// SendOwnerLine is SendFromOwnerChat for a goal chat's watchman_agent_line:
+// the same checks and refusals, but the line goes in as the owner's own
+// words, with no header (Clean still quotes a forged prefix).
+func SendOwnerLine(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string) (id int64, state string, err error) {
+	return sendOwner(ctx, d, live, wb, to, text, "")
+}
+
+func sendOwner(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text, header string) (id int64, state string, err error) {
 	body, err := Clean(text)
 	if err != nil {
 		return 0, "", err
@@ -228,7 +239,7 @@ func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int6
 		return 0, "", refuse(CodeNotRunning, "#%d is not running", to)
 	}
 	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: wb,
-		ToSessionID: validID(to), Kind: KindMessage, Text: OwnerChatHeader + "\n" + body})
+		ToSessionID: validID(to), Kind: KindMessage, Text: header + body})
 	if err != nil {
 		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
 	}

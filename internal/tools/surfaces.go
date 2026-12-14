@@ -55,19 +55,6 @@ var narrowSurfaces = map[string][]string{
 	},
 }
 
-// WatchmanCardTool reports whether name is one of the goal chat's three
-// card tools (watchmangoal.ChatTools): proposal-only, each files a card the
-// owner approves, so they pass on any turn. Every other write on the
-// watchman surface needs the turn's gate (Registry.Propose,
-// orchestrator.WatchmanTurnGate).
-func WatchmanCardTool(name string) bool {
-	switch name {
-	case "watchman_goal_set", "watchman_instruction_set", "watchman_agent_line":
-		return true
-	}
-	return false
-}
-
 // NarrowSurface reports whether surface has only the tools its
 // narrowSurfaces row names.
 func NarrowSurface(surface string) bool {

@@ -187,13 +187,6 @@ func slackSenderFactory(cfg *config.Config, database *db.DB) tools.SlackSenderFa
 // about what exists. It also installs the approval hook on database
 // (installApprovalHook): every approval write goes through a registry.
 func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
-	return buildDeliveringRegistry(cfg, database, nil)
-}
-
-// buildDeliveringRegistry is buildToolRegistry for a process that types an
-// approved watchman_agent_line into its session through lines: the daemon's
-// inbox.act only. nil: the line cannot be approved or run from here.
-func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchmangoal.LineDelivery) *tools.Registry {
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
 	regTools := []*tools.Tool{
@@ -267,13 +260,13 @@ func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchma
 		OwnerTurns: sessionOwnerTurns(database),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
-	// The Watchman chat's three proposals (ask #2332): that chat's only tools.
-	regTools = append(regTools, watchmangoal.ChatTools(lines)...)
 	// The project's Watchman chat's writes (spec 2026-12-09 §6.2), run without
 	// a card inside an owner's turn. Its session tools are the goal chat's too,
-	// scoped to the goal's session tree (spec 2026-12-13 §3); GoalTools are
-	// the goal chat's own.
+	// scoped to the goal's session tree (spec 2026-12-13 §3); GoalTools and
+	// the three watchman_* tools (ask #2332, without a card since ask #2543)
+	// are the goal chat's own.
 	orchDeps := orchestratorToolDeps(cfg, database)
+	regTools = append(regTools, watchmangoal.ChatTools(orchDeps.GoalChatDeps())...)
 	regTools = append(regTools, orchestrator.WriteTools(orchDeps)...)
 	regTools = append(regTools, orchestrator.GoalTools(orchDeps)...)
 	// Every migrated read tool. Chat mode dispatches these through the registry's

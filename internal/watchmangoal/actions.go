@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -32,18 +32,21 @@ const (
 // maxLineRunes caps a line to a session's agent.
 const maxLineRunes = 2000
 
-// LineDelivery types an approved line into a session's agent. A held line
-// lives in memory, so only the process that stays and retries it has one: the
-// daemon, over its twin's Answerer.
-type LineDelivery struct {
-	// Ready reports whether lines can be delivered now (the twin runs).
-	Ready func() bool
-	// Deliver returns how the line ended, however long the session holds it:
-	// askanswer.Answerer.DeliverLineSettled. DeliveryHeld means the process
-	// stopped first and the line is gone, DeliveryStopped that it stopped
-	// during a try and never heard how the try ended.
-	Deliver func(ctx context.Context, session int64, line string, still func() bool) (delivery string, unsure bool)
+// ChatDeps are what the chat's tools take from the process that runs them.
+type ChatDeps struct {
+	// SendLine queues text, the owner's own words, for session `session` of
+	// workbench wb (sessionmsg.SendOwnerLine with the process's live check,
+	// then the deliverer's wake): the queued message's id, or the refusal,
+	// which writes nothing. nil: this process cannot type to sessions.
+	SendLine func(ctx context.Context, d *db.DB, wb, session int64, text string) (messageID int64, err error)
+	// ApplyLock is the conversation's apply lock (Tool.ApplyLock), held from
+	// a row's claim to its outcome, so the chat's writes run one after
+	// another and a settle never fails a write still running. nil: none.
+	ApplyLock func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error)
 }
+
+// errCannotType is agent_line's refusal in a process with no SendLine.
+var errCannotType = errors.New("this chat cannot type to sessions")
 
 // The inputs are also the stored args the card shows: Normalize only trims.
 type goalSetInput struct {
@@ -67,23 +70,33 @@ type agentLineInput struct {
 	Reason    string `json:"reason" jsonschema:"why, in one line"`
 }
 
-// ChatTools are the Watchman chat's tools (D16). Each call files one pending
-// agent_actions row; only the owner's Approve runs it. NoRetry: a failed row
-// is never run again, so a line is typed once at most and a later attempt is
-// a new proposal made from the data as it is then. None hands work over,
-// takes it back or writes a project setting.
+// ChatTools are the Watchman chat's own tools (D16). Like the goal chat's
+// session tools they act at once inside an owner's turn: the turn's gate
+// (orchestrator.WatchmanTurnGate) and the owner's trust setting decide, and
+// a trust of ask files a card the owner approves (ask #2543). Each finishes
+// inside its Execute (a goal or instruction write commits in its own
+// transaction, a line is one queued row), under deps.ApplyLock. NoRetry: a
+// failed row is never run again, so a line is queued once at most and a
+// later attempt is a new call made from the data as it is then. None hands
+// work over, takes it back or writes a project setting.
 //
 // Other writers, and who wins: the goal is a compare-and-set on the revision
-// the model saw, so the first commit wins; an instruction is the last write,
-// as with every writer of watchman_instructions. lines nil is a process that
-// cannot type: it may propose and reject a line, not approve or run one.
-func ChatTools(lines *LineDelivery) []*tools.Tool {
-	return []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(lines)}
+// the model saw, so the first commit wins (an owner's edit in Desktop since
+// the model read it fails the call); an instruction is the last write, as
+// with every writer of watchman_instructions, and its result carries the
+// text it replaced; a line is its own session_messages row, queued after the
+// rows before it.
+func ChatTools(deps ChatDeps) []*tools.Tool {
+	all := []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deps.SendLine)}
+	for _, t := range all {
+		t.ApplyLock = deps.ApplyLock
+	}
+	return all
 }
 
 func goalSetTool() *tools.Tool {
-	return chatTool(goalSetName, "Propose a new goal text and criteria for this chat's target. "+
-		"Nothing changes until the owner approves the card.",
+	return chatTool(goalSetName, "Replace the goal text and criteria of this chat's target. "+
+		"The result carries the goal it replaced.",
 		func(in *goalSetInput) (err error) {
 			in.Goal, in.Criteria, err = normalize(in.Goal, in.Criteria)
 			return err
@@ -98,14 +111,29 @@ func goalSetTool() *tools.Tool {
 			return nil
 		},
 		func(ctx context.Context, d *db.DB, in goalSetInput, _ tools.Call) (any, error) {
-			g, err := Set(ctx, d, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", Revision: in.Revision})
+			var g, previous Goal
+			err := d.WithTx(func(tx *sql.Tx) error {
+				// The goal it replaces, read in the write's transaction: the
+				// revision compare-and-set below refuses any other.
+				var err error
+				if in.Revision != 0 {
+					if previous, err = GetTx(ctx, tx, in.TargetID); errors.Is(err, sql.ErrNoRows) {
+						return ErrStale
+					} else if err != nil {
+						return err
+					}
+				}
+				g, err = SetTx(tx, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", Revision: in.Revision}, time.Now())
+				return err
+			})
 			if errors.Is(err, ErrStale) {
 				return nil, errGoalChanged
 			}
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"target_id": g.TargetID, "revision": g.Revision}, nil
+			was := map[string]any{"goal": previous.Goal, "criteria": criterionTexts(previous.Criteria)}
+			return map[string]any{"target_id": g.TargetID, "revision": g.Revision, "previous": was}, nil
 		})
 }
 
@@ -113,8 +141,8 @@ func goalSetTool() *tools.Tool {
 var errGoalChanged = errors.New("Goal changed — ask again")
 
 func instructionSetTool() *tools.Tool {
-	return chatTool(instructionSetName, "Propose the owner's instruction to Watchman for this chat's target or one of its sessions. "+
-		"Nothing changes until the owner approves the card.",
+	return chatTool(instructionSetName, "Set the owner's instruction to Watchman for this chat's target or one of its sessions. "+
+		"The result carries the instruction it replaced.",
 		func(in *instructionSetInput) error {
 			in.Text = strings.TrimSpace(in.Text)
 			if in.Scope != "target" && in.Scope != "session" {
@@ -131,9 +159,10 @@ func instructionSetTool() *tools.Tool {
 		},
 		instructionWithin,
 		func(ctx context.Context, d *db.DB, in instructionSetInput, call tools.Call) (any, error) {
+			var previous string
 			err := d.WithTx(func(tx *sql.Tx) error {
 				// Checked again under the write lock: a take-back, a re-bind or
-				// a delete since Apply's check fails the card.
+				// a delete since Apply's check fails the call.
 				s, err := readScopeTx(ctx, tx, call.Binding)
 				if err != nil {
 					return err
@@ -141,12 +170,15 @@ func instructionSetTool() *tools.Tool {
 				if err := instructionWithin(in, s); err != nil {
 					return err
 				}
+				if previous, err = db.WatchmanInstructionText(tx, in.Scope, in.RefID); err != nil {
+					return err //nolint:wrapcheck // names the scope
+				}
 				return db.SetWatchmanInstructionTx(tx, in.Scope, in.RefID, in.Text)
 			})
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"scope": in.Scope, "ref_id": in.RefID}, nil
+			return map[string]any{"scope": in.Scope, "ref_id": in.RefID, "previous": previous}, nil
 		})
 }
 
@@ -160,58 +192,33 @@ func instructionWithin(in instructionSetInput, s chatScope) error {
 	return nil
 }
 
-func agentLineTool(lines *LineDelivery) *tools.Tool {
-	t := chatTool(agentLineName, "Propose one line to type to the agent of one of this chat's sessions, as the owner's words. "+
-		"Nothing is typed until the owner approves the card. The session_id is one of the data's sessions.",
+func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session int64, text string) (int64, error)) *tools.Tool {
+	return chatTool(agentLineName, "Type one line to the agent of one of this chat's sessions, as the owner's words. "+
+		"It is queued and typed when the session can take a line.",
 		checkLine,
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
 		func(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) (any, error) {
-			// Asked right before each try to type, so also hours later.
-			var refused error
-			still := func() bool {
-				refused = lineStillWanted(ctx, d, in, call)
-				return refused == nil
+			if send == nil {
+				return nil, errCannotType
 			}
-			delivery, unsure := lines.Deliver(ctx, in.SessionID, in.Text, still)
-			switch {
-			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped:
-				return map[string]any{"session_id": in.SessionID, "delivery": delivery}, nil
-			case delivery == askanswer.DeliveryStopped:
-				return nil, fmt.Errorf("Watchtower stopped while the line was typed to session %d: it may have been typed, look before you ask again", in.SessionID) //nolint:staticcheck // the card shows it, and it starts with the product's name
-			case unsure:
-				return nil, fmt.Errorf("session %d stopped while the line was typed: it may have been typed, look before you ask again", in.SessionID)
-			case delivery == askanswer.DeliveryDropped && refused != nil:
-				return nil, fmt.Errorf("%w: nothing was typed", refused)
-			case delivery == askanswer.DeliveryHeld:
-				return nil, fmt.Errorf("the line still waited for session %d when Watchtower stopped: nothing was typed", in.SessionID)
+			if call.Binding.WorkbenchID == 0 {
+				return nil, errors.New("this chat has no project")
 			}
-			return nil, fmt.Errorf("session %d cannot take a line now (%s): nothing was typed", in.SessionID, delivery)
+			// Checked again right before the line is queued: a take-back, a
+			// re-bind, a close or a delete since the proposal refuses it.
+			s, err := readScope(ctx, d, call.Binding)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.hasSession(in.SessionID); err != nil {
+				return nil, err
+			}
+			id, err := send(ctx, d, call.Binding.WorkbenchID, in.SessionID, in.Text)
+			if err != nil {
+				return nil, fmt.Errorf("%w: nothing was queued", err)
+			}
+			return map[string]any{"session_id": in.SessionID, "message_id": id, "state": "queued"}, nil
 		})
-	t.DeliversHere = func() bool { return lines != nil && lines.Ready() }
-	return t
-}
-
-// lineStillWanted is the check before the line is typed: the session is
-// still one of the chat's (there, an agent, not finished or being deleted,
-// handed over, on the chat's target or under it), and the card is still this
-// run's (`actions apply --force` may have failed it meanwhile). A failed read
-// refuses.
-func lineStillWanted(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) error {
-	s, err := readScope(ctx, d, call.Binding)
-	if err != nil {
-		return err
-	}
-	if err := s.hasSession(in.SessionID); err != nil {
-		return err
-	}
-	row, err := d.GetAgentAction(call.ActionID)
-	if err != nil {
-		return err
-	}
-	if row == nil || row.Status != "executing" {
-		return errors.New("the card was closed while the line waited")
-	}
-	return nil
 }
 
 // checkLine lets through only a line that is typed exactly as the card
@@ -287,9 +294,9 @@ func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, e
 	return s, err
 }
 
-// chatTool builds one proposal-only tool: clean trims and checks the
+// chatTool builds one of the chat's tools: clean trims and checks the
 // arguments alone, within checks them against the chat's scope (when
-// proposed and again before run), run is the approved write.
+// proposed and again before run), run is the write.
 func chatTool[T any](name, description string, clean func(*T) error, within func(T, chatScope) error,
 	run func(context.Context, *db.DB, T, tools.Call) (any, error)) *tools.Tool {
 	schema, err := jsonschema.For[T](nil)
@@ -307,7 +314,7 @@ func chatTool[T any](name, description string, clean func(*T) error, within func
 	}
 	return &tools.Tool{
 		Name: name, Description: description, InputSchema: schema,
-		Access: tools.AccessWrite, AlwaysAsk: true, NoRetry: true, Surfaces: []string{ChatSurface},
+		Access: tools.AccessWrite, NoRetry: true, Surfaces: []string{ChatSurface},
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			_, err := decode(raw)
 			return err
@@ -341,4 +348,13 @@ func chatTool[T any](name, description string, clean func(*T) error, within func
 			return run(ctx, d, in, call)
 		},
 	}
+}
+
+// criterionTexts are the criteria's texts in order.
+func criterionTexts(cs []Criterion) []string {
+	texts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		texts = append(texts, c.Text)
+	}
+	return texts
 }

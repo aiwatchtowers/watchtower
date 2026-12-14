@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-
-	"watchtower/internal/tools"
 )
 
 // ChatPurpose is the usage-ledger purpose of an orchestrator chat turn (`ai
@@ -108,10 +106,16 @@ var ToolGrants = map[string]Grant{
 }
 
 // GoalToolGrants is what a phone turn needs for each write tool of the goal
-// chat only (GoalTools, spec 2026-12-13-watchman-chat-session-control §3):
+// chat only (GoalTools and watchmangoal.ChatTools, spec
+// 2026-12-13-watchman-chat-session-control §3):
 // kept apart from ToolGrants, whose set is the console's write tools.
 var GoalToolGrants = map[string]Grant{
 	"close_session": {Grants: Grants{Typing: true}},
+	// The goal chat's own tools (ask #2543), as the console's
+	// message_session, set_instructions and set_goal.
+	"watchman_agent_line":      {Grants: Grants{Typing: true}},
+	"watchman_instruction_set": {Grants: Grants{Permissions: true}},
+	"watchman_goal_set":        {Grants: Grants{Permissions: true}},
 }
 
 // toolGrant is the grant write tool `tool` needs: ToolGrants, then
@@ -205,18 +209,13 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 }
 
 // WatchmanTurnGate is the goal chat's Binding.TurnGate (spec
-// 2026-12-13-watchman-chat-session-control §4): a session tool (ToolGrants or
-// GoalToolGrants) passes a.Allows; the three watchman_* card tools pass by
-// name, as before the gate existed, so a phone, stale or unknown-origin turn
-// keeps proposing cards the owner approves. Any other tool goes through
-// a.Allows too, so a write with no grant entry is refused off the Mac.
+// 2026-12-13-watchman-chat-session-control §4): every write, the three
+// watchman_* tools included since ask #2543, passes a.Allows, so a stale or
+// unknown-origin turn only reads and a phone turn needs the tool's grant
+// (ToolGrants, then GoalToolGrants); a write with no grant entry is refused
+// off the Mac.
 func WatchmanTurnGate(a Access) func(tool string, args json.RawMessage) error {
-	return func(tool string, args json.RawMessage) error {
-		if tools.WatchmanCardTool(tool) {
-			return nil
-		}
-		return a.Allows(tool, args)
-	}
+	return a.Allows
 }
 
 // hasArg reports whether args is an object with a non-null key; anything

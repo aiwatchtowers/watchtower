@@ -970,11 +970,11 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 		if err := b.TurnGate(t.Name, args); err != nil {
 			return nil, b, &ValidationError{Msg: err.Error()}
 		}
-	} else if b.Surface == SurfaceOrchestrator || (b.Surface == SurfaceWatchman && !WatchmanCardTool(t.Name)) {
+	} else if b.Surface == SurfaceOrchestrator || b.Surface == SurfaceWatchman {
 		// The console chat writes only inside an owner's turn whose origin
 		// was read (cmd's checkOrchestratorBinding sets the gate); the goal
-		// chat likewise, except for its three card tools (cmd's
-		// checkedChatBinding sets its gate).
+		// chat likewise, its three watchman_* tools included (ask #2543;
+		// cmd's checkedChatBinding sets its gate).
 		return nil, b, &ValidationError{Msg: "this turn's origin is unknown, so it only reads"}
 	}
 	if t.ValidateBinding != nil {

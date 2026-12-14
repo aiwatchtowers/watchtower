@@ -403,7 +403,14 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 // queueLine queues text for session to (sessionmsg, from the chat) and
 // wakes the deliverer. A refusal reads as its sentence.
 func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string) (int64, error) {
-	id, _, err := sessionmsg.SendFromOwnerChat(ctx, d, deps.liveFunc(), wb, to, text)
+	return queueWith(ctx, d, deps, wb, to, text, sessionmsg.SendFromOwnerChat)
+}
+
+// queueWith is queueLine through send (SendFromOwnerChat, or SendOwnerLine
+// for the goal chat's owner line).
+func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string,
+	send func(context.Context, *db.DB, sessionmsg.LiveFunc, int64, int64, string) (int64, string, error)) (int64, error) {
+	id, _, err := send(ctx, d, deps.liveFunc(), wb, to, text)
 	var refusal *workbenchfolders.Refusal
 	if errors.As(err, &refusal) {
 		return 0, errors.New(refusal.Detail)

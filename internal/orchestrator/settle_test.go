@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
 )
 
 // executing inserts an orchestrator row left executing in conv.
@@ -234,10 +235,11 @@ func (fx *toolFx) goalExecuting(conv, target int64, tool, args string) int64 {
 		tool, args, conv, db.WatchmanGoalContextType, strconv.FormatInt(target, 10))
 }
 
-// TestSettle_WatchmanGoalRowsFailed: a goal chat's session-tool row left
-// executing by a turn that is gone is settled interrupted, its line read on
-// the workbench of its target; its card rows (no apply lock; an approved
-// line stays executing while the daemon holds it) are never touched.
+// TestSettle_WatchmanGoalRowsFailed: a goal chat's rows left executing by a
+// turn that is gone are settled interrupted — the session tools' and, since
+// ask #2543, its own three tools' (they finish inside their Execute under
+// the apply lock), read on the workbench of its target. A settled line is
+// failed for good: no later Apply queues it.
 func TestSettle_WatchmanGoalRowsFailed(t *testing.T) {
 	fx := newToolFx(t)
 	ctx := context.Background()
@@ -258,13 +260,21 @@ func TestSettle_WatchmanGoalRowsFailed(t *testing.T) {
 
 	n, err = SettleInterrupted(ctx, fx.d, filepath.Dir(fx.file))
 	require.NoError(t, err)
-	assert.Equal(t, 2, n)
-	for _, id := range []int64{id, closing} {
+	assert.Equal(t, 3, n)
+	for _, id := range []int64{id, closing, line} {
 		row := fx.action(id)
 		assert.Equal(t, "failed", row.Status)
 		assert.Equal(t, InterruptedReason, row.Error)
 	}
-	assert.Equal(t, "executing", fx.action(line).Status, "a card row is never settled here")
+	reg := tools.New(fx.d)
+	for _, tl := range watchmangoal.ChatTools(fx.fake.deps().GoalChatDeps()) {
+		require.NoError(t, reg.Register(tl))
+	}
+	_, err = reg.Apply(ctx, line)
+	require.ErrorIs(t, err, tools.ErrBadTransition, "a settled line never runs again")
+	var queued int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM session_messages`).Scan(&queued))
+	assert.Zero(t, queued, "nothing typed twice: the settle queues nothing")
 
 	after, err := AfterInterrupted(ctx, fx.d, *fx.action(id))
 	require.NoError(t, err)
@@ -299,10 +309,11 @@ func TestSettle_NextTurnSettlesWatchmanGoal(t *testing.T) {
 
 	n, err = SettleConversation(ctx, fx.d, dbDir, conv)
 	require.NoError(t, err)
-	assert.Equal(t, 1, n)
-	assert.Equal(t, "failed", fx.action(id).Status)
-	assert.Equal(t, InterruptedReason, fx.action(id).Error)
-	assert.Equal(t, "executing", fx.action(line).Status)
+	assert.Equal(t, 2, n)
+	for _, id := range []int64{id, line} {
+		assert.Equal(t, "failed", fx.action(id).Status)
+		assert.Equal(t, InterruptedReason, fx.action(id).Error)
+	}
 }
 
 // TestWriteTools_GoalChatWithNoProject: a session tool proposed in a goal
