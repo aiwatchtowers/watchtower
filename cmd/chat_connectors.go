@@ -17,9 +17,12 @@ var (
 	chatConnectorsFlagDBPath string
 )
 
+// A read the Desktop makes: it must not inherit the root's schema upgrade
+// hook (ensureSchemaFormat), like `ai models`.
 var chatConnectorsCmd = &cobra.Command{
-	Use:   "connectors",
-	Short: "Print the account's assistant connectors (used by the desktop app)",
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	Use:               "connectors",
+	Short:             "Print the account's assistant connectors (used by the desktop app)",
 	Long: `Prints the connectors the main chat's harness reaches on the owner's account
 (the harness whose caps carry assistant_connectors), as the chat last saw
 them. Reads the connector file beside the database; opens no database and

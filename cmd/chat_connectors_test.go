@@ -3,9 +3,13 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
 )
@@ -49,4 +53,24 @@ func TestChatConnectorsJSON(t *testing.T) {
 		got.Servers[0].Tools[0].ReadOnly == nil || !*got.Servers[0].Tools[0].ReadOnly {
 		t.Fatalf("with file: %+v", got)
 	}
+}
+
+// TestChatConnectors_SkipsRootSchemaFormatPreRun: a read the Desktop makes
+// on launch never upgrades: with a stale schema_format, `chat connectors`
+// through rootCmd leaves the config file and goose_db_version as they were.
+func TestChatConnectors_SkipsRootSchemaFormatPreRun(t *testing.T) {
+	cfg := setupCompactTestEnv(t)
+	configBytes, err := os.ReadFile(flagConfig)
+	require.NoError(t, err)
+	configBytes = append(configBytes, []byte("db:\n  schema_format: 1\n")...)
+	require.NoError(t, os.WriteFile(flagConfig, configBytes, 0o600))
+	gooseBefore := compactTableRows(t, cfg.DBPath(), "goose_db_version")
+
+	stdout, _, err := runRootCmd(t, []*cobra.Command{chatConnectorsCmd, chatCmd}, "chat", "connectors", "--json")
+	require.NoError(t, err, stdout)
+
+	after, err := os.ReadFile(flagConfig)
+	require.NoError(t, err)
+	require.Equal(t, string(configBytes), string(after), "chat connectors rewrote the config")
+	require.Equal(t, gooseBefore, compactTableRows(t, cfg.DBPath(), "goose_db_version"))
 }
