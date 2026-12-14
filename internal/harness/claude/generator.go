@@ -1,4 +1,4 @@
-package digest
+package claude
 
 import (
 	"bytes"
@@ -14,21 +14,21 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
 
-// limitedWriter wraps a writer and stops writing after limit bytes.
-type limitedWriter struct {
+// cappedWriter wraps a writer and stops writing after limit bytes.
+type cappedWriter struct {
 	w       io.Writer
 	limit   int
 	written int
 }
 
-func (lw *limitedWriter) Write(p []byte) (int, error) {
+func (lw *cappedWriter) Write(p []byte) (int, error) {
 	if lw.written >= lw.limit {
 		return len(p), nil
 	}
@@ -46,8 +46,8 @@ func (lw *limitedWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// ClaudeGenerator implements Generator by calling the Claude Code CLI.
-type ClaudeGenerator struct {
+// Generator implements digest.Generator by calling the Claude Code CLI.
+type Generator struct {
 	modelLight  string
 	modelStrong string
 	claudePath  string // optional override from config (claude_path)
@@ -57,24 +57,24 @@ type ClaudeGenerator struct {
 	dropEnv  []string
 }
 
-// NewClaudeGenerator creates a generator that uses the Claude CLI.
+// NewGenerator creates a generator that uses the Claude CLI.
 // modelLight/modelStrong are the per-tier models (see TierForSource);
 // claudePath is an optional explicit path to the claude binary; pass "" for auto-detection.
-func NewClaudeGenerator(modelLight, modelStrong, claudePath string) *ClaudeGenerator {
-	return &ClaudeGenerator{modelLight: modelLight, modelStrong: modelStrong, claudePath: claudePath}
+func NewGenerator(modelLight, modelStrong, claudePath string) *Generator {
+	return &Generator{modelLight: modelLight, modelStrong: modelStrong, claudePath: claudePath}
 }
 
 // SetIsolatedChild makes every subsequent Generate run claude through
 // IsolateChild: its own process group, killed whole on cancel, and none of
 // the variables in dropEnv.
-func (g *ClaudeGenerator) SetIsolatedChild(dropEnv ...string) {
+func (g *Generator) SetIsolatedChild(dropEnv ...string) {
 	g.isolated, g.dropEnv = true, dropEnv
 }
 
 // modelForContext picks the tier model for a call: the source tag routes to
 // light or strong; an untagged call uses the strong model.
-func (g *ClaudeGenerator) modelForContext(ctx context.Context) string {
-	if TierForContext(ctx) == TierLight {
+func (g *Generator) modelForContext(ctx context.Context) string {
+	if digest.TierForContext(ctx) == digest.TierLight {
 		return g.modelLight
 	}
 	return g.modelStrong
@@ -126,8 +126,8 @@ func generateArgs(model, systemPromptFile, userMessage string) ([]string, string
 
 // ValidateModel sends a minimal request to verify the configured model is valid.
 // Returns nil if the model works, or an error describing the problem.
-func (g *ClaudeGenerator) ValidateModel() (err error) {
-	claudeBin := claude.FindBinary(g.claudePath)
+func (g *Generator) ValidateModel() (err error) {
+	claudeBin := FindBinary(g.claudePath)
 	ctx, cancel := context.WithTimeout(llmusage.WithPurpose(context.Background(), "probe"), 30*time.Second)
 	defer cancel()
 	defer func() { err = providers.ContextFailure("claude", ctx, providers.ProcessFailure("claude", err)) }()
@@ -137,37 +137,37 @@ func (g *ClaudeGenerator) ValidateModel() (err error) {
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = os.TempDir()
 	cmd.Env = append(os.Environ(),
-		"PATH="+claude.RichPATH(),
+		"PATH="+RichPATH(),
 	)
 
 	start := time.Now()
-	var resp *cliResponse
+	var resp *generatorResponse
 	defer func() {
-		recordClaude(ctx, g.modelStrong, resp, cmd.Process != nil, start, err, validatePrompt, resultOf(resp))
+		recordGenerate(ctx, g.modelStrong, resp, cmd.Process != nil, start, err, validatePrompt, resultOf(resp))
 	}()
 
 	output, err := cmd.Output()
 	if err != nil {
-		resp, _ = parseCLIOutput(output)
+		resp, _ = parseGeneratorOutput(output)
 		cause := fmt.Errorf("model validation failed for %q: %w", g.modelStrong, err)
 		if resp != nil && resp.IsError {
-			return claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, cause)
+			return ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, cause)
 		}
 		return cause
 	}
 
-	resp, err = parseCLIOutput(output)
+	resp, err = parseGeneratorOutput(output)
 	if err != nil {
 		return fmt.Errorf("model validation: unexpected response for %q: %w", g.modelStrong, err)
 	}
 	if resp.IsError {
-		return claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("model %q is not available: %s", g.modelStrong, logredact.Text(resp.Result)))
+		return ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("model %q is not available: %s", g.modelStrong, logredact.Text(resp.Result)))
 	}
 	return nil
 }
 
-// cliUsage is the nested usage object in the Claude CLI response.
-type cliUsage struct {
+// generatorUsage is the nested usage object in the Claude CLI response.
+type generatorUsage struct {
 	InputTokens              int `json:"input_tokens"`
 	OutputTokens             int `json:"output_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -180,14 +180,14 @@ type cliUsage struct {
 }
 
 // tokens is the envelope's usage as a block, the cache writes split by TTL.
-func (u cliUsage) tokens() llmusage.Tokens {
-	return claude.Tokens(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
+func (u generatorUsage) tokens() llmusage.Tokens {
+	return Tokens(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
 		u.CacheCreation.FiveMin, u.CacheCreation.OneHour, u.OutputTokens)
 }
 
-// cliResponse is the JSON structure returned by `claude --output-format json`.
-type cliResponse struct {
-	limit      *claude.RateLimitInfo
+// generatorResponse is the JSON structure returned by `claude --output-format json`.
+type generatorResponse struct {
+	limit      *RateLimitInfo
 	Type       string          `json:"type"`
 	Result     string          `json:"result"`
 	CostUSD    float64         `json:"total_cost_usd"`
@@ -198,23 +198,23 @@ type cliResponse struct {
 	Subtype    string          `json:"subtype"`
 	StopReason string          `json:"stop_reason"`
 	Error      json.RawMessage `json:"error"`
-	Usage      cliUsage        `json:"usage"`
+	Usage      generatorUsage  `json:"usage"`
 	// ModelUsage is the per-model usage the CLI reports, keyed by the
-	// model's full name (claude.ModelFromUsage).
+	// model's full name (ModelFromUsage).
 	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
 }
 
 // errorEnvelopeMessage returns the CLI's own message for a failed run, falling
 // back to a fixed string when the envelope carries none — an error whose tail
 // is empty tells a reader nothing.
-func errorEnvelopeMessage(resp *cliResponse) logredact.Text {
+func errorEnvelopeMessage(resp *generatorResponse) logredact.Text {
 	msg := strings.TrimSpace(resp.Result)
 	if msg == "" {
 		return logredact.Text("no message in the CLI result envelope")
 	}
 	// On subtype=error_max_turns the envelope's result carries the model's own
 	// partial output rather than a short diagnostic, so bound what reaches the
-	// log the way the sibling stderr path is bounded by limitedWriter.
+	// log the way the sibling stderr path is bounded by cappedWriter.
 	const maxEnvelopeMessage = 4096
 	if len(msg) <= maxEnvelopeMessage {
 		return logredact.Text(msg)
@@ -228,30 +228,30 @@ func errorEnvelopeMessage(resp *cliResponse) logredact.Text {
 	return logredact.Text(msg[:cut] + fmt.Sprintf("… (%d bytes truncated)", len(msg)-cut))
 }
 
-// parseCLIOutput handles both output formats from the Claude CLI:
+// parseGeneratorOutput handles both output formats from the Claude CLI:
 //   - Single JSON object: {"result": "...", ...}
 //   - Streaming JSON array: [{"type":"system",...}, ..., {"type":"result","result":"...",...}]
-func parseCLIOutput(output []byte) (*cliResponse, error) {
+func parseGeneratorOutput(output []byte) (*generatorResponse, error) {
 	trimmed := bytes.TrimSpace(output)
 
 	// Try single JSON object first (legacy format)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
-		var resp cliResponse
+		var resp generatorResponse
 		if err := json.Unmarshal(trimmed, &resp); err == nil {
-			resp.limit = claude.ResultLimit(output)
+			resp.limit = ResultLimit(output)
 			return &resp, nil
 		}
 	}
 
 	// Try JSON array (streaming format) — find the "result" event
 	if len(trimmed) > 0 && trimmed[0] == '[' {
-		var events []cliResponse
+		var events []generatorResponse
 		if err := json.Unmarshal(trimmed, &events); err != nil {
 			return nil, fmt.Errorf("parsing claude CLI output array: %w", err)
 		}
 		for i := len(events) - 1; i >= 0; i-- {
 			if events[i].Type == "result" {
-				events[i].limit = claude.ResultLimit(output)
+				events[i].limit = ResultLimit(output)
 				return &events[i], nil
 			}
 		}
@@ -269,7 +269,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 // Each call creates a fresh session with --no-session-persistence to avoid
 // disk clutter. The sessionID parameter is accepted for interface compatibility
 // but ignored — session reuse via --resume is not supported by the current CLI.
-func (g *ClaudeGenerator) Generate(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *Usage, string, error) {
+func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *digest.Usage, string, error) {
 	model := g.modelForContext(ctx)
 
 	// The system prompt goes over an inherited pipe (/dev/fd/3) and the user
@@ -280,11 +280,11 @@ func (g *ClaudeGenerator) Generate(ctx context.Context, systemPrompt, userMessag
 	args, stdin := generateArgs(model, systemPromptFile, userMessage)
 
 	resp, err := g.runClaude(ctx, providers.BatchText, model, systemPrompt+userMessage, args, strings.NewReader(stdin), generateDir(),
-		parseCLIOutput, payloads...)
+		parseGeneratorOutput, payloads...)
 	if err != nil {
 		return "", nil, "", err
 	}
-	return resp.Result, cliUsageOf(model, resp), resp.SessionID, nil
+	return resp.Result, generatorUsageOf(model, resp), resp.SessionID, nil
 }
 
 // systemPromptPayload returns --system-prompt-file's path for a non-empty
@@ -311,11 +311,11 @@ func generateDir() string {
 	return configDir
 }
 
-// cliUsageOf turns a result envelope's usage into a Usage for model. The
+// generatorUsageOf turns a result envelope's usage into a Usage for model. The
 // reported cost is left out (CostUSD() reads 0 on this path, as before): it
 // is recorded in the LLM ledger only.
-func cliUsageOf(model string, resp *cliResponse) *Usage {
-	return &Usage{Model: model, Tokens: resp.Usage.tokens()}
+func generatorUsageOf(model string, resp *generatorResponse) *digest.Usage {
+	return &digest.Usage{Model: model, Tokens: resp.Usage.tokens()}
 }
 
 // runClaude runs one claude child the way every generator call does — args
@@ -325,10 +325,10 @@ func cliUsageOf(model string, resp *cliResponse) *Usage {
 // error envelope and an empty result are errors. Every run of the child is
 // recorded in the LLM usage ledger under model, its usage estimated from
 // prompt (the text sent) when the envelope carries none.
-func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.InvocationProfile, model, prompt string, args []string, stdin io.Reader, dir string,
-	parse func([]byte) (*cliResponse, error), payloads ...string) (_ *cliResponse, err error) {
+func (g *Generator) runClaude(ctx context.Context, profile providers.InvocationProfile, model, prompt string, args []string, stdin io.Reader, dir string,
+	parse func([]byte) (*generatorResponse, error), payloads ...string) (_ *generatorResponse, err error) {
 	defer func() { err = providers.ContextFailure("claude", ctx, providers.ProcessFailure("claude", err)) }()
-	claudeBin := claude.FindBinary(g.claudePath)
+	claudeBin := FindBinary(g.claudePath)
 	cmd := exec.CommandContext(ctx, claudeBin, args...)
 	_, closePayloads, err := fsutil.AttachPayloads(cmd, payloads...)
 	if err != nil {
@@ -352,7 +352,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 	// TCC isolation is handled via --setting-sources project,local on the args
 	// (skips ~/.claude/settings.json plugins/hooks). We leave CLAUDE_CONFIG_DIR
 	// alone — overriding it breaks keychain auth.
-	richPATH := "PATH=" + claude.RichPATH()
+	richPATH := "PATH=" + RichPATH()
 	var env []string
 	for _, e := range os.Environ() {
 		if strings.HasPrefix(e, "CLAUDECODE=") {
@@ -365,21 +365,23 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 	}
 	cmd.Env = append(env, richPATH)
 	if g.isolated {
-		IsolateChild(cmd, g.dropEnv)
+		digest.IsolateChild(cmd, g.dropEnv)
 	}
 
 	var stderrBuf strings.Builder
-	cmd.Stderr = &limitedWriter{w: &stderrBuf, limit: 64 * 1024}
+	cmd.Stderr = &cappedWriter{w: &stderrBuf, limit: 64 * 1024}
 
 	start := time.Now()
-	var envelope *cliResponse // the parsed result envelope, failed runs included
-	defer func() { recordClaude(ctx, model, envelope, cmd.Process != nil, start, err, prompt, resultOf(envelope)) }()
+	var envelope *generatorResponse // the parsed result envelope, failed runs included
+	defer func() {
+		recordGenerate(ctx, model, envelope, cmd.Process != nil, start, err, prompt, resultOf(envelope))
+	}()
 
 	output, err := cmd.Output()
 	if err != nil {
 		envelope, _ = parse(output)
 		if errors.Is(err, exec.ErrNotFound) {
-			return nil, WithCause(fmt.Errorf("claude CLI not found at %q (PATH=%s) — install Claude Code first", claudeBin, os.Getenv("PATH")), err)
+			return nil, digest.WithCause(fmt.Errorf("claude CLI not found at %q (PATH=%s) — install Claude Code first", claudeBin, os.Getenv("PATH")), err)
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -388,7 +390,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 			// behind kilobytes of usage telemetry. Parse it so the error
 			// carries that message instead of the whole blob.
 			if resp := envelope; resp != nil && resp.IsError {
-				return nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, WithCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s, stop_reason=%s): %s",
+				return nil, ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, digest.WithCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s, stop_reason=%s): %s",
 					exitErr.ExitCode(), resp.Subtype, resp.StopReason, errorEnvelopeMessage(resp)), exitErr))
 			}
 			stderrMsg := strings.TrimSpace(stderrBuf.String())
@@ -401,9 +403,9 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 				stderrMsg = "unparseable stdout: " + logredact.Body(output)
 			}
 			if stderrMsg != "" {
-				return nil, providers.ProfileStartupFailure("claude", profile, stderrMsg, WithCause(logredact.Errorf("claude CLI failed (exit %d): %s", exitErr.ExitCode(), logredact.Text(stderrMsg)), exitErr))
+				return nil, providers.ProfileStartupFailure("claude", profile, stderrMsg, digest.WithCause(logredact.Errorf("claude CLI failed (exit %d): %s", exitErr.ExitCode(), logredact.Text(stderrMsg)), exitErr))
 			}
-			return nil, WithCause(fmt.Errorf("claude CLI failed with exit code %d", exitErr.ExitCode()), exitErr)
+			return nil, digest.WithCause(fmt.Errorf("claude CLI failed with exit code %d", exitErr.ExitCode()), exitErr)
 		}
 		return nil, fmt.Errorf("claude CLI error: %w", err)
 	}
@@ -417,7 +419,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 	if resp.IsError {
 		// Same envelope, same empty-result trap as the non-zero-exit branch
 		// above — the CLI can flag is_error and still exit 0.
-		return nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, errorEnvelopeMessage(resp)))
+		return nil, ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, errorEnvelopeMessage(resp)))
 	}
 
 	if strings.TrimSpace(resp.Result) == "" {
@@ -427,4 +429,4 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 }
 
 // InvocationProfile identifies text generation as an isolated batch call.
-func (g *ClaudeGenerator) InvocationProfile() providers.InvocationProfile { return providers.BatchText }
+func (g *Generator) InvocationProfile() providers.InvocationProfile { return providers.BatchText }

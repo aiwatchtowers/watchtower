@@ -24,7 +24,7 @@ import (
 
 // connectionNamePattern constrains --name to characters that are safe to
 // comma-join into --allowedTools as mcp__<Name> (see buildArgs in
-// internal/ai/client.go): an unconstrained name could inject an extra
+// internal/harness/claude/client.go): an unconstrained name could inject an extra
 // allowlist token (e.g. a comma) or otherwise break the server-key↔token
 // match used to gate which external tools the model may call.
 var connectionNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)

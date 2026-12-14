@@ -1,21 +1,20 @@
-package digest
+package claude
 
 import (
 	"context"
 	"time"
 
-	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 )
 
-// recordClaude records one claude CLI call in the LLM usage ledger. A
+// recordGenerate records one claude CLI call in the LLM usage ledger. A
 // parsed result envelope (resp) is recorded with its numbers as they are,
 // zeros included (cache split and reported cost too). A child that never
 // started (ran false: binary not found, a pipe or start error) is a failed
 // call with no tokens. Only a child that ran and left no envelope is
 // estimated, length/4 of prompt and out. err marks the call failed. It
 // never changes what the caller returns.
-func recordClaude(ctx context.Context, requestedModel string, resp *cliResponse, ran bool, start time.Time,
+func recordGenerate(ctx context.Context, requestedModel string, resp *generatorResponse, ran bool, start time.Time,
 	err error, prompt, out string) {
 	c := llmusage.Call{
 		Provider:   "claude",
@@ -25,7 +24,7 @@ func recordClaude(ctx context.Context, requestedModel string, resp *cliResponse,
 	}
 	switch {
 	case resp != nil:
-		c.Model = claude.ModelFromUsage(resp.ModelUsage, requestedModel)
+		c.Model = ModelFromUsage(resp.ModelUsage, requestedModel)
 		c.Tokens = resp.Usage.tokens()
 		if resp.CostUSD > 0 {
 			cost := resp.CostUSD
@@ -41,7 +40,7 @@ func recordClaude(ctx context.Context, requestedModel string, resp *cliResponse,
 }
 
 // resultOf is resp's result text, "" without an envelope.
-func resultOf(resp *cliResponse) string {
+func resultOf(resp *generatorResponse) string {
 	if resp == nil {
 		return ""
 	}

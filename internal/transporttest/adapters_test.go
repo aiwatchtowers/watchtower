@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/ollama"
 	"watchtower/internal/llmusage"
@@ -210,12 +211,12 @@ var adapters = []*Adapter{
 			FailureSignal: "hook", InterruptSignal: "hook", IdleSignal: true, PermissionWait: true,
 			MidturnInput: true, RegistryProbe: true, SubagentFeed: true, Analytics: true},
 		Batch: func(r *run) digest.Generator {
-			g := digest.NewClaudeGenerator(fakeModel, fakeModel, bins.claude)
+			g := claude.NewGenerator(fakeModel, fakeModel, bins.claude)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
 			return g
 		},
 		Stream: func(r *run) chat.Querier {
-			c := ai.NewClient(fakeModel, r.mcpDB(), bins.claude)
+			c := claude.NewClient(fakeModel, r.mcpDB(), bins.claude)
 			c.EmitToolEvents() // `ai query --events v2`
 			c.SetExternalMCPServers(r.external)
 			if r.readFolder != "" {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/ollama"
 	"watchtower/internal/sessions"
 )
@@ -19,11 +20,11 @@ func TestImageCapable_ThroughPooled(t *testing.T) {
 		return digest.NewPooledGenerator(digest.WithCallTimeout(g, time.Minute), pool)
 	}
 
-	claude := digest.NewClaudeGenerator("l", "s", "")
-	if _, ok := digest.ImageCapable(claude); !ok {
+	gen := claude.NewGenerator("l", "s", "")
+	if _, ok := digest.ImageCapable(gen); !ok {
 		t.Error("a bare Claude generator is not image capable")
 	}
-	if _, ok := digest.ImageCapable(wrap(claude)); !ok {
+	if _, ok := digest.ImageCapable(wrap(gen)); !ok {
 		t.Error("a pooled, call-bounded Claude generator is not image capable")
 	}
 	if _, ok := digest.ImageCapable(wrap(ollama.NewGenerator("l", "s", "http://localhost:11434"))); ok {

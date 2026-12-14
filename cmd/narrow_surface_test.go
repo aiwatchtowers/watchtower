@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/ai"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
@@ -250,7 +250,7 @@ func queryArgs(t *testing.T, cfg *config.Config, dbPath string) []string {
 	if c, ok := client.(*codex.Client); ok {
 		return c.ArgsForTest("sys", "msg")
 	}
-	c, ok := client.(*ai.Client) // not the gate's wrapper
+	c, ok := client.(*claude.Client) // not the gate's wrapper
 	require.True(t, ok, "%T", client)
 	return c.ArgsForTest("sys", "msg")
 }

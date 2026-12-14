@@ -410,7 +410,7 @@ func quickConnectionsOn(surface string) bool {
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections
 // ("Quick Connections") plus their per-connection secrets, and maps them into
-// the ai.Client DTO shape. These are optional extras layered on top of native
+// the claude.Client DTO shape. These are optional extras layered on top of native
 // chat: a DB-open error or a ListEnabledExternalConnections error is logged
 // and yields zero external servers (chat keeps working with only its built-in
 // tools); a per-connection secret-load error is logged and just skips that

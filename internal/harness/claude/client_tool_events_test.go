@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -9,14 +9,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/llmusage"
 )
 
 // collectChunks drains a Query's channels: its chunks and its error.
-func collectChunks(t *testing.T, c *Client) []StreamChunk {
+func collectChunks(t *testing.T, c *Client) []ai.StreamChunk {
 	t.Helper()
 	textCh, errCh, sidCh := c.Query(context.Background(), "system", "hi", "")
-	var chunks []StreamChunk
+	var chunks []ai.StreamChunk
 	for chunk := range textCh {
 		chunks = append(chunks, chunk)
 	}
@@ -50,8 +51,8 @@ printf '{"type":"result","subtype":"success","result":"Here is the answer.","ses
 	chunks := collectChunks(t, c)
 
 	var text strings.Builder
-	var tools []ToolEvent
-	var usage *TurnUsage
+	var tools []ai.ToolEvent
+	var usage *ai.TurnUsage
 	for _, ch := range chunks {
 		assert.False(t, ch.ToolBoundary, "with the chat events on, no boundary chunk (v2 has no reset)")
 		text.WriteString(ch.Text)
@@ -64,12 +65,12 @@ printf '{"type":"result","subtype":"success","result":"Here is the answer.","ses
 	}
 	assert.Equal(t, "I need to check first.\n\nHere is the answer.", text.String())
 	require.Len(t, tools, 4, "t1 and t3 start and end; ToolSearch (Claude-internal) is hidden")
-	assert.Equal(t, ToolEvent{ID: "t1", Name: "mcp__watchtower__list_jira_projects", Args: json.RawMessage(`{"limit":3}`)}, tools[0])
-	assert.Equal(t, ToolEvent{ID: "t1", Name: "mcp__watchtower__list_jira_projects", Done: true, OK: true, Result: "3 projects"}, tools[1])
+	assert.Equal(t, ai.ToolEvent{ID: "t1", Name: "mcp__watchtower__list_jira_projects", Args: json.RawMessage(`{"limit":3}`)}, tools[0])
+	assert.Equal(t, ai.ToolEvent{ID: "t1", Name: "mcp__watchtower__list_jira_projects", Done: true, OK: true, Result: "3 projects"}, tools[1])
 	assert.Equal(t, "t3", tools[2].ID)
-	assert.Equal(t, ToolEvent{ID: "t3", Name: "mcp__watchtower__get_person", Done: true, OK: false, Result: "no such person"}, tools[3])
+	assert.Equal(t, ai.ToolEvent{ID: "t3", Name: "mcp__watchtower__get_person", Done: true, OK: false, Result: "no such person"}, tools[3])
 	require.NotNil(t, usage, "the result's usage closes the stream")
-	assert.Equal(t, TurnUsage{Model: "claude-test", Tokens: llmusage.Tokens{Input: 10, CacheRead: 5, CacheWrite5m: 2, Output: 7, ReportedCostUSD: new(0.25)}}, *usage)
+	assert.Equal(t, ai.TurnUsage{Model: "claude-test", Tokens: llmusage.Tokens{Input: 10, CacheRead: 5, CacheWrite5m: 2, Output: 7, ReportedCostUSD: new(0.25)}}, *usage)
 	assert.Equal(t, 17, usage.InputTokens(), "tokens_in stays all input (CHAT-01)")
 	assert.NotNil(t, chunks[len(chunks)-1].Usage, "usage is the last chunk")
 }

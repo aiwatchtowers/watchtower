@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"bufio"
@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/harness/claude"
+	"watchtower/internal/ai"
 )
 
 // approvedLegacyBuiltins pins, per chat run with the chat built-ins off
@@ -97,7 +97,7 @@ func gatedChatClient(t *testing.T, readFolder string) *Client {
 		cl.SetReadFolder(readFolder)
 	}
 	cl.SetStreamJSONInput(true)
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: nopGate{}, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: nopGate{}, Wrap: unwrapped})
 	return cl
 }
 
@@ -106,12 +106,11 @@ func gatedChatClient(t *testing.T, readFolder string) *Client {
 func useBuiltinsSwitch(t *testing.T, on bool) {
 	t.Helper()
 	if !on {
-		SetChatBuiltinsForTest(t, false)
+		ai.SetChatBuiltinsForTest(t, false)
 		return
 	}
-	require.True(t, chatBuiltinsOn, "the chat built-ins ship on (#2595 Task 8)")
-	prev := chatBuiltinsForTest.Swap(0)
-	t.Cleanup(func() { chatBuiltinsForTest.Store(prev) })
+	require.True(t, ai.ChatBuiltinsShipped, "the chat built-ins ship on (#2595 Task 8)")
+	ai.ClearChatBuiltinsForTest(t)
 }
 
 // chatBuiltinRuns is each chat run's lists, as buildArgs and cmd's session
@@ -134,8 +133,8 @@ func chatBuiltinRuns(t *testing.T, on bool) map[string]chatRun {
 			allowed: flagValue(t, args, "--allowedTools")}
 	}
 	session := func(claudeAI bool, env []string) chatRun {
-		b := SessionBuiltins(claudeAI)
-		return chatRun{tools: b.Tools, deny: b.Disallowed, allowed: AllowedTools(nil) + "," + b.PreAllowed, env: env}
+		b := ai.SessionBuiltins(claudeAI)
+		return chatRun{tools: b.Tools, deny: b.Disallowed, allowed: ai.AllowedTools(nil) + "," + b.PreAllowed, env: env}
 	}
 	return map[string]chatRun{
 		"one-shot ai query": oneShot(""),
@@ -186,8 +185,8 @@ func exposedBuiltins(names []string, tools, deny string) []string {
 // WebFetch allowed now, behind the gate) — and off (the kill switch: the
 // earlier sets).
 func TestChatBuiltins_OnlyApprovedNamesExposed(t *testing.T) {
-	require.True(t, chatBuiltinsOn, "the chat built-ins ship on (#2595 Task 8, asks #2068, #2069)")
-	require.True(t, ChatBuiltinsOn(), "no test override is left in place")
+	require.True(t, ai.ChatBuiltinsShipped, "the chat built-ins ship on (#2595 Task 8, asks #2068, #2069)")
+	require.True(t, ai.ChatBuiltinsOn(), "no test override is left in place")
 	known := knownBuiltins(t)
 	for _, on := range []bool{true, false} {
 		approved := approvedBuiltins(on)
@@ -200,16 +199,16 @@ func TestChatBuiltins_OnlyApprovedNamesExposed(t *testing.T) {
 				"on=%v %s: exposed built-ins differ from the approved set", on, run)
 		}
 	}
-	assert.Equal(t, strings.Join(chatSet, ","), ChatBuiltinTools)
-	assert.Equal(t, ChatBuiltinTools, SessionBuiltinTools)
-	assert.Equal(t, ChatBuiltinTools+",Artifact", ClaudeAISessionBuiltinTools)
+	assert.Equal(t, strings.Join(chatSet, ","), ai.ChatBuiltinTools)
+	assert.Equal(t, ai.ChatBuiltinTools, ai.SessionBuiltinTools)
+	assert.Equal(t, ai.ChatBuiltinTools+",Artifact", ai.ClaudeAISessionBuiltinTools)
 	// Off, the earlier rules hold: web search is the warm session's alone,
 	// WebFetch is never exposed.
-	SetChatBuiltinsForTest(t, false)
+	ai.SetChatBuiltinsForTest(t, false)
 	for _, claudeAI := range []bool{false, true} {
-		assert.NotContains(t, strings.Split(SessionBuiltins(claudeAI).Tools, ","), "WebFetch")
+		assert.NotContains(t, strings.Split(ai.SessionBuiltins(claudeAI).Tools, ","), "WebFetch")
 	}
-	assert.NotContains(t, strings.Split(legacyChatBuiltinTools, ","), WebSearchTool)
+	assert.NotContains(t, strings.Split(ai.LegacyChatBuiltinTools, ","), ai.WebSearchTool)
 }
 
 // TestChatBuiltins_NoGateKeepsTheEarlierSet: with the chat built-ins on, a
@@ -219,12 +218,12 @@ func TestChatBuiltins_NoGateKeepsTheEarlierSet(t *testing.T) {
 	plain := NewClient("sonnet", "/tmp/w.db", "")
 	live := NewClient("sonnet", "/tmp/w.db", "")
 	live.SetStreamJSONInput(true)
-	live.SetStreamJSONHooks(StreamJSONHooks{OnControl: func(string) string { return "" }, Wrap: unwrapped})
+	live.SetStreamJSONHooks(ai.StreamJSONHooks{OnControl: func(string) string { return "" }, Wrap: unwrapped})
 	for name, cl := range map[string]*Client{"plain": plain, "live": live} {
 		args, _, err := buildArgsT(t, cl, "sys", "hi", "stream-json")
 		require.NoError(t, err)
-		assertFlagValue(t, args, "--tools", legacyChatBuiltinTools)
-		assertFlagValue(t, args, "--disallowedTools", DisallowedTools)
+		assertFlagValue(t, args, "--tools", ai.LegacyChatBuiltinTools)
+		assertFlagValue(t, args, "--disallowedTools", ai.DisallowedTools)
 		assert.Equal(t, "mcp__watchtower", flagValue(t, args, "--allowedTools"), name)
 	}
 }
@@ -249,7 +248,7 @@ func TestChatClaudeAI_OneShotHasGateAndStrictMCPConfig(t *testing.T) {
 			assert.Contains(t, hidden, n, "readFolder=%q", readFolder)
 		}
 	}
-	SetChatBuiltinsForTest(t, false)
+	ai.SetChatBuiltinsForTest(t, false)
 	for _, readFolder := range []bool{false, true} {
 		cl := NewClient("sonnet", "/tmp/w.db", "")
 		cl.SetMCPArgs([]string{"--chat", "--surface", "target"})
@@ -266,11 +265,11 @@ func TestChatClaudeAI_OneShotHasGateAndStrictMCPConfig(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"Artifact", "Write", "Edit", "Read"} {
-		assert.Contains(t, strings.Split(DisallowedTools, ","), n, "one-shot deny list")
-		assert.Contains(t, strings.Split(SessionDisallowedTools, ","), n, "session deny list outside claude.ai mode")
+		assert.Contains(t, strings.Split(ai.DisallowedTools, ","), n, "one-shot deny list")
+		assert.Contains(t, strings.Split(ai.SessionDisallowedTools, ","), n, "session deny list outside claude.ai mode")
 	}
 	for _, n := range []string{"Edit", "Read", "ArtifactCheck", "ArtifactComments", "ArtifactData", "WebFetch"} {
-		assert.Contains(t, strings.Split(ClaudeAISessionDisallowedTools, ","), n, "claude.ai mode deny list")
+		assert.Contains(t, strings.Split(ai.ClaudeAISessionDisallowedTools, ","), n, "claude.ai mode deny list")
 	}
 }
 
@@ -307,8 +306,8 @@ var approvedToolAliases = map[string]string{"Task": "Agent"}
 // the alias rule above is exercised.
 func TestChatBuiltins_AliasesPinned(t *testing.T) {
 	assert.Contains(t, knownBuiltins(t), "Task")
-	assert.NotContains(t, strings.Split(ChatDisallowedTools, ","), "Task")
-	assert.Contains(t, strings.Split(DisallowedTools, ","), "Task", "a run without the chat set still denies it")
+	assert.NotContains(t, strings.Split(ai.ChatDisallowedTools, ","), "Task")
+	assert.Contains(t, strings.Split(ai.DisallowedTools, ","), "Task", "a run without the chat set still denies it")
 }
 
 // gatedBuiltins are the chat built-ins the gate decides: never in
@@ -328,13 +327,13 @@ func TestAllowedTools_NeverPreAllowsGatedTools(t *testing.T) {
 				assert.NotContains(t, allowed, n, "on=%v %s pre-allows gated %q", on, run, n)
 			}
 			if on {
-				for _, n := range strings.Split(chatPreAllowed, ",") {
+				for _, n := range strings.Split(ai.ChatPreAllowed, ",") {
 					assert.Contains(t, allowed, n, "%s: %q needs no card", run, n)
 				}
 			}
 		}
 	}
-	assert.Equal(t, "ToolSearch,WebSearch,TodoWrite,Agent", chatPreAllowed)
+	assert.Equal(t, "ToolSearch,WebSearch,TodoWrite,Agent", ai.ChatPreAllowed)
 }
 
 // TestBuildArgs_ToolsAllowlist: every one-shot spawn — fresh, resumed, or
@@ -353,16 +352,16 @@ func TestBuildArgs_ToolsAllowlist(t *testing.T) {
 		useBuiltinsSwitch(t, on)
 		for name, c := range cases {
 			cl := NewClient("sonnet", "/tmp/w.db", "")
-			want := legacyChatBuiltinTools
+			want := ai.LegacyChatBuiltinTools
 			switch name {
 			case "chatMCP":
 				cl.SetMCPArgs([]string{"--chat", "--surface", "target"})
-				cl.SetExternalMCPServers([]ExternalMCPServer{{Name: "acme", Kind: "stdio", Command: "x",
+				cl.SetExternalMCPServers([]ai.ExternalMCPServer{{Name: "acme", Kind: "stdio", Command: "x",
 					AllowTools: []string{"getIssue"}, DenyTools: []string{"createIssue"}}})
 			case "gated":
 				cl = gatedChatClient(t, "")
 				if on {
-					want = ChatBuiltinTools
+					want = ai.ChatBuiltinTools
 				}
 			}
 			args, _, err := buildArgsT(t, cl, "sys", c.msg, "stream-json")
@@ -394,7 +393,7 @@ func TestChatBuiltins_LiveCLI(t *testing.T) {
 	if mode == "" {
 		t.Skipf("set %s=check (or update) to compare against the installed claude CLI", liveCheckEnv)
 	}
-	bin := claude.FindBinary("")
+	bin := FindBinary("")
 	require.NotEmpty(t, bin, "claude CLI not found")
 
 	all := builtinNames(liveInitTools(t, bin, []string{"-p", "ok", "--output-format", "stream-json", "--verbose",

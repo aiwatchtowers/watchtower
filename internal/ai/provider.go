@@ -56,7 +56,7 @@ type ToolEvent struct {
 }
 
 // Provider is the interface for AI query clients (both streaming and sync).
-// ai.Client (Claude) and codex.Client both implement this interface.
+// claude.Client (internal/harness/claude) and codex.Client both implement this interface.
 type Provider interface {
 	Query(ctx context.Context, systemPrompt, userMessage, sessionID string) (<-chan StreamChunk, <-chan error, <-chan string)
 	QuerySync(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *Usage, error)

@@ -27,10 +27,10 @@ func TestCliGeneratorProviderSwitch(t *testing.T) {
 		provider string
 		wantType string
 	}{
-		{"claude", "*digest.ClaudeGenerator"},
+		{"claude", "*claude.Generator"},
 		{"codex", "*codex.CodexGenerator"},
 		{"ollama", "*ollama.Generator"},
-		{"", "*digest.ClaudeGenerator"},
+		{"", "*claude.Generator"},
 		{"unknown", "cmd.refusedProvider"},
 	}
 	for _, tt := range tests {
@@ -48,10 +48,10 @@ func TestNewAIClientProviderSwitch(t *testing.T) {
 		provider string
 		wantType string
 	}{
-		{"claude", "*ai.Client"},
+		{"claude", "*claude.Client"},
 		{"codex", "*codex.Client"},
 		{"ollama", "*ollama.Client"},
-		{"", "*ai.Client"},
+		{"", "*claude.Client"},
 		{"unknown", "cmd.refusedProvider"},
 	}
 	for _, tt := range tests {
@@ -106,7 +106,7 @@ func TestNewQueryClientOllamaToolWiring(t *testing.T) {
 
 // TestNewQueryClientWiresEnabledExternalConnections seeds one enabled
 // external_connections row plus its secret file, runs the claude chat-mode
-// wiring, and asserts the built ai.Client carries exactly that one
+// wiring, and asserts the built claude.Client carries exactly that one
 // ExternalMCPServer with decoded args + env.
 func TestNewQueryClientWiresEnabledExternalConnections(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

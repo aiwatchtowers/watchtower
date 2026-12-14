@@ -5,7 +5,7 @@
 # Chat runs pass Claude Code an allowlist of built-ins (--tools, see
 # internal/ai ChatBuiltinTools/SessionBuiltinTools) plus a deny list as
 # defence in depth. The offline guards (TestChatBuiltins_*) check both
-# against the pinned snapshot internal/ai/testdata/claude_builtins.txt; this
+# against the pinned snapshot internal/harness/claude/testdata/claude_builtins.txt; this
 # script refreshes that comparison against a real CLI after an upgrade:
 #   1. the CLI's full built-in set (--tools default) must be in the snapshot;
 #   2. launched with each chat run's real argv, the CLI must expose only
@@ -32,4 +32,4 @@ esac
 
 cd "$(dirname "$0")/.."
 echo "claude $(claude --version)"
-WATCHTOWER_CHECK_CLAUDE_BUILTINS=$mode go test ./internal/ai -run '^TestChatBuiltins_LiveCLI$' -count=1 -v
+WATCHTOWER_CHECK_CLAUDE_BUILTINS=$mode go test ./internal/harness/claude -run '^TestChatBuiltins_LiveCLI$' -count=1 -v

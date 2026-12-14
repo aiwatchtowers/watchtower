@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
@@ -231,12 +232,12 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 
 // claudeLeafClient is the claude client of a one-shot leaf, through the
 // notice wrapper a machine without the file sandbox puts on it.
-func claudeLeafClient(t *testing.T, p ai.Provider) *ai.Client {
+func claudeLeafClient(t *testing.T, p ai.Provider) *claude.Client {
 	t.Helper()
 	if s, ok := p.(sandboxlessQuerier); ok {
 		p = s.Provider
 	}
-	c, ok := p.(*ai.Client)
+	c, ok := p.(*claude.Client)
 	require.True(t, ok, "%T", p)
 	return c
 }

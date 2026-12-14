@@ -8,13 +8,6 @@ import (
 	"watchtower/internal/llmusage"
 )
 
-func TestNewClaudeGenerator_Initialization(t *testing.T) {
-	g := NewClaudeGenerator("claude-haiku", "claude-opus", "/opt/claude")
-	assert.Equal(t, "claude-haiku", g.modelLight)
-	assert.Equal(t, "claude-opus", g.modelStrong)
-	assert.Equal(t, "/opt/claude", g.claudePath)
-}
-
 func TestPipeline_SetJiraKeyDetector_Assigns(t *testing.T) {
 	p := &Pipeline{}
 	detector := fakeDigestKeyDetector{}

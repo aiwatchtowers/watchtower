@@ -117,7 +117,7 @@ func connectRunMode(provider string) (connectplay.Mode, error) {
 var aiConnectGuardHosts []string
 
 // aiConnectGuardCmd is the PreToolUse hook a connect run's Claude in
-// Chrome runs before each navigate (ai.Client.SetBrowser, spec §10 S2).
+// Chrome runs before each navigate (claude.Client.SetBrowser, spec §10 S2).
 var aiConnectGuardCmd = &cobra.Command{
 	Use:   "connect-guard",
 	Short: "The connect run's navigate guard (a Claude Code PreToolUse hook)",

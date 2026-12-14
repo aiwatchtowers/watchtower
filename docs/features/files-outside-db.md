@@ -23,7 +23,7 @@
 
 ## No Claude session store (G11)
 
-- Every `ai.Client`/digest claude call and the chat session child pass `--no-session-persistence`, so `~/.claude/projects/<cwd-slug>/*.jsonl` is never written for Watchtower's own calls (the workbench terminal's Claude Code sessions are the agent's own and are not affected).
+- Every `claude.Client`/`claude.Generator` call and the chat session child pass `--no-session-persistence`, so `~/.claude/projects/<cwd-slug>/*.jsonl` is never written for Watchtower's own calls (the workbench terminal's Claude Code sessions are the agent's own and are not affected).
 - **Chats replay.** The main chat never passes `--resume`: a new child gets the system prompt over its pipe and the history as `ReplayFromDB` (the old `session_lost` path). `ChatSessionConfig.resumeSessionID`, `ChatContinuity.initialLeaf` and the stored-tip check are gone; a new Swift session has no continuous leaf, so its first turn sends `replay: true`. Before a turn's rows are written, `ChatViewModel` awaits the driver's queued writes so a stopped reply's final save is in the database the replay reads. `chat_conversations.session_id` stays and is not read (the main chat's driver still records it).
 - **Embedded chats** (`EmbeddedChatEngine`) neither save nor load a session id: every turn sends the system prompt and `EmbeddedChatReplay.block` over the stored rows, on every provider. The surfaces' resumed-turn context blocks and the code question's usage attachment are gone (the usages are part of the context every system prompt carries). `WatchtowerAIService.buildArgs` no longer passes `--session-id`.
 - **Cost.** A respawned chat re-sends its history once (capped by the replay budget).

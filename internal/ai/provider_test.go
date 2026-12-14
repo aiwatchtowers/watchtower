@@ -6,15 +6,6 @@ import (
 	"watchtower/internal/llmusage"
 )
 
-// Verify at compile time that Client implements Provider.
-var _ Provider = (*Client)(nil)
-
-func TestProviderInterface(t *testing.T) {
-	// This test verifies that ai.Client satisfies the Provider interface.
-	// The actual compliance check is done by the var _ line above.
-	t.Log("ai.Client implements ai.Provider")
-}
-
 // CHAT-01: a chat message's tokens_in is every input token, cached ones
 // included; the split rides alongside.
 func TestTurnUsage_InputTokensStaysAllInput(t *testing.T) {

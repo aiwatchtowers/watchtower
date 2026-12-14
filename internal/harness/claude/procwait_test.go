@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"bufio"
@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/ai"
 )
 
 // groupFIFO is a FIFO a stub's whole process group holds open: the stub's
@@ -90,9 +92,7 @@ func (g *groupFIFO) waitGone(t *testing.T) {
 // setGroupKillGrace replaces ConfigureChild's grace for one test.
 func setGroupKillGrace(t *testing.T, d time.Duration) {
 	t.Helper()
-	prev := groupKillGrace
-	groupKillGrace = d
-	t.Cleanup(func() { groupKillGrace = prev })
+	ai.SetGroupKillGraceForTest(t, d)
 }
 
 // firedDeadline is a context whose deadline the test fires: Err is

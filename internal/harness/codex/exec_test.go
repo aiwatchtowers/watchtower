@@ -151,7 +151,7 @@ func TestQuery_StreamsAgentMessages(t *testing.T) {
 
 // A tool call mid-turn must emit a boundary chunk, and the "let me check first"
 // preamble streamed before it must not glue onto the post-tool answer — the
-// codex mirror of ai.Client's TestQuery_ToolUseSignalsBoundaryAndDropsPreamble.
+// codex mirror of claude.Client's TestQuery_ToolUseSignalsBoundaryAndDropsPreamble.
 // The tool item is streamed across its item.started/completed lifecycle to pin
 // that the per-stage boundary fire stays idempotent.
 func TestQuery_ToolBoundaryDropsPreamble(t *testing.T) {

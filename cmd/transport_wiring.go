@@ -215,7 +215,7 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 // gate — and its reply starts with ai.SandboxlessNotice. The returned
 // querier is the one to run.
 func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error) {
-	c, ok := q.(*ai.Client)
+	c, ok := q.(*claude.Client)
 	if !ok {
 		return nil, nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
 	}
@@ -265,7 +265,7 @@ func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func
 // alone in the folder, and its reply starts with ai.SandboxlessNotice, as
 // the gated run's (newClaudeQueryChatGate).
 func sandboxClaudeReadFolder(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error) {
-	c, ok := q.(*ai.Client)
+	c, ok := q.(*claude.Client)
 	if !ok {
 		return nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
 	}
@@ -384,7 +384,7 @@ type agentClientWiring struct {
 // newClaudeAgentClient narrows --allowedTools to the effective set plus
 // get_action and caps the run with --max-turns.
 func newClaudeAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
-	c := ai.NewClient(a.model, a.dbPath, a.cfg.ClaudePath)
+	c := claude.NewClient(a.model, a.dbPath, a.cfg.ClaudePath)
 	c.SetMCPArgs(a.mcpArgs)
 	c.SetWatchtowerTools(append(slices.Clone(a.tools), "get_action"))
 	c.SetMaxTurns(automationAgentMaxTurns)
@@ -460,8 +460,8 @@ func specReviewReadFolder(ctx context.Context, cfg *config.Config, model, folder
 
 // specReviewClaudeClient: no database path, so no --mcp-config; with
 // --strict-mcp-config claude then mounts no server.
-func specReviewClaudeClient(cfg *config.Config, model, folder string) *ai.Client {
-	c := ai.NewClient(model, "", cfg.ClaudePath)
+func specReviewClaudeClient(cfg *config.Config, model, folder string) *claude.Client {
+	c := claude.NewClient(model, "", cfg.ClaudePath)
 	c.SetReadFolder(folder)
 	c.SetMaxTurns(specreview.MaxTurns)
 	return c

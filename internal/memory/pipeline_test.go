@@ -873,7 +873,7 @@ func TestGroupWindowsIntoBatches(t *testing.T) {
 }
 
 // TestBuildExtractPromptsNeverStartWithDash guards against the bug found on
-// the first live E2E run: internal/ai/client.go passes the user message as a
+// the first live E2E run: internal/harness/claude/client.go passes the user message as a
 // raw "-p" argv token, so a message beginning with "-" is misparsed by the
 // claude CLI as an unrecognized flag instead of -p's value. Both prompt
 // builders must always open with non-dash text, for any input shape.

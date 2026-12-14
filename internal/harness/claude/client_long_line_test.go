@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/providers"
 )
@@ -85,7 +86,7 @@ printf '{"type":"result","subtype":"success","result":"done","session_id":"s1"}\
 
 	textCh, errCh, _ := c.Query(context.Background(), "system", "hello", "")
 	var text strings.Builder
-	var last *ToolEvent
+	var last *ai.ToolEvent
 	for chunk := range textCh {
 		text.WriteString(chunk.Text)
 		if chunk.Tool != nil {
@@ -95,7 +96,7 @@ printf '{"type":"result","subtype":"success","result":"done","session_id":"s1"}\
 	require.NoError(t, <-errCh)
 	assert.Equal(t, "done", text.String())
 	require.NotNil(t, last)
-	assert.Equal(t, ToolEvent{ID: "t1", Name: "mcp__watchtower__get_target", Done: true,
+	assert.Equal(t, ai.ToolEvent{ID: "t1", Name: "mcp__watchtower__get_target", Done: true,
 		Result: "claude's report of this tool's result could not be read"}, *last)
 	assert.Contains(t, sink.String(), "claude: skipped 1 stream-json line(s) over 4096 bytes")
 	sink.AssertClean(t)

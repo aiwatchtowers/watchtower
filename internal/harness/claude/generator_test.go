@@ -1,4 +1,4 @@
-package digest
+package claude
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"watchtower/internal/config"
+	"watchtower/internal/digest"
 	"watchtower/internal/logredact"
 )
 
@@ -96,7 +96,7 @@ esac
 		t.Fatalf("writing fake claude binary: %v", err)
 	}
 
-	gen := NewClaudeGenerator("test-model-light", "test-model", script)
+	gen := NewGenerator("test-model-light", "test-model", script)
 	big := strings.Repeat("x", 64*1024) + marker // well past a single argv value's limit
 
 	got, _, _, err := gen.Generate(context.Background(), "sys", big, "")
@@ -120,10 +120,6 @@ func fakeClaude(t *testing.T, body string, code int) string {
 	return script
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // TestClaudeGeneratorSurfacesEnvelopeErrorOnNonZeroExit pins the diagnostic
 // contract for the CLI's own failures: it reports an API/usage error as an
 // ordinary result envelope on stdout and exits 1, with the human-readable
@@ -141,7 +137,7 @@ func TestClaudeGeneratorSurfacesEnvelopeErrorOnNonZeroExit(t *testing.T) {
 		`"subtype":"error_during_execution","type":"result",` +
 		`"result":"API Error: request was interrupted"}]`
 
-	gen := NewClaudeGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
+	gen := NewGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
 
 	_, _, _, err := gen.Generate(context.Background(), "sys", "hi", "")
 	if err == nil {
@@ -167,7 +163,7 @@ func TestClaudeGeneratorEnvelopeErrorWithoutMessage(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	envelope := `{"type":"result","subtype":"error_max_turns","is_error":true,"result":""}`
-	gen := NewClaudeGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
+	gen := NewGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
 
 	_, _, _, err := gen.Generate(context.Background(), "sys", "hi", "")
 	if err == nil {
@@ -186,7 +182,7 @@ func TestClaudeGeneratorEnvelopeErrorOnZeroExit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	envelope := `{"type":"result","subtype":"error_during_execution","is_error":true,"result":""}`
-	gen := NewClaudeGenerator("test-model", "test-model", fakeClaude(t, envelope, 0))
+	gen := NewGenerator("test-model", "test-model", fakeClaude(t, envelope, 0))
 
 	_, _, _, err := gen.Generate(context.Background(), "sys", "hi", "")
 	if err == nil {
@@ -208,7 +204,7 @@ func TestClaudeGeneratorEnvelopeMessageIsBounded(t *testing.T) {
 
 	huge := strings.Repeat("x", 200_000)
 	envelope := `{"type":"result","subtype":"error_max_turns","is_error":true,"result":"` + huge + `"}`
-	gen := NewClaudeGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
+	gen := NewGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
 
 	_, _, _, err := gen.Generate(context.Background(), "sys", "hi", "")
 	if err == nil {
@@ -233,7 +229,7 @@ func TestClaudeGeneratorEnvelopeTruncationKeepsValidUTF8(t *testing.T) {
 	// fill would put byte 4096 exactly on a boundary and pass either way.)
 	huge := strings.Repeat("…", 60_000)
 	envelope := `{"type":"result","subtype":"error_max_turns","is_error":true,"result":"` + huge + `"}`
-	gen := NewClaudeGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
+	gen := NewGenerator("test-model", "test-model", fakeClaude(t, envelope, 1))
 
 	_, _, _, err := gen.Generate(context.Background(), "sys", "hi", "")
 	if err == nil {
@@ -251,7 +247,7 @@ func TestClaudeGeneratorUnparseableStdoutIsDescribedNotEchoed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	const secret = "acme-merger-with-globex-is-confidential"
-	gen := NewClaudeGenerator("test-model", "test-model", fakeClaude(t, secret, 1))
+	gen := NewGenerator("test-model", "test-model", fakeClaude(t, secret, 1))
 
 	_, _, _, err := gen.Generate(context.Background(), "sys", "hi", "")
 	if err == nil {
@@ -278,7 +274,7 @@ func TestGenerateArgsMessageOnStdinAtAnySize(t *testing.T) {
 	}
 }
 
-// TestGenerate_TierRoutingSelectsModel is ClaudeGenerator's sibling of the
+// TestGenerate_TierRoutingSelectsModel is Generator's sibling of the
 // codex TestGenerate_TierRoutingHearsDigestSource pin: the source tag must
 // route to the light/strong model end-to-end through Generate (a fake claude
 // binary echoes back the --model value it received).
@@ -297,7 +293,7 @@ echo "{\"type\":\"result\",\"result\":\"model:$model\",\"is_error\":false}"
 		t.Fatalf("writing fake claude binary: %v", err)
 	}
 
-	gen := NewClaudeGenerator("light-model", "strong-model", script)
+	gen := NewGenerator("light-model", "strong-model", script)
 
 	tests := []struct {
 		name string
@@ -305,13 +301,13 @@ echo "{\"type\":\"result\",\"result\":\"model:$model\",\"is_error\":false}"
 		want string
 	}{
 		{"untagged uses strong", context.Background(), "model:strong-model"},
-		{"light source uses light", WithSource(context.Background(), "digest.period"), "model:light-model"},
-		{"strong source uses strong", WithSource(context.Background(), "digest.channel"), "model:strong-model"},
+		{"light source uses light", digest.WithSource(context.Background(), "digest.period"), "model:light-model"},
+		{"strong source uses strong", digest.WithSource(context.Background(), "digest.channel"), "model:strong-model"},
 		// The learn-call reclassification (decision 9, fix wave 4, task 6): a
 		// bare TierForSource assertion only restates the table, so this proves
 		// the tag actually reaches Generate and selects the light model, end
 		// to end.
-		{"catchup learn source uses light", WithSource(context.Background(), "catchup.learn"), "model:light-model"},
+		{"catchup learn source uses light", digest.WithSource(context.Background(), "catchup.learn"), "model:light-model"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -365,7 +361,7 @@ fi
 		t.Fatalf("writing fake claude binary: %v", err)
 	}
 
-	gen := NewClaudeGenerator("test-model-light", "test-model", script)
+	gen := NewGenerator("test-model-light", "test-model", script)
 	sys := strings.Repeat("x", 256*1024) + marker
 	t.Setenv("TMPDIR", tmp)
 
@@ -409,7 +405,7 @@ fi
 		t.Fatalf("writing fake claude binary: %v", err)
 	}
 
-	gen := NewClaudeGenerator("test-model-light", "test-model", script)
+	gen := NewGenerator("test-model-light", "test-model", script)
 	got, _, _, err := gen.Generate(context.Background(), "sys "+sysMarker, "hello "+userMarker, "")
 	if err != nil {
 		t.Fatalf("Generate error: %v", err)
@@ -435,24 +431,19 @@ func TestGenerateArgs_DashLeadingMessageViaStdin(t *testing.T) {
 }
 
 // Generate's working directory, ~/.config/watchtower, holds the config and
-// tokens: created private. So is the workspace a digest lock creates.
-func TestGenerateAndDigestLock_CreatePrivateDirectories(t *testing.T) {
+// tokens: created private. (The workspace a digest lock creates is pinned in
+// internal/digest, TestDigestLock_CreatesPrivateDirectory.)
+func TestGenerate_CreatesPrivateDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	script := filepath.Join(t.TempDir(), "fake-claude")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '{\"type\":\"result\",\"result\":\"ok\",\"is_error\":false}'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := NewClaudeGenerator("light", "strong", script).Generate(context.Background(), "sys", "hi", ""); err != nil {
+	if _, _, _, err := NewGenerator("light", "strong", script).Generate(context.Background(), "sys", "hi", ""); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	cfg := &config.Config{ActiveWorkspace: "test"}
-	unlock, err := (&Pipeline{cfg: cfg}).acquireDigestLock()
-	if err != nil {
-		t.Fatalf("acquireDigestLock: %v", err)
-	}
-	defer unlock()
-	for _, dir := range []string{filepath.Join(home, ".config", "watchtower"), cfg.WorkspaceDir()} {
+	for _, dir := range []string{filepath.Join(home, ".config", "watchtower")} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -479,7 +470,7 @@ func TestGenerate_NarrowsAnExistingConfigDir(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '{\"type\":\"result\",\"result\":\"ok\",\"is_error\":false}'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := NewClaudeGenerator("light", "strong", script).Generate(context.Background(), "sys", "hi", ""); err != nil {
+	if _, _, _, err := NewGenerator("light", "strong", script).Generate(context.Background(), "sys", "hi", ""); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	info, err := os.Stat(configDir)
