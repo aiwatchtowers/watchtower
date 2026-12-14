@@ -102,12 +102,21 @@ created if the goal has none (the helper the Mac's goal chat uses).
   reply is the assistant row with the trigger row's `turn_id`. Before spawning, `RunCheckin` looks: a reply with
   status done → return done without a turn (a crash between the reply and step 3); a trigger row without a done
   reply → the turn reruns as a retry of that row (`ownerText == nil`, a new reply under it) — never a second trigger.
+  A done reply counts only when its `turn_id` is the trigger's; a sibling from an owner Regenerate does not finish
+  the slot.
+- **A rerun never hides newer owner turns.** A rerun goes ahead only while the chat's active leaf is the trigger or
+  one of its unfinished replies. If the owner chatted after the failed reply, the rerun refuses with
+  `ErrCheckinStale` and the daemon skips the slot (next due = the interval); the next slot writes a fresh trigger on
+  the current leaf.
+- **Owner Retry/Regenerate on a check-in reply** reruns that check-in: the anchor is the trigger, the turn gets the
+  check-in section again (digest re-read, same since), the reply's turn id is new. The same leaf rule applies; off
+  the leaf it is refused like any Regenerate off the branch.
 - `NotWatchmanNoteSQL` already drops `watchman:` keyed rows from the replay, so later turns never read the trigger
   as owner text; the reply (unkeyed) stays in the replay.
 
 ### 4. The digest (internal/watchmangoal/checkin.go)
 
-Pure, read in one read-only transaction, since `checkin_at` (or the handover): status changes of the targets under
+Pure, read in one read-only transaction, since the later of `checkin_at` and `checkin_armed_at` (the handover); with both NULL, the slot minus the interval, never before the goal's creation: status changes of the targets under
 the goal (status history), the goal subtree's sessions with their last activity, PRs linked to those targets, open
 and answered asks on them, the decision lines written. Top N per kind, facts only; the model reads more with its
 read tools when it needs to.
@@ -134,8 +143,9 @@ which the claim fires early once the ask is answered (§2 step 1); its digest ca
 ### 6. Rights (internal/orchestrator/access.go)
 
 New origin `OriginWatchman = "watchman"`: `ParseAccess` gives it the Mac's grants, so `Allows` lets every goal-chat
-tool through (D4). It is its own origin, not `mac`, so the journal and the ledger tell a check-in's actions from
-the owner's. Only the daemon's spawn passes it: the hub's `TuneArgv` passes `phone`, the Desktop `mac`.
+tool through (D4). It is its own origin, not `mac`. The check-in turn gets exactly the tools an owner turn in the same
+goal chat gets (D4), and the prompt names them as they are; the ledger tells a check-in's calls from the owner's by
+the purpose `watchman.checkin`. Only the daemon's spawn passes it: the hub's `TuneArgv` passes `phone`, the Desktop `mac`.
 
 ### 7. Show, set and push
 
@@ -167,6 +177,8 @@ the owner's. Only the daemon's spawn passes it: the hub's `TuneArgv` passes `pho
 | Owner turn (phone) | hub `tune_runner` → same CLI | turn lock | same as the Mac |
 | Check-in turn | daemon → same CLI with `--checkin` | turn lock | an owner turn sent while a check-in runs gets `conversation_busy` — today's rule for any two turns |
 | Check-in ask rewrite | `RunCheckin`, one UPDATE of its own reply | none needed | only after its turn ended; nobody else edits that row (#3014's edit/regenerate acts on owner rows and adds new replies) |
+| Owner Retry/Regenerate of a check-in reply | `ai query … --regenerate` → reruns the check-in | turn lock | as any two turns; off the leaf → refused |
+| Check-in rerun after a failure | daemon, same slot | turn lock | the owner wins: a leaf past the trigger → `ErrCheckinStale`, slot skipped |
 | Decision lines | `insertChatNote`, `watchman:item:<id>` | none (INSERT … ON CONFLICT DO NOTHING) | interleave |
 | Goal-reached note | `insertChatNote`, `watchman:reached:…` | none | interleaves; reaching stops further claims (D8) |
 | `chat.message.append` | hub / engine | none | interleaves |
