@@ -396,9 +396,6 @@ func TestClose_ChildAddedDuringCleanupKeepsRow(t *testing.T) {
 	assert.Empty(t, mark)
 }
 
-// TestClose_PanicPastCleanupClearsMark: a panic in the re-checks between
-// the mark and the delete (here the host read) takes the mark back and
-// fails the close.
 // TestClose_ChildAddedBeforeDeleteKeepsRow: a sub-session launched after
 // the last child check (here at the host read just before the delete) keeps
 // the row; the close takes its own mark back.
@@ -425,6 +422,9 @@ func TestClose_ChildAddedBeforeDeleteKeepsRow(t *testing.T) {
 	assert.Equal(t, fx.in, fx.parentOf(child), "the child stays on the tree")
 }
 
+// TestClose_PanicPastCleanupClearsMark: a panic in the re-checks between
+// the mark and the delete (here the host read) takes the mark back and
+// fails the close.
 func TestClose_PanicPastCleanupClearsMark(t *testing.T) {
 	fx := newGoalFx(t)
 	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
