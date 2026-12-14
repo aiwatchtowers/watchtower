@@ -1088,3 +1088,48 @@ func TestWorkAlertGoalReachedFailedPushIsRetried(t *testing.T) {
 		t.Fatalf("saved %v, want %s", got, key)
 	}
 }
+
+// ---- a Watchman check-in report ----
+
+// checkin stamps goal's last check-in at `at` with a reply of text in a chat
+// message (replyID 0 = the reply's row is missing).
+func (r *alertRig) checkin(goal int64, at time.Time, text string) {
+	r.t.Helper()
+	conv := execID(r.t, r.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
+		db.WatchmanGoalContextType, strconv.FormatInt(goal, 10))
+	reply := execID(r.t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'assistant', ?, 1)`, conv, text)
+	execID(r.t, r.d, `UPDATE watchman_goals SET checkin_at = ?, checkin_reply_id = ? WHERE target_id = ?`, at.UTC().Format(time.RFC3339), reply, goal)
+}
+
+func TestWorkAlert_CheckinPushesOnce(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, session := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	at := r.clock()
+	r.checkin(target, at, "\n  \nAll on track\nsecond line")
+	key := "checkin-" + strconv.FormatInt(target, 10) + "-" + strconv.FormatInt(at.UnixMilli(), 10)
+	got := r.alerts()
+	if len(got) != 1 || got[0].Key != key || got[0].Event != eventSessionStopped || got[0].Body != "All on track" ||
+		got[0].SessionID == nil || *got[0].SessionID != session {
+		t.Fatalf("alerts %+v, want %s of session %d", got, key, session)
+	}
+	if again := r.keys(); !equalStrings(again, []string{key}) {
+		t.Fatalf("second read %v, want the same key", again)
+	}
+	// A report older than WorkAlertLifetime pushes nothing.
+	r.advance(WorkAlertLifetime + time.Hour)
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v of an old check-in", got)
+	}
+}
+
+func TestWorkAlert_CheckinWithoutItsReplyIsNoAlert(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, _ := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	r.checkin(target, r.clock(), "report")
+	execID(t, r.d, `DELETE FROM chat_messages`)
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v of a deleted chat", got)
+	}
+}

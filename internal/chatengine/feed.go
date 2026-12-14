@@ -376,6 +376,9 @@ WHERE c.id = ? AND (c.context_type = ? OR (? = '' AND c.context_type IS NULL))`,
 type chatNode struct {
 	id     int64
 	parent sql.NullInt64
+	// hidden: the feed leaves the row out but counts it for its page (a
+	// Watchman check-in's trigger, #3048).
+	hidden bool
 }
 
 // chatBranch is a conversation's active branch, root first, and each

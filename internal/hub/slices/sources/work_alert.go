@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"watchtower/internal/db"
@@ -105,6 +106,7 @@ type alertReads struct {
 	requests []pendingRequest
 	sessions []alertSession
 	goals    []alertGoal
+	checkins []alertGoal
 }
 
 // alertGoal is a goal Watchman reached and its newest session on the phone
@@ -114,6 +116,7 @@ type alertGoal struct {
 	sessionID             *int64
 	title                 string
 	reachedAt             time.Time
+	text                  string // a check-in's report (checkinGoals); empty for a reached goal
 }
 
 func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
@@ -141,6 +144,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	}
 	names, asks, requests, sessions := rd.names, rd.asks, rd.requests, rd.sessions
 	all := append(alertCandidates(asks, requests, sessions, stamp), goalCandidates(rd.goals)...)
+	all = append(all, checkinCandidates(rd.checkins)...)
 
 	// A stop an ask or a request stood for stays theirs once they resolve
 	// (seen-only cover- rows, never pushed).
@@ -268,7 +272,10 @@ func (s *workAlertSource) read(ctx context.Context, tx *sql.Tx, live Liveness, h
 		}
 		rd.sessions = append(rd.sessions, a)
 	}
-	rd.goals, err = reachedGoals(ctx, tx, rd.names, rd.sessions, now)
+	if rd.goals, err = reachedGoals(ctx, tx, rd.names, rd.sessions, now); err != nil {
+		return rd, err
+	}
+	rd.checkins, err = checkinGoals(ctx, tx, rd.names, rd.sessions, now)
 	return rd, err
 }
 
@@ -276,16 +283,32 @@ func (s *workAlertSource) read(ctx context.Context, tx *sql.Tx, live Liveness, h
 // WorkAlertLifetime, each with the last active of the shown sessions bound
 // to its target or below it.
 func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time) ([]alertGoal, error) {
+	return goalsWithSession(ctx, tx, names, shown, now, `SELECT target_id, reached_at, '' FROM watchman_goals
+			WHERE reached_at IS NOT NULL AND datetime(reached_at) >= datetime(?)`)
+}
+
+// checkinGoals is the goals of the published workbenches whose last check-in
+// landed within WorkAlertLifetime, each with the report text (the reply
+// checkin_reply_id names; a deleted chat leaves no row, so no alert) and the
+// last active of the shown sessions bound to the goal or below it.
+func checkinGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time) ([]alertGoal, error) {
+	return goalsWithSession(ctx, tx, names, shown, now, `SELECT g.target_id, g.checkin_at, m.text FROM watchman_goals g
+			JOIN chat_messages m ON m.id = g.checkin_reply_id
+			WHERE g.checkin_at IS NOT NULL AND datetime(g.checkin_at) >= datetime(?)`)
+}
+
+// goalsWithSession reads the goals base selects (goal, stamp, text; one
+// placeholder, the oldest stamp kept) with their newest shown session.
+func goalsWithSession(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time, base string) ([]alertGoal, error) {
 	//nolint:gosec // G202: db.NotDeletingSQL is a package constant; every value is a bound arg.
-	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE reached(goal, at) AS (
-			SELECT target_id, reached_at FROM watchman_goals WHERE reached_at IS NOT NULL AND datetime(reached_at) >= datetime(?)),
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE reached(goal, at, text) AS (`+base+`),
 		down(goal, id) AS (SELECT goal, goal FROM reached UNION SELECT d.goal, t.id FROM targets t JOIN down d ON t.parent_id = d.id)
-		SELECT r.goal, r.at, g.project_id, s.id FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
+		SELECT r.goal, r.at, r.text, g.project_id, s.id FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
 		LEFT JOIN down d ON d.goal = r.goal
 		LEFT JOIN terminal_sessions s ON s.target_id = d.id AND s.`+db.NotDeletingSQL+`
 		ORDER BY r.goal, s.last_active_at DESC, s.id DESC`, now.Add(-WorkAlertLifetime).UTC().Format(time.RFC3339))
 	if err != nil {
-		return nil, fmt.Errorf("reading the reached goals: %w", err)
+		return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 	}
 	defer rows.Close()
 	titles := map[int64]string{}
@@ -299,8 +322,8 @@ func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown
 			at      string
 			session sql.NullInt64
 		)
-		if err := rows.Scan(&g.targetID, &at, &g.workbenchID, &session); err != nil {
-			return nil, fmt.Errorf("reading the reached goals: %w", err)
+		if err := rows.Scan(&g.targetID, &at, &g.text, &g.workbenchID, &session); err != nil {
+			return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 		}
 		reached := parseDate(at)
 		if _, published := names[g.workbenchID]; !published || reached == nil {
@@ -316,7 +339,7 @@ func reachedGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading the reached goals: %w", err)
+		return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 	}
 	return out, nil
 }
@@ -334,6 +357,33 @@ func goalCandidates(goals []alertGoal) []alertCandidate {
 		})
 	}
 	return out
+}
+
+// checkinCandidates is one alert per fresh check-in report: a session stop of
+// the goal's session under the key checkin-<goal>-<ms of checkin_at>, so the
+// same report pushes once and the phone opens the goal's session (a dedicated
+// event would change the phone's closed event list). The body is the report's
+// first non-empty line.
+func checkinCandidates(goals []alertGoal) []alertCandidate {
+	out := make([]alertCandidate, 0, len(goals))
+	for _, g := range goals {
+		out = append(out, alertCandidate{
+			key:   "checkin-" + strconv.FormatInt(g.targetID, 10) + "-" + strconv.FormatInt(g.reachedAt.UnixMilli(), 10),
+			event: eventSessionStopped, workbenchID: g.workbenchID, sessionID: g.sessionID,
+			startedAt: g.reachedAt, title: g.title, body: firstLine(g.text),
+		})
+	}
+	return out
+}
+
+// firstLine is text's first line that holds more than whitespace.
+func firstLine(text string) string {
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
+		}
+	}
+	return ""
 }
 
 // awaySince is when the owner left the Mac and whether they are away: the

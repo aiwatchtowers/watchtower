@@ -148,3 +148,60 @@ func TestGoalSiblingsSQL_UsesTheParentIndex(t *testing.T) {
 	assert.Contains(t, both[1], "USING INDEX idx_chat_messages_conversation (conversation_id=?)")
 	assert.Len(t, plan(nil, true), 1)
 }
+
+// TestReadTuneFeed_DropsCheckinTrigger: a Watchman check-in's trigger row is
+// the tower's note, so the phone's feed leaves it out while its reply stays,
+// and the page (HasMore, the rows around it) is the one the feed has without
+// the filter: a hidden row still takes its place in the window.
+func TestReadTuneFeed_DropsCheckinTrigger(t *testing.T) {
+	d := openDB(t)
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, '7', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	conv, err := res.LastInsertId()
+	require.NoError(t, err)
+	var last, trigger, reply int64
+	add := func(role string, key any) int64 {
+		p := sql.NullInt64{Int64: last, Valid: last != 0}
+		res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, parent_id, client_key, created_at) VALUES (?, ?, 'x', ?, ?, 1)`,
+			conv, role, p, key)
+		require.NoError(t, err)
+		last, err = res.LastInsertId()
+		require.NoError(t, err)
+		return last
+	}
+	// The trigger is the oldest row of a window that is exactly full.
+	// Its sibling count, page edge and HasMore are those of the same chat
+	// without the filter (the hidden row still takes its place).
+	trigger = add("user", db.CheckinTriggerKey(7, time.Unix(100, 0)))
+	reply = add("assistant", nil)
+	for i := range PageSize - 2 {
+		add([]string{"user", "assistant"}[i%2], nil)
+	}
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, last, conv)
+	require.NoError(t, err)
+
+	ids := func(f TuneFeed) []int64 {
+		var out []int64
+		for _, m := range f.Feed.Messages {
+			out = append(out, m.ID)
+		}
+		return out
+	}
+	f, err := ReadTuneFeed(context.Background(), d, conv, 5, time.Unix(100, 0))
+	require.NoError(t, err)
+	assert.NotContains(t, ids(f), trigger)
+	assert.Equal(t, reply, ids(f)[0])
+	assert.Len(t, f.Feed.Messages, PageSize-1)
+	assert.False(t, f.Feed.HasMore)
+
+	// One more row: the trigger leaves the window, the reply is the oldest.
+	add("user", nil)
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, last, conv)
+	require.NoError(t, err)
+	f, err = ReadTuneFeed(context.Background(), d, conv, 5, time.Unix(100, 0))
+	require.NoError(t, err)
+	assert.Equal(t, reply, ids(f)[0])
+	assert.Len(t, f.Feed.Messages, PageSize)
+	assert.True(t, f.Feed.HasMore)
+}
