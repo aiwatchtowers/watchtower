@@ -73,9 +73,13 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     private let ref: RefFacts?
 
     /// The tools whose proposal is approved only with its content in view (a
-    /// Confluence edit, a claude.ai connector call): their rows read "Review
-    /// the edit" and offer no inline Approve.
-    static let contentMustBeSeen: Set = ["edit_confluence_page", connectorCallTool]
+    /// Confluence edit, an assistant connector call): their rows read "Review
+    /// the edit" and offer no inline Approve. Fails closed: an approval with
+    /// no `tool_class` (an older tower) before the connector-call names are
+    /// known (`setConnectorCallToolNames`) must be seen too.
+    static func contentMustBeSeen(_ approval: Approval) -> Bool {
+        approval.tool == "edit_confluence_page" || isConnectorCall(approval) ?? true
+    }
 
     /// The ref `inbox.act` request of `verb` on an exploded row's ref (P3b):
     /// a thread row's Reply, Snooze, Done and Dismiss act on that row only,
@@ -122,7 +126,7 @@ extension InboxListEntry {
         let approval = card.approval
         let pending = approval?.status == "pending"
         let opensDraft = approval?.tool == "save_automation"
-        let inline = pending && !opensDraft && approval.map { !contentMustBeSeen.contains($0.tool) } == true
+        let inline = pending && !opensDraft && approval.map { !contentMustBeSeen($0) } == true
         let nextStep: String? = switch approval?.status {
         case "pending"? where opensDraft: TowerText.reviewStep
         case "pending"?: inline ? TowerText.approveOrReject : TowerText.reviewTheEdit
@@ -164,7 +168,7 @@ extension InboxListEntry {
     /// retries unless superseded.
     private static func failedStep(_ approval: Approval?) -> String? {
         guard let approval else { return nil }
-        if approval.tool == connectorCallTool {
+        if isConnectorCall(approval) == true {
             return approval.error == sessionEndedWhileRunning ? TowerText.dismiss : nil
         }
         if InboxApprovalModel.noRetryTools.contains(approval.tool) {
@@ -173,8 +177,42 @@ extension InboxListEntry {
         return approval.superseded ? nil : TowerText.retry
     }
 
-    /// `ConnectorCallProposal.tool` and `.sessionEndedWhileRunning` (WatchtowerChat).
-    static let connectorCallTool = "claude_ai_connector_call"
+    /// The approval records one assistant connector call: its `tool_class`
+    /// says so (a current tower); without one, its stored name is among the
+    /// registry's connector-call names; nil when neither is known.
+    static func isConnectorCall(_ approval: Approval) -> Bool? {
+        if let toolClass = approval.toolClass { return toolClass == connectorCallClass }
+        return connectorCallToolNames()?.contains(approval.tool)
+    }
+
+    /// The neutral class of a connector call's tool (Go's `harness.ToolClassConnectorCall`).
+    static let connectorCallClass = "connector_call"
+
+    private static let namesLock = NSLock()
+    nonisolated(unsafe) private static var names: Set<String>?
+
+    /// Sets the stored tool names of class `connector_call` (the harness
+    /// registry's `tool_classes`). The top of each app calls it before any
+    /// inbox decode: the phone from the Kit's bundled file, the Mac from its
+    /// registry; a later registry only adds names.
+    public static func setConnectorCallToolNames(_ toolNames: Set<String>) {
+        namesLock.lock(); defer { namesLock.unlock() }
+        names = (names ?? []).union(toolNames)
+    }
+
+    /// Forgets the names (tests only).
+    static func resetConnectorCallToolNames() {
+        namesLock.lock(); defer { namesLock.unlock() }
+        names = nil
+    }
+
+    /// The names set so far; nil before any call.
+    public static func connectorCallToolNames() -> Set<String>? {
+        namesLock.lock(); defer { namesLock.unlock() }
+        return names
+    }
+
+    /// `ConnectorCallProposal.sessionEndedWhileRunning` (WatchtowerChat).
     static let sessionEndedWhileRunning = "session ended while the call ran; outcome unknown"
 
     /// A due reminder, "reminder". A native reminder's stamp is its due time

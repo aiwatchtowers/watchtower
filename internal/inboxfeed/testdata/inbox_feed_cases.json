@@ -1061,6 +1061,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "save_automation",
+            "tool_class": "",
             "title": "Save automation Morning digest",
             "summary": "For: Personal\nWhen: Every weekday at 09:00\nIt may: Read messages in all workspaces (Slack), Use the light model and 1 more",
             "args_sha256": "f92617db1e4862e0ae2f74813b03570c827509d6ae9e1379e970224adf7f66bd",
@@ -2472,6 +2473,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Old",
             "args_sha256": "32d9dd5c196b54b577f4120d712b77b7e4f1a3c909dd241c7424336d949e4e56",
@@ -2513,6 +2515,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #eng in acme\nShipping",
             "args_sha256": "3f80e0b5bd5564a678e00e4ed5189d401824269e25f6352467cf403ef7a54bd8",
@@ -2578,6 +2581,7 @@
           ],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Fix the build",
             "args_sha256": "659269335538cf99db7b5e037007df9d93b3d24a3237de3e47e54a55f017e914",
@@ -2664,6 +2668,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Running",
             "args_sha256": "19f4dd679712eb334f37058f3cbe31bfabfc8d41887b6597a1de73894c38c492",
@@ -2752,6 +2757,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Fix",
             "args_sha256": "c0c47cb946bf0e0db2b20446366dd3c946bc4ce78c1f50b2fc2577f126b9aa65",
@@ -2839,6 +2845,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Fix",
             "args_sha256": "c0c47cb946bf0e0db2b20446366dd3c946bc4ce78c1f50b2fc2577f126b9aa65",
@@ -2880,6 +2887,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Late",
             "args_sha256": "3adb4484b408eb25791e597da41903029b6132c5cb5fa9445fcbd33648dc8c02",
@@ -3178,6 +3186,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Fix",
             "args_sha256": "c0c47cb946bf0e0db2b20446366dd3c946bc4ce78c1f50b2fc2577f126b9aa65",
@@ -3335,6 +3344,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Old proposal",
             "args_sha256": "1e0c0d3ec704d871332feb395ca558767bcb8cc7557a47d32aaab4ed7353ef99",
@@ -3757,6 +3767,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "{}",
             "args_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -5091,6 +5102,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "save_automation",
+            "tool_class": "",
             "title": "Save automation Digest",
             "summary": "For: Personal\nFile: digest.md (new)\nWhen: —\nBudget: 0 tokens · 0 min",
             "args_sha256": "a3e54d2056a863a3926935b4761618214590b54a0f8ff9e1912bebfa2ee99071",
@@ -5132,6 +5144,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Task 4",
             "args_sha256": "7584047a3bbb739c76321472d15e32768fd93d5143df9ca26455556960f1ad70",
@@ -5173,6 +5186,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Task 1",
             "args_sha256": "f8656d9613d3c2dd4e3c67dd41c1210663ea56deb7dc71bc1bd7258d1549970e",
@@ -5213,6 +5227,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Task 2",
             "args_sha256": "f270f418acbde054bfe5bd19a4f71357de124573aa223ae35533a2df06280b15",
@@ -5253,6 +5268,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Task 3",
             "args_sha256": "9ef4af081df0ee33fe02e7f1523b6ce36e63b44cc75633141ec16f1e39c17f58",
@@ -5590,6 +5606,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Old proposal",
             "args_sha256": "1e0c0d3ec704d871332feb395ca558767bcb8cc7557a47d32aaab4ed7353ef99",
@@ -5631,6 +5648,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "New proposal",
             "args_sha256": "5a201f703e897e27161d2eef1f23883c7161e0737775168aae21428bf71354af",
@@ -6014,6 +6032,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Old proposal",
             "args_sha256": "1e0c0d3ec704d871332feb395ca558767bcb8cc7557a47d32aaab4ed7353ef99",
@@ -6103,6 +6122,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Newer",
             "args_sha256": "8642f27e5ba6e5537a47be671037c4d7d61fa8e4ecd92a7d035bb3c287eb6398",
@@ -6144,6 +6164,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Newest",
             "args_sha256": "1f094848acf89197b1589575da6335a82bf0ff8db4e89dfa44371740711b7d2d",
@@ -6499,6 +6520,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -6754,6 +6776,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -7245,6 +7268,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -10029,6 +10053,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -10618,6 +10643,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -10716,6 +10742,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -10804,6 +10831,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -10846,6 +10874,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -10931,6 +10960,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -11383,6 +11413,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Ship it",
             "args_sha256": "fe7b49bdd26d689cb65c67552d99b283ccce55bb0e9c2a5f4c9d30b6db52915e",
@@ -11611,6 +11642,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -11696,6 +11728,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -12074,6 +12107,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "{\"text\":\"Call Vasya\",\"reason\":\"r\"}",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -12462,6 +12496,7 @@
               "ref_facts": [],
               "approval": {
                 "tool": "send_slack_message",
+                "tool_class": "",
                 "title": "Send to Slack",
                 "summary": "{\"text\":\"Call Vasya\",\"reason\":\"r\"}",
                 "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -13759,6 +13794,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -13800,6 +13836,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -14935,6 +14972,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "brief_context",
+            "tool_class": "",
             "title": "Brief me",
             "summary": "{\"text\":\"Call Vasya\",\"reason\":\"r\"}",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -15972,6 +16010,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call colleague A",
             "args_sha256": "e781da988585a51da8fb1a1eba725699ee232d219c9063d5ca1b73784b97cf1b",
@@ -16014,6 +16053,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call colleague A",
             "args_sha256": "e781da988585a51da8fb1a1eba725699ee232d219c9063d5ca1b73784b97cf1b",
@@ -16056,6 +16096,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Task\nSummary: Fix the link",
             "args_sha256": "cffade74aa77c1c40346d82180f0c73c2925355b57bde52a85c21e91a47d0151",
@@ -16141,6 +16182,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "save_automation",
+            "tool_class": "",
             "title": "Save automation ",
             "summary": "For: Personal\nWhen: —\nIt may: Nothing",
             "args_sha256": "53b47fcff2dd067afca96b187a50ff069df044d37f4ab45ab37a806bfd5cb815",
@@ -16269,6 +16311,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #general — exists in 2 workspaces, choose one\nOn it",
             "args_sha256": "cc6846c9b4bd4f652c18903c56a06da41a2bd386c1dfc6469994cd2b3ba2ce3b",
@@ -16312,6 +16355,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #general in acme\nOn it",
             "args_sha256": "c0b229c7419651be734d8c83543042e135ac8f85d5d608cf74220fd639426b13",
@@ -16355,6 +16399,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "edit_confluence_page",
+            "tool_class": "",
             "title": "Edit a Confluence page",
             "summary": "Unreadable Confluence edit proposal",
             "args_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -16441,6 +16486,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -16483,6 +16529,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -16690,6 +16737,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Sign off",
             "args_sha256": "c8df937ea5eb112e4a8f4867ff3ef5afd8b78abd7528026e078ef769b812188f",
@@ -16732,6 +16780,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Sign off",
             "args_sha256": "c8df937ea5eb112e4a8f4867ff3ef5afd8b78abd7528026e078ef769b812188f",
@@ -16857,6 +16906,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Sign off",
             "args_sha256": "c8df937ea5eb112e4a8f4867ff3ef5afd8b78abd7528026e078ef769b812188f",
@@ -16942,6 +16992,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -17057,6 +17108,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -17160,6 +17212,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Sign off",
             "args_sha256": "c8df937ea5eb112e4a8f4867ff3ef5afd8b78abd7528026e078ef769b812188f",
@@ -17680,6 +17733,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_linear_issue",
+            "tool_class": "",
             "title": "Create a Linear issue",
             "summary": "Team: ACME\nTitle: Rollback plan for 2.0",
             "args_sha256": "6efd53c96f7e77f6ee456c553ea84ecb3e5bf93c094f99fa665c9b863a7796e0",
@@ -17853,6 +17907,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_linear_issue",
+            "tool_class": "",
             "title": "Create a Linear issue",
             "summary": "Team: ACME\nTitle: Rollback plan for 2.0",
             "args_sha256": "6efd53c96f7e77f6ee456c553ea84ecb3e5bf93c094f99fa665c9b863a7796e0",
@@ -17895,6 +17950,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #acme-release in acme\nRelease 2.0 is tagged; checklist in the thread.",
             "args_sha256": "f2df22c0f06624b26885dccc3a665618dbae6a738a2c28bf541ad0929c5c5208",
@@ -17962,6 +18018,7 @@
           ],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -18095,6 +18152,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #acme-release in acme\nRelease 2.0 is tagged; checklist in the thread.",
             "args_sha256": "f2df22c0f06624b26885dccc3a665618dbae6a738a2c28bf541ad0929c5c5208",
@@ -18138,6 +18196,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -18273,6 +18332,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #acme-release in acme\nRelease 2.0 is tagged; checklist in the thread.",
             "args_sha256": "f2df22c0f06624b26885dccc3a665618dbae6a738a2c28bf541ad0929c5c5208",
@@ -18316,6 +18376,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -18541,6 +18602,7 @@
           ],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -18745,6 +18807,7 @@
           ],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -19005,6 +19068,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #acme-release in acme\nRelease 2.0 is tagged; checklist in the thread.",
             "args_sha256": "f2df22c0f06624b26885dccc3a665618dbae6a738a2c28bf541ad0929c5c5208",
@@ -19048,6 +19112,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -19180,6 +19245,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "send_slack_message",
+            "tool_class": "",
             "title": "Send to Slack",
             "summary": "To: #acme-release in acme\nRelease 2.0 is tagged; checklist in the thread.",
             "args_sha256": "f2df22c0f06624b26885dccc3a665618dbae6a738a2c28bf541ad0929c5c5208",
@@ -19223,6 +19289,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_jira_issue",
+            "tool_class": "",
             "title": "Create a Jira issue",
             "summary": "Project: ACME · Bug\nSummary: Checklist link broken on the release page",
             "args_sha256": "77c4aaf1edc05afb6a539b380991c049205ef36f03cec51ed1d97549f950d426",
@@ -19612,6 +19679,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -19653,6 +19721,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -19694,6 +19763,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Call Vasya",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -20061,6 +20131,7 @@
               "ref_facts": [],
               "approval": {
                 "tool": "create_target",
+                "tool_class": "",
                 "title": "Create a target",
                 "summary": "Call Vasya",
                 "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -20102,6 +20173,7 @@
               "ref_facts": [],
               "approval": {
                 "tool": "create_target",
+                "tool_class": "",
                 "title": "Create a target",
                 "summary": "Call Vasya",
                 "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -20143,6 +20215,7 @@
               "ref_facts": [],
               "approval": {
                 "tool": "create_target",
+                "tool_class": "",
                 "title": "Create a target",
                 "summary": "Call Vasya",
                 "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -20419,6 +20492,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "save_automation",
+            "tool_class": "",
             "title": "Save automation Morning mail digest",
             "summary": "For: Personal\nWhen: Every weekday at 09:00\nIt may: Read mail in work (Gmail), Use the light model and 2 more",
             "args_sha256": "00ab9e7ac761f5bfcc205d71d72eac4aff26c2da14f13cefa2f4bcae1041728d",
@@ -20647,6 +20721,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "create_target",
+            "tool_class": "",
             "title": "Create a target",
             "summary": "Send the weekly report to acme leads",
             "args_sha256": "d3501c300aefc8dc11ad768564a7b814ce88a1ddb247f75e5a020b94fd3c1b31",

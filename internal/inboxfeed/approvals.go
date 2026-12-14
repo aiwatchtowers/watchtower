@@ -187,13 +187,15 @@ func (s *snapshot) actionCard(a actionRow, folder int64) api.Card {
 func (s *snapshot) approvalOf(a actionRow) *api.Approval {
 	t := ApprovalTextOf(a.Tool, a.ArgsJSON, a.ResultJSON, a.Status, func(id int64) string { return s.workbenches[id] })
 	ap := &api.Approval{
-		Tool: a.Tool, ToolClass: tools.ClassOf(a.Tool), Title: t.Title, Summary: strings.Join(t.Summary, "\n"),
+		Tool: a.Tool, Title: t.Title, Summary: strings.Join(t.Summary, "\n"),
 		ArgsSHA256: tools.ArgsSHA256(a.ArgsJSON), Status: a.Status, Error: a.Error,
 		Proposer: s.proposer(a), Reason: a.Reason, EditOnMac: t.EditOnMac && a.Status == "pending",
 		Recipient:  t.Recipient,
 		Disclosure: t.Disclosure, RecipeText: t.RecipeText, Diff: t.Diff, External: a.External,
 		NeedsWorkspace: a.Status == "pending" && tools.SlackSendNeedsWorkspace(a.Tool, a.ArgsJSON),
 	}
+	class := tools.ClassOf(a.Tool)
+	ap.ToolClass = &class
 	ap.ArgsDisplay, ap.ArgsComplete = tools.ArgsDisplay(a.ArgsJSON)
 	if a.Tool == tools.BuiltinToolCallTool {
 		ap.RuleSaved, ap.RuleError = tools.RuleOutcomeOf(a.ResultJSON)
