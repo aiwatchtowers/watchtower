@@ -48,6 +48,13 @@ final class InboxListEntryMustSeeWithoutToolClassTests: XCTestCase {
         XCTAssertEqual(try entry { $0.status = "failed"; $0.toolClass = nil }.nextStep, "Retry", "names known")
     }
 
+    /// The unknown class drops only the generic Retry: a no-retry tool (FOLDER-02's propose_inbox_route) is
+    /// one of ours, never a connector call, and is still dismissed.
+    func testUnknownClassNoRetryToolStillDismisses() throws {
+        let route = try entry { $0.tool = "propose_inbox_route"; $0.status = "failed"; $0.toolClass = nil }
+        XCTAssertEqual(route.nextStep, "Dismiss")
+    }
+
     /// A failed connector call under a renamed tool is session-applied by its class: no Reject, as for the stored
     /// name; an ordinary failed row keeps Reject.
     func testFailedRenamedConnectorCallOffersNoReject() throws {
