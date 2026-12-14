@@ -37,6 +37,9 @@ func newBench(t *testing.T) *bench {
 
 // session inserts an agent row of workbench wb (0 = standalone) with kind,
 // title and parent (0 = none).
+// benchRunMark is the bench sessions' last run's mark (agent_state_at's format).
+const benchRunMark = "2026-12-13T10:00:00.000Z"
+
 func (b *bench) session(t *testing.T, wb int64, kind, title string, parent int64) int64 {
 	t.Helper()
 	var project, folder, par any
@@ -49,11 +52,13 @@ func (b *bench) session(t *testing.T, wb int64, kind, title string, parent int64
 	if parent != 0 {
 		par = parent
 	}
-	// A session that has run before (its SessionStart reported a
-	// transcript): a stopped one is wakeable, not agentbus's not_started.
+	// A session that has run before: its last run's SessionStart left the
+	// run's mark (MarkTerminalAgentRun's agent_state_at and agent_turns, no
+	// state), so a stopped one is wakeable, not agentbus's not_started.
 	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
-		workbench_folder_id, parent_session_id, agent_transcript_path) VALUES (?, ?, ?, ?, 'c-'||abs(random()), ?, ?, 'conversation.jsonl')`,
-		project, kind, title, b.dir, folder, par)
+		workbench_folder_id, parent_session_id, agent_state_at, agent_turns)
+		VALUES (?, ?, ?, ?, 'c-'||abs(random()), ?, ?, ?, json_object('since', ?))`,
+		project, kind, title, b.dir, folder, par, benchRunMark, benchRunMark)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)

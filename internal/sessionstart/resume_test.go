@@ -256,18 +256,23 @@ func TestWake_HostWithoutTheRowGuardIsNotWoken(t *testing.T) {
 	w := newWorld(t)
 	row := w.existingSession(w.target("Ship it"))
 	p := w.resumePort(time.Hour)
-	launched := false
 	p.control.dial = fakeHost{features: []string{sessionhost.FeaturePromptState}}.dialer()
-	beforeReopenLaunch = func(int64) { launched = true }
+	// The fake host never answers a launch: a regression that launches
+	// fails here at once (this hook runs on the test goroutine), and the
+	// deadline bounds anything else.
+	beforeReopenLaunch = func(int64) { t.Fatal("a wake launched on a host without the row guard") }
 	t.Cleanup(func() { beforeReopenLaunch = nil })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	admitted := false
-	err := p.Wake(context.Background(), row, WakeGuard{
+	err := p.Wake(ctx, row, WakeGuard{
 		Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
 	})
 	require.ErrorIs(t, err, ErrNoRowGuard)
+	var e *NoRowGuardError
+	require.ErrorAs(t, err, &e, "the answer names the host process")
 	assert.False(t, admitted, "no wake row on an older host")
-	assert.False(t, launched)
 }
 
 // A run that ends within the launch watch (the agent refused to resume: its

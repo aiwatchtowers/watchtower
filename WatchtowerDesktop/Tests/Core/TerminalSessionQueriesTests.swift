@@ -384,6 +384,43 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// Start fresh's retry (#2965) takes the row back from the id the
+    /// winning run's hook wrote, never from a third id, a row marked
+    /// deleting or a deleted row.
+    func testReclaimFreshConversationOnlyOverTheWinnersOrItsOwnID() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let row = try TerminalSessionQueries.create(db, claude(nil))
+            let old = try XCTUnwrap(row.claudeSessionID)
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            // The winner's hook writes the replaced id back, with its run's state.
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl',
+                agent_turns = json_object('since', 'x') WHERE id = ?
+                """, arguments: [old, row.id])
+            XCTAssertTrue(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+            let reclaimed = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
+            XCTAssertEqual(reclaimed.claudeSessionID, "fresh-id")
+            XCTAssertNil(reclaimed.transcriptPath)
+            XCTAssertNil(try String.fetchOne(db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ?", arguments: [row.id]))
+            XCTAssertTrue(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old),
+                          "already on its own id")
+
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'third-id' WHERE id = ?", arguments: [row.id])
+            XCTAssertFalse(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "third-id")
+
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, delete_requested_at = '2026-12-13T10:00:00Z' WHERE id = ?
+                """, arguments: [old, row.id])
+            XCTAssertFalse(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, old)
+
+            try TerminalSessionQueries.delete(db, id: row.id)
+            XCTAssertFalse(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+        }
+    }
+
     /// The move into a new worktree re-dates the row: PROJ-18 owns a
     /// worktree and branch by record only when born no later than the row.
     func testPlaceMovesTheRowAndReDatesIt() throws {

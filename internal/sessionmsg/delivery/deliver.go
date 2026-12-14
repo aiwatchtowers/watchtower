@@ -80,6 +80,9 @@ type Deliverer struct {
 	mu        sync.Mutex
 	submitted map[int64]time.Time // session → its last submitted line
 	lastHold  map[int64]string    // message → why it was last held
+	// oldHostLogged is session → the pid of the host without the row guard
+	// whose refusal of its wake was logged (oldHost).
+	oldHostLogged map[int64]int
 }
 
 func (d *Deliverer) init() {
@@ -87,6 +90,7 @@ func (d *Deliverer) init() {
 		d.wake = make(chan struct{}, 1)
 		d.submitted = map[int64]time.Time{}
 		d.lastHold = map[int64]string{}
+		d.oldHostLogged = map[int64]int{}
 	})
 }
 

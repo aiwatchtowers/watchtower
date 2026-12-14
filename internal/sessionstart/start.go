@@ -963,7 +963,10 @@ func (s *newStart) finish(ctx context.Context) error {
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
-		// above and this launch: the same outcome as the listed collision.
+		// above and this launch: the same outcome as the listed collision,
+		// but this start was placed (a worktree start used a spare up), so
+		// it asks for the next one as a launch that passed does.
+		s.prepareSpare(placed)
 		return ErrAlreadyLaunched
 	}
 	if err != nil {
@@ -1474,7 +1477,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if d.wake != nil && !slices.Contains(c.Features(), sessionhost.FeatureRowGuard) {
 		// An older host launches a second run beside a racing open: the
 		// wake waits for a host that refuses it. Before Admit: no row.
-		return handlers.StartResult{}, ErrNoRowGuard
+		return handlers.StartResult{}, &NoRowGuardError{HostPid: c.Pid()}
 	}
 	if d.wake != nil && d.wake.Admit != nil {
 		ok, err := d.wake.Admit(ctx)

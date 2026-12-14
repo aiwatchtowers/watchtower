@@ -75,6 +75,8 @@ extension TerminalCenter {
     /// the shown run (or there is no session host client). `session`: the
     /// row, for a caller that already let go of it (Start fresh), so it stays
     /// known to its workbench and the live-agent checks while its runs stop.
+    /// Cancelled before the host's list arrives, it signals nothing and
+    /// returns `stopCancelledReason`.
     func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil) async -> String? {
         switch await liveHostRuns(of: id) {
         case .noClient:
@@ -84,6 +86,9 @@ extension TerminalCenter {
             NSLog("TerminalCenter: could not stop session %lld's other runs: %@", id, reason)
             return reason
         case let .listed(host, runs):
+            // A caller cancelled while the host listed (Start fresh's retry
+            // under Keep Sessions and Quit) signals nothing.
+            if Task.isCancelled { return Self.stopCancelledReason }
             // Tracked while they stop, so a quit meanwhile waits for them.
             if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
             await withTaskGroup(of: Void.self) { group in
@@ -97,6 +102,8 @@ extension TerminalCenter {
             return nil
         }
     }
+
+    static let stopCancelledReason = "the stop was cancelled"
 
     /// The owner's Reconnect on a disconnected session (#1086).
     func reconnect(sessionID: Int64) {

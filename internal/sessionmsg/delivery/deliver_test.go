@@ -233,7 +233,10 @@ func (w *world) deliverer() *Deliverer {
 }
 
 // session inserts an agent row (kind claude, in the bench folder, so it is
-// wakeable) whose hooks reported state in the live run; parent 0 = none.
+// wakeable) whose hooks reported state in the live run (state "" is the
+// run's mark alone: agent_state_at with no state, as MarkTerminalAgentRun
+// leaves it); parent 0 = none. That report is also what makes a stopped
+// one a session that ran (a Claude run writes no transcript path).
 func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 	t.Helper()
 	var par any
@@ -241,7 +244,7 @@ func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 		par = parent
 	}
 	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
-		parent_session_id, agent_transcript_path) VALUES (?, 'claude', ?, ?, 'c-'||abs(random()), ?, 'conversation.jsonl')`, w.wb, title, w.folder, par)
+		parent_session_id) VALUES (?, 'claude', ?, ?, 'c-'||abs(random()), ?)`, w.wb, title, w.folder, par)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)

@@ -33,7 +33,8 @@ func newBench(t *testing.T) *bench {
 }
 
 // session inserts a stopped session in the bench folder that has run
-// before (its SessionStart reported a transcript).
+// before: its last run's SessionStart left the run's mark
+// (MarkTerminalAgentRun), and no turn reported a state after it.
 func (b *bench) session(kind string, parent int64, target int64) int64 {
 	b.t.Helper()
 	var p, tg any
@@ -43,11 +44,31 @@ func (b *bench) session(kind string, parent int64, target int64) int64 {
 	if target > 0 {
 		tg = target
 	}
-	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id, target_id,
-		agent_transcript_path) VALUES (?, ?, 's', ?, ?, ?, ?, 'conversation.jsonl')`, b.wb, kind, b.folder, conv, p, tg)
+	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id, target_id)
+		VALUES (?, ?, 's', ?, ?, ?, ?)`, b.wb, kind, b.folder, conv, p, tg)
 	require.NoError(b.t, err)
 	id, _ := res.LastInsertId()
+	if kind != "shell" {
+		b.markRun(id)
+	}
 	return id
+}
+
+// markRun is a run's SessionStart on row id: the mark, no state.
+func (b *bench) markRun(id int64) {
+	b.t.Helper()
+	ok, err := b.d.MarkTerminalAgentRun(id, b.wb, conv, b.now.Add(-2*time.Hour), "")
+	require.NoError(b.t, err)
+	require.True(b.t, ok, "the run's mark")
+}
+
+// neverRan clears every report of a run from row id: a row whose first
+// launch has not happened.
+func (b *bench) neverRan(id int64) {
+	b.t.Helper()
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL, agent_turns = NULL,
+		agent_transcript_path = NULL, finished_at = NULL WHERE id = ?`, id)
+	require.NoError(b.t, err)
 }
 
 func (b *bench) target(status string, parent int64) int64 {
@@ -311,24 +332,65 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 	assert.Equal(t, ReasonUnknownAfterRestart, *reason)
 }
 
-// A session that never ran (no hook ever reported a run: no transcript, no
-// state, no finish) is not woken: its own first launch brings it up with its
-// brief. Any report of a run makes it wakeable again.
+// A session that never ran (no hook ever reported a run: no run mark, no
+// state, no transcript, no finish) is not woken: its own first launch brings
+// it up with its brief. Any report of a run makes it wakeable again.
 func TestWake_NeverRunSessionWaits(t *testing.T) {
 	b := newBench(t)
 	id := b.session("claude", 0, 0)
-	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = NULL WHERE id = ?`, id)
-	require.NoError(t, err)
+	b.neverRan(id)
 	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil))
 
-	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, id)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(b.now.Add(-time.Hour)), id)
 	require.NoError(t, err)
 	assert.True(t, b.decide(id, 0, nil).OK, "a state report is a run")
 
-	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, finished_at = ? WHERE id = ?`, stamp(b.now), id)
+	b.neverRan(id)
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = 'rollout.jsonl' WHERE id = ?`, id)
+	require.NoError(t, err)
+	assert.True(t, b.decide(id, 0, nil).OK, "a transcript path (Codex's SessionStart) is a run")
+
+	b.neverRan(id)
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), id)
 	require.NoError(t, err)
 	parent := b.session("claude", 0, 0)
 	_, err = b.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id)
 	require.NoError(t, err)
 	assert.True(t, b.decide(id, parent, nil).OK, "a finish is a run")
+}
+
+// Fix round 4, item 1: a Claude run writes no transcript path, and its
+// SessionStart (MarkTerminalAgentRun) leaves agent_state NULL until a turn
+// reports. A Claude session whose last run ended before any turn has only
+// that mark, and it ran: it is woken.
+func TestWake_ClaudeRunEndedBeforeAnyTurnIsWoken(t *testing.T) {
+	b := newBench(t)
+	id := b.session("claude", 0, 0)
+	b.neverRan(id)
+	require.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil), "never launched")
+
+	b.markRun(id)
+	var state, path any
+	require.NoError(t, b.d.QueryRow(`SELECT agent_state, agent_transcript_path FROM terminal_sessions WHERE id = ?`, id).
+		Scan(&state, &path))
+	require.Nil(t, state, "the mark stores no state")
+	require.Nil(t, path, "a Claude run stores no transcript path")
+	assert.True(t, b.decide(id, 0, nil).OK, "the run's mark is a run")
+}
+
+// Fix round 4, item 2: a first launch that never ran
+// (SetTerminalSessionLaunchError) writes a failed 'waiting' state but no
+// run mark: the session still never ran. The same error after a real run
+// leaves that run's mark, and the session is woken.
+func TestWake_FailedFirstLaunchIsNotARun(t *testing.T) {
+	b := newBench(t)
+	id := b.session("claude", 0, 0)
+	b.neverRan(id)
+	require.NoError(t, b.d.SetTerminalSessionLaunchError(context.Background(), id, "launch failed", b.now.Add(-time.Hour)))
+	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil), "a launch error is no run")
+
+	ran := b.session("claude", 0, 0)
+	require.NoError(t, b.d.SetTerminalSessionLaunchError(context.Background(), ran, "launch failed", b.now.Add(-time.Hour)))
+	assert.True(t, b.decide(ran, 0, nil).OK, "a launch error after a run keeps the run")
 }

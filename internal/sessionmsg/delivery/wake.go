@@ -50,6 +50,16 @@ var errWakeDeferred = errors.New("wake deferred")
 // delivered to that run on a later pass.
 var errWakeLive = fmt.Errorf("%w: the session runs", errWakeDeferred)
 
+// errWakeOldHost is a deferred wake whose session host lacks the row guard
+// (sessionstart.ErrNoRowGuard): each message's sender is told once why it
+// waits (ReasonOldHost), and the next ticks try again.
+var errWakeOldHost = fmt.Errorf("%w: the session host is outdated", errWakeDeferred)
+
+// ReasonOldHost is the waiting reason of a message whose wake the session
+// host cannot take: an older host, alive across an update, that does not
+// refuse a second run of a row.
+const ReasonOldHost = "the session host is outdated; the session wakes after the app restarts its host"
+
 // FolderLock takes the workbench folders lock without waiting (the one
 // `workbench merge` and every folder change hold, workbenchfolders.LockPath):
 // ok false when another process holds it.
@@ -75,9 +85,7 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 	}
 	to := m.ToSessionID.Int64
 	if err, done := tried[to]; done {
-		if err != nil && !errors.Is(err, errWakeDeferred) {
-			d.wakeFailed(ctx, m, err)
-		}
+		d.afterWake(ctx, m, err)
 		return
 	}
 	live := liveSet(runs, tried)
@@ -90,20 +98,37 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 	case dec.FolderGone:
 		d.failLine(ctx, m, sessionmsg.ReasonFolderGone, false, sessionmsg.FolderGoneLine(to, dec.Path))
 	case !dec.OK:
-		var notice *db.SessionMessage
-		if m.Kind == sessionmsg.KindMessage {
-			// A finish line's sender is the finished child: no one to tell.
-			notice = senderNotice(m, sessionmsg.WaitingLine(to, dec.Reason))
-		}
-		if _, err := d.DB.MarkSessionMessageWaiting(ctx, m.ID, dec.Reason, notice); err != nil {
-			d.logf("%v", err)
-		}
+		d.markWaiting(ctx, m, dec.Reason)
 	default:
 		err := d.wakeSession(ctx, to, m.FromSessionID.Int64, live)
 		tried[to] = err
-		if err != nil && !errors.Is(err, errWakeDeferred) {
-			d.wakeFailed(ctx, m, err)
-		}
+		d.afterWake(ctx, m, err)
+	}
+}
+
+// afterWake is row m's answer to its receiver's wake this tick: a failed
+// wake tells the sender (wakeFailed); a host without the row guard marks
+// the row waiting (its sender told once); any other deferral waits silently.
+func (d *Deliverer) afterWake(ctx context.Context, m db.SessionMessage, err error) {
+	switch {
+	case errors.Is(err, errWakeOldHost):
+		d.markWaiting(ctx, m, ReasonOldHost)
+	case err != nil && !errors.Is(err, errWakeDeferred):
+		d.wakeFailed(ctx, m, err)
+	}
+}
+
+// markWaiting stores on row m why its receiver is not woken; the first
+// time, a message's sender gets the line (MarkSessionMessageWaiting's
+// once-only notice).
+func (d *Deliverer) markWaiting(ctx context.Context, m db.SessionMessage, reason string) {
+	var notice *db.SessionMessage
+	if m.Kind == sessionmsg.KindMessage {
+		// A finish line's sender is the finished child: no one to tell.
+		notice = senderNotice(m, sessionmsg.WaitingLine(m.ToSessionID.Int64, reason))
+	}
+	if _, err := d.DB.MarkSessionMessageWaiting(ctx, m.ID, reason, notice); err != nil {
+		d.logf("%v", err)
 	}
 }
 
@@ -141,7 +166,8 @@ const DefaultSessionLockWait = 2 * time.Second
 // and nothing launches. A session found running (a live run listed, or a
 // launch that lost the row to another launcher: the reservation dropped,
 // no charge, no woke line) is errWakeLive. A host without the row guard
-// defers the wake before anything is read. A failure before the row was
+// defers the wake before anything is read (errWakeOldHost: each row's
+// sender told once, one log line per session per host process). A failure before the row was
 // opened gets a failed row of its own, so the limits count it; if a wake
 // row is found already open there, it is settled stale instead and the
 // wake deferred (the cool-down holds, no one is told each tick). A crash
@@ -199,8 +225,8 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		case errors.Is(err, sessionstart.ErrWakeLive):
 			return errWakeLive
 		case errors.Is(err, sessionstart.ErrNoRowGuard):
-			d.logf("waking session %d: %v; it waits for a newer host", id, err)
-			return errWakeDeferred
+			d.oldHost(id, err)
+			return errWakeOldHost
 		case err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped):
 			return errWakeDeferred // a later tick reads the rule again
 		}
@@ -241,6 +267,24 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		d.logf("%v", ferr)
 	}
 	return err
+}
+
+// oldHost logs that session id's wake waits for a host with the row
+// guard: once per session per host process (NoRowGuardError's pid; 0 when
+// the error names none), not once per tick.
+func (d *Deliverer) oldHost(id int64, err error) {
+	pid := 0
+	var e *sessionstart.NoRowGuardError
+	if errors.As(err, &e) {
+		pid = e.HostPid
+	}
+	d.mu.Lock()
+	logged, seen := d.oldHostLogged[id]
+	d.oldHostLogged[id] = pid
+	d.mu.Unlock()
+	if !seen || logged != pid {
+		d.logf("waking session %d: %v; it waits for a newer host", id, err)
+	}
 }
 
 func (d *Deliverer) sessionLockWait() time.Duration {

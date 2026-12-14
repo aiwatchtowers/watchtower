@@ -916,6 +916,58 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "run-old")])
     }
 
+    /// A stop cancelled while the host lists (Start fresh's retry under Keep
+    /// Sessions and Quit) signals nothing and keeps the run tracked.
+    func testACancelledStopSignalsNothing() async throws {
+        let row = try await rowWithAnotherRun()
+        control.autoReply = false
+        let lists = control.sent(.list).count
+        let stopping = Task { await center.stopLiveHostRuns(of: row.id) }
+        await control.untilSent(.list, count: lists + 1)
+        stopping.cancel()
+        control.push(.json(.listed, SessionHostListResponse(sessions: control.listed)))
+
+        let failure = await stopping.value
+
+        XCTAssertEqual(failure, TerminalCenter.stopCancelledReason)
+        XCTAssertTrue(signals.isEmpty, "a cancelled stop signals no run")
+        XCTAssertTrue(try forgotten().isEmpty)
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-old"], "still tracked")
+    }
+
+    /// Start fresh's hooks (#2965): the winner's hook wrote the replaced id
+    /// back, the retry's reclaim puts Start fresh's id on the row, and the
+    /// undo then returns the replaced conversation.
+    func testStartFreshReclaimTakesTheRowBackFromTheWinner() async throws {
+        let row = try await sessionRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?",
+                           arguments: [row.id])
+        }
+        let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        let hooks = WorkbenchesViewModel.freshStartHooks(pool, replaced: replaced, fresh: "fresh-id")
+        try await pool.write { db in
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            // The winning wake's resume hook stores the replaced id again.
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?
+                """, arguments: [old, row.id])
+        }
+
+        let reclaimed = await hooks.reclaim()
+
+        XCTAssertTrue(reclaimed)
+        var stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        XCTAssertEqual(stored.claudeSessionID, "fresh-id", "the retry's --session-id is the row's")
+        XCTAssertNil(stored.transcriptPath)
+
+        await hooks.undo()
+        stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        XCTAssertEqual(stored.claudeSessionID, old)
+        XCTAssertEqual(stored.transcriptPath, "/tmp/acme/old.jsonl")
+    }
+
     /// A relaunch focuses only the latest switch, asked after the host's
     /// (delayed) answer: a switch begun meanwhile keeps the focus.
     func testARelaunchFocusesOnlyTheLatestSwitch() async throws {

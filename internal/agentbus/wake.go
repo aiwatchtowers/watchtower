@@ -43,10 +43,20 @@ const ReasonStaleOpenWake = "stale_open_wake"
 
 // ReasonNotStarted is Wakeable's reason for a session that never had a
 // run: its own first launch brings it up. A Claude row stores its
-// conversation id before that launch (the table's CHECK), so "ran" is a
-// report of a run's hooks: a transcript path (SessionStart), an agent
-// state, or a finish.
+// conversation id before that launch (the table's CHECK), so "ran" is read
+// from what a run's hooks leave (ranSQL): the run's mark or a state
+// (agent_state_at: MarkTerminalAgentRun stamps it at every SessionStart,
+// with agent_state NULL until a turn reports), a transcript path (Codex's
+// SessionStart; Claude's never writes one), or a finish. A launch that
+// never ran (SetTerminalSessionLaunchError) stamps a failed 'waiting' too;
+// it is told apart by its missing run mark: no agent_turns, and
+// agent_failed_at equal to agent_state_at.
 const ReasonNotStarted = "not_started"
+
+// ranSQL is loadReceiver's "the row had a run" (see ReasonNotStarted);
+// finished_at is read on its own.
+const ranSQL = `(agent_transcript_path IS NOT NULL OR (agent_state_at IS NOT NULL
+	AND NOT (agent_turns IS NULL AND agent_failed_at IS agent_state_at)))`
 
 // stampLayout is the session_wakes timestamps' format (the column default's).
 const stampLayout = "2006-01-02T15:04:05Z"
@@ -139,7 +149,7 @@ func loadReceiver(ctx context.Context, q db.Querier, id int64) (receiverRow, boo
 	var finished sql.NullString
 	// A row being deleted (#1716) reads as gone: it is never woken.
 	err := q.QueryRowContext(ctx, `SELECT project_id, parent_session_id, target_id, kind,
-			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), agent_transcript_path IS NOT NULL OR agent_state IS NOT NULL, finished_at
+			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), `+ranSQL+`, finished_at
 		FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).Scan(&r.workbench, &r.parent, &r.target, &r.kind,
 		&r.agentCwd, &r.folder, &r.ran, &finished)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -57,6 +57,17 @@ var ErrWakeRaced = errors.New("another launch of the session won the row")
 // run. Nothing was admitted or launched; Desktop opens are unchanged.
 var ErrNoRowGuard = errors.New("the session host does not refuse a second run of a row (an older host)")
 
+// NoRowGuardError is ErrNoRowGuard naming the host process that answered
+// (HostPid, from its HelloOK): one pid is one host epoch, so a caller that
+// retries can tell the same old host from a restarted one.
+type NoRowGuardError struct{ HostPid int }
+
+func (e *NoRowGuardError) Error() string {
+	return fmt.Sprintf("%v, pid %d", ErrNoRowGuard, e.HostPid)
+}
+
+func (e *NoRowGuardError) Unwrap() error { return ErrNoRowGuard }
+
 // WakeGuard narrows Resume to the deliverer's wake.
 type WakeGuard struct {
 	// LockWait bounds the wait for the row's reopen lock (the deliverer

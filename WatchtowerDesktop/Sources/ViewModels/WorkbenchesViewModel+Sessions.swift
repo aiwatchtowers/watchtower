@@ -893,14 +893,42 @@ extension WorkbenchesViewModel {
             return
         }
         resumeFailed.remove(row.id)
-        // Another run won the row (a wake, #2965): the launch stops it and
-        // goes once more; refused again, the replaced conversation returns.
+        // Another run won the row (a wake, #2965): the launch stops it,
+        // takes the row back and goes once more; refused again, the
+        // replaced conversation returns.
         if let replaced {
-            terminalCenter?.freshStartUndo[row.id] = { [dbPool] in
+            terminalCenter?.freshStartHooks[row.id] = Self.freshStartHooks(dbPool, replaced: replaced, fresh: uuid)
+        }
+        await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
+        terminalCenter?.freshStartHooks[row.id] = nil
+    }
+
+    /// Start fresh's row hooks (#2965) for row `replaced` (as read before
+    /// Start fresh wrote `fresh`, nil for Codex): `reclaim` writes `fresh`
+    /// back over the replaced id a winning run's hook stored, `undo` puts
+    /// the replaced conversation back over `fresh`.
+    static func freshStartHooks(
+        _ dbPool: DatabasePool, replaced: TerminalSession, fresh: String?
+    ) -> TerminalCenter.FreshStartHooks {
+        .init(
+            reclaim: {
+                do {
+                    return try await dbPool.write { db in
+                        try TerminalSessionQueries.reclaimFreshConversation(
+                            db, id: replaced.id, fresh: fresh, winner: replaced.claudeSessionID
+                        )
+                    }
+                } catch {
+                    NSLog("WorkbenchesViewModel: could not take session %lld back for Start fresh: %@",
+                          replaced.id, error.localizedDescription)
+                    return false
+                }
+            },
+            undo: {
                 do {
                     try await dbPool.write { db in
                         try TerminalSessionQueries.restoreConversation(
-                            db, id: replaced.id, replaced: uuid,
+                            db, id: replaced.id, replaced: fresh,
                             sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath
                         )
                     }
@@ -909,9 +937,7 @@ extension WorkbenchesViewModel {
                           replaced.id, error.localizedDescription)
                 }
             }
-        }
-        await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
-        terminalCenter?.freshStartUndo[row.id] = nil
+        )
     }
 
     /// An empty name is refused (the title stays as it was).

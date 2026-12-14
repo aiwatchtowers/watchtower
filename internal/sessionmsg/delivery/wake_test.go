@@ -708,26 +708,54 @@ func TestWake_FailureBeforeAdmitSettlesAStaleOpenRow(t *testing.T) {
 	assert.Equal(t, []string{agentbus.WakeFailed}, w.wakeStates(t, to), "the cool-down holds: no new wake row")
 }
 
-// Round 3, item 5: a host without the row guard defers the wake: nothing
-// admitted or launched, no wake row, no line to the sender, one log line.
+// Round 3, item 5 and round 4, item 7: a host without the row guard defers
+// the wake: nothing admitted or launched, no wake row. Each message's sender
+// is told once why it waits (the host is outdated), and the session's wake
+// is logged once per host process, not once per tick.
 func TestWake_HostWithoutTheRowGuardDefers(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-	w.port.preErr = sessionstart.ErrNoRowGuard
+	other := w.session(t, "C", "waiting", 0)
+	w.port.preErr = &sessionstart.NoRowGuardError{HostPid: 41}
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	oldHostLogs := func() int {
+		n := 0
+		for _, l := range w.logs {
+			if strings.Contains(l, "older host") {
+				n++
+			}
+		}
+		return n
+	}
 
-	w.del.Tick(t.Context())
+	for range 3 {
+		w.del.Tick(t.Context())
+	}
 	assert.Empty(t, w.port.resumes())
 	assert.Empty(t, w.wakeStates(t, to))
 	assert.Equal(t, "queued", w.row(t, id).state)
-	assert.Empty(t, w.toSession(t, from))
-	n := 0
-	for _, l := range w.logs {
-		if strings.Contains(l, "older host") {
-			n++
-		}
-	}
-	assert.Equal(t, 1, n, "one log line")
+	lines := w.toSession(t, from)
+	require.Len(t, lines, 1, "the sender is told once")
+	assert.Contains(t, lines[0].Text, ReasonOldHost)
+	assert.Equal(t, 1, oldHostLogs(), "one log line across ticks")
+
+	// A second message to the same session in the same tick: its sender
+	// is told too, and the log stays one line.
+	w.queue(t, sessionmsg.KindMessage, other, to, "me too")
+	w.del.Tick(t.Context())
+	w.del.Tick(t.Context())
+	require.Len(t, w.toSession(t, other), 1)
+	assert.Len(t, w.toSession(t, from), 1)
+	assert.Equal(t, 1, oldHostLogs())
+
+	// Another old host process (a new epoch) is logged once more.
+	w.port.mu.Lock()
+	w.port.preErr = &sessionstart.NoRowGuardError{HostPid: 42}
+	w.port.mu.Unlock()
+	w.del.Tick(t.Context())
+	w.del.Tick(t.Context())
+	assert.Equal(t, 2, oldHostLogs())
+	assert.Len(t, w.toSession(t, from), 1, "still told once")
 }
 
 // Round 3, item 1: a session that never ran is not woken; its message
@@ -736,7 +764,7 @@ func TestWake_HostWithoutTheRowGuardDefers(t *testing.T) {
 func TestWake_NeverRunSessionWaitsForItsFirstLaunch(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "", 0)
-	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = NULL WHERE id = ?`, to)
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL WHERE id = ?`, to)
 	require.NoError(t, err)
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
 
