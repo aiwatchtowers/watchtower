@@ -638,9 +638,12 @@ func (a *applier) fresh(ctx context.Context) (*builder, error) {
 	// A worktree this apply removed is listed no more, but its branch
 	// follows its owner's mode (branchMode): that owner's settings are read
 	// too, or the branch would fall back to leave (#2987 fix round 1).
+	// Only a worktree this applier removed: a not_in_plan placeholder (a
+	// worktree of another repository the owner named) is no business of
+	// this repository's re-check (fix round 2).
 	r.settingsRoots = nil
 	for _, w := range a.items {
-		if w.Kind == KindWorktree {
+		if w.Kind == KindWorktree && w.Done {
 			r.settingsRoots = append(r.settingsRoots, strings.TrimPrefix(w.Key, "worktree:"))
 		}
 	}

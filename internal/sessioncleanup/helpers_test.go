@@ -249,6 +249,8 @@ type fakeStore struct {
 	cleanupModes    map[int64]db.WorktreeCleanupMode
 	cleanupRowsOf   map[int64][]db.CacheFolderRow
 	goneWorkbenches map[int64]bool
+	// cleanupErrOf fails the read of one workbench's settings.
+	cleanupErrOf map[int64]error
 }
 
 func (s *fakeStore) WorktreeCleanup(_ context.Context, id int64) (db.WorktreeCleanupSettings, error) {
@@ -261,6 +263,9 @@ func (s *fakeStore) WorktreeCleanup(_ context.Context, id int64) (db.WorktreeCle
 	}
 	if s.goneWorkbenches[id] {
 		return db.WorktreeCleanupSettings{}, db.ErrWorkbenchNotFound
+	}
+	if err := s.cleanupErrOf[id]; err != nil {
+		return db.WorktreeCleanupSettings{}, err
 	}
 	rows, ok := s.cleanupRowsOf[id]
 	if !ok {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -293,30 +294,38 @@ func TestProj18_UnownedWorktreeUsesTheUnionOfLists(t *testing.T) {
 		})
 	}
 	// A folder one workbench added is a cache in a worktree that follows
-	// both (fix round 1).
-	t.Run("added on one", func(t *testing.T) {
-		t.Parallel()
-		a := newRepoPassFixture(t)
-		a.store.folders[otherWorkbench] = a.repo
-		a.benches = []int64{testWorkbench, otherWorkbench}
-		root := a.claudeWorktree("agent-1", "worktree-agent-1")
-		a.commit(root, ".gitignore", "dist/\n")
-		a.commit(root, "agent-1.txt", "work\n")
-		gitIn(t, root, "push", "-q", "origin", "worktree-agent-1")
-		gitIn(t, a.repo, "merge", "-q", "--no-ff", "-m", "merge worktree-agent-1", "worktree-agent-1")
-		gitIn(t, a.repo, "push", "-q", "origin", "main")
-		dist := filepath.Join(root, "dist")
-		writeFile(t, filepath.Join(dist, "app.js"), "js\n")
-		a.setMode(testWorkbench, db.CleanupCachesOnly)
-		a.setMode(otherWorkbench, db.CleanupCachesOnly)
-		a.store.cleanupRowsOf = map[int64][]db.CacheFolderRow{testWorkbench: {addedRow("dist")}}
-		if res, err := a.run(time.Now()); err != nil || res.RepoFailed != 0 {
-			t.Fatalf("res %+v, err %v", res, err)
-		}
-		if !a.listsWorktree(root) || exists(dist) || len(trashIn(t, root)) > 0 {
-			t.Fatalf("worktree %v, dist kept %v", a.listsWorktree(root), exists(dist))
-		}
-	})
+	// both, whichever of the two added it (fix rounds 1 and 2).
+	for _, adder := range []int64{testWorkbench, otherWorkbench} {
+		t.Run(fmt.Sprintf("added on workbench %d", adder), func(t *testing.T) {
+			addedOnOne(t, adder)
+		})
+	}
+}
+
+// addedOnOne: an unowned merged worktree of a repository two caches_only
+// workbenches share loses its ignored dist, which only adder added.
+func addedOnOne(t *testing.T, adder int64) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	a.store.folders[otherWorkbench] = a.repo
+	a.benches = []int64{testWorkbench, otherWorkbench}
+	root := a.claudeWorktree("agent-1", "worktree-agent-1")
+	a.commit(root, ".gitignore", "dist/\n")
+	a.commit(root, "agent-1.txt", "work\n")
+	gitIn(t, root, "push", "-q", "origin", "worktree-agent-1")
+	gitIn(t, a.repo, "merge", "-q", "--no-ff", "-m", "merge worktree-agent-1", "worktree-agent-1")
+	gitIn(t, a.repo, "push", "-q", "origin", "main")
+	dist := filepath.Join(root, "dist")
+	writeFile(t, filepath.Join(dist, "app.js"), "js\n")
+	a.setMode(testWorkbench, db.CleanupCachesOnly)
+	a.setMode(otherWorkbench, db.CleanupCachesOnly)
+	a.store.cleanupRowsOf = map[int64][]db.CacheFolderRow{adder: {addedRow("dist")}}
+	if res, err := a.run(time.Now()); err != nil || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !a.listsWorktree(root) || exists(dist) || len(trashIn(t, root)) > 0 {
+		t.Fatalf("worktree %v, dist kept %v", a.listsWorktree(root), exists(dist))
+	}
 }
 
 // TestProj18_OwnersInTwoWorkbenchesTakeTheStrictest (§3.5): a worktree
@@ -426,23 +435,23 @@ func TestProj18_ModeChangedMidApplyStopsTheNextStep(t *testing.T) {
 	if err := json.Unmarshal([]byte(a.results.body), &saved); err != nil {
 		t.Fatal(err)
 	}
-	// The apply halted there: everything after the stopped item that did
-	// not run is not_attempted (fix round 1, M1).
-	stopped, after := -1, 0
-	for i, it := range saved.Items {
-		switch {
-		case it.Done || it.Action == ActionRemove:
-		case stopped < 0 && it.Reason == ReasonCheckFailed && it.Detail == errSettingChanged.Error():
-			stopped = i
-		case stopped >= 0 && it.Kind == KindBranch:
-			if it.Reason != ReasonNotAttempted {
-				t.Fatalf("item %+v after the stop ran", it)
-			}
-			after++
+	// The apply halted there: one worktree stopped on the change, and both
+	// branches, which come after every worktree, were not attempted (fix
+	// rounds 1 and 2, M1/P4).
+	stopped := 0
+	for _, it := range saved.Items {
+		if it.Kind == KindWorktree && !it.Done && it.Reason == ReasonCheckFailed && it.Detail == errSettingChanged.Error() {
+			stopped++
 		}
 	}
-	if stopped < 0 || after == 0 {
-		t.Fatalf("stopped at %d, %d items not attempted after: %s", stopped, after, a.results.body)
+	if stopped != 1 {
+		t.Fatalf("%d worktrees stopped on the change, want 1: %s", stopped, a.results.body)
+	}
+	for _, name := range []string{"feat/a", "feat/b"} {
+		it := savedItem(t, a, "branch:"+name)
+		if it.Done || it.Reason != ReasonNotAttempted {
+			t.Fatalf("branch %s: %+v, want not_attempted: %s", name, it, a.results.body)
+		}
 	}
 }
 
@@ -474,9 +483,9 @@ func prunedCount(builds []string) int {
 func TestProj18_ModeChangedMidApplyStopsTheNextPrune(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		mode     db.WorktreeCleanupMode
-		wantKept int
-	}{{db.CleanupLeave, 1}, {db.CleanupCachesOnly, 0}} {
+		mode  db.WorktreeCleanupMode
+		halts bool
+	}{{db.CleanupLeave, true}, {db.CleanupCachesOnly, false}} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			t.Parallel()
 			a := newAutoFixture(t)
@@ -492,24 +501,24 @@ func TestProj18_ModeChangedMidApplyStopsTheNextPrune(t *testing.T) {
 			if !g.done {
 				t.Fatal("no build reached ls-files")
 			}
-			kept := 0
-			for _, b := range builds {
-				if exists(b) {
-					kept++
+			// git may list either worktree's build first: the counts are
+			// over both (fix round 2, P3). Under leave the apply halts (M1):
+			// only the build moved aside before the switch went, and one
+			// worktree carries the change as its build error.
+			all := append(slices.Clone(builds), other)
+			wantPruned, wantErrs := len(all), 0
+			if tc.halts {
+				wantPruned, wantErrs = 1, 1
+			}
+			errs := 0
+			for _, key := range []string{"worktree:" + root, "worktree:" + filepath.Dir(other)} {
+				if strings.Contains(savedItem(t, a, key).BuildError, errSettingChanged.Error()) {
+					errs++
 				}
 			}
-			it := savedItem(t, a, "worktree:"+root)
-			if kept != tc.wantKept {
-				t.Fatalf("%d builds kept, want %d (item %+v)", kept, tc.wantKept, it)
-			}
-			if wantErr := tc.wantKept > 0; strings.Contains(it.BuildError, errSettingChanged.Error()) != wantErr {
-				t.Fatalf("build error %q", it.BuildError)
-			}
-			// Halted (M1): under leave exactly the one build moved aside
-			// before the switch went, in either worktree.
-			all := append(slices.Clone(builds), other)
-			if want := len(all) - tc.wantKept; tc.wantKept > 0 && prunedCount(all) != 1 || tc.wantKept == 0 && prunedCount(all) != want {
-				t.Fatalf("%d of %d builds went", prunedCount(all), len(all))
+			if n := prunedCount(all); n != wantPruned || errs != wantErrs {
+				t.Fatalf("%d of %d builds went, %d stop errors; want %d, %d: %s", n, len(all), errs,
+					wantPruned, wantErrs, a.results.body)
 			}
 		})
 	}
@@ -734,4 +743,25 @@ func TestProj18_RemovedWorktreesBranchFollowsItsOwnerWorkbench(t *testing.T) {
 	if !a.gone(root) || a.branchExists("worktree-agent-1") {
 		t.Fatalf("worktree gone %v, branch left %v", a.gone(root), a.branchExists("worktree-agent-1"))
 	}
+}
+
+// TestProj18_OtherRepositoryPlaceholderReadsNoSettings (fix round 2, P2):
+// the owner names a worktree of another repository too (a not_in_plan
+// placeholder here) whose owner's workbench settings cannot be read; the
+// re-checks of this repository's worktree and branch never read them, so
+// both still go.
+func TestProj18_OtherRepositoryPlaceholderReadsNoSettings(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.pushedWork("wt", "feat/x")
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere-wt")
+	f.store.ledgerOwners = map[string][]int64{elsewhere: {41}}
+	f.store.activity = append(f.store.activity, SessionActivity{ID: 41, WorkbenchID: 99, Title: "owner",
+		Finished: true, LastActive: time.Now().Add(-30 * 24 * time.Hour)})
+	f.store.cleanupErrOf = map[int64]error{99: errors.New("database is locked")}
+
+	res := f.apply(Request{Sweep: true}, []string{"worktree:" + root, "branch:feat/x", "worktree:" + elsewhere}, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
+	wantResultItem(t, res, "branch:feat/x", ActionRemove, "", true)
+	wantResultItem(t, res, "worktree:"+elsewhere, ActionKeep, ReasonNotInPlan, false)
 }
