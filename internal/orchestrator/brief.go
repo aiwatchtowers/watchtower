@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/watchmangoal"
 )
@@ -239,7 +240,7 @@ func briefSessions(ctx context.Context, d *db.DB, live Live, wb int64) (*briefSe
 			COALESCE((SELECT a.id FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open'
 				ORDER BY a.id DESC LIMIT 1), 0)
 		FROM terminal_sessions s LEFT JOIN targets t ON t.id = s.target_id
-		WHERE s.project_id = ? AND s.kind IN ('claude', 'codex') AND s.`+db.NotDeletingSQL+`
+		WHERE s.project_id = ? AND s.kind IN `+agentkind.SQLKinds()+` AND s.`+db.NotDeletingSQL+`
 		ORDER BY s.last_active_at DESC, s.id DESC`, wb)
 	if err != nil {
 		return nil, marks, fmt.Errorf("listing sessions of workbench %d: %w", wb, err)

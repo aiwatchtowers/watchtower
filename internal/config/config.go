@@ -37,6 +37,23 @@ type AIProviderConfig struct {
 type AIFallbackConfig struct {
 	Enabled  bool   `mapstructure:"enabled"`
 	Provider string `mapstructure:"provider"`
+	// Peers is the fallback list (ai.fallback.peers): the providers that may
+	// stand in for each other when one runs out of quota. Absent or empty =
+	// DefaultFallbackPeers, so a newly registered harness is never picked as
+	// a reserve without a config edit. `ai.fallback` itself already holds
+	// the owner's choice (enabled, provider), which the Desktop writes, so
+	// the list lives one level down. Kept out of the JSON form so
+	// providers.RoutingRevision of a config without the key stays the same.
+	Peers []string `mapstructure:"peers" json:"-"`
+}
+
+// PeerList is the effective fallback list: Peers, or DefaultFallbackPeers
+// when the key is absent or empty.
+func (f AIFallbackConfig) PeerList() []string {
+	if len(f.Peers) == 0 {
+		return DefaultFallbackPeers
+	}
+	return f.Peers
 }
 
 type AIConfig struct {
@@ -435,8 +452,13 @@ type Config struct {
 	Workbench        WorkbenchConfig             `mapstructure:"workbench"`
 	Privacy          PrivacyConfig               `mapstructure:"privacy"`
 	Hub              HubConfig                   `mapstructure:"hub"`
-	ClaudePath       string                      `mapstructure:"claude_path"`
-	CodexPath        string                      `mapstructure:"codex_path"`
+	// ClaudePath and CodexPath are the legacy agent path keys (claude_path,
+	// codex_path), still read and written (P3). Load folds agents.<id>.path
+	// into them, so they hold the effective path; AgentPath reads it by id.
+	ClaudePath string `mapstructure:"claude_path"`
+	CodexPath  string `mapstructure:"codex_path"`
+	// Agents is each harness's own settings, agents.<id>.
+	Agents map[string]AgentConfig `mapstructure:"agents"`
 
 	// workspaceCandidates is set by resolveActiveWorkspace when several
 	// workspaces hold a database and ActiveWorkspace stays empty, so
@@ -633,6 +655,7 @@ func Load(configPath string) (*Config, error) {
 	// Snapshot the yaml provider before any --provider flag mutation.
 	cfg.AI.ConfiguredProvider = cfg.AI.Provider
 	cfg.AI.PreserveEmptyModelBuckets(v.GetStringMap("ai.providers"))
+	cfg.foldAgentPaths()
 	if err := cfg.AI.Validate(); err != nil {
 		return nil, err
 	}

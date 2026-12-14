@@ -115,12 +115,12 @@ func home(e harness.Env) string {
 // setup finds, installs and signs in to Claude Code.
 type setup struct{}
 
-// Binary is the configured claude_path when it names a file, else the
-// Env's finder (FindBinary by default); "" when none finds it.
+// Binary is the configured path (agents.claude.path, else claude_path) when
+// it names a file, else the Env's finder (FindBinary by default); "" when none finds it.
 func (setup) Binary(e harness.Env) (string, string) {
 	override := ""
 	if e.Config != nil {
-		override = e.Config.ClaudePath
+		override = e.Config.AgentPath(string(ID))
 	}
 	find := func() string { return FindBinary("") }
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {

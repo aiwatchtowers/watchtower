@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 
 	"watchtower/internal/config"
 
@@ -61,13 +62,20 @@ func RoutingRevision(cfg *config.Config) string {
 	if preferred == "" {
 		preferred = config.DefaultAIProvider
 	}
+	// FallbackPeers is set only for a list other than the default, so the
+	// revision of every config without ai.fallback.peers stays what it was.
+	var peers []string
+	if l := cfg.AI.Fallback.PeerList(); !slices.Equal(l, config.DefaultFallbackPeers) {
+		peers = l
+	}
 	payload := struct {
 		Preferred                        string
 		Fallback                         config.AIFallbackConfig
 		Models                           map[string]models
 		ClaudePath, CodexPath, OllamaURL string
 		ContextBudget, Workers           int
-	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers}
+		FallbackPeers                    []string `json:",omitempty"`
+	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, peers}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

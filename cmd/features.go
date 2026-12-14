@@ -583,5 +583,11 @@ func setConfigKeyUnderLock(lk *config.WriteLock, configPath, key string, value a
 		return fmt.Errorf("creating config dir: %w", err)
 	}
 	v.Set(key, value)
+	// An agent path has two spellings (claude_path and agents.claude.path,
+	// P3): both are written, so neither shadows the value just set — the
+	// new key wins on read, the old one is what the Desktop still reads.
+	for _, alias := range config.AgentPathAliases(key) {
+		v.Set(alias, value)
+	}
 	return writeConfigAtomic(lk, v, configPath)
 }

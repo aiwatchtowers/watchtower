@@ -42,25 +42,19 @@ func (a AIConfig) Validate() error {
 		if reserve == preferred {
 			return invalidValue("fallback provider must differ from preferred provider")
 		}
-		if !inAnyPair(reserve) {
+		if _, ok := caps.Peer(a.Fallback.PeerList(), reserve); !ok {
 			return invalidValue("fallback provider must be claude or codex")
 		}
 	}
-	if a.Fallback.Enabled && (reserve == "" || !caps.Pairs(preferred, reserve)) {
+	if a.Fallback.Enabled && (reserve == "" || !caps.PairsIn(a.Fallback.PeerList(), preferred, reserve)) {
 		return invalidValue("enabled fallback requires a Claude/Codex pair")
 	}
 	return nil
 }
 
-// inAnyPair reports whether id has a fallback reserve peer (the capability
-// table's reserve_peer).
-func inAnyPair(id string) bool {
-	c, ok := caps.For(id)
-	return ok && c.ReservePeer != ""
-}
-
-// KnownAIProvider validates IDs without the registry's historical display fallback.
-func KnownAIProvider(id string) bool { return id == "claude" || id == "codex" || id == "ollama" }
+// KnownAIProvider validates IDs without the registry's historical display
+// fallback: a capability-table row or a registered LLM harness module.
+func KnownAIProvider(id string) bool { return caps.Known(id) }
 
 // PreserveEmptyModelBuckets retains YAML `provider: {}` entries that Viper's
 // leaf-key unmarshaller otherwise drops. Their presence means Default.

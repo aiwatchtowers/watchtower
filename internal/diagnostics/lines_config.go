@@ -164,6 +164,7 @@ type rawAI struct {
 	inFile          bool   // ai.provider set to a non-empty value in the file
 	fallback        string
 	fallbackEnabled bool
+	fallbackPeers   []string // the effective ai.fallback.peers list
 	buckets         []string
 }
 
@@ -183,6 +184,7 @@ func readRawAI(path string) (rawAI, error) {
 		inFile:          inFile,
 		fallback:        v.GetString("ai.fallback.provider"),
 		fallbackEnabled: v.GetBool("ai.fallback.enabled"),
+		fallbackPeers:   config.AIFallbackConfig{Peers: v.GetStringSlice("ai.fallback.peers")}.PeerList(),
 	}
 	for id := range v.GetStringMap("ai.providers") {
 		r.buckets = append(r.buckets, id)
@@ -269,7 +271,7 @@ func invalidAILine(env Env) (string, string) {
 		first, option = name+providerOrigin(env, raw, true), opt
 	}
 	reserve := reservePart(raw.fallback, raw.fallbackEnabled)
-	if reserveInvalid(preferred, raw.fallback, raw.fallbackEnabled) {
+	if reserveInvalid(raw.fallbackPeers, preferred, raw.fallback, raw.fallbackEnabled) {
 		reserve = AIReserveInvalid
 	}
 	settings := ""
@@ -283,16 +285,16 @@ func invalidAILine(env Env) (string, string) {
 // so a bad reserve is reported even when the preferred provider is also
 // unknown. config.AIConfig.Validate (internal/config/ai_routing.go) is the
 // source of truth: a change to its fallback rules must be mirrored here.
-func reserveInvalid(preferred, reserve string, enabled bool) bool {
+func reserveInvalid(peers []string, preferred, reserve string, enabled bool) bool {
 	if reserve != "" {
 		if !config.KnownAIProvider(reserve) || reserve == preferred {
 			return true
 		}
-		if c, ok := caps.For(reserve); !ok || c.ReservePeer == "" {
+		if _, ok := caps.Peer(peers, reserve); !ok {
 			return true
 		}
 	}
-	return enabled && (reserve == "" || !caps.Pairs(preferred, reserve))
+	return enabled && (reserve == "" || !caps.PairsIn(peers, preferred, reserve))
 }
 
 // FeaturesLine returns the Features on: line's text (after LabelFeatures):

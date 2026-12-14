@@ -7,6 +7,10 @@ import (
 	"github.com/spf13/viper"
 )
 
+// DefaultFallbackPeers is the default fallback list (ai.fallback.peers):
+// Claude and Codex stand in for each other, as before the list existed.
+var DefaultFallbackPeers = []string{"claude", "codex"}
+
 // DefaultClaudeAIConnectors loads the account's claude.ai connectors into the
 // main chat unless the owner switches them off (ask #236).
 const DefaultClaudeAIConnectors = true

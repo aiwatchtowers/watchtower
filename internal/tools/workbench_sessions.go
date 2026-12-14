@@ -114,7 +114,7 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if a.TargetID < 0 {
 				return &ValidationError{Msg: "target_id must be positive"}
 			}
-			return validateEnum("agent", a.Agent, string(agentkind.Claude), string(agentkind.Codex))
+			return validateEnum("agent", a.Agent, agentkind.Names()...)
 		},
 		Scope: func(ctx context.Context, d *db.DB, raw json.RawMessage, b Binding) error {
 			var a startSessionArgs
@@ -366,7 +366,7 @@ func liveSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool) 
 	}
 	rows, err := d.QueryContext(ctx, `SELECT id, title, workbench_folder_id, COALESCE(agent_state, ''), parent_session_id, `+
 		startingSQL+` FROM terminal_sessions
-		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+` ORDER BY id`, wb)
+		WHERE project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND `+db.NotDeletingSQL+` ORDER BY id`, wb)
 	if err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 	}

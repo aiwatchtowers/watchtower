@@ -41,6 +41,22 @@
 
 **Locked since:** 2026-12-13
 
+## HARNESS-03 — A harness's name stays in its module
+
+**Status:** Enforced (Go half, phase-0 baseline)
+
+**Observable:** No non-test Go file outside `internal/harness/<id>/` and `internal/harness/all` names a registered harness beyond what `internal/harness/guard_baseline.txt` lists: a string literal equal (any case) to a registered id, label, display, product or wire name; an identifier with a registered id as one of its words (`codexHome`, `ClaudeFailure`, `agentkind.Codex`, a struct field or map key); an import of a module package. The baseline only shrinks: a site over its count and an entry with fewer hits than listed both fail. The last phase-0 task deletes the baseline, and the guard then allows nothing.
+
+**Why locked:** A name outside its module is a branch the next harness silently misses (spec D4); the old LLMTRANSPORT-01 scanner caught only comparisons.
+
+**Test guards:**
+- `internal/harness/guard_test.go::TestHARNESS03_NamesStayInModules`
+- `internal/harness/guard_test.go::TestHARNESS03_BaselineOnlyShrinks`
+- `internal/harness/guard_test.go::TestHARNESS03_CatchesNewForms`
+
+**Locked since:** 2026-12-14
+
 ## Changelog
 
 - 2026-12-13 — HARNESS-01, HARNESS-02 created with the harness core (plan 2026-12-13-harness-modules-phase0, Task 1).
+- 2026-12-14 — HARNESS-03 created with its phase-0 baseline (plan 2026-12-13-harness-modules-phase0, Task 7).

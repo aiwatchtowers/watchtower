@@ -341,7 +341,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	}
 
 	// Warn on unrecognized keys (allow workspace-level keys like workspaces.*.slack_token)
-	if !knownConfigKeys[key] && !strings.HasPrefix(key, "workspaces.") {
+	if !knownConfigKeys[key] && !strings.HasPrefix(key, "workspaces.") && !config.IsAgentPathKey(key) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %q is not a recognized config key\n", key)
 	}
 

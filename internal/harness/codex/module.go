@@ -120,7 +120,7 @@ type setup struct{}
 func (setup) Binary(e harness.Env) (string, string) {
 	override := ""
 	if e.Config != nil {
-		override = e.Config.CodexPath
+		override = e.Config.AgentPath(string(ID))
 	}
 	if override != "" {
 		if info, err := os.Stat(override); err == nil && !info.IsDir() {

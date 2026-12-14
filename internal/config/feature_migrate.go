@@ -179,6 +179,20 @@ func ApplyLegacyDigestOff(cfg *Config) {
 // after the sets, so a key named by both ends up absent. The caller holds
 // the write lock and made its decisions from a read inside it.
 func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, deletes []string) error {
+	return patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) {
+		for key, value := range sets {
+			setYAMLPath(root, strings.Split(key, "."), value)
+		}
+		for _, key := range deletes {
+			deleteYAMLPath(root, strings.Split(key, "."))
+		}
+	})
+}
+
+// patchConfigYAMLWith re-reads configPath, lets edit change the root
+// mapping node and writes the result through lk, leaving every node edit
+// does not touch as parsed.
+func patchConfigYAMLWith(lk *WriteLock, configPath string, edit func(root *yaml.Node)) error {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return fmt.Errorf("reading config: %w", err)
@@ -197,12 +211,7 @@ func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, del
 		return fmt.Errorf("config root at %s is not a mapping", configPath)
 	}
 
-	for key, value := range sets {
-		setYAMLPath(root, strings.Split(key, "."), value)
-	}
-	for _, key := range deletes {
-		deleteYAMLPath(root, strings.Split(key, "."))
-	}
+	edit(root)
 
 	var buf strings.Builder
 	enc := yaml.NewEncoder(&buf)
@@ -221,6 +230,11 @@ func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, del
 // its final segment to a bool scalar, preserving the casing of every key
 // already present and leaving every node off the path untouched.
 func setYAMLPath(root *yaml.Node, path []string, value bool) {
+	setYAMLScalar(root, path, "!!bool", boolYAML(value))
+}
+
+// setYAMLScalar is setYAMLPath for a scalar of any tag.
+func setYAMLScalar(root *yaml.Node, path []string, tag, value string) {
 	node := root
 	for i, seg := range path {
 		last := i == len(path)-1
@@ -237,15 +251,15 @@ func setYAMLPath(root *yaml.Node, path []string, value bool) {
 		if valNode == nil {
 			keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: seg}
 			if last {
-				valNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: boolYAML(value)}
+				valNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value}
 			} else {
 				valNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 			}
 			node.Content = append(node.Content, keyNode, valNode)
 		} else if last {
 			valNode.Kind = yaml.ScalarNode
-			valNode.Tag = "!!bool"
-			valNode.Value = boolYAML(value)
+			valNode.Tag = tag
+			valNode.Value = value
 			valNode.Content = nil
 		}
 

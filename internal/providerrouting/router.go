@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providerhealth"
@@ -122,7 +123,7 @@ func (r *Router) allowed(provider string) error {
 	}
 	return providers.Allowed(provider)
 }
-func configProvider(p string) bool { return p == "claude" || p == "codex" || p == "ollama" }
+func configProvider(p string) bool { return config.KnownAIProvider(p) }
 func (r *Router) diagnostic(err error) {
 	if err != nil && r.Diagnostic != nil {
 		r.Diagnostic(err)

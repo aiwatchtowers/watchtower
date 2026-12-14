@@ -132,8 +132,8 @@ func CodexMCPOverrides(bin string, workbenchID int64) []string {
 
 // CodexLaunchArgs resolves the codex binary and builds its launch flags for
 // workbench workbenchID, with bin the watchtower binary the MCP server and the
-// hooks run. The binary is cfg.CodexPath when that names a file, else find's
-// answer (an absolute path to a file). find returns ErrCodexNotFound (or any error) when it has none.
+// hooks run. The binary is the configured path (agents.codex.path, else
+// codex_path) when that names a file, else find's answer (an absolute path to a file). find returns ErrCodexNotFound (or any error) when it has none.
 // Args: the update check off, the MCP overrides, then the hook overrides (spec §4.2).
 // The caller appends `[resume <id>] -- <prompt>`.
 func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find func() (string, error)) (devpack.LaunchArgs, error) {
@@ -150,8 +150,8 @@ func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find fun
 }
 
 func resolveCodexBinary(cfg *config.Config, find func() (string, error)) (string, error) {
-	if cfg != nil && isAbsFile(cfg.CodexPath) {
-		return cfg.CodexPath, nil
+	if p := cfg.AgentPath(string(ID)); isAbsFile(p) {
+		return p, nil
 	}
 	p, err := find()
 	if err != nil {

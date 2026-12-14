@@ -14,6 +14,10 @@ import (
 func init() {
 	agentkind.SetView(func() []agentkind.Descriptor { return global.sessionKinds() })
 	providers.SetCapsView(func(id string) (caps.Capabilities, bool) { return global.llmCaps(id) })
+	caps.SetRegistryView(caps.RegistryView{
+		IDs: func() []string { return global.llmIDs() },
+		Row: func(id string) (caps.Capabilities, bool) { return global.llmCaps(id) },
+	})
 }
 
 // sessionKinds is every registered module with the SessionAgent facet as an
