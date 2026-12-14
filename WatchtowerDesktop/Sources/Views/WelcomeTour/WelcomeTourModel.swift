@@ -1,11 +1,15 @@
 import Foundation
 import Observation
+import os
 import WatchtowerCore
 
+private let welcomeTourModelLog = Logger(subsystem: Constants.bundleID, category: "welcome-tour")
+
 /// The tour screen's state: whether the map is up, the toolbar's mode, and
-/// whether the page asked to close. The page has `readyTimeout` to post
-/// `ready`; past it, or on any `error` (a script error, a load that could
-/// not start, the web content process ending after ready), the screen shows
+/// whether the page asked to close. The page has `readyTimeout` (10 s,
+/// `readyDeadline`) to post `ready`; past it, or on any `error` (a script
+/// error, a load that could not start, the web content process ending after
+/// ready), the screen shows
 /// the native fallback for the rest of its life — a late or repeated
 /// `ready` never brings the map back.
 @MainActor
@@ -26,8 +30,14 @@ final class WelcomeTourModel {
     @ObservationIgnored private let readyTimeout: Duration
     /// The ready deadline; visible to tests, which await its last step.
     @ObservationIgnored private(set) var timeout: Task<Void, Never>?
+    /// When the deadline was armed, for the timeout's log line.
+    @ObservationIgnored private var startedAt: ContinuousClock.Instant?
 
-    init(clock: any Clock<Duration> = ContinuousClock(), readyTimeout: Duration = .seconds(3)) {
+    /// How long the page has to post `ready`. A cold WebKit start after a
+    /// restart, with the app busy at launch, missed 3 s (ask #1269).
+    static let readyDeadline: Duration = .seconds(10)
+
+    init(clock: any Clock<Duration> = ContinuousClock(), readyTimeout: Duration = WelcomeTourModel.readyDeadline) {
         self.clock = clock
         self.readyTimeout = readyTimeout
     }
@@ -39,13 +49,14 @@ final class WelcomeTourModel {
         guard phase == .loading, timeout == nil else { return }
         let clock = clock
         let readyTimeout = readyTimeout
+        startedAt = .now
         timeout = Task { [weak self] in
             do {
                 try await clock.sleep(for: readyTimeout)
             } catch {
                 return // cancelled: the page answered first
             }
-            self?.fail()
+            self?.timedOut()
         }
     }
 
@@ -72,6 +83,14 @@ final class WelcomeTourModel {
     /// Esc in the toolbar or the fallback.
     func requestClose() {
         closeRequested = true
+    }
+
+    /// The deadline passed without `ready`: the fallback, for good.
+    private func timedOut() {
+        guard phase == .loading else { return }
+        let elapsed = startedAt.map { String(describing: $0.duration(to: .now)) } ?? "unknown"
+        welcomeTourModelLog.error("Welcome tour page not ready after \(elapsed, privacy: .public); showing the fallback")
+        fail()
     }
 
     private func fail() {
