@@ -56,6 +56,13 @@ type Request struct {
 	// in it is kept (process_running), as in a sweep. The daemon's
 	// automatic apply sets it (#2131): no owner action asked for it.
 	NoTerminate bool
+	// Automatic marks a session plan or apply no owner asked for — the
+	// Desktop's cleanup when a placed session's agent exits (workbench
+	// cleanup --automatic): it obeys the workbench's cleanup mode as the
+	// daemon's do (keepWorktrees). The plan and the apply are two runs;
+	// each reads the mode afresh, so the apply's read wins over a switch
+	// the owner made in between. Never with Sweep (the owner's Clean Up).
+	Automatic bool
 	// RequireEnded: the apply acts only while the session's finish stands
 	// and it is not being deleted — checked on the facts read under the
 	// repository locks, and again before each removal and prune; a session
@@ -111,11 +118,12 @@ type Request struct {
 	// (W2), read afresh by every evaluation and re-check: the repository
 	// pass's owners (#2402).
 	allOwners bool
-	// keepWorktrees marks an automatic apply (autoApply, passBatch), the
-	// only one that obeys the workbench's cleanup mode (#2987 D6): a
-	// worktree or branch whose mode (settingsOf) is not remove_merged is
-	// kept as cleanup_setting, and every re-check before a removal or a
-	// prune reads the mode again. Explicit applies never set it.
+	// keepWorktrees marks the daemon's automatic apply (autoApply,
+	// passBatch); with Automatic, the only requests that obey the
+	// workbench's cleanup mode (#2987 D6, automatic()): a worktree or
+	// branch whose mode (settingsOf) is not remove_merged is kept as
+	// cleanup_setting, and every re-check before a removal or a prune
+	// reads the mode again. Explicit applies never set either.
 	keepWorktrees bool
 	// repoWorkbenches, in the repository pass, are every workbench whose
 	// live folders are in the repository: a worktree no session recorded
@@ -417,6 +425,12 @@ func (b *builder) loadSweepOwners(ctx context.Context, roots []string) error {
 		}
 	}
 	return nil
+}
+
+// automatic: the request obeys the workbench's cleanup mode — the
+// daemon's applies (keepWorktrees) and a CLI caller's Automatic.
+func (r Request) automatic() bool {
+	return r.keepWorktrees || r.Automatic
 }
 
 // errSettingsUnreadable: a workbench's worktree cleanup settings could not
@@ -1093,7 +1107,7 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 			break
 		}
 	}
-	if it.Action == ActionRemove && b.req.keepWorktrees {
+	if it.Action == ActionRemove && b.req.automatic() {
 		if mode, _ := b.settingsOf(w); mode != db.CleanupRemoveMerged {
 			// The workbench keeps its worktrees (caches_only; leave never
 			// gets here but by a change mid-pass): its caches still go.
@@ -1258,7 +1272,7 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 			break
 		}
 	}
-	if it.Action == ActionRemove && b.req.keepWorktrees {
+	if it.Action == ActionRemove && b.req.automatic() {
 		if mode := b.branchMode(br); mode != db.CleanupRemoveMerged {
 			it.Action, it.Reason, it.Detail = ActionKeep, ReasonCleanupSetting, string(mode)
 		}

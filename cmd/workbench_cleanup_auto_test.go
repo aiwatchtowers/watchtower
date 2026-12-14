@@ -48,3 +48,35 @@ func TestCleanupRequest_PruneBuildsOnlyForAnUnnamedApply(t *testing.T) {
 		}
 	}
 }
+
+// TestProj18_CleanupAutomaticFlag (#2987 §3.1): --automatic marks a session
+// plan or apply as automatic (the placed session's exit cleanup), which
+// obeys the workbench's cleanup mode; without it the request ignores the
+// mode; a sweep (the owner's Clean Up) refuses it.
+func TestProj18_CleanupAutomaticFlag(t *testing.T) {
+	noEnv := func(string) (string, bool) { return "", false }
+	for name, tc := range map[string]struct {
+		f    cleanupFlags
+		want bool
+	}{
+		"plan":            {f: cleanupFlags{session: 5}},
+		"automatic plan":  {f: cleanupFlags{session: 5, automatic: true}, want: true},
+		"automatic apply": {f: cleanupFlags{session: 5, workbench: 2, automatic: true, apply: true, items: []string{"branch:x"}}, want: true},
+		"explicit apply":  {f: cleanupFlags{session: 5, workbench: 2, apply: true, items: []string{"branch:x"}}},
+	} {
+		req, err := cleanupRequest(tc.f, true, noEnv)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if req.Automatic != tc.want {
+			t.Errorf("%s: Automatic = %v, want %v", name, req.Automatic, tc.want)
+		}
+	}
+	_, err := cleanupRequest(cleanupFlags{workbench: 2, sweep: true, automatic: true}, false, noEnv)
+	if err == nil || !strings.Contains(err.Error(), "--automatic") {
+		t.Fatalf("a sweep with --automatic: err %v, want a usage error naming the flag", err)
+	}
+	if workbenchCleanupCmd.Flags().Lookup("automatic") == nil {
+		t.Fatal("workbench cleanup has no --automatic flag")
+	}
+}

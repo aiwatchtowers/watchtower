@@ -316,7 +316,7 @@ func (a *applier) haltOnLiveUnreadable(err error) {
 	// Settings that cannot be read stop an automatic apply too (F6:
 	// nothing more is removed or pruned; the next pass retries).
 	stop := a.req.repoPass && errors.Is(err, errLiveUnreadable) || errors.Is(err, errSettingChanged) ||
-		a.req.keepWorktrees && errors.Is(err, errSettingsUnreadable)
+		a.req.automatic() && errors.Is(err, errSettingsUnreadable)
 	if stop && a.halt == nil {
 		a.halt = err
 	}
@@ -442,7 +442,7 @@ func (a *applier) mayPrune(ctx context.Context, root string) (*builder, bool, er
 	}
 	// An automatic apply prunes only while the worktree's mode is not
 	// leave (spec §3.1): a switch since the evaluation stops the prune.
-	if mode, _ := b.settingsOf(w); a.req.keepWorktrees && mode == db.CleanupLeave {
+	if mode, _ := b.settingsOf(w); a.req.automatic() && mode == db.CleanupLeave {
 		return nil, false, errSettingChanged
 	}
 	for _, c := range b.pruneCatches() {

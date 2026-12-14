@@ -765,3 +765,99 @@ func TestProj18_OtherRepositoryPlaceholderReadsNoSettings(t *testing.T) {
 	wantResultItem(t, res, "branch:feat/x", ActionRemove, "", true)
 	wantResultItem(t, res, "worktree:"+elsewhere, ActionKeep, ReasonNotInPlan, false)
 }
+
+// placedSession is a Watchtower-placed session whose worktree and wt/
+// branch are pushed: its plan removes both under remove_merged.
+func (f *fixture) placedSession() string {
+	f.t.Helper()
+	root := f.placedWork("p")
+	f.sessionCreated = time.Now().Add(time.Minute) // the row was inserted after the worktree
+	f.place(root, "wt/p")
+	return root
+}
+
+// TestProj18_PlacedExitCleanupFollowsTheMode (#2987 §3.1): the Desktop's
+// cleanup when a placed session's agent exits is automatic
+// (Request.Automatic): under caches_only and leave the worktree and branch
+// are kept as cleanup_setting; under the default they go as before.
+func TestProj18_PlacedExitCleanupFollowsTheMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []db.WorktreeCleanupMode{db.CleanupCachesOnly, db.CleanupLeave} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			root := f.placedSession()
+			f.setMode(testWorkbench, mode)
+
+			p := f.plan(Request{Automatic: true})
+			if it := wantItem(t, p, "worktree:"+root, ActionKeep, ReasonCleanupSetting); it.Detail != string(mode) {
+				t.Fatalf("worktree item %+v", it)
+			}
+			// Its worktree stays, so the branch is kept as checked out there.
+			if it := findItem(t, p, "branch:wt/p"); it.Action != ActionKeep {
+				t.Fatalf("branch item %+v", it)
+			}
+
+			res := f.apply(Request{Automatic: true}, []string{"worktree:" + root, "branch:wt/p"}, nil)
+			if !f.listsWorktree(root) || !f.branchExists("wt/p") {
+				t.Fatalf("the automatic apply removed under %s: %+v", mode, res.Plan.Items)
+			}
+		})
+	}
+	t.Run("remove_merged", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.placedSession()
+		p := f.plan(Request{Automatic: true})
+		wantItem(t, p, "worktree:"+root, ActionRemove, "")
+		wantItem(t, p, "branch:wt/p", ActionRemove, "")
+	})
+}
+
+// TestProj18_PlacedCleanupWithoutAutomaticIgnoresTheMode (D6, pin): the
+// same session planned by the owner (no Automatic) removes under leave.
+func TestProj18_PlacedCleanupWithoutAutomaticIgnoresTheMode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.placedSession()
+	f.setMode(testWorkbench, db.CleanupLeave)
+
+	p := f.plan(Request{})
+	wantItem(t, p, "worktree:"+root, ActionRemove, "")
+	wantItem(t, p, "branch:wt/p", ActionRemove, "")
+}
+
+// TestProj18_PlacedExitApplyRereadsTheMode (F6): the plan run saw
+// remove_merged; the owner switches to leave before the apply run, which
+// re-reads the mode and removes nothing.
+func TestProj18_PlacedExitApplyRereadsTheMode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.placedSession()
+	p := f.plan(Request{Automatic: true})
+	wantItem(t, p, "worktree:"+root, ActionRemove, "")
+
+	f.setMode(testWorkbench, db.CleanupLeave)
+	f.apply(Request{Automatic: true}, []string{"worktree:" + root, "branch:wt/p"}, nil)
+	if !f.listsWorktree(root) || !f.branchExists("wt/p") {
+		t.Fatal("the apply removed after the switch to leave")
+	}
+}
+
+// TestProj18_PlacedExitApplyFailsClosedOnUnreadableSettings (F7): settings
+// that cannot be read in the apply run fail it before any removal.
+func TestProj18_PlacedExitApplyFailsClosedOnUnreadableSettings(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.placedSession()
+	f.store.cleanupErr = errors.New("database is locked")
+
+	_, err := Apply(context.Background(), f.deps(),
+		Request{SessionID: testSession, Automatic: true}, []string{"worktree:" + root, "branch:wt/p"})
+	if !errors.Is(err, errSettingsUnreadable) {
+		t.Fatalf("err = %v, want the settings read error", err)
+	}
+	if !f.listsWorktree(root) || !f.branchExists("wt/p") {
+		t.Fatal("removed with the settings unreadable")
+	}
+}
