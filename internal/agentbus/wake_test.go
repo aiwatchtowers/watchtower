@@ -2,6 +2,7 @@ package agentbus
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -333,8 +334,9 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 }
 
 // A session that never ran (no hook ever reported a run: no run mark, no
-// state, no transcript, no finish) is not woken: its own first launch brings
-// it up with its brief. Any report of a run makes it wakeable again.
+// transcript) is not woken: its own first launch brings it up with its
+// brief. A run's mark or a transcript path makes it wakeable again; a state
+// alone (no mark) does not.
 func TestWake_NeverRunSessionWaits(t *testing.T) {
 	b := newBench(t)
 	id := b.session("claude", 0, 0)
@@ -344,20 +346,57 @@ func TestWake_NeverRunSessionWaits(t *testing.T) {
 	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
 		db.AgentStateStamp(b.now.Add(-time.Hour)), id)
 	require.NoError(t, err)
-	assert.True(t, b.decide(id, 0, nil).OK, "a state report is a run")
+	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil), "a state without the run's mark")
 
 	b.neverRan(id)
 	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = 'rollout.jsonl' WHERE id = ?`, id)
 	require.NoError(t, err)
 	assert.True(t, b.decide(id, 0, nil).OK, "a transcript path (Codex's SessionStart) is a run")
+}
 
-	b.neverRan(id)
+// Fix round 5, item 5: a run in a folder without the state hooks
+// (ClearTerminalAgentState at its start) reports no hooks, and delivery
+// never submits a line to it (sessionline): a finished one is not woken
+// for its parent, and the message stays queued.
+func TestWake_FinishedRunWithoutHooksIsNotWoken(t *testing.T) {
+	b := newBench(t)
+	parent := b.session("claude", 0, 0)
+	id := b.session("claude", parent, 0)
+	ok, err := b.d.ClearTerminalAgentState(id, b.wb, conv)
+	require.NoError(t, err)
+	require.True(t, ok, "the no-hooks run's clear")
 	_, err = b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), id)
 	require.NoError(t, err)
-	parent := b.session("claude", 0, 0)
-	_, err = b.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id)
+	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, parent, nil))
+
+	b.markRun(id) // the same finished row after a run with the hooks
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), id)
 	require.NoError(t, err)
-	assert.True(t, b.decide(id, parent, nil).OK, "a finish is a run")
+	assert.True(t, b.decide(id, parent, nil).OK, "a finished run with the hooks, for its parent")
+}
+
+// Fix round 5, item 1: a Claude /clear, compact or fork moves the row's id
+// (SetTerminalClaudeSessionID) inside the same run; the run's mark stays,
+// so a StopFailure after the move does not read as a failed first launch.
+func TestWake_RunMovedToAnotherConversationIsWoken(t *testing.T) {
+	b := newBench(t)
+	id := b.session("claude", 0, 0) // marked
+	const moved = "8c1e2f3a-4b5c-4d6e-8f70-0a1b2c3d4e5f"
+	ok, err := b.d.SetTerminalClaudeSessionID(id, b.wb, moved)
+	require.NoError(t, err)
+	require.True(t, ok, "the id move")
+	_, err = b.d.SetTerminalAgentState(id, b.wb, moved, "waiting", b.now.Add(-time.Hour), "",
+		&db.AgentFailure{Error: "rate_limit"}, false, db.AgentOrder{})
+	require.NoError(t, err)
+	var failedAt, stateAt sql.NullString
+	require.NoError(t, b.d.QueryRow(`SELECT agent_failed_at, agent_state_at FROM terminal_sessions WHERE id = ?`, id).
+		Scan(&failedAt, &stateAt))
+	require.True(t, failedAt.Valid && failedAt == stateAt, "the StopFailure stored its failure")
+	assert.True(t, b.decide(id, 0, nil).OK, "the run that moved conversations ran")
+
+	// A launch error after that run keeps it too.
+	require.NoError(t, b.d.SetTerminalSessionLaunchError(context.Background(), id, "launch failed", b.now.Add(-time.Minute)))
+	assert.True(t, b.decide(id, 0, nil).OK, "a launch error after the moved run")
 }
 
 // Fix round 4, item 1: a Claude run writes no transcript path, and its

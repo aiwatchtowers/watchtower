@@ -935,6 +935,41 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-old"], "still tracked")
     }
 
+    /// Fix round 5, item 2: a cancel that lands after the host listed, before
+    /// a run's own stop signals it, leaves that run alone: no hang-up, no
+    /// forget.
+    func testAStopCancelledBeforeItsHangUpSignalsNothing() async throws {
+        let row = try await rowWithAnotherRun()
+        let info = try XCTUnwrap(center.extraHostRuns[row.id]?.first)
+        let host = try XCTUnwrap(center.sessionHost)
+        let stop = Task { await center.stopStray(info, host: host) }
+        stop.cancel()
+
+        let stopped = await stop.value
+
+        XCTAssertFalse(stopped)
+        XCTAssertTrue(signals.isEmpty, "cancelled before the hang-up: no signal")
+        XCTAssertTrue(try forgotten().isEmpty)
+    }
+
+    /// Fix round 5, item 2: a cancel during the hang-up's grace never
+    /// escalates to a kill (PROJ-20: a Keep Sessions quit leaves live runs
+    /// alone); the run stays tracked and the stop reports the cancel.
+    func testAStopCancelledDuringTheGraceNeverKills() async throws {
+        let row = try await rowWithAnotherRun()
+        var stopping: Task<String?, Never>?
+        onSignal = { _, sig in if sig == SIGHUP { stopping?.cancel() } }
+        stopping = Task { await center.stopLiveHostRuns(of: row.id) }
+
+        let failure = await stopping?.value
+
+        XCTAssertEqual(failure, TerminalCenter.stopCancelledReason)
+        XCTAssertEqual(signals.map(\.0), [7901])
+        XCTAssertEqual(signals.map(\.1), [SIGHUP], "no SIGKILL after the cancel")
+        XCTAssertTrue(try forgotten().isEmpty, "a live run is not forgotten")
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-old"], "still tracked: still live")
+    }
+
     /// Start fresh's hooks (#2965): the winner's hook wrote the replaced id
     /// back, the retry's reclaim puts Start fresh's id on the row, and the
     /// undo then returns the replaced conversation.

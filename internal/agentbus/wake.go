@@ -42,21 +42,32 @@ const ReasonUnknownAfterRestart = "unknown_after_restart"
 const ReasonStaleOpenWake = "stale_open_wake"
 
 // ReasonNotStarted is Wakeable's reason for a session that never had a
-// run: its own first launch brings it up. A Claude row stores its
-// conversation id before that launch (the table's CHECK), so "ran" is read
-// from what a run's hooks leave (ranSQL): the run's mark or a state
-// (agent_state_at: MarkTerminalAgentRun stamps it at every SessionStart,
-// with agent_state NULL until a turn reports), a transcript path (Codex's
-// SessionStart; Claude's never writes one), or a finish. A launch that
-// never ran (SetTerminalSessionLaunchError) stamps a failed 'waiting' too;
-// it is told apart by its missing run mark: no agent_turns, and
-// agent_failed_at equal to agent_state_at.
+// run its hooks reported: its own first launch brings it up. A Claude row
+// stores its conversation id before that launch (the table's CHECK), so
+// "ran" is read from what only a run leaves (ranSQL): the run's mark
+// (agent_turns' since, written by MarkTerminalAgentRun at every
+// SessionStart in a folder with the state hooks) or a transcript path
+// (Codex's SessionStart; Claude's never writes one).
+//
+// The mark's writers: MarkTerminalAgentRun sets it; RecordTerminalAgentTurn,
+// SetTerminalAgentState (approval_turn) and SetTerminalClaudeSessionID (the
+// same process moved to another conversation: /clear, compact, a fork)
+// keep it; ClearTerminalAgentState (a run without the hooks),
+// SetTerminalAgentSessionID (a codex row's first id) and the Desktop's
+// Start fresh (TerminalSessionQueries.conversationResetColumns: a
+// conversation no run has opened yet) clear it. A failed launch
+// (SetTerminalSessionLaunchError) never touches it: a launch that never ran
+// is no run, and a launch error after a real run keeps that run. No hook
+// races the launch error over it: the error is written before the child
+// starts, and the next launch's SessionStart replaces the whole value.
+//
+// A state, a failure or a finish alone is not a run: a run without the
+// hooks is never fed a line (sessionline), so waking it would be wasted.
 const ReasonNotStarted = "not_started"
 
-// ranSQL is loadReceiver's "the row had a run" (see ReasonNotStarted);
-// finished_at is read on its own.
-const ranSQL = `(agent_transcript_path IS NOT NULL OR (agent_state_at IS NOT NULL
-	AND NOT (agent_turns IS NULL AND agent_failed_at IS agent_state_at)))`
+// ranSQL is loadReceiver's "the row had a run" (see ReasonNotStarted).
+const ranSQL = `(agent_transcript_path IS NOT NULL
+	OR (json_valid(agent_turns) IS 1 AND json_type(agent_turns, '$.since') IS 'text'))`
 
 // stampLayout is the session_wakes timestamps' format (the column default's).
 const stampLayout = "2006-01-02T15:04:05Z"
@@ -117,10 +128,11 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 	if r.kind != string(agentkind.Claude) {
 		return wait(notWakeableKind(r.kind)), nil
 	}
-	if !r.ran && !r.finished {
+	if !r.ran {
 		// No run ever reported (a new session whose first launch, Finish,
-		// has not happened yet): resuming it would launch it without its
-		// brief, and race that launch, so the message waits for it.
+		// has not happened yet, or a run without the state hooks): resuming
+		// it would launch it without its brief and race that launch, or
+		// start a run no line is ever submitted to, so the message waits.
 		return wait(ReasonNotStarted), nil
 	}
 	if r.finished && (!r.parent.Valid || r.parent.Int64 != sender) {

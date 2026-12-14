@@ -51,16 +51,19 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// `start` only: a launch the host refuses because another run holds
     /// the row is not attached (that run keeps the conversation Start fresh
     /// replaced). `stopLive` stops the winning run and waits for its exit or
-    /// its forget; `reclaim` then writes Start fresh's conversation back
-    /// over the id the winner's hook stored, and the launch goes again once.
-    /// A second refusal shows `freshRefusedLine`, runs `undo` (the replaced
-    /// conversation id back) and ends the run without attaching. A pane
+    /// its forget (nil), or says why it could not; `reclaim` then writes
+    /// Start fresh's conversation back over the id the winner's hook
+    /// stored, and the launch goes again once. A second refusal, a stop
+    /// that could not be confirmed, and any failure of the retry before its
+    /// child starts (a launch error, a lost connection) show
+    /// `freshRefusedLine` or the error, run `undo` (the replaced
+    /// conversation id back) and end the run without attaching. A pane
     /// closed during the stop ends the run with the `undo`; a row `reclaim`
     /// cannot take back (deleted, marked deleting, or on another
     /// conversation) ends it with the line and no `undo`; `detachFromHost`
     /// cancels the stop.
     struct FreshStart {
-        let stopLive: @MainActor () async -> Void
+        let stopLive: @MainActor () async -> String?
         let reclaim: @MainActor () async -> Bool
         let undo: @MainActor () async -> Void
     }
@@ -264,8 +267,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// row: the first refusal stops that run and launches again; the
     /// second ends the run with the line, and the replaced id comes back.
     /// A pane closed while the winning run stops launches nothing and gets
-    /// the replaced id back; a row the retry cannot take back launches
-    /// nothing and keeps what it holds.
+    /// the replaced id back, as does a stop that could not be confirmed
+    /// (with the line: the winner may still run); a row the retry cannot
+    /// take back launches nothing and keeps what it holds.
     private func freshRefused(_ attempt: (start: FreshStart, launch: TerminalLaunch, retried: Bool)) {
         closeTransport()
         guard !attempt.retried else {
@@ -275,9 +279,13 @@ final class HostedTerminalSession: TerminalSessionProcess {
         fresh = (attempt.start, attempt.launch, true)
         let refusedKey = key
         freshRetry = Task { [weak self] in
-            await attempt.start.stopLive()
+            let stopFailure = await attempt.start.stopLive()
             guard let self, self.waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
+            if let stopFailure {
+                Self.logger.error("Start fresh: the winning run was not stopped: \(stopFailure, privacy: .public)")
+                return endFresh(attempt.start, line: true, undo: true)
+            }
             let reclaimed = await attempt.start.reclaim()
             guard waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
@@ -781,6 +789,15 @@ final class HostedTerminalSession: TerminalSessionProcess {
 
     /// Ends the run; the session may be released by the last line.
     private func finishRun(code: Int32?, forget: Bool) {
+        // A Start fresh retry that ends before its child started (the host
+        // refused the launch, the connection was lost) gives the replaced
+        // id back; `endFresh` clears `fresh` first, and a bound run cleared
+        // it on Launched, so the undo runs once.
+        if let attempt = fresh, attempt.retried {
+            let undo = attempt.start.undo
+            Task { await undo() }
+        }
+        fresh = nil
         exited = true
         endOutage()
         closeTransport()

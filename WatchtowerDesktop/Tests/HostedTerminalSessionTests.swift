@@ -891,9 +891,10 @@ final class HostedTerminalSessionTests: XCTestCase {
 
     /// A Start fresh session; `calls` counts its hooks. `holdStop` holds
     /// the winner's stop until `calls.stopGate` resumes; `reclaimed` is the
-    /// row's answer to the retry's reclaim.
+    /// row's answer to the retry's reclaim; `stopFailure` is the stop's
+    /// answer (nil: the winner stopped).
     private func freshSession(
-        holdStop: Bool = false, reclaimed: Bool = true
+        holdStop: Bool = false, reclaimed: Bool = true, stopFailure: String? = nil
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
         let calls = FreshCalls()
         let session = HostedTerminalSession(client: await connectedClient())
@@ -904,6 +905,7 @@ final class HostedTerminalSessionTests: XCTestCase {
                 if holdStop { await withCheckedContinuation { calls.stopGate = $0 } }
                 calls.stopCancelled = Task.isCancelled
                 calls.stopDone = true
+                return stopFailure
             },
             reclaim: { [weak self] in
                 calls.transportsAtReclaim.append(self?.transports.count ?? -1)
@@ -997,6 +999,44 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(calls.undos, 0)
         let text = try paneText(session)
         XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+    }
+
+    /// Fix round 5, item 3: the winner's stop could not be confirmed (the
+    /// host was not reachable): the row is not taken back, nothing
+    /// launches, the replaced id comes back, and the pane says why.
+    func testAStartFreshWhoseWinnerWasNotStoppedLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession(stopFailure: "the session host is not running")
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertTrue(calls.transportsAtReclaim.isEmpty, "no reclaim over a winner that may still run")
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 1)
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+    }
+
+    /// Fix round 5, item 4: the retry refused before its child starts with
+    /// another error (a removed folder, a generic launch failure) gives the
+    /// replaced id back once, as a second row_running refusal does.
+    func testAStartFreshRetryRefusedWithAnotherErrorUndoesOnce() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let retry = try XCTUnwrap(transports.last)
+        retry.push(.json(.error, SessionHostErrorMessage(message: "launch: chdir /tmp/acme: no such file or directory")))
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(calls.undos, 1, "exactly one undo")
+        XCTAssertEqual(transports.count, 3, "no further launch")
+        XCTAssertTrue(try paneText(session).contains("no such file or directory"))
     }
 
     /// Keep Sessions and Quit (or an update) while the winner stops: the

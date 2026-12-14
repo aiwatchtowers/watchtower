@@ -764,7 +764,8 @@ func TestWake_HostWithoutTheRowGuardDefers(t *testing.T) {
 func TestWake_NeverRunSessionWaitsForItsFirstLaunch(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "", 0)
-	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL WHERE id = ?`, to)
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL, agent_turns = NULL
+		WHERE id = ?`, to)
 	require.NoError(t, err)
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
 
@@ -780,4 +781,25 @@ func TestWake_NeverRunSessionWaitsForItsFirstLaunch(t *testing.T) {
 	w.del.Tick(t.Context())
 	require.Len(t, w.port.deliveries(), 1)
 	assert.Empty(t, w.port.resumes())
+}
+
+// Fix round 5, item 5: a finished child whose run had no state hooks
+// (ClearTerminalAgentState left no run mark) is not woken for its parent:
+// no line would ever be submitted to the run a wake brings up. The
+// message stays queued; no wake is opened, so no cool-down is charged.
+func TestWake_FinishedChildWithoutHooksStaysQueued(t *testing.T) {
+	w := newWorld(t)
+	from := w.session(t, "A", "waiting", 0)
+	to := w.session(t, "B", "", from)
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL, agent_turns = NULL,
+		finished_at = ? WHERE id = ?`, runStart.Add(time.Hour).Format(time.RFC3339), to)
+	require.NoError(t, err)
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.wakeStates(t, to))
+	r := w.row(t, id)
+	assert.Equal(t, "queued", r.state)
+	assert.Contains(t, r.reason, agentbus.ReasonNotStarted)
 }
