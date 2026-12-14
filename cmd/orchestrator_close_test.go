@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -51,7 +52,7 @@ func TestClose_KeepsUnmerged(t *testing.T) {
 		// The session has stopped: the host lists no run.
 		Run:   func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil },
 		Stop:  func(context.Context, int64, uint64) error { return nil },
-		Close: orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait)),
+		Close: orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns),
 		NotifyClosed: func(_ context.Context, wb, id int64) error {
 			notified = append(notified, [2]int64{wb, id})
 			return nil
@@ -104,9 +105,55 @@ func TestClose_KeepsUnmerged(t *testing.T) {
 	assert.Equal(t, [][2]int64{{f.wb, f.session}}, notified)
 }
 
+// noRuns is a session host listing no live session.
+func noRuns(context.Context) (map[int64]time.Time, error) { return map[int64]time.Time{}, nil }
+
+// TestClose_KeepsWorktreeSharedWithLiveSession (codex P1): the close's
+// cleanup gets the host's live sessions, as the phone close does, so the
+// worktree another live session works in is kept; with that session
+// stopped, the same close removes it.
+func TestClose_KeepsWorktreeSharedWithLiveSession(t *testing.T) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	other := f.addSession(f.wb)
+	_, err := f.database.Exec(`UPDATE terminal_sessions SET title = 'colleague A', agent_cwd = ?, finished_at = ? WHERE id = ?`,
+		root, time.Now().UTC().Format(time.RFC3339), other)
+	require.NoError(t, err)
+	f.markClosing()
+	lock := closeCleanupLock(f.dbPath(), cleanupLockWait)
+
+	otherLive := func(context.Context) (map[int64]time.Time, error) {
+		return map[int64]time.Time{other: time.Now()}, nil
+	}
+	out, err := orchestratorClose(f.database, log.New(io.Discard, "", 0), lock, otherLive)(context.Background(), f.wb, f.session)
+	require.NoError(t, err)
+	require.Len(t, out.Kept, 1, "%+v", out)
+	assert.Contains(t, out.Kept[0], "worktree "+filepath.Base(root)+": ")
+	assert.DirExists(t, root)
+
+	out, err = orchestratorClose(f.database, log.New(io.Discard, "", 0), lock, noRuns)(context.Background(), f.wb, f.session)
+	require.NoError(t, err)
+	assert.Empty(t, out.Kept)
+	assert.NoDirExists(t, root)
+}
+
+// TestClose_ListFailureRunsNothing: a failing host list fails the
+// cleanup before anything is removed.
+func TestClose_ListFailureRunsNothing(t *testing.T) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	f.markClosing()
+	broken := func(context.Context) (map[int64]time.Time, error) { return nil, errors.New("the session host stalled") }
+	_, err := orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), broken)(
+		context.Background(), f.wb, f.session)
+	require.ErrorContains(t, err, "listing the running sessions")
+	assert.DirExists(t, root)
+}
+
 // TestClose_NotifySessionClosed: the notice reaches a listening hub as one
 // session_closed request with the ids; with no hub it is an error (the
-// tool logs it), and a hub that never answers is cut at ctx's deadline.
+// tool logs it). ctx's deadline bounds the dial as well as the write and
+// the read: with it passed (no wall-clock wait) nothing reaches the hub.
 func TestClose_NotifySessionClosed(t *testing.T) {
 	dir, err := os.MkdirTemp("", "wtclose") // short: a unix socket path is capped
 	require.NoError(t, err)
@@ -121,9 +168,6 @@ func TestClose_NotifySessionClosed(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	got := make(chan hub.ControlRequest, 2)
-	answer := make(chan bool, 2) // true: answer ok; false: hold the connection, never answer
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -134,25 +178,17 @@ func TestClose_NotifySessionClosed(t *testing.T) {
 			if err := json.NewDecoder(bufio.NewReader(c)).Decode(&r); err == nil {
 				got <- r
 			}
-			if <-answer {
-				_, _ = c.Write([]byte(`{"op":"session_closed","ok":true}` + "\n"))
-			} else {
-				<-release
-			}
+			_, _ = c.Write([]byte(`{"op":"session_closed","ok":true}` + "\n"))
 			_ = c.Close()
 		}
 	}()
 
-	answer <- true
-	require.NoError(t, notifySessionClosed(ctx, at, 3, 9))
-	r := <-got
-	assert.Equal(t, hub.ControlRequest{Op: hub.OpSessionClosed, WorkbenchID: 3, SessionID: 9}, r)
+	// Past its deadline: no dial, so the hub's first request is the next
+	// call's (the hub serves connections in order).
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now())
+	defer cancelExpired()
+	require.Error(t, notifySessionClosed(expired, at, 3, 10))
 
-	// A hub that reads and never answers: the read ends at ctx's deadline
-	// (already passed here, so no wall-clock wait).
-	short, cancelShort := context.WithDeadline(context.Background(), time.Now())
-	defer cancelShort()
-	answer <- false
-	require.Error(t, notifySessionClosed(short, at, 3, 9))
-	<-got
+	require.NoError(t, notifySessionClosed(ctx, at, 3, 9))
+	assert.Equal(t, hub.ControlRequest{Op: hub.OpSessionClosed, WorkbenchID: 3, SessionID: 9}, <-got)
 }

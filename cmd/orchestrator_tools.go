@@ -79,7 +79,8 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		},
 		// close_session's cleanup is the phone close's (spec 2026-12-13
 		// §3.6), its log on stderr: stdout is the MCP protocol.
-		Close: orchestratorClose(database, log.New(os.Stderr, "", log.LstdFlags), closeCleanupLock(cfg.DBPath(), cleanupLockWait)),
+		Close: orchestratorClose(database, log.New(os.Stderr, "", log.LstdFlags), closeCleanupLock(cfg.DBPath(), cleanupLockWait),
+			func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }),
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {
 			return notifySessionClosed(ctx, hubWriteDir, workbenchID, sessionID)
 		},
@@ -99,14 +100,41 @@ func orchestratorStartRequest(r orchestrator.StartRequest) handlers.StartRequest
 	return req
 }
 
+// orchestratorCloseListTimeout bounds each read of the session host's
+// list for a close (the hub's closeListTimeout): a stalled host fails the
+// close, its mark taken back, instead of hiding the row.
+const orchestratorCloseListTimeout = 10 * time.Second
+
 // orchestratorClose is close_session's cleanup: daemonSessionClose, the
 // phone close's own, under lock (closeCleanupLock: one cleanup of a
-// repository at a time across processes). Kept items come back in the
-// owner's words.
-func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error)) func(context.Context, int64, int64) (orchestrator.CloseOutcome, error) {
+// repository at a time across processes), with the live sessions filled
+// from the session host's list as the hub's closeWithRuns does: Live before
+// the cleanup, LiveNow for its re-check before each removal, so a worktree
+// another live session (or a run restarted meanwhile) works in is kept. A
+// list that fails runs nothing. Kept items come back in the owner's words.
+func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error),
+	runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) (orchestrator.CloseOutcome, error) {
 	run := daemonSessionClose(database, logger, lock)
+	liveNow := func(ctx context.Context) ([]int64, error) {
+		lctx, cancel := context.WithTimeout(ctx, orchestratorCloseListTimeout)
+		m, err := runs(lctx)
+		cancel()
+		live, err := sessioncleanup.LiveRows(m, err)
+		if err != nil {
+			return nil, fmt.Errorf("listing the running sessions: %w", err)
+		}
+		ids := make([]int64, 0, len(live))
+		for id := range live {
+			ids = append(ids, id)
+		}
+		return ids, nil
+	}
 	return func(ctx context.Context, workbenchID, sessionID int64) (orchestrator.CloseOutcome, error) {
-		res, err := run(ctx, handlers.CloseRequest{WorkbenchID: workbenchID, SessionID: sessionID})
+		live, err := liveNow(ctx)
+		if err != nil {
+			return orchestrator.CloseOutcome{}, err
+		}
+		res, err := run(ctx, handlers.CloseRequest{WorkbenchID: workbenchID, SessionID: sessionID, Live: live, LiveNow: liveNow})
 		if err != nil {
 			return orchestrator.CloseOutcome{}, err
 		}
@@ -125,19 +153,20 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 // notifySessionClosed tells the running hub a session's row is gone
 // (hub.OpSessionClosed, relayed to the Desktop's watch). Best effort: no
 // hub is an error the caller logs, and the Desktop's reload drops the row.
-// The answer's wait is bounded by ctx's deadline.
+// The dial, the write and the answer's wait are all bounded by ctx's
+// deadline.
 func notifySessionClosed(ctx context.Context, dirOf func() (string, error), workbenchID, sessionID int64) error {
 	dir, err := dirOf()
 	if err != nil {
 		return err
 	}
-	c, err := hub.Dial(dir)
+	c, err := hub.DialContext(ctx, dir)
 	if err != nil {
 		return err //nolint:wrapcheck // "hub: the hub is not running"
 	}
 	defer func() { _ = c.Close() }()
 	if deadline, ok := ctx.Deadline(); ok {
-		if err := c.SetReadDeadline(deadline); err != nil {
+		if err := c.SetDeadline(deadline); err != nil {
 			return fmt.Errorf("hub: bounding session_closed: %w", err)
 		}
 	}

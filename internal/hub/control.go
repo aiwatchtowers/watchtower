@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/adopt"
 	"watchtower/internal/hub/link"
@@ -703,6 +704,24 @@ func (s *supervisor) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 		if r.WorkbenchID <= 0 || r.SessionID <= 0 {
 			return ControlAnswer{Error: ErrClassBadRequest}
 		}
+		// Relay only a close that happened: the row must be gone from this
+		// hub's own database. A row still there (a caller that has not
+		// deleted it, or a restart that kept it) is refused, so the Desktop
+		// never drops a live row from its list; with no database or a failed
+		// read nothing is relayed either (the Desktop's reload drops a row
+		// that is really gone).
+		if s.o.DB == nil {
+			return ControlAnswer{Error: ErrClassFailed}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), sessionClosedCheckTimeout)
+		_, err := s.o.DB.TerminalDeleteRequestedAt(ctx, r.SessionID)
+		cancel()
+		switch {
+		case err == nil:
+			return ControlAnswer{Error: ErrClassBadRequest}
+		case !errors.Is(err, db.ErrTerminalSessionNotFound):
+			return ControlAnswer{Error: ErrClassFailed}
+		}
 		s.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: r.WorkbenchID, SessionID: r.SessionID})
 		return ControlAnswer{OK: true}
 	case OpDesktopWatch:
@@ -712,6 +731,9 @@ func (s *supervisor) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 	}
 	return ControlAnswer{Error: ErrClassBadRequest}
 }
+
+// sessionClosedCheckTimeout bounds session_closed's read of the row.
+const sessionClosedCheckTimeout = 2 * time.Second
 
 // watchAnswer answers desktop_watch with the current status (State, Reason),
 // so a late subscriber starts from a snapshot.
@@ -1112,6 +1134,17 @@ func Dial(dir string) (*ControlClient, error) {
 	return &ControlClient{c: c, enc: json.NewEncoder(c), dec: json.NewDecoder(c)}, nil
 }
 
+// DialContext is Dial bounded by ctx (its deadline and cancel) instead of
+// Dial's fixed timeout.
+func DialContext(ctx context.Context, dir string) (*ControlClient, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", filepath.Join(dir, SocketName))
+	if err != nil {
+		return nil, fmt.Errorf("hub: the hub is not running: %w", err)
+	}
+	return &ControlClient{c: c, enc: json.NewEncoder(c), dec: json.NewDecoder(c)}, nil
+}
+
 // Send writes one request.
 func (c *ControlClient) Send(r ControlRequest) error { return c.enc.Encode(r) }
 
@@ -1141,6 +1174,9 @@ func (c *ControlClient) Do(r ControlRequest) (ControlAnswer, error) {
 // SetReadDeadline bounds the wait of Next and Do (zero: no bound); a read
 // past it fails with a net.Error whose Timeout() is true.
 func (c *ControlClient) SetReadDeadline(t time.Time) error { return c.c.SetReadDeadline(t) }
+
+// SetDeadline bounds the connection's writes and reads.
+func (c *ControlClient) SetDeadline(t time.Time) error { return c.c.SetDeadline(t) }
 
 // Close closes the connection.
 func (c *ControlClient) Close() error { return c.c.Close() }

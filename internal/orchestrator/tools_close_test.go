@@ -35,6 +35,19 @@ func (fx *goalFx) mark(id int64) (mark string, gone bool) {
 	return m, false
 }
 
+// working puts id in the database's running state (an agent state, not
+// finished).
+func (fx *goalFx) working(id int64) {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = '2026-12-01T00:00:00Z' WHERE id = ?`, id)
+}
+
+// finished puts id in the database's finished state.
+func (fx *goalFx) finished(id int64) {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, id)
+}
+
 // untouched asserts id's row is there and unmarked, and no cleanup ran.
 func (fx *goalFx) untouched(id int64) {
 	fx.t.Helper()
@@ -73,7 +86,7 @@ func TestClose_StopFailsNothingTouched(t *testing.T) {
 	fx.fake.launch[fx.in] = 2
 	rc = fx.closeOn(fx.in)
 	require.Equal(t, "failed", rc.Status)
-	assert.Contains(t, rc.Error, "restarted meanwhile")
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", fx.in))
 	fx.untouched(fx.in)
 
 	// A host that cannot be read: nothing stopped, nothing cleaned.
@@ -81,7 +94,7 @@ func TestClose_StopFailsNothingTouched(t *testing.T) {
 	fx.fake.runErr = errors.New("dial failed")
 	rc = fx.closeOn(fx.in)
 	require.Equal(t, "failed", rc.Status)
-	assert.Contains(t, rc.Error, "nothing was cleaned")
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d did not stop; nothing was cleaned", fx.in))
 	fx.untouched(fx.in)
 }
 
@@ -155,7 +168,10 @@ func TestClose_RefusesParentWithRunningChild(t *testing.T) {
 	fx := newGoalFx(t)
 	a := fx.subSession("child a", 0, fx.in)
 	b := fx.subSession("child b", 0, fx.in)
-	fx.subSession("child c", 0, fx.in) // starting in the database, not live on the host: stopped
+	c := fx.subSession("child c", 0, fx.in) // running in the database, not live on the host: stopped
+	fx.working(a)
+	fx.working(b)
+	fx.working(c)
 	fx.running(a, 1)
 	fx.running(b, 1)
 	rc := fx.closeOn(fx.in)
@@ -172,9 +188,22 @@ func TestClose_RefusesParentWithRunningChild(t *testing.T) {
 	fx.untouched(fx.in)
 }
 
+// TestClose_RefusesParentWithStartingChild: a sub-session still starting
+// counts as running whatever the host says (it may have no run yet).
+func TestClose_RefusesParentWithStartingChild(t *testing.T) {
+	fx := newGoalFx(t)
+	c := fx.subSession("child", 0, fx.in) // starting in the database, no run on the host
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d has running sub-sessions #%d; stop or close them first", fx.in, c))
+	assert.Empty(t, fx.fake.stops, "refused before the stop")
+	fx.untouched(fx.in)
+}
+
 func TestClose_ParentWithKeptChildKeepsRowThenCloses(t *testing.T) {
 	fx := newGoalFx(t)
 	child := fx.subSession("child", 0, fx.in) // stopped: its own close kept unmerged work
+	fx.finished(child)
 	rc := fx.closeOn(fx.in)
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept the row: sub-sessions #%d still exist", fx.in, child), resultOf(t, rc).Line)
@@ -242,6 +271,19 @@ func TestClose_PanicClearsMark(t *testing.T) {
 	require.False(t, gone)
 	assert.Empty(t, mark, "the mark is cleared")
 	assert.Empty(t, fx.fake.notified)
+}
+
+// TestClose_NoticePanicAfterDeleteIsClosed: a panic past the delete (the
+// notice) never reads "failed part-way; it is visible again": the row is
+// gone, and the close says so.
+func TestClose_NoticePanicAfterDeleteIsClosed(t *testing.T) {
+	fx := newGoalFx(t)
+	fx.fake.notifyPanic = true
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Closed #%d: removed the worktree and the branch", fx.in), resultOf(t, rc).Line)
+	_, gone := fx.mark(fx.in)
+	assert.True(t, gone)
 }
 
 // TestClose_KeptItemsKeepRow: a cleanup that kept work leaves the row

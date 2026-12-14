@@ -14,6 +14,38 @@ final class TerminalSessionQueriesTests: XCTestCase {
         .init(projectID: project, kind: .codex, title: title, folderPath: "/tmp/acme")
     }
 
+    /// #2986: the delete of a re-queued marked row (launch recovery) keeps a
+    /// row that still has sub-session rows and clears its mark, as the
+    /// Watchman's close_session does; a shell under it does not count, and
+    /// a row with none is deleted.
+    func testMarkedDeleteKeepsParentWithChildRows() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let parent = try TerminalSessionQueries.create(db, claude(project, "parent"))
+            let child = try TerminalSessionQueries.create(db, claude(project, "child"))
+            let shell = try TerminalSessionQueries.create(
+                db, .init(projectID: project, kind: .shell, title: "zsh", folderPath: "/tmp/acme")
+            )
+            let lone = try TerminalSessionQueries.create(db, claude(project, "lone"))
+            let mark = "2026-12-10T12:00:00.000Z"
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?",
+                           arguments: [parent.id, child.id])
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?",
+                           arguments: [lone.id, shell.id])
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = ? WHERE id IN (?, ?)",
+                           arguments: [mark, parent.id, lone.id])
+
+            XCTAssertFalse(try TerminalSessionQueries.delete(db, id: parent.id, ifMark: mark))
+            let kept = try TerminalSessionQueries.deleteRequestMark(db, id: parent.id)
+            XCTAssertTrue(kept.exists, "a parent with a child row stays")
+            XCTAssertNil(kept.mark, "its mark is cleared: an ordinary finished session again")
+
+            XCTAssertTrue(try TerminalSessionQueries.delete(db, id: lone.id, ifMark: mark), "only a shell under it")
+            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: lone.id))
+        }
+    }
+
     func testCodexRowWithNullIDDecodes() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in

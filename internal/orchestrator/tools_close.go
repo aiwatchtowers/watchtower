@@ -39,14 +39,7 @@ func closeSessionTool(deps ToolDeps) *tools.Tool {
 	t := goalWriteTool("close_session",
 		"Close a session of this goal: stop it, clean up its worktree and branch, and delete it. "+
 			"Unmerged work is kept, and so is the row of a session whose sub-sessions still exist.",
-		deps, checkSessionArgs, scopeSession,
-		func(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) error {
-			if b.GoalTargetID == 0 {
-				return &tools.ValidationError{Msg: "close_session works only from a goal's Watchman chat"}
-			}
-			return goalSession(ctx, d, a, b)
-		},
-		runClose)
+		deps, checkSessionArgs, scopeSession, goalSession, runClose)
 	t.Surfaces = []string{tools.SurfaceWatchman}
 	return t
 }
@@ -65,7 +58,9 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	if len(running) > 0 {
 		return nil, fmt.Errorf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
 	}
-	// 1. Stop, the same stop as stop_session. A failed stop touches nothing.
+	// 1. Stop, the same stop as stop_session (deps.Stop with the launch
+	// read; not stopLaunch, whose words are stop_session's). A failed stop
+	// touches nothing, and every refusal says so in the spec's words.
 	run, live, err := runOf(ctx, deps, id)
 	if err != nil {
 		return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
@@ -73,7 +68,7 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	if live {
 		if err := deps.Stop(ctx, id, run.Run); err != nil {
 			if errors.Is(err, watchmanact.ErrRunChanged) {
-				return nil, fmt.Errorf("#%d did not stop (it was restarted meanwhile); nothing was cleaned", id)
+				return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
 			}
 			return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
@@ -95,22 +90,33 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	return res, nil
 }
 
-// closeMarked is the close past its mark: clean up, decide, tell the
-// Desktop. A panic here never leaves the row hidden behind the mark: it is
-// recovered, the mark taken back (only this close's stamp) and the action
-// fails.
-func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (res sessionResult, err error) {
+// errClosePanicked is a cleanup that panicked (cleanUp).
+var errClosePanicked = errors.New("the cleanup panicked")
+
+// cleanUp is deps.Close with its panic recovered: the cleanup is the one
+// step past the mark that runs foreign code (git, the file system), and a
+// panic there must not leave the row hidden behind the mark. Only it: a
+// panic after the delete must never read "it is visible again".
+func cleanUp(ctx context.Context, deps ToolDeps, wb, id int64) (out CloseOutcome, err error) {
 	defer func() {
-		p := recover()
-		if p == nil {
-			return
+		if p := recover(); p != nil {
+			// The value's type and the stack, never the value (FILES-01).
+			log.Printf("orchestrator: close_session's cleanup panicked (%T)\n%s", p, debug.Stack())
+			out, err = CloseOutcome{}, errClosePanicked
 		}
-		// The value's type and the stack, never the value (FILES-01).
-		log.Printf("orchestrator: close_session panicked after the mark (%T)\n%s", p, debug.Stack())
-		res, err = sessionResult{}, fmt.Errorf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, stamp))
 	}()
+	return deps.Close(ctx, wb, id)
+}
+
+// closeMarked is the close past its mark: clean up, decide, tell the
+// Desktop. A cleanup that fails or panics takes the mark back (only this
+// close's stamp) and the action fails.
+func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (sessionResult, error) {
 	// 3. Clean up.
-	out, err := deps.Close(ctx, wb, id)
+	out, err := cleanUp(ctx, deps, wb, id)
+	if errors.Is(err, errClosePanicked) {
+		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, stamp))
+	}
 	if err != nil {
 		// The Desktop's launch recovery of marked rows may have run the same
 		// cleanup first and deleted the row: whoever deletes first wins, and
@@ -126,7 +132,7 @@ func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, sta
 	}
 	children, err := childRows(ctx, d, id)
 	if err != nil {
-		return kept(ctx, d, id, stamp, "kept the row: its sub-sessions could not be read"), nil
+		return kept(ctx, d, id, stamp, "kept the row: its sub-sessions could not be read"), nil //nolint:nilerr // a failed read keeps the row: an outcome, not a failure
 	}
 	if len(children) > 0 {
 		return kept(ctx, d, id, stamp, "kept the row: sub-sessions "+idList(children)+" still exist"), nil
@@ -134,7 +140,7 @@ func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, sta
 	// A run started again since the stop (a restart from elsewhere) keeps
 	// the row, as the phone close does.
 	if _, live, err := runOf(ctx, deps, id); err != nil || live {
-		return kept(ctx, d, id, stamp, "kept the row: its agent is running again"), nil
+		return kept(ctx, d, id, stamp, "kept the row: its agent is running again"), nil //nolint:nilerr // a failed read keeps the row: an outcome, not a failure
 	}
 	deleted, err := d.DeleteMarkedTerminalSession(ctx, id, stamp)
 	if err != nil {
@@ -157,20 +163,33 @@ func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, sta
 // closed is a close whose row is gone: the Desktop hears of it (5), best
 // effort.
 func closed(ctx context.Context, deps ToolDeps, wb, id int64, summary string) sessionResult {
-	if deps.NotifyClosed != nil {
-		nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyClosedTimeout)
-		err := deps.NotifyClosed(nctx, wb, id)
-		cancel()
-		if err != nil {
-			// Not the action's failure: the Desktop's reload drops the row.
-			log.Printf("orchestrator: close_session: telling the Desktop #%d closed failed (%T)", id, err)
-		}
+	if err := notifyClosed(ctx, deps, wb, id); err != nil {
+		// Not the action's failure: the Desktop's reload drops the row.
+		log.Printf("orchestrator: close_session: telling the Desktop #%d closed failed (%T)", id, err)
 	}
 	line := fmt.Sprintf("Closed #%d", id)
 	if summary = strings.TrimSpace(summary); summary != "" {
 		line += ": " + summary
 	}
 	return sessionResult{Line: line, Stopped: id}
+}
+
+// notifyClosed is deps.NotifyClosed on a context of its own, bounded by
+// notifyClosedTimeout; a panic in it is an error: the row is gone, and the
+// close must say so.
+func notifyClosed(ctx context.Context, deps ToolDeps, wb, id int64) (err error) {
+	if deps.NotifyClosed == nil {
+		return nil
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("orchestrator: close_session's notice panicked (%T)\n%s", p, debug.Stack())
+			err = errors.New("the notice panicked")
+		}
+	}()
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyClosedTimeout)
+	defer cancel()
+	return deps.NotifyClosed(nctx, wb, id)
 }
 
 // kept is a close that leaves the row: its mark taken back, the row shown
@@ -224,9 +243,10 @@ func closeRowMark(ctx context.Context, d *db.DB, id int64) (gone bool, mark stri
 }
 
 // runningChildren are the session's sub-sessions in the goal's tree that
-// run: started or running in the database and live on the session host (a
-// row the host lists no live run for is stopped). A host that cannot be
-// read refuses the close.
+// run: a starting one whatever the host says (it may have no run yet; a
+// stale starting row blocks the close until it is stopped), a running one
+// when the host lists it live (a row with no live run is stopped). A host
+// that cannot be read refuses the close.
 func runningChildren(ctx context.Context, d *db.DB, deps ToolDeps, goal, id int64) ([]int64, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -241,6 +261,10 @@ func runningChildren(ctx context.Context, d *db.DB, deps ToolDeps, goal, id int6
 	var out []int64
 	for _, s := range tree {
 		if s.ParentSessionID != id || (s.State != "running" && s.State != "starting") {
+			continue
+		}
+		if s.State == "starting" {
+			out = append(out, s.ID)
 			continue
 		}
 		ok, err := live(ctx, s.ID)

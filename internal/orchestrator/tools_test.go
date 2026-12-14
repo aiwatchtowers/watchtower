@@ -69,15 +69,16 @@ type fakeSessions struct {
 	now          func() time.Time   // nil = the wall clock
 
 	// close_session's effects: closeFn is Close's answer (nil = a clean
-	// cleanup); closes its calls; notifyErr NotifyClosed's answer and
-	// notified its calls.
+	// cleanup); closes its calls; notifyErr NotifyClosed's answer,
+	// notifyPanic makes it panic, notified its calls.
 	// stopExits makes a stop end the run, as the port's StopLaunch waits
 	// for the exit (close_session re-reads the run before its delete).
-	stopExits bool
-	closeFn   func(ctx context.Context, wb, id int64) (CloseOutcome, error)
-	closes    [][2]int64
-	notifyErr error
-	notified  [][2]int64
+	stopExits   bool
+	closeFn     func(ctx context.Context, wb, id int64) (CloseOutcome, error)
+	closes      [][2]int64
+	notifyErr   error
+	notifyPanic bool
+	notified    [][2]int64
 }
 
 func (f *fakeSessions) gitRunner() watchman.GitRunner {
@@ -209,6 +210,9 @@ func (f *fakeSessions) deps() ToolDeps {
 		NotifyClosed: func(_ context.Context, wb, id int64) error {
 			f.hit("notify_closed")
 			f.notified = append(f.notified, [2]int64{wb, id})
+			if f.notifyPanic {
+				panic("notice bug")
+			}
 			return f.notifyErr
 		},
 		HandOver: watchmangoal.Deps{
