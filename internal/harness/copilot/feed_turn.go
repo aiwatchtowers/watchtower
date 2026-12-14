@@ -34,7 +34,8 @@ const turnWindowBytes = 256 << 10
 // failed nor aborted (a failed turn has its own hook). A line still being
 // written is not read. It reads window by window backward until such a line
 // or the file's start, so a long closing record after the abort cannot hide
-// it; memory stays one window plus one line. A read failure is a
+// it; memory stays one window plus about two lines (a line's parts and
+// their join). A read failure is a
 // *sessionfeed.WatchIssueError naming its class.
 func LastTurn(path string) (sessionfeed.Turn, error) {
 	f, err := os.Open(path)
@@ -53,8 +54,9 @@ func LastTurn(path string) (sessionfeed.Turn, error) {
 	return turn, nil
 }
 
-// maxTurnLine is the longest line lastTurn reads; a longer one is skipped
-// undecoded, as parseEvents skips it. A variable so tests need no
+// maxTurnLine is the longest line lastTurn reads, its newline counted as
+// agentfiles.NextLine counts it; a longer one is skipped undecoded, as
+// parseEvents skips it. A variable so tests need no
 // MaxLineBytes-sized record.
 var maxTurnLine = sessionfeed.MaxLineBytes
 
@@ -79,7 +81,7 @@ func lastTurn(r io.ReaderAt, size, window int64) (sessionfeed.Turn, error) {
 		if !trimmed || over || len(seg) == 0 {
 			return
 		}
-		if length+len(seg) > maxTurnLine {
+		if length+len(seg)+1 > maxTurnLine { // +1: the line's newline
 			parts, over = nil, true
 			return
 		}
@@ -100,6 +102,7 @@ func lastTurn(r io.ReaderAt, size, window int64) (sessionfeed.Turn, error) {
 		for j := len(parts) - 1; j >= 0; j-- {
 			line = append(line, parts[j]...)
 		}
+		parts = nil
 		if first {
 			first = false
 			turn.TailUndecodable = !json.Valid(line)

@@ -329,7 +329,7 @@ func TestCopilotLastTurnOversizedLastRecord(t *testing.T) {
 		limit = max(limit, len(l))
 	}
 	orig := maxTurnLine
-	maxTurnLine = limit
+	maxTurnLine = limit + 1 // the longest fixture line and its newline
 	t.Cleanup(func() { maxTurnLine = orig })
 
 	big := `{"type":"session.usage_checkpoint","data":{"pad":"` + strings.Repeat("x", limit) +
@@ -346,6 +346,26 @@ func TestCopilotLastTurnOversizedLastRecord(t *testing.T) {
 	turn, err := lastTurn(bytes.NewReader(partial), int64(len(partial)), 64)
 	require.NoError(t, err)
 	assert.Equal(t, want, turn)
+}
+
+// TestCopilotLastTurnLineLimitCountsNewline: the limit counts the line's
+// newline, as agentfiles.NextLine (parseEvents) does: a malformed last line
+// one byte under it is read (undecodable), one at it is skipped.
+func TestCopilotLastTurnLineLimitCountsNewline(t *testing.T) {
+	orig := maxTurnLine
+	maxTurnLine = 64
+	t.Cleanup(func() { maxTurnLine = orig })
+	for _, tc := range []struct {
+		n          int
+		undecoding bool
+	}{{63, true}, {64, false}} {
+		in := []byte(`{"type":"user.message"}` + "\n" + strings.Repeat("x", tc.n) + "\n")
+		for _, window := range []int64{1, 7, 64, 256} {
+			turn, err := lastTurn(bytes.NewReader(in), int64(len(in)), window)
+			require.NoError(t, err)
+			assert.Equal(t, tc.undecoding, turn.TailUndecodable, "len %d window %d", tc.n, window)
+		}
+	}
 }
 
 // TestCopilotLocateEvents: the stored path wins when it is the session's
