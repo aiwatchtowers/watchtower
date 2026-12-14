@@ -661,7 +661,6 @@ func pathRowsTx(ctx context.Context, tx db.Querier, conv, from, upTo int64) ([]p
 		return nil, err
 	}
 	on, args := path.OnPathSQL()
-	//nolint:gosec // G202: NotWatchmanNoteSQL and OnPathSQL's condition are constant fragments; every value is a bound arg.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, COALESCE(m.status, ''), NOT `+db.NotWatchmanNoteSQL+`,
 		COALESCE(substr(m.client_key, 1, ?), '') = ? FROM chat_messages m
 		WHERE m.conversation_id = ? AND `+on+` AND m.id <= ? ORDER BY m.id DESC`,
