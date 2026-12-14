@@ -192,7 +192,7 @@ struct OrchestratorMessageView: View {
     /// Quote on Watchman's reply (hover button and context menu): hands its text to the composer's batch (#3014 C2).
     /// Nil draws neither.
     var onQuote: ((String) -> Void)?
-    @State private var hovering = false
+    @State var hovering = false
 
     static let quoteTitle = "Quote"
 
@@ -224,15 +224,21 @@ struct OrchestratorMessageView: View {
                 if let note {
                     Text(note).font(.caption).foregroundStyle(Tone.warning)
                 }
+            }
+            .padding(.vertical, Spacing.regular)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                // An overlay takes no room in the row; hidden, it takes no clicks and no VoiceOver focus (the
+                // context menu below stays the always-available way).
                 if let onQuote, !message.text.isEmpty {
                     Button(Self.quoteTitle) { onQuote(message.text) }
                         .buttonStyle(.kitQuiet)
                         .font(.caption)
                         .opacity(hovering ? 1 : 0)
+                        .allowsHitTesting(hovering)
+                        .accessibilityHidden(!hovering)
                 }
             }
-            .padding(.vertical, Spacing.regular)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .contextMenu {

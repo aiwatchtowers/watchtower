@@ -27,11 +27,28 @@ final class EmbeddedChatEngineQuoteTests: XCTestCase {
         TestDatabase.cleanup(path: path)
     }
 
-    private func makeEngine() -> EmbeddedChatEngine {
-        let spec = WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {}
-        return EmbeddedChatEngine(spec: spec,
-                                  store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
-                                  aiService: ai, gate: EmbeddedStreamGate(limit: 3))
+    private func makeEngine(gate: EmbeddedStreamGate? = nil,
+                            mirror: EmbeddedDraftMirror? = nil) -> EmbeddedChatEngine {
+        EmbeddedChatEngine(spec: spec(), store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
+                           aiService: ai, gate: gate ?? EmbeddedStreamGate(limit: 3), draftMirror: mirror)
+    }
+
+    private func spec() -> ChatSurfaceSpec {
+        WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {}
+    }
+
+    /// A gate whose only slot another chat holds: the next send waits in the queue.
+    private func fullGate() -> EmbeddedStreamGate {
+        let gate = EmbeddedStreamGate(limit: 1)
+        XCTAssertTrue(gate.tryAcquire(UUID()))
+        return gate
+    }
+
+    private final class FakeMirror: EmbeddedDraftMirror {
+        var texts: [EmbeddedChatKey: String] = [:]
+        func save(_ text: String, for key: EmbeddedChatKey) { texts[key] = text }
+        func clear(for key: EmbeddedChatKey) { texts[key] = nil }
+        func restore(for key: EmbeddedChatKey) -> String? { texts[key] }
     }
 
     func testSendComposesQuotes() async throws {
@@ -87,5 +104,82 @@ final class EmbeddedChatEngineQuoteTests: XCTestCase {
     func testBothWatchmanChatsTakeQuotes() {
         XCTAssertTrue(WatchmanChatSurface.spec(target: 1, conversationID: 5, tools: false) {}.quotes)
         XCTAssertTrue(OrchestratorChatSurface.spec(workbenchID: 7, conversationID: 5).quotes)
+    }
+
+    /// Cancelling a queued quoted send: the draft gets the typed words only, the quotes stay in the batch.
+    func testCancelQueuedKeepsQuotesAndGivesBackTypedText() {
+        let engine = makeEngine(gate: fullGate())
+        engine.addQuote("the plan has two phases")
+        engine.draft = "explain"
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertTrue(engine.isQueued)
+        engine.cancelQueued()
+        XCTAssertEqual(engine.draft, "explain")
+        XCTAssertEqual(engine.quotes.map(\.quote), ["the plan has two phases"])
+    }
+
+    /// A restart while queued: the mirror holds the composed text (quote markup included), because the in-memory
+    /// batch does not survive a restart. The opposite of cancel, which keeps the batch alive.
+    func testQueuedQuotedMessageMirrorsComposedText() throws {
+        let mirror = FakeMirror()
+        let engine = makeEngine(gate: fullGate(), mirror: mirror)
+        engine.addQuote("the plan has two phases")
+        engine.draft = "explain"
+        let composed = try XCTUnwrap(ChatQuoteReply.compose(quotes: engine.quotes, typed: "explain"))
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertEqual(mirror.texts[spec().key], composed)
+        let restarted = makeEngine(mirror: mirror)
+        XCTAssertEqual(restarted.draft, composed)
+        XCTAssertTrue(restarted.quotes.isEmpty)
+    }
+
+    /// A quote added while the turn starts is not the turn's: it stays for the next message.
+    func testQuoteAddedWhileStartingStays() async {
+        let engine = makeEngine()
+        engine.addQuote("first")
+        engine.draft = "explain"
+        XCTAssertTrue(engine.sendDraft())
+        engine.addQuote("late")
+        await engine.started()
+        XCTAssertEqual(engine.quotes.map(\.quote), ["late"])
+        ai.finish()
+        await engine.finished()
+    }
+
+    /// While a send waits in the queue its quotes are read-only (the queued text already carries them).
+    func testQueuedSendQuotesAreReadOnly() {
+        let engine = makeEngine(gate: fullGate())
+        engine.addQuote("first")
+        engine.draft = "explain"
+        XCTAssertTrue(engine.sendDraft())
+        let queuedID = engine.quotes[0].id
+        engine.removeQuote(id: queuedID)
+        engine.editQuoteComment(id: queuedID, comment: "changed")
+        XCTAssertEqual(engine.quotes.map(\.comment), [""], "the queued quote is neither removed nor edited")
+        engine.addQuote("next")
+        XCTAssertEqual(engine.visibleQuotes.map(\.quote), ["next"], "the composer shows only what the next send takes")
+        let nextID = engine.quotes.last?.id ?? UUID()
+        engine.removeQuote(id: nextID)
+        XCTAssertEqual(engine.quotes.map(\.quote), ["first"])
+        engine.cancelQueued()
+        engine.removeQuote(id: queuedID)
+        XCTAssertTrue(engine.quotes.isEmpty, "after the cancel the quote is the owner's again")
+    }
+
+    /// The idle sweep keeps an engine whose batch holds quotes (memory only, like files).
+    func testSweepKeepsEngineHoldingQuotes() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let service: ScriptedAIService = ai
+        let center = EmbeddedChatCenter(idleTTL: 300, clock: { now }, makeEngine: { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: MemoryEmbeddedChatStore(), aiService: service, gate: gate)
+        })
+        let engine = center.engine(for: spec())
+        engine.addQuote("keep me")
+        now = now.addingTimeInterval(1_000)
+        center.sweep()
+        XCTAssertNotNil(center.loaded(spec().key), "an engine with unsent quotes is not evicted")
+        engine.removeQuote(id: engine.quotes.first?.id ?? UUID())
+        center.sweep()
+        XCTAssertNil(center.loaded(spec().key), "an idle engine without quotes still goes")
     }
 }

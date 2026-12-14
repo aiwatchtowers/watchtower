@@ -336,9 +336,9 @@ struct EmbeddedChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            if !engine.quotes.isEmpty {
+            if !engine.visibleQuotes.isEmpty {
                 QuoteBatchView(
-                    quotes: engine.quotes,
+                    quotes: engine.visibleQuotes,
                     onEditComment: { engine.editQuoteComment(id: $0, comment: $1) },
                     onRemove: { engine.removeQuote(id: $0) }
                 )
@@ -364,14 +364,14 @@ struct EmbeddedChatComposer: View {
                 text: $engine.draft,
                 isStreaming: engine.isBusy,
                 config: ChatComposerFieldConfig(
-                    placeholder: engine.quotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
+                    placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
                     maxHeight: density.composerMaxHeight,
                     dictationTargetID: dictationTargetID,
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
                     // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
                     // Quotes alone are a message (the main chat's Send rule).
-                    hasPendingContent: !engine.quotes.isEmpty,
+                    hasPendingContent: !engine.visibleQuotes.isEmpty,
                     filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).

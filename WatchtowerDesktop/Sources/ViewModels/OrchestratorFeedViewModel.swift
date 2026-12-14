@@ -122,8 +122,14 @@ struct OrchestratorSessionGroup: Equatable {
 @MainActor @Observable
 final class OrchestratorFeedViewModel {
     /// "Quote" on Watchman's replies: hands the text to the chat composer's quote batch (#3014 C2); nil until the
-    /// chat's engine exists.
-    @ObservationIgnored var quote: ((String) -> Void)?
+    /// chat's engine exists. Observed: the rows drawn before the engine loaded pick the handler up when it lands.
+    private(set) var quote: ((String) -> Void)?
+
+    /// Quote on a reply joins `chat`'s composer batch, when its surface takes quotes.
+    func offerQuotes(to chat: EmbeddedChatEngine) {
+        guard chat.spec.quotes else { return }
+        quote = { [chat] in chat.addQuote($0) }
+    }
 
     struct Snapshot: Equatable, Sendable {
         var entries: [OrchestratorFeedEntry]

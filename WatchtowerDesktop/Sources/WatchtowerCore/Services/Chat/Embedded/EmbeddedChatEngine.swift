@@ -240,8 +240,9 @@ package final class EmbeddedChatEngine {
         /// text still runs, and the process copies the owner's text and files
         /// server side (no `--attachment` on the Retry's argv).
         var retriesFiles = false
-        /// What the owner typed, quotes left out: what a refused send gives back to the draft (the quotes stay in
-        /// the batch). Nil: the whole `ownerText`.
+        /// What the owner typed, quotes left out: what a refused send or a cancel gives back to the draft (the
+        /// quotes stay in the batch). Nil: the whole `ownerText`. A queued send's draft mirror is the opposite: it
+        /// saves the composed text, quotes included, because the batch is memory only and a restart loses it.
         var typedText: String?
         /// The quotes this turn folded into its text; they leave the batch once it started.
         var quoteIDs: [UUID] = []
@@ -336,16 +337,27 @@ package final class EmbeddedChatEngine {
         quotes.append(ChatQuoteDraft(quote: trimmed, comment: ""))
     }
 
+    private func isQueuedQuote(_ id: UUID) -> Bool { pending?.quoteIDs.contains(id) ?? false }
+
     /// The turn took its quotes; one added while it started stays for the next message.
     private func dropSentQuotes(_ request: TurnRequest) {
         quotes.removeAll { request.quoteIDs.contains($0.id) }
     }
 
+    /// The quotes the composer shows and edits: the batch minus those a send waiting in the queue already carries
+    /// (they are read-only until that turn starts or the owner cancels it).
+    package var visibleQuotes: [ChatQuoteDraft] {
+        guard isQueued, let taken = pending?.quoteIDs else { return quotes }
+        return quotes.filter { !taken.contains($0.id) }
+    }
+
     package func removeQuote(id: UUID) {
+        guard !isQueuedQuote(id) else { return }
         quotes.removeAll { $0.id == id }
     }
 
     package func editQuoteComment(id: UUID, comment: String) {
+        guard !isQueuedQuote(id) else { return }
         guard let index = quotes.firstIndex(where: { $0.id == id }) else { return }
         quotes[index].comment = comment
     }

@@ -55,7 +55,7 @@ struct ProjectConsoleView: View {
         do {
             engine = try await appState.orchestratorEngine(workbenchID: project.id)
             // Quote on Watchman's replies joins the composer's batch (#3014 C2).
-            if let chat = engine, chat.spec.quotes { model.quote = { [chat] in chat.addQuote($0) } }
+            if let chat = engine { model.offerQuotes(to: chat) }
         } catch {
             engineError = "The project chat could not start: \(error.localizedDescription)"
         }
