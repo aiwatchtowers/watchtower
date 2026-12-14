@@ -165,9 +165,11 @@ extension InboxListEntry {
     /// it only until dismissed) is dismissed, never retried; another
     /// connector call has no step; a no-retry tool's row
     /// (`InboxApprovalModel.noRetryTools`) is dismissed; any other tool
-    /// retries unless superseded.
+    /// retries unless superseded. A row whose class is unknown (no
+    /// `tool_class`, names unset) gets no step: it may be a connector call,
+    /// which never retries.
     private static func failedStep(_ approval: Approval?) -> String? {
-        guard let approval else { return nil }
+        guard let approval, connectorCallKnown(approval) else { return nil }
         if isConnectorCall(approval) {
             return approval.error == sessionEndedWhileRunning ? TowerText.dismiss : nil
         }

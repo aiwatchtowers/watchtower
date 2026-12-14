@@ -37,6 +37,28 @@ final class InboxListEntryMustSeeWithoutToolClassTests: XCTestCase {
         XCTAssertFalse(connector.canDecideInline)
     }
 
+    /// A failed row whose class is unknown offers no step: it may be a
+    /// connector call, which never retries. A known class brings Retry back.
+    func testUnknownClassFailedRowOffersNoRetry() throws {
+        let unknown = try entry { $0.status = "failed"; $0.toolClass = nil }
+        XCTAssertNil(unknown.nextStep)
+        let ordinary = try entry { $0.status = "failed"; $0.toolClass = "" }
+        XCTAssertEqual(ordinary.nextStep, "Retry")
+        InboxListEntry.setConnectorCallToolNames([])
+        XCTAssertEqual(try entry { $0.status = "failed"; $0.toolClass = nil }.nextStep, "Retry", "names known")
+    }
+
+    /// A failed connector call under a renamed tool is session-applied by its class: no Reject, as for the stored
+    /// name; an ordinary failed row keeps Reject.
+    func testFailedRenamedConnectorCallOffersNoReject() throws {
+        func model(_ edit: @escaping (inout Approval) -> Void) throws -> InboxApprovalModel {
+            let card = try Fix.approval("a5", folder: 1) { $0.status = "failed"; edit(&$0) }
+            return InboxApprovalModel(card: card, platform: .mac, grants: .all)
+        }
+        XCTAssertFalse(try model { $0.tool = "renamed_call"; $0.toolClass = "connector_call" }.canReject)
+        XCTAssertTrue(try model { $0.tool = "renamed_call"; $0.toolClass = "" }.canReject)
+    }
+
     /// The bootstrap found a bundle with no connector-call names (an empty
     /// set): only the stored names are connector calls, so an unclassed
     /// ordinary tool is decided inline again.
