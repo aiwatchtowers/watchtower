@@ -43,6 +43,7 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
         guard case let .known(code) = reason else { return .couldNot }
         switch code {
         case .uncommittedChanges, .ignoredFiles, .unpushedCommits, .operationInProgress, .locked, .containsWorktree,
+             .cleanupSetting,
              // Merged into what cannot be told (ask #1240): kept, named in
              // the notice, and it does not keep the row.
              .defaultBranchUnknown:

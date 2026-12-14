@@ -635,6 +635,18 @@ func (a *applier) fresh(ctx context.Context) (*builder, error) {
 		return nil, fmt.Errorf("re-checking: %w", err)
 	}
 	r := a.req
+	// A worktree this apply removed is listed no more, but its branch
+	// follows its owner's mode (branchMode): that owner's settings are read
+	// too, or the branch would fall back to leave (#2987 fix round 1).
+	// Only a worktree this applier removed: a not_in_plan placeholder (a
+	// worktree of another repository the owner named) is no business of
+	// this repository's re-check (fix round 2).
+	r.settingsRoots = nil
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Done {
+			r.settingsRoots = append(r.settingsRoots, strings.TrimPrefix(w.Key, "worktree:"))
+		}
+	}
 	if r.liveNow != nil {
 		live, err := r.liveNow(ctx)
 		if err != nil {
@@ -757,6 +769,13 @@ func (a *applier) recheckWorktree(ctx context.Context, it *Item, root string, wa
 			return nil, false
 		}
 		ev := b.evaluateWorktree(ctx, w)
+		if ev.Reason == ReasonCleanupSetting {
+			// The mode no longer lets an automatic apply remove (spec
+			// §3.1): this step and the rest stop; the next pass runs
+			// under the new setting.
+			a.fail(it, errSettingChanged)
+			return nil, false
+		}
 		if ev.Action != ActionRemove {
 			keepItem(it, ev.Reason, ev.Detail)
 			return nil, false
@@ -1076,7 +1095,19 @@ func (a *applier) recheckBranch(ctx context.Context, it *Item) (string, bool) {
 			b.checkedOutIn[w.Branch], b.checkedOutStaying[w.Branch] = w.Root, w.Root
 		}
 	}
+	// A branch whose worktree this apply removed follows that worktree's
+	// mode, as it did in the plan (branchMode).
+	b.removedRoots = map[string]string{}
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Branch != "" {
+			b.removedRoots[w.Branch] = strings.TrimPrefix(w.Key, "worktree:")
+		}
+	}
 	ev := b.evaluateBranch(ctx, branchRef{Name: it.Name, Sha: tip})
+	if ev.Reason == ReasonCleanupSetting {
+		a.fail(it, errSettingChanged) // as recheckWorktree
+		return "", false
+	}
 	if ev.Action != ActionRemove {
 		keepItem(it, ev.Reason, ev.Detail)
 		return "", false
