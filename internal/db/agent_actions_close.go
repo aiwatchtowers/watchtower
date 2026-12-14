@@ -73,16 +73,8 @@ func (db *DB) SettleAgentAction(id int64, from []string, reason string) (bool, e
 	return len(closed) == 1, nil
 }
 
-// SessionAppliedTools are the tools whose rows only their chat session
-// runs (tools.Tool.AppliedBySession): the session's own expiry settles them
-// (ExpireSessionCalls), and a call whose outcome is unknown waits for the
-// owner's Dismiss (AGENT-07, ask #342), so CloseStaleAgentActions never
-// touches them. Pinned to the registry by internal/tools/testdata/
-// session_applied_tools.json.
-var SessionAppliedTools = []string{"builtin_tool_call", "claude_ai_connector_call"}
-
 // notSessionApplied keeps SessionAppliedTools' rows out of the sweep.
-var notSessionApplied = `tool NOT IN ('` + strings.Join(SessionAppliedTools, "','") + `')`
+func notSessionApplied() string { return `tool NOT IN (` + sqlStrings(SessionAppliedTools()) + `)` }
 
 // staleAutomationWait keeps out a row an unfinished automation run waits on:
 // the run resolves it (its own pause_timeout_hours), not the sweep.
@@ -159,8 +151,8 @@ func (db *DB) closeStale(where, stamp, reason string, appendToFailed bool, where
 			ELSE error END,
 		applied_at = CASE WHEN status = 'pending' OR applied_at = '' THEN ? ELSE applied_at END,
 		status = 'failed', dismissed_at = ?
-		WHERE id IN (SELECT id FROM agent_actions WHERE `+AwaitingOwnerClause+` AND `+staleAutomationWait+`
-			AND `+notSessionApplied+`
+		WHERE id IN (SELECT id FROM agent_actions WHERE `+AwaitingOwnerClause()+` AND `+staleAutomationWait+`
+			AND `+notSessionApplied()+`
 			AND `+where+` ORDER BY id LIMIT ?)
 		RETURNING id`, args...)
 	if err != nil {

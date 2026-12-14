@@ -201,16 +201,16 @@ func TestBuildToolRegistry_SessionAppliedToolsMatchFixture(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-// TestConnectorCallToolsMatchStoredSQL: db keeps the connector-call tool
-// name as a stored-data literal in its "waits on the owner" SQL (no
-// migration, the Desktop twin reads the same rows); every name a module
-// registers in the connector_call class must be that literal, so a renamed
-// or added module name cannot silently drop out of the badge.
-func TestConnectorCallToolsMatchStoredSQL(t *testing.T) {
+// TestDBConnectorCallToolsAreTheRegistrys: db's "waits on the owner" SQL
+// and stale sweep read the connector-call names internal/harness/all
+// registers (db cannot import the registry), so they are the registry's,
+// every one session-applied, and the badge clause matches each.
+func TestDBConnectorCallToolsAreTheRegistrys(t *testing.T) {
 	names := tools.ConnectorCallTools()
 	require.NotEmpty(t, names)
+	assert.Equal(t, names, db.ConnectorCallTools())
 	for _, name := range names {
-		assert.Contains(t, db.AwaitingOwnerClause, "tool = '"+name+"'", name)
-		assert.Contains(t, db.SessionAppliedTools, name)
+		assert.Contains(t, db.AwaitingOwnerClause(), "'"+name+"'", name)
+		assert.Contains(t, db.SessionAppliedTools(), name)
 	}
 }

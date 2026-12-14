@@ -48,6 +48,7 @@ func init() {
 	// reader of the rows — the coach, the orchestrator feed, the hub — names
 	// it through this codec.
 	db.RegisterCoachDestinationCodec(coach.DestinationCodec())
+	db.RegisterConnectorCallTools(connectorCallTools)
 }
 
 // validKind is the terminal_sessions kind check (spec
@@ -56,6 +57,10 @@ func init() {
 // app chooses (Caps().Session.AppSessionID) also needs agentSessionID — the
 // rule 00231's CHECK held for claude, now by capability. It reads the
 // registry at call time, so a module a test registers for a while counts too.
+// connectorCallTools is every stored tool name the registered modules put
+// in the connector_call class: db's "waits on the owner" SQL reads them.
+func connectorCallTools() []string { return harness.ToolNames(harness.ToolClassConnectorCall) }
+
 func validKind(kind, agentSessionID string) error {
 	if kind == shellKind {
 		return nil

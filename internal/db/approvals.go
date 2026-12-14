@@ -106,13 +106,19 @@ func (db *DB) ActionCanBeApproval(id int64) (bool, error) {
 // openActionClause is the Go twin of the Desktop's "an action waits on the
 // owner" predicate (AgentActionQueries.awaitingOwnerCount, InboxRefState):
 // pending, or failed and not dismissed and not a settled session call (a
-// claude_ai_connector_call failed with anything but the unknown-outcome
-// error has no Retry); never a workbench's direct-apply audit row unless
-// External, never an Inbox button's one-press row.
-const openActionClause = `(status = 'pending'
+// connector call (ConnectorCallTools) failed with anything but the
+// unknown-outcome error has no Retry); never a workbench's direct-apply audit
+// row unless External, never an Inbox button's one-press row.
+func openActionClause() string {
+	return `(status = 'pending'
 	OR (status = 'failed' AND dismissed_at = ''
-	    AND NOT (tool = 'claude_ai_connector_call' AND error != 'session ended while the call ran; outcome unknown')))
+	    AND NOT (` + connectorCallIn() + ` AND error != '` + sessionEndedUnknown + `')))
 	AND ` + approvalRowClause
+}
+
+// sessionEndedUnknown is the error of a session call whose session ended
+// while it ran (tools' SessionEndedWhileRunning): its outcome is unknown.
+const sessionEndedUnknown = "session ended while the call ran; outcome unknown"
 
 // AwaitingOwnerClause is the one "an action waits on the owner" rule of the
 // Inbox (the Desktop's AgentActionQueries.awaitingOwnerClause, the badge's
@@ -125,11 +131,14 @@ const openActionClause = `(status = 'pending'
 // connector call's unknown outcome and a NoRetry tool's failure are the
 // rows Dismiss stamps). An unqualified WHERE clause over agent_actions with
 // no `?`; it now waits on the same rows as openActionClause (the
-// needs-approval built-in's own run).
-const AwaitingOwnerClause = `status IN ('pending','failed') AND ` + approvalRowClause + `
-	AND NOT (status = 'failed' AND tool = 'claude_ai_connector_call'
-		AND NOT (error = 'session ended while the call ran; outcome unknown' AND dismissed_at = ''))
+// needs-approval built-in's own run). A session call is any tool of class
+// connector_call (ConnectorCallTools), read on every call.
+func AwaitingOwnerClause() string {
+	return `status IN ('pending','failed') AND ` + approvalRowClause + `
+	AND NOT (status = 'failed' AND ` + connectorCallIn() + `
+		AND NOT (error = '` + sessionEndedUnknown + `' AND dismissed_at = ''))
 	AND NOT (status = 'failed' AND dismissed_at != '')`
+}
 
 // openReminderClause is REMIND-01's due set: pending and remind_at <= ?.
 const openReminderClause = `status = 'pending' AND remind_at <= ?`
@@ -180,7 +189,7 @@ func (db *DB) ApprovalDriftOf(ctx context.Context, automationID int64, now time.
 	if err != nil {
 		return drift, err
 	}
-	open, err := openApprovals(ctx, tx, formatAutomationTime(now), builtinApprovalsQuery)
+	open, err := openApprovals(ctx, tx, formatAutomationTime(now), builtinApprovalsQuery())
 	if err != nil {
 		return drift, err
 	}
@@ -255,7 +264,7 @@ func (db *DB) ReadApprovalsView(ctx context.Context, automationID int64, now tim
 	if err != nil {
 		return view, err
 	}
-	open, err := openApprovals(ctx, tx, formatAutomationTime(now), builtinApprovalsQuery)
+	open, err := openApprovals(ctx, tx, formatAutomationTime(now), builtinApprovalsQuery())
 	if err != nil {
 		return view, err
 	}
@@ -288,11 +297,11 @@ func openApprovalsQuery(actionClause string) string {
 }
 
 // The open approvals of the needs-approval built-in's run (openActionClause)
-// and of the Inbox (AwaitingOwnerClause).
-var (
-	builtinApprovalsQuery = openApprovalsQuery(openActionClause)
-	inboxApprovalsQuery   = openApprovalsQuery(AwaitingOwnerClause)
-)
+// and of the Inbox (AwaitingOwnerClause), built per read: the connector-call
+// names are the registry's.
+func builtinApprovalsQuery() string { return openApprovalsQuery(openActionClause()) }
+
+func inboxApprovalsQuery() string { return openApprovalsQuery(AwaitingOwnerClause()) }
 
 // openApprovals lists the open approvals of query (builtinApprovalsQuery or
 // inboxApprovalsQuery), oldest created first (actions before reminders on a
