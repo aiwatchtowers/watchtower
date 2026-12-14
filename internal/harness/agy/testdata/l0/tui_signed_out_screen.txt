@@ -1,0 +1,13 @@
+agy 1.5.30
+# TUI signed out, 120x40 pty, throwaway HOME (ANSI stripped)
+ 
+ ▄ ▀ ▀ ▄ 
+ ▀ ▀ ▀ ▀ ▀ ▀ 
+ ▀ ▀ ▀ ▀ ▀ ▀ ▀ ▀ 
+ ▄ ▀ ▀ ▀ ▀ ▄ 
+ ▄ ▀ ▀ ▀ ▀ ▄ 
+ Welcome to the Antigravity CLI . You are currently not signed in.
+ ⣷ Signing in... Select login method:
+ > 1. Continue with Google
+ 2. Use enterprise SSO
+ ↑/↓ Navigate · enter Select 

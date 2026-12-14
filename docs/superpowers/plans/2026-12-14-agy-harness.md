@@ -138,7 +138,7 @@ Merge order into the umbrella: the track merges as one branch `wt/harness-agy` a
 - Modify: `internal/harness/harness.go` (`LaunchRecipe.Optional [][]string`), `cmd/agents_json.go` (emit `optional`), `internal/harness/harness_test.go` / `launch_recipe_test.go`, Swift launcher (`WatchtowerCore/…/AgentLauncher.swift`) + its test, `internal/tower/api` type if the recipe crosses it (then `make gen-interface`)
 
 **Interfaces:**
-- Produces: `LaunchRecipe{Binary: "agy", Args: ["--mode","accept-edits"], Optional: [["--model","{model}"],["-r","{resume_id}"]]}` plus the brief per L0-4 (a positional `{brief_file}` content arg, or typed after the first `SessionStart` through the existing mid-session input path); a pair is dropped whole when its placeholder fills empty.
+- Produces: `LaunchRecipe{Binary: "agy", Args: ["--mode","accept-edits"], Optional: [["--model","{model}"],["-r","{resume_id}"]]}` plus the brief through `-i <text>` (L0-4: `--prompt-interactive`, no positional prompt; the launcher reads `{brief_file}` into the argument — if the brief exceeds the argv limit or L0-4 signed in shows `-i` racing an update notice, it is typed after the first `SessionStart` through the existing mid-session input path); a pair is dropped whole when its placeholder fills empty.
 
 - [ ] **Step 1: Failing tests:** `TestAgyLaunchRecipe` (golden of `agents --json` agy entry), `TestAgyResumeArgv` (stored id → `-r <id>`), `TestAgyResumeWithoutIDStartsFresh` (empty id → no `-r`, row note "started fresh"), `TestLaunchRecipe_EmptyOptionalPairDropped` (generic; Claude/Codex recipes byte-identical in `agents --json` golden), Swift `AgentLauncherTests.testEmptyOptionalPairDropped`.
 - [ ] **Step 2:** run → FAIL.

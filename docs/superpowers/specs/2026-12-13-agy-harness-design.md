@@ -172,6 +172,15 @@ Read from the real views (`OnboardingAgentSection.swift`, `OnboardingAgentChoice
 | L0-12 | `agy usage --json` schema, signed in; output on an API key | Q1 |
 | L0-13 | quota-exhausted error text and reset field, TUI and ACP | Q1, L1 |
 
+**Signed-out results (2026-12-14, agy 1.5.30; goldens in `internal/harness/agy/testdata/l0/`).**
+- L0-11: install `curl -fsSL https://antigravity.google/cli/install.sh | bash` → `~/.local/bin/agy` (arm64 Mach-O); update `agy update` (a background updater also runs; `agy install` only sets PATH). Settled.
+- L0-4 (half): no positional prompt; `-i/--prompt-interactive <text>` starts the TUI with a first prompt (S3 uses it for the brief), `-p` is headless; `-r/--resume <id>`, `-c`; `--effort none|low|medium|high|xhigh|max`; `--mode accept-edits|auto|plan`. Signed out the TUI shows only a login picker: no update notice, no trust dialog. Resume and the update notice signed in: open.
+- L0-2/L0-5 (docs + changelog, not run live): hooks from `.agents/hooks.json` and `~/.gemini/config/hooks.json`; camelCase stdin (`conversationId`, `transcriptPath`, `cwd`, `hookEventName`, `toolCall`, `terminationReason`, `fullyIdle`, `continuationActive`); a decision needs exit 0 + JSON on stdout, any non-zero exit / timeout / bad JSON fails open; `PreToolUse` `{"decision":"deny"}` exists; `Stop` `{"decision":"continue","reason":…}` exists, guarded by `continuationActive`. Live payloads and project-hook trust: open.
+- L0-8 (half): only `agy acp` takes `--gemini-dir`, `--app-data-dir`, `--cli_dir_name`; they must be relative and resolve under `$HOME` (absolute → "must not be absolute"), so P4's private root is a fixed folder under `$HOME`. Keychain sign-in under it: open.
+- L0-1 (half): `initialize` → protocol 1, `loadSession`, sessions resume/close/load/list/additionalDirectories/fork, prompts image/audio/embeddedContext, `mcpCapabilities` **http only**, auth methods oauth-personal / gemini-api-key / agent-platform; `session/new` signed out → JSON-RPC `-32000 "Authentication required"` (the `auth` golden). The http-only MCP flag puts the stdio half of L0-9 at risk: if stdio servers in `session/new` are refused signed in too, the chat's stdio MCP servers on agy become a declared gap and go to the owner before L1.
+- L0-10/L0-12 (half): `agy models` and `agy usage --json` signed out → plain-text "Please sign in…", exit 1, no JSON even with `--json` (Q1 maps it to `failed`, never parses it).
+- L0-6 composer keys, L0-3, L0-7, L0-9, L0-13 and every signed-in half: open until the owner's `agy login` (ask #2616).
+
 A capture that kills a promise (L0-2 says no deny, L0-5 says no continue, L0-8 says no isolation) turns that row into a declared gap and goes back to the owner as a new round of this spec before the affected task starts.
 
 ## Failure modes (every new path)
