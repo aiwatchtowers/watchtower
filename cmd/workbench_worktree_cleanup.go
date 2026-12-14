@@ -142,6 +142,29 @@ type worktreeCleanupWrite struct {
 	path string // --add, --remove: the path as given; --off, --on: the canonical kind name
 }
 
+// openWorktreeCleanupDB is openCleanupDB plus the settings of migration
+// 00233 (projects.worktree_cleanup, workbench_cache_folders): an older
+// database is refused clearly, unchanged, instead of failing on the first
+// query. The check is this verb's; `workbench cleanup` does not need it.
+func openWorktreeCleanupDB(write bool) (*db.DB, error) {
+	database, err := openCleanupDB(write)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := database.HasColumns("projects", "worktree_cleanup")
+	if err == nil && ok {
+		ok, err = database.HasTable("workbench_cache_folders")
+	}
+	if err == nil && !ok {
+		err = errors.New("the database predates the worktree cleanup settings (migration 00233): open the Watchtower app to upgrade it")
+	}
+	if err != nil {
+		database.Close()
+		return nil, err
+	}
+	return database, nil
+}
+
 func runWorkbenchWorktreeCleanup(cmd *cobra.Command, args []string) error {
 	id, err := parseWorkbenchID(args[0])
 	if err != nil {
@@ -161,7 +184,7 @@ func runWorkbenchWorktreeCleanup(cmd *cobra.Command, args []string) error {
 	}
 	// A read opens the existing database read-only; only a write opens it
 	// read-write. Neither creates nor migrates it.
-	database, err := openCleanupDB(w.flag != "")
+	database, err := openWorktreeCleanupDB(w.flag != "")
 	if err != nil {
 		return err
 	}
