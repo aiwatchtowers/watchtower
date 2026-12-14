@@ -98,9 +98,12 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		return fmt.Errorf("--attachment: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
+	// A file named twice is sent once (chatstore.UniqueIDs), so it counts
+	// once against the turn's size cap.
+	ids := chatstore.UniqueIDs(aiFlagAttachments)
 	var files []chat.Attachment
-	if len(aiFlagAttachments) > 0 {
-		if files, err = pendingQueryFiles(ctx, database, aiFlagConversation, aiFlagAttachments); err != nil {
+	if len(ids) > 0 {
+		if files, err = pendingQueryFiles(ctx, database, aiFlagConversation, ids); err != nil {
 			return composeNotFound(err)
 		}
 	}
@@ -125,8 +128,8 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		if !ok {
 			return composeNotFound(chatstore.ErrConversationGone)
 		}
-		if len(aiFlagAttachments) > 0 {
-			_, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments)
+		if len(ids) > 0 {
+			_, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, ids)
 			if errors.Is(again, chatstore.ErrAttachmentMissing) {
 				return composeNotFound(again)
 			}

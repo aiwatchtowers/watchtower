@@ -144,7 +144,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	// Retry and a regenerate send what this turn sent. An edit's new ids
 	// never equal its inherited rows (a new id is a pending row, an
 	// inherited one is linked).
-	attachmentIDs = uniqueIDs(attachmentIDs)
+	attachmentIDs = UniqueIDs(attachmentIDs)
 	files, err := pendingAttachmentsTx(tx, conv, attachmentIDs)
 	if err != nil {
 		return nil, err
@@ -543,8 +543,9 @@ func ownerAbove(rows []pathRow) int64 {
 	return 0
 }
 
-// uniqueIDs is ids without repeats, in first-seen order.
-func uniqueIDs(ids []int64) []int64 {
+// UniqueIDs is ids without repeats, in first-seen order: a turn sends a
+// file named twice once (embedded turns and the CLI precheck alike).
+func UniqueIDs(ids []int64) []int64 {
 	seen := make(map[int64]bool, len(ids))
 	out := make([]int64, 0, len(ids))
 	for _, id := range ids {
