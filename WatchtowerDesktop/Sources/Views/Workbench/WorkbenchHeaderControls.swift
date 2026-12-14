@@ -353,11 +353,13 @@ extension WorkbenchInstallStatus {
             return codex.flatMap { $0.found || $0.trustError != nil ? "\n" + $0.summary : nil } ?? ""
         }
         let unrepairable = Set(unrepairableParts.map(\.id))
-        let lines = agents.dropFirst().map { part in
+        let lines = agents.enumerated().map { index, part in
             let cannotRepair = unrepairable.contains(part.id)
-            guard part.found || part.trustError != nil || cannotRepair else { return "" }
             let name = AgentKind(registryID: part.id).displayName
             let why = cannotRepair ? "\n\(name) needs a fix Repair install cannot run from here — set it up again from a terminal" : ""
+            // The top part's state is the fields above; only its why line.
+            guard index > 0 else { return why }
+            guard part.found || part.trustError != nil || cannotRepair else { return "" }
             return (part.summary.isEmpty ? "" : "\n" + part.summary) + (part.notice.map { "\n" + $0 } ?? "") + why
         }
         return lines.joined()

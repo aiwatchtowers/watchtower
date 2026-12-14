@@ -112,13 +112,28 @@ final class WorkbenchesViewModel {
     /// The page's error line, per project — never the shared `errorMessage`,
     /// where one project's failure would outlive a switch to another.
     var installErrors: [Int64: String] {
-        installNotes.merging(codexSetupErrors) { note, codex in "\(note) \(codex)" }
+        installNotes.merging(agentSetupErrors.mapValues { byAgent in
+            byAgent.keys.sorted().compactMap { byAgent[$0] }.joined(separator: " ")
+        }) { note, setup in "\(note) \(setup)" }
             .merging(statusReadErrors) { note, read in "\(note) \(read)" }
     }
-    /// Why the last Codex setup (Setup, Set up Codex or Repair) failed: the
-    /// one Codex state that warns while the part is not set up. Cleared by a
-    /// successful run or a status that finds the part whole.
-    private(set) var codexSetupErrors: [Int64: String] = [:]
+    /// Why the last setup of an agent's part (Setup, Set up Codex or
+    /// Repair) failed, by workbench and registry id: the one state that
+    /// warns while the part is not set up. Cleared by a successful run or a
+    /// status whose row for that agent is whole.
+    private(set) var agentSetupErrors: [Int64: [String: String]] = [:]
+
+    /// Why the last setup of `agent`'s part in the workbench failed; nil
+    /// when it did not, or a status since found the part whole.
+    func setupError(projectID: Int64, agent: String) -> String? {
+        agentSetupErrors[projectID]?[agent]
+    }
+
+    private func setSetupError(_ message: String?, projectID: Int64, agent: String) {
+        var byAgent = agentSetupErrors[projectID] ?? [:]
+        byAgent[agent] = message
+        agentSetupErrors[projectID] = byAgent.isEmpty ? nil : byAgent
+    }
     /// A project was created: Task 18 seeds its notification baseline.
     var onWorkbenchCreated: ((Workbench, _ installed: Bool) -> Void)?
     /// The embedded terminals. AppState passes its own; nil (most tests) =
@@ -1348,15 +1363,24 @@ final class WorkbenchesViewModel {
     }
 
     /// `integrate codex`: Setup's, Set up Codex's and Repair's Codex step.
-    /// A failure is kept in `codexSetupErrors`, apart from the Claude Code
-    /// part's notes.
+    /// A failure is kept in `agentSetupErrors` under Codex's id, apart from
+    /// the Claude Code part's notes.
     private func installCodexPart(projectID: Int64, failure: String) async {
         guard let cli else { return }
         do {
             try await cli.installCodex(projectID: projectID)
-            codexSetupErrors[projectID] = nil
+            setSetupError(nil, projectID: projectID, agent: WorkbenchInstallStatus.codexID)
         } catch {
-            codexSetupErrors[projectID] = "\(failure) \(error.localizedDescription)"
+            setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: WorkbenchInstallStatus.codexID)
+        }
+    }
+
+    /// Drops each agent's setup error once the status's row for it is
+    /// neither never set up nor broken (a row gone with it).
+    private func clearSetupErrors(projectID: Int64, against status: WorkbenchInstallStatus) {
+        for agent in agentSetupErrors[projectID]?.keys.sorted() ?? [] {
+            let state = status.agentParts[AgentKind(registryID: agent)]?.state
+            if state != .notSetUp, state != .broken { setSetupError(nil, projectID: projectID, agent: agent) }
         }
     }
 
@@ -1404,7 +1428,7 @@ final class WorkbenchesViewModel {
                 NSLog("WorkbenchesViewModel: codex could not be asked about hook trust for workbench %lld", projectID)
             }
             if !status.needsRepair { installNotes[projectID] = nil }
-            if status.codex?.state != .notSetUp, !status.codexNeedsRepair { codexSetupErrors[projectID] = nil }
+            clearSetupErrors(projectID: projectID, against: status)
         } catch {
             // The process runner terminates the child on cancel, which can
             // surface as a non-zero exit rather than CancellationError.
@@ -1472,9 +1496,10 @@ final class WorkbenchesViewModel {
 
     /// Repair from `agents[]`: each broken part's `repair_argv`, then each
     /// part never set up (D5: it comes along, as Codex's did). A failure of
-    /// a part never set up is kept with the Codex setup errors (the header's
-    /// setup notice reads it); any other goes to the install note. One part
-    /// failing does not stop the next.
+    /// a part never set up is kept under that agent's id in
+    /// `agentSetupErrors` (Codex's feeds the header's setup notice); any
+    /// other goes to the install note. One part failing does not stop the
+    /// next.
     private func repairParts(of status: WorkbenchInstallStatus, projectID: Int64) async {
         guard let cli else { return }
         var notes: [String] = []
@@ -1482,11 +1507,11 @@ final class WorkbenchesViewModel {
         for part in status.repairParts + status.setupParts {
             do {
                 try await cli.runRepair(argv: part.repairArgv)
-                if part.state == .notSetUp { codexSetupErrors[projectID] = nil }
+                if part.state == .notSetUp { setSetupError(nil, projectID: projectID, agent: part.id) }
             } catch {
                 let name = AgentKind(registryID: part.id).displayName
                 if part.state == .notSetUp {
-                    codexSetupErrors[projectID] = "Repairing \(name) failed: \(error.localizedDescription)"
+                    setSetupError("Repairing \(name) failed: \(error.localizedDescription)", projectID: projectID, agent: part.id)
                 } else {
                     notes.append(part.id == top
                         ? "Repair failed: \(error.localizedDescription)"

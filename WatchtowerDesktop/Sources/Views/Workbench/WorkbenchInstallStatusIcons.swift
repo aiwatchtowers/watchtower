@@ -14,7 +14,7 @@ struct WorkbenchInstallStatusIcons: View {
     var body: some View {
         if let status = vm.installStatus[project.id] {
             if !status.claudeFound && !status.mcp { claudeNotFoundIcon }
-            if let notice = status.codexSetupNotice(failure: vm.codexSetupErrors[project.id]) {
+            if let notice = status.codexSetupNotice(failure: vm.setupError(projectID: project.id, agent: WorkbenchInstallStatus.codexID)) {
                 codexSetupMenu(notice)
             }
             if status.needsRepair {

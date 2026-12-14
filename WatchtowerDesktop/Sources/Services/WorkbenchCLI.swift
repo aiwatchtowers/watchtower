@@ -683,10 +683,14 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// fields of the same status call its part broken.
     var repairParts: [AgentPart] {
         guard let wireAgents else { return legacyParts.filter { $0.state == .broken } }
-        let legacyBroken = Set(legacyParts.filter { $0.state == .broken }.map(\.id))
-        return wireAgents.filter { part in
-            part.canRunRepair && (part.state == .broken || (part.state == .unknown && legacyBroken.contains(part.id)))
-        }
+        return wireAgents.filter { $0.canRunRepair && isBroken($0) }
+    }
+
+    /// A part is broken, or in a state this build does not know while the
+    /// older fields of the same status call its part broken.
+    private func isBroken(_ part: AgentPart) -> Bool {
+        part.state == .broken
+            || (part.state == .unknown && legacyParts.contains { $0.id == part.id && $0.state == .broken })
     }
 
     /// The parts never set up that Repair sets up along the way (D5): found,
@@ -696,10 +700,11 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         (wireAgents ?? []).filter { $0.state == .notSetUp && $0.found && $0.canRunRepair }
     }
 
-    /// Broken parts Repair cannot fix: no `repair_argv`, or one that is not
-    /// an `integrate` command. They do not turn Repair on.
+    /// Broken parts (`isBroken`, an unknown state the older fields call
+    /// broken included) Repair cannot fix: no `repair_argv`, or one it may
+    /// not run (`canRunRepair`). They do not turn Repair on.
     var unrepairableParts: [AgentPart] {
-        (wireAgents ?? []).filter { $0.state == .broken && !$0.canRunRepair }
+        (wireAgents ?? []).filter { !$0.canRunRepair && isBroken($0) }
     }
 
     /// Whether the status came from a CLI that sends `agents[]`; without it
@@ -710,14 +715,23 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// Repair, with the orange install icon. A part never set up is no
     /// repair — see `codexNeedsSetup`.
     var codexNeedsRepair: Bool {
-        codex?.state == .broken
+        codexPart?.state == .broken
     }
 
     /// Codex is installed but this folder's Codex part was never set up (or
     /// its skill copy is gone): a neutral "Set up Codex", never the orange
     /// icon.
     var codexNeedsSetup: Bool {
-        codex?.state == .notSetUp
+        codexPart?.state == .notSetUp
+    }
+
+    /// Codex's registry id: the part "Set up Codex" and its notice are for.
+    static let codexID = "codex"
+
+    /// Codex's part: its `agents[]` row, or from a CLI that predates it the
+    /// `codex` object's.
+    private var codexPart: AgentPart? {
+        agentParts[AgentKind(registryID: Self.codexID)]
     }
 
     /// One agent's part of the folder's install: a row of `integrate status
@@ -742,9 +756,13 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         /// The watchtower argv (no binary) that repairs the part.
         let repairArgv: [String]
 
-        /// Repair runs only an `integrate` argv: the folder install, never
-        /// another command a status names.
-        var canRunRepair: Bool { repairArgv.first == "integrate" }
+        /// Repair runs only an `integrate` argv that installs: never another
+        /// command a status names, never one that removes the install.
+        var canRunRepair: Bool { Self.isRepairArgv(repairArgv) }
+
+        static func isRepairArgv(_ argv: [String]) -> Bool {
+            argv.first == "integrate" && !argv.contains { $0 == "remove" || $0.hasPrefix("--remove") }
+        }
 
         init(
             id: String,
@@ -1125,9 +1143,10 @@ struct WorkbenchCLI {
     }
 
     /// One agent part's Repair: the `repair_argv` `integrate status` sent
-    /// for it (`AgentPart.canRunRepair` — an `integrate` command only).
+    /// for it (`AgentPart.canRunRepair` — an `integrate` command that does
+    /// not remove).
     func runRepair(argv: [String]) async throws {
-        guard argv.first == "integrate" else { throw CocoaError(.featureUnsupported) }
+        guard WorkbenchInstallStatus.AgentPart.isRepairArgv(argv) else { throw CocoaError(.featureUnsupported) }
         _ = try await runner.run(args: argv)
     }
 

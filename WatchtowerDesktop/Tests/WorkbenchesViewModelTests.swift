@@ -523,10 +523,10 @@ final class WorkbenchesViewModelTests: XCTestCase {
         await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
         XCTAssertEqual(announced, [true])
         XCTAssertTrue(vm.installErrors[id]?.contains("Setting up Codex failed") == true, "\(vm.installErrors)")
-        XCTAssertTrue(vm.codexSetupErrors[id]?.contains("timed out") == true, "the failure survives the status read")
+        XCTAssertTrue(vm.setupError(projectID: id, agent: "codex")?.contains("timed out") == true, "the failure survives the status read")
         XCTAssertEqual(vm.installStatus[id]?.needsRepair, false, "Claude Code is whole")
         XCTAssertEqual(vm.installStatus[id]?.codexNeedsSetup, true, "Set up Codex is offered again")
-        XCTAssertEqual(vm.installStatus[id]?.codexSetupNotice(failure: vm.codexSetupErrors[id])?.isWarning, true,
+        XCTAssertEqual(vm.installStatus[id]?.codexSetupNotice(failure: vm.setupError(projectID: id, agent: "codex"))?.isWarning, true,
                        "a failed setup is the warning state")
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
         XCTAssertEqual(rows.map(\.kind), [.claude], "Codex is the default, but its part is not in the folder")
@@ -598,6 +598,38 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertTrue(vm.installErrors[id]?.contains("acme broke") == true, "\(vm.installErrors)")
     }
 
+    /// A part never set up whose Repair step fails keeps its error under
+    /// its own id: it never shows as Codex's, and a status whose row for it
+    /// is whole clears it.
+    func testSetupErrorsAreKeptPerAgent() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        func status(acme: String) -> Data {
+            let codex = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"ready"}"#
+            let part = #"{"id":"acme-agent","found":true,"skill":false,"group_prompt":true,"state":""#
+                + acme + #"","repair_argv":["integrate","acme","--workbench","1"]}"#
+            return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8) + Data("\(codex),\(part)]}".utf8)
+        }
+        let runner = ScriptedCLIRunner(results: [
+            .success(status(acme: "not_set_up")),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "acme timed out")),
+            .success(status(acme: "not_set_up")),
+            .success(status(acme: "ready"))
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshInstallStatus(projectID: id)
+        await vm.repairInstall(projectID: id)
+
+        XCTAssertTrue(vm.setupError(projectID: id, agent: "acme-agent")?.contains("acme timed out") == true)
+        XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
+        XCTAssertNil(vm.installStatus[id]?.codexSetupNotice(failure: vm.setupError(projectID: id, agent: "codex")),
+                     "Codex's row is ready: no Codex notice")
+        XCTAssertTrue(vm.installErrors[id]?.contains("acme timed out") == true, "\(vm.installErrors)")
+
+        await vm.refreshInstallStatus(projectID: id)
+        XCTAssertNil(vm.setupError(projectID: id, agent: "acme-agent"), "its row is whole now")
+        XCTAssertNil(vm.installErrors[id])
+    }
+
     /// A Codex part never set up is neutral (no Repair); Set up Codex runs
     /// the same install, and a status finding it whole clears a failure.
     func testSetUpCodexRunsTheCodexInstall() async throws {
@@ -615,14 +647,14 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(vm.installStatus[id]?.codexSetupNotice(failure: nil)?.isWarning, false)
 
         await vm.setUpCodex(projectID: id)
-        XCTAssertTrue(vm.codexSetupErrors[id]?.contains("timed out") == true)
+        XCTAssertTrue(vm.setupError(projectID: id, agent: "codex")?.contains("timed out") == true)
 
         await vm.setUpCodex(projectID: id)
         XCTAssertEqual(runner.invocations.map { Array($0.prefix(2)) }, [
             ["integrate", "status"], ["integrate", "codex"], ["integrate", "status"],
             ["integrate", "codex"], ["integrate", "status"]
         ])
-        XCTAssertNil(vm.codexSetupErrors[id])
+        XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
         XCTAssertNil(vm.installErrors[id])
         XCTAssertEqual(vm.installStatus[id]?.codexNeedsSetup, false)
     }

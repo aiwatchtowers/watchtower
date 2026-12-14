@@ -123,6 +123,56 @@ final class IntegrateStatusAgentsTests: XCTestCase {
         }
     }
 
+    /// A part in a state this build does not know whose older fields call it
+    /// broken, with no argv Repair may run, is listed as one Repair cannot
+    /// fix — the top part's line says why too.
+    func testAnUnknownBrokenPartWithoutArgvIsUnrepairable() throws {
+        let odd = claudePart.replacingOccurrences(of: #""state":"ready""#, with: #""state":"warming_up""#)
+            .replacingOccurrences(of: #"["integrate","claude-code","--workbench","7"]"#, with: "[]")
+        let status = try decode(#"{"skill":"missing","hook":true,"mcp":true,"agents":["# + odd + "]}")
+        XCTAssertFalse(status.needsRepair)
+        XCTAssertEqual(status.unrepairableParts.map(\.id), ["claude"])
+        let name = AgentKind(registryID: "claude").displayName
+        XCTAssertTrue(status.repairHelp.contains("\(name) needs a fix Repair install cannot run"), status.repairHelp)
+    }
+
+    /// Repair never runs an argv that removes the install.
+    func testARemovingArgvIsNeverRun() async throws {
+        for argv in [#"["integrate","remove","--workbench","7"]"#, #"["integrate","codex","--remove","--workbench","7"]"#] {
+            let part = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"broken","repair_argv":"# + argv + "}"
+            let status = try decode(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["# + claudePart + "," + part + "]}")
+            XCTAssertFalse(status.needsRepair, argv)
+            XCTAssertEqual(status.unrepairableParts.map(\.id), ["codex"], argv)
+            let runner = FakeCLIRunner()
+            let parsed = try XCTUnwrap(status.agents.last?.repairArgv)
+            do {
+                try await WorkbenchCLI(runner: runner).runRepair(argv: parsed)
+                XCTFail("a removing argv ran: \(argv)")
+            } catch {}
+            XCTAssertEqual(runner.invocations, [], argv)
+        }
+    }
+
+    /// "Set up Codex" and its notice read Codex's `agents[]` row when the
+    /// CLI sends one; the older `codex` object only without it.
+    func testTheCodexRowDecidesSetUpCodex() throws {
+        let bareCodex = #"{"found":true,"skill":false,"hooks_trusted":false,"imported_duplicates":false}"#
+        let readyCodex = #"{"found":true,"skill":true,"hooks_trusted":true,"imported_duplicates":false}"#
+        let readyRow = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"ready"}"#
+        let bareRow = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":"not_set_up","#
+            + #""repair_argv":["integrate","codex","--workbench","7"]}"#
+
+        let rowReady = try decode(newShape(codex: bareCodex, agents: "[\(claudePart),\(readyRow)]"))
+        XCTAssertFalse(rowReady.codexNeedsSetup)
+        XCTAssertNil(rowReady.codexSetupNotice(failure: nil))
+
+        let rowBare = try decode(newShape(codex: readyCodex, agents: "[\(claudePart),\(bareRow)]"))
+        XCTAssertTrue(rowBare.codexNeedsSetup)
+        XCTAssertNotNil(rowBare.codexSetupNotice(failure: nil))
+
+        XCTAssertTrue(try decode(oldShape(codex: bareCodex)).codexNeedsSetup, "an older CLI: the codex object")
+    }
+
     /// The install help reads each other agent's summary and notice from
     /// `agents[]`, not the older `codex` object.
     func testRepairHelpReadsTheAgentsRows() throws {
