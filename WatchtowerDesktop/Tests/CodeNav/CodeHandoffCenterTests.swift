@@ -585,6 +585,25 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
     }
 
+    /// A start the organization's policy refuses (#608) keeps the sheet with
+    /// the policy's refusal: the request closes only when the start produced
+    /// a session (#2850).
+    func testANewSessionThePolicyRefusesKeepsTheSheetWithTheRefusal() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let policy = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        vm.managedPolicy = { policy }
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+
+        let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
+        XCTAssertEqual(handoff.errors[project.id], ConnectionTest.policyRefusal(provider: "codex", policy: policy))
+        XCTAssertNotNil(handoff.errors[project.id])
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
     /// A session waiting on a permission prompt is never sent a Return —
     /// it would answer the prompt.
     func testASessionWaitingForApprovalIsRefused() async throws {

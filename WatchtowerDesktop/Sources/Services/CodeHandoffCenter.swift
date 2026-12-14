@@ -170,19 +170,23 @@ final class CodeHandoffCenter {
             finish(request)
             await vm.open(session, placement: .beside(.files))
         case let .newSession(agent):
-            // An agent no registry row has (an unknown configured default)
-            // is refused by name before the request closes: the sheet stays
-            // with the refusal, never closed as sent (spec P1).
-            guard agent.isKnown else {
-                errors[workbenchID] = AgentChoicePresentation.unknownDefaultAgentRefusal(agent)
+            // The request closes only when the start produced a session: a
+            // refused start (an agent no registry row has, spec P1; one the
+            // organization's policy forbids, #608) keeps the sheet with the
+            // start's reported refusal, never closed as sent.
+            let started = await vm.startNewSession(
+                project: request.project, title: TerminalSessionNaming.provisional(now: now()),
+                prompt: request.text, placement: .beside(.files), agent: agent,
+                // The folder of the FILES root the question was asked in.
+                folder: vm.startFolder(.filesRoot(vm.activeCodeRoot(project: request.project)),
+                                       bench: vm.benchFolders[request.project.id]))
+            guard started != nil else {
+                if requests[workbenchID]?.id == request.id {
+                    errors[workbenchID] = vm.sessionActionErrors[request.project.id] ?? "The session did not start."
+                }
                 return false
             }
             finish(request)
-            await vm.startNewSession(project: request.project, title: TerminalSessionNaming.provisional(now: now()),
-                                     prompt: request.text, placement: .beside(.files), agent: agent,
-                                     // The folder of the FILES root the question was asked in.
-                                     folder: vm.startFolder(.filesRoot(vm.activeCodeRoot(project: request.project)),
-                                                            bench: vm.benchFolders[request.project.id]))
         }
         return true
     }
