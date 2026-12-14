@@ -300,11 +300,35 @@ Interfaces:
   included (today it returns early when `!db.keyed`); `pragmaConnector.Connect` applies the cache pragma
   only to a connection `headerConnector` opened **keyed** (the conn it returns carries `keyed bool`,
   read through a small `keyedConn` interface); a plaintext connection runs no cache pragma, exactly as
-  today (Stage 2's "plaintext keeps today's sizes" holds). `(*DB).Keyed()` becomes "the last
-  connection opened keyed or the handle opened keyed". The first keyed connection of a handle that
-  opened plaintext logs, once per handle (`sync.Once` on the connector), through `slog` (the logger
-  every process already routes): "The database is encrypted now; new connections use its key and the
-  encrypted cache size." with the path and the budget.
+  today (Stage 2's "plaintext keeps today's sizes" holds). The cache decision is made **per
+  connection** from that connection's own `keyed` flag, never from `(*DB).Keyed()`.
+- **`(*DB).Keyed()` becomes a monotonic latch (plan review of ask #1288):** "the handle opened its
+  file keyed, or one of its connections has opened keyed since; once true it stays true". The field
+  `db.keyed bool` becomes an `atomic.Bool` on the connector (set at open by `pingKeyed` /
+  `openExistingWith` as today, and by `headerConnector` on the first keyed `Connect`; never cleared),
+  because it is now written from connection goroutines. Its first false→true flip by a `Connect`
+  (`CompareAndSwap`) is what logs, once per handle, through `slog` (the logger every process already
+  routes): "The database is encrypted now; new connections use its key and the encrypted cache size."
+  with the path and the budget. It never depends on which connection opened last.
+- **Every user of the flag today** (`rg -n '\.Keyed\(\)'` and the `keyed` field, on base `21f829e73`),
+  and why the latch is safe for each:
+  - `internal/db/cache.go` `SetCacheBudget` — reads `db.keyed` to skip a plaintext handle. Task 2
+    removes that early return (the budget is recorded on every handle; the pragma is chosen per
+    connection), so the cache no longer reads the flag at all: nothing can depend on connection order.
+  - `internal/db/keying.go` `pingKeyed` and `internal/db/db.go` `openExistingWith` — they **set** the
+    flag at open; unchanged except that they set the latch.
+  - `internal/sqlcipher/cmd/interop/main.go` (the Go↔Swift interop helper) — reports `keyed` right
+    after `db.Open` and closes the handle; a fresh handle, so the latch equals today's answer.
+  - Tests only, asserting right after an open: `cmd/sync_key_test.go`, `cmd/db_key_recovery_test.go`,
+    `cmd/sync_cache_test.go`, `cmd/key_openers_test.go`, `cmd/keystore_test_helpers_test.go`,
+    `internal/db/keying_test.go`, `internal/db/keying_workspace_test.go`, `internal/db/cache_test.go`
+    — same answer as today on a fresh handle.
+  - The only case where the latch and the file disagree is a handle whose file Stage 3's restore
+    (Task 4b) turns plaintext again: `Keyed()` stays true while new connections open plaintext. No
+    production code decides anything from `Keyed()` after open, and the cache pragma follows the
+    connection, so the stale `true` is harmless; the doc comment says so.
+  - `db.Keyed()` the **`SidecarOption`** (`internal/agentlogdb/db.go`) is a different symbol (it asks
+    `OpenSidecar` to key the file) and does not change.
 - `:memory:` and the test clones are untouched.
 
 Tests:
@@ -327,6 +351,13 @@ Tests:
   (`-2000`); a `CacheDaemon` handle gets the size-based budget.
 - `TestCacheBudget_PlaintextConnectionsUnchanged`: on a plaintext handle no connection runs a cache
   pragma (a counting seam), the existing `cache_test.go` expectations unchanged.
+- `TestKeyed_LatchIsMonotonic`: a plaintext-opened handle reads `Keyed() == false`; the file is
+  encrypted underneath and a new connection opens keyed → `true`; the file is swapped back to plaintext
+  (a restore) and another connection opens plaintext → still `true`; a handle opened keyed is `true`
+  from the start. Run with `-race` (the latch is written from `Connect`).
+- `TestSetCacheBudget_DoesNotReadKeyed`: the budget set on a plaintext handle is recorded and the next
+  keyed connection gets it whatever the order of keyed and plaintext connections before it (a seam
+  alternates the file's state between connections).
 - `TestHeaderConnector_LogsOncePerHandleWhenEncrypted`: a captured `slog` handler; two new keyed
   connections of one plaintext-opened handle → exactly one line, naming the path; a handle opened
   keyed → no line.
@@ -334,7 +365,8 @@ Tests:
   pass unchanged.
 
 Commands: `go test ./internal/db -run 'Keyed|Keying|Header|OffDarwin|OpenExisting|OpenSidecar|Cache'`, then
-`go test ./internal/db`, `make lint-diff`.
+`go test ./internal/db`, `go test ./cmd -run 'Key|Cache'` (the `cmd` tests that assert `Keyed()`), once
+`go test -race ./internal/db -run 'Keyed|Header|Cache'`, `make lint-diff`.
 Contracts: every opener; Task 4's "process that opened before the swap" test relies on it.
 
 ## Task 3: the atomic swap and the crash-state reader

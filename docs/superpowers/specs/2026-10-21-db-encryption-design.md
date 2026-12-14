@@ -671,6 +671,9 @@ data.
   of scanning the encrypted file with the 2 MiB default. The first keyed connection of a handle that
   opened plaintext logs one line through the process's existing logger, once per handle: "The database
   is encrypted now; new connections use its key and the encrypted cache size."
+  Whether a handle is keyed (`(*DB).Keyed()`) is a latch: true once the handle opened its file keyed or
+  any of its connections has since, and never false again; nothing chooses a mode or a cache from it
+  after the open (plan review of ask #1288).
 - **Hooks** during the exclusive window wait and fail open (accepted, as in compaction). One that
   opened the file before the swap and waited meets the retired file (step 6) and fails open the same
   way.
