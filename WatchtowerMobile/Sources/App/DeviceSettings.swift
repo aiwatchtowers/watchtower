@@ -337,6 +337,14 @@ final class DeviceSettings {
         defaults.set(false, forKey: keys.lastSentNotificationsOff)
     }
 
+    /// A route move: a relay route's save only queued its record, and that queue stays behind in the old route's own
+    /// store, so the stamps of the last write may name a record the Mac never got. They are forgotten: the new
+    /// route's session writes the permission it owes at once and the rest at the next return to the foreground.
+    func forgetTheLastWrite() {
+        defaults.removeObject(forKey: keys.lastDeviceWrite)
+        defaults.removeObject(forKey: keys.lastSentNotificationsOff)
+    }
+
     /// Queues a `device` record write behind the others, for a choice that is the phone's own, and waits for it:
     /// a failure is logged and clears the last write's stamp, so the next return to the foreground sends it. Returns
     /// whether a write ran (a link is there to write to). With `onlyIfOwed`, the write is skipped when, its turn

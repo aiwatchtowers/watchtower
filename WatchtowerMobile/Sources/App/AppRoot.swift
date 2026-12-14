@@ -1454,6 +1454,8 @@ extension AppRoot: TransportFollowerHost {
         do {
             guard let fresh = try registry.row(hubID), fresh.state == .linked, env.session(hubID) === old else { return }
             old.closeDatabases()
+            // The old route's queue may still hold the last device record: the new route writes it again.
+            old.deviceSettings.forgetTheLastWrite()
             let session = try AppEnvironment.makeSession(for: fresh, factory: factory, identity: identity)
             wire(session)
             env.add(session)

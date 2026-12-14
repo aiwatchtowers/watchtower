@@ -408,6 +408,34 @@ final class AlertSubscriptionTests: XCTestCase {
         XCTAssertNotEqual(written.last?.updatedAt, sent.last?.updatedAt, "written again")
     }
 
+    /// A relay route's save only queues; a move to iCloud before that queue went out leaves it in the relay's store.
+    /// The new route writes the permission again instead of trusting the stamp of a record the Mac never got.
+    func testAMoveOffTheRelayWritesThePermissionAgain() async throws {
+        clearsSharedPermission()
+        let bed = try await Bed.make(self, on: .relay)
+        let env = bed.root.env
+        addTeardownBlock { @MainActor in
+            for session in env.sessions.values { session.deviceSettings.workAlerts = true }
+        }
+        await env.waitForBoot()
+        let first = try await bed.orderedSession()
+        // The record stays queued: no send after the write.
+        first.deviceSettings.sendAfterWrite = nil
+        await env.noteNotificationPermission(.denied)
+        XCTAssertFalse(first.deviceSettings.notificationWriteOwed, "stamped as sent")
+        let before = try await deviceRecords(bed)
+        XCTAssertTrue(before.allSatisfy { $0.notificationsOff != true }, "nothing on iCloud yet")
+
+        try await bed.writeSwitch(target: .cloudKit, epoch: 2, on: .relay)
+        let back = try await bed.fetchAndFollow(first)
+        XCTAssertEqual(back.route, .cloudKit(.private))
+
+        try await poll({ !back.deviceSettings.notificationWriteOwed }, "the new route wrote the permission")
+        _ = await back.deviceSettings.saveNotificationChange() // the queue's tail: the write above has landed
+        let written = try await deviceRecords(bed)
+        XCTAssertEqual(written.last?.notificationsOff, true)
+    }
+
     /// The dark ship: with an empty origin the switch writes no record and the record is today's, byte for byte.
     func testAnEmptyOriginWritesNoWorkAlertsOff() async throws {
         let bed = try await alertsBed(relayOff: true)
