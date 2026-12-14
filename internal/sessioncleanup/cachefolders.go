@@ -174,7 +174,8 @@ func cacheKindProven(dir, name string) (CacheKind, bool) {
 
 // CacheSet is the cache folders of a workbench, resolved (spec §3.2): every
 // kind of cacheKinds and the silent built-ins, less the kinds switched off,
-// plus the paths added. The zero value is the default set: every kind on,
+// plus the paths added (but for one whose last element is a kind switched
+// off: the off wins, isAdded). The zero value is the default set: every kind on,
 // nothing added — a workbench with no settings row.
 type CacheSet struct {
 	off   map[string]bool // kind names switched off
@@ -222,8 +223,12 @@ func cacheSetOf(settings ...db.WorktreeCleanupSettings) CacheSet {
 func (cs CacheSet) kindOn(name string) bool { return !cs.off[name] }
 
 // isAdded: rel (from the worktree root, with `/`) is an added path, matched
-// exactly.
-func (cs CacheSet) isAdded(rel string) bool { return slices.Contains(cs.added, rel) }
+// exactly, whose last element is no kind the set switches off (spec §3: the
+// owner's off wins over any added row; the name matches exactly, as
+// kindOn's does). Such a folder is work, like any folder of an off kind.
+func (cs CacheSet) isAdded(rel string) bool {
+	return slices.Contains(cs.added, rel) && cs.kindOn(path.Base(rel))
+}
 
 // Refusal codes of an added cache folder (spec §8.1).
 const (

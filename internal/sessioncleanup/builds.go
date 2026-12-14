@@ -210,7 +210,9 @@ func (a *applier) pruneBuilds(ctx context.Context) {
 // repository or checkout lives in outside the tool's own clones
 // (holdsForeignGit), re-checks the worktree on fresh facts (mayPrune)
 // right before deleting each of the rest, keeps any folder a
-// listed worktree lives in (worktreeInside), and deletes the rest; any
+// listed worktree lives in (worktreeInside) or in which holdsForeignGit,
+// run again right before its delete, now finds a repository or a
+// protected name, and deletes the rest; any
 // doubt leaves them. The walks come first, so the re-check is as close to
 // the removal as it can be, and a worktree with no build costs no
 // re-check. A root the request names in BuildsChecked (an earlier
@@ -249,6 +251,19 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 		return
 	}
 	for _, f := range found {
+		// The scan again, on the folder as it is now: deleting the ones
+		// before may have taken long enough for a repository or a
+		// protected file (an .env, a ledger) to appear in it. It comes
+		// before mayPrune, so the walk's time does not widen the window
+		// between the fresh facts and the delete.
+		switch foreign, err := holdsForeignGit(ctx, f, nestedScanBudget); {
+		case err != nil:
+			doubt = true // unreadable or over budget: kept, quietly
+			continue
+		case foreign != "":
+			it.BuildsKept = append(it.BuildsKept, f.path)
+			continue
+		}
 		// Fresh facts right before each folder: deleting the one before
 		// may have taken long enough for a process, a session or a
 		// worktree to appear.
