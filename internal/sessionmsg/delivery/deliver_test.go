@@ -35,6 +35,9 @@ type fakePort struct {
 	prompt   func(ctx context.Context) (holds, known bool, err error)
 	onRuns   func()
 	onDel    func()
+	onPaste  func() // before Check: what happens while the text is pasted
+
+	checks []handlers.CheckAnswer
 
 	delivered   []handlers.DeliverRequest
 	liveCalls   []int64
@@ -77,8 +80,14 @@ func (p *fakePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, er
 }
 
 func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers.DeliverResult, error) {
+	if p.onPaste != nil {
+		p.onPaste()
+	}
 	if r.Check != nil {
-		r.Check(ctx)
+		a := r.Check(ctx)
+		p.mu.Lock()
+		p.checks = append(p.checks, a)
+		p.mu.Unlock()
 	}
 	if p.onDel != nil {
 		p.onDel()

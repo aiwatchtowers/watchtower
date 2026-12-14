@@ -704,12 +704,14 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 // cardResultKeys are the result_json keys the approval card shows (the
 // outcome link, "Task #N created", "Board X connected", the Confluence
 // version, the warning, and a built-in call's Allow always outcome — rule
-// saved or rule_error, #2595); nothing else leaves the Mac.
-var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error"}
+// saved or rule_error, #2595, and the text a Watchman goal chat write
+// replaced, previous, #2986); nothing else leaves the Mac.
+var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// clipped to maxResultValueBytes (a longer url is dropped, never cut); nil
-// when none is present or resultJSON is not an object.
+// (an object or a list as its JSON) clipped to maxResultValueBytes (a longer
+// url is dropped, never cut); nil when none is present or resultJSON is not
+// an object.
 func cardResult(resultJSON string) map[string]string {
 	if resultJSON == "" {
 		return nil
@@ -730,6 +732,12 @@ func cardResult(resultJSON string) map[string]string {
 			v = x.String()
 		case bool:
 			v = strconv.FormatBool(x)
+		case map[string]any, []any:
+			b, err := json.Marshal(x)
+			if err != nil {
+				continue
+			}
+			v = string(b)
 		default:
 			continue
 		}

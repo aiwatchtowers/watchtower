@@ -158,3 +158,13 @@ func TestChatengine_FeedActionCarriesTheRuleOutcome(t *testing.T) {
 	a = feedActionOf(t, 1, "", `{"rule":"saved"}`, `{}`)
 	assert.Equal(t, map[string]string{"rule": "saved"}, a.Result)
 }
+
+// TestChatengine_FeedActionCarriesWhatWasReplaced: a Watchman goal chat
+// write's card on the phone shows what it overwrote (#2986) — the
+// instruction as text, the goal and its criteria as their JSON.
+func TestChatengine_FeedActionCarriesWhatWasReplaced(t *testing.T) {
+	a := feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"keep the tests green"}`, `{}`)
+	assert.Equal(t, map[string]string{"previous": "keep the tests green"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"revision":2,"previous":{"goal":"Ship billing","criteria":["tests pass"]}}`, `{}`)
+	assert.Equal(t, map[string]string{"target_id": "3", "previous": `{"criteria":["tests pass"],"goal":"Ship billing"}`}, a.Result)
+}

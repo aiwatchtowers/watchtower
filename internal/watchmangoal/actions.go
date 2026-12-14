@@ -38,7 +38,12 @@ type ChatDeps struct {
 	// workbench wb (sessionmsg.SendOwnerLine with the process's live check,
 	// then the deliverer's wake): the queued message's id, or the refusal,
 	// which writes nothing. nil: this process cannot type to sessions.
-	SendLine func(ctx context.Context, d *db.DB, wb, session int64, text string) (messageID int64, err error)
+	// The row names goal, the chat's target: the deliverer types it only
+	// while the session is still handed to Watchman on that goal.
+	SendLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (messageID int64, err error)
+	// CheckText refuses a line that asks the session for a hard limit's act
+	// (the console's message_session check), when it is proposed. nil: none.
+	CheckText func(text string) error
 	// ApplyLock is the conversation's apply lock (Tool.ApplyLock), held from
 	// a row's claim to its outcome, so the chat's writes run one after
 	// another and a settle never fails a write still running. nil: none.
@@ -87,7 +92,7 @@ type agentLineInput struct {
 // text it replaced; a line is its own session_messages row, queued after the
 // rows before it.
 func ChatTools(deps ChatDeps) []*tools.Tool {
-	all := []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deps.SendLine)}
+	all := []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deps.SendLine, deps.CheckText)}
 	for _, t := range all {
 		t.ApplyLock = deps.ApplyLock
 	}
@@ -192,10 +197,16 @@ func instructionWithin(in instructionSetInput, s chatScope) error {
 	return nil
 }
 
-func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session int64, text string) (int64, error)) *tools.Tool {
+func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (int64, error),
+	checkText func(string) error) *tools.Tool {
 	return chatTool(agentLineName, "Type one line to the agent of one of this chat's sessions, as the owner's words. "+
 		"It is queued and typed when the session can take a line.",
-		checkLine,
+		func(in *agentLineInput) error {
+			if err := checkLine(in); err != nil || checkText == nil {
+				return err
+			}
+			return checkText(in.Text)
+		},
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
 		func(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) (any, error) {
 			if send == nil {
@@ -213,7 +224,7 @@ func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session int64, t
 			if err := s.hasSession(in.SessionID); err != nil {
 				return nil, err
 			}
-			id, err := send(ctx, d, call.Binding.WorkbenchID, in.SessionID, in.Text)
+			id, err := send(ctx, d, call.Binding.WorkbenchID, in.SessionID, s.target, in.Text)
 			if err != nil {
 				return nil, fmt.Errorf("%w: nothing was queued", err)
 			}

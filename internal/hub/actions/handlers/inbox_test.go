@@ -490,7 +490,7 @@ func newWatchmanCards(t *testing.T) *watchmanCards {
 	w.env = newInboxEnv(t, func(d *db.DB, r *tower.Registry) {
 		w.reg = tools.New(d)
 		for _, tool := range watchmangoal.ChatTools(watchmangoal.ChatDeps{
-			SendLine: func(_ context.Context, _ *db.DB, _, _ int64, line string) (int64, error) {
+			SendLine: func(_ context.Context, _ *db.DB, _, _, _ int64, line string) (int64, error) {
 				w.typed = append(w.typed, line)
 				return int64(len(w.typed)), nil
 			},

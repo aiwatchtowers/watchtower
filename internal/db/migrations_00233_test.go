@@ -71,7 +71,23 @@ func TestMigration00233_SeedsNineAndDownKeepsOwnerAsk(t *testing.T) {
 		"watchman_goal_set": "execute", "watchman_instruction_set": "execute", "watchman_agent_line": "execute",
 	}, trust())
 
+	cols := func() map[string]bool {
+		rows, err := raw.Query(`SELECT name FROM pragma_table_info('session_messages')`)
+		require.NoError(t, err)
+		defer rows.Close()
+		got := map[string]bool{}
+		for rows.Next() {
+			var name string
+			require.NoError(t, rows.Scan(&name))
+			got[name] = true
+		}
+		require.NoError(t, rows.Err())
+		return got
+	}
+	assert.True(t, cols()["goal_target_id"] && cols()["goal_armed"], "a goal chat's row names its goal")
+
 	tcExec(t, raw, `UPDATE tool_trust SET trust = 'ask' WHERE tool = 'watchman_goal_set' AND surface = 'watchman'`)
 	require.NoError(t, gooseDown(raw, "migrations"))
 	assert.Equal(t, map[string]string{"watchman_goal_set": "ask"}, trust(), "Down keeps the owner's ask")
+	assert.False(t, cols()["goal_target_id"] || cols()["goal_armed"], "Down drops the goal columns")
 }

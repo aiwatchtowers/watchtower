@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -282,6 +284,14 @@ func TestWatchmanTurn_AgentLineExecutesOnMacTurn(t *testing.T) {
 	b := fx.watchmanBinding(t, target, "t1")
 	unlock()
 	args := json.RawMessage(`{"session_id":` + strconv.FormatInt(session, 10) + `,"text":"run the billing tests","reason":"asked"}`)
+	// The machine's own session host and data root stay out of sight: a
+	// socket nothing listens on (short: a unix path has ~104 bytes), a
+	// temporary home.
+	sockDir, err := os.MkdirTemp("", "wtsock")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(sockDir, "h.sock"))
+	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 
 	rc, err := buildToolRegistry(cfg, fx.d).Propose(context.Background(), "watchman_agent_line", args, b)

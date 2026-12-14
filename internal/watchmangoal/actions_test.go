@@ -50,7 +50,7 @@ func newActingChatEnv(t *testing.T) *chatEnv {
 	e.session = newSession(t, e.d, e.wb, "claude", e.target)
 	arm(t, e.d, e.session, "cli")
 	e.reg = tools.New(e.d)
-	for _, tool := range ChatTools(ChatDeps{SendLine: func(_ context.Context, _ *db.DB, wb, session int64, line string) (int64, error) {
+	for _, tool := range ChatTools(ChatDeps{SendLine: func(_ context.Context, _ *db.DB, wb, session, _ int64, line string) (int64, error) {
 		if wb != e.wb {
 			return 0, fmt.Errorf("sent on workbench %d, want %d", wb, e.wb)
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -87,6 +88,10 @@ func TestGoalScope_MessageSession(t *testing.T) {
 	rc, err = fx.call("message_session", map[string]any{"session_id": fx.out, "text": "hello"})
 	appliedOn(t, rc, err, "the console")
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, fx.out))
+	// The goal chat's row names its goal, the tree scope (re-checked when
+	// typed); the console's names none.
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id = ? AND goal_armed = 0`, fx.in, fx.goal))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id IS NULL`, fx.out))
 }
 
 // TestGoalScope_StopSession: the goal chat stops only its tree's sessions.
@@ -128,10 +133,13 @@ func TestGoalScope_AnswerAsk(t *testing.T) {
 	fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": noSession, "answer": answer},
 		fmt.Sprintf("ask #%d is not from this goal's sessions", noSession))
 	assert.Zero(t, fx.fake.answers)
+	fx.fake.delivery = askanswer.DeliveryHeld // the line goes through the queue
 	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": inAsk, "answer": answer})
 	appliedOn(t, rc, err, "in the tree")
 	rc, err = fx.call("answer_ask", map[string]any{"ask_id": outAsk, "answer": answer})
 	appliedOn(t, rc, err, "the console")
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id = ? AND goal_armed = 0`, fx.in, fx.goal))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id IS NULL`, fx.out))
 }
 
 // TestGoalScope_StartProjectSession: the goal chat starts sessions only on a

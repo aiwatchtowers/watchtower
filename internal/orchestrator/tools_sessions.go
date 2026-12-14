@@ -392,7 +392,7 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 			return goalSessionIn(ctx, d, b, a.SessionID)
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
-			id, err := queueLine(ctx, d, deps, call.Binding.WorkbenchID, a.SessionID, a.Text)
+			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text)
 			if err != nil {
 				return nil, err
 			}
@@ -402,15 +402,17 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 
 // queueLine queues text for session to (sessionmsg, from the chat) and
 // wakes the deliverer. A refusal reads as its sentence.
-func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string) (int64, error) {
-	return queueWith(ctx, d, deps, wb, to, text, sessionmsg.SendFromOwnerChat)
+func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, to int64, text string) (int64, error) {
+	// On a goal chat the row names the goal: typed only while the session
+	// is still in its tree (the scope the tool checked).
+	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID}, sessionmsg.SendFromOwnerChat)
 }
 
 // queueWith is queueLine through send (SendFromOwnerChat, or SendOwnerLine
 // for the goal chat's owner line).
-func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string,
-	send func(context.Context, *db.DB, sessionmsg.LiveFunc, int64, int64, string) (int64, string, error)) (int64, error) {
-	id, _, err := send(ctx, d, deps.liveFunc(), wb, to, text)
+func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string, goal sessionmsg.Goal,
+	send func(context.Context, *db.DB, sessionmsg.LiveFunc, int64, int64, string, sessionmsg.Goal) (int64, string, error)) (int64, error) {
+	id, _, err := send(ctx, d, deps.liveFunc(), wb, to, text, goal)
 	var refusal *workbenchfolders.Refusal
 	if errors.As(err, &refusal) {
 		return 0, errors.New(refusal.Detail)
@@ -581,7 +583,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	// To the session the row named at the write, not the one read before:
 	// a stall restart may have carried the ask to its replacement.
 	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
-		id, err := queueLine(ctx, d, deps, wb, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
+		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
 		if err != nil {
 			out.Line += fmt.Sprintf("; the line for #%d was not queued: %v", to, err)
 			return out, nil

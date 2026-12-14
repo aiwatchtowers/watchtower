@@ -25,6 +25,13 @@ type SessionMessage struct {
 	// PromptClearedAt is, on a typed_not_submitted row, when the text left
 	// the receiver's prompt; NULL while it may still sit there.
 	PromptClearedAt sql.NullString
+	// GoalTargetID ties a row a Watchman goal chat queued to its goal
+	// (00233): the deliverer types it only while the receiver is still the
+	// goal's (SessionInGoalScope); NULL for every other sender.
+	GoalTargetID sql.NullInt64
+	// GoalArmed: the goal's scope is its handed-over sessions
+	// (watchman_agent_line), not its whole session tree.
+	GoalArmed bool
 }
 
 // ErrSessionMessageNotPending is a settle or requeue of a message that is
@@ -43,7 +50,7 @@ const (
 )
 
 const sessionMessageCols = `id, workbench_id, from_session_id, to_session_id, kind, text, created_at, state, reason,
-	delivered_at, prompt_cleared_at`
+	delivered_at, prompt_cleared_at, goal_target_id, goal_armed`
 
 // InsertSessionMessage queues m (its State, Reason and stamps are ignored;
 // an empty CreatedAt takes the default) and returns its id.
@@ -53,8 +60,8 @@ func (db *DB) InsertSessionMessage(ctx context.Context, m SessionMessage) (int64
 		createdAt = m.CreatedAt
 	}
 	res, err := db.ExecContext(ctx, `INSERT INTO session_messages (workbench_id, from_session_id, to_session_id, kind, text,
-		created_at) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))`,
-		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt)
+		created_at, goal_target_id, goal_armed) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')), ?, ?)`,
+		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt, m.GoalTargetID, m.GoalArmed)
 	if err != nil {
 		return 0, fmt.Errorf("queueing a session message: %w", err)
 	}
@@ -157,7 +164,7 @@ func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args 
 	for rows.Next() {
 		var m SessionMessage
 		if err := rows.Scan(&m.ID, &m.WorkbenchID, &m.FromSessionID, &m.ToSessionID, &m.Kind, &m.Text, &m.CreatedAt,
-			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt); err != nil {
+			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt, &m.GoalTargetID, &m.GoalArmed); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		out = append(out, m)
@@ -186,4 +193,25 @@ func (db *DB) ClearPromptFlag(ctx context.Context, id int64, at time.Time) error
 		return fmt.Errorf("clearing the prompt flag of session message %d: %w", id, err)
 	}
 	return nil
+}
+
+// SessionInGoalScope reports whether session is still goal target's, as a
+// goal chat's queued row needs it to be typed: handed to Watchman on the
+// goal (armed: WatchmanGoalSessionsTx, watchman_agent_line's scope) or in
+// the goal's session tree (InGoalSessionTreeTx, the session tools' scope).
+// A deleted target or session is not.
+func (db *DB) SessionInGoalScope(ctx context.Context, target, session int64, armed bool) (bool, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("checking session %d against goal %d: %w", session, target, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if !armed {
+		return InGoalSessionTreeTx(tx, target, session)
+	}
+	sessions, err := WatchmanGoalSessionsTx(tx, target)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(sessions, func(s WatchmanGoalSession) bool { return s.ID == session }), nil
 }
