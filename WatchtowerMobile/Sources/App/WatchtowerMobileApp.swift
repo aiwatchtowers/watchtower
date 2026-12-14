@@ -353,11 +353,18 @@ struct WatchtowerMobileApp: App {
         }
     }
 
-    @State private var boot = Boot.make()
+    @State private var boot: Boot
     /// The demo tour over a live root (#174): Welcome's Try the Demo starts
     /// it, Exit Demo ends it.
     @State private var demoTour = DemoTour()
     @Environment(\.scenePhase) private var scenePhase
+
+    /// The connector-call names go in first: the boot below may already
+    /// decode inbox or chat records (`ConnectorToolNamesBootstrap`).
+    init() {
+        ConnectorToolNamesBootstrap.run()
+        _boot = State(initialValue: Boot.make())
+    }
 
     var body: some Scene {
         WindowGroup {
