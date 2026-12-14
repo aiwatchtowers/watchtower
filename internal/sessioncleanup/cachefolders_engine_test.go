@@ -598,6 +598,26 @@ func TestWorkbenchDiskUsage_CountsWorktreesCachesAndIdle(t *testing.T) {
 	}
 }
 
+// TestWorkbenchDiskUsage_CachesNeverWeighMoreThanTheWorktree: each size
+// dedups hard links within its own folder only; the worktree's caches are
+// clamped to its total (final review).
+func TestWorkbenchDiskUsage_CachesNeverWeighMoreThanTheWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("target/\n", "Cargo.toml", "x\n", "svc/Cargo.toml", "x\n")
+	writeFile(t, filepath.Join(root, "target", "a.bin"), "bin\n")
+	writeFile(t, filepath.Join(root, "svc", "target", "a.bin"), "bin\n")
+	d := f.deps()
+	d.Sizer = fixedSizer{} // 42 for each cache and 42 for the worktree
+	u, err := WorkbenchDiskUsage(context.Background(), d, []string{f.repo}, db.WorktreeCleanupSettings{}, DiskUsageBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u != (DiskUsage{Worktrees: 1, CacheBytes: 42, TotalBytes: 42}) {
+		t.Fatalf("usage %+v", u)
+	}
+}
+
 // Fix round 1.
 
 // TestProj18_KindWithoutItsMarkerSurvivesThePrune: at prune time too, a
@@ -901,5 +921,58 @@ func TestProj18_GitDirectlyInAManagedFolderKeepsTheFind(t *testing.T) {
 	it = findItem(t, g.plan(Request{}), "worktree:"+done)
 	if it.Action != ActionKeep {
 		t.Fatalf("W10 removes the worktree: %+v", it)
+	}
+}
+
+// Final review fixes.
+
+// TestProj18_AddedPathOfASwitchedOffKindIsWork (spec §3): an added path
+// whose last element is a kind the set switches off is no cache — the
+// owner's off wins over the added row. W10 keeps the worktree for it, and
+// the prune leaves the folder; with no off row the same added path is a
+// cache.
+func TestProj18_AddedPathOfASwitchedOffKindIsWork(t *testing.T) {
+	t.Parallel()
+	added := addedRow("crate/target")
+	f := newFixture(t)
+	f.store.cleanupRows = []db.CacheFolderRow{added}
+	root := f.doneWith("target/\n")
+	writeFile(t, filepath.Join(root, "crate", "target", "a.bin"), "bin\n")
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionRemove, "")
+	f.store.cleanupRows = []db.CacheFolderRow{added, offRow("target")}
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+
+	g := newFixture(t)
+	g.store.cleanupRows = []db.CacheFolderRow{added, offRow("target")}
+	kept := g.keptWith("target/\n")
+	bin := filepath.Join(kept, "crate", "target", "a.bin")
+	writeFile(t, bin, "bin\n")
+	wantStays(t, g.pruned(kept, Request{}), bin)
+}
+
+// TestProj18_ProtectedFileAppearingBeforeThePruneKeepsTheFolder: a
+// protected file that appears in a found folder after the first scan (here
+// while git lists the folder before it) keeps that folder: the scan runs
+// again right before each folder's delete.
+func TestProj18_ProtectedFileAppearingBeforeThePruneKeepsTheFolder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.store.cleanupRows = []db.CacheFolderRow{addedRow("aa"), addedRow("bb")}
+	root := f.keptWith("aa/\nbb/\n")
+	first, second := filepath.Join(root, "aa"), filepath.Join(root, "bb") // aa is walked first
+	writeFile(t, filepath.Join(first, "a.o"), "o\n")
+	writeFile(t, filepath.Join(second, "b.o"), "o\n")
+	env := filepath.Join(second, ".env")
+	g := &flipOnGit{match: lsFilesOfABuild, flip: func() { writeFile(t, env, "SECRET=1\n") }}
+	f.git = g
+	it := f.pruned(root, Request{})
+	if !g.done {
+		t.Fatal("no build reached ls-files")
+	}
+	if !slices.Equal(it.BuildsRemoved, []string{first}) || !slices.Equal(it.BuildsKept, []string{second}) {
+		t.Fatalf("removed %v, kept %v (error %q)", it.BuildsRemoved, it.BuildsKept, it.BuildError)
+	}
+	if !exists(env) {
+		t.Fatal("the .env went")
 	}
 }
