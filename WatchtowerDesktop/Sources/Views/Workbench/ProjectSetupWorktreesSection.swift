@@ -132,7 +132,9 @@ struct ProjectSetupWorktreesSection: View {
     private func add() {
         let text = draft.trimmingCharacters(in: .whitespaces)
         guard !busy, !text.isEmpty else { return }
-        write(.add(text)) { draft = "" }
+        write(.add(text)) {
+            if draft.trimmingCharacters(in: .whitespaces) == text { draft = "" }
+        }
     }
 
     /// One write; the screen waits for the answer. `applied` runs only when

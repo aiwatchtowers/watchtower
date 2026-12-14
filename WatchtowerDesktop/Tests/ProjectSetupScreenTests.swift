@@ -21,7 +21,7 @@ final class ProjectSetupScreenTests: XCTestCase {
     }
 
     override func tearDown() {
-        TestDatabase.cleanup(path: path)
+        if let path { TestDatabase.cleanup(path: path) }
         super.tearDown()
     }
 
@@ -139,7 +139,10 @@ final class ProjectSetupScreenTests: XCTestCase {
     }
 
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
+        private let worktrees = WorktreeShotAnswers()
+
         func run(args: [String]) async throws -> Data {
+            if args.starts(with: ["workbench", "worktree-cleanup"]) { return try await worktrees.answer(args) }
             if args.first == "instructions" {
                 return Data("""
                     {"ok":true,"limit":1000,"global":{"session":"","procedure":""},\

@@ -20,7 +20,7 @@ final class WorktreeCleanupSettingsTests: XCTestCase {
     }
 
     override func tearDown() {
-        TestDatabase.cleanup(path: path)
+        if let path { TestDatabase.cleanup(path: path) }
         super.tearDown()
     }
 
@@ -216,7 +216,7 @@ final class WorktreeCleanupSettingsTests: XCTestCase {
         XCTAssertNoThrow(try section(vm).inspect().find(text: try XCTUnwrap(vm.worktreeDisk[1]).line))
     }
 
-    func testDiskLineLoadsLazilyAndShowsPartial() async throws {
+    func testDiskLineLoadsLazilyAfterTheSettings() async throws {
         let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk, holdDisk: true)
         let vm = makeVM(runner)
         let load = Task { await vm.loadWorktreeCleanup(projectID: 1) }
@@ -241,6 +241,61 @@ final class WorktreeCleanupSettingsTests: XCTestCase {
         XCTAssertNil(vm.worktreeCleanupErrors[1])
     }
 
+    func testDiskLineIsADashWhenTheDiskCallFails() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        XCTAssertNotNil(vm.worktreeDisk[1])
+        runner.diskFailure = CLIRunnerError.nonZeroExit(code: 1, stderr: "boom")
+        await vm.loadWorktreeCleanup(projectID: 1)
+        XCTAssertNil(vm.worktreeDisk[1], "a failed refresh does not keep the old counts")
+        XCTAssertNoThrow(try section(vm).inspect().find(text: "—"))
+        XCTAssertNil(vm.worktreeCleanupErrors[1], "the counts are a courtesy: no error line")
+    }
+
+    func testDiskLineIsADashWhileAReloadRuns() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        XCTAssertNotNil(vm.worktreeDisk[1])
+        runner.holdNextDisk()
+        let reload = Task { await vm.loadWorktreeCleanup(projectID: 1) }
+        await runner.diskStarted.wait()
+        XCTAssertNil(vm.worktreeDisk[1], "the old counts are gone until the new ones arrive")
+        runner.releaseDisk()
+        await reload.value
+        XCTAssertEqual(vm.worktreeDisk[1]?.worktrees, 14)
+    }
+
+    // MARK: Ordering
+
+    func testAStaleLoadNeverOverwritesANewerWrite() async throws {
+        let runner = FakeWorktreeRunner(settings: Self.json(mode: "remove_merged", folders: [Self.build]), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        runner.holdNextSettingsRead()
+        let load = Task { await vm.loadWorktreeCleanup(projectID: 1) }
+        await runner.readStarted.wait()
+        runner.settings = Self.json(mode: "leave", folders: [Self.build])
+        let applied = await vm.setWorktreeCleanup(projectID: 1, change: .mode("leave"))
+        XCTAssertTrue(applied)
+        runner.releaseRead()
+        await load.value
+        XCTAssertEqual(vm.worktreeCleanup[1]?.mode, "leave", "the older read, answered after the write, is dropped")
+    }
+
+    func testALoadClearsAnOldRefusal() async throws {
+        let refusal = #"{"code":"not_ignored","message":"git does not ignore x."}"#
+        let runner = FakeWorktreeRunner(settings: Self.json(folders: [Self.build], refused: refusal), disk: Self.disk)
+        let vm = makeVM(runner)
+        await vm.loadWorktreeCleanup(projectID: 1)
+        await vm.setWorktreeCleanup(projectID: 1, change: .add("x"))
+        XCTAssertNotNil(vm.worktreeCleanupRefusals[1])
+        runner.settings = Self.json(folders: [Self.build])
+        await vm.loadWorktreeCleanup(projectID: 1)
+        XCTAssertNil(vm.worktreeCleanupRefusals[1], "an old refusal never sits under an empty field")
+    }
+
     // MARK: Clean Up…
 
     func testCleanUpButtonOpensTheCleanupScreen() async throws {
@@ -261,15 +316,47 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
     private var _failure: Error?
     private var calls: [[String]] = []
     private let disk: String
-    private let holdDisk: Bool
-    let diskStarted = Signal()
-    private let diskGate = Signal()
+    private var holdDisk: Bool
+    private var _diskFailure: Error?
+    private var holdRead = false
+    private var _diskStarted = Signal()
+    private var _diskGate = Signal()
+    private var _readStarted = Signal()
+    private var _readGate = Signal()
 
     init(settings: String, disk: String, holdDisk: Bool = false) {
         _settings = settings
         self.disk = disk
         self.holdDisk = holdDisk
     }
+
+    var diskStarted: Signal { lock.withLock { _diskStarted } }
+    var readStarted: Signal { lock.withLock { _readStarted } }
+
+    var diskFailure: Error? {
+        get { lock.withLock { _diskFailure } }
+        set { lock.withLock { _diskFailure = newValue } }
+    }
+
+    /// The next `--disk` call waits for `releaseDisk` (fresh latches).
+    func holdNextDisk() {
+        lock.withLock {
+            holdDisk = true
+            _diskStarted = Signal()
+            _diskGate = Signal()
+        }
+    }
+
+    /// The next settings read takes its answer, then waits for `releaseRead`.
+    func holdNextSettingsRead() {
+        lock.withLock {
+            holdRead = true
+            _readStarted = Signal()
+            _readGate = Signal()
+        }
+    }
+
+    func releaseRead() { lock.withLock { _readGate }.fire() }
 
     var settings: String {
         get { lock.withLock { _settings } }
@@ -282,18 +369,31 @@ private final class FakeWorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
     }
 
     func last() -> [String]? { lock.withLock { calls.last } }
-    func releaseDisk() { diskGate.fire() }
+    func releaseDisk() { lock.withLock { _diskGate }.fire() }
 
     func run(args: [String]) async throws -> Data {
         lock.withLock { calls.append(args) }
         if args.contains("--disk") {
-            diskStarted.fire()
-            if holdDisk { await diskGate.wait() }
+            let (started, gate, hold, failure) = lock.withLock { (_diskStarted, _diskGate, holdDisk, _diskFailure) }
+            started.fire()
+            if hold { await gate.wait() }
             try Task.checkCancellation()
+            if let failure { throw failure }
             return Data(disk.utf8)
         }
         if let failure { throw failure }
-        return Data(settings.utf8)
+        let answer = settings
+        let isRead = !args.contains { $0.hasPrefix("--") && $0 != "--json" }
+        let (hold, started, gate) = lock.withLock { () -> (Bool, Signal, Signal) in
+            let hold = holdRead && isRead
+            if hold { holdRead = false }
+            return (hold, _readStarted, _readGate)
+        }
+        if hold {
+            started.fire()
+            await gate.wait()
+        }
+        return Data(answer.utf8)
     }
 
     func run(args: [String], timeout: TimeInterval) async throws -> Data { try await run(args: args) }

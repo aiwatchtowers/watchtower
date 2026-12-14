@@ -23,16 +23,6 @@ enum WorktreeCleanupShotFixtures {
         .init(path: ".cache", source: "added", addedBy: "owner", addedAt: "2026-12-11T09:00:00Z")
     ]
 
-    static let sampleDisk = WorktreeDisk(
-        worktrees: 14, idle: 9, cacheBytes: 33_285_996_544, totalBytes: 50_465_865_728, partial: false)
-
-    /// What `watchtower workbench worktree-cleanup <id> [--disk] --json` answers in the
-    /// shots that draw the whole Project setup screen.
-    nonisolated static func answer(_ args: [String], workbenchID: Int64) throws -> Data {
-        if args.contains("--disk") { return try JSONEncoder().encode(sampleDisk) }
-        return try JSONEncoder().encode(WorktreeCleanupSettings(workbenchID: workbenchID, folders: sampleFolders))
-    }
-
     static let shots: [DesignShot] = [
         DesignShot(name: "project-setup-worktrees", prepare: {
             try await section(folders: sampleFolders, mode: .removeMerged)
@@ -76,11 +66,15 @@ enum WorktreeCleanupShotFixtures {
             workbenchID: pid, mode: mode.rawValue, modeIsDefault: mode == .removeMerged, folders: folders)
         let disk = WorktreeDisk(
             worktrees: 14, idle: 9, cacheBytes: 33_285_996_544, totalBytes: 50_465_865_728, partial: partial)
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: ShotRunner(settings: settings, disk: disk)),
+        let answers = WorktreeShotAnswers(
+            settings: settings, disk: disk,
+            refusedAdd: refusal.map { WorktreeRefusal(code: "check_failed", message: $0) })
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: ShotRunner(answers: answers)),
                                       defaults: defaults)
-        // What the section reads on appearing, loaded first so the shot is not a spinner.
+        // What the section reads on appearing, loaded first so the shot is not a spinner,
+        // and a refused add through the same fake CLI (the text the owner would see).
         await vm.loadWorktreeCleanup(projectID: pid)
-        vm.worktreeCleanupRefusals[pid] = refusal
+        if refusal != nil { await vm.setWorktreeCleanup(projectID: pid, change: .add(draft)) }
         return AnyView(
             VStack(alignment: .leading, spacing: Spacing.large) {
                 Text("Worktrees").font(.title3.weight(.semibold))
@@ -97,13 +91,50 @@ enum WorktreeCleanupShotFixtures {
 
 /// The CLI's pinned answers: the settings, and the disk counts for `--disk`.
 private struct ShotRunner: CLIRunnerProtocol {
-    let settings: WorktreeCleanupSettings
-    let disk: WorktreeDisk
+    let answers: WorktreeShotAnswers
 
-    func run(args: [String]) async throws -> Data {
-        args.contains("--disk") ? try JSONEncoder().encode(disk) : try JSONEncoder().encode(settings)
-    }
-
+    func run(args: [String]) async throws -> Data { try await answers.answer(args) }
     func run(args: [String], timeout: TimeInterval) async throws -> Data { try await run(args: args) }
     func run(args: [String], stdin: Data) async throws -> Data { try await run(args: args) }
+}
+
+/// What `watchtower workbench worktree-cleanup <id> [--disk] --json` answers in the shots
+/// and in the screen tests. The first settings read answers at once; a later one (the
+/// section's own `.task` on appearing) waits until its task is cancelled, so the loaded
+/// state the fixture prepared is what the snapshot draws. A write with `--add=` answers
+/// the settings with `refused` when the fixture has one.
+final class WorktreeShotAnswers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads = 0
+    private let settings: WorktreeCleanupSettings
+    private let disk: WorktreeDisk
+    private let refusedAdd: WorktreeRefusal?
+
+    init(
+        settings: WorktreeCleanupSettings = WorktreeCleanupSettings(
+            workbenchID: 1, folders: WorktreeCleanupShotFixtures.sampleFolders),
+        disk: WorktreeDisk = WorktreeDisk(
+            worktrees: 14, idle: 9, cacheBytes: 33_285_996_544, totalBytes: 50_465_865_728, partial: false),
+        refusedAdd: WorktreeRefusal? = nil
+    ) {
+        self.settings = settings
+        self.disk = disk
+        self.refusedAdd = refusedAdd
+    }
+
+    func answer(_ args: [String]) async throws -> Data {
+        if args.contains("--disk") { return try JSONEncoder().encode(disk) }
+        if let refusedAdd, args.contains { $0.hasPrefix("--add=") } {
+            return try JSONEncoder().encode(WorktreeCleanupSettings(
+                workbenchID: settings.workbenchID, mode: settings.mode, modeIsDefault: settings.modeIsDefault,
+                folders: settings.folders, detectErrors: settings.detectErrors, refused: refusedAdd))
+        }
+        let isRead = !args.contains { $0.hasPrefix("--") && $0 != "--json" }
+        let n = lock.withLock { () -> Int in
+            if isRead { reads += 1 }
+            return reads
+        }
+        if isRead, n > 1 { try await Task.sleep(for: .seconds(3600)) }
+        return try JSONEncoder().encode(settings)
+    }
 }

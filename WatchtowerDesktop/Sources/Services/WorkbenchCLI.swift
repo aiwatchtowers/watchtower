@@ -924,10 +924,6 @@ enum WorkbenchCLIError: LocalizedError, Equatable {
     }
 }
 
-/// The Workbench tab's CLI calls. Everything the Desktop does to the folder or
-/// to workbench rows it does not own goes through here — never a direct write.
-/// Folder paths travel as a single argv element (`Process` does no shell
-/// parsing), so spaces and Unicode need no quoting.
 /// One write of the Worktrees section. `mode` takes the wire value
 /// (`remove_merged`); `off` and `on` take a detected row's canonical `path`.
 enum WorktreeCleanupChange: Equatable {
@@ -949,6 +945,10 @@ enum WorktreeCleanupChange: Equatable {
     }
 }
 
+/// The Workbench tab's CLI calls. Everything the Desktop does to the folder or
+/// to workbench rows it does not own goes through here — never a direct write.
+/// Folder paths travel as a single argv element (`Process` does no shell
+/// parsing), so spaces and Unicode need no quoting.
 struct WorkbenchCLI {
     let runner: any CLIRunnerProtocol
 

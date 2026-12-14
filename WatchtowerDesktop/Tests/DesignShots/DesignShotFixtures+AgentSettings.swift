@@ -113,6 +113,7 @@ enum AgentSettingsShotFixtures {
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
         /// `workbench folder automations` per folder id.
         let automations: [Int64: String]
+        private let worktrees = WorktreeShotAnswers()
 
         init(automations: [Int64: String]) { self.automations = automations }
 
@@ -121,10 +122,7 @@ enum AgentSettingsShotFixtures {
                 let id = args.firstIndex(of: "--folder").flatMap { Int64(args[$0 + 1]) } ?? 0
                 return Data((automations[id] ?? "{}").utf8)
             }
-            if args.starts(with: ["workbench", "worktree-cleanup"]) {
-                let id = args.count > 2 ? Int64(args[2]) ?? 1 : 1
-                return try WorktreeCleanupShotFixtures.answer(args, workbenchID: id)
-            }
+            if args.starts(with: ["workbench", "worktree-cleanup"]) { return try await worktrees.answer(args) }
             if args.first == "instructions" {
                 let id = args.firstIndex(of: "--workbench").flatMap { $0 + 1 < args.count ? Int64(args[$0 + 1]) : nil } ?? 1
                 return Data(AgentSettingsShotFixtures.instructions(id).utf8)
