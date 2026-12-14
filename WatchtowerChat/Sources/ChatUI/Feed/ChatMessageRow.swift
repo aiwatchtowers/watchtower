@@ -61,8 +61,13 @@ public struct ChatMessageRow: View {
                     ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
                         ChatPartRegistry.view(for: part, context: context)
                     }
-                    if message.status == ChatMessageStatus.pending, parts.isEmpty {
-                        ProgressView().controlSize(.small)
+                    if Self.showsThinking(status: message.status, parts: parts, isTurnRunning: context.isTurnRunning,
+                                          role: message.role) {
+                        HStack(spacing: Spacing.small) {
+                            ProgressView().controlSize(.small)
+                            Text("Thinking…").foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -72,6 +77,13 @@ public struct ChatMessageRow: View {
         .frame(maxWidth: .infinity, alignment: isOwner ? .trailing : .leading)
         .onHover { hovering = $0 }
         .accessibilityIdentifier("chat.message.\(message.id)")
+    }
+
+    /// A reply with no part yet shows "Thinking…": a `pending` one always, a `partial` one (the engine's running reply)
+    /// while its turn runs; a stopped empty reply shows nothing. Never an owner's message. Pure.
+    static func showsThinking(status: String, parts: [ChatPart], isTurnRunning: Bool, role: String = "assistant") -> Bool {
+        guard role != "user", parts.isEmpty else { return false }
+        return status == ChatMessageStatus.pending || (status == ChatMessageStatus.partial && isTurnRunning)
     }
 
     /// A stable identity per part, so a part keeps its view (and its state: a pending card's unsent edits) when an

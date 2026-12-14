@@ -201,11 +201,13 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
 	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
 	// redesign "Phone Tune over the hub"): the same process, its own turn.
-	"chatstore/embedded.go:NewestEmbeddedReply": "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
-	"chatstore/embedded.go:setTitleIfEmptyTx":   "the end of a composed turn (Inbox Tune, Watchman) reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
-	"chatstore/embedded.go:EmbeddedTurnExists":  "an existence probe of a turn id in the conversation (turn_exists); no text",
-	"inboxtune/compose.go:tuneHistory":          "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
-	"inboxtune/compose.go:Folder":               "reads a Tune chat's context_type and context_id (its folder); no text",
+	"chatstore/embedded.go:NewestEmbeddedReply":          "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
+	"chatstore/embedded.go:setTitleIfEmptyTx":            "the end of a composed turn (Inbox Tune, Watchman) reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
+	"chatstore/embedded.go:EmbeddedTurnExists":           "an existence probe of a turn id in the conversation (turn_exists); no text",
+	"chatstore/embedded.go:newestOwnerAttachmentsTx":     "a Watchman Retry reads the id of its chat's newest owner row (role 'user') to resend that message's files; ids only, no text",
+	"chatstore/embedded.go:removeOrphanConversationDirs": "after a Watchman turn: an existence probe per chat files folder's id (gone chat → its folder removed); no text",
+	"inboxtune/compose.go:tuneHistory":                   "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
+	"inboxtune/compose.go:Folder":                        "reads a Tune chat's context_type and context_id (its folder); no text",
 	// The Inbox Tune chat from the phone (#2427, ask #1997): the hub's Tune
 	// kinds and its tune_feed record.
 	"hub/actions/handlers/tune.go:tuneChatFolder": "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
@@ -215,16 +217,17 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/tune_feed.go:tuneProposalsTx":     "maps a Tune chat's proposals to the reply ids of their turns for the phone's Tune sheet (display only); reads ids, no text. A Tune chat mounts no Slack connector",
 	// The phone's chat actions (iPhone chat §4.5): conversation rows the
 	// Mac's Chats panel writes too, and the attachment intake's row.
-	"chatstore/conversations.go:NewConversation":    "inserts an empty conversation row",
-	"chatstore/conversations.go:ConversationExists": "an existence count, no text",
-	"chatstore/conversations.go:Pin":                "the pinned flag",
-	"chatstore/conversations.go:Rename":             "writes the owner's title",
-	"chatstore/conversations.go:Delete":             "delete only",
-	"chatstore/conversations.go:Archive":            "the archived_at column, no text",
-	"chatstore/conversations.go:DeleteIfUntouched":  "delete only, existence checks, no text",
-	"chatstore/conversations.go:Move":               "the project column, an existence count, no text",
-	"chatstore/conversations.go:UsePreferred":       "routing columns only (Use preferred, #1822 T17), no text",
-	"chatstore/attachments.go:SaveAttachment":       "inserts an attachment row of an existing conversation, no text read",
+	"chatstore/conversations.go:NewConversation":        "inserts an empty conversation row",
+	"chatstore/conversations.go:ConversationExists":     "an existence count, no text",
+	"chatstore/conversations.go:Pin":                    "the pinned flag",
+	"chatstore/conversations.go:Rename":                 "writes the owner's title",
+	"chatstore/conversations.go:Delete":                 "delete only",
+	"chatstore/conversations.go:Archive":                "the archived_at column, no text",
+	"chatstore/conversations.go:DeleteIfUntouched":      "delete only, existence checks, no text",
+	"chatstore/conversations.go:Move":                   "the project column, an existence count, no text",
+	"chatstore/conversations.go:UsePreferred":           "routing columns only (Use preferred, #1822 T17), no text",
+	"chatstore/attachments.go:SaveAttachment":           "inserts an attachment row of an existing conversation, no text read",
+	"chatstore/conversations.go:ConversationAttachable": "reads a conversation's context_type by id (main or Watchman goal chat takes files); no text",
 	// The chat.* tower commands (mobile-inbox spec §8): the embedded chats'
 	// writes, ported from the Desktop's GRDB writers. They write rows and
 	// read ids, flags and counts, never text into a store.
@@ -258,7 +261,7 @@ var displayOnlyReadersAt = map[string]string{
 	"orchestrator/feed.go:feedActions":  "existence and time of the turn's messages, no text",
 	// The console chat's turn (#2731), like the Watchman chat's.
 	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
-	"chatstore/embedded.go:isConsoleTx":              "reads the turn's conversation context_type to tell a console chat; no text",
+	"chatstore/embedded.go:contextTypeTx":            "reads the turn's conversation context_type (console, Watchman goal chat); no text",
 	"chatstore/embedded.go:retriedTurnTx":            "a console Retry reads the named (or newest) reply's turn_id; ids only, no text",
 	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
 	"orchestrator/compose.go:history":                "a console turn's own conversation rows replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",

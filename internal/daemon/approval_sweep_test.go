@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"log"
@@ -72,6 +73,38 @@ func TestApprovalSweep_FiresAndWakesTheExecutor(t *testing.T) {
 	assert.Equal(t, int32(1), exec.wakes.Load())
 }
 
+// TestApprovalSweep_ClosesStaleProposalsThenRedrawsOnce (board #1237): the
+// sweep closes what waited past db.ApprovalMaxWait and redraws Needs approval
+// with one queued run, not one per closed row.
+func TestApprovalSweep_ClosesStaleProposalsThenRedrawsOnce(t *testing.T) {
+	d, database, _, logs, id := newApprovalTestDaemon(t)
+	old := time.Now().Add(-db.ApprovalMaxWait - time.Hour).UTC().Format("2006-01-02T15:04:05Z")
+	var ids []int64
+	for range 3 {
+		aid, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+		require.NoError(t, err)
+		_, err = database.Exec(`UPDATE agent_actions SET created_at = ? WHERE id = ?`, old, aid)
+		require.NoError(t, err)
+		ids = append(ids, aid)
+	}
+	fresh, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+
+	d.phaseApprovalSweep(context.Background())
+	for _, aid := range ids {
+		row, err := database.GetAgentAction(aid)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", row.Status)
+		assert.Equal(t, db.ExpiredNoAnswer, row.Error)
+		assert.NotEmpty(t, row.DismissedAt)
+	}
+	row, err := database.GetAgentAction(fresh)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", row.Status)
+	assert.Contains(t, logs.String(), "closed 3 proposal(s)")
+	assert.Equal(t, 1, queuedRuns(t, database, id), "one redraw")
+}
+
 func TestApprovalSweep_ReadErrorLoggedCycleContinues(t *testing.T) {
 	d, database, _, logs, id := newApprovalTestDaemon(t)
 	_, err := database.Exec(`DROP TABLE reminders`)
@@ -108,4 +141,46 @@ func TestDaemon_RunInstallsInProcessApprovalHook(t *testing.T) {
 	assert.False(t, wiring, "Run replaced the wiring-time hook")
 	assert.Equal(t, 1, queuedRuns(t, database, id))
 	assert.Equal(t, before+1, exec.wakes.Load(), "the in-process executor was woken")
+}
+
+// TestApprovalSweep_CloseErrorLoggedRedrawStillRuns (board #1237): when the
+// expiry close fails, the workspace closes it already made are logged by id
+// with the error, and the Needs approval redraw still runs.
+func TestApprovalSweep_CloseErrorLoggedRedrawStillRuns(t *testing.T) {
+	d, database, exec, logs, id := newApprovalTestDaemon(t)
+	gone, err := database.InsertAgentAction(db.AgentAction{Tool: db.SlackSendTool,
+		ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
+	require.NoError(t, err)
+	old, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE agent_actions SET created_at = ? WHERE id = ?`,
+		time.Now().Add(-db.ApprovalMaxWait-time.Hour).UTC().Format("2006-01-02T15:04:05Z"), old)
+	require.NoError(t, err)
+	_, err = database.Exec(`CREATE TRIGGER refuse_expiry BEFORE UPDATE ON agent_actions
+		WHEN NEW.error = '` + db.ExpiredNoAnswer + `' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+	_, err = database.InsertReminder(db.Reminder{Note: "ping acme", RemindAt: "2000-01-01T00:00:00Z"})
+	require.NoError(t, err)
+
+	d.phaseApprovalSweep(context.Background())
+	out := logs.String()
+	assert.Contains(t, out, fmt.Sprintf("closed 1 proposal(s), their Slack workspace is disabled or removed: ids [%d]", gone))
+	assert.Contains(t, out, "approval sweep: closing stale proposals:")
+	assert.Contains(t, out, "refused")
+	assert.Equal(t, 1, queuedRuns(t, database, id), "the redraw still runs")
+	assert.Equal(t, int32(1), exec.wakes.Load())
+}
+
+// TestApprovalSweep_LogNamesAtMostTwentyIDs: a big close names the first
+// staleLogIDs ids and counts the rest.
+func TestApprovalSweep_LogNamesAtMostTwentyIDs(t *testing.T) {
+	d, _, _, logs, _ := newApprovalTestDaemon(t)
+	ids := make([]int64, 25)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	d.logStaleClosed("no answer in 7 days", ids)
+	d.logStaleClosed("no answer in 7 days", nil)
+	assert.Equal(t, "approval sweep: closed 25 proposal(s), no answer in 7 days: "+
+		"ids [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20] and 5 more\n", logs.String())
 }

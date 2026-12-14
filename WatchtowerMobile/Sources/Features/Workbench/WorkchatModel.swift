@@ -32,6 +32,8 @@ enum WorkchatMenuItem: Hashable {
     case stop, finish, interrupt, report
     case openTarget(Int64)
     case handToWatchman
+    /// Close Session… (phone session close spec §2): last, after a divider, red.
+    case close
 
     var title: String {
         switch self {
@@ -41,8 +43,15 @@ enum WorkchatMenuItem: Hashable {
         case .report: "Report and timeline"
         case .openTarget: "Open board target"
         case .handToWatchman: WatchmanPhoneText.handToWatchman
+        case .close: SessionStartText.closeMenuTitle
         }
     }
+
+    /// Drawn red (`role: .destructive`).
+    var isDestructive: Bool { self == .stop || self == .close }
+
+    /// A divider above it.
+    var startsSection: Bool { self == .close }
 
     var systemImage: String {
         switch self {
@@ -52,6 +61,7 @@ enum WorkchatMenuItem: Hashable {
         case .report: "chart.bar.doc.horizontal"
         case .openTarget: "square.grid.2x2"
         case .handToWatchman: "eye"
+        case .close: "xmark"
         }
     }
 }
@@ -161,7 +171,8 @@ struct WorkchatModel: Equatable {
     }
 
     /// The actions menu: what the session takes now, then the report and
-    /// the board target, which every session has, and the hand-over to Watchman while the tower offers it.
+    /// the board target, which every session has, the hand-over to Watchman while the tower offers it, and Close
+    /// Session… last.
     static func menu(actions: SessionActionsModel, targetID: Int64?, handsOver: Bool = false) -> [WorkchatMenuItem] {
         var items: [WorkchatMenuItem] = []
         if actions.canStop { items.append(.stop) }
@@ -170,7 +181,13 @@ struct WorkchatModel: Equatable {
         items.append(.report)
         if let targetID { items.append(.openTarget(targetID)) }
         if handsOver { items.append(.handToWatchman) }
+        if actions.canClose { items.append(.close) }
         return items
+    }
+
+    /// The workbench list's long press on a session row (mockup screen 6).
+    static func listMenu(actions: SessionActionsModel) -> [WorkchatMenuItem] {
+        actions.canClose ? [.close] : []
     }
 
     var toneUses: [ToneUse] {

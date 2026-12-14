@@ -33,6 +33,9 @@ final class SwiftDeletingRowsGuardTests: XCTestCase {
             Allowed(count: 1, why: "one row by id"),
         "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:fetchCleanupRecord":
             Allowed(count: 1, why: "one row's cleanup result by id: a Not fully cleaned row's report reads it"),
+        "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:deleteRequestMark":
+            Allowed(count: 1, why: "one row's mark by id: Resume checks fresh that a phone close does not hold the row; "
+                + "a re-queued cleanup checks the hub has not decided it"),
         "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:fetchDeleting":
             Allowed(count: 2, why: "reads exactly the deleting rows: the background cleanup and the Not fully cleaned rows"),
         "WatchtowerCore/Database/Queries/AutomationQueries.swift:disownUnattachedSessions":

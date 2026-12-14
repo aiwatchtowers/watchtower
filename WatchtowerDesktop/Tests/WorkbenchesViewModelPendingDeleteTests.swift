@@ -403,7 +403,7 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         vm.commitDeleteRequests = { [pool] ids, at in
             didStart.yield()
             await write.wait()
-            try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) }
+            return try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) } ?? []
         }
         await vm.reload()
         XCTAssertFalse(vm.asks.hiddenSessions().contains(row.id))
@@ -778,7 +778,7 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         vm.commitDeleteRequests = { [pool] ids, at in
             didStart.yield()
             await write.wait()
-            try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) }
+            return try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) } ?? []
         }
         let (armed, arm) = AsyncStream<TimeInterval>.makeStream()
         vm.quitDeleteTimeout = { bound, _ in arm.yield(bound) } // the bound never runs out
@@ -851,7 +851,7 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         defer { write.open() }
         vm.commitDeleteRequests = { [pool] ids, at in
             await write.wait()
-            try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) }
+            return try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) } ?? []
         }
         let (armed, arm) = AsyncStream<TimeInterval>.makeStream()
         vm.quitDeleteTimeout = { bound, _ in arm.yield(bound) } // the bound never runs out
@@ -886,7 +886,7 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         vm.commitDeleteRequests = { [pool] ids, at in
             didStart.yield()
             await write.wait()
-            try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) }
+            return try await pool?.write { try TerminalSessionQueries.markDeleteRequested($0, ids: ids, at: at) } ?? []
         }
         let (armed, arm) = AsyncStream<TimeInterval>.makeStream()
         vm.quitDeleteTimeout = { bound, _ in arm.yield(bound) } // the bound never runs out

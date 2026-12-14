@@ -18,8 +18,8 @@ final class AppState {
     /// `AppState()` instances.
     static let shared = AppState()
     var selectedDestination: SidebarDestination = .home
-    /// The ⌘/ chat popup over the current tab (in-app help).
-    var isHelpChatShown = false
+    var isHelpChatShown = false // the ⌘/ chat popup over the current tab (in-app help)
+    var welcomeTour = WelcomeTourState() // the welcome tour over the main screen (`AppState+WelcomeTour.swift`)
 
     /// Which feature ids are currently disabled — drives sidebar visibility,
     /// navigation fallback, and the Dashboard banner. Populated by the
@@ -1059,10 +1059,10 @@ final class AppState {
     /// One of the Add account sheets is up: the feature suggestion waits for it.
     var isAddingAccount = false
 
-    /// The offer shows over the main window once no Add account sheet is
-    /// up; it closes only through its own buttons.
+    /// The offer shows over the main window once no Add account sheet (or welcome
+    /// tour) is up; it closes only through its own buttons.
     var showsFeatureSuggestion: Bool {
-        !featureSuggestion.isEmpty && !isAddingAccount
+        !featureSuggestion.isEmpty && !isAddingAccount && !isWelcomeTourShown
     }
 
     /// Waits for the account view models' own daemon restarts (an Add or
@@ -1559,10 +1559,10 @@ final class AppState {
         ensureChatClient(manager)
     }
 
-    /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount
-    /// the Calendar tab on a test pool (`HomeLinkTests`).
-    func initCalendar(dbPool: DatabasePool) {
-        calendarViewModel = CalendarViewModel(dbPool: dbPool)
+    /// Not marked `private` (the `initIdeas` precedent) so XCTest can mount the Calendar
+    /// tab on a test pool (`HomeLinkTests`) with its own `defaults` (the reconnect popup).
+    func initCalendar(dbPool: DatabasePool, defaults: UserDefaults = .standard) {
+        calendarViewModel = CalendarViewModel(dbPool: dbPool, defaults: defaults)
     }
 
     private func initDayPlan(dbPool: DatabasePool) {

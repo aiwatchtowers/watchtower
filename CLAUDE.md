@@ -13,6 +13,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 
 - Onboarding v2 — `onboarding-v2.md`
 - First run — `first-run.md`
+- Welcome tour — `welcome-tour.md`
 - Connections tab — `connections-tab.md`
 - Learn Watchtower — `learn.md`
 - History backfill — `history-backfill.md`
@@ -98,6 +99,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Inbox core — `inbox-core.md`
 - Chats with workbench parity (tools, built-ins behind a card, own folder under a file sandbox) — `chat-workbench-parity.md`
 - Session decisions journal — `session-decisions.md`
+- Agent browser — an isolated Chrome for workbench agents behind an owner grant — `agent-browser.md`
 
 ---
 
@@ -123,7 +125,7 @@ The user-facing guide lives in `docs/guide/` (start at `docs/guide/README.md`). 
 - **Outside an umbrella:** the gate runs before the PR.
 - Wherever this file says "before the PR", read it as these gate moments.
 
-**Cache hygiene:** never delete `WatchtowerDesktop/.build`; a cold rebuild of the ML dependencies costs minutes (measured 4:24 cold on a loaded machine) plus ~5 GB of disk per worktree. Don't alternate `-c debug`/`-c release` builds in one worktree without need. A worktree gets a package's `.build` only when its task builds that package, copied as an APFS clone (`cp -cR`, then delete every configuration's `.build/*/*/ModuleCache` — debug and release), never `cp -R`; `du` over-counts clones, `df` is the truth.
+**Cache hygiene:** never delete `WatchtowerDesktop/.build`; a cold rebuild of the ML dependencies costs minutes (measured 4:24 cold on a loaded machine) plus ~5 GB of disk per worktree. Don't alternate `-c debug`/`-c release` builds in one worktree without need. A worktree gets a package's `.build` only when its task builds that package, copied as an APFS clone (`cp -cR`), never `cp -R`; `du` over-counts clones, `df` is the truth. The `.build` is path-bound, and in today's layout (`.build/out/…`, the swift-build backend) the paths sit in `.build/workspace-state.json` and `.build/manifest.pif`, not in a `.build/*/*/ModuleCache`. They can name any earlier checkout, not just the one you cloned from (seen: main's `.build` pointing at a removed session worktree, so the build failed with "There is no XCFramework found at '…/session-…/…/SQLCipher.xcframework'"). After the clone, replace the old checkout root that `workspace-state.json` names with the new one in both files (`sed -i '' 's#<old root>/#<new root>/#g'`); XCBuildData under `out/` is regenerated. An older `.build` with `.build/<triple>/<config>/ModuleCache` still needs that directory left out of the copy.
 
 **Agent-driven runs (subagent-driven development, fan-out reviews, backlog sweeps).** These rules override a generic skill's defaults in this repo — e.g. an implementer prompt's "run the full suite before committing" means the task-scope checks below, not `go test ./...`. Measured on two 2026-09-26 SDD runs: ~80% of subagent wall-clock was model turns (200–500 per task), the full Go suite ran up to 3× inside one task at ~2 min each, and the machine was swap-thrashing under parallel sessions.
 - **Task scope vs phase scope.** An implementer or fix-round subagent runs only the inner loop above for what it touched (`go test ./internal/<pkg>`, `make test-swift FILTER=…`, `make lint-diff`). The full gate (`make test`, `make test-swift`, `make lint-all`, `go test ./cmd/...`) runs once per plan phase by the controller and once before the PR — never per task, never per edit. A task that changes a cross-package contract (a shared type, a migration, `buildToolRegistry`) names the extra packages it must run in its brief.

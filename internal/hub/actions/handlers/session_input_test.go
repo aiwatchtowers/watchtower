@@ -38,16 +38,28 @@ import (
 // (TestProj16_ADraftHoldsTheLineAndNothingIsPasted lives with the real host,
 // in internal/sessionstart).
 
-// lineClock is a settable clock.
+// lineClock is a settable clock. After follow it also moves with the
+// time package's clock (synctest's fake time inside a bubble).
 type lineClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu        sync.Mutex
+	now       time.Time
+	following time.Time // zero: still
 }
 
 func (c *lineClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	if c.following.IsZero() {
+		return c.now
+	}
+	return c.now.Add(time.Since(c.following))
+}
+
+// follow makes the clock move with time.Now from here on.
+func (c *lineClock) follow() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.following = time.Now()
 }
 
 func (c *lineClock) advance(d time.Duration) {
@@ -131,6 +143,33 @@ type linePort struct {
 	// duringStop, when set, runs once inside the next StopLaunch; a non-nil
 	// answer is that StopLaunch's (nothing stopped).
 	duringStop func() error
+	// stallLive, when set and true for a read, holds that Live until its
+	// context ends (a stalled host); stallStop does the same to StopLaunch.
+	stallLive func() bool
+	stallStop bool
+	// forgets is each ForgetLaunch's (row, launch); forgetErr is its answer,
+	// and stallForget holds it until its context ends.
+	forgets     [][2]uint64
+	forgetErr   error
+	stallForget bool
+}
+
+func (p *linePort) ForgetLaunch(ctx context.Context, id int64, launch uint64) error {
+	p.mu.Lock()
+	p.forgets = append(p.forgets, [2]uint64{uint64(id), launch})
+	stall, err := p.stallForget, p.forgetErr
+	p.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return err
+}
+
+func (p *linePort) forgetCalls() [][2]uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.forgets)
 }
 
 func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
@@ -138,9 +177,14 @@ func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
 	f := p.duringLive
 	p.duringLive = nil
 	p.reads++
+	stall := p.stallLive
 	p.mu.Unlock()
 	if f != nil {
 		f()
+	}
+	if stall != nil && stall() {
+		<-ctx.Done()
+		return LiveRun{}, false, ctx.Err()
 	}
 	return p.fakePort.Live(ctx, id)
 }
@@ -171,11 +215,19 @@ func (p *linePort) Stop(_ context.Context, id int64) error {
 	return nil
 }
 
-func (p *linePort) StopLaunch(_ context.Context, id int64, launch uint64) error {
+func (p *linePort) StopLaunch(ctx context.Context, id int64, launch uint64) error {
 	p.mu.Lock()
 	f := p.duringStop
 	p.duringStop = nil
+	stall := p.stallStop
 	p.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil { // a host client never sends past its deadline
+		return err
+	}
 	if f != nil {
 		if err := f(); err != nil {
 			return err
@@ -273,6 +325,8 @@ type lineEnv struct {
 	// uploads is the folder of the phone's stored images (upload).
 	uploads string
 	wb      int64
+	// deps, when set, adjusts each (re)start's Deps.
+	deps func(*Deps)
 }
 
 func newLineEnv(t *testing.T) *lineEnv {
@@ -306,6 +360,9 @@ func (le *lineEnv) registerWith(sealer LocalSealer) *Handlers {
 	}
 	if sealer != nil {
 		d.Sealer = sealer
+	}
+	if le.deps != nil {
+		le.deps(&d)
 	}
 	if le.last != nil {
 		// The previous hub stops first, as a runtime does: one writer of
@@ -1716,4 +1773,86 @@ func TestSessionInputResendAfterUnknownUsesSameUploads(t *testing.T) {
 	wantLine(t, le.send(after, le.imageInput(sid, "look", id)), deliverySubmitted, false)
 	wantPastes(t, le, "look "+path)
 	wantFiles(t, path)
+}
+
+// A line submitted or typed into a session tells OnSessionInputApplied that
+// session once, on the first try or a held line's retry; a line held,
+// failed or refused tells it nothing.
+func TestSessionInputAppliedKicksChat(t *testing.T) {
+	le := newLineEnv(t)
+	var mu sync.Mutex
+	var applied []int64
+	noted := map[int64]bool{} // the line's submit was recorded when the kick ran
+	le.deps = func(d *Deps) {
+		d.OnSessionInputApplied = func(sid int64) {
+			_, ok := le.h.lines.submittedAt(sid)
+			mu.Lock()
+			applied = append(applied, sid)
+			noted[sid] = ok
+			mu.Unlock()
+		}
+	}
+	le.h = le.register()
+	got := func() []int64 {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(applied)
+	}
+
+	submitted := le.liveSession()
+	le.setState(submitted, "stopped")
+	wantLine(t, le.send(le.h, le.input(submitted, "go on")), deliverySubmitted, false)
+	if !slices.Equal(got(), []int64{submitted}) {
+		t.Fatalf("after a submitted line: %v, want [%d]", got(), submitted)
+	}
+	mu.Lock()
+	if !noted[submitted] {
+		t.Error("the chat kick ran before the submit was recorded: its read would not see the line busy")
+	}
+	mu.Unlock()
+
+	typed := le.liveSession()
+	le.setState(typed, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverTyped})
+	wantLine(t, le.send(le.h, le.input(typed, "draft")), deliveryTyped, false)
+	if !slices.Equal(got(), []int64{submitted, typed}) {
+		t.Fatalf("after a typed line: %v, want [%d %d]", got(), submitted, typed)
+	}
+	le.lp.setResult(DeliverResult{Outcome: DeliverSubmitted})
+
+	held := le.liveSession()
+	le.setState(held, "needs_approval")
+	heldLine := le.input(held, "wait for it")
+	wantOutcome(t, le.send(le.h, heldLine), wire.StatusHeld, inputReasonNeedsApproval)
+
+	hostHeld := le.liveSession()
+	le.setState(hostHeld, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverHeld})
+	wantOutcome(t, le.send(le.h, le.input(hostHeld, "over the draft")), wire.StatusHeld, inputReasonPromptHasText)
+	le.lp.setResult(DeliverResult{Outcome: DeliverSubmitted})
+
+	gone := le.agentSession("claude") // never started: not running
+	if out := le.send(le.h, le.input(gone, "hello?")); out.Status != wire.StatusFailed {
+		t.Fatalf("a line into a session not running: %+v, want failed", out)
+	}
+
+	refused := le.liveSession()
+	le.setState(refused, "stopped")
+	le.setTyping(false)
+	wantOutcome(t, le.send(le.h, le.input(refused, "no")), wire.StatusFailed, reasonDeviceNotAllowed)
+	le.setTyping(true)
+	if !slices.Equal(got(), []int64{submitted, typed}) {
+		t.Fatalf("held, failed and refused lines told %v, want only [%d %d]", got(), submitted, typed)
+	}
+
+	// Both held lines go on their retry (the prompt answered, the host
+	// takes the line now): each tells it once.
+	le.setStateAt(held, "stopped", le.clock.Now().Add(time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	retried := got()[2:]
+	slices.Sort(retried)
+	if want := []int64{held, hostHeld}; len(got()) != 4 || !slices.Equal(retried, want) {
+		t.Fatalf("after the held lines' retry: %v, want [%d %d] then %v", got(), submitted, typed, want)
+	}
 }

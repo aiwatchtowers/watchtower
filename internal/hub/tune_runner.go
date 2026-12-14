@@ -233,6 +233,9 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 		// parses both forms).
 		args = append(args, "--turn-sent-at", t.SentAt.UTC().Format(time.RFC3339Nano))
 	}
+	for _, id := range t.AttachmentIDs {
+		args = append(args, "--attachment", strconv.FormatInt(id, 10))
+	}
 	return args
 }
 
@@ -415,7 +418,7 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 			r.mu.Unlock()
 			answer(handlers.TuneStart{Started: true, OwnerMessageID: ev.OwnerMessageID})
 		case chat.EventError:
-			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason})
+			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason, Message: ev.Message})
 		case chat.EventSaveError:
 			r.mu.Lock()
 			r.notices[c.conv] = ev.Message

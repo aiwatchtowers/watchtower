@@ -767,7 +767,7 @@ enum DesignShotCatalog {
             DesignShot(name: frame.name, size: frame.size) { MobileSettingsShotFixtures.screen(frame) }
         } + MobileSettingsShotFixtures.Pairing.allCases.map { shot in
             // The pairing sheet over `hub pair --json --stream`, mockup §11–§13.
-            DesignShot(name: shot.rawValue, size: NSSize(width: 380, height: 400)) { MobileSettingsShotFixtures.pairing(shot) }
+            DesignShot(name: shot.rawValue, size: shot.size) { MobileSettingsShotFixtures.pairing(shot) }
         } + MobileDiagnosticsShotFixtures.Frame.allCases.map { frame in
             // Settings → Mobile → Diagnostics (go hub phase 4 Task 9), mockup §22–§23.
             DesignShot(name: frame.name, size: frame.size) { MobileDiagnosticsShotFixtures.screen(frame) }
@@ -831,6 +831,7 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
     }
 }
 

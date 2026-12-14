@@ -57,6 +57,9 @@ final class SessionInputSender {
     /// Action id → where that applied line went this run: the caption of
     /// its bubble until the feed shows the line.
     private(set) var lineDeliveries: [String: SessionInputDelivery] = [:]
+    /// Action id → when this phone saw that line's `applied` echo, this run: "Agent took it" counts from it
+    /// (`WorkchatLineProgress`).
+    private(set) var lineDeliveredAt: [String: Date] = [:]
     /// Session id → where the phone's Finish went this run, until the next
     /// line to the session.
     private(set) var finishDeliveries: [Int64: SessionInputDelivery] = [:]
@@ -68,10 +71,12 @@ final class SessionInputSender {
     @ObservationIgnored private let sendGuard = SendGuard()
     @ObservationIgnored private let enqueue: Enqueue
     @ObservationIgnored private let remove: (String) throws -> Void
+    @ObservationIgnored private let now: () -> Date
 
-    init(enqueue: @escaping Enqueue, remove: @escaping (String) throws -> Void) {
+    init(enqueue: @escaping Enqueue, remove: @escaping (String) throws -> Void, now: @escaping () -> Date = Date.init) {
         self.enqueue = enqueue
         self.remove = remove
+        self.now = now
     }
 
     /// The app's sender: actions through the outbox, Dismiss on the overlay.
@@ -155,9 +160,9 @@ final class SessionInputSender {
         try remove(row.id)
     }
 
-    /// An `applied` echo of a line: keeps where it went; of an answer: its
-    /// request. Other kinds are not ours.
-    func receiveApplied(_ action: ActionRequestPayload) {
+    /// An `applied` echo of a line: keeps where it went (and when it `arrived` at the phone, before the main
+    /// actor hop; the sender's clock when not given); of an answer: its request. Other kinds are not ours.
+    func receiveApplied(_ action: ActionRequestPayload, arrived: Date? = nil) {
         if action.kind == .permissionAnswer,
            let sessionID = action.entityID.flatMap(Int64.init),
            case let .integer(requestID)? = action.params["request_id"] {
@@ -176,6 +181,8 @@ final class SessionInputSender {
         delivered[sessionID] = delivery
         if action.kind == .sessionInput {
             lineDeliveries[action.id] = delivery
+            // A repeated echo of the same line keeps the first sighting: the agent may already have taken it.
+            if lineDeliveredAt[action.id] == nil { lineDeliveredAt[action.id] = arrived ?? now() }
         } else {
             finishDeliveries[sessionID] = delivery
         }

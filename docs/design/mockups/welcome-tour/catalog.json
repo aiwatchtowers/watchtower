@@ -1,0 +1,1187 @@
+{
+ "surfaces": [
+  {
+   "id": "mac-app",
+   "name": "The Mac app",
+   "icon_hint": "macwindow",
+   "oneLiner": "One window for what waits on you, your day, your chats and your agents.",
+   "what_you_do_here": [
+    "Start on Home: what waits on you, your day, your agents",
+    "Work the Inbox from the keyboard: approve, reply, snooze",
+    "Chat with an assistant that knows your Slack, mail, Jira and meetings",
+    "Run coding agents in the Workbench beside a board and a code viewer"
+   ],
+   "example": "After a meeting you open Home. Two rows wait under New, a draft Jira issue and a Slack ping; the Day block shows your next call at 14:00 and one session ready to Check.",
+   "modules": [
+    "home",
+    "inbox",
+    "your-day",
+    "catch-up",
+    "digests",
+    "tracks",
+    "targets",
+    "chat",
+    "knowledge",
+    "people-memory",
+    "meetings",
+    "automations",
+    "workbench",
+    "agent-insights",
+    "watchman",
+    "connections",
+    "ideas",
+    "people"
+   ]
+  },
+  {
+   "id": "ask-popup",
+   "name": "Ask Watchtower (⌘/)",
+   "icon_hint": "questionmark.bubble",
+   "oneLiner": "Press ⌘/ on any tab and the assistant opens over it.",
+   "what_you_do_here": [
+    "Ask about your work without leaving the tab you are on",
+    "Ask how Watchtower itself works; answers link the guide section",
+    "Continue the chat later in the Chats tab, where it shows too"
+   ],
+   "example": "You are reading a digest and wonder who owns the rollout. ⌘/, one question, and the answer comes with its sources; Esc closes the panel.",
+   "modules": [
+    "chat",
+    "knowledge"
+   ]
+  },
+  {
+   "id": "menu-bar",
+   "name": "Menu bar",
+   "icon_hint": "menubar.rectangle",
+   "oneLiner": "The window is optional; the daemon keeps working and the icon shows its state.",
+   "what_you_do_here": [
+    "See whether sync is running, idle or stopped; Sync Now or Pause Sync",
+    "Run an automation without opening the window",
+    "Capture a spoken idea with New Voice Idea (or ⌃⌥D anywhere)",
+    "Hand all running sessions to Watchman before you leave"
+   ],
+   "example": "You close the window and go to lunch. Syncing, the briefing and meeting reminders carry on; on the way out you pick Hand all running sessions to Watchman from the menu.",
+   "modules": [
+    "automations",
+    "meetings",
+    "watchman",
+    "workbench"
+   ]
+  },
+  {
+   "id": "notifications",
+   "name": "Notifications",
+   "icon_hint": "bell.badge",
+   "oneLiner": "macOS notices when something needs you, and only then.",
+   "what_you_do_here": [
+    "Join a call, or Join + Record, from the meeting reminder",
+    "Open an agent's ask from \"Agent asks: …\"",
+    "Hear when a session idles, needs approval or finishes while the app is in the background",
+    "Learn when an automation you started finished or failed"
+   ],
+   "example": "Five minutes before a call a reminder pops up with Join + Record. You click it, and the recording starts with the meeting.",
+   "modules": [
+    "meetings",
+    "workbench",
+    "automations"
+   ]
+  },
+  {
+   "id": "iphone",
+   "name": "iPhone app",
+   "icon_hint": "iphone",
+   "oneLiner": "A window onto your tower: answer what waits, steer agents, record meetings.",
+   "what_you_do_here": [
+    "Answer asks: questions, reviews and checks",
+    "Follow a session's chat, write to it, allow a permission prompt",
+    "Edit the Workbench board and start a session from a target",
+    "Record a meeting; your Mac transcribes it"
+   ],
+   "example": "You are on the train when the phone buzzes: an agent wants a decision. Two taps answer it, and the session carries on when your Mac picks the answer up.",
+   "modules": [
+    "iphone",
+    "inbox",
+    "workbench",
+    "meetings"
+   ]
+  },
+  {
+   "id": "slack",
+   "name": "Slack itself",
+   "icon_hint": "number",
+   "oneLiner": "Act from Slack with an emoji, and send to Slack from the chat after you approve.",
+   "what_you_do_here": [
+    "React with :eyes:, :bulb:, :alarm_clock:, :pushpin:, :white_check_mark: or :ticket: to start an action",
+    "Send a message or thread reply as yourself from Chats, after Approve & send",
+    "Reply to a mention straight from the Inbox",
+    "Ask Chats about channels Watchtower has not synced, through your Claude or ChatGPT Slack connector (Live)"
+   ],
+   "example": "Dana asks in a thread for a fix by Friday. You react :white_check_mark:; next sync it waits in Needs approval, and Approve makes it a target linked to her message.",
+   "modules": [
+    "reactions",
+    "chat",
+    "inbox",
+    "automations"
+   ]
+  },
+  {
+   "id": "coding-agent",
+   "name": "Your coding agent",
+   "icon_hint": "terminal",
+   "oneLiner": "Claude Code, Codex or Cursor can ask Watchtower what it already knows.",
+   "what_you_do_here": [
+    "Run watchtower integrate claude-code once: a read-only MCP server plus three skills",
+    "Name a Jira key and get the ticket with its threads, meetings and decisions",
+    "Ask who owns something when you are blocked",
+    "A session in your own terminal sees the same workbench board"
+   ],
+   "example": "You start on ACME-42 in your terminal. The agent calls Watchtower and tells you the requirement was narrowed in a channel last week, and who made the call.",
+   "modules": [
+    "connections",
+    "knowledge",
+    "workbench"
+   ]
+  },
+  {
+   "id": "cli",
+   "name": "Command line",
+   "icon_hint": "chevron.left.forwardslash.chevron.right",
+   "oneLiner": "Everything the app does is also a watchtower command.",
+   "what_you_do_here": [
+    "Read the briefing, day plan, Catch Up, digests, targets and tracks",
+    "Ask the assistant: watchtower ask \"…\"",
+    "Run, list and validate automations",
+    "Run headless: sync as a background daemon, manage workbenches"
+   ],
+   "example": "Over SSH you type watchtower briefing and read today's brief, then watchtower automations run to kick off a report.",
+   "modules": [
+    "your-day",
+    "catch-up",
+    "automations",
+    "workbench",
+    "chat",
+    "people-memory"
+   ]
+  }
+ ],
+ "modules": [
+  {
+   "id": "home",
+   "name": "Home",
+   "hook": "One glance after a meeting answers: what is waiting for me?",
+   "what": "The page Watchtower opens on. What waits on you sits beside your day, then your agents, Learn cards, Watchman and the numbers.",
+   "example": "You come out of a planning meeting. New shows a Slack draft to #release-acme with Approve, the Day timeline shows two overlapping calls in amber, and the Workbench block has one session ready to Check.",
+   "under_the_hood": "Home only reads what the app and daemon produced, refreshing about every 30 seconds.",
+   "needs": "Nothing; blocks fill as sources and features come on.",
+   "features": [
+    {
+     "name": "Waiting for you",
+     "line": "Up to five new rows, each with one button: Approve, Done, Reply or Review."
+    },
+    {
+     "name": "Day",
+     "line": "Today, Tomorrow or Week on an hour timeline, with urgent, due and overdue items."
+    },
+    {
+     "name": "Workbench",
+     "line": "Sessions ready to Check and one line per workbench with its open asks."
+    },
+    {
+     "name": "Numbers",
+     "line": "Messages, meetings, AI spend and targets done, for today or the week."
+    },
+    {
+     "name": "Getting ready",
+     "line": "On a new install, each feature's status until it is ready."
+    },
+    {
+     "name": "Dismiss old proposals",
+     "line": "Clear drafts older than 30 days in one step; nothing is sent."
+    }
+   ],
+   "guide": "docs/guide/features/home.md"
+  },
+  {
+   "id": "inbox",
+   "name": "Inbox",
+   "hook": "Everything that needs a decision from you, in one list, first.",
+   "what": "Where what waits on you lands, and where automations put what they make. Select a row and its card opens beside the list with its buttons.",
+   "example": "09:00: Waiting for you lists the draft Jira issue your :ticket: reaction asked for and a ping from Alice. You Approve the draft, press Reply… on the ping, and both are handled before coffee.",
+   "under_the_hood": "Attention detection finds mentions, DMs, replies, assigned issues and mail to you every sync without an AI call; every external write waits in Needs approval.",
+   "needs": "One connected source so Watchtower knows who you are.",
+   "features": [
+    {
+     "name": "Needs approval",
+     "line": "Every proposed action, from any source, waits for Approve, Reject or Edit…."
+    },
+    {
+     "name": "Waiting for me",
+     "line": "Mentions, DMs, replies, mail and issues you have not answered, with their age."
+    },
+    {
+     "name": "Reply…",
+     "line": "Answer a Slack, Jira or Linear row in place; it is sent only once you approve."
+    },
+    {
+     "name": "Folders",
+     "line": "Arrange automations' cards into folders you nest, rename and hide."
+    },
+    {
+     "name": "Hand to Agent…",
+     "line": "Give a message's work to a Workbench agent in one press."
+    },
+    {
+     "name": "Tune",
+     "line": "Tell a chat which cards you never read; it proposes a folder move or recipe edit."
+    },
+    {
+     "name": "Learned Rules",
+     "line": "Mute or boost a sender, channel or label; briefs and recaps follow."
+    },
+    {
+     "name": "On your iPhone",
+     "line": "The same inbox in your pocket: approve, reply, hand to an agent."
+    }
+   ],
+   "guide": "docs/guide/features/inbox.md"
+  },
+  {
+   "id": "reactions",
+   "name": "Reaction commands",
+   "hook": "Act on a Slack message without leaving Slack: one emoji is the whole command.",
+   "what": "An emoji from your dictionary on a Slack message makes Watchtower gather the thread and compose an action. The result comes back as an Inbox card or a proposal to approve.",
+   "example": "A customer bug lands in #support-acme. You react :ticket:, and next sync a drafted issue waits in Needs approval, headed for the tracker the channel uses.",
+   "under_the_hood": "The built-in Reactions automation checks your reactions every sync cycle; earlier reactions are never acted on.",
+   "needs": "Slack connected, Reaction commands on (default).",
+   "features": [
+    {
+     "name": ":eyes:",
+     "line": "Starts a track on the topic (asks first)."
+    },
+    {
+     "name": ":bulb:",
+     "line": "Captures the message as an idea, at once."
+    },
+    {
+     "name": ":alarm_clock:",
+     "line": "A reminder, tomorrow 09:00 unless the message names a time."
+    },
+    {
+     "name": ":pushpin:",
+     "line": "A Thread brief that summarises the thread."
+    },
+    {
+     "name": ":white_check_mark:",
+     "line": "Turns the message into a target linked to it."
+    },
+    {
+     "name": ":ticket:",
+     "line": "Drafts a Jira or Linear issue; always asks first."
+    },
+    {
+     "name": "Your dictionary",
+     "line": "Choose which emoji do what on the Reactions card."
+    }
+   ],
+   "guide": "docs/guide/features/automations-rules.md"
+  },
+  {
+   "id": "your-day",
+   "name": "Briefing & Day plan",
+   "hook": "Start the day with one read instead of three apps.",
+   "what": "Every morning the Your day card holds a plan of time blocks plus a backlog, then a briefing: what needs you, your day, what happened. Each line links to its source.",
+   "example": "You sit down at 09:00. The plan fits two focus blocks between three meetings for the targets due today; below, the brief lists the two threads waiting on you and yesterday's decision in a channel you don't follow.",
+   "under_the_hood": "The built-in Morning brief rolls up what other pipelines already produced, so it is quick and cheap.",
+   "needs": "Morning brief on, and Slack, Google, Jira, Linear or an email account connected.",
+   "features": [
+    {
+     "name": "Needs you",
+     "line": "The threads, tasks and mentions waiting on you, each linked."
+    },
+    {
+     "name": "Time blocks",
+     "line": "Focus time placed between your meetings, with a backlog for spare time."
+    },
+    {
+     "name": "Conflicts flagged",
+     "line": "A banner when two events overlap."
+    },
+    {
+     "name": "Regenerate with feedback",
+     "line": "Say what should change; items you added stay."
+    },
+    {
+     "name": "Make today's brief and plan",
+     "line": "Build both now when you can't wait for the morning run."
+    },
+    {
+     "name": "History",
+     "line": "Earlier days stay on the card for 30 days."
+    }
+   ],
+   "guide": "docs/guide/features/briefings.md"
+  },
+  {
+   "id": "catch-up",
+   "name": "Catch Up",
+   "hook": "Come back from a week off without scrolling a single channel.",
+   "what": "A recap of a stretch you weren't watching: what happened, what was decided, which meetings you missed, what needs you. Built only when you ask.",
+   "example": "Back from holiday with hundreds of unread messages, you click Build recap on Auto. A TL;DR, a handful of topics with sources, the decisions and a For you list; then I'm caught up.",
+   "under_the_hood": "One AI call composes the recap from digests, transcripts, decisions, attention items, tracks and targets, and drops any source link that doesn't exist.",
+   "needs": "One source, plus Attention detection, Slack Digests or Stream Digests on.",
+   "features": [
+    {
+     "name": "Auto window",
+     "line": "Starts where your last caught-up recap ended."
+    },
+    {
+     "name": "For you",
+     "line": "Mentions, DMs, mail and tasks aimed at you in that stretch."
+    },
+    {
+     "name": "Correction…",
+     "line": "Say what is wrong and the same window is rebuilt with your note."
+    },
+    {
+     "name": "Topic feedback",
+     "line": "A comment on a topic can become a rule for digests, tracks and briefs."
+    },
+    {
+     "name": "I'm caught up",
+     "line": "Marks the window read everywhere, so the next recap starts there."
+    }
+   ],
+   "guide": "docs/guide/features/catch-up.md"
+  },
+  {
+   "id": "digests",
+   "name": "Digests",
+   "hook": "Read a busy channel in a minute instead of scrolling it.",
+   "what": "Each busy Slack channel becomes a short summary of topics, decisions and action items. Mail, Jira and Linear get their own digests, meetings get recaps, and a daily rollup covers the whole day. Most of Watchtower reads them: tracks, people cards, briefings and the idea finder.",
+   "example": "Back from a two-day offsite, you open #payments: nine topics in a minute, one decision, two action items with owners. You press Create task on the one that is yours.",
+   "under_the_hood": "Per-channel digests run after each sync; Stream Digests cover mail, Jira and Linear about every 6 hours. Statistics decides what the AI reads.",
+   "needs": "Slack Digests on; Stream Digests for mail, Jira and Linear.",
+   "features": [
+    {
+     "name": "Channel digests",
+     "line": "Topics, decisions and action items per busy channel."
+    },
+    {
+     "name": "Mail, Jira and Linear",
+     "line": "Stream Digests summarise threads, issues and comments too."
+    },
+    {
+     "name": "Meeting recaps",
+     "line": "Every recorded meeting becomes a recap next to the channels."
+    },
+    {
+     "name": "Daily rollup",
+     "line": "One digest across channels for the day."
+    },
+    {
+     "name": "What the AI reads",
+     "line": "Mute a noisy channel or bot in Statistics and it drops out of analysis."
+    },
+    {
+     "name": "Create task",
+     "line": "Turn a digest topic into a target."
+    },
+    {
+     "name": "Read follows Slack",
+     "line": "A digest is marked read when you read its channel in Slack."
+    }
+   ],
+   "guide": "docs/guide/features/digests.md"
+  },
+  {
+   "id": "ideas",
+   "name": "Ideas & Decisions",
+   "hook": "Never lose an idea someone floated by lunch, or forget what the team settled.",
+   "what": "Proposals floated in Slack threads, meetings, AI chats, Jira and Linear comments and mail are collected so they do not get buried. You only judge what it finds. Decisions land in a journal with every mention, and a later mention lands on the same entry instead of a new one.",
+   "example": "Dana writes \"we could cache this per tenant\" in a thread. Next day it waits in the Idea finder with her quote and a link. You Approve it; a month later Alice raises it again and the mention joins the same entry.",
+   "under_the_hood": "Cheap pre-digests pick out candidates; a stronger Idea finder pass every 6 hours reads only new material and your recent verdicts.",
+   "needs": "Idea finder on (default); Stream Digests for mail, Jira and Linear.",
+   "features": [
+    {
+     "name": "Idea finder",
+     "line": "Ideas from Slack, meetings, mail, Jira, Linear and your chats, waiting for your verdict."
+    },
+    {
+     "name": "Approve, Reject, Not now",
+     "line": "Park an idea; a new mention brings it back."
+    },
+    {
+     "name": "Make a Task",
+     "line": "Turn an idea into a target in one press."
+    },
+    {
+     "name": "Decisions journal",
+     "line": "What your teams settled, with every mention; Supersede or Reverse."
+    },
+    {
+     "name": "decided: and fact:",
+     "line": "Start a chat message with it and it is saved at once."
+    },
+    {
+     "name": "Merge duplicates",
+     "line": "\"Looks similar to #N\" folds repeats into one entry."
+    },
+    {
+     "name": "Discuss with assistant",
+     "line": "Talk an idea through right on its page."
+    }
+   ],
+   "guide": "docs/guide/features/ideas-and-decisions.md"
+  },
+  {
+   "id": "people",
+   "name": "People",
+   "hook": "Walk into a 1:1 knowing their style and your history together.",
+   "what": "A card for each colleague you work with directly: what they work on, what role they play in decisions, and how best to work with them. A card never scores, monitors or judges anyone. The briefing and the day plan read the same cards.",
+   "example": "Before a first call with someone from another team, you open their card: they decide on API changes, prefer a written proposal before a call, and you last worked together on the payments rollout.",
+   "under_the_hood": "Built once a day from the last 7 days of digests; only people you shared a DM, thread or mention with get a card.",
+   "needs": "People Cards and Slack Digests on.",
+   "features": [
+    {
+     "name": "Decision role",
+     "line": "Who decides, who advises, who executes."
+    },
+    {
+     "name": "Communication guide",
+     "line": "How best to work with them, with tactics."
+    },
+    {
+     "name": "Your history together",
+     "line": "Week by week, linked to what was said."
+    },
+    {
+     "name": "Expertise",
+     "line": "What they know, from Jira when it is connected."
+    },
+    {
+     "name": "Team summary",
+     "line": "What the team worked on, with tips; never singles anyone out."
+    },
+    {
+     "name": "Your org links",
+     "line": "Tell it your manager, peers and reports; the briefing uses them."
+    },
+    {
+     "name": "Stop card",
+     "line": "A colleague asks you not to keep one; it is deleted and never rebuilt."
+    }
+   ],
+   "guide": "docs/guide/features/people.md"
+  },
+  {
+   "id": "tracks",
+   "name": "Tracks",
+   "hook": "Stop scrolling for \"what was I asked to do?\"",
+   "what": "The few things in Slack that need your eye: a request on you, a decision needing input, a thread you delegated. Mentions across channels merge into one card.",
+   "example": "Alice asks for sign-off in #design and again in #release-acme. You get one track with who asked, what blocks it and the key messages; a new reply brings it back marked Updated.",
+   "under_the_hood": "The built-in Track my threads mines channel digests after each sync and updates a matching track instead of creating a new one.",
+   "needs": "Slack Digests on and your Slack identity.",
+   "features": [
+    {
+     "name": "Mine, Delegated, Watching",
+     "line": "See at once whose move it is."
+    },
+    {
+     "name": "Updated",
+     "line": "Something new on a read track brings it back."
+    },
+    {
+     "name": "Custom watches",
+     "line": "Describe a topic and a watch follows it across digests and the Inbox."
+    },
+    {
+     "name": "Make a Task",
+     "line": "Turn a track into a target with a link back."
+    },
+    {
+     "name": "Hand to Agent…",
+     "line": "Pass the work to a Workbench agent from the card."
+    }
+   ],
+   "guide": "docs/guide/features/tracks.md"
+  },
+  {
+   "id": "targets",
+   "name": "Targets",
+   "hook": "Promises made in chat stop slipping, because each one remembers where it came from.",
+   "what": "Your own to-do list: things to do, follow up or watch, each with a due date and a suggested next step. Write one, or turn anything Watchtower found into one.",
+   "example": "You promised Dana a migration plan in a thread. Make a Task keeps the link; next sync a NEXT STEP card says what to do first, and on Friday it shows in the briefing as due.",
+   "under_the_hood": "Creation needs no AI; the daemon refreshes a NEXT STEP for open targets after each sync.",
+   "needs": "Nothing to create; the daemon running for next steps.",
+   "features": [
+    {
+     "name": "Make a Task",
+     "line": "From a track, idea, briefing item, digest topic or recording's action item."
+    },
+    {
+     "name": "NEXT STEP",
+     "line": "A suggested next move, refreshed when the target changes."
+    },
+    {
+     "name": "Assistant on instruction",
+     "line": "\"Break this down\" or \"set the deadline to Friday\" and it does."
+    },
+    {
+     "name": "Due dates surface",
+     "line": "A due target shows in Catch Up and the briefing's Needs Attention."
+    },
+    {
+     "name": "✅ reaction",
+     "line": "A Slack message becomes a target linked to it."
+    }
+   ],
+   "guide": "docs/guide/features/targets.md"
+  },
+  {
+   "id": "chat",
+   "name": "Chats",
+   "hook": "Ask about your work, and act on the answer, without a trip through three apps.",
+   "what": "An assistant that searches everything you synced and answers with sources. It drafts Slack messages, Jira changes, Confluence edits and automations, and nothing happens until you approve.",
+   "example": "\"What did we decide about the payments rollout?\" gets an answer with Slack, Jira and meeting sources. \"Tell #ops the deploy is done\" shows a card in your writing style; you tweak a word and press Approve & send.",
+   "under_the_hood": "Runs through your own Claude Code, Codex or a local Ollama server; every write tool records a proposal instead of acting.",
+   "needs": "A signed-in AI tool; Knowledge search on for answers from your data.",
+   "features": [
+    {
+     "name": "Proposals you approve",
+     "line": "Slack sends, Jira changes and Confluence edits wait for Approve, with editable text."
+    },
+    {
+     "name": "Artifacts",
+     "line": "Docs, tables, drafts and HTML decks open beside the chat to edit, export or Present."
+    },
+    {
+     "name": "Projects",
+     "line": "Shared instructions, files and pinned sources for a set of chats."
+    },
+    {
+     "name": "Commands and files",
+     "line": "On Claude, run a command or edit a file after Allow, or a rule you saved."
+    },
+    {
+     "name": "claude.ai connectors",
+     "line": "Use your claude.ai account's connectors; writes still wait for Approve."
+    },
+    {
+     "name": "@ and attachments",
+     "line": "Point at a person, channel or issue; attach images, PDFs and text files."
+    },
+    {
+     "name": "Live Slack",
+     "line": "Read channels Watchtower has not synced through your Claude or ChatGPT Slack connector."
+    }
+   ],
+   "guide": "docs/guide/features/ai-chat.md"
+  },
+  {
+   "id": "knowledge",
+   "name": "Knowledge search",
+   "hook": "Remember it was discussed but not where? Ask once, search everything.",
+   "what": "An index of your Slack, mail, Jira, Linear, calendar, meetings and chosen Confluence spaces. You search by asking the assistant, and answers link back to the original.",
+   "example": "You recall a screenshot of an ACME-17 error but not the channel. The image was described when it arrived, so the assistant finds it by what it shows and links the issue.",
+   "under_the_hood": "A local full-text index updated every daemon cycle; images get an AI description and public links an AI summary as they arrive.",
+   "needs": "Knowledge search on (default); Confluence in search plus selected spaces for Confluence.",
+   "features": [
+    {
+     "name": "Every source at once",
+     "line": "Slack threads, mail, issues with comments, events, transcripts, digests and decisions."
+    },
+    {
+     "name": "Confluence",
+     "line": "Pages, blog posts, comments and attachment text from the spaces you pick."
+    },
+    {
+     "name": "Images",
+     "line": "Screenshots found by what they show and the text on them."
+    },
+    {
+     "name": "Links",
+     "line": "Public pages shared in Slack and Confluence are summarised into the index."
+    },
+    {
+     "name": "Add to Knowledge",
+     "line": "Keep a chat artifact searchable."
+    },
+    {
+     "name": "Shared with agents",
+     "line": "Workbench agents and MCP clients search the same index."
+    }
+   ],
+   "guide": "docs/guide/features/search-and-knowledge.md"
+  },
+  {
+   "id": "people-memory",
+   "name": "Knowledge graph",
+   "hook": "Everything your work says becomes one graph you can ask about: who owns what, what was decided, what you promised.",
+   "what": "Watchtower keeps a graph of your work: a page per person, channel, project, target and track, linked to short episodes of what actually happened, each pointing back at the real messages. On top of them it forms beliefs (\"Alice owns the deploy pipeline\") whose confidence rises and falls with evidence.",
+   "example": "A thread in #payments: Alice says she'll take the deploy rollout. The graph records the episode, updates Alice's page and forms a belief. A week later you ask the chat \"who owns deploy?\" and get Alice, with the messages it came from; before your 1:1 meeting prep already knows what you promised her.",
+   "under_the_hood": "Markdown nodes with [[wiki-links]] in a git repository in your workspace (open it in Obsidian), indexed in SQLite with full-text search; the index can be rebuilt from the files at any time.",
+   "needs": "Turn Memory on. Slack feeds it first; Gmail, calendar, Jira/Linear, chats and Targets & Tracks are extra sources you switch on.",
+   "features": [
+    {
+     "name": "Entity pages",
+     "line": "A page per person, channel, project, target and track, rewritten as new episodes arrive."
+    },
+    {
+     "name": "Episodes with sources",
+     "line": "Short notes of what happened, every one linked back to the messages, mails, issues or meetings."
+    },
+    {
+     "name": "Beliefs",
+     "line": "Facts like \"Alice owns the deploy pipeline\" with a confidence that moves with evidence, and a history."
+    },
+    {
+     "name": "Many sources, one graph",
+     "line": "Slack, Gmail, calendar and meeting recaps, Jira and Linear issues, your chats, targets and tracks."
+    },
+    {
+     "name": "remember this:",
+     "line": "Start a line in a target's or track's chat with it, and the graph keeps it as your own statement."
+    },
+    {
+     "name": "Reads everywhere",
+     "line": "The chat starts from a map of it; briefing, day plan and meeting prep fold it in."
+    },
+    {
+     "name": "Reflection",
+     "line": "About once a week it reviews its own history and marks beliefs that keep flip-flopping."
+    },
+    {
+     "name": "Plain files",
+     "line": "Markdown in git you can read, edit or open in Obsidian; your edits are kept as owner edits."
+    }
+   ],
+   "guide": "docs/guide/features/people.md"
+  },
+  {
+   "id": "meetings",
+   "name": "Meetings",
+   "hook": "Walk in prepared, walk out with the decisions already written down.",
+   "what": "Calendar puts meetings and recordings on one timeline; Prepare briefs you on the attendees. Record a call and get a local transcript, a recap with action items, and a follow-up draft.",
+   "example": "Ten minutes before a 1:1 with Alice, Prepare lists talking points and open items from Slack, Jira and tracks. You Join + Record; afterwards the recap has three action items and a follow-up draft in your voice.",
+   "under_the_hood": "Audio is captured from mic and system audio and transcribed on your Mac; only transcript text goes to the AI for the recap.",
+   "needs": "A connected calendar for the tab; macOS 14.4+ and two permissions to record.",
+   "features": [
+    {
+     "name": "Prepare",
+     "line": "Talking points, open items and missing context for the people in the meeting."
+    },
+    {
+     "name": "Join + Record",
+     "line": "Start recording from the meeting reminder."
+    },
+    {
+     "name": "Recap",
+     "line": "Summary, chapters, decisions, action items and open questions."
+    },
+    {
+     "name": "Target from an action item",
+     "line": "One click turns an action item into a target."
+    },
+    {
+     "name": "Private recordings",
+     "line": "Keep a call to a local transcript the AI never reads."
+    },
+    {
+     "name": "Export",
+     "line": "Copy or save any transcript as a file."
+    },
+    {
+     "name": "Record from iPhone",
+     "line": "Record a meeting away from your desk; the Mac transcribes it."
+    }
+   ],
+   "guide": "docs/guide/features/meeting-recording.md"
+  },
+  {
+   "id": "automations",
+   "name": "Automations",
+   "hook": "Describe a chore in one sentence and never do it by hand again, while nothing leaves without your OK.",
+   "what": "Small recipes the daemon runs on a schedule, when a sync brings something new, or when you press a button. They read your sources, have the AI work on them, and leave a laid-out card in your Inbox with buttons for the next step.",
+   "example": "\"When an ACME issue is blocked for 3 days, tell me.\" Your recipe leaves a card: \"ACME-12 has been blocked for 3 days\", with Open ACME-12 and Nudge the owner. You press Nudge; the recipe drafts the message, and it goes to Slack once you approve it.",
+   "under_the_hood": "A recipe is one Markdown file with a script; you confirm its permissions, each run has a token and time budget, and writes wait in Needs approval.",
+   "needs": "The daemon running and your confirmation of the recipe.",
+   "features": [
+    {
+     "name": "Describe it in words",
+     "line": "Talk to the editor; a draft with a Dry Run that writes nothing fills in beside it."
+    },
+    {
+     "name": "Triggers",
+     "line": "A schedule, new Slack messages, mail, Jira or calendar changes, a Confluence page, your reaction, or a button."
+    },
+    {
+     "name": "Cards with a layout",
+     "line": "Figures on top, threads with badges, tables; drawn from a dry run before you save."
+    },
+    {
+     "name": "Buttons on cards",
+     "line": "Open, Chat, Agent, Task or Reply, each the next step."
+    },
+    {
+     "name": "Templates",
+     "line": "New-mail summary, Monday Jira report, Friday team summary, PR review rounds and more."
+    },
+    {
+     "name": "Built in",
+     "line": "Morning brief, Track my threads, Idea finder and Reactions, editable like your own."
+    },
+    {
+     "name": "Safe by design",
+     "line": "Confirmed permissions, a per-run budget, and writes that wait for Approve."
+    }
+   ],
+   "guide": "docs/guide/features/automations.md"
+  },
+  {
+   "id": "workbench",
+   "name": "Workbench",
+   "hook": "Your coding agents keep the plan when the session ends, and only call you when they need you.",
+   "what": "The heart of Work. A folder, a board of targets that outlives every session, Claude Code or Codex in an embedded terminal, and asks when the agent needs you. Reviews of specs and branches happen here too, before anything is merged.",
+   "example": "A week-long feature becomes a board of tasks. You press Work on It; the agent writes a plan, an independent reviewer checks it against your idea, and you get one ask with only the real disagreements. Later you comment on three lines in Branch review and send the round back.",
+   "under_the_hood": "Watchtower installs a skill, hooks and a local board connection in the folder; each session gets its own git worktree and reports its state from the agent's hooks.",
+   "needs": "Claude Code or Codex; no switch to turn on.",
+   "features": [
+    {
+     "name": "Board",
+     "line": "A tree of targets you and the agent both edit, kept across sessions."
+    },
+    {
+     "name": "Sessions",
+     "line": "Claude Code or Codex in an embedded terminal, each in its own git worktree."
+    },
+    {
+     "name": "Workchat",
+     "line": "Read the agent as formatted messages instead of a terminal."
+    },
+    {
+     "name": "Asks",
+     "line": "Reviews, checks and decisions in one list; the agent keeps working meanwhile."
+    },
+    {
+     "name": "Spec review",
+     "line": "An independent reviewer checks a spec or plan before you see it."
+    },
+    {
+     "name": "Branch review",
+     "line": "Comment on lines and send one round; the next shows only what moved."
+    },
+    {
+     "name": "Code viewer",
+     "line": "Read and edit files with git marks, Open Quickly and go to definition."
+    },
+    {
+     "name": "Several folders",
+     "line": "An agent in one repository starts a sub-session in another and they message each other."
+    },
+    {
+     "name": "Your instructions",
+     "line": "Standing directions every agent and chat follows, Claude Code or Codex."
+    }
+   ],
+   "guide": "docs/guide/features/workbench/README.md"
+  },
+  {
+   "id": "agent-insights",
+   "name": "Agent analytics & coach",
+   "hook": "Know what your agents cost, and fix the habit behind it.",
+   "what": "Analytics totals tokens, cost, tools and errors of a workbench's sessions. The coach and the tuning session propose exact edits to your agent setup, applied only when you accept.",
+   "example": "Analytics shows that a big instruction file loads into every session before you type. The coach proposes trimming it; you Accept, and 14 days later it reports whether things got better.",
+   "under_the_hood": "Reads the transcripts Claude Code and Codex already write; accepted edits get a 14-day verdict and can be rolled back.",
+   "needs": "Agent analytics on; sessions in a workbench.",
+   "features": [
+    {
+     "name": "Analytics view",
+     "line": "What a week of sessions cost, which tools failed, which skills ran."
+    },
+    {
+     "name": "Coach suggests",
+     "line": "A weekly edit to stop a correction you keep repeating; Accept or Decline from Home."
+    },
+    {
+     "name": "Tune",
+     "line": "A session that reads your numbers and proposes one concrete fix to a prompt, skill or rule."
+    },
+    {
+     "name": "Session report",
+     "line": "Each session's target, tasks, pull requests and cost at a glance."
+    }
+   ],
+   "guide": "docs/guide/features/agent-analytics.md"
+  },
+  {
+   "id": "watchman",
+   "name": "Watchman",
+   "hook": "Hand a session over for the night and wake up to finished work, not a blocked agent.",
+   "what": "Watchman learns how you decide in a workbench and backtests a stand-in on your own past decisions. It answers only for the sessions you hand it, until you take them back.",
+   "example": "At 19:00 you hand a target to Watchman. Overnight it answers two asks, merges an approved PR with green checks and starts the next task; Home reads \"Night: 4 decisions · 1 unsure\".",
+   "under_the_hood": "Your asks, review verdicts, permission answers and commits are sorted into eight categories, turned into rules weekly, and graded in a backtest.",
+   "needs": "Start Learning per workbench in Settings → Profile → Watchman.",
+   "features": [
+    {
+     "name": "Backtest",
+     "line": "A number, not a hope: how often a stand-in chose as you did."
+    },
+    {
+     "name": "Hand to Watchman",
+     "line": "Per session, per target, or every running session from the menu bar."
+    },
+    {
+     "name": "Finishes the target",
+     "line": "Merges approved, green PRs and starts the next task."
+    },
+    {
+     "name": "Hard limits",
+     "line": "Commands it must never run; releases and pushes to main stay yours."
+    },
+    {
+     "name": "Journal",
+     "line": "Merges, closed tasks with Undo and finished targets as Inbox cards."
+    },
+    {
+     "name": "Take back",
+     "line": "Any time, one press."
+    }
+   ],
+   "guide": "docs/guide/features/watchman.md"
+  },
+  {
+   "id": "iphone",
+   "name": "iPhone",
+   "hook": "An agent waiting on you no longer waits until you are back at your desk.",
+   "what": "The iPhone app shows what waits for you on your tower and lets you act on it. It syncs through your own iCloud, sealed with keys exchanged at linking.",
+   "example": "You step out while a session works. The phone buzzes: a permission prompt. Allow once, and the agent carries on; at the next meeting you press Record and your Mac writes the recap.",
+   "under_the_hood": "The Mac is the hub; asks, boards, sessions, calendar and recaps go to iCloud as ciphertext and the phone sends requests back.",
+   "needs": "Mobile sync on and a phone linked by QR code.",
+   "features": [
+    {
+     "name": "Asks",
+     "line": "Answer questions, comment on reviews, tick check steps."
+    },
+    {
+     "name": "Workchat",
+     "line": "Follow a session's chat and write to the agent."
+    },
+    {
+     "name": "Permission prompts",
+     "line": "Allow or deny a Claude Code prompt, once the Mac allows it."
+    },
+    {
+     "name": "Board and sessions",
+     "line": "Edit the board and start a session from a target."
+    },
+    {
+     "name": "Work alerts",
+     "line": "A buzz when a session asks, needs permission or stops while you are away."
+    },
+    {
+     "name": "Record",
+     "line": "Record a meeting or voice note; your Mac transcribes it."
+    },
+    {
+     "name": "Inbox",
+     "line": "The Mac's Inbox, with swipe actions and Tune."
+    }
+   ],
+   "guide": "docs/guide/features/iphone.md"
+  },
+  {
+   "id": "connections",
+   "name": "Connectors",
+   "hook": "Every tool your work lives in, on your Mac, in one place.",
+   "what": "Slack, Google mail and calendar, any IMAP mail, Jira, Linear, Confluence and Microsoft 365 sync onto your Mac, and the rest of Watchtower reads them: the inbox, digests, tracks, targets and the assistant. Tools it does not sync can still be asked live.",
+   "example": "Your company admin sends one setup link; you open it and Slack, Google, Atlassian and Linear connect in a row. An hour later your Jira board sits in the briefing next to the threads about the same issues.",
+   "under_the_hood": "Each source syncs into the database on this Mac with its own watermarks; tokens stay in local files. Quick Connections call another tool’s MCP server live and store nothing.",
+   "needs": "An account for each tool; company setup needs your admin’s link.",
+   "features": [
+    {
+     "name": "Slack",
+     "line": "Channels, DMs and threads, with reactions as commands."
+    },
+    {
+     "name": "Google and mail",
+     "line": "Gmail, Calendar and any IMAP mailbox, several accounts each."
+    },
+    {
+     "name": "Jira",
+     "line": "Your boards on the Mac, with status history and time in status."
+    },
+    {
+     "name": "Linear",
+     "line": "Issues and comments feeding the same places as Jira."
+    },
+    {
+     "name": "Confluence",
+     "line": "Chosen spaces become searchable knowledge; edit pages from the chat."
+    },
+    {
+     "name": "Company setup",
+     "line": "One link from your admin connects Slack, Google, Atlassian, Linear and Microsoft 365."
+    },
+    {
+     "name": "Quick Connections",
+     "line": "Ask about a tool Watchtower does not sync; nothing is stored."
+    },
+    {
+     "name": "Connect with Claude",
+     "line": "Let your own Claude or Codex set up a source with you."
+    }
+   ],
+   "guide": "docs/guide/connect/"
+  }
+ ],
+ "flows": [
+  {
+   "id": "graph-loop",
+   "title": "How the graph grows",
+   "steps": [
+    {
+     "at": "slack",
+     "text": "A thread in #payments: Alice says she will take the deploy rollout."
+    },
+    {
+     "at": "people-memory",
+     "text": "The graph records an episode linked to those messages and updates Alice's page."
+    },
+    {
+     "at": "people-memory",
+     "text": "A belief forms: \"Alice owns the deploy pipeline\". More agreeing messages raise its confidence."
+    },
+    {
+     "at": "chat",
+     "text": "You ask \"who owns deploy?\" and get Alice, with the source messages."
+    },
+    {
+     "at": "meetings",
+     "text": "Before your 1:1, meeting prep adds what the graph knows about Alice."
+    },
+    {
+     "at": "your-day",
+     "text": "If the belief changes, the next briefing notes it under Memory revisions."
+    }
+   ],
+   "payoff": "Every source feeds one graph, and every part of Watchtower reads from it."
+  },
+  {
+   "id": "ping-to-fix",
+   "title": "A Slack ping becomes a fix",
+   "steps": [
+    {
+     "at": "slack",
+     "text": "Dana mentions you: a checkout bug, needs a fix today."
+    },
+    {
+     "at": "inbox",
+     "text": "It shows under Waiting for me with its age."
+    },
+    {
+     "at": "inbox",
+     "text": "Hand to Agent… gives the work to a Workbench agent."
+    },
+    {
+     "at": "workbench",
+     "text": "The agent takes the task and files an ask when it needs a decision."
+    },
+    {
+     "at": "iphone",
+     "text": "Your phone buzzes; you answer the ask on the train."
+    },
+    {
+     "at": "home",
+     "text": "Back at the Mac, Check opens Branch review; you send one round of comments."
+    },
+    {
+     "at": "chat",
+     "text": "\"Tell Dana it's fixed\" in the thread; Approve & send."
+    }
+   ],
+   "payoff": "One ping travels from Slack to a reviewed fix and back to Slack without you copying a single thing."
+  },
+  {
+   "id": "meeting-loop",
+   "title": "The meeting loop",
+   "steps": [
+    {
+     "at": "meetings",
+     "text": "Prepare before the 1:1 with Alice: talking points and open items."
+    },
+    {
+     "at": "notifications",
+     "text": "The reminder's Join + Record starts the recording."
+    },
+    {
+     "at": "meetings",
+     "text": "After Stop: local transcript, recap, action items, follow-up draft."
+    },
+    {
+     "at": "targets",
+     "text": "Target turns an action item into a target with a next step."
+    },
+    {
+     "at": "people-memory",
+     "text": "With Memory's calendar source on, the meeting and its recap become a memory episode."
+    },
+    {
+     "at": "meetings",
+     "text": "Next week's prep adds what memory knows about Alice."
+    }
+   ],
+   "payoff": "Each meeting starts where the last one ended, and nothing promised gets lost."
+  },
+  {
+   "id": "morning",
+   "title": "A morning in ten minutes",
+   "steps": [
+    {
+     "at": "inbox",
+     "text": "The Your day card: a plan between your meetings, then the brief."
+    },
+    {
+     "at": "home",
+     "text": "The Day timeline flags two overlapping calls in amber."
+    },
+    {
+     "at": "inbox",
+     "text": "Waiting for me: Reply… to Alice; the reply waits in Needs approval."
+    },
+    {
+     "at": "inbox",
+     "text": "Approve the reply and the :ticket: draft from yesterday."
+    },
+    {
+     "at": "tracks",
+     "text": "A track came back Updated; Make a Task puts it on your list."
+    },
+    {
+     "at": "iphone",
+     "text": "On the way out, the same Inbox is on your phone."
+    }
+   ],
+   "payoff": "Slack, mail, Jira and calendar read as one page, and every send still waits for you."
+  },
+  {
+   "id": "chore-to-recipe",
+   "title": "A chore becomes a recipe",
+   "steps": [
+    {
+     "at": "automations",
+     "text": "\"Tell me when an ACME issue sits blocked for 3 days.\""
+    },
+    {
+     "at": "automations",
+     "text": "Dry Run on your own data; Look draws the card before you save."
+    },
+    {
+     "at": "automations",
+     "text": "Confirm what it may read and write; it gets a budget."
+    },
+    {
+     "at": "inbox",
+     "text": "After a sync, a card: ACME-12 blocked for 3 days, with Nudge the owner."
+    },
+    {
+     "at": "inbox",
+     "text": "Nudge runs the recipe again; the drafted Slack message waits in Needs approval."
+    },
+    {
+     "at": "slack",
+     "text": "Approve, and the nudge goes out as you."
+    }
+   ],
+   "payoff": "The watching is automatic; the deciding stays yours."
+  },
+  {
+   "id": "thread-to-spec",
+   "title": "From a thread to a reviewed spec",
+   "steps": [
+    {
+     "at": "slack",
+     "text": "A design debate runs across two channels."
+    },
+    {
+     "at": "tracks",
+     "text": "Track my threads merges it into one track that needs your input."
+    },
+    {
+     "at": "chat",
+     "text": "Discuss in Chat: what was decided before, with sources."
+    },
+    {
+     "at": "tracks",
+     "text": "Hand to Agent… gives it to the agent in your repository's workbench."
+    },
+    {
+     "at": "workbench",
+     "text": "The agent writes a spec; an independent reviewer checks it against your idea."
+    },
+    {
+     "at": "iphone",
+     "text": "The review ask arrives; hold a paragraph to comment, or approve."
+    }
+   ],
+   "payoff": "A messy thread turns into a plan you only read once, with the corrections already made."
+  },
+  {
+   "id": "own-terminal",
+   "title": "Context in your own terminal",
+   "steps": [
+    {
+     "at": "coding-agent",
+     "text": "You start on ACME-42 in Claude Code outside Watchtower."
+    },
+    {
+     "at": "connections",
+     "text": "The task-context skill pulls the ticket with its threads, meetings and decisions."
+    },
+    {
+     "at": "knowledge",
+     "text": "It learns the scope was narrowed in a channel last week."
+    },
+    {
+     "at": "connections",
+     "text": "Who-to-ask names the person who made the call."
+    },
+    {
+     "at": "chat",
+     "text": "You ask Chats to DM them a question; Approve & send."
+    }
+   ],
+   "payoff": "Your agent starts with what your team already said, not a blank page."
+  },
+  {
+   "id": "night-shift",
+   "title": "The night shift",
+   "steps": [
+    {
+     "at": "watchman",
+     "text": "Watchman has learned your decisions in this workbench and been backtested."
+    },
+    {
+     "at": "menu-bar",
+     "text": "Before leaving: Hand all running sessions to Watchman."
+    },
+    {
+     "at": "workbench",
+     "text": "Overnight it answers asks and spec reviews, marking each Unsure."
+    },
+    {
+     "at": "watchman",
+     "text": "It merges an approved PR with green checks and starts the next task."
+    },
+    {
+     "at": "home",
+     "text": "Morning: \"Night: 4 decisions · 1 unsure\" and a Coach suggestion."
+    },
+    {
+     "at": "inbox",
+     "text": "The Watchman journal: merges, closed tasks with Undo."
+    }
+   ],
+   "payoff": "Agents keep moving while you sleep, inside limits you set and can undo."
+  }
+ ]
+}

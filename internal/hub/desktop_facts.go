@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/cloudkit"
 )
@@ -29,10 +30,8 @@ type CloudKitStatus struct {
 	Signed         bool   `json:"signed"`
 }
 
-// metaPhoneContactAt is hub_meta's last phone contact (RFC 3339), kept
-// across restarts: the keep-awake's 24-hour window outlives a hub restart
-// (the Swift hub's sidecar kept it the same way).
-const metaPhoneContactAt = "phone_contact_at"
+// metaPhoneContactAt is hub_meta's last phone contact (state.MetaPhoneContactAt).
+const metaPhoneContactAt = state.MetaPhoneContactAt
 
 // throttleReporter is the CloudKit client's rate-limit view.
 type throttleReporter interface{ ThrottledSince() time.Time }
@@ -159,22 +158,45 @@ func (h *hubRuntime) loadPhoneContact() {
 	}
 }
 
-// savePhoneContact stores this run's last contact when it is newer than the
-// stored one (each daemon cycle: one small write at most per cycle).
+// savePhoneContact stores this run's last contacts newer than the stored
+// ones: the hub-wide one in hub_meta, each phone's on its row (each daemon
+// cycle: one small transaction at most, none when nothing is new). A failed
+// write keeps them unsaved, so the next cycle tries again.
 func (h *hubRuntime) savePhoneContact() {
 	h.mu.Lock()
-	t := h.lastContact
-	newer := t.After(h.storedContact)
+	hubWide := h.lastContact
+	if !hubWide.After(h.storedContact) {
+		hubWide = time.Time{}
+	}
+	var devices map[string]time.Time
+	for d, at := range h.contacts {
+		if at.After(h.savedContacts[d]) {
+			if devices == nil {
+				devices = map[string]time.Time{}
+			}
+			devices[d] = at
+		}
+	}
 	h.mu.Unlock()
-	if !newer {
+	if hubWide.IsZero() && len(devices) == 0 {
 		return
 	}
-	if err := h.st.SetMeta(metaPhoneContactAt, t.UTC().Format(time.RFC3339)); err != nil {
+	if err := h.st.SavePhoneContacts(hubWide, devices); err != nil {
 		log.Printf("hub: storing the last phone contact failed (%s)", errClass(err))
 		return
 	}
 	h.mu.Lock()
-	h.storedContact = t
+	if hubWide.After(h.storedContact) {
+		h.storedContact = hubWide
+	}
+	for d, at := range devices {
+		if at.After(h.savedContacts[d]) {
+			if h.savedContacts == nil {
+				h.savedContacts = map[string]time.Time{}
+			}
+			h.savedContacts[d] = at
+		}
+	}
 	h.mu.Unlock()
 }
 

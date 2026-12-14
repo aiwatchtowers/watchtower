@@ -506,6 +506,47 @@ func TestStopLaunchOfARunThatAlreadyExitedIsARunChange(t *testing.T) {
 	require.Equal(t, 1, h.forgets)
 }
 
+// listHost is a host with a fixed list that records each Forget's run.
+type listHost struct {
+	list      []sessionhost.SessionInfo
+	forgot    []string
+	forgetErr error
+}
+
+func (h *listHost) List(context.Context) ([]sessionhost.SessionInfo, error) { return h.list, nil }
+
+func (h *listHost) Stop(context.Context, sessionhost.StopReq) (bool, error) { return false, nil }
+
+func (h *listHost) Forget(_ context.Context, _ int64, run string) error {
+	h.forgot = append(h.forgot, run)
+	return h.forgetErr
+}
+
+// ForgetLaunch (a session_close whose stop ran out of time before its
+// Forget) drops only the named launch's exited record in this scope: a
+// running launch, another launch or another scope's row stays, and a run the
+// host already forgot is not an error.
+func TestForgetLaunchDropsOnlyThatExitedLaunch(t *testing.T) {
+	h := &listHost{list: []sessionhost.SessionInfo{
+		{Row: 7, Run: "old", Scope: "s", Launch: 1, Exited: true},
+		{Row: 7, Run: "other", Scope: "s", Launch: 3, Exited: true},
+		{Row: 7, Run: "elsewhere", Scope: "t", Launch: 1, Exited: true},
+		{Row: 8, Run: "row8", Scope: "s", Launch: 1, Exited: true},
+	}}
+	require.NoError(t, forgetLaunchOn(context.Background(), h, "s", 7, 1))
+	assert.Equal(t, []string{"old"}, h.forgot)
+
+	h = &listHost{list: []sessionhost.SessionInfo{{Row: 7, Run: "live", Scope: "s", Launch: 1}}}
+	require.NoError(t, forgetLaunchOn(context.Background(), h, "s", 7, 1))
+	assert.Empty(t, h.forgot, "a running launch is not forgotten")
+
+	h = &listHost{list: []sessionhost.SessionInfo{{Row: 7, Run: "old", Scope: "s", Launch: 1, Exited: true}},
+		forgetErr: &sessionhost.HostError{Message: "no session"}}
+	require.NoError(t, forgetLaunchOn(context.Background(), h, "s", 7, 1), "already forgotten")
+	h.forgetErr = errors.New("connection reset")
+	require.Error(t, forgetLaunchOn(context.Background(), h, "s", 7, 1))
+}
+
 func TestStaleStopRefusalIsTheHostsLaunchOrRunMismatch(t *testing.T) {
 	assert.True(t, staleStopRefusal(&sessionhost.HostError{Message: `stop: session row 3 run "r" is launch 2, not 1`}))
 	assert.True(t, staleStopRefusal(fmt.Errorf("stop: %w", &sessionhost.HostError{Message: `stop: no session row 3 run "r"`})))

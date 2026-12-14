@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Close a session from the iPhone</title>
+<meta name="claude:search" content="Mockups of closing a workbench session from the iPhone: Close Session in the session menu and the list's long-press menu, a confirmation that names a working agent, progress in the session feed, a clean close back on the workbench, and a close that kept work with the reasons.">
+<style>
+/* VOICE: plain iOS, light mode, system colours only
+   IDEA: Close is Stop + cleanup + delete; the feed shows how far it got
+   LAYOUT: phones in a wrapping row, one caption under each */
+:root{--bg:#f2f2f7;--hair:rgba(60,60,67,.29);--sec:rgba(60,60,67,.6);--blue:#007aff;--red:#ff3b30;--green:#34c759;--orange:#ff9500}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;padding:28px;background:#d9d9de;font:15px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,Arial,sans-serif;color:#000}
+h1{font-size:20px;margin:0 0 6px}p.lead{margin:0 0 22px;color:#3c3c43;max-width:780px}
+.row{display:flex;flex-wrap:wrap;gap:30px}
+.cell{width:330px}
+.ph{width:330px;height:640px;border-radius:44px;background:#fff;border:10px solid #1c1c1e;position:relative;overflow:hidden;display:flex;flex-direction:column}
+.cap{font-size:13px;color:#3c3c43;margin-top:10px}.cap b{color:#000}
+.status{height:34px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:6px 22px 0;font-weight:600;font-size:14px}
+.nav{flex:none;height:44px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:15px;padding:0 64px;white-space:nowrap;border-bottom:.5px solid var(--hair);position:relative}
+.nav .l{position:absolute;left:12px;color:var(--blue);font-weight:400;font-size:16px}
+.nav .r{position:absolute;right:12px;color:var(--blue);font-size:20px;font-weight:400}
+.state{flex:none;display:flex;gap:6px;align-items:center;padding:6px 14px;font-size:13px;color:var(--sec);border-bottom:.5px solid var(--hair)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green)}.dot.grey{background:#c7c7cc}
+.feed{flex:1;padding:12px 12px 16px;display:flex;flex-direction:column;gap:8px;justify-content:flex-end;background:#fff}
+.b{max-width:80%;padding:8px 12px;border-radius:18px;font-size:15px}
+.b.in{background:#e9e9eb;align-self:flex-start}.b.out{background:var(--blue);color:#fff;align-self:flex-end}
+.fail{display:flex;gap:8px;align-items:baseline;font-size:13px}.fail .m{flex:1;color:var(--red)}.fail .d{color:var(--blue)}
+.kept{font-size:13px;background:#fff8ec;border:1px solid #ffd9a0;border-radius:12px;padding:10px 12px}
+.kept b{display:block;margin-bottom:4px}.kept ul{margin:4px 0 6px;padding-left:18px}.kept .acts{display:flex;justify-content:space-between;color:var(--blue)}
+.bar{flex:none;padding:8px 10px 26px;border-top:.5px solid var(--hair);background:#f9f9f9}
+.field{border:1px solid #c7c7cc;border-radius:18px;background:#fff;padding:7px 12px;color:#c7c7cc}
+.dimbg{position:absolute;inset:0;background:rgba(0,0,0,.22)}
+.menu{position:absolute;right:10px;top:84px;width:230px;background:#f2f2f7;border-radius:13px;box-shadow:0 10px 30px rgba(0,0,0,.25);overflow:hidden}
+.menu div{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;font-size:16px;border-top:.5px solid var(--hair)}.menu div:first-child{border:0}
+.menu .red{color:var(--red)}.menu .sep{border-top:6px solid rgba(60,60,67,.12)}
+.sheet{position:absolute;left:8px;right:8px;bottom:12px;display:flex;flex-direction:column;gap:8px}
+.sheet .g{background:rgba(242,242,247,.97);border-radius:13px;overflow:hidden;text-align:center}
+.sheet .t{padding:13px 16px;font-size:13px;color:var(--sec);border-bottom:.5px solid var(--hair)}.sheet .t b{display:block;color:#3c3c43;font-size:13px;margin-bottom:3px}
+.sheet .a{padding:16px;font-size:18px;color:var(--red)}
+.sheet .c{padding:16px;font-size:18px;color:var(--blue);font-weight:600}
+.list{flex:1;background:var(--bg);padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.lbl{font-size:13px;color:var(--sec);margin:6px 4px 2px}
+.card{background:#fff;border-radius:12px;overflow:hidden}
+.srow{display:flex;gap:10px;align-items:center;padding:10px 12px;border-top:.5px solid var(--hair)}.srow:first-child{border:0}
+.srow .tt{flex:1}.srow .tt small{display:block;color:var(--sec);font-size:12px}
+.srow.lift{background:#fff;border-radius:12px;box-shadow:0 8px 26px rgba(0,0,0,.25);position:relative;z-index:2}
+.ctx{position:relative;z-index:2;width:240px;background:#f2f2f7;border-radius:13px;box-shadow:0 10px 30px rgba(0,0,0,.25);overflow:hidden;margin-top:6px}
+.ctx div{padding:11px 14px;font-size:16px;border-top:.5px solid var(--hair);display:flex;justify-content:space-between}.ctx div:first-child{border:0}.ctx .red{color:var(--red)}
+.toast{background:#1c1c1e;color:#fff;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:auto}
+.toast small{display:block;color:#aeaeb2}
+</style></head><body>
+<h1>iPhone: close a session, with its cleanup</h1>
+<p class="lead"><b>Close Session…</b> stops the agent if it runs, cleans up what the session made (its worktree, branch, leftover processes) by the same rules as Delete on the Mac, and removes the session. When something unsaved or unmerged is left, nothing is lost: the session stays, the phone says what was kept and why, and the rest is finished on the Mac. Sample names only.</p>
+
+<div class="row">
+
+<div class="cell"><div class="ph">
+ <div class="status"><span>9:41</span><span>●●●</span></div>
+ <div class="nav"><span class="l">‹ watchtower</span>Fix the login crash<span class="r">⋯</span></div>
+ <div class="state"><span class="dot"></span>Working · 2m</div>
+ <div class="feed"><div class="b in">Refactoring the token refresh, running the tests next.</div></div>
+ <div class="bar"><div class="field">Message the session…</div></div>
+ <div class="dimbg" style="background:rgba(0,0,0,.04)"></div>
+ <div class="menu"><div class="red">Stop <span>■</span></div><div>Interrupt <span>⎋</span></div><div>Report <span>▤</span></div><div>Open Target <span>◎</span></div><div class="red sep">Close Session… <span>✕</span></div></div>
+</div><div class="cap"><b>1. Session menu.</b> The ⋯ menu gets <b>Close Session…</b> at its foot, red, apart from the rest. It shows on any session, live or not, while the phone may type into sessions (the same permission as Stop).</div></div>
+
+<div class="cell"><div class="ph">
+ <div class="status"><span>9:41</span><span>●●●</span></div>
+ <div class="nav"><span class="l">‹ watchtower</span>Fix the login crash<span class="r">⋯</span></div>
+ <div class="state"><span class="dot"></span>Working · 2m</div>
+ <div class="feed"><div class="b in">Refactoring the token refresh, running the tests next.</div></div>
+ <div class="bar"><div class="field">Message the session…</div></div>
+ <div class="dimbg"></div>
+ <div class="sheet"><div class="g"><div class="t"><b>The agent is working. Stop it and close this session?</b>Its worktree and branch are removed only if nothing unsaved or unmerged is left.</div><div class="a">Stop and Close</div></div><div class="g"><div class="c">Cancel</div></div></div>
+</div><div class="cap"><b>2. Confirm, live session.</b> A working agent is named in the question. A session that is not running asks <b>"Close this session?"</b> with a <b>Close Session</b> button and the same second line.</div></div>
+
+<div class="cell"><div class="ph">
+ <div class="status"><span>9:41</span><span>●●●</span></div>
+ <div class="nav"><span class="l">‹ watchtower</span>Fix the login crash<span class="r">⋯</span></div>
+ <div class="state"><span class="dot grey"></span>Not running</div>
+ <div class="feed"><div class="b in">Refactoring the token refresh, running the tests next.</div><div class="b in">Close · Closing on your tower…</div></div>
+ <div class="bar"><div class="field" style="opacity:.5">Message the session…</div></div>
+</div><div class="cap"><b>3. Closing.</b> The feed shows how far it got, like Stop does today: <b>Close · Sending…</b> (or <b>Waiting for your Mac…</b> while the tower is away), then <b>Close · Closing on your tower…</b> once the tower has it. A close that takes longer than 30 s goes on: the result comes back when it ends.</div></div>
+
+<div class="cell"><div class="ph">
+ <div class="status"><span>9:41</span><span>●●●</span></div>
+ <div class="nav">watchtower</div>
+ <div class="list">
+  <div class="lbl">Sessions</div>
+  <div class="card"><div class="srow"><span class="dot"></span><div class="tt">Usage on the phone<small>Working · 12m</small></div></div><div class="srow"><span class="dot grey"></span><div class="tt">Inbox folders polish<small>Finished · 1h</small></div></div></div>
+  <div class="toast">Session closed<small>Removed 1 worktree and 1 branch.</small></div>
+ </div>
+</div><div class="cap"><b>4. Closed.</b> The phone goes back to the workbench. The session is gone from the list, and a notice gives the cleanup's one-line result for a few seconds. The Mac drops the session from its list too.</div></div>
+
+<div class="cell"><div class="ph">
+ <div class="status"><span>9:41</span><span>●●●</span></div>
+ <div class="nav"><span class="l">‹ watchtower</span>Fix the login crash<span class="r">⋯</span></div>
+ <div class="state"><span class="dot grey"></span>Not running</div>
+ <div class="feed"><div class="b in">Refactoring the token refresh, running the tests next.</div>
+  <div class="kept"><b>Not closed: work was kept</b>
+   <ul><li>Worktree <i>login-crash</i>: uncommitted changes</li><li>Branch <i>fix/login-crash</i>: not pushed</li></ul>
+   The session stays. Commit or push the work, then close it again, or finish it in Clean Up on your Mac.
+   <div class="acts" style="margin-top:6px"><span></span><span>Dismiss</span></div></div></div>
+ <div class="bar"><div class="field">Message the session…</div></div>
+</div><div class="cap"><b>5. Work kept.</b> The cleanup kept something it must not remove. The agent stays stopped and the session stays on both devices. The card lists each kept item with its reason. Whatever could be removed safely (leftover processes, say) is already gone.</div></div>
+
+<div class="cell"><div class="ph">
+ <div class="status"><span>9:41</span><span>●●●</span></div>
+ <div class="nav">watchtower</div>
+ <div class="list" style="background:rgba(0,0,0,.18)">
+  <div class="lbl" style="color:transparent">Sessions</div>
+  <div class="srow lift"><span class="dot grey"></span><div class="tt">Inbox folders polish<small>Finished · 1h</small></div></div>
+  <div class="ctx"><div class="red">Close Session… <span>✕</span></div></div>
+ </div>
+</div><div class="cap"><b>6. From the list.</b> A long press on a session row opens the same <b>Close Session…</b> (with the confirmation from 2), so finished sessions close without opening each one. The result lands as in 4 or 5. Kept work opens the session to show card 5.</div></div>
+
+</div>
+</body></html>

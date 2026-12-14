@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chat"
+	"watchtower/internal/chat/connectorpolicy"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/tools"
@@ -186,6 +190,65 @@ func TestActions_RejectAndTerminalStates(t *testing.T) {
 	assert.Error(t, err)
 	_, err = runActions(t, "apply", "1", "--json")
 	assert.Error(t, err)
+}
+
+// TestActions_RejectClosesAFailedRow (board #1237): `actions reject` on a
+// failed row closes it (rejected, its error kept), so a failure the owner
+// will not retry leaves the Inbox; an applied row stays refused.
+func TestActions_RejectClosesAFailedRow(t *testing.T) {
+	database := writeActionsConfig(t)
+	// No Jira account connected → Execute fails at ResolveJiraAccount.
+	_, err := database.InsertAgentAction(db.AgentAction{Tool: "create_jira_issue", External: true,
+		ArgsJSON: `{"project_key":"ABC","issue_type":"Task","summary":"s","reason":"r"}`})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", "1", "--json")
+	require.NoError(t, err)
+	require.Contains(t, out, `"status": "failed"`)
+
+	out, err = runActions(t, "reject", "1", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"status": "rejected"`)
+	row, err := database.GetAgentAction(1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, row.Error, "the failure stays on the record")
+
+	_, err = runActions(t, "apply", "1", "--json")
+	assert.Error(t, err, "rejected is terminal")
+
+	_, err = database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{"text":"x","reason":"r"}`, Status: "applied"})
+	require.NoError(t, err)
+	_, err = runActions(t, "reject", "2", "--json")
+	assert.ErrorContains(t, err, "is applied, cannot reject it")
+}
+
+// TestAgent07_CloseOfAFailedRowRefusedUnderAgent (review of #1237): closing
+// a failed row with `actions reject` is an owner gesture like `actions
+// dismiss` — refused under every marker, the row still failed; a pending
+// row's reject stays open there.
+func TestAgent07_CloseOfAFailedRowRefusedUnderAgent(t *testing.T) {
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			database := writeActionsConfig(t)
+			failed, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target",
+				ArgsJSON: `{"text":"x","reason":"r"}`, Reason: "r", Surface: "main", Status: "failed"})
+			require.NoError(t, err)
+			pending, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target",
+				ArgsJSON: `{"text":"y","reason":"r"}`, Reason: "r", Surface: "main"})
+			require.NoError(t, err)
+			t.Setenv(marker, "1")
+
+			_, err = runActions(t, "reject", strconv.FormatInt(failed, 10), "--json")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), marker)
+			row, err := database.GetAgentAction(failed)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", row.Status)
+
+			out, err := runActions(t, "reject", strconv.FormatInt(pending, 10), "--json")
+			require.NoError(t, err)
+			assert.Contains(t, out, `"status": "rejected"`)
+		})
+	}
 }
 
 func TestActions_ApproveWithFailingToolExitsZeroWithAppliedFalse(t *testing.T) {
@@ -789,4 +852,35 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 	_, err = runActions(t, "dismiss", "999999", "--json")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no action #999999")
+}
+
+// `actions approve --always` on a compound card (the Mac's Allow always)
+// saves every rule the card offers, all in the approve's transaction
+// (#2874 T4). The row is the one the gate's real sink writes from a
+// decision offering two keys, so a sink that drops always_keys fails here.
+func TestActionsApproveAlways_SavesEveryKey(t *testing.T) {
+	database := writeActionsConfig(t)
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test"}, database)
+	sink := newRegistrySinkFor(reg, database, tools.Binding{Surface: "main", ConversationID: 7}, nil)
+	d := connectorpolicy.Decision{Verdict: connectorpolicy.Ask, Reason: "runs a command",
+		AlwaysKey:   connectorpolicy.AlwaysKey("Bash", "git log"),
+		AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "git log"), connectorpolicy.AlwaysKey("Bash", "head")},
+		AlwaysLabel: "Allow always “git log”, “head”"}
+	id, err := sink.ProposeBuiltinCall(context.Background(), chat.BuiltinCall{TurnID: "t1", Tool: "Bash",
+		Input: json.RawMessage(`{"command":"git log | head"}`), Cwd: "/work/acme",
+		AlwaysKey: d.AlwaysKey, AlwaysKeys: d.AlwaysKeys, AlwaysLabel: d.AlwaysLabel, Reason: d.Reason})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "rule not saved")
+	row := actionRow(t, database, id)
+	assert.Equal(t, "approved", row.Status)
+	assert.JSONEq(t, `{"rule":"saved"}`, row.ResultJSON)
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	var got []string
+	for _, r := range rules {
+		got = append(got, r.Tool+" "+r.Pattern)
+	}
+	assert.Equal(t, []string{"Bash git log", "Bash head"}, got)
 }

@@ -40,13 +40,17 @@ func (v Verdict) String() string {
 // sees. UpdatedInput, when non-nil, replaces the call's input on Allow.
 // For a built-in Ask, AlwaysKey ("<tool>\x00<pattern>", see AlwaysKey) is
 // the rule an Allow always press writes and AlwaysLabel its button; both
-// are empty when no Allow always is offered. TouchesCredentials marks a
-// call naming a secret path (the card says so, and no rule covers it).
+// are empty when no Allow always is offered. AlwaysKeys is every rule the
+// press writes, in line order without repeats (a compound Bash line can
+// offer several); when non-empty, AlwaysKey == AlwaysKeys[0].
+// TouchesCredentials marks a call naming a secret path (the card says so,
+// and no rule covers it).
 type Decision struct {
 	Verdict            Verdict
 	Reason             string
 	UpdatedInput       json.RawMessage
 	AlwaysKey          string
+	AlwaysKeys         []string
 	AlwaysLabel        string
 	TouchesCredentials bool
 }

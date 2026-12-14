@@ -69,6 +69,9 @@ public struct ChatPartContext {
     public var answerText: String?
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
+    /// This message is the reply the running turn writes (not any reply while some turn runs): an empty one shows
+    /// "Thinking…".
+    public var isTurnRunning = false
     public var actions: ChatPartActions
     /// The feed colours the agent's text (`ChatFeedContext.agentTextHighlighting`); nil keeps it plain.
     public var agentTextHighlighting: AgentTextHighlighting?

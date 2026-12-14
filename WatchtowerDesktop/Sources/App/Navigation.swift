@@ -73,7 +73,23 @@ struct NavigationRoot: View {
                 appState.reinitializeAfterOnboarding()
             }
         case .main:
+            // The welcome tour sits over the main screen, never in its place:
+            // the screen keeps its state, and is off (keys included) under it.
+            let shown = appState.isWelcomeTourShown
             MainNavigationView()
+                .disabled(shown)
+                .allowsHitTesting(!shown)
+                .accessibilityHidden(shown)
+                .overlay {
+                    if shown { WelcomeTourScreen() }
+                }
+                .onAppear { appState.evaluateWelcomeTourAutoShow() }
+                .onChange(of: appState.welcomeTourAutoShowInputs) { _, _ in appState.evaluateWelcomeTourAutoShow() }
+                // A sheet on the main window holds auto-show; its end is no
+                // observed input. The next turn: it may still be attached.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
+                    DispatchQueue.main.async { appState.evaluateWelcomeTourAutoShow() }
+                }
         }
     }
 }
@@ -164,15 +180,6 @@ struct MainNavigationView: View {
     @Environment(\.openWindow) private var openWindow
     /// The full menu (true) or the icon rail ⌘B folds it into, kept across launches.
     @AppStorage("sidebar.menuExpanded") private var showMenu = true
-    @State private var dismissedAuthTimestamp: String = UserDefaults.standard.string(forKey: "dismissedCalendarAuthAt") ?? ""
-
-    /// Show the reconnect popup when the daemon has flagged the calendar auth as broken
-    /// AND the user hasn't already dismissed this specific revocation.
-    private var shouldShowReconnectAlert: Bool {
-        guard let auth = appState.calendarViewModel?.authState else { return false }
-        guard auth.status == "revoked" else { return false }
-        return auth.updatedAt != dismissedAuthTimestamp
-    }
 
     /// Menu column widths: the full menu, and the icon rail ⌘B folds it into.
     private static let menuWidth: CGFloat = 180
@@ -255,14 +262,10 @@ struct MainNavigationView: View {
         }
         .alert(
             "Google Calendar disconnected",
+            // Revoked and not answered yet; waits while the welcome tour is up.
             isPresented: Binding(
-                get: { shouldShowReconnectAlert },
-                set: { newValue in
-                    if !newValue, let auth = appState.calendarViewModel?.authState {
-                        dismissedAuthTimestamp = auth.updatedAt
-                        UserDefaults.standard.set(auth.updatedAt, forKey: "dismissedCalendarAuthAt")
-                    }
-                }
+                get: { appState.showsCalendarReconnect },
+                set: { if !$0 { appState.calendarViewModel?.dismissReconnect() } }
             )
         ) {
             Button("Reconnect") {

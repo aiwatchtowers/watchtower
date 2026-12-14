@@ -539,6 +539,12 @@ func (e *Engine) MarkRead(ctx context.Context, conv, messageID int64) error {
 	return err
 }
 
+// ConversationAttachable says whether conv takes files: a main chat or a
+// Watchman goal chat (chatstore.ConversationAttachable).
+func (e *Engine) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
+	return e.store.ConversationAttachable(ctx, conv)
+}
+
 // ConversationExists says whether main chat conv is there (a Discuss chat
 // counts as absent: the phone reaches main chats only).
 func (e *Engine) ConversationExists(ctx context.Context, conv int64) (bool, error) {

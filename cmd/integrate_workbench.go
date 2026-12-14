@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
@@ -122,8 +123,9 @@ var installPreset = func(id int64, folder string) string {
 // removeWorkbenchInstall is `workbench delete`'s folder cleanup (PROJ-02),
 // assigned to workbenchRemoveInstall in integrate.go's init: the Claude Code
 // install, then the codex part (the hook trust in ~/.codex is shared by
-// every folder and stays).
-func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workbench) error {
+// every folder and stays), then the agent browser's registration when no
+// other live folder maps to the same place.
+func removeWorkbenchInstall(ctx context.Context, cfg *config.Config, p *db.Workbench) error {
 	o, err := workbenchInstallOptions(p)
 	if err != nil {
 		return err
@@ -133,7 +135,85 @@ func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workben
 		return err
 	}
 	_, codexErr := devpack.RemoveCodex(ctx, o)
-	return errors.Join(err, codexErr)
+	return errors.Join(err, codexErr, removeWorkbenchBrowser(ctx, cfg, p, false))
+}
+
+// removeWorkbenchBrowser takes the browser registration out of the place
+// of p's folder (devpack.BrowserPlace) unless another live folder row of
+// any workbench maps to the same place: the entry names no workbench, so
+// it serves them all. p's own row of that folder never counts, and none of
+// p's rows count when wholeWorkbench (a workbench delete, whose rows are
+// still live until the row delete). A folder gone from disk is skipped: its
+// place (a linked worktree's main checkout) cannot be read any more, and a
+// leftover entry only refuses its tools.
+func removeWorkbenchBrowser(ctx context.Context, cfg *config.Config, p *db.Workbench, wholeWorkbench bool) error {
+	if cfg == nil || !isExistingDir(p.FolderPath) {
+		return nil
+	}
+	o, err := browserOptions("", p)
+	if err != nil {
+		return err
+	}
+	live, err := liveFolderRows(ctx, cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("the browser registration was left (listing the live folders: %w)", err)
+	}
+	place := devpack.BrowserPlace(p.FolderPath)
+	for _, r := range live {
+		if r.WorkbenchID == p.ID && (wholeWorkbench || strings.EqualFold(r.FolderPath, p.FolderPath)) {
+			continue
+		}
+		if devpack.BrowserPlace(r.FolderPath) == place {
+			return nil
+		}
+	}
+	_, _, err = devpack.UnregisterBrowserMCP(ctx, o)
+	return err
+}
+
+// removeDeletedWorkbenchBrowser is the browser step of a workbench delete
+// over all its folders at once (removeWorkbenchBrowser with
+// wholeWorkbench): the per-folder pass keeps an entry while the workbench's
+// other folders at the same place are still live rows. Failures are warned
+// on stderr and joined.
+func removeDeletedWorkbenchBrowser(ctx context.Context, stderr io.Writer, cfg *config.Config, paths []string, p *db.Workbench) error {
+	var errs []error
+	for _, path := range paths {
+		in := *p
+		in.FolderPath = path
+		if err := workbenchRemoveDeletedBrowser(ctx, cfg, &in); err != nil {
+			fmt.Fprintf(stderr, "warning: removing the agent browser's registration for %s failed: %v (the delete continues)\n", path, err)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// liveFolderRows is every live folder row of every workbench (workbench id
+// and path only); no database file is no folders (never created here).
+func liveFolderRows(ctx context.Context, dbPath string) ([]db.WorkbenchFolder, error) {
+	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer database.Close()
+	rows, err := database.QueryContext(ctx, `SELECT workbench_id, folder_path FROM workbench_folders WHERE removed_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []db.WorkbenchFolder
+	for rows.Next() {
+		var f db.WorkbenchFolder
+		if err := rows.Scan(&f.WorkbenchID, &f.FolderPath); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 func isExistingDir(p string) bool {

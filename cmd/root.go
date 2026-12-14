@@ -265,6 +265,12 @@ func defaultConfigPath() string {
 	if p := os.Getenv("WATCHTOWER_CONFIG_PATH"); p != "" {
 		return p
 	}
+	return builtinConfigPath()
+}
+
+// builtinConfigPath is the config file without the env override:
+// ~/.config/watchtower/config.yaml ("" without a home directory).
+func builtinConfigPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""

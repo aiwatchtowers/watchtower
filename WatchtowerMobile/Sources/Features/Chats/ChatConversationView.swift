@@ -275,11 +275,11 @@ struct ChatConversationView: View {
         runningTurnID: String?,
         builtinAlways: Bool = false
     ) -> ChatApprovalServices {
-        ChatApprovalServices(
+        var services = ChatApprovalServices(
             decide: { action, answer in
                 switch answer {
                 case .approve(nil): Task { await client.decide(action, .approve, permissions: permissions) }
-                case .reject: Task { await client.decide(action, .reject, permissions: permissions) }
+                case .reject: Task { await client.decide(action, .reject, permissions: permissions, retryDismiss: retryDismiss) }
                 // The relay answer carries no patch: an edited approve is never sent as a plain one.
                 case .approve(_?): break
                 }
@@ -292,6 +292,9 @@ struct ChatConversationView: View {
             dismiss: { action in Task { await client.decide(action, .dismiss, permissions: permissions, retryDismiss: retryDismiss) } },
             sessionHoldsCall: { ConnectorCallProposal.sessionHolds($0, runningTurnID: runningTurnID) }
         )
+        // Reject on a failed row only to a hub that takes Retry and Dismiss (`chat_actions`) — an older one never asked.
+        services.rejectsFailures = retryDismiss
+        return services
     }
 
     private func approvals(
@@ -313,36 +316,43 @@ struct ChatConversationView: View {
     @discardableResult
     private func attach(data: Data, fileName: String) -> Bool {
         let notice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
-        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+        show(notice)
         return notice == nil
     }
 
     private func add(_ pick: ImagePick) {
-        switch pick {
-        case let .camera(data):
-            attach(data: data, fileName: Self.photoName)
-        case let .library(images, failed):
-            for (index, data) in images.enumerated() {
-                let ext = (PastedImageName.for(data) as NSString).pathExtension
-                attach(data: data, fileName: "Photo \(index + 1).\(ext)")
-            }
-            if failed > 0 { attachNotice = ImagePick.photosNotLoaded }
-        case let .pasted(images):
-            for data in images { attach(data: data, fileName: PastedImageName.for(data)) }
-        case let .files(urls):
-            importFiles(urls)
-        }
+        Self.stage(pick, center: center, conversation: conversation.conversationID ?? 0).forEach(show)
     }
 
-    private func importFiles(_ urls: [URL]) {
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                attachNotice = ChatSendCoordinator.couldNotSend
-                continue
+    /// One staged file's outcome over the feed: "Up to 4 images" while the draft stays full, any other refusal as
+    /// the attach line, a staged file clearing it.
+    private func show(_ notice: String?) {
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+    }
+
+    /// Stages what the + menu picked (camera, library, paste, Files) into the draft of `key`: each file's refusal or
+    /// nil, in order, plus "photos not loaded" after a library pick that lost some. The main chat and the Watchman
+    /// chat share it.
+    static func stage(_ pick: ImagePick, center: ChatsCenter, conversation key: Int64) -> [String?] {
+        func one(_ data: Data, _ name: String) -> String? { stageImage(data, name: name, center: center, conversation: key) }
+        switch pick {
+        case let .camera(data):
+            return [one(data, photoName)]
+        case let .library(images, failed):
+            var notices = images.enumerated().map { index, data in
+                one(data, "Photo \(index + 1).\((PastedImageName.for(data) as NSString).pathExtension)")
             }
-            attach(data: data, fileName: url.lastPathComponent)
+            if failed > 0 { notices.append(ImagePick.photosNotLoaded) }
+            return notices
+        case let .pasted(images):
+            return images.map { one($0, PastedImageName.for($0)) }
+        case let .files(urls):
+            return urls.map { url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else { return ChatSendCoordinator.couldNotSend }
+                return one(data, url.lastPathComponent)
+            }
         }
     }
 }

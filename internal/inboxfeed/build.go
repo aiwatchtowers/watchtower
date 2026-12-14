@@ -131,17 +131,23 @@ func compose(s *snapshot, o Options) api.Feed {
 			}
 			continue
 		}
-		cards[i].Body, cards[i].BodyClipped = Clip(cards[i].Body, ClipBytes)
-		if ap != nil {
-			ap.RecipeText, ap.Diff, ap.RecipeClipped = clipRecipe(ap.RecipeText, ap.Diff)
-			var cut bool
-			if ap.ArgsDisplay, cut = Clip(ap.ArgsDisplay, ArgsDisplayClipBytes); cut {
-				ap.ArgsComplete = false
-			}
-		}
+		clipForPhone(&cards[i])
 	}
 	feed.Cards = cards
 	return feed
+}
+
+// clipForPhone cuts c as the hub's clipped feed carries it (§12.1): the
+// body, the recipe and the display args.
+func clipForPhone(c *api.Card) {
+	c.Body, c.BodyClipped = Clip(c.Body, ClipBytes)
+	if ap := c.Approval; ap != nil {
+		ap.RecipeText, ap.Diff, ap.RecipeClipped = clipRecipe(ap.RecipeText, ap.Diff)
+		var cut bool
+		if ap.ArgsDisplay, cut = Clip(ap.ArgsDisplay, ArgsDisplayClipBytes); cut {
+			ap.ArgsComplete = false
+		}
+	}
 }
 
 // snapshot is everything one Build reads, from one transaction: the

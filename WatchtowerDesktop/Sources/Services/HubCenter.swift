@@ -61,6 +61,13 @@ final class HubCenter {
     @ObservationIgnored var onTypingRequest: ((_ deviceID: String, _ name: String) -> Void)?
     /// A phone start asked to bring its workbench and session forward.
     @ObservationIgnored var onBringForward: ((_ workbenchID: Int64, _ sessionID: Int64) -> Void)?
+    /// The watch connected again after a drop (a hub restart): rows the hub
+    /// marked and never decided are re-queued (`requeueDeletingRows`).
+    @ObservationIgnored var onWatchReconnected: (() -> Void)?
+    /// Whether a watch connection got its snapshot since `start()`.
+    @ObservationIgnored private var watchedBefore = false
+    /// A phone closed a workbench session and the hub deleted its row.
+    @ObservationIgnored var onSessionClosed: ((_ workbenchID: Int64, _ sessionID: Int64) -> Void)?
 
     @ObservationIgnored private let client: any HubControlClienting
     @ObservationIgnored private let cli: (any CLIRunnerProtocol)?
@@ -121,6 +128,7 @@ final class HubCenter {
         guard heartbeatTask == nil else { return }
         epoch += 1
         (sent, reach, watched) = (nil, .untried, nil)
+        watchedBefore = false
         heartbeatTask = Task { [weak self, sleep, interval] in
             while !Task.isCancelled {
                 await self?.beat()
@@ -236,6 +244,8 @@ final class HubCenter {
                     connected = true
                     watchedStatus(next)
                     onWatchConnected?()
+                    if watchedBefore { onWatchReconnected?() }
+                    watchedBefore = true
                 case let .status(next):
                     watchedStatus(next)
                 case .switched, .pair(kind: "linked", deviceID: _), .devicesChanged:
@@ -248,6 +258,8 @@ final class HubCenter {
                     onTypingRequest?(deviceID, name)
                 case let .bringForward(workbenchID, sessionID):
                     onBringForward?(workbenchID, sessionID)
+                case let .sessionClosed(workbenchID, sessionID):
+                    onSessionClosed?(workbenchID, sessionID)
                 case .pair, .unknown:
                     break
                 }

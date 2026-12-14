@@ -378,6 +378,10 @@ type job struct {
 	// answered: a handover whose ask the twin already answered as a
 	// question; its decision finishes the item without writing the ask.
 	answered bool
+	// keepAskOpen: a park that leaves its open ask to the owner (a browser
+	// grant, BROWSER-04); its transaction rechecks the ask open
+	// (parkStillOwnTx), so a lost race journals owner_first (WATCHMAN-02).
+	keepAskOpen bool
 	// folderMoved: mergeOwed found a final merge item's target moved to
 	// another folder (supersede marks it).
 	folderMoved bool
@@ -525,10 +529,12 @@ func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
 // is still the twin's to park: a document review's ask still open (else
 // errAskClosed), a code review's key still the session's last sent round
 // (else errReviewKeyMoved: the owner sent or approved a round meanwhile, and
-// the finish gate keys off his round now). Other kinds pass.
+// the finish gate keys off his round now). A park that keeps its ask open
+// (keepAskOpen, a browser grant) rechecks it open like a document review.
+// Other kinds pass.
 func (j *job) parkStillOwnTx(tx *sql.Tx) error {
-	switch j.it.Kind {
-	case "review_doc":
+	switch {
+	case j.keepAskOpen || j.it.Kind == "review_doc":
 		open, err := j.t.d.DB.OwnerAskOpenTx(tx, j.it.RefID)
 		if err != nil {
 			return err
@@ -536,7 +542,7 @@ func (j *job) parkStillOwnTx(tx *sql.Tx) error {
 		if !open {
 			return errAskClosed
 		}
-	case "review_code":
+	case j.it.Kind == "review_code":
 		last, err := j.t.d.DB.LastSentReviewRoundTx(tx, j.it.WorkbenchID, j.it.SessionID)
 		if err != nil {
 			return err

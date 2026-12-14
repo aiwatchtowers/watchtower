@@ -50,6 +50,7 @@ extension AppState {
         appState.chatShutdownCLI = {} // never `watchtower chat shutdown` on this Mac
         appState.readinessEnvironmentOverride = FakeReadinessEnvironment()
         appState.homeDefaultsOverride = defaults
+        appState.welcomeTourDefaults = defaults // never this Mac's tour flag
         appState.compactionDBPathOverride = { "/isolated/watchtower.db" }
         // Never reads this Mac's recovery file nor runs its CLI.
         appState.databaseKeyRecovery.readFile = { .absent }

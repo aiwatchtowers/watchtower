@@ -48,13 +48,13 @@ action: hotkey:settings
 done_when: iphone.paired
 -->
 
-1. On the Mac, open Settings → **Mobile** and turn on **Mobile sync**.
-2. Under **Phones**, press **Link a phone…**. A QR code appears for 10 minutes.
-3. On the iPhone, tap **Scan the code on your tower** (or scan with the Camera app) and point it at the code.
-4. The phone shows a four-digit code. Check it matches the code on the Mac, then click **Link** there (**Refuse** cancels).
-5. The phone shows **Linked to <Mac name>**. **Continue** asks for notification permission and opens **Inbox**.
+1. On the Mac, turn on **Mobile sync** in Settings → **Mobile**.
+2. Under **Phones**, press **Link a phone…**. A QR code shows for 10 minutes.
+3. On the iPhone, tap **Scan the code on your tower** (or scan with the Camera app) and aim it at the code.
+4. The phone shows a four-digit code. If it matches the Mac's, click **Link** (**Refuse** cancels); the Mac lists [its grants](../reference/settings.md#mobile).
+5. The phone shows **Linked to <Mac name>**. **Continue** asks for notifications and opens **Inbox**.
 
-On the Mac's Apple ID, the phone syncs through your private iCloud. With another Apple ID, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
+On the Mac's Apple ID, the phone syncs via private iCloud. With another, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
 
 ### Use the tabs
 <!-- learn
@@ -90,9 +90,9 @@ changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 - **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to change what lands there. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
 - **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
-- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers** and **Settings**. **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
+- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage**. **Calendar** lists events, prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
 
-Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or note; a review with questions (not a spec or plan) has **Send answer**, not **Approve**) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
+Asks are questions, reviews (hold a paragraph to comment; **Request changes** needs a comment or note; with questions, no spec/plan, **Send answer** replaces **Approve**) and checks (**Works**, **Doesn't work**, **Didn't check** per step). Sent asks close; failed ones say why.
 
 ### Read a session's chat
 A session opens as its chat, with a field to write to it and its report behind **⋯**. See [iPhone: the workchat](iphone-workbench.md).

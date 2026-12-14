@@ -186,6 +186,7 @@ Use memory_recall / memory_open for more; treat these notes as possibly outdated
 For any question about how Watchtower works, search the user guide first: search_knowledge with sources ["guide"]. Answer from what you find and link the section you used as the hit's link + "#" + its chunk_anchor; if the guide has nothing on it, say so instead of guessing. The guide's pages:
 Start here
 - Your first week (start/first-week.md)
+- Welcome tour (features/welcome-tour.md)
 - Set up Watchtower (start/setup.md)
 - Set up Watchtower for your company (start/company-setup.md)
 - Join your company's Watchtower and invite colleagues (start/join-a-company.md)
@@ -262,6 +263,7 @@ Workbench
 - Methodology (features/workbench/methodology.md)
 - Your instructions (features/workbench/instructions.md)
 - Codex (features/workbench/codex.md)
+- Agent browser (features/workbench/agent-browser.md)
 - Agent analytics (features/agent-analytics.md)
 - Agent coach (features/agent-coach.md)
 - Tuning session (features/tuning-session.md)
@@ -272,6 +274,7 @@ Workbench
 
 Automations & AI
 - Chats (features/ai-chat.md)
+- Lists, links and long pastes in the message box (features/ai-chat-composer.md)
 - Chat projects (features/ai-chat-projects.md)
 - Artifacts in Chats (features/ai-chat-artifacts.md)
 - Writing and changing things from Chats (features/ai-chat-actions.md)
@@ -299,6 +302,7 @@ Apps & integration
 - iPhone: AI chat (features/iphone-chat.md)
 - iPhone: the workchat (features/iphone-workbench.md)
 - iPhone: images (features/iphone-images.md)
+- iPhone: close a session (features/iphone-close-session.md)
 - iPhone: changes that are not delivered (features/iphone-not-delivered.md)
 - iPhone: work alerts (features/iphone-alerts.md)
 - iPhone: Relay (features/iphone-relay.md)

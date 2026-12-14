@@ -1,5 +1,6 @@
 import ChatWire
 import Foundation
+import os
 import WatchtowerKit
 import WatchtowerSync
 
@@ -33,10 +34,20 @@ struct TuneTurnParams: ActionParams {
     /// At most `ChatLimits.maxTextScalars` Unicode scalars, as the hub counts.
     let text: String
     let clientKey: String
+    /// The Watchman chat's uploaded files (`chat_attachment` ids); nil, and the key absent, when none.
+    let attachmentIDs: [Int64]?
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"
         case text, clientKey
+        case attachmentIDs = "attachmentIds"
+    }
+
+    init(conversationID: Int64, text: String, clientKey: String, attachmentIDs: [Int64] = []) {
+        self.conversationID = conversationID
+        self.text = text
+        self.clientKey = clientKey
+        self.attachmentIDs = attachmentIDs.isEmpty ? nil : attachmentIDs
     }
 }
 
@@ -72,6 +83,8 @@ struct TuneFeedRequestParams: ActionParams {
 /// `sources.TuneFeedPayload`). `feed` is ChatWire's `ChatFeed` with full parts on every message; an owner message's
 /// `remember_mark` carries the outcome its turn recorded.
 struct TuneFeed: SliceMirror {
+    fileprivate static let logger = Logger(subsystem: "WatchtowerMobile", category: "TuneFeed")
+
     /// One `agent_actions` proposal of the conversation, oldest first.
     struct Proposal: Decodable, Hashable, Sendable {
         let actionID: Int64
@@ -80,11 +93,47 @@ struct TuneFeed: SliceMirror {
         let status: String
         /// The reply that proposed it.
         let messageID: Int64
+        /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON in the record's
+        /// `card` string, `folder_id` 0), so the strip can approve it before the phone's Inbox holds that card
+        /// (#2985); nil once decided, past the newest ten, dropped for the record's budget, or undecodable.
+        let carriedCard: InboxCard?
+
+        init(actionID: Int64, tool: String, status: String, messageID: Int64, card: String? = nil) {
+            self.actionID = actionID
+            self.tool = tool
+            self.status = status
+            self.messageID = messageID
+            carriedCard = Self.decodeCard(card, actionID: actionID)
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(
+                actionID: c.decode(Int64.self, forKey: .actionID),
+                tool: c.decode(String.self, forKey: .tool),
+                status: c.decode(String.self, forKey: .status),
+                messageID: c.decode(Int64.self, forKey: .messageID),
+                card: c.decodeIfPresent(String.self, forKey: .card)
+            )
+        }
+
+        /// Decoded once per record with the interface's own snake_case keys (not the relay decoder). One that does
+        /// not decode is logged (a Go/Swift drift would bring back the bare status line) and reads as none.
+        private static func decodeCard(_ card: String?, actionID: Int64) -> InboxCard? {
+            guard let card else { return nil }
+            do {
+                return try JSONDecoder().decode(InboxCard.self, from: Data(card.utf8))
+            } catch {
+                TuneFeed.logger.error("proposal \(actionID, privacy: .public): its card does not decode: \(error, privacy: .public)")
+                return nil
+            }
+        }
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
             case tool, status
             case messageID = "messageId"
+            case card
         }
     }
 

@@ -21,6 +21,10 @@ final class AskViewModel {
     /// Why the last Send could not be queued at all (not linked, a save
     /// error); cleared by the next Send.
     private(set) var sendError: String?
+    /// Set once an answer went into the outbox: the screen closes back to
+    /// where it was opened. A later refusal shows on the ask's card and on
+    /// the form opened again.
+    private(set) var answerQueued = false
     /// Set once the screen moved to a newer round.
     private(set) var carriedNotice: String?
     /// The ask's session chat when the phone already has its record (#1786):
@@ -217,7 +221,7 @@ final class AskViewModel {
     func send(_ ask: OwnerAsk) async {
         sendError = nil
         do {
-            try await answerer.send(ask)
+            if try await answerer.send(ask) { answerQueued = true }
         } catch {
             sendError = BoardWriteText.sendError(error)
         }
@@ -249,17 +253,49 @@ final class AskViewModel {
         guard let form = form(snapshot: snapshot, now: now),
               case let .notOpen(_, rowID, successor?) = form.status,
               let old = snapshot.asks.first(where: { $0.id == askID }) else { return false }
-        let carried = draft.freeText(for: old)
+        carriedNotice = nil
+        carry(from: old, rowID: rowID, to: successor, snapshot: snapshot)
+        askID = successor
+        page = 0
+        return true
+    }
+
+    /// The form closes once its answer is queued, so an `ask_not_open`
+    /// refusal of an older round lands with no form to follow it: opening
+    /// the newer round takes the older rounds' refused drafts in, as
+    /// `followSuccessor` would have. Not while this round's own answer is
+    /// on its way.
+    func adoptRefusedRounds(snapshot: WorkbenchReplicaSnapshot) {
+        // An answer to this round already on its way was built without the text: keep the old draft and its row.
+        guard !answerQueued, !answerer.isSending(askID) else { return }
+        // A live overlay with no row: the echo removed the row, the answer is landing.
+        switch snapshot.answerRow(askID)?.state {
+        case .pending: return
+        case nil where snapshot.answerOverlay(askID) != nil: return
+        default: break
+        }
+        var seen: Set<Int64> = [askID]
+        var previous = snapshot.asks.first { $0.id == askID }?.previousAskID
+        while let id = previous, seen.insert(id).inserted, let old = snapshot.asks.first(where: { $0.id == id }) {
+            if let row = snapshot.answerRow(id), row.state == .failed, row.reason == .askNotOpen,
+               AskFormModel.successor(of: id, in: snapshot)?.id == askID {
+                carry(from: old, rowID: row.id, to: askID, snapshot: snapshot)
+            }
+            previous = old.previousAskID
+        }
+    }
+
+    /// Moves `old`'s free text into `successor`'s note, drops `old`'s draft
+    /// and its refused row.
+    private func carry(from old: OwnerAsk, rowID: String, to successor: Int64, snapshot: WorkbenchReplicaSnapshot) {
+        let carried = drafts.draft(for: old.id).freeText(for: old)
         if !carried.isEmpty {
             drafts.update(successor) { draft in
                 draft.note = draft.note.isEmpty ? carried : draft.note + "\n\n" + carried
             }
+            carriedNotice = AskText.carriedNotice
         }
-        drafts.discard(askID)
+        drafts.discard(old.id)
         dismiss(rowID: rowID, snapshot: snapshot)
-        askID = successor
-        page = 0
-        carriedNotice = carried.isEmpty ? nil : AskText.carriedNotice
-        return true
     }
 }

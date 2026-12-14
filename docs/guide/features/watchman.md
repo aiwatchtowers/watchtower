@@ -14,7 +14,7 @@ text: Press **Start learning** in **Project setup**, the gear in a workbench's *
 area: development
 level: power
 kind: feature
-since: next
+since: 0.31.0
 replaces: [watchman-learning]
 changed: Learning moved from Settings to the workbench's own **Project setup**.
 -->
@@ -50,7 +50,7 @@ text: In a workbench's **Project setup**, press **Edit** on a category under Lea
 area: development
 level: power
 kind: feature
-since: next
+since: 0.31.0
 replaces: [watchman-settings-editing]
 changed: Rules and limits moved from Settings to the workbench's own **Project setup**.
 -->
@@ -61,15 +61,15 @@ From a terminal, with `--workbench N`: `watchtower watchman learn` prints the es
 
 ### Hand a session to Watchman
 <!-- learn
-id: watchman-hand-over-instruction
-title: Hand a session over with an instruction
-text: Press **Watchman** on a session's strip, say what it should prefer, and it answers until **Take back**.
+id: watchman-hand-over-goal
+title: Hand a session over with a goal
+text: Press **Watchman** on a session's strip and check the drafted goal and **Done when**; it works until they are met.
 area: development
 level: power
 kind: feature
-since: 0.29.1
-replaces: [watchman-hand-over]
-changed: Each hand-over takes an instruction, learning runs first, and a stopped agent is nudged.
+since: 0.31.0
+replaces: [watchman-hand-over-instruction, watchman-hand-over]
+changed: A hand-over now takes a goal and a **Done when** list, and Watchman's own view replaces the terminal.
 -->
 
 **Watchman** on a session's strip hands that session over (a shield in a split); on a target's panel, every session under it, later ones too; **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until you press **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, "Watchman · 2/5 · 6 h", and its own view replaces the terminal.
@@ -90,7 +90,7 @@ text: In a workbench's **Project setup**, set **Who approves** to Me or Watchman
 area: development
 level: power
 kind: feature
-since: next
+since: 0.31.0
 -->
 
 Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.

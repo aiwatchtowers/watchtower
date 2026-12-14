@@ -3832,9 +3832,12 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
+-- A Watchman goal chat's files are that turn's input, not knowledge (00233, #3001).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
+ AND NOT EXISTS (SELECT 1 FROM chat_conversations c
+                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)
@@ -4405,3 +4408,45 @@ CREATE TABLE IF NOT EXISTS orchestrator_answers (
 -- One orchestrator chat per workbench (context_id = the workbench id).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
+
+-- Agent browser (00230): a session's browser grant. The row links an
+-- ordinary owner ask to the browser server process that filed it; only the
+-- owner's answer grants it (the Watchman chat and twin refuse such an ask).
+-- domains is a JSON array; ended_at is set when the grant ends.
+CREATE TABLE IF NOT EXISTS browser_grants (
+    ask_id          INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    session_id      INTEGER NOT NULL,
+    server_instance TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    ended_at        TEXT
+);
+
+-- Agent browser (00231): a browser_login sign-in ask, owner-only like a
+-- grant ask (IsBrowserGrantAsk matches either row).
+CREATE TABLE IF NOT EXISTS browser_sign_ins (
+    ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+);
+
+-- Saved browser logins, one row per registrable domain: that domain's
+-- storage state (cookies, localStorage). The newest updated_at wins.
+CREATE TABLE IF NOT EXISTS browser_logins (
+    domain        TEXT PRIMARY KEY,
+    storage_state TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')),
+    updated_at    TEXT NOT NULL
+);
+
+-- One row per agent browser tool call: ids and sizes only, never page text.
+CREATE TABLE IF NOT EXISTS browser_audit (
+    id         INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    ask_id     INTEGER,
+    tool       TEXT NOT NULL,
+    host       TEXT NOT NULL DEFAULT '',
+    bytes_out  INTEGER NOT NULL DEFAULT 0,
+    ok         INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);

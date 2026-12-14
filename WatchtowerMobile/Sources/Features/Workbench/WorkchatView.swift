@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
@@ -16,8 +17,9 @@ struct SessionRoute: Hashable {
 /// screen asks the Mac for the chat (FEED-05) until it goes away. Under the
 /// header, a card from the session's record says what to do next once its
 /// turn is over (#1784): the summary and Report, Continue, a new session.
-/// The actions menu stops, finishes or interrupts the session and opens its
-/// report and board target.
+/// The actions menu stops, finishes or interrupts the session, opens its
+/// report and board target, and closes it (phone session close): a closed
+/// session pops back to the workbench, a kept one shows what was kept.
 struct WorkchatView: View {
     static let screen = ChatScreen.session
 
@@ -26,6 +28,8 @@ struct WorkchatView: View {
     @State private var chat: SessionChatViewModel
     @State private var draft = WorkchatDraft()
     @State private var confirmingStop = false
+    /// The close confirmation on screen.
+    @State private var closeShown: SessionActionsModel.CloseConfirmation?
     /// The Bash card whose Allow waits for the confirmation.
     @State private var confirmingAllow: PermissionCardModel?
     @State private var sendError: String?
@@ -59,7 +63,8 @@ struct WorkchatView: View {
 
     private var sessionID: Int64 { chat.sessionID }
 
-    /// This screen as a work alert names it: its own alerts stay quiet while it is on top.
+    /// This screen as a work alert names it: its own alerts stay quiet while it is on top, since its permission
+    /// card asks the same thing. The Watchman chat has no such card and keeps them.
     private var alertScreen: AlertDestination? {
         env.activeHubID.map { .session(hubID: $0, sessionID: sessionID) }
     }
@@ -70,6 +75,9 @@ struct WorkchatView: View {
         Group {
             if let session, let model {
                 content(session, model)
+            } else if let row = SessionActionsModel.closeRows(sessionID: sessionID, snapshot: replica.snapshot, now: .now).last {
+                // The tower hid the record mid-close (`outcome_unknown`): its sentence, not "not found".
+                CloseWithoutSessionView(row: row, onDismiss: dismissStop)
             } else {
                 ContentUnavailableView("Session not found", systemImage: "terminal", description: Text("It was removed on your tower."))
             }
@@ -77,7 +85,12 @@ struct WorkchatView: View {
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let model { composer(model.composer) }
+            if let model {
+                VStack(spacing: 0) {
+                    if let session { liveLine(session) }
+                    composer(model.composer)
+                }
+            }
         }
         .toolbar {
             if let badge = model?.agents.badge {
@@ -130,6 +143,7 @@ struct WorkchatView: View {
             Button("Stop", role: .destructive) { stop() }
             Button("Cancel", role: .cancel) {}
         }
+        .sessionCloseFlow(replica: replica, sessionID: sessionID, shown: $closeShown)
         .confirmationDialog(
             confirmingAllow?.allowConfirmTitle ?? "",
             isPresented: Binding(get: { confirmingAllow != nil }, set: { if !$0 { confirmingAllow = nil } }),
@@ -203,7 +217,7 @@ struct WorkchatView: View {
         SessionActionsModel(
             session: session, snapshot: replica.snapshot, inFlight: env.sessionStarts.inFlight.union(env.sessionInputs.inFlight),
             now: now, showsFinish: input(session, now: now).showsFinish, grant: grant,
-            typingRequested: env.deviceSettings.typingRequested
+            typingRequested: env.deviceSettings.typingRequested, closeResult: env.sessionStarts.closeResults[session.id]
         )
     }
 
@@ -262,7 +276,11 @@ struct WorkchatView: View {
                 ForEach(chat.sentLines) { line in
                     VStack(alignment: .trailing, spacing: Spacing.small) {
                         SentImagesRow(images: draft.sentImages[line.id] ?? [])
-                        ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
+                        // Re-read once when the heartbeat expires, so "Agent took it" steps back to "Sent" on time;
+                        // a new heartbeat redraws the view and moves the date. No tick.
+                        TimelineView(.explicit(env.macAwayAt(now: .now).map { [$0] } ?? [])) { _ in
+                            ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
+                        }
                     }
                     .onAppear { chat.localRowAppeared(.sent(line.id)) }
                     .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
@@ -272,7 +290,10 @@ struct WorkchatView: View {
                         .onAppear { chat.localRowAppeared(.pending(row.id)) }
                         .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
                 }
-                ForEach(actions.stopRows + actions.interruptRows) { StopRowView(row: $0, onDismiss: dismissStop) }
+                ForEach(actions.stopRows + actions.interruptRows + actions.closeRows) { StopRowView(row: $0, onDismiss: dismissStop) }
+                if let kept = actions.keptNotice {
+                    KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }
+                }
                 ForEach(model.answerRows) { AnswerRowView(row: $0, onDismiss: dismissLine) }
                 if let notice = model.answerNotice {
                     ChatBubble(role: .watchtower, text: notice)
@@ -288,7 +309,7 @@ struct WorkchatView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
         }
-        .defaultScrollAnchor(.bottom)
+        .bottomAnchoredScroll()
         // Without entries, the newest own row on screen is the newest bubble.
         .onChange(of: feedShape(model, lines: lines), initial: true) { _, shape in
             chat.feedChanged(entriesEmpty: shape.entriesEmpty, newestLocalRow: shape.newestLocalRow)
@@ -374,9 +395,42 @@ struct WorkchatView: View {
                 title: card.title,
                 options: model.askOptions[askID] ?? [],
                 isAnswering: env.askAnswerer.isSending(askID) || isAnswerPending(askID),
+                failure: answerFailure(askID),
                 onPick: { pick(askID, $0) },
                 onOpen: { openAsk = AskRoute(id: askID) }
             )
+        }
+    }
+
+    /// "Agent took it" once the agent works on a submitted line, else where the Mac put it (#2936). Never while
+    /// the Mac is away or the chat is the kept copy: the Working state may be old.
+    private func lineCaption(_ id: String, _ session: TerminalSessionState) -> String? {
+        guard let delivery = env.sessionInputs.lineDeliveries[id] else { return nil }
+        let stale = !env.macReachability(now: .now).isOnline || chat.keptAt != nil
+        return WorkchatLineProgress.caption(
+            delivery: delivery, deliveredAt: env.sessionInputs.lineDeliveredAt[id], session: session, stale: stale
+        ) ?? delivery.caption(for: session)
+    }
+
+    /// The agent's live line at the foot of the screen, over the composer or its hint (#2936): while a live session
+    /// works, with or without a composer (a Codex session gets the line too), and not for background work alone
+    /// (`WorkchatLiveLineModel.agentWorks`), so the second's tick runs only then.
+    /// A kept copy (FEED-06) or an away Mac makes it stale.
+    @ViewBuilder
+    private func liveLine(_ session: TerminalSessionState) -> some View {
+        if WorkchatLiveLineModel.shows(
+            live: session.live, stateKind: session.stateKind, stateGlyph: session.stateGlyph, activity: chat.chat?.activity,
+            fromKeptCopy: chat.keptAt != nil
+        ) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let mac = env.macReachability(now: context.date)
+                if let line = WorkchatLiveLineModel.make(
+                    stateKind: session.stateKind, stateGlyph: session.stateGlyph, stateAt: session.stateAt,
+                    activity: chat.chat?.activity, macOnline: mac.isOnline, fromKeptCopy: chat.keptAt != nil, dataAt: chat.keptAt ?? mac.asOf
+                ) {
+                    WorkchatLiveLineRow(model: line, now: context.date)
+                }
+            }
         }
     }
 
@@ -403,7 +457,8 @@ struct WorkchatView: View {
     private func menu(_ session: TerminalSessionState, targetID: Int64?) -> some View {
         Menu {
             ForEach(WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil), id: \.self) { item in
-                Button(item.title, systemImage: item.systemImage, role: item == .stop ? .destructive : nil) { run(item) }
+                if item.startsSection { Divider() }
+                Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) { run(item) }
             }
         } label: {
             Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
@@ -421,6 +476,7 @@ struct WorkchatView: View {
         case .report: showsReport = true
         case let .openTarget(id): openTarget = BoardTargetRoute(id: id)
         case .handToWatchman: handOver?()
+        case .close: closeShown = replica.snapshot.session(sessionID).map { actions($0, now: .now).closeConfirmation }
         }
     }
 
@@ -450,6 +506,15 @@ struct WorkchatView: View {
         replica.snapshot.pending.contains {
             $0.action.kind == .askAnswer && $0.entityRecordName == AskAnswerer.recordName(askID) && $0.state == .pending
         }
+    }
+
+    /// Why the ask's last answer did not land, worded as on Now; the form closes on Send, so the card says it.
+    private func answerFailure(_ askID: Int64) -> String? {
+        guard let ask = replica.snapshot.asks.first(where: { $0.id == askID }) else { return nil }
+        return NowAnswer.of(
+            ask, pending: replica.snapshot.pending, flushStopped: false, macOnline: true, writing: false,
+            overlay: replica.snapshot.answerOverlay(askID)
+        ).failureText
     }
 
     /// Allow once (after the Bash confirmation) or Deny.
@@ -659,14 +724,14 @@ private struct PendingLineView: View {
 
 /// The phone's Stop (or Interrupt) until the Mac applies it, or the Mac's
 /// refusal with Dismiss.
-private struct StopRowView: View {
+struct StopRowView: View {
     let row: SessionActionsModel.StopRow
     let onDismiss: (PendingAction) -> Void
 
     var body: some View {
         switch row.state {
-        case let .sending(caption):
-            ChatBubble(role: .watchtower, text: "\(row.title) · \(caption)")
+        case .sending:
+            ChatBubble(role: .watchtower, text: row.line ?? row.title)
         case let .failed(message):
             FailedNotice(message: message, label: "Dismiss the failed \(row.title.lowercased())") { onDismiss(row.pending) }
         }
@@ -705,6 +770,73 @@ private struct FailedNotice: View {
             .font(TypeScale.meta)
             .buttonStyle(.borderless)
             .accessibilityLabel(label)
+        }
+    }
+}
+
+/// The card of a close the tower answered `kept` (mockup screen 5): what it kept and why, what to do, and Dismiss
+/// at the bottom right, on the waiting-for-you tint with its 1 pt border.
+struct KeptNoticeView: View {
+    let notice: SessionActionsModel.KeptNotice
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(notice.title).font(TypeScale.rowEmphasis)
+            ForEach(notice.lines) { line in
+                Group {
+                    if let kind = line.kind {
+                        Text("• \(kind) \(Text(line.name).italic()): \(line.reason)")
+                    } else {
+                        Text("• \(Text(line.name).italic()): \(line.reason)")
+                    }
+                }
+                .font(TypeScale.meta)
+                .accessibilityLabel(line.text)
+            }
+            Text(notice.body).font(TypeScale.meta).foregroundStyle(.secondary)
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: onDismiss) {
+                    Text("Dismiss").frame(minHeight: PhoneMetrics.minTouch).contentShape(Rectangle())
+                }
+                .font(TypeScale.meta)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss the kept close")
+            }
+        }
+        .padding(Spacing.regular)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            PhoneTone.waitingForYou.color.opacity(ChipTint.fillOpacity),
+            in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.container, style: .continuous)
+                .strokeBorder(PhoneTone.waitingForYou.color.opacity(ChipTint.strokeOpacity), lineWidth: 1)
+        )
+    }
+}
+
+/// A session the tower hid while closing it (`outcome_unknown`), or whose close is still on its way: the close's
+/// line or the tower's sentence, with Dismiss on a refusal.
+private struct CloseWithoutSessionView: View {
+    let row: SessionActionsModel.StopRow
+    let onDismiss: (PendingAction) -> Void
+
+    var body: some View {
+        switch row.state {
+        case .sending:
+            ContentUnavailableView(row.line ?? row.title, systemImage: "terminal")
+        case let .failed(message):
+            ContentUnavailableView {
+                Label(SessionStartText.closeNotConfirmed, systemImage: "terminal")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Dismiss") { onDismiss(row.pending) }
+                    .accessibilityLabel("Dismiss the failed close")
+            }
         }
     }
 }

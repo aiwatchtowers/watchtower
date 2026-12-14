@@ -82,10 +82,14 @@ final class TuneWireTests: XCTestCase {
         XCTAssertTrue(tune.stoppable)
         XCTAssertEqual(tune.turnID, "hub-8F1C2B3A-0000-4000-8000-000000000002")
         XCTAssertEqual(tune.startedBy, "AAAAAAAA-0000-4000-8000-0000000000A1")
-        XCTAssertEqual(
-            tune.proposals,
-            [TuneFeed.Proposal(actionID: 1, tool: "propose_inbox_route", status: "pending", messageID: 2)]
-        )
+        let proposal = try XCTUnwrap(tune.proposals.first)
+        XCTAssertEqual(tune.proposals.count, 1)
+        XCTAssertEqual([proposal.actionID, proposal.messageID], [1, 2])
+        XCTAssertEqual([proposal.tool, proposal.status], ["propose_inbox_route", "pending"])
+        let card = try XCTUnwrap(proposal.carriedCard, "a pending proposal's card decodes with the interface's keys")
+        XCTAssertEqual(card.id, "a1")
+        XCTAssertEqual(card.approval?.title, "Move to a folder")
+        XCTAssertEqual(card.approval?.argsSHA256, card.contentHash)
         XCTAssertEqual(tune.notice, "Your Mac could not save the end of this reply")
         XCTAssertFalse(tune.more)
     }
@@ -123,5 +127,18 @@ final class TuneWireTests: XCTestCase {
         XCTAssertEqual(decoded.reason, .conversationBusy)
         XCTAssertEqual(ChatActionReason(decoded.reason), .conversationBusy)
         XCTAssertEqual(decoded.errorMessage, "This chat is already answering. Wait for it or stop it.")
+    }
+
+    /// A Watchman turn's files go as `attachment_ids` and read back; a turn without files has no such key (the hub
+    /// and an older tower read the fixture's shape).
+    func testTurnAttachmentIDsRoundTripAndAbsentWhenNone() throws {
+        let withFiles = TuneTurnParams(conversationID: 9, text: "Read this", clientKey: "k", attachmentIDs: [501, 502])
+        let wire = try withFiles.wireParams()
+        XCTAssertEqual(wire["attachment_ids"], .array([.integer(501), .integer(502)]))
+        XCTAssertEqual(try TuneTurnParams(wireParams: wire), withFiles)
+
+        let bare = TuneTurnParams(conversationID: 9, text: "Hi", clientKey: "k", attachmentIDs: [])
+        XCTAssertNil(try bare.wireParams()["attachment_ids"], "no files, no key")
+        XCTAssertNil(try TuneTurnParams(wireParams: try bare.wireParams()).attachmentIDs)
     }
 }

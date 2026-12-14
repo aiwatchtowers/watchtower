@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -75,6 +76,13 @@ func TestMain(m *testing.M) {
 	// Keychain: no key source unless a test installs a fake store
 	// (withTestKeyStore), so every file a test creates stays plaintext.
 	keyStore = func() *dbkey.Store { return nil }
+	// No cmd test runs the real claude or codex through the workbench
+	// install/removal runner: a test that needs them sets its own fake;
+	// one that forgets gets this error instead of the machine's CLI.
+	workbenchCommandRunner = refuseAgentCLIRunner
+	// The browser server's SIGPIPE ignore is the process's; in-process
+	// tests keep the default disposition (a test records the call).
+	mcpBrowserIgnoreSIGPIPE = func() {}
 	// The `ai session --listen` stand-in (sync stop's chat tests).
 	if os.Getenv(listenstub.Env) == "1" {
 		listenstub.Main()
@@ -321,4 +329,27 @@ func removeTestHome(home string) error {
 		names = append(names, e.Name())
 	}
 	return fmt.Errorf("%s still holds %v (%v)", home, names, err)
+}
+
+// refuseAgentCLIRunner is the package's default workbenchCommandRunner under
+// test: claude and codex are refused, anything else (git) runs. The
+// refusal wraps exec.ErrNotFound, so a test sees what a CI runner without
+// the CLI gives it.
+func refuseAgentCLIRunner(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if base := filepath.Base(name); base == "claude" || base == "codex" {
+		return nil, fmt.Errorf("a cmd test ran the real %s %v (set a fake workbenchCommandRunner): %w", base, args, exec.ErrNotFound)
+	}
+	return execCommandRunner(ctx, dir, name, args...)
+}
+
+// The guard refuses as a machine without the CLI would (fix round 4,
+// item 7): callers that treat a missing claude as "not installed" see the
+// same error here as on CI.
+func TestRefuseAgentCLIRunnerIsNotFound(t *testing.T) {
+	for _, name := range []string{"claude", "/usr/local/bin/codex"} {
+		_, err := refuseAgentCLIRunner(context.Background(), t.TempDir(), name, "mcp", "get", "x")
+		if !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("%s: %v does not wrap exec.ErrNotFound", name, err)
+		}
+	}
 }

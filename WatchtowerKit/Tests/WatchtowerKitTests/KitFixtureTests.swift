@@ -42,13 +42,13 @@ final class KitFixtureTests: XCTestCase {
         )
     }
 
-    /// The 15 branch kinds, then `probe`, then the 16 workbench kinds, the 12 chat kinds (pinned in
+    /// The 15 branch kinds, then `probe`, then the 17 workbench kinds (`session_close` the last), the 12 chat kinds (pinned in
     /// WorkbenchMirrorFixtureTests), the phone Inbox's `inbox_act`, `watchman_act`, the 4 Inbox Tune kinds
     /// and the 9 Watchman mode kinds (`watchman_feedback` the ninth).
     func testActionKindsKeepTheBranchKindsPlusProbe() {
         XCTAssertEqual(ActionKind.probe.rawValue, "probe")
         XCTAssertEqual(ActionKind.allCases.firstIndex(of: .probe), 15)
-        XCTAssertEqual(ActionKind.allCases.count, 59)
+        XCTAssertEqual(ActionKind.allCases.count, 60)
     }
 
     func testReasonCodesAreExactlyTheSpecList() {
@@ -62,7 +62,7 @@ final class KitFixtureTests: XCTestCase {
                 "expired", "cancelled", "outcome_unknown",
                 "unsupported_in_poc", "wrong_hub", "write_failed", "not_pending", "not_working",
                 "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed",
-                "upload_pending"
+                "upload_pending", "attachment_unsupported"
             ]
         )
     }

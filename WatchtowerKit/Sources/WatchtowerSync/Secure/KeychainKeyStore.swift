@@ -194,6 +194,45 @@ public final class KeychainPhoneKeyStore: PhoneKeyStore, @unchecked Sendable {
         }
     }
 
+    /// The extension's read for one push. A CloudKit ref names its hub by the zone, spelled exactly as the link
+    /// stored it, and differently cased zones are different zones: it gets the exact read only. The relay's inline
+    /// push lost the link's spelling to the envelope's UUID bytes: it gets ``alertMaterial(anySpellingOf:backend:alertGroup:)``.
+    public static func alertMaterial(
+        for source: AlertSource, backend: any KeychainBackend, alertGroup: String?
+    ) throws -> (hubID: String, material: AlertMaterial)? {
+        switch source {
+        case .fetchRecord(let ref):
+            return try alertMaterial(ref.hubID, backend: backend, alertGroup: alertGroup).map { (ref.hubID, $0) }
+        case .inline(let hubID, _):
+            return try alertMaterial(anySpellingOf: hubID, backend: backend, alertGroup: alertGroup)
+        }
+    }
+
+    /// The extension's read for an alert whose hub id came from the envelope's UUID bytes (the relay's inline
+    /// push), which spell it in upper case, while the link stored the hub's own text id, which may be lower case.
+    /// Tries the id as given, then lower, then upper case (a mixed-case link id is not tried), and answers the
+    /// spelling that matched: tap routing and the Notification Center sweep compare it with the link's id exactly.
+    /// An undecodable item under one spelling does not hide a good one under the next; `.locked` and `.corrupt`
+    /// are thrown only when no spelling decodes.
+    public static func alertMaterial(
+        anySpellingOf hubID: String, backend: any KeychainBackend, alertGroup: String?
+    ) throws -> (hubID: String, material: AlertMaterial)? {
+        var tried: Set<String> = []
+        var corrupt: KeyStoreError?
+        for spelling in [hubID, hubID.lowercased(), hubID.uppercased()] where tried.insert(spelling).inserted {
+            do {
+                if let material = try alertMaterial(spelling, backend: backend, alertGroup: alertGroup) {
+                    return (spelling, material)
+                }
+            } catch let error as KeyStoreError {
+                guard case .corrupt = error else { throw error }
+                corrupt = corrupt ?? error
+            }
+        }
+        if let corrupt { throw corrupt }
+        return nil
+    }
+
     public func deviceID() throws -> UUID? {
         guard let data = try backend.read(account: "deviceid", group: privateGroup) else { return nil }
         guard let text = String(data: data, encoding: .utf8), let id = UUID(uuidString: text) else {

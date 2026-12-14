@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Welcome tour — B, tower map (v2)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="claude:search" content="A clickable mockup of a desktop app welcome screen drawn as a tower map: an outer ring of the places you work, an inner ring of modules, and a reading panel that explains each one with an example. Includes a guided walk-through and a privacy view of what stays on the computer. Dark macOS-style window with sample copy.">
+<style>
+:root{--bg:#1b1c1f;--win:#26272b;--panel:#2f3035;--line:#45474e;--ink:#ececef;--dim:#a2a4ab;--acc:#4c8dff;--accbg:#22314d;--ok:#3fb950;--out:#ef7b85;--warn:#d9a338;
+ font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,sans-serif}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:13px}
+.note{color:var(--dim);font-size:12px;text-align:center;padding:12px}
+.stage{display:flex;justify-content:center;padding:8px 16px 32px}
+.window{width:1100px;max-width:100%;background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px #0009;overflow:hidden}
+.bar{height:30px;display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid var(--line)}
+.bar i{width:11px;height:11px;border-radius:50%;background:#555;display:block}
+.bar span{margin:auto;color:var(--dim);font-size:12px}
+.head{padding:18px 28px 6px;text-align:center}
+.head h1{font-size:24px;margin:0 0 4px}
+.head p{margin:0;color:var(--dim);font-size:14px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;padding:8px 22px 14px}
+svg{width:100%;height:auto;display:block}
+svg text{fill:var(--ink);font-size:11px}
+.cap{fill:var(--dim)!important;font-size:10px!important;letter-spacing:.04em}
+.s rect{fill:var(--panel);stroke:var(--line)}
+.m circle{fill:var(--panel);stroke:var(--line)}
+.s,.m,.c{cursor:pointer}
+.sel rect,.sel circle{stroke:var(--acc);stroke-width:2.5}
+.lit rect,.lit circle{stroke:var(--acc);fill:var(--accbg)}
+.dim{opacity:.33}
+.side{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;min-height:470px;display:flex;flex-direction:column}
+.side h2{margin:0 0 4px;font-size:17px}
+.side .lead{font-size:14px;line-height:1.45;margin:0 0 10px}
+.k{color:var(--dim);font-size:11px;font-weight:600;margin:12px 0 4px}
+.side ul{margin:0;padding-left:18px;line-height:1.45}
+.side li{margin:2px 0}
+.ex{background:#26272b;border-left:3px solid var(--acc);padding:8px 10px;border-radius:4px;line-height:1.45;font-size:12.5px}
+.tech{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim);line-height:1.5}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:11.5px;border-radius:12px;padding:3px 10px;border:1px solid var(--line);background:none;color:var(--ink);cursor:pointer}
+.chip:hover{border-color:var(--acc)}
+.act{margin-top:auto;padding-top:14px;display:flex;align-items:center;gap:10px}
+.btn{background:var(--panel);border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12.5px}
+.btn.p{background:var(--acc);border-color:var(--acc)}
+.state{font-size:11.5px;color:var(--dim)}
+.out{color:var(--out)}.okc{color:var(--ok)}
+.foot{display:flex;align-items:center;gap:14px;padding:12px 22px;border-top:1px solid var(--line)}
+.foot .sp{flex:1}
+.link{color:var(--dim);cursor:pointer;font-size:12px}
+.tog{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--ink)}
+.sw{width:30px;height:17px;border-radius:9px;background:var(--line);position:relative}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;transition:.15s}
+.sw.on{background:var(--acc)}.sw.on::after{left:15px}
+.tour{color:var(--dim);font-size:12px}
+@media(max-width:900px){.main{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+</head>
+<body>
+<div class="note">Mockup · sample copy taken from the user guide · clicks are live · no real data</div>
+<div class="stage"><div class="window">
+  <div class="bar"><i></i><i></i><i></i><span>Welcome to Watchtower</span></div>
+  <div class="head">
+    <h1>Your work and your agents, in one place.</h1>
+    <p>Click anything on the map. The panel on the right explains it. Or press <b>Show me around</b>.</p>
+  </div>
+  <div class="main">
+    <svg id="map" viewBox="-40 0 640 520"></svg>
+    <div class="side" id="side"></div>
+  </div>
+  <div class="foot">
+    <span class="tog" id="loc"><span class="sw"></span>What stays on my Mac?</span>
+    <span class="tour" id="tourpos"></span>
+    <span class="sp"></span>
+    <span class="link">Don't show again</span>
+    <button class="btn" id="tourbtn">Show me around</button>
+    <button class="btn p">Start using Watchtower</button>
+  </div>
+</div></div>
+
+<script>
+{
+const S=[
+ {id:'slack',n:'Slack',i:'#',lead:'Your channels, DMs and threads, read for you so you only open what matters.',
+  reads:['Channels and DMs you choose','Threads you take part in','Who said what, and when'],
+  gets:['A short digest per busy channel: topics, decisions, action items','Tracks: the few threads where someone is waiting on you','Act from a message with an emoji reaction'],
+  ex:'You come back from lunch. Instead of 40 unread channels you see 3 cards: a question waiting on your answer, a decision you were tagged in, and a thread you delegated that went quiet.',
+  mods:['inbox','digests','memory','auto'],out:'Requests to Slack to read your messages'},
+ {id:'mail',n:'Mail & calendar',i:'✉︎',lead:'Mail someone sent you shows up beside Slack; your calendar shapes the morning briefing.',
+  reads:['Gmail, Outlook or any IMAP mailbox','Google Calendar events and attendees'],
+  gets:['Mail that needs you, in the same Inbox as Slack','A morning briefing: what needs you, what your day holds','Prep notes before each meeting'],
+  ex:'At 9:00 your briefing says: two mails need a reply, the 11:00 sync is about the budget thread from yesterday, and Alex is out today.',
+  mods:['inbox','digests'],out:'Requests to Google / your mail server. Watchtower never sends or changes mail'},
+ {id:'jira',n:'Jira / Linear',i:'◆',lead:'Your tickets, without opening Jira, next to the messages about them.',
+  reads:['The boards you pick','Status history of each issue'],
+  gets:['Issues in your briefing, weekly digest and targets','Time in status: where work is stuck','Answers like "why was this decided?" from tickets + chat'],
+  ex:'You ask the chat "what\'s blocking the release?" and get the two tickets stuck in review for 5 days, with the Slack thread where it was discussed.',
+  mods:['targets','chat','inbox'],out:'Requests to Atlassian / Linear'},
+ {id:'meet',n:'Meetings',i:'●',lead:'Record a call on your Mac; get a transcript and a recap with action items.',
+  reads:['Your mic and the call\'s audio together (no virtual device)'],
+  gets:['Transcript made on this Mac','Recap with decisions and action items','Action items turned into targets'],
+  ex:'The call ends. A minute later you have the recap and "send the draft to legal by Friday" is already on your list.',
+  mods:['meet','memory','targets'],out:'Nothing. Speech models run on the Mac; audio never leaves it'},
+ {id:'term',n:'Terminal & agents',i:'›_',lead:'Your Claude Code and Codex sessions get a board, and ask you instead of guessing.',
+  reads:['Agent sessions in folders you bind','What Watchtower knows from Slack, Jira and meetings, served to the agent'],
+  gets:['Workbench: every session, its board of targets and its progress','Asks: an agent stops and asks you a question or a review','Context for the agent: ticket background, who to ask, why something was decided'],
+  ex:'Three agents run overnight. In the morning the board shows two tasks done and reviewed, and one ask waiting: "this migration drops a column, ok?"',
+  mods:['work','targets','chat'],out:'Your prompts go to your own Claude / Codex, under your subscription'},
+ {id:'phone',n:'iPhone',i:'▯',lead:'A window onto your Mac: see what waits for you and act on it away from the desk.',
+  reads:['A trimmed copy of your Inbox, boards and asks'],
+  gets:['Inbox and agent asks on the phone','Approve or answer from anywhere','Record meetings away from the desk'],
+  ex:'On the train you get "agent needs a review". You read the summary, tap Approve, and the session on your Mac continues.',
+  mods:['inbox','work','chat'],out:'End-to-end encrypted sync through your own iCloud: only ciphertext leaves'}];
+const M=[
+ {id:'inbox',n:'Inbox',st:'use',lead:'Where everything that waits on you lands, from every source, most urgent first.',
+  ex:'One list: a Slack question, a mail from a client and a Jira ticket assigned to you, each with buttons to answer or snooze.',tech:'Attention detection is mechanical: rules, no AI call.'},
+ {id:'chat',n:'Chat',st:'use',lead:'An assistant that knows your work. Ask anything; it can also propose changes you approve.',
+  ex:'"Summarise what the platform team decided this week and draft a reply to Dana." It searches Slack, mail, Jira and meetings, then writes.',tech:'Runs on your Claude or Codex; searches the local index on your Mac.'},
+ {id:'work',n:'Workbench',st:'open',lead:'A home for your coding agents: sessions in the terminal, a board of targets, asks and reviews.',
+  ex:'You write "add CSV export" as a target. A Claude Code session picks it up, works in its own branch and asks you to review the diff.',tech:'Each session gets an MCP server with the board; terminal runs locally.'},
+ {id:'targets',n:'Targets',st:'open',lead:'Your own to-do list: things to do, follow up on or watch, each with a next step.',
+  ex:'A meeting action item and a Slack request become two targets with due dates and a suggested next step.',tech:'Stored locally; agents update their board\'s targets over MCP.'},
+ {id:'memory',n:'Memory',st:'on',lead:'A long-term notebook: a page per person, channel and project, linked to the real messages.',
+  ex:'Before a 1:1 you open Sam\'s page: what they work on, what you promised last time, the open thread from Tuesday.',tech:'Episodes extracted from your sources into local notes; off until you turn it on.'},
+ {id:'meet',n:'Meetings',st:'open',lead:'Record, transcribe on the Mac, recap with action items.',
+  ex:'Recording starts from the menu bar; the recap lands in Digests, action items in Targets.',tech:'On-device speech model; needs macOS 14.4+.'},
+ {id:'digests',n:'Digests & Catch Up',st:'con',lead:'Short summaries of busy channels, mail and Jira, and a recap of any stretch you missed.',
+  ex:'Back from a week off: Catch Up tells you what happened, what was decided and what needs you, in two minutes of reading.',tech:'Pipelines run on a schedule, so results are ready before you open the tab.'},
+ {id:'auto',n:'Automations',st:'on',lead:'Small recipes Watchtower runs for you: on a schedule, on new messages, or on a button.',
+  ex:'"Every Friday, collect my merged PRs and Jira tickets and draft the weekly update" — the draft appears in your Inbox.',tech:'Described in plain words or from a template; results go to the Inbox.'}];
+const ST={use:['In use','Already working for you',''],on:['Turn on','Off now. One click turns it on',''],con:['Connect','Needs a source you have not connected',''],open:['Open','Ready, nothing to set up','']};
+const $=q=>document.querySelector(q), side=$('#side');
+let sel={k:'c'}, loc=false, tour=-1;
+const TOUR=[{k:'c'},...S.map((_,i)=>({k:'s',i})),{k:'loc'}];
+
+function rings(){
+ const cx=280,cy=262,Ro=225,Ri=128;let h='';
+ const lit=new Set(sel.k==='s'?S[sel.i].mods:sel.k==='m'?S.filter(s=>s.mods.includes(M[sel.i].id)).map(s=>s.id):[]);
+ const focus=sel.k==='s'||sel.k==='m';
+ h+=`<circle cx="${cx}" cy="${cy}" r="${Ro}" fill="none" stroke="var(--line)" stroke-dasharray="3 6"/><circle cx="${cx}" cy="${cy}" r="${Ri}" fill="none" stroke="var(--line)" stroke-dasharray="3 6"/>`;
+ h+=`<rect x="-30" y="496" width="22" height="14" rx="4" fill="var(--panel)" stroke="var(--line)"/><text class="cap" x="-2" y="507">WHERE YOU WORK</text><circle cx="150" cy="503" r="8" fill="var(--panel)" stroke="var(--line)"/><text class="cap" x="164" y="507">WHAT WATCHTOWER GIVES YOU</text>`;
+ const sp=S.map((s,i)=>{const a=-Math.PI/2+(i+.5)*2*Math.PI/S.length;return[cx+Ro*Math.cos(a),cy+Ro*Math.sin(a)]});
+ const mp=M.map((m,i)=>{const a=-Math.PI/2+(i+.5)*2*Math.PI/M.length;return[cx+Ri*Math.cos(a),cy+Ri*Math.sin(a)]});
+ if(sel.k==='s') S[sel.i].mods.forEach(id=>{const j=M.findIndex(m=>m.id===id);h+=`<line x1="${sp[sel.i][0]}" y1="${sp[sel.i][1]}" x2="${mp[j][0]}" y2="${mp[j][1]}" stroke="var(--acc)" stroke-width="1.5" opacity=".8"/>`;});
+ if(sel.k==='m') S.forEach((s,i)=>{if(s.mods.includes(M[sel.i].id))h+=`<line x1="${sp[i][0]}" y1="${sp[i][1]}" x2="${mp[sel.i][0]}" y2="${mp[sel.i][1]}" stroke="var(--acc)" stroke-width="1.5" opacity=".8"/>`;});
+ if(loc) S.forEach((s,i)=>{h+=`<line x1="${cx}" y1="${cy}" x2="${sp[i][0]}" y2="${sp[i][1]}" stroke="${s.id==='meet'?'var(--ok)':'var(--out)'}" stroke-width="2" stroke-dasharray="6 4"/>`;});
+ S.forEach((s,i)=>{const[x,y]=sp[i];const c=sel.k==='s'&&sel.i===i?'sel':(focus&&!lit.has(s.id)?'dim':(lit.has(s.id)?'lit':''));
+  h+=`<g class="s ${c}" data-i="${i}"><rect x="${x-62}" y="${y-17}" width="124" height="34" rx="8"/><text x="${x}" y="${y+4}" text-anchor="middle" font-weight="600">${s.i}  ${s.n}</text></g>`;});
+ M.forEach((m,i)=>{const[x,y]=mp[i];const c=sel.k==='m'&&sel.i===i?'sel':(focus&&!lit.has(m.id)?'dim':(lit.has(m.id)?'lit':''));
+  const w=m.n.length>12?m.n.split(' & '):[m.n];
+  h+=`<g class="m ${c}" data-i="${i}"><circle cx="${x}" cy="${y}" r="37"/>${w.map((t,k)=>`<text x="${x}" y="${y+4+(k-(w.length-1)/2)*13}" text-anchor="middle" font-size="10.5">${k?'& '+t:t}</text>`).join('')}</g>`;});
+ h+=`<g class="c ${sel.k==='c'?'sel':''}"><circle cx="${cx}" cy="${cy}" r="56" fill="var(--accbg)" stroke="var(--acc)" stroke-width="${sel.k==='c'?2.5:1}"/><text x="${cx}" y="${cy-3}" text-anchor="middle" font-weight="700" font-size="13">Watchtower</text><text x="${cx}" y="${cy+13}" text-anchor="middle" font-size="10" style="fill:var(--dim)">on your Mac</text></g>`;
+ const svg=$('#map');svg.innerHTML=h;
+ svg.querySelectorAll('.s').forEach(g=>g.onclick=()=>go({k:'s',i:+g.dataset.i}));
+ svg.querySelectorAll('.m').forEach(g=>g.onclick=()=>go({k:'m',i:+g.dataset.i}));
+ svg.querySelector('.c').onclick=()=>go({k:'c'});
+}
+const ul=a=>`<ul>${a.map(x=>`<li>${x}</li>`).join('')}</ul>`;
+const chipsM=ids=>`<div class="chips">${ids.map(id=>{const j=M.findIndex(m=>m.id===id);return`<button class="chip" data-m="${j}">${M[j].n}</button>`}).join('')}</div>`;
+const chipsS=id=>`<div class="chips">${S.map((s,i)=>s.mods.includes(id)?`<button class="chip" data-s="${i}">${s.i} ${s.n}</button>`:'').join('')}</div>`;
+function panel(){
+ let h='';
+ if(sel.k==='c') h=`<h2>What is Watchtower?</h2>
+  <p class="lead">An <b>IAE — Integrated Agent Environment</b>. An IDE gives you one place for code. Watchtower gives you one place for the rest of your work: your messages, mail, meetings and tickets, and the AI agents that work for you.</p>
+  <div class="k">What it does for you</div>${ul(['Reads Slack, mail, calendar and Jira, and tells you <b>what needs you</b>','Gives your Claude Code and Codex agents <b>a board to work from</b>, and lets them ask you','<b>Remembers</b> people, decisions and meetings, so the assistant starts with context'])}
+  <div class="k">How to read this map</div>${ul(['<b>Outer ring</b>: the places you already work','<b>Inner ring</b>: what Watchtower gives you there','Click a place to see what it feeds; click a module to see what it does'])}
+  <div class="k">Under the hood</div><div class="tech">A Go daemon syncs in the background · a SwiftUI app shows it · one encrypted SQLite database on this Mac · AI runs through your own Claude or Codex</div>
+  <div class="act"><button class="btn p" id="startTour">Show me around →</button></div>`;
+ if(sel.k==='s'){const s=S[sel.i];h=`<h2>${s.i}  ${s.n}</h2><p class="lead">${s.lead}</p>
+  <div class="k">What Watchtower reads</div>${ul(s.reads)}
+  <div class="k">What you get</div>${ul(s.gets)}
+  <div class="k">For example</div><div class="ex">${s.ex}</div>
+  <div class="k">Modules it feeds</div>${chipsM(s.mods)}
+  <div class="k">What leaves your Mac</div><div class="${s.id==='meet'?'okc':'out'}">${s.out}</div>`;}
+ if(sel.k==='m'){const m=M[sel.i],st=ST[m.st];h=`<h2>${m.n}</h2><p class="lead">${m.lead}</p>
+  <div class="k">For example</div><div class="ex">${m.ex}</div>
+  <div class="k">Gets its data from</div>${chipsS(m.id)}
+  <div class="k">Under the hood</div><div class="tech">${m.tech}</div>
+  <div class="act"><button class="btn p">${st[0]}</button><span class="state">${st[1]}</span></div>`;}
+ if(sel.k==='loc') h=`<h2>What stays on your Mac</h2><p class="lead">Watchtower has no account, no cloud of its own and no analytics. Your data lives in an encrypted database on this Mac.</p>
+  <div class="k okc">Stays on the Mac</div>${ul(['Everything synced, and every AI result','Sign-ins to Slack, Google, Jira, Linear','The search index and Memory','Meeting audio and transcription'])}
+  <div class="k out">Goes out</div>${ul(['Requests to the sources you connected, to read them','The text of AI requests, to <b>your</b> Claude or Codex','If you turn it on: iPhone sync, end-to-end encrypted, through your own iCloud'])}
+  <div class="k">Never</div>${ul(['No Watchtower account','No analytics','No Watchtower server that can read your data'])}
+  <div class="act"><span class="state">Details: User Guide → Privacy</span></div>`;
+ side.innerHTML=h;
+ side.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>go({k:'m',i:+b.dataset.m}));
+ side.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>go({k:'s',i:+b.dataset.s}));
+ const st=$('#startTour');if(st)st.onclick=()=>step(1);
+}
+function go(s,keepTour){sel=s;if(!keepTour){tour=-1;}loc=s.k==='loc';$('#loc .sw').classList.toggle('on',loc);rings();panel();
+ $('#tourpos').textContent=tour>=0?`Step ${tour+1} of ${TOUR.length}`:'';$('#tourbtn').textContent=tour>=0?(tour<TOUR.length-1?'Next →':'Done'):'Show me around';}
+function step(n){if(n>=TOUR.length){go({k:'c'});return;}tour=n;go(TOUR[n],true);}
+$('#tourbtn').onclick=()=>step(tour+1);
+$('#loc').onclick=()=>go(loc?{k:'c'}:{k:'loc'});
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'&&tour>=0)step(tour+1);if(e.key==='ArrowLeft'&&tour>0)step(tour-1);});
+const hs=location.hash.slice(1);
+if(hs==='local')go({k:'loc'});else if(hs.startsWith('s-'))go({k:'s',i:S.findIndex(s=>s.id===hs.slice(2))});else if(hs.startsWith('m-'))go({k:'m',i:M.findIndex(m=>m.id===hs.slice(2))});else go({k:'c'});
+}
+</script>
+</body>
+</html>
