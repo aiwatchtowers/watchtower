@@ -613,10 +613,11 @@ func (db *DB) DeleteTarget(id int) error {
 // transaction so a chat opened meanwhile is named too: the caller removes
 // their file folders after the commit (#3014 F2).
 func (db *DB) DeleteTargetChats(id int) (chats []int64, err error) {
-	var parentID sql.NullInt64
-	_ = db.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
-
 	err = db.WithTx(func(tx *sql.Tx) error {
+		// The parent is read in the delete's transaction: a reparent
+		// committed meanwhile cannot make the rollup walk the old parent.
+		var parentID sql.NullInt64
+		_ = tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
 		rows, err := tx.Query(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
 			WatchmanGoalContextType, id)
 		if err != nil {
@@ -639,14 +640,16 @@ func (db *DB) DeleteTargetChats(id int) (chats []int64, err error) {
 		if _, err := tx.Exec(`DELETE FROM targets WHERE id = ?`, id); err != nil {
 			return fmt.Errorf("deleting target %d: %w", id, err)
 		}
+		// A failed rollup never undoes the delete (as before #3014).
+		if parentID.Valid {
+			if err := recomputeParentProgressOn(tx, parentID.Int64); err != nil {
+				log.Printf("db: recomputing the parent's progress after deleting target %d failed: %v", id, err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	if parentID.Valid {
-		_ = db.RecomputeParentProgress(parentID.Int64)
 	}
 	return chats, nil
 }

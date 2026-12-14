@@ -588,8 +588,11 @@ final class TargetsViewModel {
 
     /// Deletes through Go's `targets delete` (#3014): Go removes the target's
     /// Watchman chat folders and stored images after its commit, which a
-    /// GRDB delete here would leave on disk. A failed file cleanup still
-    /// deletes and says so; an unreadable reply after exit 0 is a delete.
+    /// GRDB delete here would leave on disk. A failed image cleanup still
+    /// deletes and says so (`files_ok` covers images only); a chat folder
+    /// left behind is logged by Go and swept at the chat's next turn. An
+    /// unreadable reply after exit 0 is a delete, and so is a failure on a
+    /// target another process deleted first (the board's precedent).
     @discardableResult
     func deleteTarget(_ target: Target) async -> Bool {
         let id = Int64(target.id)
@@ -610,9 +613,23 @@ final class TargetsViewModel {
             }
             return true
         } catch {
+            if await targetGone(id) {
+                // Deleted elsewhere meanwhile: what the owner asked for.
+                load()
+                errorMessage = nil
+                return true
+            }
             reportWriteFailure("delete", error)
             return false
         }
+    }
+
+    /// Whether the target's row is confirmed gone; a failed read is not.
+    private func targetGone(_ id: Int64) async -> Bool {
+        let exists = try? await dbManager.dbPool.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM targets WHERE id = ?)", arguments: [id])
+        }
+        return exists == false
     }
 
     func fetchJiraIssue(key: String) -> JiraIssue? {
@@ -671,13 +688,17 @@ final class TargetsViewModel {
 
     // MARK: - Promote sub-item to child target
 
+    /// The bundled `watchtower` binary's runner, nil when there is none; a
+    /// test swaps it to reach the missing-CLI path on a machine that has one.
+    @ObservationIgnored var defaultCLIRunner: () -> CLIRunnerProtocol? = { ProcessCLIRunner.makeDefault() }
+
     /// Resolves a CLIRunner via the injected `cliRunner` or, in production, by
     /// locating the bundled `watchtower` binary via `ProcessCLIRunner.makeDefault()`.
     private func resolveCLIRunner() throws -> CLIRunnerProtocol {
         if let runner = cliRunner {
             return runner
         }
-        if let runner = ProcessCLIRunner.makeDefault() {
+        if let runner = defaultCLIRunner() {
             return runner
         }
         throw PromoteSubItemError.cliNotFound

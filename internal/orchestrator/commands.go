@@ -342,13 +342,31 @@ func deleteSentFilesTx(ctx context.Context, tx *sql.Tx, conv int64) ([]string, e
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
 	}
-	var gone []string
-	for _, p := range paths {
-		var named bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_attachments WHERE path = ?)`, p).Scan(&named); err != nil {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	// A file is shared only within its own chat (its folder is the chat's,
+	// chatstore.SaveAttachment), so the rows still naming one are this
+	// chat's pending ones: one read over the conversation index.
+	kept, err := tx.QueryContext(ctx, `SELECT DISTINCT path FROM chat_attachments WHERE conversation_id = ?`, conv)
+	if err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	defer func() { _ = kept.Close() }()
+	named := map[string]bool{}
+	for kept.Next() {
+		var p string
+		if err := kept.Scan(&p); err != nil {
 			return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
 		}
-		if !named {
+		named[p] = true
+	}
+	if err := kept.Err(); err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	var gone []string
+	for _, p := range paths {
+		if !named[p] {
 			gone = append(gone, p)
 		}
 	}

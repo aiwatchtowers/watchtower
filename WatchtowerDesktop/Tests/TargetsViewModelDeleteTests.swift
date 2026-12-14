@@ -70,5 +70,42 @@ final class TargetsViewModelDeleteTests: XCTestCase {
 
         XCTAssertFalse(deleted)
         XCTAssertEqual(vm.errorMessage, "Failed to delete: boom")
+        let row = try await mgr.dbPool.read { try TargetQueries.fetchByID($0, id: 1) }
+        XCTAssertNotNil(row, "a failed delete keeps the target")
+    }
+
+    /// Another process deleted the target first: `targets delete` fails
+    /// ("not found"), but the owner's delete is done. The row leaves the
+    /// list and no error repeats on every retry (the board's precedent).
+    func testTargetGoneElsewhereIsADelete() async throws {
+        let (mgr, path, target) = try await seeded()
+        defer { TestDatabase.cleanup(path: path) }
+        let runner = FakeCLIRunner()
+        runner.shouldThrow = Boom()
+        let vm = TargetsViewModel(dbManager: mgr, cliRunner: runner)
+        vm.load()
+        XCTAssertEqual((vm.todayTargets + vm.allTargets).map(\.id), [1])
+        _ = try await mgr.dbPool.write { db in try db.execute(sql: "DELETE FROM targets WHERE id = 1") }
+
+        let deleted = await vm.deleteTarget(target)
+
+        XCTAssertTrue(deleted)
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertTrue((vm.todayTargets + vm.allTargets).isEmpty, "the vanished row leaves the list")
+    }
+
+    /// No watchtower binary: the delete is refused visibly and the row stays.
+    func testMissingCLIReportsAndKeepsTheRow() async throws {
+        let (mgr, path, target) = try await seeded()
+        defer { TestDatabase.cleanup(path: path) }
+        let vm = TargetsViewModel(dbManager: mgr)
+        vm.defaultCLIRunner = { nil }
+
+        let deleted = await vm.deleteTarget(target)
+
+        XCTAssertFalse(deleted)
+        XCTAssertEqual(vm.errorMessage, "Failed to delete: \(PromoteSubItemError.cliNotFound.localizedDescription)")
+        let row = try await mgr.dbPool.read { try TargetQueries.fetchByID($0, id: 1) }
+        XCTAssertNotNil(row)
     }
 }
