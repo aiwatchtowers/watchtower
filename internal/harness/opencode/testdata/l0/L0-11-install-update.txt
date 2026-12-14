@@ -1,0 +1,28 @@
+# opencode --version: opencode v2.5.1
+$ opencode --version
+opencode v2.5.1
+$ opencode upgrade --help
+DESCRIPTION
+  Upgrade OpenCode to the latest or a specific version
+
+USAGE
+  opencode upgrade [flags] [<target>]
+
+ARGUMENTS
+  target string    Version to upgrade to (with or without a leading v) (optional)
+
+FLAGS
+  --method, -m choice    Installation method to use (choices: curl, npm, pnpm, bun, yarn, vp, brew, winget)
+$ brew info opencode (trimmed)
+opencode: stable 2.5.1 (bottled), From: homebrew-core Formula/o/opencode.rb, Dependencies: ripgrep; cask opencode: unavailable
+$ npm view opencode-ai name version -> name = opencode-ai, version = 1.19.6 (v1 line, NOT 2.5.1)
+## https://opencode.ai/docs/ install tab (fetched 2026-12-14)
+curl -fsSL https://opencode.ai/v2/install | bash
+brew install anomalyco/tap/opencode-v2
+npm install -g @opencode/cli
+bun install -g --trust @opencode/cli
+pnpm add -g --allow-build=@opencode/cli @opencode/cli
+yarn global add @opencode/cli
+vp install -g @opencode/cli
+paru -S opencode-beta
+mise use -g opencode
