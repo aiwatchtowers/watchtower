@@ -173,7 +173,7 @@ func TestPhaseAgentAnalytics_FailedMoveSkipsAndLogsOnce(t *testing.T) {
 
 	assert.Equal(t, 0, countPipelineRuns(t, database, "agent-analytics"))
 	var n int
-	require.NoError(t, al.QueryRow(`SELECT COUNT(*) FROM agent_log_sessions`).Scan(&n))
+	require.NoError(t, al.QueryRow(`SELECT COUNT(*) FROM agent_log_events`).Scan(&n))
 	assert.Zero(t, n)
 	assert.Contains(t, logBuf.String(), agentlogdb.ErrNotMoved.Error())
 	assert.Contains(t, logBuf.String(), "CHECK constraint failed")
