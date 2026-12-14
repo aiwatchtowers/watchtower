@@ -26,8 +26,9 @@ ChatUI, WatchtowerKit, WatchtowerMobile), GRDB.
 - D9: no change to the Watchman tool/approval rules (#438 owns them); D-M4 only changes the gates' input.
 - Only `watchman_goal` and `orchestrator` change; meeting, idea, track, Discuss and inbox tune chats keep every
   refusal. One list each: `takesFiles(contextType)` and `branches(contextType)` in `internal/chatstore`.
-- Migrations: `00234_watchman_console_images_not_media.sql` (trigger), `00235_watchman_chat_tree.sql` (data). If
-  main has taken these numbers by the time the task runs, take the next free ones and say so in the commit.
+- Migrations: `00234_watchman_console_images_not_media.sql` (trigger), `00235_watchman_chat_tree.sql` (data), as the
+  spec names them. If main takes either number before the task lands, the task stops and the controller reports it
+  (renumbering touches test names and docs, so it is decided then, not here).
 - Every write in one `BEGIN IMMEDIATE` transaction; no network or LLM call inside one.
 - Guard tests from the spec's "Guard tests touched" table: only the five "by intent" ones change, as the spec says;
   none is weakened, none renamed.
@@ -35,6 +36,8 @@ ChatUI, WatchtowerKit, WatchtowerMobile), GRDB.
   `make kit-test FILTER=…`, `make mobile-test MOBILE_FILTER=… MOBILE_DEST='platform=iOS Simulator,name=iPhone 18 Pro,OS=26.4'`;
   Swift lint `make lint-swift`; Go lint `make lint-diff`. After any `internal/tower/api` change: `make gen-interface`.
 - Repo files in English; no live-install data (placeholders only).
+- Board (owner's rule): sub-targets #3017–#3031 are Tasks 1–15 in order. The controller moves each to `in_progress`
+  at dispatch, `in_review` when its review starts, `done` after the review passes with one done-summary comment.
 
 ## Review Focus
 
@@ -52,7 +55,9 @@ ChatUI, WatchtowerKit, WatchtowerMobile), GRDB.
    Test in Task 7: `TestQueryCompose_PinnedPickHasNoFallback`.
 5. Deleting a target from the Targets tab while its goal chat has a turn running — the CLI delete must not leave the
    chat folder half-removed under a still-writing turn. Test in Task 3: `TestTargetsDelete_RemovesGoalChatFiles`
-   runs with a pending file and asserts the folder is gone and the delete stands when the removal fails.
+   runs with a pending file and asserts the folder is gone and the delete stands when the removal fails;
+   `TestTargetsDelete_MidTurnLeavesNoFolder` begins a goal turn, deletes the target, then finishes the turn and
+   saves a file for it: the finish and the save fail with `ErrConversationGone`, no row and no folder come back.
 
 ## Lanes and dependencies
 
@@ -69,13 +74,16 @@ ChatUI, WatchtowerKit, WatchtowerMobile), GRDB.
 | 9 Mac quotes | Mac | 8 |
 | 10 Mac edit/regenerate/switcher | Mac | 9, 6 (generated `chat.select_branch`) |
 | 11 Mac model pill + `decideTools` | Mac | 10, 7 |
-| 12 Phone console composer, files, file-only, quotes | phone | 1, 2, 8 |
+| 12 Phone console composer, files, file-only, quotes | phone | 1–7, 8, #461 in main |
 | 13 Phone branches | phone | 12, 6, 10 |
 | 14 Phone model pill | phone | 13, 7 |
 | 15 Docs | any | 1–14 |
 
 The Go lane (1–7) and the Mac lane (8–11) run in parallel worktrees off `wt/3014-watchman-chat-parity`; the
-controller merges each task back. The phone lane starts after 1, 2, 8 are merged.
+controller merges each task back. The phone lane starts once the whole Go lane (1–7) and Task 8 are merged, as the
+spec orders it. Before Task 12 the controller checks that session #461's change to
+`WatchtowerMobile/Sources/Features/Inbox/TuneChatClient.swift` (target #3015) is in main and rebases the branch on it
+(agreed with #461: it lands first); if it is not in main, the phone lane waits.
 
 ---
 
@@ -161,7 +169,8 @@ controller merges each task back. The phone lane starts after 1, 2, 8 are merged
 - [ ] **Step 1: Failing tests** — `TestGoalClear_ReturnsTheDeletedChats`,
   `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles` (ChatsGone called with the goal chat id after commit),
   `TestTargetsDelete_RemovesGoalChatFiles` (folder gone; with a removal that fails the delete still stands and the
-  class is logged — Review Focus 5), `TestWorkbenchDelete_RemovesConsoleFiles`,
+  class is logged — Review Focus 5), `TestTargetsDelete_MidTurnLeavesNoFolder` (Review Focus 5: a turn running
+  across the delete recreates neither its rows nor the folder), `TestWorkbenchDelete_RemovesConsoleFiles`,
   `TestOrchestratorClear_RemovesSentFilesKeepsPending`, `TargetsViewModelDeleteTests.testDeleteGoesThroughTheCLI`
   (fake `WorkbenchCLI` gets `deleteTarget(id)`, no GRDB delete). Existing `TestGoalClear_*`,
   `TestOrchestratorUndo_FirstGoalCleared`, PROJ-02 keep their assertions.
@@ -264,7 +273,7 @@ controller merges each task back. The phone lane starts after 1, 2, 8 are merged
 - Modify: `internal/chatstore/commands.go:360` (`chat.set_model`: `""` = Auto for Watchman chats only; refuse a
   provider without `RunsChild` there), new `internal/chatstore/model.go` (`SetEmbeddedModel`, `EffectiveProvider`);
   `cmd/ai_query_persist.go` / compose path (read the pick when no `--provider`/`--model`); hub `tune_runner.go:248`
-  (`withTools`), `internal/.../generator.go:261` (`newQueryClientWith`) read `EffectiveProvider`;
+  (`withTools`), `cmd/generator.go:197` (`newQueryClientWith`) read `EffectiveProvider`;
   `internal/chatengine/tune_feed.go` (`routing`, `models` filtered by `RunsChild`); hub `tune.go` (`routing` stored
   with `SetEmbeddedModel` before the spawn)
 - Tests: `internal/chatstore/model_test.go`, `cmd/ai_query_model_test.go`, `internal/chatengine/tune_feed_test.go`,
@@ -381,7 +390,8 @@ controller merges each task back. The phone lane starts after 1, 2, 8 are merged
 ### Task 12: Phone — console composer, files, file-only send, quotes (A6 Kit, A7, B4, C3)
 
 **Files:**
-- Modify: `WatchtowerKit/Sources/WatchtowerKit/Models/OrchestratorFeed.swift` (decode `attachments`),
+- Modify: `WatchtowerKit/Sources/WatchtowerKit/Models/OrchestratorFeed.swift` (decode `attachments`), the console
+  bubble in `WatchmanSegmentView.swift` (draws a message's files with `AttachmentPartView`, A7),
   `WatchtowerMobile/Sources/Features/Workbench/Watchman/WatchmanSegmentView.swift:438` (ChatUI `ChatComposerView`
   configured like the tune pane), `WatchmanChatClient.swift` (`attachment_ids`, conversation-id form with files,
   outbox stores ids), `WatchtowerMobile/Sources/Features/Inbox/TuneChatClient.swift` (uploader moved out into a
@@ -395,6 +405,8 @@ controller merges each task back. The phone lane starts after 1, 2, 8 are merged
 - Produces: `final class ChatAttachmentUploader` (the `chat_attachment` hub action, used by both clients).
 
 - [ ] **Step 1: Failing tests** — `OrchestratorRecordTests.testDecodesAttachmentsAndTheirAbsence`,
+  `WatchmanSegmentStateTests.testConsoleBubbleShowsItsFiles` (a record with two files yields two attachment parts in
+  the bubble model; a record without them yields none),
   `WatchmanChatClientAttachTests.testSendWithFilesUsesTheConversationForm`, `.testResendCarriesTheSameFilesAndKey`,
   `.testOldTowerRefusalShowsOnTheMessage`, `WatchmanSegmentStateTests.testComposerTakesFilesOnceTheChatExists`,
   `TuneChatClientAttachTests.testWatchmanFilesWithoutTextAreSent` (turn around
@@ -420,7 +432,9 @@ controller merges each task back. The phone lane starts after 1, 2, 8 are merged
 - [ ] **Step 1: Failing tests** — `TuneChatClientBranchTests.testEditSendsModeAndMessageID`,
   `.testRegenerateSendsMode`, `.testBranchSelectUsesTuneBranchSelect`,
   `InboxTuneSessionBranchTests.testWatchmanFeedWithSiblingsShowsControls`, `.testOldTowerFeedHidesBranchControls`,
-  `.testInboxTuneStaysWithoutEdit`, `WatchmanChatClientBranchTests.testConsoleEditGoesByConversationID`.
+  `.testInboxTuneStaysWithoutEdit`, `WatchmanChatClientBranchTests.testConsoleEditGoesByConversationID`,
+  `WatchmanChatClientBranchTests.testOutboxResendKeepsModeMessageAndKey` (an edit and a regenerate queued offline are
+  stored with `mode`, `message_id` and their idempotency key, and the resend sends the same three).
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER='TuneChatClientBranchTests|InboxTuneSessionBranchTests|WatchmanChatClientBranchTests|InboxTuneSheetTests' MOBILE_DEST='platform=iOS Simulator,name=iPhone 18 Pro,OS=26.4'` — FAIL.
 - [ ] **Step 3: Implement** per spec D8b.
 - [ ] **Step 4: Run** Step 2 — PASS; `make lint-swift`.
