@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
@@ -201,16 +202,18 @@ func TestBuildToolRegistry_SessionAppliedToolsMatchFixture(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-// TestDBConnectorCallToolsAreTheRegistrys: db's "waits on the owner" SQL
-// and stale sweep read the connector-call names internal/harness/all
-// registers (db cannot import the registry), so they are the registry's,
-// every one session-applied, and the badge clause matches each.
-func TestDBConnectorCallToolsAreTheRegistrys(t *testing.T) {
-	names := tools.ConnectorCallTools()
-	require.NotEmpty(t, names)
-	assert.Equal(t, names, db.ConnectorCallTools())
-	for _, name := range names {
-		assert.Contains(t, db.AwaitingOwnerClause(), "'"+name+"'", name)
-		assert.Contains(t, db.SessionAppliedTools(), name)
-	}
+// TestDBConnectorCallFloorIsTheStoredName pins db's floor to the registry:
+// the registry's connector_call names include the stored name every
+// existing row carries, and db's lists include it with nothing registered
+// (a process that reaches db without internal/harness/all).
+func TestDBConnectorCallFloorIsTheStoredName(t *testing.T) {
+	const stored = "claude_ai_connector_call"
+	assert.Contains(t, tools.ConnectorCallTools(), stored, "the registry still declares the stored name")
+	db.RegisterConnectorCallTools(nil)
+	t.Cleanup(func() {
+		db.RegisterConnectorCallTools(func() []string { return harness.ToolNames(harness.ToolClassConnectorCall) })
+	})
+	assert.Contains(t, db.ConnectorCallTools(), stored)
+	assert.Contains(t, db.SessionAppliedTools(), stored)
+	assert.Contains(t, db.AwaitingOwnerClause(), "'"+stored+"'")
 }

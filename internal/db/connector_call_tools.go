@@ -10,6 +10,12 @@ import (
 // #2595): session-applied, never a connector call.
 const builtinToolCallTool = "builtin_tool_call"
 
+// storedConnectorCallTool is the stored name every existing connector-call
+// row carries (data, never renamed): db's floor, so a process that reaches
+// db without internal/harness/all still treats those rows as connector
+// calls (AGENT-05, AGENT-07).
+const storedConnectorCallTool = "claude_ai_connector_call"
+
 // connectorCallTools is the registered source of the stored tool names of
 // class connector_call; nil until RegisterConnectorCallTools.
 var connectorCallTools atomic.Pointer[func() []string]
@@ -20,9 +26,9 @@ var connectorCallTools atomic.Pointer[func() []string]
 // stale sweep's session-applied list read them on every use, so a module
 // registered later (a test's fake) counts too. internal/harness/all
 // registers it at init, next to the kind validator, since db cannot import
-// the harness registry; a test main of this package registers its own. With
-// none registered no tool is a connector call: its failed rows count as
-// ordinary ones. The last registration wins; nil unregisters.
+// the harness registry; a test main of this package registers its own. The
+// registered names add to the stored floor (storedConnectorCallTool), which
+// counts with none registered. The last registration wins; nil unregisters.
 func RegisterConnectorCallTools(names func() []string) {
 	if names == nil {
 		connectorCallTools.Store(nil)
@@ -31,16 +37,15 @@ func RegisterConnectorCallTools(names func() []string) {
 	connectorCallTools.Store(&names)
 }
 
-// ConnectorCallTools is the registered connector-call tool names, sorted;
-// none without a registration.
+// ConnectorCallTools is the stored floor and the registered connector-call
+// tool names, sorted, each once.
 func ConnectorCallTools() []string {
-	f := connectorCallTools.Load()
-	if f == nil {
-		return nil
+	names := []string{storedConnectorCallTool}
+	if f := connectorCallTools.Load(); f != nil {
+		names = append(names, (*f)()...)
 	}
-	names := slices.Clone((*f)())
 	slices.Sort(names)
-	return names
+	return slices.Compact(names)
 }
 
 // SessionAppliedTools are the tools whose rows only their chat session
@@ -56,8 +61,8 @@ func SessionAppliedTools() []string {
 	return out
 }
 
-// sqlStrings is names as SQL string literals for an IN list ("" for none:
-// SQLite reads `IN ()` as matching nothing).
+// sqlStrings is names as SQL string literals for an IN list, a single
+// quote doubled ("" for none).
 func sqlStrings(names []string) string {
 	quoted := make([]string, len(names))
 	for i, n := range names {
