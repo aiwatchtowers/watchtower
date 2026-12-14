@@ -154,8 +154,12 @@ func (u *DiskUsage) countWorktree(ctx context.Context, d Deps, cs CacheSet, root
 	n, known := d.Sizer.Size(ctx, root, left())
 	// The caches are within the worktree, so they never weigh more than
 	// it: each size dedups hard links within its own folder only, and a
-	// file linked from two caches would count twice.
-	u.CacheBytes += min(caches, n)
+	// file linked from two caches would count twice. Only a known total
+	// bounds them; a partial one (0 included) would drop real cache bytes.
+	if known {
+		caches = min(caches, n)
+	}
+	u.CacheBytes += caches
 	u.TotalBytes += n
 	return whole && known
 }

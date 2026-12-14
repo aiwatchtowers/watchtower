@@ -251,6 +251,19 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 		return
 	}
 	for _, f := range found {
+		// The scan again, on the folder as it is now: deleting the ones
+		// before may have taken long enough for a repository or a
+		// protected file (an .env, a ledger) to appear in it. It comes
+		// before mayPrune, so the walk's time does not widen the window
+		// between the fresh facts and the delete.
+		switch foreign, err := holdsForeignGit(ctx, f, nestedScanBudget); {
+		case err != nil:
+			doubt = true // unreadable or over budget: kept, quietly
+			continue
+		case foreign != "":
+			it.BuildsKept = append(it.BuildsKept, f.path)
+			continue
+		}
 		// Fresh facts right before each folder: deleting the one before
 		// may have taken long enough for a process, a session or a
 		// worktree to appear.
@@ -268,17 +281,6 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 		}
 		if !f.inSet(b.cacheSet(worktree{Root: root}), root) {
 			continue // the list changed since the walk: no longer a cache (F10)
-		}
-		// The scan again, on the folder as it is now: deleting the ones
-		// before may have taken long enough for a repository or a
-		// protected file (an .env, a ledger) to appear in it.
-		switch foreign, err := holdsForeignGit(ctx, f, nestedScanBudget); {
-		case err != nil:
-			doubt = true // unreadable or over budget: kept, quietly
-			continue
-		case foreign != "":
-			it.BuildsKept = append(it.BuildsKept, f.path)
-			continue
 		}
 		outcome, err := b.pruneBuildDir(ctx, root, f, func(ctx context.Context) (bool, error) {
 			if ok, err := a.quietStillStands(ctx); err != nil || !ok {

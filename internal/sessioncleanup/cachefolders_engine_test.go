@@ -616,6 +616,27 @@ func TestWorkbenchDiskUsage_CachesNeverWeighMoreThanTheWorktree(t *testing.T) {
 	if u != (DiskUsage{Worktrees: 1, CacheBytes: 42, TotalBytes: 42}) {
 		t.Fatalf("usage %+v", u)
 	}
+	// A worktree whose own size is unknown bounds nothing: its caches
+	// count as measured.
+	d.Sizer = rootUnknownSizer{root: root}
+	if u, err = WorkbenchDiskUsage(context.Background(), d, []string{f.repo}, db.WorktreeCleanupSettings{},
+		DiskUsageBudget); err != nil {
+		t.Fatal(err)
+	}
+	if u != (DiskUsage{Worktrees: 1, CacheBytes: 84, TotalBytes: 0, Partial: true}) {
+		t.Fatalf("usage with the worktree size unknown %+v", u)
+	}
+}
+
+// rootUnknownSizer measures 42 for every path but root, whose size it
+// cannot tell.
+type rootUnknownSizer struct{ root string }
+
+func (s rootUnknownSizer) Size(_ context.Context, path string, _ time.Duration) (int64, bool) {
+	if path == s.root {
+		return 0, false
+	}
+	return 42, true
 }
 
 // Fix round 1.
