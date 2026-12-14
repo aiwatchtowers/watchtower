@@ -7,7 +7,7 @@ public struct ChatProviderCaps: Equatable, Hashable, Sendable {
     public var images: Bool
     public var pdfs: Bool
     public var readFolder: Bool
-    public var claudeAITools: Bool
+    public var assistantConnectors: Bool
     /// Every tool call of a chat run on this transport can be held for the owner (the table's `chat_gate`): the
     /// chat's built-in commands, edits and fetches need it.
     /// nil: the row does not say (an older daemon), and nothing is asserted from it.
@@ -17,13 +17,13 @@ public struct ChatProviderCaps: Equatable, Hashable, Sendable {
         images: Bool = false,
         pdfs: Bool = false,
         readFolder: Bool = false,
-        claudeAITools: Bool = false,
+        assistantConnectors: Bool = false,
         chatGate: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
     ) {
         self.images = images
         self.pdfs = pdfs
         self.readFolder = readFolder
-        self.claudeAITools = claudeAITools
+        self.assistantConnectors = assistantConnectors
         self.chatGate = chatGate
     }
 
@@ -118,7 +118,7 @@ public struct ChatRoutingCatalog: Equatable, Sendable {
         self.init(providers: routing.providers.map { row in
             Provider(id: row.id, displayName: row.displayName, reservePeer: row.reservePeer, models: models[row.id] ?? [],
                      caps: ChatProviderCaps(images: row.images, pdfs: row.pdfs, readFolder: row.readFolder,
-                                            claudeAITools: row.claudeAITools, chatGate: row.chatGate))
+                                            assistantConnectors: row.assistantConnectors, chatGate: row.chatGate))
         }, status: routing.status, statusError: routing.error)
     }
 

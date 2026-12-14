@@ -15,7 +15,7 @@ final class ChatRoutingModelTests: XCTestCase {
     private func catalog(status: String? = ChatRoutingModelTests.status, statusError: String? = nil) throws -> ChatRoutingCatalog {
         ChatRoutingCatalog(providers: [
             .init(id: "claude", displayName: "Claude", reservePeer: "codex", models: ["opus", "haiku"],
-                  caps: ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true)),
+                  caps: ChatProviderCaps(images: true, pdfs: true, readFolder: true, assistantConnectors: true)),
             .init(id: "codex", displayName: "Codex", reservePeer: "claude", models: ["gpt-5.6-sol"],
                   caps: ChatProviderCaps(images: true, readFolder: true))
         ], status: try status.map { try ChatRoutingStatus.parse(Data($0.utf8)) }, statusError: statusError)
