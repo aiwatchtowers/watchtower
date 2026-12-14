@@ -99,6 +99,9 @@ func TestSetup_BinaryAndAuth(t *testing.T) {
 	// The Desktop signs in with `claude auth login` (ClaudeSessionAgent).
 	assert.Equal(t, []string{"claude", "auth", "login"}, setup{}.LoginArgv())
 	assert.Contains(t, setup{}.InstallRecipe().Native, "claude.ai/install.sh")
+	// The cask and npm package the Desktop's updater upgrades.
+	assert.Equal(t, "claude-code", setup{}.InstallRecipe().BrewCask)
+	assert.Equal(t, "@anthropic-ai/claude-code", setup{}.InstallRecipe().NPM)
 }
 
 func TestModule_TranscriptDir(t *testing.T) {

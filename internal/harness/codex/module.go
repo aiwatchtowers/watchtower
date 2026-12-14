@@ -147,7 +147,10 @@ func (setup) Binary(e harness.Env) (string, string) {
 }
 
 func (setup) InstallRecipe() harness.Install {
-	return harness.Install{Native: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}
+	// The cask and the npm package are the ones the Desktop's updater
+	// upgrades (CodexSessionAgent's update commands).
+	return harness.Install{BrewCask: "codex", NPM: "@openai/codex",
+		Native: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}
 }
 
 func (setup) LoginArgv() []string { return []string{"codex", "login"} }

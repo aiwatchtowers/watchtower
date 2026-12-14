@@ -77,8 +77,8 @@
         "found": false,
         "version": null,
         "install": {
-          "brew_cask": null,
-          "npm": null,
+          "brew_cask": "claude-code",
+          "npm": "@anthropic-ai/claude-code",
           "native": "curl -fsSL https://claude.ai/install.sh | bash"
         },
         "login": {
@@ -206,8 +206,8 @@
         "found": false,
         "version": null,
         "install": {
-          "brew_cask": null,
-          "npm": null,
+          "brew_cask": "codex",
+          "npm": "@openai/codex",
           "native": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
         },
         "login": {

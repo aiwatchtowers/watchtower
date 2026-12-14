@@ -141,7 +141,10 @@ func (setup) Binary(e harness.Env) (string, string) {
 // InstallRecipe is the vendor's installer, the command the Desktop's
 // onboarding shows.
 func (setup) InstallRecipe() harness.Install {
-	return harness.Install{Native: "curl -fsSL https://claude.ai/install.sh | bash"}
+	// The cask and the npm package are the ones the Desktop's updater
+	// upgrades (ClaudeSessionAgent's update commands).
+	return harness.Install{BrewCask: "claude-code", NPM: "@anthropic-ai/claude-code",
+		Native: "curl -fsSL https://claude.ai/install.sh | bash"}
 }
 
 // LoginArgv is the sign-in the Desktop runs today (ClaudeSessionAgent's
