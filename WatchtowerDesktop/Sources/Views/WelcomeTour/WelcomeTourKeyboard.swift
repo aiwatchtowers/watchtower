@@ -62,7 +62,7 @@ final class WelcomeTourKeyboard {
 }
 
 /// Holds the tour's keyboard while `holds` (the page loading, or the
-/// fallback); Esc in it closes the tour. Laid behind the tour screen, it
+/// fallback); Esc in it closes the tour, Tab goes nowhere. Laid behind the tour screen, it
 /// hands the keyboard back when the screen goes.
 struct WelcomeTourKeyboardHolder: NSViewRepresentable {
     let keyboard: WelcomeTourKeyboard
@@ -127,6 +127,11 @@ struct WelcomeTourKeyboardHolder: NSViewRepresentable {
         override func keyDown(with event: NSEvent) {
             if event.keyCode == 53 { // Esc
                 onClose?()
+            } else if event.keyCode == 48, holds {
+                // Tab and Shift-Tab: the window's key-view loop would walk
+                // the keyboard into the page hidden under a slow fallback,
+                // or out onto the main screen.
+                return
             } else {
                 super.keyDown(with: event)
             }

@@ -1,8 +1,10 @@
 import AppKit
 import SwiftUI
+import WatchtowerCore
+import WatchtowerTestSupport
+import WebKit
 import XCTest
 @testable import WatchtowerDesktop
-import WatchtowerCore
 
 /// No key reaches the main screen under the welcome tour (final review I1):
 /// the tour takes the keyboard while it is up and hands it back when it
@@ -49,6 +51,13 @@ final class WelcomeTourKeyboardTests: XCTestCase {
                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                        context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
                                        isARepeat: false, keyCode: CommentEditorKeys.returnKeyCode))
+    }
+
+    private func tab(_ window: NSWindow, shift: Bool = false) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                       context: nil, characters: shift ? "\u{19}" : "\t", charactersIgnoringModifiers: "\t",
+                                       isARepeat: false, keyCode: 48))
     }
 
     // MARK: - The tour's keyboard
@@ -106,6 +115,97 @@ final class WelcomeTourKeyboardTests: XCTestCase {
         holder.holds = false
         holder.takeKeyboard()
         XCTAssertTrue(window.firstResponder === page)
+    }
+
+    /// Records the keys that reach it: what the holder lets go on up the
+    /// responder chain, to the window's key-view loop.
+    private final class KeyRecorder: NSResponder {
+        var keys: [UInt16] = []
+        override func keyDown(with event: NSEvent) { keys.append(event.keyCode) }
+    }
+
+    /// Tab and Shift-Tab do not walk the keyboard out of the holder (into
+    /// the page hidden under a slow fallback, or onto the main screen): the
+    /// holder keeps them from the window's key-view loop while it holds.
+    func testTabStaysWithTheHolder() throws {
+        let (window, _, holder, _) = makeWindow()
+        let recorder = KeyRecorder()
+        holder.nextResponder = recorder
+        holder.keyDown(with: try tab(window))
+        holder.keyDown(with: try tab(window, shift: true))
+        XCTAssertEqual(recorder.keys, [], "Tab left the holder")
+
+        // Control: once the page is ready the holder no longer holds, and
+        // Tab goes on up the chain as usual.
+        holder.holds = false
+        holder.keyDown(with: try tab(window))
+        XCTAssertEqual(recorder.keys, [48])
+    }
+
+    // MARK: - The screen over a slow page
+
+    /// A page that missed its deadline stays mounted under the fallback while
+    /// the holder keeps the keyboard; once it posts `ready` the map takes over
+    /// and the page has the keyboard. The page is the real bundled one, in a
+    /// window that is never ordered in.
+    func testASlowPageStaysMountedAndTakesTheKeyboardWhenReady() async throws {
+        let clock = TowerTestClock()
+        let model = WelcomeTourModel(clock: clock, readyTimeout: .seconds(3))
+        model.start()
+        await clock.waitForSleepers(1)
+        clock.advance(by: .seconds(3))
+        await model.timeout?.value
+        XCTAssertEqual(model.phase, .slow)
+
+        let host = NSHostingView(rootView: WelcomeTourScreen(model: model).environment(AppState.isolated()))
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        addTeardownBlock { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        // Yield, not a nested run loop: the holder's keyboard request and the
+        // page's load run on the main queue.
+        try await Task.sleep(for: .milliseconds(50))
+
+        let webView = try XCTUnwrap(Self.first(WKWebView.self, in: host), "the slow page is still in the hierarchy")
+        let holder = try XCTUnwrap(Self.first(WelcomeTourKeyboardHolder.HolderView.self, in: host))
+        XCTAssertEqual(model.phase, .slow, "the page answered before the check; the test raced it")
+        XCTAssertTrue(window.firstResponder === holder, "the fallback's holder has the keyboard, not the hidden page")
+        XCTAssertTrue(webView is WelcomeTourPageWebView)
+        XCTAssertEqual((webView as? WelcomeTourPageWebView)?.inert, true, "the hidden page takes no mouse")
+
+        let deadline = Date().addingTimeInterval(20) // a cold WebKit start under load
+        while model.phase != .ready, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(model.phase, .ready, "a late ready brings the map")
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(Self.first(WKWebView.self, in: host) === webView, "the same page, not a reload")
+        XCTAssertEqual((webView as? WelcomeTourPageWebView)?.inert, false)
+        let responder = window.firstResponder as? NSView
+        XCTAssertTrue(responder?.isDescendant(of: webView) == true,
+                      "the ready page has the keyboard, not \(String(describing: window.firstResponder))")
+    }
+
+    /// The page hidden under the fallback takes no click or scroll; once
+    /// ready it does.
+    func testAnInertPageTakesNoClick() {
+        let webView = WelcomeTourPageWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                             configuration: WKWebViewConfiguration())
+        webView.inert = true
+        XCTAssertNil(webView.hitTest(NSPoint(x: 50, y: 50)))
+        webView.inert = false
+        XCTAssertNotNil(webView.hitTest(NSPoint(x: 50, y: 50)), "control: a ready page takes the click")
+    }
+
+    private static func first<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+        if let match = view as? V { return match }
+        for sub in view.subviews {
+            if let match = first(type, in: sub) { return match }
+        }
+        return nil
     }
 
     // MARK: - Key catchers under the tour

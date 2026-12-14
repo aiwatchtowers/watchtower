@@ -58,7 +58,9 @@ struct WelcomeTourScreen: View {
     private var content: some View {
         ZStack {
             if model.phase != .failed, let page {
-                WelcomeTourWebView(data: page.injected, mode: model.mode, keyboard: keyboard) { message in
+                WelcomeTourWebView(
+                    data: page.injected, mode: model.mode, keyboard: keyboard, interactive: model.phase == .ready
+                ) { message in
                     guard let module = model.handle(message) else { return }
                     appState.openTourModule(module, in: page.modules)
                 }
