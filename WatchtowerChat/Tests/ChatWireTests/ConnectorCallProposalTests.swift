@@ -51,6 +51,19 @@ final class ConnectorCallProposalTests: XCTestCase {
         XCTAssertEqual(ConnectorCallProposal.connectorCallToolNames(), ["renamed_call", "other"], "names only grow")
     }
 
+    /// The catalog entry and the clipped line go by class, so a renamed connector tool reads as a connector call.
+    func testCatalogAndClippedLineGoByClass() {
+        ConnectorCallProposal.resetConnectorCallToolNames()
+        let renamed = classed(tool: "renamed_call", toolClass: "connector_call")
+        XCTAssertEqual(ActionToolCatalog.title(for: renamed), ActionToolCatalog.connectorCallInfo.title)
+        XCTAssertEqual(ActionToolCatalog.info(for: renamed), ActionToolCatalog.connectorCallInfo)
+        XCTAssertNil(ActionToolCatalog.info(for: classed(tool: "renamed_call", toolClass: "")))
+        let clipped = ChatAgentAction(id: 3, tool: "renamed_call", toolClass: "connector_call",
+                                      argsJSON: #"{"server": "A", "inp"#, argsComplete: false)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: clipped), [ConnectorCallProposal.clippedNote])
+        XCTAssertNil(ActionSummaryLines.clippedLine(for: ConnectorCallProposal.tool), "no name-keyed connector line")
+    }
+
     func testPayloadCarriesToolClass() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

@@ -131,7 +131,7 @@ public struct AgentActionCard: View {
     /// The card's title: the screen's own (save_automation), else the catalog's; a payload-drawn card of a tool the
     /// catalog does not know keeps the engine's title rather than the raw tool id.
     static func cardTitle(for action: ChatAgentAction, fallback: String?) -> String {
-        if !action.argsStored, ActionToolCatalog.info(for: action.tool) == nil, let fallback, !fallback.isEmpty {
+        if !action.argsStored, ActionToolCatalog.info(for: action) == nil, let fallback, !fallback.isEmpty {
             return fallback
         }
         return title(for: action)
@@ -176,7 +176,7 @@ public struct AgentActionCard: View {
 
     /// The shared human name (`ActionToolCatalog`) — the same words the Inbox cheat sheet and Settings use.
     static func title(for action: ChatAgentAction) -> String {
-        ActionToolCatalog.title(for: action.tool)
+        ActionToolCatalog.title(for: action)
     }
 
     /// The per-tool lines (`ChatWire.ActionSummaryLines`).

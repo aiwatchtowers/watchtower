@@ -22,7 +22,7 @@ public enum ActionHeadline {
         }
         let reason = firstLine(action.reason)
         if !reason.isEmpty { return reason }
-        let base = title ?? ActionToolCatalog.title(for: action.tool)
+        let base = title ?? ActionToolCatalog.title(for: action)
         if action.tool == "remind_me", let at = action.argString("remind_at"), !at.isEmpty {
             return "\(base) · \(ActionDates.short(at))"
         }

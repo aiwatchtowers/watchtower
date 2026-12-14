@@ -180,15 +180,19 @@ public enum ActionToolCatalog {
             destination: "Watchman",
             alwaysAsks: true
         ),
-        // Main chat only (spec 2026-10-16 D5) — External, AlwaysAsk, applied
-        // by the chat session itself once approved.
-        ConnectorCallProposal.tool: ReactionToolInfo(
-            title: "Use a claude.ai connector",
-            summary: "Runs a write through one of your claude.ai connectors once you approve it",
-            destination: "claude.ai",
-            alwaysAsks: true
-        )
+        // A tool-name lookup (the Mac's stored rows until its registry
+        // loads) still finds the connector entry; a card reads it by class.
+        ConnectorCallProposal.tool: connectorCallInfo
     ]
+
+    /// A connector call of any harness (spec 2026-10-16 D5) — External, AlwaysAsk, applied by the chat session itself
+    /// once approved. Cards reach it by class (`info(for action:)`), not by the tool's name.
+    public static let connectorCallInfo = ReactionToolInfo(
+        title: "Use a claude.ai connector",
+        summary: "Runs a write through one of your claude.ai connectors once you approve it",
+        destination: "claude.ai",
+        alwaysAsks: true
+    )
 
     public static func info(for tool: String) -> ReactionToolInfo? {
         entries[tool]
@@ -196,5 +200,15 @@ public enum ActionToolCatalog {
 
     public static func title(for tool: String) -> String {
         entries[tool]?.title ?? tool
+    }
+
+    /// The action's entry: the connector entry for a connector call by class or registry name
+    /// (`ConnectorCallProposal.isConnectorCall`), else the tool's own.
+    public static func info(for action: ChatAgentAction) -> ReactionToolInfo? {
+        ConnectorCallProposal.isConnectorCall(action) ? connectorCallInfo : entries[action.tool]
+    }
+
+    public static func title(for action: ChatAgentAction) -> String {
+        info(for: action)?.title ?? action.tool
     }
 }
