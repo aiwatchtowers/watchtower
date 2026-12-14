@@ -567,16 +567,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// blocks; codex: --image temp files; text files inline). The precheck
 	// above refused a new message's file the provider cannot take; a Retry's
 	// files, or a routed attempt's leaf, can still fail the written turn.
-	prompt, releaseFiles, filesErr := handTurnFiles(aiClient, prompt, persisted.files())
+	textCh, errCh, sidCh, releaseFiles := turnStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
 	defer releaseFiles()
-	var textCh <-chan ai.StreamChunk
-	var errCh <-chan error
-	var sidCh <-chan string
-	if filesErr != nil {
-		textCh, errCh, sidCh = failedStream(filesErr)
-	} else {
-		textCh, errCh, sidCh = queryStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID)
-	}
 
 	if aiFlagEvents == "v2" {
 		streamQueryV2Observed(os.Stdout, v2TurnID(), textCh, errCh, sidCh, persisted.observer(ctx))

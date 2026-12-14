@@ -149,6 +149,19 @@ func handTurnFiles(q ai.Provider, message string, files []chat.Attachment) (stri
 	return plan.message, release, nil
 }
 
+// turnStream starts the turn's query with its files handed to the provider
+// (handTurnFiles); a file the provider cannot take fails the stream, not the
+// command. release removes the files' temp copies once the stream is drained.
+func turnStream(ctx context.Context, q ai.Provider, systemPrompt, prompt, sessionID string, files []chat.Attachment) (<-chan ai.StreamChunk, <-chan error, <-chan string, func()) {
+	prompt, release, err := handTurnFiles(q, prompt, files)
+	if err != nil {
+		text, errs, ids := failedStream(err)
+		return text, errs, ids, release
+	}
+	text, errs, ids := queryStream(ctx, q, systemPrompt, prompt, sessionID)
+	return text, errs, ids, release
+}
+
 // failedStream is a query stream that only fails with err.
 func failedStream(err error) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
 	text, errs, ids := make(chan ai.StreamChunk), make(chan error, 1), make(chan string)
