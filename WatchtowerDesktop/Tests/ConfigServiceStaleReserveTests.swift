@@ -188,6 +188,24 @@ struct ConfigServiceStaleReserveTests {
         #expect(ai?["provider"] as? String == "codex")
         #expect((ai?["models"] as? [String: Any])?["strong"] as? String == "gpt-x", "codex's flat models are untouched")
         #expect(models(ai, "claude")?["strong"] as? String == "sonnet")
+        #expect(svc.aiProvider == "codex")
+        #expect(svc.aiModelStrong == "gpt-x", "after the save the form shows Codex's flat tier, not Claude's edit")
+        #expect(!svc.hasUnsavedEdits)
+    }
+
+    @Test("An empty ai.provider is the default provider: a tier edit never writes an ai.providers.\"\" bucket")
+    func emptyProviderIsTheDefault() throws {
+        let path = makeTempConfig("ai: {provider: '', providers: {claude: {models: {strong: opus}}}}\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.aiModelStrong == "opus", "the form shows the default provider's bucket")
+        svc.aiModelStrong = "sonnet"
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        let providers = ai?["providers"] as? [String: Any]
+        #expect(providers?[""] == nil)
+        #expect(models(ai, "claude")?["strong"] as? String == "sonnet")
     }
 
     @Test("An unrelated save writes no model field, flat or bucketed")

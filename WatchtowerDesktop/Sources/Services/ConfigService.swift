@@ -228,14 +228,10 @@ final class ConfigService {
         if let ai = try? Self.aiSection(yaml) {
             loadFallback(ai)
             prepareProviderModels(ai)
-            aiModel = ai["model"] as? String
+            loadFlatModels(ai)
             aiWorkers = ai["workers"] as? Int
             aiProvider = ai["provider"] as? String
             aiOllamaURL = ai["ollama_url"] as? String
-            if let models = ai["models"] as? [String: Any] {
-                aiModelLight = models["light"] as? String
-                aiModelStrong = models["strong"] as? String
-            }
         }
 
         loadProviderModels()
@@ -373,12 +369,27 @@ final class ConfigService {
     private func prepareProviderModels(_ ai: [String: Any]) {
         providerBuckets = ai["providers"] as? [String: [String: Any]] ?? [:]
         editedProviderBuckets = [:]
-        aiModelLight = nil
-        aiModelStrong = nil
+    }
+
+    /// The provider an `ai.provider` value names: absent or empty is the
+    /// default provider, as Go reads it (never an `ai.providers.""` bucket).
+    private static func providerID(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "claude" }
+        return raw
+    }
+
+    /// The flat `ai.model` / `ai.models.<tier>` fields as the file holds
+    /// them (nil when absent); a bucket of the shown provider wins after
+    /// (`loadProviderModels`).
+    private func loadFlatModels(_ ai: [String: Any]) {
+        aiModel = ai["model"] as? String
+        let models = ai["models"] as? [String: Any]
+        aiModelLight = models?["light"] as? String
+        aiModelStrong = models?["strong"] as? String
     }
 
     private func loadProviderModels() {
-        if let bucket = providerBuckets[aiProvider ?? "claude"] {
+        if let bucket = providerBuckets[Self.providerID(aiProvider)] {
             let models = bucket["models"] as? [String: Any] ?? [:]
             aiModelLight = models["light"] as? String
             aiModelStrong = models["strong"] as? String
@@ -397,7 +408,7 @@ final class ConfigService {
     }
 
     func selectAIProvider(_ provider: String) {
-        let old = aiProvider ?? "claude"
+        let old = Self.providerID(aiProvider)
         guard old != provider else { return }
         let legacy = aiModel == "claude-sonnet-4-6" ? nil : aiModel
         let strong = aiModelStrong?.isEmpty == false ? aiModelStrong : legacy
@@ -443,7 +454,7 @@ final class ConfigService {
     /// The reserve the preferred provider pairs with (the catalog's
     /// `reserve_peer`); nil when it pairs with nothing or the catalog is not
     /// read yet — Settings then hides the reserve.
-    var reservePeer: String? { catalog.reservePeer(of: aiProvider ?? "claude") }
+    var reservePeer: String? { catalog.reservePeer(of: Self.providerID(aiProvider)) }
 
     /// The reserve `ai.fallback.provider` names when it no longer pairs with
     /// the preferred provider under the effective `ai.fallback.peers` list —
@@ -657,13 +668,13 @@ final class ConfigService {
         let (aiKey, section) = try Self.aiSectionForWrite(yaml)
         var ai = section
         var buckets = ai["providers"] as? [String: [String: Any]] ?? [:]
-        let selected = aiProviderEdited ? aiProvider ?? "claude" : ai["provider"] as? String ?? "claude"
+        let selected = Self.providerID(aiProviderEdited ? aiProvider : ai["provider"] as? String)
         // The provider whose models the form showed: its tier edits are its
         // own, even when another writer switched `ai.provider` since the load.
-        let shown = aiProvider ?? "claude"
+        let shown = Self.providerID(aiProvider)
         applyFallback(to: &ai)
         try validateAISelection(selected, ai: ai)
-        let original = ai["provider"] as? String ?? "claude"
+        let original = Self.providerID(ai["provider"] as? String)
         captureLegacyModels(ai, original: original, selected: selected, buckets: &buckets)
         mergeEditedBuckets(into: &buckets)
         // Flat `ai.models`/`ai.model` hold the shown provider's values only
@@ -852,6 +863,8 @@ final class ConfigService {
         adoptGoogleSyncSwitches(from: yaml)
         if let ai = try? Self.aiSection(yaml) {
             providerBuckets = ai["providers"] as? [String: [String: Any]] ?? [:]
+            // The flat fields too: the form never shows another provider's tier.
+            loadFlatModels(ai)
             loadProviderModels()
         }
         resetModelEditTracking()
