@@ -206,7 +206,10 @@ func TestMigration00004_DownFailsWhole(t *testing.T) {
 		File: AgentLogFile{Path: "/t/g", Agent: "another-harness", ReadOffset: 1, ParserVersion: 1}, ExpectOffset: -1,
 		Sessions: []AgentLogSession{{SessionUUID: "g1", Agent: "another-harness", FolderPath: "/w", HomeCWD: "/w",
 			SourcePath: "/t/g", StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z"}},
-		Events: []AgentLogEvent{{SessionUUID: "g1", Key: "k:g1", Kind: "api_call", TS: "2026-11-01T10:00:30Z", SrcPath: "/t/g"}},
+		Events:       []AgentLogEvent{{SessionUUID: "g1", Key: "k:g1", Kind: "api_call", TS: "2026-11-01T10:00:30Z", SrcPath: "/t/g"}},
+		ContextParts: []AgentContextPart{{SessionUUID: "g1", Part: "system", Bytes: 100}},
+		SkillListing: []AgentSkillListed{{SessionUUID: "g1", Skill: "x", Bytes: 10}},
+		Subagents:    []AgentSubagent{{SessionUUID: "g1", AgentID: "a1", AgentType: "general-purpose", Depth: 1}},
 	})
 	require.NoError(t, err)
 	_, err = d.Exec(`CREATE TABLE agent_log_sessions_old (x INTEGER)`)
@@ -217,7 +220,8 @@ func TestMigration00004_DownFailsWhole(t *testing.T) {
 	_, err = p.DownTo(context.Background(), 3)
 	require.Error(t, err)
 
-	for _, table := range []string{"agent_log_files", "agent_log_sessions", "agent_log_events"} {
+	for _, table := range []string{"agent_log_files", "agent_log_sessions", "agent_log_events",
+		"agent_log_context_parts", "agent_log_skill_listing", "agent_log_subagents"} {
 		var n int
 		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM `+table).Scan(&n))
 		assert.Equal(t, 1, n, "%s keeps its row", table)

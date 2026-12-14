@@ -105,6 +105,9 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 	}
 	for _, h := range harness.All() {
 		if _, ok := harness.As[harness.SessionAgent](h); ok {
+			if !slices.Contains(registered, string(h.ID())) {
+				p.add(string(h.ID()), "a harness module with a session, which the kind validator admits, but no registered agent kind (agentkind's registry)")
+			}
 			continue
 		}
 		if err := db.ValidateKind(string(h.ID()), "s-1"); err == nil {
