@@ -87,18 +87,25 @@ type Setup interface {
 	Binary(e Env) (path, bare string)
 	// InstallRecipe is how the owner installs or updates the CLI.
 	InstallRecipe() Install
-	// LoginArgv is the argv that signs the owner in, nil when the harness
-	// needs no sign-in.
+	// LoginArgv is the argv that signs the owner in, the bare command name
+	// first; nil when the harness needs no sign-in. It is static: no
+	// binary lookup, so the bundled registry is the same on every host.
 	LoginArgv() []string
 	// AuthStatus reads whether the owner is signed in.
 	AuthStatus(ctx context.Context, e Env) AuthState
 }
 
-// Install is a harness CLI's install and update commands, as the owner
-// would type them in a login shell.
+// Install is the ways a harness CLI installs (spec "Data to Swift"
+// setup.install); each is empty when the module does not offer it.
+// Re-running a way updates the CLI.
 type Install struct {
-	Command string
-	Update  string
+	// BrewCask is the Homebrew cask name.
+	BrewCask string
+	// NPM is the npm package name.
+	NPM string
+	// Native is the vendor's installer, as the owner would type it in a
+	// login shell.
+	Native string
 }
 
 // AuthState is a harness's sign-in state.

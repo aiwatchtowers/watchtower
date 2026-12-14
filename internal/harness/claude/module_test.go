@@ -97,8 +97,8 @@ func TestSetup_BinaryAndAuth(t *testing.T) {
 	bare0 := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return "claude", nil }}}}
 	assert.Equal(t, harness.AuthNotInstalled, setup{}.AuthStatus(context.Background(), bare0))
 	// The Desktop signs in with `claude auth login` (ClaudeSessionAgent).
-	assert.Equal(t, []string{"auth", "login"}, setup{}.LoginArgv())
-	assert.Contains(t, setup{}.InstallRecipe().Command, "claude.ai/install.sh")
+	assert.Equal(t, []string{"claude", "auth", "login"}, setup{}.LoginArgv())
+	assert.Contains(t, setup{}.InstallRecipe().Native, "claude.ai/install.sh")
 }
 
 func TestModule_TranscriptDir(t *testing.T) {

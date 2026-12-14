@@ -147,13 +147,10 @@ func (setup) Binary(e harness.Env) (string, string) {
 }
 
 func (setup) InstallRecipe() harness.Install {
-	return harness.Install{
-		Command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-		Update:  "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-	}
+	return harness.Install{Native: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}
 }
 
-func (setup) LoginArgv() []string { return []string{"login"} }
+func (setup) LoginArgv() []string { return []string{"codex", "login"} }
 
 // AuthStatus reads the Codex home's auth.json: no binary is not installed,
 // no file signed out, a file naming an auth mode signed in, anything else

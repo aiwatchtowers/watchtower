@@ -75,9 +75,11 @@
       },
       "setup": {
         "found": false,
+        "version": null,
         "install": {
-          "command": "curl -fsSL https://claude.ai/install.sh | bash",
-          "update": "curl -fsSL https://claude.ai/install.sh | bash"
+          "brew_cask": null,
+          "npm": null,
+          "native": "curl -fsSL https://claude.ai/install.sh | bash"
         },
         "login": {
           "argv": [
@@ -87,7 +89,8 @@
           ]
         },
         "auth": {
-          "state": "not_installed"
+          "state": "not_installed",
+          "detail": null
         }
       },
       "session": {
@@ -201,9 +204,11 @@
       },
       "setup": {
         "found": false,
+        "version": null,
         "install": {
-          "command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-          "update": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+          "brew_cask": null,
+          "npm": null,
+          "native": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
         },
         "login": {
           "argv": [
@@ -212,7 +217,8 @@
           ]
         },
         "auth": {
-          "state": "not_installed"
+          "state": "not_installed",
+          "detail": null
         }
       },
       "session": {
@@ -289,15 +295,18 @@
       },
       "setup": {
         "found": false,
+        "version": null,
         "install": {
-          "command": "",
-          "update": ""
+          "brew_cask": null,
+          "npm": null,
+          "native": null
         },
         "login": {
           "argv": null
         },
         "auth": {
-          "state": "unknown"
+          "state": "unknown",
+          "detail": null
         }
       },
       "plan_usage": {

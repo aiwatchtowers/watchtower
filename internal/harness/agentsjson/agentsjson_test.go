@@ -2,6 +2,7 @@ package agentsjson
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,4 +93,74 @@ func ConnectorCallToolOf(r Row) string {
 		}
 	}
 	return ""
+}
+
+// setupProbe is a module whose Setup counts the binary lookups it gets.
+type setupProbe struct{ lookups *int }
+
+func (setupProbe) ID() harness.ID { return "setup-probe" }
+func (setupProbe) Info() harness.Info {
+	return harness.Info{Label: "setup-probe", DisplayName: "Setup probe"}
+}
+func (p setupProbe) Setup() harness.Setup { return p }
+func (setupProbe) Caps() harness.Caps     { return harness.Caps{} }
+func (p setupProbe) Binary(harness.Env) (string, string) {
+	*p.lookups++
+	return "/opt/example/bin/probe-cli", "probe-cli"
+}
+func (setupProbe) InstallRecipe() harness.Install { return harness.Install{NPM: "@example/probe-cli"} }
+func (setupProbe) LoginArgv() []string            { return []string{"probe-cli", "login"} }
+func (setupProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	return harness.AuthSignedIn
+}
+
+func probeRow(t *testing.T, d Doc) map[string]any {
+	t.Helper()
+	b, err := Marshal(d)
+	require.NoError(t, err)
+	var doc struct {
+		Harnesses []map[string]any `json:"harnesses"`
+	}
+	require.NoError(t, json.Unmarshal(b, &doc))
+	for _, r := range doc.Harnesses {
+		if r["id"] == "setup-probe" {
+			return r["setup"].(map[string]any)
+		}
+	}
+	t.Fatal("no setup-probe row")
+	return nil
+}
+
+// The static rows are module metadata only: no binary lookup on this host,
+// the sign-in argv as the module declares it (command name first).
+func TestStaticRowsLookUpNoBinary(t *testing.T) {
+	lookups := 0
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups}))
+	setup := probeRow(t, Static())
+	assert.Zero(t, lookups, "the bundled document must not depend on the host")
+	assert.Equal(t, map[string]any{"argv": []any{"probe-cli", "login"}}, setup["login"])
+}
+
+// The setup block has the spec's shape ("Data to Swift"): install ways as
+// brew_cask/npm/native with null for a way the module does not offer; the
+// version is null (nothing probes it); the live document adds found, path
+// and auth {state, detail} (detail null: no module reports one), the static
+// one carries none of them.
+func TestSetupShapeMatchesSpec(t *testing.T) {
+	lookups := 0
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups}))
+	static := probeRow(t, Static())
+	assert.Equal(t, map[string]any{"brew_cask": nil, "npm": "@example/probe-cli", "native": nil}, static["install"])
+	assert.Contains(t, static, "version")
+	assert.Nil(t, static["version"])
+	for _, k := range []string{"found", "path", "auth"} {
+		assert.NotContains(t, static, k)
+	}
+	live := probeRow(t, Live(context.Background(), harness.Env{}))
+	assert.Equal(t, true, live["found"])
+	assert.Equal(t, "/opt/example/bin/probe-cli", live["path"])
+	assert.Contains(t, live, "version")
+	assert.Nil(t, live["version"])
+	assert.Equal(t, map[string]any{"state": "signed_in", "detail": nil}, live["auth"])
+	assert.Equal(t, 1, lookups, "the live document looks the binary up once, for its status")
 }

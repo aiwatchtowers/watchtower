@@ -73,21 +73,26 @@ type Caps struct {
 	Quota               bool                 `json:"quota"`
 }
 
-// Setup is how the module's CLI is installed and signed in to; Found, Path
-// and Auth are this machine's answer, set only in the live document (the
-// bundled file carries no machine state).
+// Setup is how the module's CLI is installed and signed in to; Found,
+// Path and Auth are this machine's answer, set only in the live document
+// (the bundled file carries no machine state).
 type Setup struct {
-	Found   *bool   `json:"found,omitempty"`
-	Path    string  `json:"path,omitempty"`
+	Found *bool  `json:"found,omitempty"`
+	Path  string `json:"path,omitempty"`
+	// Version is the CLI's version: null, nothing probes it yet (a probe
+	// would start the CLI on every `agents --json`).
+	Version *string `json:"version"`
 	Install Install `json:"install"`
 	Login   Login   `json:"login"`
 	Auth    *Auth   `json:"auth,omitempty"`
 }
 
-// Install is the owner's install and update commands.
+// Install is the ways the CLI installs; null for a way the module does not
+// offer.
 type Install struct {
-	Command string `json:"command"`
-	Update  string `json:"update"`
+	BrewCask *string `json:"brew_cask"`
+	NPM      *string `json:"npm"`
+	Native   *string `json:"native"`
 }
 
 // Login is the sign-in argv, binary first; empty when none is needed.
@@ -95,9 +100,11 @@ type Login struct {
 	Argv []string `json:"argv"`
 }
 
-// Auth is the sign-in state (harness.AuthState).
+// Auth is the sign-in state (harness.AuthState); Detail is null, no
+// module reports one yet.
 type Auth struct {
-	State string `json:"state"`
+	State  string  `json:"state"`
+	Detail *string `json:"detail"`
 }
 
 // Launch is a harness.LaunchRecipe on the wire.
@@ -156,11 +163,8 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 		}
 		if s := h.Setup(); s != nil {
 			inst := s.InstallRecipe()
-			r.Setup.Install = Install{Command: inst.Command, Update: inst.Update}
-			if argv := s.LoginArgv(); len(argv) > 0 {
-				_, bare := s.Binary(harness.Env{})
-				r.Setup.Login.Argv = append([]string{bare}, argv...)
-			}
+			r.Setup.Install = Install{BrewCask: orNull(inst.BrewCask), NPM: orNull(inst.NPM), Native: orNull(inst.Native)}
+			r.Setup.Login.Argv = s.LoginArgv()
 			if live != nil {
 				live(h, &r.Setup)
 			}
@@ -176,6 +180,14 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 		out = append(out, r)
 	}
 	return out
+}
+
+// orNull is v, or nil (null on the wire) when it is empty.
+func orNull(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }
 
 // Marshal is d as `agents --json` prints it: one line.

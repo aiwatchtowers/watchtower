@@ -14,15 +14,15 @@ import (
 // none), with a binary that exists.
 var authStates = []harness.AuthState{harness.AuthSignedIn, harness.AuthSignedOut, harness.AuthUnknown}
 
-// setupCells run on every module: setup/install-recipe (an install and an
-// update command), setup/login (a sign-in argv) and setup/auth/<state>,
+// setupCells run on every module: setup/install-recipe (at least one
+// install way), setup/login (a sign-in argv) and setup/auth/<state>,
 // plus setup/auth/not-installed (no binary reads as not installed).
 func setupCells(h harness.Harness, fx Fixtures, tmp string) []cell {
 	s := h.Setup()
 	var out []cell
 	recipe := cell{id: "setup/install-recipe", status: statusPass}
-	if r := s.InstallRecipe(); r.Command == "" || r.Update == "" {
-		recipe.status = "no install or update command"
+	if s.InstallRecipe() == (harness.Install{}) {
+		recipe.status = "no install way"
 	}
 	login := cell{id: "setup/login", status: statusPass}
 	if len(s.LoginArgv()) == 0 {
