@@ -148,11 +148,26 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
 	if aiFlagCheckin != "" {
-		return composeCheckin(ctx, d, conv, turnID, withTools, logf)
+		return composeCheckin(ctx, d, conv, turnID, checkinTrigger, checkinGoal, checkinSlot, withTools, logf)
 	}
 	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
 	if err != nil {
 		return "", "", err
+	}
+	if from > 0 {
+		// An owner's Retry or Regenerate of a check-in's reply reruns that
+		// check-in (#3048 §3): its owner is the trigger.
+		key, err := chatstore.CheckinKeyOf(ctx, d, conv, from)
+		if err != nil {
+			return "", "", err
+		}
+		if goal, slot, ok := db.ParseCheckinTriggerKey(key); ok {
+			system, prompt, err = composeCheckin(ctx, d, conv, turnID, from, goal, slot, withTools, logf)
+			if err == nil && formAnchor.Row != 0 {
+				composedAnchor = formAnchor
+			}
+			return system, prompt, err
+		}
 	}
 	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
 		sessionActivity(d, os.Stderr), logf)
@@ -162,18 +177,20 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 	return system, prompt, err
 }
 
-// composeCheckin composes a Watchman check-in (#3048 §3): the trigger row is
-// the turn's owner message (db.CheckinTriggerText; a Watchman note, so no
-// replay reads it), the replay walks from it on a rerun of the slot (its
-// earlier failed replies stay out) or from the leaf, and the system prompt
-// gets the check-in section with the digest since the last report.
-func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, withTools bool,
+// composeCheckin composes goal's check-in for slot (#3048 §3): the trigger
+// row is the turn's owner message (db.CheckinTriggerText; a Watchman note,
+// so no replay reads it), the replay walks from trigger (a rerun of the slot,
+// the daemon's or an owner's Retry or Regenerate of its reply: the earlier
+// replies stay out) or from the leaf (0, the slot's first run), and the
+// system prompt gets the check-in section with the digest since the slot's
+// last report.
+func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger, goal int64, slot time.Time, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	section, err := watchmangoal.CheckinSection(ctx, d, checkinGoal, checkinSlot)
+	section, err := watchmangoal.CheckinSection(ctx, d, goal, slot, withTools)
 	if err != nil {
 		return "", "", fmt.Errorf("check-in: %w", err)
 	}
-	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, checkinTrigger,
+	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, trigger,
 		false, withTools, sessionActivity(d, os.Stderr), logf)
 	if err != nil {
 		return "", "", err
@@ -437,12 +454,8 @@ func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text 
 		// rerun is found by it, a slot with its reply takes no turn.
 		var err error
 		checkinTrigger, err = chatstore.CheckinTrigger(ctx, database, aiFlagConversation, checkinKey(), aiFlagTurn)
-		switch {
-		case errors.Is(err, chatstore.ErrCheckinDone):
-			return nil, &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
-				Reason: chat.ReasonTurnExists, Message: "This check-in already has its reply."}}
-		case err != nil:
-			return nil, fmt.Errorf("--compose: %w", err)
+		if err != nil {
+			return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
 		}
 	}
 	exists := false
@@ -524,6 +537,16 @@ func composeNotFound(err error) error {
 		// Not retryable: the edit has nothing to send.
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Message: editEmptyMessage}}
+	}
+	if errors.Is(err, chatstore.ErrCheckinDone) {
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonTurnExists, Message: "This check-in already has its reply."}}
+	}
+	if errors.Is(err, chatstore.ErrCheckinStale) {
+		// The owner chatted past the failed check-in: a rerun would hide
+		// their turns; the daemon skips the slot.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonCheckinStale, Message: "The chat went on past this check-in."}}
 	}
 	if errors.Is(err, chatstore.ErrBranchMoved) {
 		// A select or a clear moved the chat off the branch this turn's

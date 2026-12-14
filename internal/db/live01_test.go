@@ -221,6 +221,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:pathRowsTx":                   "an edit's, regenerate's or Retry's check reads the ids, roles and Watchman-note marks of the chat's path rows (#3014 D4b); no text",
 	"chatstore/embedded.go:retryWithoutTextTx":           "a Watchman Retry with no text asks whether the owner row it reruns has blank text (a yes/no, #3014 A1); no text is read",
 	"chatstore/embedded.go:checkinTriggerQ":              "a Watchman check-in reads its slot's trigger row by client_key (id, turn_id) and whether a complete reply sits under it (#3048 §3); ids only, no text",
+	"chatstore/embedded.go:checkinKeyOfQ":                "an owner's Retry or Regenerate reads whether the owner row it reruns is a Watchman check-in trigger (its client_key, #3048 §3); no text",
 	"chatstore/embedded.go:insertCheckinTriggerTx":       "a Watchman check-in inserts its slot's trigger row (a Watchman note) into its goal chat and links it into the tree (LinkChatRowTx)",
 	"chatstore/embedded.go:removeOrphanConversationDirs": "after a Watchman turn: an existence probe per chat files folder's id (gone chat → its folder removed); no text",
 	"inboxtune/compose.go:tuneHistory":                   "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",

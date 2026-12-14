@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -134,7 +135,8 @@ func TestWatchmanCompose_CheckinPromptHasDigest(t *testing.T) {
 	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	system := e.captured(t, "system.txt")
 	assert.Contains(t, system, "<data>\n"+digest.Render()+"\n</data>")
-	for _, rule := range []string{"scheduled check-in", "стоим, потому что", "8 lines", "owner-ask", "on what is stuck with your tools"} {
+	for _, rule := range []string{"scheduled check-in", "стоим, потому что", "8 lines", "owner-ask",
+		"You cannot change or propose anything in this turn"} {
 		assert.Contains(t, system, rule)
 	}
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Плановая проверка")
@@ -152,4 +154,78 @@ func TestWatchmanCompose_CheckinRefusals(t *testing.T) {
 	_, err := e.d.Exec(`DELETE FROM watchman_goals WHERE target_id = ?`, goal)
 	require.NoError(t, err)
 	refusedBeforeStart(t, e, runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...))
+}
+
+// TestWatchmanCompose_CheckinRerunNeverHidesOwnerTurns (#3048 §3): the
+// owner chatted past a failed check-in, so the slot's rerun is refused
+// (checkin_stale, the daemon skips the slot) and writes nothing.
+func TestWatchmanCompose_CheckinRerunNeverHidesOwnerTurns(t *testing.T) {
+	e, goal := newCheckinEnv(t)
+	evs := runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	_, err := e.d.Exec(`UPDATE chat_messages SET status = 'error' WHERE id = ?`, started.AssistantMessageID)
+	require.NoError(t, err)
+	text := "What now?"
+	evs = runQuery(t, query(t, text, ptr(text), ""), e.goalArgs("o1")...)
+	require.Contains(t, eventTypes(evs), chat.EventTurnDone, "%+v", evs)
+	var leaf int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
+	rows := rowCount(t, e.d, e.conv)
+
+	evs = runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, chat.ReasonCheckinStale, ev.Reason)
+	assert.Equal(t, rows, rowCount(t, e.d, e.conv), "nothing is written")
+	var after int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&after))
+	assert.Equal(t, leaf, after)
+	_, triggers, _ := checkinRows(t, e, goal)
+	assert.Equal(t, 1, triggers)
+}
+
+// TestWatchmanCompose_OwnerRerunsOfACheckinReply (#3048 §3): an owner's
+// Retry of a failed check-in reply and a Regenerate of a done one rerun the
+// check-in: the trigger is the owner, the check-in section and digest are
+// rebuilt, the reply hangs under the trigger with the owner's turn id, and
+// the check-in as the chat's first turn is no ErrNotOnBranch.
+func TestWatchmanCompose_OwnerRerunsOfACheckinReply(t *testing.T) {
+	e, goal := newCheckinEnv(t)
+	evs := runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	trigger, _, _ := checkinRows(t, e, goal)
+	_, err := e.d.Exec(`UPDATE chat_messages SET status = 'error' WHERE id = ?`, started.AssistantMessageID)
+	require.NoError(t, err)
+
+	evs = runQuery(t, query(t, "", nil, ""), e.goalArgs("r1", "--expect-reply", fmt.Sprint(started.AssistantMessageID))...)
+	retried, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	require.Contains(t, eventTypes(evs), chat.EventTurnDone, "%+v", evs)
+	assert.Zero(t, retried.OwnerMessageID, "a Retry writes no owner row")
+	assert.Contains(t, e.captured(t, "system.txt"), "scheduled check-in")
+	assert.Contains(t, e.captured(t, "prompt.txt"), "Плановая проверка")
+	var parent int64
+	var turn string
+	require.NoError(t, e.d.QueryRow(`SELECT parent_id, turn_id FROM chat_messages WHERE id = ?`, retried.AssistantMessageID).Scan(&parent, &turn))
+	assert.Equal(t, trigger, parent)
+	assert.Equal(t, "r1", turn)
+
+	evs = runQuery(t, query(t, "", nil, ""), e.goalArgs("g1", "--regenerate", fmt.Sprint(retried.AssistantMessageID))...)
+	regen, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	require.Contains(t, eventTypes(evs), chat.EventTurnDone, "%+v", evs)
+	assert.Contains(t, e.captured(t, "system.txt"), "scheduled check-in")
+	require.NoError(t, e.d.QueryRow(`SELECT parent_id FROM chat_messages WHERE id = ?`, regen.AssistantMessageID).Scan(&parent))
+	assert.Equal(t, trigger, parent)
+	_, triggers, _ := checkinRows(t, e, goal)
+	assert.Equal(t, 1, triggers)
+
+	// An owner's rerun never finishes the slot for the daemon: the chat went
+	// on past the slot's own failed reply.
+	ev, ok := firstOf(runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...), chat.EventError)
+	require.True(t, ok)
+	assert.Equal(t, chat.ReasonCheckinStale, ev.Reason)
 }

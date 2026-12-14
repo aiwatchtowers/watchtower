@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -283,10 +284,18 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, err
 		}
 		if s.retryWithoutText {
+			// A check-in's rerun has no owner words to lose: its text is
+			// the trigger's.
+			key, err := checkinKeyOfQ(ctx, tx, conv, owner)
+			if err != nil {
+				return nil, err
+			}
 			// Refused before the commit, so the copied console turn row
 			// rolls back.
-			if err := retryWithoutTextTx(tx, owner, len(et.Attachments)); err != nil {
-				return nil, err
+			if key == "" {
+				if err := retryWithoutTextTx(tx, owner, len(et.Attachments)); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -459,21 +468,34 @@ func retryWithoutTextTx(tx *sql.Tx, owner int64, files int) error {
 	return nil
 }
 
-// ErrCheckinDone refuses a check-in of a slot that has its reply: a reply
-// under its trigger row that is complete.
+// ErrCheckinDone refuses a check-in of a slot that has its reply: a
+// complete reply under its trigger row with the trigger's turn id (an
+// owner's Regenerate of it, under another turn id, does not finish the slot).
 var ErrCheckinDone = errors.New("this check-in already has its reply")
 
 // ErrCheckinTurn refuses a rerun of a check-in under another turn id than its
 // trigger row's: the slot's reply is found by that id.
 var ErrCheckinTurn = errors.New("a check-in's rerun keeps its slot's turn id")
 
+// ErrCheckinStale refuses a rerun of a check-in once the chat went on past it
+// (#3048 §3): its active leaf is neither the trigger nor one of the trigger's
+// unfinished replies, so a reply under the trigger would hide the owner's
+// newer turns. The daemon skips the slot.
+var ErrCheckinStale = errors.New("the chat went on past this check-in")
+
 // CheckinTrigger is the trigger row of the check-in keyed key in goal chat
 // conv, 0 when none was written yet: ErrCheckinDone when the slot has its
-// reply, ErrCheckinTurn when the trigger's turn id is not turnID. A composed
+// reply, ErrCheckinTurn when the trigger's turn id is not turnID,
+// ErrCheckinStale when the chat went on past the trigger. A composed
 // check-in reads it under the turn lock; the start reads it again in its
-// transaction. It reads ids only.
+// transaction. It reads ids, roles and statuses only.
 func CheckinTrigger(ctx context.Context, d *db.DB, conv int64, key, turnID string) (int64, error) {
-	return checkinTriggerQ(ctx, d, conv, key, turnID)
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, fmt.Errorf("reading the check-in's trigger: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return checkinTriggerQ(ctx, tx, conv, key, turnID)
 }
 
 func checkinTriggerQ(ctx context.Context, q db.Querier, conv int64, key, turnID string) (int64, error) {
@@ -488,8 +510,8 @@ func checkinTriggerQ(ctx context.Context, q db.Querier, conv int64, key, turnID 
 		return 0, fmt.Errorf("reading the check-in's trigger: %w", err)
 	}
 	var done bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages
-		WHERE conversation_id = ? AND parent_id = ? AND role = 'assistant' AND status = 'complete')`, conv, trigger).Scan(&done); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = ? AND parent_id = ?
+		AND role = 'assistant' AND status = 'complete' AND turn_id = ?)`, conv, trigger, turn).Scan(&done); err != nil {
 		return 0, fmt.Errorf("reading the check-in's reply: %w", err)
 	}
 	switch {
@@ -498,7 +520,59 @@ func checkinTriggerQ(ctx context.Context, q db.Querier, conv int64, key, turnID 
 	case turn != turnID:
 		return 0, fmt.Errorf("%w (%s)", ErrCheckinTurn, turn)
 	}
+	rows, err := pathRowsTx(ctx, q, conv, 0, math.MaxInt64)
+	if err != nil {
+		return 0, err
+	}
+	if !checkinAtLeaf(rows, trigger) {
+		return 0, ErrCheckinStale
+	}
 	return trigger, nil
+}
+
+// checkinAtLeaf says whether the active path (rows, pathRowsTx's order from
+// the leaf) still ends at trigger or at one of its unfinished replies. Other
+// Watchman notes under the leaf do not move it.
+func checkinAtLeaf(rows []pathRow, trigger int64) bool {
+	var top []pathRow
+	for _, r := range rows {
+		if r.note && r.id != trigger {
+			continue
+		}
+		if top = append(top, r); len(top) == 2 {
+			break
+		}
+	}
+	switch {
+	case len(top) == 0:
+		return false
+	case top[0].id == trigger:
+		return true
+	}
+	return len(top) == 2 && top[1].id == trigger && top[0].role == "assistant" && top[0].status != "complete"
+}
+
+// CheckinKeyOf is message id's check-in trigger key in conversation conv,
+// "" when it is no check-in's trigger: a Retry or a Regenerate whose rerun
+// owner is a trigger reruns that check-in (#3048 §3).
+func CheckinKeyOf(ctx context.Context, d *db.DB, conv, id int64) (string, error) {
+	return checkinKeyOfQ(ctx, d, conv, id)
+}
+
+func checkinKeyOfQ(ctx context.Context, q db.Querier, conv, id int64) (string, error) {
+	var key string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(client_key, '') FROM chat_messages WHERE conversation_id = ? AND id = ? AND role = 'user'`,
+		conv, id).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading message %d's key: %w", id, err)
+	}
+	if !strings.HasPrefix(key, db.CheckinTriggerKeyPrefix) {
+		return "", nil
+	}
+	return key, nil
 }
 
 // insertCheckinTriggerTx writes a check-in's trigger row under the leaf.
@@ -567,27 +641,31 @@ func (f TurnForm) check(contextType string, ownerText *string) error {
 	return nil
 }
 
-// pathRow is a row of a Watchman chat's path: its id, role and whether it is
-// a Watchman note (db.NotWatchmanNoteSQL). No text.
+// pathRow is a row of a Watchman chat's path: its id, role, status, whether
+// it is a Watchman note (db.NotWatchmanNoteSQL) and whether that note is a
+// check-in's trigger (db.CheckinTriggerKeyPrefix). No text.
 type pathRow struct {
-	id   int64
-	role string
-	note bool
+	id      int64
+	role    string
+	status  string
+	note    bool
+	checkin bool
 }
 
 // pathRowsTx is conversation conv's path to from (0 = its effective leaf;
 // db.ChatPathTx, the one path rule) cut at upTo: its rows with ids up to
 // upTo, newest first, so a row's effective parent is the row after it.
-func pathRowsTx(ctx context.Context, tx *sql.Tx, conv, from, upTo int64) ([]pathRow, error) {
+func pathRowsTx(ctx context.Context, tx db.Querier, conv, from, upTo int64) ([]pathRow, error) {
 	path, err := db.ChatPathTx(ctx, tx, conv, from)
 	if err != nil || path.End == 0 {
 		return nil, err
 	}
 	on, args := path.OnPathSQL()
 	//nolint:gosec // G202: NotWatchmanNoteSQL and OnPathSQL's condition are constant fragments; every value is a bound arg.
-	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, NOT `+db.NotWatchmanNoteSQL+` FROM chat_messages m
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, COALESCE(m.status, ''), NOT `+db.NotWatchmanNoteSQL+`,
+		COALESCE(substr(m.client_key, 1, ?), '') = ? FROM chat_messages m
 		WHERE m.conversation_id = ? AND `+on+` AND m.id <= ? ORDER BY m.id DESC`,
-		append(append([]any{conv}, args...), upTo)...)
+		append(append([]any{len(db.CheckinTriggerKeyPrefix), db.CheckinTriggerKeyPrefix, conv}, args...), upTo)...)
 	if err != nil {
 		return nil, fmt.Errorf("reading the path of chat %d: %w", conv, err)
 	}
@@ -595,7 +673,7 @@ func pathRowsTx(ctx context.Context, tx *sql.Tx, conv, from, upTo int64) ([]path
 	var out []pathRow
 	for rows.Next() {
 		var r pathRow
-		if err := rows.Scan(&r.id, &r.role, &r.note); err != nil {
+		if err := rows.Scan(&r.id, &r.role, &r.status, &r.note, &r.checkin); err != nil {
 			return nil, fmt.Errorf("reading the path of chat %d: %w", conv, err)
 		}
 		out = append(out, r)
@@ -604,10 +682,12 @@ func pathRowsTx(ctx context.Context, tx *sql.Tx, conv, from, upTo int64) ([]path
 }
 
 // ownerAbove is the nearest owner message (role 'user', no note) above the
-// first of rows (pathRowsTx's order); 0 when there is none.
+// first of rows (pathRowsTx's order); 0 when there is none. A check-in's
+// trigger counts as one (#3048 §3): a Retry or a Regenerate of a check-in's
+// reply reruns that check-in.
 func ownerAbove(rows []pathRow) int64 {
 	for _, r := range rows[min(1, len(rows)):] {
-		if r.role == "user" && !r.note {
+		if r.role == "user" && (!r.note || r.checkin) {
 			return r.id
 		}
 	}

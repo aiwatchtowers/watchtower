@@ -123,3 +123,102 @@ func chatRows(t *testing.T, d *db.DB, conv int64) int {
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv).Scan(&n))
 	return n
 }
+
+// TestEmbeddedTurn_CheckinRerunNeverHidesOwnerTurns: once the owner chatted
+// after a failed check-in reply, a rerun of that slot is refused
+// (ErrCheckinStale) and writes nothing; the leaf stays the owner's turn.
+func TestEmbeddedTurn_CheckinRerunNeverHidesOwnerTurns(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	key := db.CheckinTriggerKey(7, checkinSlot)
+	s := New(d, db.ChatLeaseDesktop, "", WithCheckin(key))
+	run, err := s.BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	_, err = CheckinTrigger(ctx, d, conv, key, "c1")
+	require.NoError(t, err, "the failed reply is the leaf: the rerun may go")
+
+	text := "what now?"
+	owner, err := New(d, db.ChatLeaseDesktop, "").BeginEmbedded(ctx, conv, &text, "o1", "claude")
+	require.NoError(t, err)
+	before, leaf := chatRows(t, d, conv), leafIDOf(t, d, conv).Int64
+	assert.Equal(t, owner.MessageID, leaf)
+
+	_, err = CheckinTrigger(ctx, d, conv, key, "c1")
+	require.ErrorIs(t, err, ErrCheckinStale, "even while the owner's reply is still running")
+	require.NoError(t, owner.Finalize("complete", nil))
+	_, err = CheckinTrigger(ctx, d, conv, key, "c1")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	_, err = s.BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	assert.Equal(t, before, chatRows(t, d, conv), "nothing written")
+	assert.Equal(t, leaf, leafIDOf(t, d, conv).Int64, "the leaf stays the owner's turn")
+}
+
+// TestEmbeddedTurn_OwnerRerunsOfACheckinReply: the owner's Regenerate or
+// Retry of a check-in's reply reruns that check-in: its owner is the trigger
+// (a check-in may be the chat's first turn, so no ErrNotOnBranch), the new
+// reply hangs under it, and a Retry with no text is no lost-words refusal. A
+// Regenerate's reply (another turn id) does not finish the slot.
+func TestEmbeddedTurn_OwnerRerunsOfACheckinReply(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	key := db.CheckinTriggerKey(7, checkinSlot)
+	run, err := New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.NoError(t, err)
+	trigger := run.OwnerID
+	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	got, err := CheckinKeyOf(ctx, d, conv, trigger)
+	require.NoError(t, err)
+	assert.Equal(t, key, got)
+	got, err = CheckinKeyOf(ctx, d, conv, run.MessageID)
+	require.NoError(t, err)
+	assert.Empty(t, got, "a reply is no trigger")
+
+	// Retry of the failed check-in reply, with no text.
+	owner, err := RetryOwner(ctx, d, conv, 0)
+	require.NoError(t, err)
+	assert.Equal(t, trigger, owner)
+	retry, err := New(d, db.ChatLeaseDesktop, "", WithRetryWithoutText()).BeginEmbedded(ctx, conv, nil, "r1", "claude")
+	require.NoError(t, err)
+	assert.Zero(t, retry.OwnerID)
+	assert.Equal(t, trigger, parentIDOf(t, d, retry.MessageID).Int64)
+	require.NoError(t, retry.Finalize("complete", nil))
+
+	// Regenerate of the done reply: on the branch, owner = the trigger.
+	form := TurnForm{RegenerateOf: retry.MessageID}
+	from, _, err := FormStart(ctx, d, conv, form, nil, 0)
+	require.NoError(t, err)
+	assert.Equal(t, trigger, from)
+	regen, err := New(d, db.ChatLeaseDesktop, "", WithTurnForm(form, from)).BeginEmbedded(ctx, conv, nil, "g1", "claude")
+	require.NoError(t, err)
+	assert.Equal(t, trigger, parentIDOf(t, d, regen.MessageID).Int64, "a sibling of the regenerated reply")
+	require.NoError(t, regen.Finalize("complete", nil))
+
+	// Neither owner rerun has the slot's turn id: the slot is not done,
+	// and the chat went on past its trigger.
+	_, err = CheckinTrigger(ctx, d, conv, key, "c1")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	assert.NotErrorIs(t, err, ErrCheckinDone)
+}
+
+func TestCheckinAtLeaf(t *testing.T) {
+	trig := pathRow{id: 5, role: "user", note: true, checkin: true}
+	for _, c := range []struct {
+		name string
+		rows []pathRow
+		want bool
+	}{
+		{"the trigger", []pathRow{trig}, true},
+		{"its failed reply", []pathRow{{id: 6, role: "assistant", status: "error"}, trig}, true},
+		{"its partial reply under a note", []pathRow{{id: 7, role: "assistant", note: true}, {id: 6, role: "assistant", status: "partial"}, trig}, true},
+		{"its done reply", []pathRow{{id: 6, role: "assistant", status: "complete"}, trig}, false},
+		{"an owner turn after it", []pathRow{{id: 7, role: "user", status: "complete"}, {id: 6, role: "assistant", status: "error"}, trig}, false},
+		{"another branch", []pathRow{{id: 3, role: "assistant", status: "error"}, {id: 2, role: "user"}}, false},
+		{"an empty chat", nil, false},
+	} {
+		assert.Equal(t, c.want, checkinAtLeaf(c.rows, trig.id), c.name)
+	}
+}

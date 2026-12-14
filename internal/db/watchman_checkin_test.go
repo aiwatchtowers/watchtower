@@ -702,41 +702,66 @@ func TestCheckinTriggerKey(t *testing.T) {
 func TestWatchmanCheckinSince(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)
-	wb, goal := checkinGoal(t, d)
+	wb, goal := checkinGoal(t, d) // armed through watchman_arming at checkinT0
 	created := checkinT0.Add(-24 * time.Hour)
-	_, err := d.Exec(`UPDATE targets SET created_at = ? WHERE id = ?`, wmTime(created), goal)
-	require.NoError(t, err)
-	slot := checkinT0.Add(5 * time.Hour)
-	setArmed := func(v any) {
-		_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, v, goal)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := d.Exec(q, args...)
 		require.NoError(t, err)
 	}
+	exec(`UPDATE targets SET created_at = ? WHERE id = ?`, wmTime(created), goal)
+	slot := checkinT0.Add(5 * time.Hour)
+	setArmed := func(v any) { exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, v, goal) }
+	setLast := func(v any) { exec(`UPDATE watchman_goals SET checkin_at = ? WHERE target_id = ?`, v, goal) }
 	since := func() time.Time {
+		t.Helper()
 		got, err := WatchmanCheckinSince(ctx, d, goal, slot)
 		require.NoError(t, err)
 		return got
 	}
 
+	// The hand-over: checkin_armed_at when it is a time, else the arming.
+	setArmed(wmTime(slot.Add(-time.Hour)))
+	assert.Equal(t, slot.Add(-time.Hour), since(), "no report yet: since the hand-over")
+	setArmed(watchmanCheckinSessionsKey)
+	assert.Equal(t, checkinT0, since(), "a sessions key is no time: the armed ancestor's arming")
 	setArmed(nil)
-	assert.Equal(t, slot.Add(-2*time.Hour), since(), "the first report: one interval (the default 2h) back")
+	assert.Equal(t, checkinT0, since(), "the first slot skipped after failures: the next report still starts at the hand-over")
+
+	// The later of the last report and the hand-over.
+	setLast(wmTime(slot.Add(-90 * time.Minute)))
+	assert.Equal(t, slot.Add(-90*time.Minute), since(), "since the last report")
+	setArmed(wmTime(slot.Add(-30 * time.Minute)))
+	assert.Equal(t, slot.Add(-30*time.Minute), since(), "a re-hand-over newer than the last report wins")
+	setArmed(nil)
+	setLast(wmTime(slot.Add(time.Minute)))
+	assert.Equal(t, checkinT0, since(), "a report at or after the slot is its own or a later one: not counted")
+	setLast(nil)
+
+	// Neither: one interval back from the slot, never before the making.
+	exec(`DELETE FROM watchman_arming`)
+	assert.Equal(t, slot.Add(-2*time.Hour), since(), "one interval (the default 2h) back")
 	setCheckinEvery(t, d, wb, "4h")
 	assert.Equal(t, slot.Add(-4*time.Hour), since())
-	setArmed(wmTime(slot.Add(-time.Hour)))
-	assert.Equal(t, slot.Add(-time.Hour), since(), "never before the hand-over")
-	setArmed(watchmanCheckinSessionsKey)
-	assert.Equal(t, slot.Add(-4*time.Hour), since(), "a sessions arming has no time")
 	setCheckinEvery(t, d, wb, "off")
 	assert.Equal(t, created, since(), "off: from the goal's making")
-	_, err = d.Exec(`UPDATE targets SET created_at = ? WHERE id = ?`, wmTime(slot.Add(-time.Minute)), goal)
-	require.NoError(t, err)
+	exec(`UPDATE targets SET created_at = ? WHERE id = ?`, wmTime(slot.Add(-time.Minute)), goal)
 	setCheckinEvery(t, d, wb, "1h")
 	assert.Equal(t, slot.Add(-time.Minute), since(), "never before the target was made")
 
-	last := slot.Add(-90 * time.Minute)
-	_, err = d.Exec(`UPDATE watchman_goals SET checkin_at = ? WHERE target_id = ?`, wmTime(last), goal)
-	require.NoError(t, err)
-	assert.Equal(t, last, since(), "since the last report")
-
-	_, err = WatchmanCheckinSince(ctx, d, goal+1000, slot)
+	_, err := WatchmanCheckinSince(ctx, d, goal+1000, slot)
 	assert.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestParseCheckinTriggerKey(t *testing.T) {
+	slot := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	goal, at, ok := ParseCheckinTriggerKey(CheckinTriggerKey(31, slot))
+	assert.True(t, ok)
+	assert.Equal(t, int64(31), goal)
+	assert.Equal(t, slot, at)
+	for _, key := range []string{"", "watchman:item:3", "watchman:checkin:x:2026-12-14T10:00:00Z", "watchman:checkin:0:2026-12-14T10:00:00Z",
+		"watchman:checkin:31", "watchman:checkin:31:today"} {
+		_, _, ok := ParseCheckinTriggerKey(key)
+		assert.False(t, ok, key)
+	}
 }

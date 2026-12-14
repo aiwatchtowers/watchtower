@@ -423,11 +423,15 @@ func SetWatchmanCheckinAskTx(tx *sql.Tx, c WatchmanCheckinClaim, askID int64) er
 }
 
 // WatchmanCheckinSince is where the digest of goalID's check-in for slot
-// starts (#3048 §4): the last report (checkin_at); before the first one, an
-// interval of the project's checkin_every back from the slot, but never before
-// the goal's target was made nor before its hand-over (checkin_armed_at, when
-// that is a time). With checkin_every off, or no project, the floor. A goal
-// with no row answers sql.ErrNoRows.
+// starts (#3048 §4): the later of the last report (checkin_at) and the
+// goal's hand-over. The hand-over is checkin_armed_at when it is a time (it
+// holds the arm key: a time, or watchmanCheckinSessionsKey), else the armed
+// ancestor's arming time (WatchmanArmedAncestorSince). A report at or after
+// slot is this slot's own or a later one (an owner's Regenerate of a report
+// reruns its slot): it does not count, so the rerun reads what the slot
+// read. With neither, an interval of the project's checkin_every back from
+// the slot. Never before the goal's target was made. A goal with no row
+// answers sql.ErrNoRows.
 func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot time.Time) (time.Time, error) {
 	var last, armed sql.NullString
 	var created string
@@ -438,28 +442,47 @@ func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot tim
 	if err != nil {
 		return time.Time{}, fmt.Errorf("reading the check-in of goal %d: %w", goalID, err)
 	}
-	if last.Valid {
-		if at, err := time.Parse(time.RFC3339, last.String); err == nil {
-			return at.UTC(), nil
-		}
-	}
 	floor, err := time.Parse(time.RFC3339, created)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("goal %d: reading its target's created_at: %w", goalID, err)
 	}
-	if at, err := time.Parse(time.RFC3339, armed.String); armed.Valid && err == nil && at.After(floor) {
-		floor = at
+	floor, slot = floor.UTC(), slot.UTC()
+	var since time.Time
+	if at, err := time.Parse(time.RFC3339, last.String); last.Valid && err == nil && at.Before(slot) {
+		since = at.UTC()
 	}
-	floor = floor.UTC()
-	if !workbench.Valid {
-		return floor, nil
-	}
-	interval, err := watchmanCheckinIntervalOf(q, workbench.Int64)
+	handover, err := watchmanCheckinHandover(ctx, q, goalID, armed)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if since := slot.UTC().Add(-interval); interval > 0 && since.After(floor) {
-		return since, nil
+	if handover.After(since) {
+		since = handover
 	}
-	return floor, nil
+	if since.IsZero() && workbench.Valid {
+		interval, err := watchmanCheckinIntervalOf(q, workbench.Int64)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if interval > 0 {
+			since = slot.Add(-interval)
+		}
+	}
+	if since.Before(floor) {
+		return floor, nil
+	}
+	return since, nil
+}
+
+// watchmanCheckinHandover is goalID's hand-over time: checkin_armed_at when
+// it is a time, else its armed ancestor's arming time; zero when neither
+// gives one.
+func watchmanCheckinHandover(ctx context.Context, q Querier, goalID int64, armed sql.NullString) (time.Time, error) {
+	if at, err := time.Parse(time.RFC3339Nano, armed.String); armed.Valid && err == nil {
+		return at.UTC(), nil
+	}
+	at, err := WatchmanArmedAncestorSince(ctx, q, goalID)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the hand-over of goal %d: %w", goalID, err)
+	}
+	return at.UTC(), nil
 }
