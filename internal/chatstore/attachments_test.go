@@ -228,3 +228,41 @@ func TestSaveAttachment_WatchmanGoalChat(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT conversation_id FROM chat_attachments WHERE id = ? AND message_id IS NULL`, id).Scan(&owner))
 	assert.Equal(t, conv, owner)
 }
+
+// TestSaveAttachment_SweptSharedFileGetsAFreshOne: equal bytes share the
+// first row's file, but when that row is swept (its last row deleted and
+// the file removed) between the save's pick of the path and its insert,
+// the insert's transaction sees no row on the path and the save writes a
+// file of its own: the new row never points at a removed file.
+func TestSaveAttachment_SweptSharedFileGetsAFreshOne(t *testing.T) {
+	d, _, _ := newStore(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	conv, _ := goalChatWithFile(t, d)
+	shot, err := SaveAttachment(ctx, d, root, conv, "a.png", AttachmentKind{"image", "image/png"}, []byte("same"), 1)
+	require.NoError(t, err)
+	var shared string
+	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, shot).Scan(&shared))
+
+	beforeAttachmentInsert = func() { // the sweep commits, then removes the file
+		_, err := d.Exec(`DELETE FROM chat_attachments WHERE id = ?`, shot)
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(shared))
+	}
+	t.Cleanup(func() { beforeAttachmentInsert = nil })
+	again, err := SaveAttachment(ctx, d, root, conv, "b.png", AttachmentKind{"image", "image/png"}, []byte("same"), 2)
+	require.NoError(t, err)
+	var path string
+	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, again).Scan(&path))
+	assert.NotEqual(t, shared, path)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err, "the new row's file exists")
+	assert.Equal(t, "same", string(got))
+
+	beforeAttachmentInsert = nil // without a sweep, equal bytes still share
+	third, err := SaveAttachment(ctx, d, root, conv, "c.png", AttachmentKind{"image", "image/png"}, []byte("same"), 3)
+	require.NoError(t, err)
+	var thirdPath string
+	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, third).Scan(&thirdPath))
+	assert.Equal(t, path, thirdPath)
+}
