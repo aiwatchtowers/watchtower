@@ -36,6 +36,11 @@ const composeLockWaitEnv = "WATCHTOWER_TEST_COMPOSE_LOCK_WAIT"
 // compose, before the start commit (TestMain).
 const composeDeleteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_DELETE_BEFORE_START"
 
+// composeLeafBeforeStartEnv makes a CLI subprocess move its chat's leaf to
+// the row it names after compose, before the start commit (TestMain), as a
+// select landing in between.
+const composeLeafBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_LEAF_BEFORE_START"
+
 // composeEnv is a workspace with one Inbox Tune chat (folder 3) and a
 // claude stub that saves the system prompt and the prompt it got
 // (capture/system.txt, capture/prompt.txt). With a release FIFO the stub

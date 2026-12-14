@@ -146,6 +146,22 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		// The chat's leaf moved after compose, before the start commit.
+		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {
+			composeBeforeStartHook = func() {
+				d, err := db.Open(aiFlagDBPath)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+				defer d.Close()
+				if _, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`,
+					leaf, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
 		os.Exit(Execute())
 	}
 	// The test binary as a stdio MCP server, a Quick Connection's command

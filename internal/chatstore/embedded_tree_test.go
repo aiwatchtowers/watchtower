@@ -123,3 +123,76 @@ func TestChatMessageAppend_LinksUnderTheLeaf(t *testing.T) {
 		assert.Equal(t, ids[1], leafIDOf(t, d, conv).Int64, contextType)
 	}
 }
+
+func convRows(t *testing.T, d *db.DB, conv int64) int {
+	t.Helper()
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv).Scan(&n))
+	return n
+}
+
+// TestEmbeddedTurn_RefusesALeafOffTheComposedBranch: a start whose compose
+// walked from a row the leaf is no longer under (another branch picked
+// between the compose and the start) is ErrBranchMoved and writes nothing;
+// a note written under the leaf meanwhile keeps the turn going (#3014 D3b).
+func TestEmbeddedTurn_RefusesALeafOffTheComposedBranch(t *testing.T) {
+	ctx := context.Background()
+	d, s, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	first := "first"
+	one, err := s.BeginEmbedded(ctx, conv, &first, "t1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, one.Finalize("complete", nil))
+
+	_, err = d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, parent_id) VALUES (?, 'system', 'note', 1, '', ?)`,
+		conv, one.MessageID)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages) WHERE id = ?`, conv)
+	require.NoError(t, err)
+	anchored := New(d, db.ChatLeaseHub, "hub-1", WithTreeAnchor(one.MessageID))
+	second := "second"
+	two, err := anchored.BeginEmbedded(ctx, conv, &second, "t2", "claude")
+	require.NoError(t, err, "a note under the leaf keeps the composed branch")
+	require.NoError(t, two.Finalize("complete", nil))
+
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, one.MessageID, conv)
+	require.NoError(t, err)
+	before := convRows(t, d, conv)
+	moved := New(d, db.ChatLeaseHub, "hub-1", WithTreeAnchor(two.MessageID))
+	third := "third"
+	_, err = moved.BeginEmbedded(ctx, conv, &third, "t3", "claude")
+	require.ErrorIs(t, err, ErrBranchMoved)
+	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
+	assert.Equal(t, one.MessageID, leafIDOf(t, d, conv).Int64, "the leaf stays where it was picked")
+}
+
+// TestConsoleRetry_OwnerGoneIsNothingToResend: a console Retry whose turn's
+// owner message the retention sweep took (the reply stayed, re-rooted) is
+// refused with ErrNothingToResend and writes nothing, at the start and in
+// RetryOwner alike.
+func TestConsoleRetry_OwnerGoneIsNothingToResend(t *testing.T) {
+	ctx := context.Background()
+	d, s, _ := newStore(t)
+	conv := newConsole(t, d)
+	text := "first"
+	one, err := s.BeginOrchestratorTurn(ctx, conv, &text, "t1", "claude", consoleAccess, 0, nil)
+	require.NoError(t, err)
+	require.NoError(t, one.Finalize("error", nil))
+	owner, err := RetryOwner(ctx, d, conv, one.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, one.OwnerID, owner)
+
+	_, err = d.Exec(`UPDATE chat_messages SET parent_id = NULL WHERE id = ?`, one.MessageID)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM chat_messages WHERE id = ?`, one.OwnerID)
+	require.NoError(t, err)
+	before := convRows(t, d, conv)
+	_, err = RetryOwner(ctx, d, conv, one.MessageID)
+	require.ErrorIs(t, err, ErrNothingToResend)
+	_, err = s.BeginOrchestratorTurn(ctx, conv, nil, "t2", "claude", consoleAccess, one.MessageID, nil)
+	require.ErrorIs(t, err, ErrNothingToResend)
+	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
+	var keys int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns WHERE turn_id = 't2'`).Scan(&keys))
+	assert.Zero(t, keys, "the turn key rolled back")
+}

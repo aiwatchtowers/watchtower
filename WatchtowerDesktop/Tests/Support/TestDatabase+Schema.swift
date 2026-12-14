@@ -3700,5 +3700,9 @@ BEGIN
     VALUES ('image', 'chat', 'chat:' || NEW.id, NEW.id, NEW.path, NEW.name,
             NEW.mime, NEW.size, 'owner', 1, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
 END;
+CREATE TRIGGER IF NOT EXISTS chat_conversations_detach_bd BEFORE DELETE ON chat_conversations
+BEGIN
+    UPDATE chat_messages SET parent_id = NULL WHERE conversation_id = OLD.id AND parent_id IS NOT NULL;
+END;
 """#
 }

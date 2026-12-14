@@ -100,7 +100,11 @@ var orchestratorTurnNow = time.Now
 // to say it again.
 func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, !ownerRow, withTools, composeLive)
+	from, err := composeFrom(ctx, d, conv, ownerRow)
+	if err != nil {
+		return "", "", err
+	}
+	system, prompt, composedAnchor, err = orchestrator.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools, composeLive)
 	if err != nil {
 		return system, prompt, err
 	}
@@ -120,7 +124,29 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	return watchmangoal.Compose(ctx, d, conv, turnID, text, !ownerRow, withTools, sessionActivity(d, os.Stderr), logf)
+	from, err := composeFrom(ctx, d, conv, ownerRow)
+	if err != nil {
+		return "", "", err
+	}
+	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
+		sessionActivity(d, os.Stderr), logf)
+	return system, prompt, err
+}
+
+// composedAnchor is the tree row a composed turn's replay walked from (the
+// leaf, or a Retry's rerun owner); the start refuses the turn when the leaf
+// is no longer under it (chatstore.WithTreeAnchor, #3014 D3b). 0 until a
+// Watchman chat's turn is composed.
+var composedAnchor int64
+
+// composeFrom is the row a Watchman chat's replay walks from: a Retry's
+// rerun owner (chatstore.RetryOwner), so the answer it reruns stays out of
+// the prompt; 0 (the leaf) for a new turn.
+func composeFrom(ctx context.Context, d *db.DB, conv int64, ownerRow bool) (int64, error) {
+	if ownerRow {
+		return 0, nil
+	}
+	return chatstore.RetryOwner(ctx, d, conv, aiFlagExpectReply)
 }
 
 func composeKindNames() string {
@@ -274,6 +300,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
+	composedAnchor = 0
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
@@ -309,7 +336,7 @@ func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text 
 	system, prompt, err := kind.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
 		aiQueryOwnerText != nil, aiFlagTools == "chat", stderrLogf)
 	if err != nil {
-		return nil, fmt.Errorf("--compose: %w", err)
+		return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
 	}
 	return &composedTurn{system: system, prompt: prompt}, nil
 }
@@ -345,6 +372,12 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Message: nothingToResendMessage}}
 	}
+	if errors.Is(err, chatstore.ErrBranchMoved) {
+		// A select or a clear moved the chat off the branch this turn's
+		// prompt was built from: its rows would hang off the old branch.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonBranchMoved, Message: branchMovedMessage}}
+	}
 	if errors.Is(err, chatstore.ErrRetryTextMissing) {
 		// Not retried as is: the same delivery would lose the words again.
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
@@ -363,6 +396,9 @@ const attachmentGoneMessage = "A file of this message is no longer attached. Att
 // nothingToResendMessage answers a Retry of a message with no text whose
 // files are gone too.
 const nothingToResendMessage = "This message has no text and no files left to send again."
+
+// branchMovedMessage is branch_moved's sentence.
+const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."
 
 // retryTextMissingMessage answers a Retry with no text of a message that
 // has text: its words did not reach Watchtower.

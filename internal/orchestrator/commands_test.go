@@ -139,6 +139,20 @@ func TestOrchestratorClear(t *testing.T) {
 	requireOK(t, fx.do(cmdPhone("chat"), "orchestrator.clear", map[string]any{"workbench_id": newWorkbench(t, fx.d)}))
 }
 
+// TestOrchestratorClear_ChainLongerThanTheTriggerDepth: a console chat
+// whose rows chain deeper than SQLite's trigger depth (1000) clears: its
+// rows are detached before the delete, so no cascade walks the chain.
+func TestOrchestratorClear_ChainLongerThanTheTriggerDepth(t *testing.T) {
+	fx := newCmdFx(t)
+	exec(t, fx.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id)
+		WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 1100)
+		SELECT ?, 'assistant', 'x', 1, '' FROM k`, fx.conv)
+	exec(t, fx.d, `UPDATE chat_messages SET parent_id = (SELECT MAX(p.id) FROM chat_messages p
+		WHERE p.conversation_id = chat_messages.conversation_id AND p.id < chat_messages.id) WHERE conversation_id = ?`, fx.conv)
+	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
+	assert.Equal(t, 0, fx.messages())
+}
+
 // attach plants a chat_attachments row of conv at path, bound to message
 // (0 = pending).
 func (fx *cmdFx) attach(conv, message int64, path string) {

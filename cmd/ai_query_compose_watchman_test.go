@@ -193,6 +193,46 @@ func TestQueryCompose_WatchmanGoalRetry(t *testing.T) {
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 }
 
+// TestQueryCompose_WatchmanGoalRetryLeavesTheRerunAnswerOut: a Retry's
+// prompt walks from the owner message it reruns (#3014 D3b), so the partial
+// answer it reruns is not replayed to the model.
+func TestQueryCompose_WatchmanGoalRetryLeavesTheRerunAnswerOut(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id, parent_id)
+		VALUES (50, ?, 'user', 'Hi', 'complete', 1, 'a', NULL), (51, ?, 'assistant', 'half an answer', 'partial', 2, 'a', 50)`,
+		e.conv, e.conv)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = 51 WHERE id = ?`, e.conv)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "Hi", nil, ""), e.goalArgs("r1", "--expect-reply", "51")...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	assert.NotContains(t, e.captured(t, "prompt.txt"), "half an answer")
+}
+
+// TestQueryCompose_WatchmanLeafMovedBeforeStart: a select that moves the
+// leaf off the branch a turn was composed on, between the compose and the
+// start, refuses the turn (branch_moved) and writes nothing (#3014 D3b).
+func TestQueryCompose_WatchmanLeafMovedBeforeStart(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id, parent_id)
+		VALUES (50, ?, 'user', 'q1', 'complete', 1, 'a', NULL), (51, ?, 'assistant', 'a1', 'complete', 2, 'a', 50),
+		(52, ?, 'user', 'other', 'complete', 3, 'b', 50), (53, ?, 'assistant', 'other reply', 'complete', 4, 'b', 52)`,
+		e.conv, e.conv, e.conv, e.conv)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = 51 WHERE id = ?`, e.conv)
+	require.NoError(t, err)
+	t.Setenv(composeLeafBeforeStartEnv, "53")
+	evs := runQuery(t, query(t, "go on", ptr("go on"), ""), e.goalArgs("t1")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, chat.ReasonBranchMoved, ev.Reason)
+	assert.Equal(t, 4, rowCount(t, e.d, e.conv), "nothing is written")
+	var leaf int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
+	assert.Equal(t, int64(53), leaf)
+}
+
 // TestQueryCompose_KindsDoNotMix: each kind takes its own chats, surface and
 // context only; nothing is written and no lock file is made.
 func TestQueryCompose_KindsDoNotMix(t *testing.T) {

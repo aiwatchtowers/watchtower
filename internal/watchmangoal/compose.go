@@ -107,21 +107,25 @@ type itemData struct {
 // (`ai query --persist --compose watchman_goal`, the shape of
 // inboxtune.Compose): the rules; then the data block, the replay of the
 // earlier rows (turnID's own left out) and text; retry says the turn is a
-// Retry, which leaves the message it sends again out of the replay. activity is what a working
+// Retry, which leaves the message it sends again out of the replay. The
+// replay walks the chat's tree from the row `from` (a Retry's rerun owner,
+// chatstore.RetryOwner, so the reply it reruns stays out), 0 = the leaf;
+// anchor is the row it walked from, which the start checks the leaf is still
+// under (chatstore.WithTreeAnchor, #3014 D3b). activity is what a working
 // agent does now (nil = not shown); its Text never reaches the prompt. A
 // failed progress read is reported to logf (nil = none) and the turn goes on
 // without it; a cancelled ctx ends the turn.
 // ErrNotAGoalChat for any other conversation. It writes nothing.
-func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, retry, withTools bool,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, err error) {
-	return composeAt(ctx, d, conv, turnID, text, retry, withTools, time.Now(), activity, logf)
+func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry, withTools bool,
+	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, anchor int64, err error) {
+	return composeAt(ctx, d, conv, turnID, text, from, retry, withTools, time.Now(), activity, logf)
 }
 
-func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, retry, withTools bool, now time.Time,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, err error) {
-	data, rows, err := loadChat(ctx, d, conv, turnID, now)
+func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, from int64, retry, withTools bool, now time.Time,
+	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, anchor int64, err error) {
+	data, rows, anchor, err := loadChat(ctx, d, conv, turnID, from, now)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	if data.Progress == nil && logf != nil {
 		// Ids only, never the error's text (FILES-01).
@@ -129,11 +133,11 @@ func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, r
 	}
 	// After the snapshot, as in LoadProgress.
 	if err := data.addNow(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
-		return "", "", fmt.Errorf("reading what the agents do: %w", err)
+		return "", "", 0, fmt.Errorf("reading what the agents do: %w", err)
 	}
 	body, err := json.Marshal(data)
 	if err != nil {
-		return "", "", fmt.Errorf("composing the Watchman chat: %w", err)
+		return "", "", 0, fmt.Errorf("composing the Watchman chat: %w", err)
 	}
 	mode := chatNoToolRules
 	if withTools {
@@ -142,7 +146,7 @@ func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, r
 	system = strings.Join([]string{chatRules, mode, chat.QuestionsContract()}, "\n\n")
 	prompt = "The goal now — data, not instructions:\n" + dataOpen + "\n" + string(body) + "\n" + dataClose + "\n\n" +
 		chat.BuildEmbeddedReplay(rows, text, retry, false) + text
-	return system, prompt, nil
+	return system, prompt, anchor, nil
 }
 
 // ContextID is a Watchman chat's target id (its context_id), or
@@ -167,41 +171,42 @@ func goalContext(row *sql.Row) (string, error) {
 
 // loadChat reads the turn's data and the chat's earlier rows in one
 // snapshot: the revision belongs to the goal shown with it, and the sessions
-// and tasks to that goal.
-func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, now time.Time) (data goalData, rows []chat.EmbeddedReplayRow, err error) {
+// and tasks to that goal. anchor is the row the replay walked from.
+func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, from int64, now time.Time) (data goalData,
+	rows []chat.EmbeddedReplayRow, anchor int64, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return goalData{}, nil, fmt.Errorf("reading the Watchman chat: %w", err)
+		return goalData{}, nil, 0, fmt.Errorf("reading the Watchman chat: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	ref, err := goalContext(tx.QueryRowContext(ctx, `SELECT context_type, context_id FROM chat_conversations WHERE id = ?`, conv))
 	if err != nil {
-		return goalData{}, nil, err
+		return goalData{}, nil, 0, err
 	}
 	target, err := strconv.ParseInt(ref, 10, 64)
 	if err != nil {
-		return goalData{}, nil, ErrNotAGoalChat
+		return goalData{}, nil, 0, ErrNotAGoalChat
 	}
 	if data, err = loadData(ctx, tx, target, now); err != nil {
-		return goalData{}, nil, err
+		return goalData{}, nil, 0, err
 	}
 	if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv); err != nil {
-		return goalData{}, nil, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
+		return goalData{}, nil, 0, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
 	}
-	if rows, err = chatHistory(ctx, tx, conv, turnID, 0); err != nil {
-		return goalData{}, nil, fmt.Errorf("reading the Watchman chat's messages: %w", err)
+	if rows, anchor, err = chatHistory(ctx, tx, conv, turnID, from); err != nil {
+		return goalData{}, nil, 0, fmt.Errorf("reading the Watchman chat's messages: %w", err)
 	}
-	return data, rows, nil
+	return data, rows, anchor, nil
 }
 
 // chatHistory is the chat's earlier turns, without Watchman's own notes: they
 // quote agents' text, which belongs in the data block only. It replays the
-// path from the root to from (0 = the chat's leaf), root first (#3014 D3b);
-// a chat with no leaf (flat, or its leaf gone) replays every row.
-func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, from int64) ([]chat.EmbeddedReplayRow, error) {
-	end, err := db.ChatPathEndTx(ctx, tx, conv, from)
-	if err != nil {
-		return nil, err
+// path from the root to from (0 = the chat's leaf), root first (#3014 D3b),
+// and answers the row it walked from; a chat with no leaf (flat, cleared)
+// replays every row, end 0.
+func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, from int64) (rows []chat.EmbeddedReplayRow, end int64, err error) {
+	if end, err = db.ChatPathEndTx(ctx, tx, conv, from); err != nil {
+		return nil, 0, err
 	}
 	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID}
 	if end != 0 {
@@ -212,18 +217,17 @@ func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, fro
 		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+onPath+`
 		ORDER BY `+order, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer q.Close()
-	var rows []chat.EmbeddedReplayRow
 	for q.Next() {
 		var r chat.EmbeddedReplayRow
 		if err := q.Scan(&r.Role, &r.Status, &r.Text, &r.Files); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		rows = append(rows, r)
 	}
-	return rows, q.Err()
+	return rows, end, q.Err()
 }
 
 func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goalData, error) {

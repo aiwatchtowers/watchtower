@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -143,4 +145,120 @@ func TestChatPathFrom_RootToTheRow(t *testing.T) {
 	path, err = d.ChatPathFrom(other, replyB)
 	require.NoError(t, err)
 	assert.Empty(t, path)
+}
+
+// longChain writes n rows into conv, each the child of the one before, in
+// one transaction: a chat longer than SQLite's trigger depth (1000), which
+// a cascade through parent_id would walk one level per row.
+func longChain(t *testing.T, d *DB, conv int64, n int) {
+	t.Helper()
+	_, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id)
+		WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?)
+		SELECT ?, 'user', 'x', 1, '' FROM k`, n, conv)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE chat_messages SET parent_id = (SELECT MAX(p.id) FROM chat_messages p
+		WHERE p.conversation_id = chat_messages.conversation_id AND p.id < chat_messages.id) WHERE conversation_id = ?`, conv)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) WHERE id = ?`, conv, conv)
+	require.NoError(t, err)
+}
+
+// TestChatDelete_ChainLongerThanTheTriggerDepth: deleting a Watchman chat
+// whose rows chain deeper than SQLite's trigger depth goes through, for a
+// goal chat (DeleteTarget) and a raw conversation delete: the chat's rows
+// are detached before the cascade (migration 00236's trigger).
+func TestChatDelete_ChainLongerThanTheTriggerDepth(t *testing.T) {
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "7")
+	longChain(t, d, conv, 1100)
+	_, err := d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
+	require.NoError(t, err)
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv).Scan(&n))
+	assert.Zero(t, n)
+
+	target, err := d.CreateTarget(Target{Text: "goal", Level: "day", PeriodStart: "2026-12-10", PeriodEnd: "2026-12-10",
+		Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+	require.NoError(t, err)
+	goal := insertChatConversation(t, d, WatchmanGoalContextType, strconv.FormatInt(target, 10))
+	longChain(t, d, goal, 1100)
+	require.NoError(t, d.DeleteTarget(int(target)))
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, goal).Scan(&n))
+	assert.Zero(t, n, "the goal chat went with its target")
+}
+
+// TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked: rows newer than
+// the leaf with no parent (an older binary wrote them) are chained under
+// the leaf first, in id order, and the new row hangs under the newest.
+func TestLinkChatRowTx_ChainsRowsAnOlderBinaryLeftUnlinked(t *testing.T) {
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	leaf := insertLinkedMessage(t, d, conv, nil, "user", "q")
+	var strays []int64
+	for _, text := range []string{"old binary a", "old binary b"} {
+		res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'assistant', ?, 1, '')`, conv, text)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		strays = append(strays, id)
+	}
+	next := insertLinkedMessage(t, d, conv, nil, "user", "new")
+	assert.Equal(t, leaf, parentOf(t, d, strays[0]).Int64)
+	assert.Equal(t, strays[0], parentOf(t, d, strays[1]).Int64)
+	assert.Equal(t, strays[1], parentOf(t, d, next).Int64)
+	assert.Equal(t, next, leafOf(t, d, conv).Int64)
+	path, err := d.ActiveChatPath(conv)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{leaf, strays[0], strays[1], next}, pathIDs(t, path))
+}
+
+// TestChatPathEndTx_DanglingLeafWalksFromTheNewestRow: a leaf whose row is
+// gone falls back to the chat's newest row, the row LinkChatRowTx would
+// link under; a NULL leaf still reads every row (0).
+func TestChatPathEndTx_DanglingLeafWalksFromTheNewestRow(t *testing.T) {
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	insertLinkedMessage(t, d, conv, nil, "user", "q")
+	newest := insertLinkedMessage(t, d, conv, nil, "assistant", "a")
+	_, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = 99999 WHERE id = ?`, conv)
+	require.NoError(t, err)
+	end, err := ChatPathEndTx(context.Background(), d, conv, 0)
+	require.NoError(t, err)
+	assert.Equal(t, newest, end)
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, conv)
+	require.NoError(t, err)
+	end, err = ChatPathEndTx(context.Background(), d, conv, 0)
+	require.NoError(t, err)
+	assert.Zero(t, end)
+}
+
+// TestChatLeafUnderTx: the leaf is under the anchor when it is the anchor
+// or a descendant of it; another branch, a gone anchor or a chat with no
+// rows is not.
+func TestChatLeafUnderTx(t *testing.T) {
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	owner := insertLinkedMessage(t, d, conv, nil, "user", "q")
+	reply := insertLinkedMessage(t, d, conv, nil, "assistant", "a")
+	under := func() bool {
+		t.Helper()
+		ok, err := ChatLeafUnderTx(context.Background(), d, conv, owner)
+		require.NoError(t, err)
+		return ok
+	}
+	assert.True(t, under(), "the leaf is the anchor's reply")
+	insertLinkedMessage(t, d, conv, nil, "system", "note")
+	assert.True(t, under(), "a note under the reply keeps it under")
+	root := int64(0)
+	insertLinkedMessage(t, d, conv, &root, "user", "elsewhere")
+	assert.False(t, under(), "another branch")
+	_, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, reply, conv)
+	require.NoError(t, err)
+	assert.True(t, under())
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, conv)
+	require.NoError(t, err)
+	assert.True(t, under(), "a chat with no leaf: the anchor is still in it, and the turn's rows hang under it or start a root")
+	_, err = d.Exec(`DELETE FROM chat_messages WHERE conversation_id = ?`, conv)
+	require.NoError(t, err)
+	assert.False(t, under(), "a cleared chat")
 }

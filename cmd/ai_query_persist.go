@@ -85,6 +85,9 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
 	opts := orchestratorStoreOptions()
+	if composedAnchor != 0 {
+		opts = append(opts, chatstore.WithTreeAnchor(composedAnchor))
+	}
 	if aiQueryRetryWithoutText {
 		opts = append(opts, chatstore.WithRetryWithoutText())
 	}
