@@ -3,8 +3,8 @@
 Date: 2026-10-21. Status: **approved by the owner on 2026-10-21 (ask #483), with option (a) for Q1–Q4** (§12); no code yet.
 **Revised 2026-12-12 (owner decision, board #1277; revision approved, ask #1227, O1–O10 as recommended):** moving to a new Mac works through Migration Assistant
 plus a recovery phrase (§5.8, §8); the transfer export/import file is dropped.
-**Stage 3 revision 2026-12-14 (board #1279, pending ask):** §6 refined and extended (§6.4–6.6), §8.1 and §9
-gain Stage 3 notes, questions O11–O16 (§12.2), refinements R1–R13 (§13); none is approved yet. Depends on the spike #602
+**Stage 3 revision 2026-12-14 (board #1279; approved by the owner, ask #1282):** §6 refined and extended (§6.4–6.6), §8.1 and §9
+gain Stage 3 notes, questions O11–O16 (§12.2, each decided as recommended), refinements R1–R13 (§13). Depends on the spike #602
 (`docs/superpowers/specs/2026-10-21-sqlcipher-spike.md` on `spike/602-sqlcipher`); the owner chose its
 option **A — SQLCipher in stages**. Closes the Slack "strong encryption" requirement and the CASA item on
 data at rest. #604 owns the plaintext files around the database; #601 owns revoke/lease purge.
@@ -436,8 +436,9 @@ openers that re-read the header for each new connection (§6.4), the retire of t
 plaintext under the step's lock (§6.2 step 6), a swap back after a crash, only on positive proof that the key does not open the file
 (§6.3), one run at a time, a disk without an atomic swap, the plaintext-copies rule (§9), the UI text
 (§6.5) and the failure exits (§6.6). The refinements are listed in §13 as R1–R13 and the new owner
-questions in §12.2 as O11–O16. **All of them wait for the plan-review ask (pending ask)**; until it is
-answered they are proposals, and the approved text above each refinement still describes the intent.
+questions in §12.2 as O11–O16. **The owner approved the revision with no comments (ask #1282):** R1–R13
+are accepted and O11–O16 are decided as recommended, (a). Where a refinement and the first wording
+above it differ, the refinement is the rule.
 
 **Ordering constraint (hard): #1286 lands before Stage 3 encrypts existing installs.** Stage 2's
 `cache_size` measurement (§5.5, feature note) missed the bar: at the 64 MiB cache the inbox-mentions and
@@ -446,7 +447,9 @@ only encrypts new installs; Stage 3 would bring that cost to every existing one.
 step (the Desktop wiring that runs `db encrypt` at launch) ships in no release before board target #1286
 (incremental scans and a channel-stats rewrite; done = each of those scans within 1.2× of plaintext at
 64 MiB) is merged. The Go engine and the CLI may merge earlier; nothing runs them at launch until then.
-#1286 has its own plan.
+**Consequence:** Stage 2 and Stage 3 reach main in one umbrella PR (`feature/1275-db-encryption`; the
+owner chose one PR for both, "Сначала этап 3", ask #1266), so that PR waits for #1286, and Stage 2's
+new-install encryption waits with it. There is no feature flag. #1286 has its own plan.
 
 ### 6.1 Where it runs
 
@@ -506,6 +509,9 @@ ignored, as compaction does).
      is (a crashed earlier run minted it); one that is gone, with no encrypted database, is cleared and
      minted again, as `Store.ForNew` already does;
    - neither → `Store.Mint` (`mac` only, §6.1).
+   With a `dbkey.json` the kind does not matter (R8): an existing **`dev`** sidecar beside a plaintext
+   `agentlog.db` encrypts `agentlog.db` with that `dev` key, as a `mac` sidecar does with its key; no
+   second key is ever minted for it.
 1. Hold `PRAGMA locking_mode=EXCLUSIVE` on the source connection (one `*sql.Conn`, not `BEGIN EXCLUSIVE`:
    SQLite refuses the `ATTACH` of step 2 inside a transaction, Stage 2 Task 3). *Refined:* after the
    checkpoint and the switch to `journal_mode=DELETE` (§6.1), the connection sets the locking mode and
@@ -657,6 +663,14 @@ data.
   step keys its next connection after it, instead of failing every tool call with "file is not a
   database" until it is restarted. A connection that classified the file just before the swap and
   opened it just after fails with `SQLITE_NOTADB` and is retried once with the header read again.
+  **The cache budget follows the connection (plan review, ask #1286):** a handle records the budget its
+  opener asked for (`CacheCommand` for `watchtower mcp` and one-off commands, `CacheDaemon` for the
+  daemon) even when it opened the file plaintext, and applies it to each connection that opens
+  **keyed**; a plaintext connection keeps the engine's default as before (§5.5). So a long-lived MCP
+  server that started before the step gets the 64 MiB encrypted budget on its next connection instead
+  of scanning the encrypted file with the 2 MiB default. The first keyed connection of a handle that
+  opened plaintext logs one line through the process's existing logger, once per handle: "The database
+  is encrypted now; new connections use its key and the encrypted cache size."
 - **Hooks** during the exclusive window wait and fail open (accepted, as in compaction). One that
   opened the file before the swap and waited meets the retired file (step 6) and fails open the same
   way.
@@ -701,6 +715,10 @@ the shot plan: [docs/design/mockups/db-encryption-stage3/index.html](../../desig
     are deleted from this Mac for good."; **Delete** (destructive) and **Cancel** (default). Done, the
     copies line goes and the rest of the notice stays. A refusal or failure keeps the line and shows
     the CLI's sentence under it.
+- **One prominent button** (desktop style guide): in the done notice **Prepare to move to a new Mac…**
+  is the prominent button and **Delete N plaintext backups (<size>)…** a plain one; on the R9 variant
+  **Try Again** is prominent and **Restore Unencrypted Copy…** plain; in each confirm **Cancel** is the
+  default.
 - **Precedence in the slot:** the daemon banner, then a Stage 3 notice, then compaction's notice
   (shown once the Stage 3 one is dismissed).
 - **The key screen after a crash (R9).** An encrypted `watchtower.db` with no `dbkey.json` but a
@@ -872,8 +890,7 @@ mockups follow it; where they differ, this list wins. Dates use the system's med
   on an install that Stage 3 encrypted never makes its key eligible (a Stage 2 deferral, fixed in the
   Stage 3 plan; no text changes).
 
-**Stage 3 additions (pending ask; O15, O16).** Proposed strings, used only if the owner approves the
-question named; drawn in [docs/design/mockups/db-encryption-stage3/index.html](../../design/mockups/db-encryption-stage3/index.html)
+**Stage 3 additions (O15 (a), O16 (a), ask #1282).** The strings for the two decided questions; drawn in [docs/design/mockups/db-encryption-stage3/index.html](../../design/mockups/db-encryption-stage3/index.html)
 (sections 5 and 6):
 
 - **Damaged database** (O15). A file that a loading key does not open, and that cannot be a SQLCipher
@@ -1117,10 +1134,11 @@ the file and the success text changes.
 reads), which G6 checked. *If (b):* the Swift side gets the create/unlock code and the fixture runs both
 ways; Tasks 11, 12 and 14 grow.
 
-### 12.2 Stage 3 questions (pending ask)
+### 12.2 Stage 3 questions (decided, ask #1282)
 
-These came up while planning Stage 3 (board #1279) and go to the owner in one ask with the plan review.
-**None is answered yet (pending ask).** Each names what the plan does if the owner refuses.
+These came up while planning Stage 3 (board #1279). **Decided 2026-12-14 (ask #1282, the spec approved
+with no comments): each as recommended, (a).** The alternatives and refusal notes stay below for the
+record; the plan builds (a) only.
 
 **O11. The Stage 3 screens and text (§6.5).** Q3 (a) and Q4 (a) decided that a notice follows the
 encryption and lists the plaintext backups with a delete button; §6.5 is the first concrete text and
@@ -1209,20 +1227,22 @@ be read (§8.1 Stage 3 additions; m10 adds the `unreadable` value to `db key sta
 | G9 runs Mac to Mac through Migration Assistant; a second macOS user is only an earlier dry run of the phrase unlock | plan refinement (Stage 2 plan Task 18), shown to the owner in the plan review (ask #1228) |
 | The Home card's dismissal belongs to one key: after Start fresh the new key shows it once more (§8.1, O7) | plan review round 3, approved by the owner (ask #1230); spec text aligned in the pre-flight scan |
 | §5.8's key-loss failure bullets offer Check Again as §8.1 does; Swift reads the Keychain through its own no-prompt queries, not the Kit's backend (§5.1) | pre-flight scan of the Stage 2 plan (consistency fixes, no behaviour change) |
-| R1: Stage 3 takes its key from the workspace's files (an existing sidecar, a pending key resumed after a crash, else a new `mac` key); `Pending.Commit` is a no-op when `dbkey.json` already names the key; `Store.Existing` promotes a pending key that loads beside an encrypted `watchtower.db` (§6.2 step 0, §6.3) | plan refinement (Stage 3 plan), to be shown in the plan review (pending ask); *if refused:* a crash between mint and swap needs a manual cleanup, and one between swap and sidecar shows the key screen until the next launch's step |
-| R2: every Go opener (`Open`, `OpenExisting*`, `OpenReadOnly`, keyed `OpenSidecar`) reads the file's header for each new connection, not once per handle (§6.4). **What changes per process:** the daemon (one warm connection, `KeepConnectionWarm`) reads it once per reconnect, so in practice once per start; hooks and one-off CLI commands open one or two connections, so one more read each; `watchtower mcp` and other long-lived processes read it each time an idle-closed connection reopens, and after Stage 3 their next connection is keyed instead of failing. On a plaintext file nothing else changes; on an encrypted one the key source is asked as before. **Cost:** one read of the first 16 bytes (`dbfile.Classify`, at most about 100 bytes with the open and close) per new connection, beside the connection's own open; no lock, no Keychain call for a plaintext file. A connection that classified just before the swap and fails `SQLITE_NOTADB` is retried once | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* openers keep deciding once per handle; `watchtower mcp` servers, a waiting daemon and any long-lived process that opened the file plaintext fail every new connection with "file is not a database" after Stage 3 until restarted, and the in-use notice would have to tell the owner to restart them |
-| R3: the swapped-out plaintext is retired under the step's lock (first page zeroed, then unlinked) only after the sidecar is committed and the key opened the copy; a crash after the swap swaps back only on positive proof that the key does not open the file (§6.2 steps 5–6, §6.3) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the approved order (delete after the sidecar) stands, and a process that waited on the old file can write into it or pair a journal with the new file |
-| R4: the copy gets its `db_maintenance` record before the swap, and its verification connection is closed before the swap (no `.encrypting-wal` left) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the record is written after the swap, as §6.2 step 5 first said |
-| R5: a SIGTERM from the swap to the end of that file's retire is held, then ends the run | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* a SIGTERM there leaves a §6.3 crash state for the next run |
-| R6: a volume without an atomic swap is `skipped: unsupported_fs` with a notice, never a two-rename fallback | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the owner names the fallback, which needs its own crash analysis |
-| R7: one run at a time under `dbencrypt.lock` (`skipped: busy`) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* two runs rely on SQLite's locks alone and the loser reports `in_use` |
-| R8: "never due on a dev-kind build" is read from the files: no mint unless `Capability()` is `mac`; a workspace with a sidecar (`mac` or `dev`) encrypts a plaintext `agentlog.db` with that key | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* a `dev` workspace's plaintext `agentlog.db` stays plaintext |
-| R9: an encrypted `watchtower.db` with only a pending sidecar shows the key screen's "couldn't read its database key" variant with Try Again (which re-runs the launch's database steps), never Start fresh (§6.5) | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* that state shows the key-loss variant with Start fresh until the next launch repairs it |
-| R10: the disk rule sums the files that are due; R11: `journal_mode=WAL` is set back after an abort | plan refinement (Stage 3 plan), plan review (pending ask); *if refused:* the rule counts `watchtower.db` only, and an aborted file stays in rollback-journal mode until its next `db.Open` |
-| R12: the plaintext-copies rule and `db plaintext-copies` (§9), refused under an agent with `--delete` | plan refinement (Stage 3 plan), plan review (pending ask), decided together with O11 |
-| The Codex `PreToolUse` ask guard prints nothing on stderr on a failure before its denial, as PROJ-13 already says for every agent (Stage 2 parked item); a supporting guard test is added, no contract text changes | Stage 3 plan; PROJ-13's text already requires it (owner-approved, ask #189); listed in the plan review (pending ask) |
+| R1: Stage 3 takes its key from the workspace's files (an existing sidecar, a pending key resumed after a crash, else a new `mac` key); `Pending.Commit` is a no-op when `dbkey.json` already names the key; `Store.Existing` promotes a pending key that loads beside an encrypted `watchtower.db` (§6.2 step 0, §6.3) | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R2: every Go opener (`Open`, `OpenExisting*`, `OpenReadOnly`, keyed `OpenSidecar`) reads the file's header for each new connection, not once per handle (§6.4). **What changes per process:** the daemon (one warm connection, `KeepConnectionWarm`) reads it once per reconnect, so in practice once per start; hooks and one-off CLI commands open one or two connections, so one more read each; `watchtower mcp` and other long-lived processes read it each time an idle-closed connection reopens, and after Stage 3 their next connection is keyed instead of failing. On a plaintext file nothing else changes; on an encrypted one the key source is asked as before. **Cost:** one read of the first 16 bytes (`dbfile.Classify`, at most about 100 bytes with the open and close) per new connection, beside the connection's own open; no lock, no Keychain call for a plaintext file. A connection that classified just before the swap and fails `SQLITE_NOTADB` is retried once. The cache budget an opener asked for is applied to each keyed connection, so such a process also gets the encrypted cache size, with one log line per handle (§6.4, plan review of ask #1286) | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R3: the swapped-out plaintext is retired under the step's lock (first page zeroed, then unlinked) only after the sidecar is committed and the key opened the copy; a crash after the swap swaps back only on positive proof that the key does not open the file (§6.2 steps 5–6, §6.3) | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R4: the copy gets its `db_maintenance` record before the swap, and its verification connection is closed before the swap (no `.encrypting-wal` left) | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R5: a SIGTERM from the swap to the end of that file's retire is held, then ends the run | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R6: a volume without an atomic swap is `skipped: unsupported_fs` with a notice, never a two-rename fallback | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R7: one run at a time under `dbencrypt.lock` (`skipped: busy`) | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R8: "never due on a dev-kind build" is read from the files: no mint unless `Capability()` is `mac`; a workspace with a sidecar (`mac` or `dev`) encrypts a plaintext `agentlog.db` with that key | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R9: an encrypted `watchtower.db` with only a pending sidecar shows the key screen's "couldn't read its database key" variant with Try Again (which re-runs the launch's database steps), never Start fresh (§6.5) | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R10: the disk rule sums the files that are due; R11: `journal_mode=WAL` is set back after an abort | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282) |
+| R12: the plaintext-copies rule and `db plaintext-copies` (§9), refused under an agent with `--delete` | plan refinement (Stage 3 plan), approved by the owner with the spec (ask #1282), decided together with O11 |
+| The Codex `PreToolUse` ask guard prints nothing on stderr on a failure before its denial, as PROJ-13 already says for every agent (Stage 2 parked item); a supporting guard test is added, no contract text changes | Stage 3 plan; PROJ-13's text already requires it (owner-approved, ask #189); approved by the owner with the spec (ask #1282) |
 | Decision 15: the owner's half of the Stage 2 manual checks (G2 locked, second account, screens by eye, key loss and the phrase, Start fresh, G8, G9) runs on the release build; the release check also covers the real Secure Enclave status for a key wrapped on another Mac (expected `errSecParam`, -50, OSStatus domain) and `.currentHostOnly`; Stage 3's manual checks join it (§10) | owner, ask #1262 («Забей на релизе проверим») |
-| Ordering: Stage 3's launch step ships in no release before #1286 (incremental scans, channel-stats rewrite; ≤ 1.2× plaintext at 64 MiB) is merged (§6) | Stage 2 measurement (feature note: bar missed, 1.4× / 2.9×), raised in the spec review of ask #1277; recorded as a constraint, part of the plan-review ask (pending ask); *if refused:* existing installs get the slower scans from the Stage 3 release on |
-| After a swap, the rollback happens only on positive proof (a loaded key fails `VerifyKey`, or no sidecar and no pending file); any key-load error leaves the files and retries at the next launch; step 0 governs before a swap, the §6.3 table after it (§6.2, §6.3) | spec review of ask #1277 (round 1), part of R3, plan review (pending ask); *if refused:* the first R3 wording (roll back on `ErrKeyMissing`) stands, which a misread Secure Enclave status could turn into a rollback of a good encryption |
-| R13: in the swapped state the owner can restore the unencrypted copy (`db encrypt --restore-plaintext`, refused under an agent and while the daemon runs, refused unless the key is proven to fail permanently under the lock right before the swap-back — `key_works`, `key_unavailable` — and no connection holds F (spec review of ask #1281); the encrypted file and the new key's sidecar set aside, never deleted; not retried until the next CLI version; crash-safe through a marker) and Start fresh is refused there (`encryption_unfinished`); the Desktop shows the R9 variant whatever the key error (§6.3, §6.3.1, §6.5) | spec review of ask #1278 (round 2), plan review (pending ask); the button is part of O11; *if refused:* no way back but deleting files by hand, and the app stays on Try Again while the key never loads |
-| O11–O16 (§12.2) | pending ask (the Stage 3 plan review) |
+| Ordering: Stage 3's launch step ships in no release before #1286 (incremental scans, channel-stats rewrite; ≤ 1.2× plaintext at 64 MiB) is merged (§6) | Stage 2 measurement (feature note: bar missed, 1.4× / 2.9×), raised in the spec review of ask #1277; recorded as a constraint, approved by the owner with the spec (ask #1282) |
+| After a swap, the rollback happens only on positive proof (a loaded key fails `VerifyKey`, or no sidecar and no pending file); any key-load error leaves the files and retries at the next launch; step 0 governs before a swap, the §6.3 table after it (§6.2, §6.3) | spec review of ask #1277 (round 1), part of R3, approved by the owner with the spec (ask #1282) |
+| R13: in the swapped state the owner can restore the unencrypted copy (`db encrypt --restore-plaintext`, refused under an agent and while the daemon runs, refused unless the key is proven to fail permanently under the lock right before the swap-back — `key_works`, `key_unavailable` — and no connection holds F (spec review of ask #1281); the encrypted file and the new key's sidecar set aside, never deleted; not retried until the next CLI version; crash-safe through a marker) and Start fresh is refused there (`encryption_unfinished`); the Desktop shows the R9 variant whatever the key error (§6.3, §6.3.1, §6.5) | spec review of ask #1278 (round 2), approved by the owner with the spec (ask #1282); the button is part of O11 |
+| O11–O16 (§12.2) | owner, ask #1282: each as recommended, (a) |
+| Q3 (a)'s one-time notice after Stage 3 is superseded by O11 (a): the done notice is kept across launches until the owner presses Prepare to move… or ✕ (§6.5) | owner, ask #1282 (O11 (a)) |
+| Ordering consequence: the umbrella `feature/1275-db-encryption` PR into main carries Stage 2 and Stage 3 together (the owner chose one PR for both, "Сначала этап 3", ask #1266), so with the #1286 ordering it waits for #1286 to merge; no feature flag | owner, ask #1266; plan review of ask #1286 |

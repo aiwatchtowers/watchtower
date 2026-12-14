@@ -2,9 +2,9 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-21-db-encryption-design.md` §6 (all of it, with the
 2026-12-14 Stage 3 revision: §6.1–6.6), §8.1 (the Stage 3 note and additions), §9, §10 (Stage 3),
-§12.2 (O11–O16), §13 (R1–R13). Approved: the spec and O1–O10 (ask #483, ask #1227). **Pending ask:**
-the Stage 3 revision, O11–O16 and R1–R13 go to the owner with this plan's review; no task that depends
-on an open question starts before it is answered (each task names its question). Stage 2 as built:
+§12.2 (O11–O16), §13 (R1–R13). Approved: the spec and O1–O10 (ask #483, ask #1227); **the Stage 3
+revision with O11–O16 decided as recommended, (a), and R1–R13 accepted (ask #1282, no comments).** No
+task waits on an owner answer; the plan builds the (a) branch of every question. Stage 2 as built:
 `docs/features/db-encryption.md` ("Seams Stage 3 needs"). Mockups:
 `docs/design/mockups/db-encryption-stage3/index.html` (on this branch).
 
@@ -24,6 +24,10 @@ folded in or dropped with a reason (below).
   commands (Tasks 1–7) and the Desktop core (Task 8) may merge earlier; the branch that carries Tasks
   9–10 merges into main only after #1286, and the controller checks this before the PR. #1286 has its
   own plan; this plan does not plan it.
+  **Consequence, stated plainly:** Stage 2 and Stage 3 reach main in **one** umbrella PR
+  (`feature/1275-db-encryption` into main; the owner chose one PR for both, "Сначала этап 3", ask
+  #1266). So that umbrella PR waits for #1286, and Stage 2 (encrypted new installs) waits with it.
+  This is accepted as a consequence; there is no feature flag to ship one stage without the other.
 
 - **Inner loop only, per task.** Go: `go test ./internal/<pkg>` for the touched packages (plus any a
   task names) and `make lint-diff`. Swift: `make test-swift FILTER=<Class>` (a regex alternation works),
@@ -74,10 +78,44 @@ folded in or dropped with a reason (below).
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Never delete
   `WatchtowerDesktop/.build`; a new worktree copies main's with `cp -c`.
 
+## Screens, mockups and shots
+
+Every Stage 3 screen and state, its section in
+`docs/design/mockups/db-encryption-stage3/index.html` (this branch), its DesignShot (registered in
+`WatchtowerDesktop/Tests/DesignShots/DesignShotCatalog.swift`, light and dark), the task that builds it
+and the one prominent button (desktop style guide: at most one `.kitPrimary` action per screen; in a
+confirm, Cancel is the default). The implementer renders each shot with `make desktop-shots` and
+compares it with its mockup section before hand-back.
+
+| State | Mockup § | DesignShot | Task | Prominent |
+|---|---|---|---|---|
+| Splash, encrypting (< 15 s) | 1a | `launch-encrypting` | 9 | — (no button) |
+| Splash with Skip for now | 1b | `launch-encrypting-skip` | 9 | Skip for now (the only button) |
+| Notice: disk | 2a | `encrypt-notice-disk` | 9 | — (dismiss only) |
+| Notice: in use | 2b | `encrypt-notice-in-use` | 9 | — |
+| Notice: failed | 2c | `encrypt-notice-failed` | 9 | — |
+| Notice: gave up | 2d | `encrypt-notice-gave-up` | 9 | — |
+| Notice: no atomic swap | 2e | `encrypt-notice-unsupported-fs` | 9 | — |
+| Done notice | 3a | `encrypt-done` | 10 | Prepare to move to a new Mac… |
+| Done notice with plaintext copies | 3b | `encrypt-done-copies` | 10 | Prepare to move to a new Mac… (Delete N plaintext backups… plain) |
+| Delete confirm | 3c | `encrypt-done-copies-confirm` | 10 | Cancel (default); Delete destructive |
+| Delete refused | 3d | `encrypt-done-copies-refused` | 10 | Prepare to move to a new Mac… |
+| Key screen, unfinished sidecar | 4 | `key-screen-unfinished-sidecar` | 9 | Try Again |
+| Swapped, transient key failure | 4b-0 | `key-screen-swapped-transient` | 9 | Try Again |
+| Swapped, permanent key failure | 4b-1 | `key-screen-swapped-restore` | 9 | Try Again (Restore Unencrypted Copy… plain) |
+| Restore confirm | 4b-2 | `key-screen-restore-confirm` | 9 | Cancel (default) |
+| Restoring | 4b-3 | `key-screen-restoring` | 9 | — (all disabled) |
+| Restore refused: copy damaged | 4b-4 | `key-screen-restore-damaged` | 9 | Try Again |
+| Restore refused: key unavailable (and `in_use`) | 4b-5 | `key-screen-restore-key-unavailable` | 9 | Try Again |
+| Key screen, damaged database | 5 | `key-screen-damaged` | 12 | Report a Problem… |
+| Settings, key does not load | 6a | `settings-database-key-unreadable` | 11 | — (Prepare hidden) |
+| Settings, recovery file unreadable | 6b | `settings-database-recovery-unreadable` | 11 | none prominent (Settings rows, as Stage 2) |
+| Prepare sheet, command cannot run | 6c | `prepare-sheet-cli-error` | 11 | Close |
+
 ## Decisions fixed by this plan
 
-These are the spec's R1–R13 (§13), written here as the tasks use them. All wait for the plan-review
-ask (pending ask); each §13 row says what happens on refusal.
+These are the spec's R1–R13 (§13), written here as the tasks use them; all accepted by the owner with
+the spec (ask #1282).
 
 1. **The key comes from the workspace's files (R1).** `dbkey.json` → `Store.Existing`; else
    `dbkey.json.pending` → `Store.Resume` (new); else `Store.Mint`, only when `Capability()` is `mac`
@@ -162,14 +200,14 @@ Each was checked against the code on `feature/1279-stage3` (base `21f829e73`).
 
 Dependencies:
 
-- Task 1: none. Task 2: none. Task 3: none. Task 7: none (its O14 part waits for the answer).
+- Task 1: none. Task 2: none. Task 3: none. Task 7: none.
 - Task 4: Depends on: Task 1, Task 2, Task 3. Task 4b: Depends on: Task 4. Task 5: Depends on: Task 3.
 - Task 6: Depends on: Task 1, Task 4, Task 4b, Task 5.
 - Task 8: Depends on: Task 6 (the goldens). Task 9: Depends on: Task 8. Task 10: Depends on: Task 9.
-- Task 11: Depends on: Task 7 (the start-fresh goldens); its m8–m10 part waits for O16.
-- Task 12: Depends on: Task 2, Task 9; waits for O15.
+- Task 11: Depends on: Task 7 (the start-fresh goldens).
+- Task 12: Depends on: Task 2, Task 9.
 - Task 13: Depends on: Task 6. Task 15: Depends on: Task 3, Task 4, Task 5, Task 6.
-- Task 16: Depends on: Task 9, Task 10, Task 11 (and 12 if O15 (a)).
+- Task 16: Depends on: Task 9, Task 10, Task 11, Task 12.
 - Task 14: Depends on: Task 6 to Task 13, Task 16. Task 17: every other task.
 
 Phases (at most three implementers at a time; `bash scripts/dev-health.sh` before each phase, stop on
@@ -178,7 +216,7 @@ Phases (at most three implementers at a time; `bash scripts/dev-health.sh` befor
 
 - **P1** = 1, 2, 3 in parallel; then 7 and 5.
 - **P2** = 4 → 4b → 6; 15 once 6 is merged. 13 after 6 (controller, owner present for the copy).
-- **P3** = 8 → 9 → 10; 11 beside them; 12 after 9 if O15 (a).
+- **P3** = 8 → 9 → 10; 11 beside them; 12 after 9.
 - **P4** = 16 (manual), then 14 (docs), then 17.
 
 ---
@@ -256,9 +294,17 @@ Interfaces:
   classifies again and, if the file is now `Encrypted`, retries once keyed.
 - `Open`, `OpenExisting*`, `OpenReadOnly` and `OpenSidecar(…, Keyed())` build their pools on it.
   `keyFor`'s open-time decision stays for what it decides at open (the creating `ForNew` call, the
-  `ErrNoKeySource` refusal, `db.keyed` for the cache budget). A handle that opened plaintext and later
-  gets keyed connections keeps its plaintext cache budget (known limit, logged nowhere; documented in
-  the feature note).
+  `ErrNoKeySource` refusal).
+- **The cache budget follows the connection (plan review of ask #1286, spec §6.4).** The cheap fix
+  rather than a warning only: `SetCacheBudget` records the budget on every file handle, plaintext ones
+  included (today it returns early when `!db.keyed`); `pragmaConnector.Connect` applies the cache pragma
+  only to a connection `headerConnector` opened **keyed** (the conn it returns carries `keyed bool`,
+  read through a small `keyedConn` interface); a plaintext connection runs no cache pragma, exactly as
+  today (Stage 2's "plaintext keeps today's sizes" holds). `(*DB).Keyed()` becomes "the last
+  connection opened keyed or the handle opened keyed". The first keyed connection of a handle that
+  opened plaintext logs, once per handle (`sync.Once` on the connector), through `slog` (the logger
+  every process already routes): "The database is encrypted now; new connections use its key and the
+  encrypted cache size." with the path and the budget.
 - `:memory:` and the test clones are untouched.
 
 Tests:
@@ -275,9 +321,19 @@ Tests:
 - `TestHeaderConnector_NoKeySourceStillRefuses`: encrypted file, no source → `ErrNoKeySource`.
 - `TestHeaderConnector_PlaintextStaysUnkeyed`: no key-source call is made for a plaintext file
   (a counting fake source).
-- The existing `TestKeyedConnector_WrongKeyFailsAtConnect` and the off-darwin tests pass unchanged.
+- `TestCacheBudget_AppliedToKeyedConnectionsOfAPlaintextHandle`: `Open` a plaintext file (budget
+  `CacheCommand` recorded), encrypt it underneath, force a new connection → `PRAGMA cache_size` on it
+  reads `-65536`; a second plaintext handle on another plaintext file still reads the engine default
+  (`-2000`); a `CacheDaemon` handle gets the size-based budget.
+- `TestCacheBudget_PlaintextConnectionsUnchanged`: on a plaintext handle no connection runs a cache
+  pragma (a counting seam), the existing `cache_test.go` expectations unchanged.
+- `TestHeaderConnector_LogsOncePerHandleWhenEncrypted`: a captured `slog` handler; two new keyed
+  connections of one plaintext-opened handle → exactly one line, naming the path; a handle opened
+  keyed → no line.
+- The existing `TestKeyedConnector_WrongKeyFailsAtConnect`, `cache_test.go` and the off-darwin tests
+  pass unchanged.
 
-Commands: `go test ./internal/db -run 'Keyed|Keying|Header|OffDarwin|OpenExisting|OpenSidecar'`, then
+Commands: `go test ./internal/db -run 'Keyed|Keying|Header|OffDarwin|OpenExisting|OpenSidecar|Cache'`, then
 `go test ./internal/db`, `make lint-diff`.
 Contracts: every opener; Task 4's "process that opened before the swap" test relies on it.
 
@@ -331,8 +387,7 @@ Contracts: `SwapFiles` (Task 4), `Inspect`/`Action` (Tasks 4, 6).
 
 ## Task 4: `internal/dbencrypt` — the run
 
-Depends on: Task 1, Task 2, Task 3. **O12** decides the failure cap (the counter code is written so
-that (b) drops it in one place).
+Depends on: Task 1, Task 2, Task 3. The failure cap is O12 (a), decided (ask #1282).
 
 Files: `internal/dbencrypt/{encrypt.go,check.go,retire.go,record.go}` and tests;
 `internal/db/compact.go` (export the maintenance helpers the copy needs: below).
@@ -512,7 +567,7 @@ Contracts: `Check`/`Result` JSON (Task 6 pins it), the sentinels (Task 6), the c
 
 ## Task 4b: `internal/dbencrypt` — restore the unencrypted copy (R13, spec §6.3.1)
 
-Depends on: Task 4. The Desktop button waits for **O11**; the command itself ships with R13.
+Depends on: Task 4. (R13 and O11 (a), decided, ask #1282.)
 
 Files: `internal/dbencrypt/restore.go`, `restore_test.go`.
 
@@ -646,11 +701,9 @@ Interfaces:
   delete `{"ok":true,"deleted":[…]}` or `{"ok":false,"error":"not_a_copy"|"refused_under_agent"|
   "failed","message":"…"}`, exit 1 on any refusal. `--delete` goes through `refuseUnderAgent`.
   `ErrNotACopy`'s message is spec §9's sentence.
-- O13 (a): `runSyncDaemon` logs "The database is not encrypted yet. Stop the background sync and run
-  `watchtower db encrypt` to encrypt it." once at start when `dbencrypt.CheckDir` is due and the store's
-  capability is `mac` (no log on Linux/dev). *If O13 (b):* instead the daemon calls `dbencrypt.Run`
-  before its open (no handle is held yet) and logs the result; same tests plus
-  `TestDaemonStart_EncryptsBeforeFirstCycle`.
+- O13 (a), decided: `runSyncDaemon` logs "The database is not encrypted yet. Stop the background sync
+  and run `watchtower db encrypt` to encrypt it." once at start when `dbencrypt.CheckDir` is due and the
+  store's capability is `mac` (no log on Linux/dev).
 
 Tests:
 
@@ -687,7 +740,7 @@ Contracts: the goldens (Swift decodes them in Task 8), the exit table.
 
 ## Task 7: Go parked items — Codex silence, `service install`, the stop hint, start-fresh goldens
 
-Depends on: none. The `service install` part waits for **O14**.
+Depends on: none. (O14 (a), decided, ask #1282.)
 
 Files: `cmd/workbench_askguard.go` (`runCodexAskGuardHook`), `cmd/workbench_codex_hooks_test.go`,
 `internal/service/launchd.go`, `internal/service/launchd_test.go`, `cmd/sync.go`
@@ -705,8 +758,7 @@ Interfaces / behaviour:
   (`launchdLoadedIn` → `running == false`), runs `launchctl kickstart <domain>/<label>` in the domain it
   is loaded in; a kickstart failure is returned. `daemonKeyStopHint(goos)` on darwin becomes "The
   background sync stays stopped. Once the database key is fixed, run `watchtower service install`, or
-  open the Watchtower app." (no uid). *O14 (b):* `installLaunchd` unchanged; the hint takes the domain
-  from `launchdLoadedIn` at log time (`gui/<uid>` or `user/<uid>`), falling back to `gui/<uid>`.
+  open the Watchtower app." (no uid).
 - **Start-fresh goldens (m6):** `cmd/testdata/start_fresh_answers/{set_aside,refused_under_agent,
   daemon_running,not_needed,locked,no_entitlement,keychain,sidecar_corrupt,create_busy,no_key_source,
   failed}.json`, written by the command's tests (`-update`), each the `--json` line of that outcome.
@@ -720,8 +772,7 @@ Tests:
 - `TestInstallLaunchd_KickstartsLoadedStoppedAgent` (O14 (a)): fake `Run` records
   `kickstart user/<uid>/<label>` when loaded in `user/`, `gui/…` when in `gui/`; nothing when running;
   `TestInstallLaunchd_KickstartFailureReturned`.
-- `TestDaemonKeyStopHint` updated to the new sentence (O14 (a)) or to the domain lookup (O14 (b)); the
-  Linux sentence unchanged.
+- `TestDaemonKeyStopHint` updated to the new sentence; the Linux sentence unchanged.
 - `TestStartFresh_Goldens`: each outcome's line equals its golden.
 
 Commands: `go test ./cmd -run 'TestProj13_Codex|TestCodex|TestDaemonKeyStopHint|TestStartFresh'`,
@@ -850,6 +901,9 @@ Tests:
 - `DatabaseKeyStoreTests.testPendingSidecarBesideEncryptedFileIsUnfinished` and
   `testSwappedPlaintextBesideIsUnfinishedEvenWhenKeyMissing`, `testNoSidecarNoPendingIsKeyMissing`
   (unchanged behaviour); `DatabaseKeyScreenModelTests.testUnfinishedNeverOffersStartFresh`.
+- `DatabaseKeyScreenModelTests.testOneProminentButton`: in every R9 variant Try Again is the only
+  prominent action and Restore Unencrypted Copy… is plain; `EncryptionDoneNoticeTests` checks the same
+  for Prepare over Delete.
 - `DatabaseRestoreCenterTests` (fake CLI): Restore shown only when `swapped` and the check reported
   `restore_offered` (hidden for a swapped state with a transient failure); `key_works` re-runs the
   launch steps and the button is gone afterwards; `key_unavailable` and `in_use` keep the screen with
@@ -886,9 +940,8 @@ Interfaces:
   `static func make(pendingKeyID: String?, sidecar: DatabaseKeySidecar?, copies: [PlaintextCopy],
   deleteError: String?) -> Self?` — shown when a pending key id is stored and equals the current
   sidecar's.
-- If the owner refuses O11's "kept across launches" (it changes Q3's one-time notice): no UserDefaults
-  key; the notice lives in `AppState` for the launch that encrypted and is gone after it; the
-  persistence tests are dropped.
+- O11 (a), decided: the notice is kept across launches until Prepare or ✕ (it supersedes Q3's one-time
+  notice, spec §13).
 - `@MainActor final class EncryptionDoneCenter` (`init(defaults:cli:)`): UserDefaults
   `database.encryptionDone.keyID` (String; a wrong type reads as nil); `record(_ done: EncryptionDone)`
   from the step's `done`; `refreshCopies()` runs `db plaintext-copies --json`; `prepare()` →
@@ -915,7 +968,7 @@ Commands: `make test-swift FILTER='EncryptionDoneNoticeTests|EncryptionDoneCente
 
 ## Task 11: Desktop parked items — the Home card key, start-fresh decoding, m8–m10
 
-Depends on: Task 7 (start-fresh goldens). The m8–m10 part waits for **O16**; the Go half of m10
+Depends on: Task 7 (start-fresh goldens). (O16 (a), decided, ask #1282.) The Go half of m10
 (`recovery: "unreadable"` in `db key status --json` and its golden) is in this task too.
 
 Files: `Sources/WatchtowerCore/Services/RecoveryPhraseHomeCard.swift`,
@@ -963,7 +1016,7 @@ Commands: `make test-swift FILTER='RecoveryPhraseHomeCardTests|AppStateRecoveryC
 
 ## Task 12: a damaged database is not a wrong key (m7, O15)
 
-Depends on: Task 2, Task 9. Starts only with **O15 (a)**; with (b) it is dropped.
+Depends on: Task 2, Task 9. (O15 (a), decided, ask #1282.)
 
 Files: `internal/db/keying.go` (`ErrDatabaseDamaged`), `cmd/dbkey_errors.go` (code `damaged`, its
 sentence), `cmd/testdata/dbkey/key_error_sentences.json` (one more entry), `cmd/diagnostics.go` only
@@ -1035,12 +1088,12 @@ Depends on: Task 6 to Task 13, Task 16.
   - `docs/guide/troubleshooting/database-cannot-be-unlocked.md`: the unfinished-sidecar Try Again; the
     swapped state's Restore Unencrypted Copy… and `watchtower db encrypt --restore-plaintext` for a Mac
     without the app; the
-    damaged variant (O15 (a)); the `service install` restart (O14 (a));
+    damaged variant; the `service install` restart;
   - `docs/guide/reference/settings.md`: O16's lines.
 - `docs/inventory/workbench.md` changelog: PROJ-13 — supporting guard
   `TestProj13_CodexPreToolUseSilentOnFailure`, text unchanged, nothing relaxed.
-- `docs/inventory/diagnostics.md` changelog only with O15 (a) (one more code in DIAG-01's existing shape;
-  the task re-reads the entry and asks if it reads as a contract change).
+- `docs/inventory/diagnostics.md` changelog (O15 (a): one more code in DIAG-01's existing shape; the task
+  re-reads the entry and asks if it reads as a contract change).
 - Release notes: the line "Older versions of Watchtower cannot read the database once this version has
   encrypted it" (spec §6.3) is handed to the owner on the board (the owner cuts releases).
 
@@ -1065,7 +1118,7 @@ Commands: `make test-scripts`, `bash scripts/tests/<the filter test>.sh`.
 
 ## Task 16: manual checks on a signed scratch build
 
-Depends on: Task 9, Task 10, Task 11 (and Task 12 with O15 (a)).
+Depends on: Task 9, Task 10, Task 11, Task 12.
 
 **These join the release check (Decision 15, owner, ask #1262):** like Stage 2's owner half (G2 locked,
 the second account, the screens by eye, key loss and the phrase, Start fresh, G8, G9), Stage 3's manual
@@ -1106,7 +1159,7 @@ ids go to the board (no prune in v1).
 - [ ] A Stage 2 workspace (`stage3-check-2`, made by `workspace init`) with an old plaintext
   `agentlog.db` copied in: only `agentlog.db` is encrypted, no done notice, no Home card change.
 - [ ] Onboarding re-run on the Stage 3-encrypted `stage3-check-1`: no Home card.
-- [ ] O14 (a), on a CLI-only scratch install: a key failure stops the daemon; `watchtower service install`
+- [ ] `service install` (O14 (a)), on a CLI-only scratch install: a key failure stops the daemon; `watchtower service install`
   starts it again (both `gui/` and, over SSH with no console login, `user/`).
 - [ ] A Codex session on a workspace whose key is locked/missing: `request_user_input` runs with no
   stderr line.
@@ -1139,25 +1192,23 @@ approval.
 
 ## Owner decisions / visible changes
 
-**Pending ask (the plan review), one ask for all of these:** O11–O16 (spec §12.2) and R1–R13 (spec
-§13). Each spec entry states what happens on refusal; the tasks name the question they wait for.
+**Decided (ask #1282, the spec approved with no comments):** O11–O16 as recommended, (a), and R1–R13
+accepted. Earlier: Decision 15 (ask #1262), one umbrella PR for both stages (ask #1266).
 
-- **O11 (Tasks 6, 8, 9, 10).** The Stage 3 splash, notices, done notice, the delete of plaintext
-  backups and `db plaintext-copies` (refused under an agent with `--delete`), and the key screen's
-  **Restore Unencrypted Copy…** with its confirm (refused: the CLI command only).
-- **R13 (Tasks 3, 4b, 6, 9).** `db encrypt --restore-plaintext`, Start fresh refused in the swapped
-  state, the R9 variant whatever the key error.
-- **O12 (Tasks 4, 6, 8).** Failure cap 3 per CLI version.
-- **O13 (Task 6).** CLI-only Macs: (a) manual `db encrypt` plus a daemon log line; (b) the daemon runs
-  the step at start.
-- **O14 (Task 7).** `service install` kickstarts a loaded but stopped agent; the hint names it.
-- **O15 (Task 12).** A damaged database gets its own key-screen body and CLI code.
-- **O16 (Task 11).** Wording on three rare failures (m8–m10), with `recovery: "unreadable"` in
+- **O11 (a) (Tasks 6, 8, 9, 10).** The Stage 3 splash, notices, done notice (kept across launches until
+  Prepare or ✕, superseding Q3's one-time notice), the delete of plaintext backups,
+  `db plaintext-copies` (refused under an agent with `--delete`), and the key screen's **Restore
+  Unencrypted Copy…** with its confirm.
+- **O12 (a) (Tasks 4, 6, 8).** Failure cap 3 per CLI version.
+- **O13 (a) (Task 6).** CLI-only Macs: manual `db encrypt` plus a daemon log line.
+- **O14 (a) (Task 7).** `service install` kickstarts a loaded but stopped agent; the hint names it.
+- **O15 (a) (Task 12).** A damaged database gets its own key-screen body and CLI code.
+- **O16 (a) (Task 11).** Wording on three rare failures (m8–m10), with `recovery: "unreadable"` in
   `db key status --json`.
-- **R1–R13** (Decisions fixed by this plan, 1–9), including R2's per-process effect and the
-  positive-proof rollback (spec §13).
-- **Recorded, not asked again:** Decision 15 (ask #1262) — manual checks at the release check; the
-  #1286 ordering constraint (spec §6, §13).
+- **R1–R13** (Decisions fixed by this plan), including R2's per-process effect, its cache budget
+  follow-up (plan review of ask #1286) and the positive-proof rollback.
+- **Ordering:** #1286 before the launch step reaches a release, so the umbrella PR waits for #1286
+  (Global Constraints).
 
 Not an owner decision (compliance with an approved contract): the Codex `PreToolUse` silence (parked
 item 4) matches PROJ-13's text; the Home card fix (parked item 1) matches §8.1's text.
@@ -1175,21 +1226,21 @@ Visible changes:
   refuses with `encryption_unfinished`.
 - **V5.** CLI: `db encrypt [--check|--if-due] [--force] [--json]`, `db encrypt --restore-plaintext`, `db plaintext-copies [--delete …]
   [--json]`.
-- **V6.** O13 (a): a daemon log line on a CLI-only Mac while encryption is due.
-- **V7.** O14: `service install` restarts a stopped agent; the daemon's stop hint says so.
-- **V8.** O15: the damaged-database body. **V9.** O16: three rare-failure lines.
+- **V6.** A daemon log line on a CLI-only Mac while encryption is due.
+- **V7.** `service install` restarts a stopped agent; the daemon's stop hint says so.
+- **V8.** The damaged-database body. **V9.** Three rare-failure lines.
 - **V10.** Codex sessions: no "ask guard skipped" stderr line from `request_user_input`'s guard.
 - **V11.** Older versions cannot read an encrypted database (release notes).
 
 ## Docs that change
 
 - `docs/features/`: `db-encryption.md`, `db-compact.md`, `tray-daemon-lifecycle.md`, `README.md`.
-- `docs/guide/`: `concepts/privacy.md`, `reference/cli.md`, `reference/settings.md` (O16),
+- `docs/guide/`: `concepts/privacy.md`, `reference/cli.md`, `reference/settings.md`,
   `features/headless-host.md`, `troubleshooting/database-cannot-be-unlocked.md`, a Learn card.
 - `docs/inventory/`: `workbench.md` changelog (PROJ-13 supporting guard); `diagnostics.md` changelog
-  only with O15 (a).
+  (the `damaged` code).
 - `docs/superpowers/specs/2026-10-21-db-encryption-design.md`: already revised by this plan (§6, §8.1,
-  §9, §10, §12.2, §13); answers to the pending ask are recorded in §13 when they come.
+  §9, §10, §12.2, §13); ask #1282's approval is recorded in §13.
 
 ## Self-review against spec §6 (done while writing)
 

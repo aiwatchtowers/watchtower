@@ -9,8 +9,8 @@
      runs, its notices, the done notice with the plaintext backups, and the Stage 3 additions to the
      key screen and Settings → System → Database. Every string is quoted from the spec
      (docs/superpowers/specs/2026-10-21-db-encryption-design.md §6.5, §8.1 "Stage 3 additions", §9)
-     or the plan (docs/superpowers/plans/2026-12-14-db-encryption-stage3.md). None of it is approved
-     yet: O11, O15 and O16 (spec §12.2) are a pending ask. */
+     or the plan (docs/superpowers/plans/2026-12-14-db-encryption-stage3.md). Approved with the spec
+     (ask #1282): O11, O15 and O16 as recommended. */
   :root {
     --page:#e9e9ec; --win:#ffffff; --surface:#f5f5f7; --group:#ffffff; --sheet:#ececee;
     --line:rgba(0,0,0,.10); --text:rgba(0,0,0,.88); --text2:rgba(0,0,0,.56); --text3:rgba(0,0,0,.36);
@@ -117,7 +117,7 @@
 <div class="page">
 <div class="theme"><button onclick="document.documentElement.dataset.theme='light'">Light</button><button onclick="document.documentElement.dataset.theme='dark'">Dark</button></div>
 <h1>Database encryption, Stage 3: screens</h1>
-<p class="lead">Board #1279. Spec: <code>2026-10-21-db-encryption-design.md</code> §6.5, §8.1 (Stage 3 additions), §9. Plan: <code>plans/2026-12-14-db-encryption-stage3.md</code>, Tasks 8–12. Every string is quoted from the spec; layout follows the host screen, which exists in the app today (section 0). Sample data is neutral: made-up file names, sizes and times. <b>Pending ask:</b> O11 (sections 1–4b), O15 (section 5), O16 (section 6) are not approved yet.</p>
+<p class="lead">Board #1279. Spec: <code>2026-10-21-db-encryption-design.md</code> §6.5, §8.1 (Stage 3 additions), §9. Plan: <code>plans/2026-12-14-db-encryption-stage3.md</code>, Tasks 8–12. Every string is quoted from the spec; layout follows the host screen, which exists in the app today (section 0). Sample data is neutral: made-up file names, sizes and times. <b>Decided:</b> the owner approved the spec with O11, O15 and O16 as recommended (ask #1282). <b>One prominent button per screen</b> (desktop style guide, <code>.kitPrimary</code>): Prepare to move to a new Mac… over Delete N plaintext backups…, Try Again over Restore Unencrypted Copy…, Cancel as the default of every confirm; the blue button in each drawing is that one.</p>
 
 <h2>0. Host screens as they are today</h2>
 <p class="lead">No new window or screen: Stage 3 reuses four places that exist in the current app. Each is drawn here in outline; Tasks 8–11 render the real shots with <code>make desktop-shots</code> (shot plan, section 7).</p>
