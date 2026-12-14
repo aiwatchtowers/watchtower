@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"watchtower/internal/agentkind"
@@ -166,6 +167,7 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	// says why.
 	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, &merge)
 	if err != nil {
+		log.Printf("orchestrator: start_project_session: #%d not handed over: %v", res.SessionID, err)
 		out.Line = fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID)
 		return out, nil //nolint:nilerr // the session runs; the line (never the error text: it reaches the phone) says the hand-over failed
 	}
@@ -503,6 +505,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	// The new session runs; a hand-over that fails leaves the worktree with
 	// the stopped one (as before the restart) and says so.
 	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
+		log.Printf("orchestrator: restart_session: #%d's worktree not handed over: %v", a.SessionID, err)
 		out.Line += fmt.Sprintf("; its worktree stays with #%d: the worktree could not be handed over", a.SessionID)
 	}
 	return out, nil
@@ -741,6 +744,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
 		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
 		if err != nil {
+			log.Printf("orchestrator: answer_ask: the line for #%d was not queued: %v", to, err)
 			out.Line += fmt.Sprintf("; the line for #%d was not queued: the answer could not be queued", to)
 			return out, nil //nolint:nilerr // the answer is recorded; the line (never the error text) says the queue failed
 		}
