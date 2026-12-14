@@ -41,6 +41,7 @@ The `OrchestratorMergeEntry` / `OrchestratorWatchmanItem` Swift types the Mac us
 - Lane Go: Task 1 → Task 2 (after Task 4 is merged).
 - Lane Mac: Task 3 → Tasks 4 and 5 in parallel.
 - Task 6 (phone) after Task 2. Task 7 (docs) after 4, 5 and 6. Task 8 last.
+- Lanes merge only into the umbrella branch `wt/3058-watchman`; nothing between Task 3 and Task 4 ships to main on its own (between them the Mac shows no merge card — fine inside the umbrella, wrong in a release).
 - Tasks 1 and 3 run in parallel lanes. Task 1 is Go only: it leaves `AgentToolsContractTests` to Task 3, so a filtered Swift run in the Task 1 lane is not expected to pass that test until both lanes are merged.
 
 ---
@@ -67,9 +68,10 @@ The `OrchestratorMergeEntry` / `OrchestratorWatchmanItem` Swift types the Mac us
 - [ ] **Step 1: Write the failing test** `TestComposeOrchestrator_RemovedSaysSo` in `cmd/ai_query_compose_test.go`. Run `ai query --compose orchestrator` through the test harness. Assert a non-zero exit, assert that stderr contains the exact refusal line, and assert that no `chat_messages` and no `orchestrator_turns` row is written.
 - [ ] **Step 2: Run it.** `go test ./cmd -run TestComposeOrchestrator_RemovedSaysSo`. Expected: FAIL (it composes today).
 - [ ] **Step 3: Delete and trim** the files above, following the spec's Go list. Keep `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`, `TestBeginOrchestratorTurn_WatchmanGoal` and `TestOrchestratorRetention_GoalChatKeysStayWithTheirChat` unchanged.
-- [ ] **Step 4: Apply the Go guard edits** from the spec's "Guard tests":
+- [ ] **Step 4: Apply the Go guard edits** from the spec's "Guard tests" — named here so none is missed:
+  - `internal/tools/narrow_surface_test.go` `TestNarrowSurfaces_Pinned`: key set `[watchman]`.
+  - `cmd/mcp_test.go`: the `--surface must be one of …` message loses `orchestrator`; the `tools.SurfaceOrchestrator` branch (conversation 7 / `OrchestratorContextType`) goes; the writer allow-list keeps `internal/orchestrator/commands.go` until Task 2 deletes it.
   - The deleted AGENT-04/07 and WATCHMAN-04 tests go.
-  - `TestNarrowSurfaces_Pinned` gets the key set `[watchman]`.
   - The LIVE-01 allowlist loses its rows.
   - `TestHandOver_WithoutReviews` loses the orchestrator row.
   - Move `TestTools_AskFirstHoldsATrustedWrite` into the `internal/tools` registry tests.
@@ -207,12 +209,15 @@ Depends on: Task 3.
   - `WatchmanMergeCard`: extracted from the deleted console view, with the same buttons (**Open PR**, **I merged it** / **Check again**, **Settle anyway**).
   - `openWatchmanJournal(session:)`: selects the Inbox's Watchman entry and sets `WatchmanJournalViewModel.session`. Every caller passes its session; Home passes nil.
   - The legacy pane's `Journal ›` calls it with its session.
-- [ ] **Step 6: Add the design shot** `watchman-journal-merge`: a night with one merge card and one Waiting card, in light and dark.
+- [ ] **Step 6: Add the design shots**, light and dark:
+  - `watchman-journal-merge`: a night with one merge card and one Waiting card.
+  - `watchman-home-merges`: the Home row with 4 decisions, 1 unsure and 2 merges.
+  - `watchman-legacy-journal`: the goal-less `WatchmanLegacyPane` with its `Journal ›` link.
 - [ ] **Step 7: Update `LiveSlack01GuardTests.testReaderList`**: `OrchestratorFeedQueries.swift` comes off the list. `WatchmanJournalQueries.swift` stays off, because it reads no chat text.
 - [ ] **Step 8: Run the tests.**
   - `make test-swift FILTER='WatchmanJournal|WatchmanHomeRow|LiveSlack01Guard|DesignShot'`
   - `make lint-swift`
-  - `make desktop-shots DESKTOP_SHOTS=<scratch>`, then look at `watchman-journal-merge-light.png`.
+  - `make desktop-shots DESKTOP_SHOTS=<scratch>`, then look at the three new shots against the mockup `docs/design/mockups/watchman-one/index.html`.
   - Expected: PASS, and the card shows first under WAITING FOR YOU.
 - [ ] **Step 9: Commit** `feat(watchman): journal back in the Inbox with merge cards (#3058)`.
 
@@ -221,13 +226,20 @@ Depends on: Task 3.
 Depends on: Task 3. It runs in parallel with Task 4.
 
 **Files:**
-- Modify: the workbench header ⋯ menu, which already has Project Setup… (verify it), the session view's Project link (verify it), and `ProjectSetupScreen`, which drops the first-run "Two things for …" card if it lives there.
-- Test: `ProjectSetupScreenTests`, `WorkbenchHeaderControlsTests`.
+- Modify:
+  - `WatchtowerDesktop/Sources/App/AppState+Watchman.swift:60`: `watchmanCenter.openProjectSettings` today navigates to `WorkbenchRoute(projectID:, pane: .watchman)` — the console. It becomes `workbenchesViewModel?.openProjectSetup(projectID: workbench, section: .watchman)`. This one closure serves the session panel's `Project ›` link (`WatchmanSessionView.swift:103`), the arm sheet's project-settings button (`WatchmanArmSheet.swift:255`) and `WatchmanCenter.swift:1285`.
+  - The `WorkbenchRoute` pane `.watchman` (a stored route or a deep link) maps to the Board pane plus the setup sheet, the same way.
+  - The workbench header ⋯ menu (`WorkbenchHeaderControls.swift`) keeps `Project Setup…`.
+  - `ProjectSetupScreen` drops the first-run "Two things for …" card if it lives there.
+- Test: `ProjectSetupScreenTests`, `WorkbenchHeaderControlsTests`, `WorkbenchesViewModelRouteTests`, `WatchmanCenterTests` (or the suite that owns `openProjectSettings`).
 
-- [ ] **Step 1: Write the failing test** `WorkbenchHeaderControlsTests.testMoreMenuHasProjectSetup`: the ⋯ menu model has a `Project Setup…` item, and its action opens the setup sheet for the current workbench.
+- [ ] **Step 1: Write the failing tests.**
+  - `testProjectLinkOpensSetupSheet`: calling the wired `openProjectSettings(wb)` leaves the selected pane as it was (not a console/watchman pane) and sets the page screen to Project setup with section `.watchman`. Fails today (it routes to `.watchman`).
+  - `WorkbenchesViewModelRouteTests.testWatchmanRouteOpensSetup`: a route with pane `.watchman` shows Board and opens the setup sheet. Fails today (it shows the console).
+  - `WorkbenchHeaderControlsTests.testMoreMenuHasProjectSetup`: the ⋯ menu has `Project Setup…` and its action opens the setup sheet. It may already pass — it is a regression pin, not a red test.
 - [ ] **Step 2: Write the failing test** `ProjectSetupScreenTests.testNoFirstRunCard`: the first-run card is never produced, whatever the setup state.
-- [ ] **Step 3: Run them.** `make test-swift FILTER='ProjectSetupScreenTests|WorkbenchHeaderControlsTests'`. Expected: the first passes or fails depending on today's code, and the second fails.
-- [ ] **Step 4: Remove** the first-run card and any strip-gear leftovers.
+- [ ] **Step 3: Run them.** `make test-swift FILTER='ProjectSetupScreenTests|WorkbenchHeaderControlsTests'`. Expected: the two routing tests and `testNoFirstRunCard` FAIL; `testMoreMenuHasProjectSetup` may PASS (pin).
+- [ ] **Step 4: Implement** the routing above, then remove the first-run card and any strip-gear leftovers.
 - [ ] **Step 5: Run the tests** again, then `make lint-swift`. Expected: PASS.
 - [ ] **Step 6: Commit** `refactor(watchman): Project setup lives in the ⋯ menu only (#3058)`.
 
@@ -264,7 +276,7 @@ Depends on: Task 2.
 - [ ] **Step 5: Run the tests.**
   - `make kit-test FILTER='SliceKindTests|TuneKindsTests|OrchestratorFeedMergeTests|OrchestratorWatchmanItemTests'`
   - `make mobile-test MOBILE_FILTER='WorkbenchSessionsMergeCardsTests|WorkbenchViewSwitcherTests|ProjectSetupPageTests|NotDeliveredModelTests|WatchmanShots'`
-  - `make lint-all` on the phone and Kit trees (or `make lint-swift`, if it covers them)
+  - `make lint-swift` (it lints `WatchtowerKit`, `WatchtowerMobile`, `WatchtowerInterface` and the Desktop with `--strict`)
   - Expected: PASS.
 - [ ] **Step 6: Commit** `feat(iphone): merge cards on Sessions, Project setup in the switcher, no Watchman segment (#3058)`.
 
@@ -287,7 +299,7 @@ Depends on: Tasks 1–7.
   - Resolve each modify/delete conflict on a console file by deleting the file.
   - Repair the goal-chat code it changed (`ai_query_compose.go`'s goal branch, `tools.go`, `chatstore`), so that it builds without the console.
   - Do not edit `chat_tree.go` or migrations 00235–00237.
-- [ ] **Step 2b: If it is not,** merge `origin/main` anyway, to pick up other changes.
+- [ ] **Step 2b: If it is not,** do nothing here (the spec's rule); the PR lands first and #3014 rebases onto it.
 - [ ] **Step 3: Run the full gate in the background:**
   - `make test`, `make test-swift`, `make lint-all`
   - `make mobile-test` (OS=26.4)
