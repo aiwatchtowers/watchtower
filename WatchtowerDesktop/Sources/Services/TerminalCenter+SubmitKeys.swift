@@ -13,7 +13,7 @@ extension TerminalCenter {
     /// other key (`isShiftTab` aside). When unsure the input counts as a
     /// draft, which costs the owner a Return of their own, never a line
     /// submitted with theirs — so the `\` rule holds for every agent.
-    static func isSubmit(_ bytes: [UInt8], backslashBefore: Bool, profile: AgentInputProfile = .claude) -> Bool {
+    static func isSubmit(_ bytes: [UInt8], backslashBefore: Bool, profile: AgentInputProfile = .unidentified) -> Bool {
         if let newline = profile.newline, endsIn(bytes, newline) { return false }
         guard endsIn(bytes, profile.submit) else { return false }
         let body = bytes.dropLast(profile.submit.count)

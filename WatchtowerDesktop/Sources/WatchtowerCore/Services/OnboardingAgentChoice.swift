@@ -152,7 +152,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     package var otherProviderFailure: String?
 
     package init(
-        statuses: [Agent: Status] = [.claude: .checking, .codex: .checking],
+        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Agent.allCases.map { ($0, Status.checking) }),
         otherProvider: String? = nil,
         otherProviderFailure: String? = nil
     ) {

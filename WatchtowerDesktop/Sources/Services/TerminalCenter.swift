@@ -283,18 +283,19 @@ final class TerminalCenter {
     /// (`HostedTerminalSession`).
     @ObservationIgnored private var sessionHostClient: SessionHostClient?
     @ObservationIgnored var shell: () -> String? = { ProcessInfo.processInfo.environment["SHELL"] }
-    /// Whether Claude Code has a transcript for a session id. A seam for tests.
+    /// Whether a "session_file" agent has a transcript for a session id. A seam for tests.
     @ObservationIgnored var transcriptExists: (String) -> Bool = { ClaudeTranscript.exists(sessionID: $0) }
-    /// Whether Codex has a rollout for a session id (`CodexRollout`), given
-    /// the path its SessionStart stored; throws when Codex's sessions folder
-    /// could not be listed. A seam for tests.
-    @ObservationIgnored var codexRolloutExists: (_ sessionID: String, _ storedPath: String?, _ codexHome: URL?) throws -> Bool = {
+    /// Whether a "rollout" agent has a rollout for a session id
+    /// (`CodexRollout`), given the path its SessionStart stored; throws when
+    /// its sessions folder could not be listed. A seam for tests.
+    @ObservationIgnored var rolloutExists: (_ sessionID: String, _ storedPath: String?, _ codexHome: URL?) throws -> Bool = {
         try CodexRollout.exists(sessionID: $0, storedPath: $1, codexHome: $2)
     }
-    /// `watchtower workbench launch-args` for a Codex session of a workbench
-    /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
-    @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
-    /// Codex launches waiting for their `launch-args`, by row; a close
+    /// `watchtower workbench launch-args` for a `launch_via_cli` agent's
+    /// session of a workbench (`WorkbenchCLI.launchArgs`); nil when there is
+    /// no CLI to ask.
+    @ObservationIgnored var agentLaunchArgs: ((_ agent: AgentKind, _ workbenchID: Int64) async throws -> AgentLaunchArgs)?
+    /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
     /// Sessions whose last launch found no binary for their agent
@@ -750,11 +751,15 @@ final class TerminalCenter {
         return true
     }
 
-    /// The pause between a hand-off's paste and its Return in a Claude Code
-    /// session (`AgentInputProfile.pasteSettle`).
-    nonisolated static let submitDelay: Duration = AgentInputProfile.claude.pasteSettle
+    /// The pause between a hand-off's paste and its Return in a session of
+    /// the registry's default agent (`AgentInputProfile.pasteSettle`).
+    nonisolated static var submitDelay: Duration { defaultAgentInput.pasteSettle }
     /// The same pause for an ask's answer (`AgentInputProfile.submitSettle`).
-    nonisolated static let answerSubmitDelay: Duration = AgentInputProfile.claude.submitSettle
+    nonisolated static var answerSubmitDelay: Duration { defaultAgentInput.submitSettle }
+    /// The default agent's composer profile; `.unidentified` without one.
+    nonisolated static var defaultAgentInput: AgentInputProfile {
+        AgentInputProfile.for(.defaultAgent)
+    }
 
     /// The agent a session runs, from its row; nil for a shell or a session
     /// this center never started.
@@ -768,10 +773,11 @@ final class TerminalCenter {
         agent(of: sessionID).map(AgentInputProfile.for) ?? .unidentified
     }
 
-    /// `start`, first asking `launch-args` for a `codex` row (spec
-    /// 2026-10-12 §4.2, §7); any other row starts at once. A Codex launch
-    /// needs a workbench (its MCP server and hooks are the workbench's). No
-    /// `codex` found, or a failed call, launches nothing and says why in
+    /// `start`, first asking `launch-args` for a `launch_via_cli` agent's row
+    /// (spec 2026-10-12 §4.2, §7); any other row starts at once, its command
+    /// built from the registry recipe with no CLI call. Such a launch needs a
+    /// workbench (its MCP server and hooks are the workbench's). No binary
+    /// found, or a failed call, launches nothing and says why in
     /// the pane (`.unavailable`). A second call while one waits, or a close
     /// meanwhile, launches nothing. Returns the mode it launched.
     @discardableResult
@@ -782,7 +788,7 @@ final class TerminalCenter {
         codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) async -> TerminalLaunch.Mode? {
-        guard let agent = session.kind.agent, agent.session.caps.launchHooks else {
+        guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
         }
         let id = session.id
@@ -793,16 +799,16 @@ final class TerminalCenter {
             states[id] = .unavailable("\(agent.displayName) sessions run in a workbench.")
             return nil
         }
-        guard let codexLaunchArgs else {
+        guard let agentLaunchArgs else {
             states[id] = .unavailable("\(agent.displayName) cannot be launched: the watchtower CLI is not available.")
             return nil
         }
         lastRun += 1
         let token = lastRun
         pendingLaunches[id] = token
-        let args: CodexLaunchArgs
+        let args: AgentLaunchArgs
         do {
-            args = try await codexLaunchArgs(workbenchID)
+            args = try await agentLaunchArgs(agent, workbenchID)
         } catch {
             guard pendingLaunches[id] == token else { return nil }
             pendingLaunches[id] = nil
@@ -813,7 +819,7 @@ final class TerminalCenter {
         }
         guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
-        return start(session, fresh: fresh, prompt: prompt, codex: args, codexResume: codexResume, setup: setup)
+        return start(session, fresh: fresh, prompt: prompt, launchArgs: args, codexResume: codexResume, setup: setup)
     }
 
     /// Shows `session` as `.unavailable(reason)` without launching it: a
@@ -833,7 +839,7 @@ final class TerminalCenter {
     /// — always uses `--session-id` with the optional fixed `prompt`; either
     /// way the process gets the row id (`TerminalLaunch.sessionRowEnv`), so
     /// the project hook can store the id `/clear` moves Claude Code to. A
-    /// `codex` row runs `codex` as `launch` resolved it (`codex`): it resumes
+    /// `launch_via_cli` row runs its agent as `launch` resolved it (`launchArgs`): it resumes
     /// a stored id whose rollout exists, and otherwise starts a new Codex
     /// session (`newAgent` with no id; the caller drops the stored id first). A
     /// `shell` row runs the login shell alone. After an exit it relaunches in
@@ -846,7 +852,7 @@ final class TerminalCenter {
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
-        codex: CodexLaunchArgs? = nil,
+        launchArgs: AgentLaunchArgs? = nil,
         codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) -> TerminalLaunch.Mode? {
@@ -872,7 +878,7 @@ final class TerminalCenter {
             return nil
         }
         guard let mode = mode(for: session, fresh: fresh, prompt: prompt, codexResume: codexResume) else { return nil }
-        if let agent = mode.agent, agent.session.caps.launchHooks, codex == nil {
+        if let agent = mode.agent, agent.row?.caps.launchViaCLI == true, launchArgs == nil {
             states[id] = .unavailable("\(agent.displayName) cannot be launched without its launch arguments.")
             return nil
         }
@@ -880,7 +886,7 @@ final class TerminalCenter {
             states[id] = .unavailable(Self.noSessionHostReason)
             return nil
         }
-        run(session, process: process, mode: mode, codex: codex, setup: setup)
+        run(session, process: process, mode: mode, launchArgs: launchArgs, setup: setup)
         return mode
     }
 
@@ -913,12 +919,12 @@ final class TerminalCenter {
         _ session: TerminalSession,
         process: any TerminalSessionProcess,
         mode: TerminalLaunch.Mode,
-        codex: CodexLaunchArgs?,
+        launchArgs: AgentLaunchArgs?,
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
         let runMarked = !droppedRunMarkers.contains(session.id)
-        process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
+        process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, launchArgs: launchArgs, setup: setup,
                             automationRunID: runMarked ? session.automationRunID : nil,
                             originEnvironment: runMarked ? session.agentOriginEnvironment : []))
     }

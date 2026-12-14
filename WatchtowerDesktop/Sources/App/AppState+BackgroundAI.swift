@@ -49,10 +49,18 @@ extension AppState {
     /// activation, so an answer or a profile change made outside the app
     /// shows when the owner comes back. FileVault status (#1769) starts here
     /// too, outside XCTest.
+    /// `watchtower agents --json` into `AgentRegistry.shared` at launch and
+    /// on activation until the CLI answers; the bundled rows until then
+    /// (#2850). One per process, as the registry it fills.
+    private static let agentRegistryLoader = AgentRegistryLoader { ProcessCLIRunner.makeDefault() }
+
     func startPolicyAndConsentRefresh() {
         managedPolicy.start(activation: NSApplication.didBecomeActiveNotification)
         backgroundAIRefresher.start()
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { fileVault.start() }
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            fileVault.start()
+            Self.agentRegistryLoader.start(center: .default, activation: NSApplication.didBecomeActiveNotification)
+        }
     }
 }
 

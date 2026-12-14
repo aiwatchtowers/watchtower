@@ -699,9 +699,11 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// table the guard does not scan): consumers read a part, never the kind.
     var agentParts: [AgentKind: AgentPart] {
         var parts: [AgentKind: AgentPart] = [
-            .claude: AgentPart(found: claudeFound, skill: skill != "missing", groupPrompt: groupPrompt)
+            AgentKind(registryID: "claude"): AgentPart(found: claudeFound, skill: skill != "missing", groupPrompt: groupPrompt)
         ]
-        if let codex { parts[.codex] = AgentPart(found: codex.found, skill: codex.skill, groupPrompt: codex.groupPrompt) }
+        if let codex {
+            parts[AgentKind(registryID: "codex")] = AgentPart(found: codex.found, skill: codex.skill, groupPrompt: codex.groupPrompt)
+        }
         return parts
     }
 
@@ -1403,7 +1405,7 @@ struct WorkbenchCLI {
     /// How to launch `agent` in workbench `workbenchID` (spec 2026-10-12
     /// §4.2): its binary, `PATH` prefix and argv. Exit 3 is "no binary for
     /// the agent", thrown as `WorkbenchCLIError.agentNotFound`.
-    func launchArgs(agent: AgentKind, workbenchID: Int64) async throws -> CodexLaunchArgs {
+    func launchArgs(agent: AgentKind, workbenchID: Int64) async throws -> AgentLaunchArgs {
         let data: Data
         do {
             data = try await runner.run(args: ["workbench", "launch-args", "--agent", agent.rawValue,
@@ -1411,7 +1413,7 @@ struct WorkbenchCLI {
         } catch CLIRunnerError.nonZeroExit(code: 3, _) {
             throw WorkbenchCLIError.agentNotFound(agent)
         }
-        return try JSONDecoder().decode(CodexLaunchArgs.self, from: data)
+        return try JSONDecoder().decode(AgentLaunchArgs.self, from: data)
     }
 
     /// Queues the spec reviewer for review ask `askID`. `force` re-runs a row

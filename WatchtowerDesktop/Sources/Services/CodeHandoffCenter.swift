@@ -133,7 +133,7 @@ final class CodeHandoffCenter {
            let choice = choices.first(where: { $0.id == active.id }), !choice.isWaitingForApproval {
             return .session(active.id)
         }
-        return .newSession(workbenches?.defaultAgent ?? .claude)
+        return .newSession(workbenches?.defaultAgent ?? .defaultAgent)
     }
 
     /// The sheet's Send. True when the hand-off went (the sheet closes);

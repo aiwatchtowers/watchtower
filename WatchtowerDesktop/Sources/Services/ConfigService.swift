@@ -48,7 +48,7 @@ final class ConfigService {
     /// session, Work on It and a phone start launch unless the owner picks
     /// the other one. Go twin: `config.WorkbenchConfig.Agent()` — a missing,
     /// empty, unknown or wrong-case value reads Claude Code.
-    var workbenchDefaultAgent: AgentKind = .claude
+    var workbenchDefaultAgent: AgentKind = .defaultAgent
     var calendarEnabled: Bool = true
     /// Mirrors Go's `DefaultCalendarSyncDaysAhead` (internal/config/defaults.go).
     /// `save()` always writes `calendar.sync_days_ahead`, so a Swift default
@@ -603,15 +603,15 @@ final class ConfigService {
     nonisolated static func readWorkbenchDefaultAgent(configPath: String = Constants.configPath) -> AgentKind {
         guard let data = FileManager.default.contents(atPath: configPath),
               let str = String(data: data, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: str) as? [String: Any] else { return .claude }
+              let yaml = try? Yams.load(yaml: str) as? [String: Any] else { return .defaultAgent }
         return agent(fromYAML: yaml)
     }
 
     /// Go reads the value exactly (no trimming, no case folding).
     nonisolated private static func agent(fromYAML yaml: [String: Any]) -> AgentKind {
         guard let workbench = yaml["workbench"] as? [String: Any],
-              let raw = workbench["default_agent"] as? String else { return .claude }
-        return AgentKind(rawValue: raw) ?? .claude
+              let raw = workbench["default_agent"] as? String else { return .defaultAgent }
+        return AgentKind(rawValue: raw) ?? .defaultAgent
     }
 
     /// `workbench.default_agent`: Claude Code, the default, is written only
@@ -619,7 +619,7 @@ final class ConfigService {
     /// Other `workbench` keys are kept.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) {
         var workbench = (yaml["workbench"] as? [String: Any]) ?? [:]
-        if workbenchDefaultAgent == .claude, workbench["default_agent"] == nil { return }
+        if workbenchDefaultAgent == .defaultAgent, workbench["default_agent"] == nil { return }
         workbench["default_agent"] = workbenchDefaultAgent.rawValue
         yaml["workbench"] = workbench
     }

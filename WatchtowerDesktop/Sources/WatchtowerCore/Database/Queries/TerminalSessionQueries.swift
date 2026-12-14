@@ -90,8 +90,10 @@ package enum TerminalSessionQueries {
     /// A workbench row records its folder (00209): the given one, else the
     /// home folder; a standalone terminal none.
     package static func create(_ db: Database, _ new: NewSession) throws -> TerminalSession {
-        if case let .unsupported(raw) = new.kind {
-            throw TerminalSessionQueryError.unsupportedKind(raw)
+        // The kind is checked against the agent registry before any row
+        // exists: an id no session row has is refused, never stored.
+        if new.kind.isUnsupported {
+            throw TerminalSessionQueryError.unsupportedKind(new.kind.rawValue)
         }
         if new.kind.agent?.session.caps.appSessionID == true, new.agentSessionID?.isEmpty ?? true {
             throw TerminalSessionQueryError.missingSessionID

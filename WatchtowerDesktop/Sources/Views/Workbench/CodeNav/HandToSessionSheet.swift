@@ -64,7 +64,7 @@ struct HandToSessionSheet: View {
     }
 
     private func label(_ choice: CodeHandoffSessionChoice) -> String {
-        let title = choice.session.title + (choice.session.kind == .codex ? " (Codex)" : "")
+        let title = choice.session.title + (choice.session.kind.agent.flatMap { $0 == .defaultAgent ? nil : " (\($0.displayName))" } ?? "")
         guard !choice.isWaitingForApproval else { return title + " — waiting for a permission answer" }
         let caption = SessionStatePresentation.caption(for: choice.state).lowercased()
         return title + " — " + caption

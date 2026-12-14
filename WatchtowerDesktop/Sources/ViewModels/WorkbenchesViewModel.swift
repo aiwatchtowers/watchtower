@@ -85,12 +85,12 @@ final class WorkbenchesViewModel {
     /// The default agent (Settings → Workbench → Default agent, D1) as last
     /// read: menus label themselves with it. A launch reads it afresh
     /// (`currentDefaultAgent`), since Settings saves from another window.
-    private(set) var defaultAgent: AgentKind = .claude
+    private(set) var defaultAgent: AgentKind = .defaultAgent
     /// Opens only a confined, decoded raster mockup selected in an ask.
     @ObservationIgnored var openAskImage: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     /// Reads `workbench.default_agent`; AppState wires the config file. A
     /// test VM launches Claude Code unless it sets this.
-    @ObservationIgnored var readDefaultAgent: @MainActor () -> AgentKind = { .claude }
+    @ObservationIgnored var readDefaultAgent: @MainActor () -> AgentKind = { .defaultAgent }
     /// The organization policy (#608); AppState wires its center. An agent
     /// whose provider it forbids is neither offered nor started.
     @ObservationIgnored var managedPolicy: @MainActor () -> ManagedPolicy = { .none }
@@ -862,7 +862,7 @@ final class WorkbenchesViewModel {
         if let cli {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
-            terminalCenter?.codexLaunchArgs = { try await cli.launchArgs(agent: .codex, workbenchID: $0) }
+            terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
@@ -1344,7 +1344,7 @@ final class WorkbenchesViewModel {
     private func setupAgent(projectID: Int64) -> AgentKind {
         let agent = currentDefaultAgent()
         let part = installStatus[projectID]?.agentParts[agent]
-        return part?.found == true && part?.skill == true ? agent : .claude
+        return part?.found == true && part?.skill == true ? agent : .defaultAgent
     }
 
     /// `integrate codex`: Setup's, Set up Codex's and Repair's Codex step.

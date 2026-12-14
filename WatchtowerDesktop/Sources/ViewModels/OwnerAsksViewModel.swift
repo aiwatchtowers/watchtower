@@ -53,8 +53,8 @@ final class OwnerAsksViewModel {
         /// Not written: the ask was no longer open (withdrawn, superseded).
         case withdrawn
 
-        /// The text for a Claude Code session (`text(agent:)`).
-        var text: String { text(agent: .claude) }
+        /// The text for a session of the default agent (`text(agent:)`).
+        var text: String { text(agent: .defaultAgent) }
 
         /// The text, naming the agent the line went to (nil: not known).
         func text(agent: AgentKind?) -> String {
@@ -70,14 +70,12 @@ final class OwnerAsksViewModel {
         }
     }
 
-    /// The agent's name in the notes that name it (board #399): Codex by its
-    /// display name; Claude Code — or an agent not known — as "Claude", the
-    /// notes' wording before Codex.
+    /// The agent's name in the notes that name it (board #399): its row's
+    /// short tag ("Claude" for Claude Code, the notes' wording before
+    /// Codex); an agent not known reads as the default agent's.
     nonisolated static func agentNoteName(_ agent: AgentKind?) -> String {
-        switch agent {
-        case .codex?: AgentKind.codex.displayName
-        case .claude?, nil: "Claude"
-        }
+        let row = agent?.row ?? AgentKind.defaultAgent.row
+        return row.map { $0.tag.isEmpty ? $0.displayName : $0.tag } ?? "the agent"
     }
 
     /// The session pane's paste and clipboard hints of a comment's Send or a
@@ -85,24 +83,24 @@ final class OwnerAsksViewModel {
     nonisolated static func sentNote(into agent: AgentKind?) -> String {
         "Pasted into \(agentNoteName(agent)) — press Return to send"
     }
-    nonisolated static let sentNote = sentNote(into: .claude)
+    nonisolated static let sentNote = sentNote(into: .defaultAgent)
     /// The paste hint when the line shares the prompt with other text not
     /// sent — an answer left typed, a draft (`TerminalCenter.sharedPrompts`).
     nonisolated static func sentBesideTextNote(into agent: AgentKind?) -> String {
         "Pasted into \(agentNoteName(agent)) next to text not sent yet — press Return to send them together"
     }
-    nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .claude)
+    nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .defaultAgent)
     nonisolated static let copiedNote = "Prompt copied — press ⌘V in the terminal"
     nonisolated static func answerSentNote(to agent: AgentKind?) -> String {
         "Answer sent to \(agentNoteName(agent))"
     }
-    nonisolated static let answerSentNote = answerSentNote(to: .claude)
+    nonisolated static let answerSentNote = answerSentNote(to: .defaultAgent)
     /// An answer's line not sent yet (boards #364, #379): the drawer's
     /// notice and the session pane's hint (`TerminalCenter.answerHints`).
     nonisolated static func answerHeldNote(for agent: AgentKind?) -> String {
         "Answer saved — it goes to \(agentNoteName(agent)) once the permission prompt is resolved"
     }
-    nonisolated static let answerHeldNote = answerHeldNote(for: .claude)
+    nonisolated static let answerHeldNote = answerHeldNote(for: .defaultAgent)
     nonisolated static let answerStillHeldNote =
         "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead"
     nonisolated static let answerQueuedNote = "Answer saved — sending after the previous answer"

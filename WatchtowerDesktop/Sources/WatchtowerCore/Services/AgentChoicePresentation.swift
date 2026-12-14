@@ -44,23 +44,24 @@ package enum AgentChoicePresentation {
         return "Start a \(defaultAgent.displayName) session for this target"
     }
 
-    /// Why an agent's entry is disabled.
+    /// Why an agent's entry is disabled: its row's config path key names
+    /// where to point Watchtower at it.
     package static func notInstalledHint(_ agent: AgentKind) -> String {
-        switch agent {
-        case .claude: "Claude Code was not found. Install it, or set claude_path in Watchtower's config."
-        case .codex: "Codex was not found. Install it, or set codex_path in Watchtower's config."
+        guard let key = agent.row?.setup.pathKey, !key.isEmpty else { return "\(agent.displayName) was not found." }
+        return "\(agent.displayName) was not found. Install it, or set \(key) in Watchtower's config."
+    }
+
+    /// Delete Session's confirmation: the agent's own record stays, in its
+    /// row's words. A shell keeps the default agent's wording it always had.
+    package static func deleteSessionMessage(_ kind: TerminalSession.Kind) -> String {
+        switch kind {
+        case let .agent(agent): agent.row?.copy.delete ?? unsupportedDeleteMessage
+        case .shell: AgentKind.defaultAgent.row?.copy.delete ?? unsupportedDeleteMessage
+        case .unsupported: unsupportedDeleteMessage
         }
     }
 
-    /// Delete Session's confirmation: the agent's own record stays. A
-    /// Claude Code row (and a shell) keeps the wording it always had.
-    package static func deleteSessionMessage(_ kind: TerminalSession.Kind) -> String {
-        switch kind {
-        case .agent(.codex): "Its process stops and it leaves the list. Codex's own session file is kept."
-        case .agent(.claude), .shell: "Its process stops and it leaves the list. Claude Code's own transcript is kept."
-        case .unsupported: "It leaves the list. Its agent's own session record is kept."
-        }
-    }
+    private static let unsupportedDeleteMessage = "It leaves the list. Its agent's own session record is kept."
 
     private static func choice(_ agent: AgentKind, title: String, available: Bool) -> AgentChoice {
         AgentChoice(

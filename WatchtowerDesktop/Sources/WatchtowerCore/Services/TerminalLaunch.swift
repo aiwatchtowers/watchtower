@@ -18,15 +18,6 @@ package struct TerminalLaunch: Equatable, Sendable {
         case newAgent(AgentKind, sessionID: String?, prompt: String?)
         case resumeAgent(AgentKind, sessionID: String)
         case shell
-
-        package static func newClaude(uuid: String, prompt: String?) -> Self {
-            .newAgent(.claude, sessionID: uuid, prompt: prompt)
-        }
-
-        package static func resumeClaude(uuid: String) -> Self {
-            .resumeAgent(.claude, sessionID: uuid)
-        }
-
         /// The agent the mode launches; nil for a shell.
         package var agent: AgentKind? {
             switch self {
@@ -99,9 +90,9 @@ package struct TerminalLaunch: Equatable, Sendable {
     /// first. The agent's own command comes from its session adapter
     /// (`SessionAgent.launchCommand`). `rowID` reaches an agent launch's
     /// environment as `sessionRowEnv`. An agent whose hooks arrive with its
-    /// launch flags runs as `launch-args` resolved it (`codex`); without one
-    /// there is no binary to run, and the launch exits 127 ("Codex was not
-    /// found"). `automationRunID` reaches every agent launch, a resume
+    /// launch flags runs as `launch-args` resolved it (`launchArgs`); without
+    /// one there is no binary to run, and the launch exits 127 (the agent's
+    /// not-found line). `automationRunID` reaches every agent launch, a resume
     /// included, as `automationRunEnv`; a shell never carries it, nor
     /// `originEnvironment` (the run's background AI admission,
     /// `TerminalSession.agentOriginEnvironment`; Go `Mode.OriginEnv`).
@@ -110,7 +101,7 @@ package struct TerminalLaunch: Equatable, Sendable {
         folder: String,
         mode: Mode,
         rowID: Int64? = nil,
-        codex: CodexLaunchArgs? = nil,
+        launchArgs: AgentLaunchArgs? = nil,
         setup: String? = nil,
         automationRunID: Int64? = nil,
         originEnvironment: [String] = []
@@ -119,7 +110,7 @@ package struct TerminalLaunch: Equatable, Sendable {
         guard let agent = mode.agent else {
             return Self(executable: executable, args: ["-l"], currentDirectory: folder, rowID: rowID)
         }
-        let start = AgentStart(sessionID: mode.sessionID, prompt: mode.prompt, resume: mode.isResume, launchArgs: codex)
+        let start = AgentStart(sessionID: mode.sessionID, prompt: mode.prompt, resume: mode.isResume, launchArgs: launchArgs)
         let command = agent.session.launchCommand(start)
         // The worktree setup command runs before a NEW agent start only
         // (never a resume or a plain shell), ahead of the agent's own command.
@@ -159,14 +150,15 @@ package struct TerminalLaunch: Equatable, Sendable {
         + "[ \"$s\" -eq 0 ] || echo \"watchtower: the worktree setup command failed (exit $s); starting the agent anyway.\""
         + "'; "
 
-    /// The `/bin/sh` script a Codex launch runs, carried in the environment.
-    package static let codexCommandEnv = "WATCHTOWER_CODEX_COMMAND"
+    /// The `/bin/sh` script a `launch_via_cli` agent's start runs, carried in
+    /// the environment (the value predates the registry; Go's fixture pins it).
+    package static let agentCommandEnv = "WATCHTOWER_CODEX_COMMAND"
 
-    /// The login shell's command for Codex: a fixed literal with no quote or
+    /// The login shell's command for a `launch_via_cli` agent: a fixed literal with no quote or
     /// backslash inside, so every login shell (fish and nushell too) passes
     /// it to `/bin/sh` as is; `/bin/sh` reads the script from
-    /// `codexCommandEnv` and runs it, so only `/bin/sh` ever parses values.
-    package static let codexLoginCommand = "exec /bin/sh -c 'eval \"$\(codexCommandEnv)\"'"
+    /// `agentCommandEnv` and runs it, so only `/bin/sh` ever parses values.
+    package static let agentCommandLauncher = "exec /bin/sh -c 'eval \"$\(agentCommandEnv)\"'"
 
     /// POSIX single quotes, with a `'` inside written `'\''` (for `/bin/sh`).
     package static func shellQuote(_ value: String) -> String {
@@ -258,12 +250,12 @@ package struct TerminalLaunch: Equatable, Sendable {
     }
 }
 
-/// `watchtower workbench launch-args --agent codex --workbench N --json`
-/// (spec 2026-10-12 §4.2): the `codex` binary, the folder to put ahead of
+/// `watchtower workbench launch-args --agent <id> --workbench N --json`
+/// (spec 2026-10-12 §4.2), for a `launch_via_cli` agent: its binary, the folder to put ahead of
 /// `PATH` (its own, so an nvm install finds `node`), and the argv elements
 /// that follow the binary (the update-check, MCP and hook
 /// overrides), each one raw.
-package struct CodexLaunchArgs: Decodable, Equatable, Sendable {
+package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
     package let binary: String
     package let pathPrepend: String
     package let args: [String]

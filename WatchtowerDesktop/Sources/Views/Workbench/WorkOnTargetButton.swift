@@ -37,7 +37,7 @@ struct WorkOnTargetButton: View {
                 button.buttonStyle(.borderedProminent)
             }
         }
-        .help(AgentChoicePresentation.workOnHelp(existing: session?.kind.agent, defaultAgent: vm?.defaultAgent ?? .claude))
+        .help(AgentChoicePresentation.workOnHelp(existing: session?.kind.agent, defaultAgent: vm?.defaultAgent ?? .defaultAgent))
         .accessibilityLabel(title)
         .opacity(isVisible ? 1 : 0)
         .disabled(!isVisible || vm == nil)
