@@ -19,7 +19,7 @@ Only the session's Watchman stays. The project console is deleted: the Mac tab, 
 
 - The strip button **Watchman**, its chip menu, the hand-over sheet (it already makes the owner choose who merges, decision 53, `ErrAutoMergeUnset`), the session's Watchman view, the goal chat (`watchman_goal`, surface `watchman`) and its tools.
 - The `internal/orchestrator` package. The goal chat's tools live there: `tools_sessions.go`, `tools_close.go`, `access.go`, `fence.go`, `settle.go`, `GoalToolGrants`, `answer_ask`. So does the goal chat's turn start: `chatstore.BeginOrchestratorTurn(WithFiles)` for `watchman_goal`.
-- The tables `orchestrator_turns` (goal-chat turns are keyed there too) and `orchestrator_answers` (written by `answer_ask`, read by `db/watchman.go` and `db/browser.go`), and the 14-day retention in `db.DeleteOrchestratorHistoryBefore`.
+- The tables `orchestrator_turns` (goal-chat turns are keyed there too) and `orchestrator_answers` (written by `answer_ask`, read by `db/watchman.go` and `db/browser.go`), and the 14-day retention in `db.DeleteOrchestratorHistoryBefore`. It stays because goal-chat turns use it. It keeps ageing the old console keys out too, so no console-only retention code is left to delete.
 - The hub slices `orchestrator_setup` (the phone's Project setup) and `orchestrator_feed` (merge cards and the per-session log), the `watchman.merged` tower command and the `watchman_act` verb of the same name.
 - Migrations. Nothing is dropped and nothing is rebuilt (see "Compatibility").
 
@@ -80,7 +80,7 @@ Only the session's Watchman stays. The project console is deleted: the Mac tab, 
 |---|---|---|
 | Project setup on the Mac | Header ⋯ → **Project Setup…** and the session view's "Project" link. Both already exist; the strip gear goes with the tab. | 5 |
 | First-run card "Two things for <name>" | Dropped. Hand-over already asks who merges; the project goal is in Project Setup. | 5 |
-| Merge-is-yours card, Mac | The Inbox's Watchman entry, at the top of **Waiting for you**, one card per open merge item on any workbench. Home's Watchman row adds "N merges wait for you". | 4 |
+| Merge-is-yours card, Mac | The Inbox's Watchman entry, at the top of **Waiting for you**, one card per open merge item on any workbench. The Inbox is not tied to a workbench, and its scope menu narrows it to one workbench, as it does for the other Waiting cards. Home's Watchman row adds "N merges wait for you". | 4 |
 | Merge-is-yours card, phone | The top of the workbench's **Sessions** segment, read from the same `orchestrator_feed` slice. | 6 |
 | The twin's decisions | The Inbox's Watchman entry goes back to the full journal (`WatchmanJournalView`: nights, Waiting for you, Decided with OK / Correct…, scope and session filters). The session view's side panel keeps its last 8 decisions. | 4 |
 | Journal links | The chip menu's **Journal**, the session view's **Journal**, and Home's **Journal ›** open the Inbox's Watchman entry. From a session, it is filtered to that session. | 4 |
@@ -117,7 +117,7 @@ Only the session's Watchman stays. The project console is deleted: the Mac tab, 
   - merge taps keep working.
 - **A newer phone with an older Mac** finds no Watchman segment and still finds the merge cards on Sessions, because the slice exists on both.
 - **Mac window state.** `WorkspacePane` is the persisted enum (synthesized `Codable`; a saved console tab is `{"console":{}}`). It gets a hand-written `init(from:)` that maps `console`, and any key it does not know, to `.board`. `WorkspaceView` is not persisted and just loses the case.
-- **The CLI.** `ai query --compose orchestrator` now fails with the generic unknown-kind error. Nothing in the apps sends it after this change, and old phones don't run the CLI.
+- **The CLI.** `ai query --compose orchestrator` refuses with a line of its own: "the project console was removed (#3058); talk to Watchman in a session's goal chat". It exits non-zero and writes nothing. Nothing in the apps sends it after this change, and old phones don't run the CLI. Test: `TestComposeOrchestrator_RemovedSaysSo` (task 1).
 
 ## Writers of the same data, and who wins
 
@@ -135,6 +135,9 @@ Only the session's Watchman stays. The project console is deleted: the Mac tab, 
 - **"I merged it" fails** (the CLI exits non-zero, or the Mac host closed mid-call). The card shows the journal's `actionError` line and stays, so a later tap retries. The server side is conditional, so a request that landed before the failure is not doubled. Test: `WatchmanJournalViewModelTests.testMergedFailureKeepsCard`.
 - **The app crashes between the request and the reread.** On relaunch, the next journal read shows the item as the daemon left it: still waiting, or settled. Nothing is held in memory. Covered by the read test above, because the state comes only from the database.
 - **The phone's Sessions segment gets no `orchestrator_feed` record** (an older Mac, or the slice is not yet synced). It shows no merge cards and the session list as before. Test: `WorkbenchSessionsMergeCardsTests.testNoFeedNoCards`.
+- **A phone merge-card tap fails.** Causes: the Mac is away, or the relay drops the tap. The tap goes through the existing `watchman_act` path, so it gets the same not-delivered line that the Watchman segment's card showed (`NotDeliveredModel`, whose `watchman.merged` label stays). The card stays until the slice says the item is settled. A tap that did land is not doubled, because the server side is conditional. Test: `WorkbenchSessionsMergeCardsTests.testTapNotDeliveredKeepsCardAndShowsLine`.
+- **A newer phone with an older Mac answers `unsupported` to a merge tap.** This can't happen: `watchman.merged` exists on every Mac that publishes merge cards. There is no new case.
+- **The Home merge count fails to read.** `homeNight` reads the merges inside the same read as the night counts. A failure leaves the row in its existing failed state (no count, the row's retry), never a stale or zero merges count. Test: `WatchmanJournalQueriesTests.testHomeNightCountsMerges` (the count) and `WatchmanHomeRowTests.testReadFailureShowsNoMergeCount`.
 - **An old phone sends `orchestrator.undo` and the other console verbs.** It gets `unsupported` with no write. Test: `orchestrator_act_test.go` is converted to `TestWatchmanAct_ConsoleVerbsUnsupported`, one case per verb, which asserts that nothing is written.
 - **An old phone sends a console `tune_turn`.** It gets `unsupported`. Test: `TestTuneTurn_OrchestratorContextUnsupported`.
 - **A saved window has the console tab open.** It restores to Board. Test: `WorkspaceLayoutTests.testConsoleDecodesToBoard` (a saved `{"console":{}}` and an unknown key both decode to `.board`).
@@ -172,6 +175,8 @@ Grepped over the repository. The inventory entries named here change with the ow
 - **MCP** `TestMCP_NoWatchmanSettingsWrite` loses its `internal/orchestrator/commands.go` allowance, because `commands.go` goes.
 - `watchman_act_test.go`'s grant table: the four console verbs map to `unsupported`.
 - `WatchtowerKit/Tests/Fixtures/link/hub_contract_cases.json`, `SliceKindTests` and `TuneKindsTests` drop `orchestrator_chat`.
+- `TestOrchestratorSetupSlice_MatchesCommand` (`internal/hub/slices/sources/orchestrator_test.go`) calls the `orchestrator.setup` command, which goes. It is renamed `TestOrchestratorSetupSlice_MatchesSetup` and compares the slice's payload with `orchestrator.Setup` directly, the function the command wrapped. It checks the same thing.
+- `TestOrchestratorKinds_PublishedThroughTheRealSealer` (`internal/hub/secure/orchestrator_test.go`) drops `orchestrator_chat-7` from its list. `registry_test.go`'s `workbenchOnlyKinds` keeps `orchestrator_feed` and `orchestrator_setup`.
 - `TestOrchestratorFeed_SharedCases` and `internal/orchestrator/testdata/feed_cases.json` keep only the log and merge cases. CI's `ci.yml` lists that testdata, and it stays.
 - **The interface golden:** `make gen-interface` drops the six commands. `GoldenRoundTripTests` and `internal/tower/api/testdata` lose their files, and `make gen-interface-check` passes.
 
@@ -204,15 +209,24 @@ Grepped over the repository. The inventory entries named here change with the ow
   - `features/watchman.md`, `home.md`, `workbench/README.md`, `watchman-finish.md`, `watchman-view.md` and `iphone-workbench.md` are updated (the setup gear, the merge cards).
 - **`docs/inventory/`:** `agent-actions.md`, `watchman.md`, `chat.md`, `features.md` and `agent-browser.md`, where they mention the console.
 
+## Coordination with #3014
+
+The umbrella `wt/3014-watchman-chat-parity` (#3014, session #457) is not in main yet. It already edits console files:
+- Swift: `ProjectConsoleFeedView`, `ProjectConsoleView`, `OrchestratorChatSurface`, `OrchestratorFeedViewModel`, `OrchestratorFeedQueries` and their tests.
+- Go: `cmd/ai_query_compose.go`, `cmd/orchestrator_chat_test.go`, `cmd/orchestrator_tools.go`, `internal/orchestrator/{commands,compose,feed,tools,undo}.go`, `internal/db/orchestrator.go`, the hub orchestrator tests.
+
+The order agreed with #457: whichever branch lands in main second resolves the modify/delete conflicts by deleting the console file. That branch then repairs the shared helpers its own changes need (the goal-chat branch of `ai_query_compose.go`, `tools.go`, `chatstore`, the tree code in `db/chat_tree.go` and migrations 00235–00237, which this branch never touches). Task 8 does this on our side. #3048 (session #485) adds migration 00238; this branch adds no migration.
+
 ## Tasks (each promise above → a task → its test)
 
 1. **Go: remove the console turn path, surface, tools, Now and undo.** Covers "What goes / Go" except the hub and the tower commands, the guard deletions and amendments on the Go side, the inventory edits and `TestHandOver_WithoutReviews`. Tests: `go test` of `cmd`, `internal/orchestrator`, `internal/tools`, `internal/chat`, `internal/chatstore`, `internal/db`, `internal/daemon`, `internal/watchmangoal`, `internal/mcp`, `internal/prompts`, `internal/tuning`, `internal/inboxfeed`, `internal/workbenchfolders`, plus `TestNarrowSurfaces_Pinned`, the LIVE-01 allowlist and `TestMCP_NoWatchmanSettingsWrite`.
 2. **Go: tower commands and the hub.** Delete the six commands and their api types, run `make gen-interface`, stop publishing `orchestrator_chat`, make the console verbs of `watchman_act` and the console `tune_turn` answer `unsupported`, and trim `orchestrator.Feed`. Tests: `TestWatchmanAct_ConsoleVerbsUnsupported`, `TestTuneTurn_OrchestratorContextUnsupported`, `TestOrchestratorFeed_SharedCases`, the hub slice tests, `make gen-interface-check`, `make interface-test`. Depends on 1.
 3. **Mac: remove the console tab and views.** Delete the views, view model, surface, AppState extension and capsule segment. Move `turnOriginArgs`. Saved `.console` decodes to `.board`. Tests: `WorkspaceLayoutTests.testConsoleDecodesToBoard`, `WorkbenchHeaderControlsTests`, `AgentToolsContractTests`, `AssistantToolSurfaceTests`, `make lint-swift`. Depends on 2 (generated Swift).
-4. **Mac: the journal back in the Inbox, with merge cards.** `ownerMerges`, `WatchmanMergeCard`, `allWaiting` with merges first, `openWatchmanJournal(session:)` and its callers, the legacy pane's Journal link, and `WatchmanWaitingView` removed. Tests: `WatchmanJournalQueriesTests` (with the merge cases moved in), `WatchmanJournalViewModelTests.testMergeReadFailureShowsRetry`, `.testMergedFailureKeepsCard`, `WatchmanHomeRowTests.testJournalOpensInboxJournal`, `WatchmanJournalCopyTests` (the Home row's merges part), `LiveSlack01GuardTests`, a journal shot with a merge card. Depends on 3.
+4. **Mac: the journal back in the Inbox, with merge cards.** `ownerMerges`, `WatchmanMergeCard`, `allWaiting` with merges first, `openWatchmanJournal(session:)` and its callers, the legacy pane's Journal link, and `WatchmanWaitingView` removed. Tests: `WatchmanJournalQueriesTests` (with the merge cases moved in), `WatchmanJournalViewModelTests.testMergeReadFailureShowsRetry`, `.testMergedFailureKeepsCard`, `WatchmanHomeRowTests.testJournalOpensInboxJournal`, `WatchmanJournalCopyTests` (the Home row's merges part), `WatchmanJournalQueriesTests.testHomeNightCountsMerges`, `WatchmanHomeRowTests.testReadFailureShowsNoMergeCount`, `LiveSlack01GuardTests`, a journal shot with a merge card. Depends on 3.
 5. **Mac: Project setup without the console.** Remove the strip gear and the first-run card. Confirm that ⋯ → Project Setup… and the session view's Project link open the sheet. Tests: `ProjectSetupScreenTests`, `WorkbenchHeaderControlsTests` (the menu item exists). Depends on 3. Can run alongside 4.
-6. **Phone: drop the Watchman segment, merge cards on Sessions, gear into the switcher.** Kit trims (`OrchestratorFeed`, `OrchestratorActParams`, slice kind, `ActionEffectKinds`). Tests: `WorkbenchSessionsMergeCardsTests` (cards shown, `testNoFeedNoCards`, tap sends `watchman.merged`), `ProjectSetupPageTests`, `SliceKindTests`, `TuneKindsTests`, `OrchestratorFeedMergeTests`, the `watchman-merge-cards` shot on Sessions, `make mobile-test`, `make kit-test`. Depends on 2.
+6. **Phone: drop the Watchman segment, merge cards on Sessions, gear into the switcher.** Kit trims (`OrchestratorFeed`, `OrchestratorActParams`, slice kind, `ActionEffectKinds`). Tests: `WorkbenchSessionsMergeCardsTests` (cards shown, `testNoFeedNoCards`, tap sends `watchman.merged`, `testTapNotDeliveredKeepsCardAndShowsLine`), `WorkbenchViewSwitcherTests.testProjectSetupItemOpensSetup`, `ProjectSetupPageTests`, `SliceKindTests`, `TuneKindsTests`, `OrchestratorFeedMergeTests`, the `watchman-merge-cards` shot on Sessions, `make mobile-test`, `make kit-test`. Depends on 2.
 7. **Docs.** Features, guide and inventory as listed. Tests: `go test ./docs/guide`. Depends on 4, 5 and 6.
+8. **Land after #3014 if it is in main first.** Before the PR, `git fetch`. If `wt/3014-watchman-chat-parity` is in main, merge main and resolve each conflict on a console file by deleting it. Then repair the shared goal-chat code it changed, so it compiles without the console. Then run the full gate. If #3014 is not in main yet, nothing to do: #457 deletes the console pieces on its rebase. Tests: the full gate (`make test`, `make test-swift`, `make lint-all`, `make mobile-test`), plus `TestBeginOrchestratorTurn_WatchmanGoal` and `TestAgent04_WatchmanChatMountsExactlyTheSpecSet` named explicitly. Depends on 1–7.
 
 ## Decisions
 
@@ -220,5 +234,7 @@ Grepped over the repository. The inventory entries named here change with the ow
 - Project chat: removed («Не нужен, сносим»). Ask #2622.
 - The Now paragraph: removed («Выкидываем»); #3048's 2-hour report replaces it. Ask #2622.
 - The console backend is deleted now, not later («Удалять сейчас»). This includes the AGENT-04/07 inventory amendments. Ask #2622.
+- Moves approved with the design: Project setup stays in ⋯ and the session view's Project link; the merge card goes to the Inbox's Waiting for you (Mac) and to the top of Sessions (phone); the phone gear goes into the workbench switcher menu; the first-run card and the coach entries are dropped. Ask #2622.
+- The merge order with #3014: the branch that lands second deletes the console files and repairs shared helpers. Conversation with session #457 (no owner authority needed: a process default).
 - No migration: console tables and rows stay without readers. Conversation, from the approved design's "Migration and compatibility".
 - Journal routes to the Inbox's full journal, filtered by session, instead of to the session view. This refines the approved mockup and is explained above. Conversation (this spec); the owner confirms it in this review.
