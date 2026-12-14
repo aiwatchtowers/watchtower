@@ -43,8 +43,9 @@ func (module) Presentation() harness.Presentation {
 			NotFoundReason:   adapter{}.NotFoundReason(),
 		},
 		Setup: harness.SetupCopy{
-			PathKey:   "codex_path",
-			LoginHelp: &harness.LoginHelp{Argv: []string{"codex", "login", "--help"}, Text: "Usage: codex login"},
+			PathKey:       "agents.codex.path",
+			LegacyPathKey: "codex_path",
+			LoginHelp:     &harness.LoginHelp{Argv: []string{"codex", "login", "--help"}, Text: "Usage: codex login"},
 			Updates: map[string]harness.Update{
 				"native":    {Command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh"},
 				"brew_cask": {Command: "brew upgrade --cask codex"},

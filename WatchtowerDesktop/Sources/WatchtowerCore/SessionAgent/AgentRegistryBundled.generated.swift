@@ -170,7 +170,8 @@ enum AgentRegistryBundled {
             "login"
           ]
         },
-        "path_key": "claude_path",
+        "path_key": "agents.claude.path",
+        "legacy_path_key": "claude_path",
         "login_help": {
           "argv": [
             "claude",
@@ -334,7 +335,8 @@ enum AgentRegistryBundled {
             "login"
           ]
         },
-        "path_key": "codex_path",
+        "path_key": "agents.codex.path",
+        "legacy_path_key": "codex_path",
         "login_help": {
           "argv": [
             "codex",

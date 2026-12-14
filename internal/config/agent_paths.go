@@ -26,12 +26,18 @@ type AgentConfig struct {
 
 // legacyAgentPathKeys are the top-level keys that held an agent's binary
 // path before agents.<id>.path, by id: "<id>_path". They are compat data
-// (P3): still read when the new key is absent, never removed. Until Task 10
-// the Desktop writes only these keys.
+// (P3): still read when the new key is absent, never written or removed by
+// the Desktop or the daemon.
 var legacyAgentPathKeys = map[string]string{"claude": "claude_path", "codex": "codex_path"}
 
-// agentPathKey is the new key of id's binary path.
-func agentPathKey(id string) string { return "agents." + id + ".path" }
+// AgentPathKey is the key of id's binary path: agents.<id>.path. The
+// registry row's setup.path_key carries it to the Desktop.
+func AgentPathKey(id string) string { return "agents." + id + ".path" }
+
+// LegacyAgentPathKey is the top-level key that held id's path before
+// agents.<id>.path ("" for an id that never had one); the row's
+// setup.legacy_path_key.
+func LegacyAgentPathKey(id string) string { return legacyAgentPathKeys[id] }
 
 // legacyAgentPath is the field holding id's legacy path key; nil for an id
 // that never had one.
@@ -72,7 +78,7 @@ func (c *Config) AgentPath(id string) string {
 // explicit "" counts as present.
 func (c *Config) markAgentPaths(v *viper.Viper) {
 	for id, a := range c.Agents {
-		a.pathSet = v.InConfig(agentPathKey(id))
+		a.pathSet = v.InConfig(AgentPathKey(id))
 		c.Agents[id] = a
 	}
 }
@@ -120,13 +126,13 @@ func pendingAgentPaths(v *viper.Viper) map[string]string {
 				continue
 			}
 		}
-		if v.InConfig(agentPathKey(id)) {
+		if v.InConfig(AgentPathKey(id)) {
 			continue
 		}
 		if sets == nil {
 			sets = map[string]string{}
 		}
-		sets[agentPathKey(id)] = old
+		sets[AgentPathKey(id)] = old
 	}
 	return sets
 }
@@ -153,13 +159,12 @@ var agentPathsBeforeWrite func() error
 // MigrateAgentPaths copies claude_path/codex_path into agents.<id>.path
 // (spec 2026-12-13-harness-modules, Config). It returns whether it wrote.
 //
-// Nothing calls it yet: Task 10 wires it, in the same change that moves the
-// Desktop's settings and onboarding to write agents.<id>.path. Running it
-// before then would freeze the path — the Desktop still writes only
-// claude_path/codex_path, and the copied new key would win over its edits.
+// The daemon runs it once per start (cmd migrateAgentPathsAtStart), now that
+// the Desktop's settings and onboarding write agents.<id>.path too: a copied
+// new key would otherwise win over the Desktop's later legacy-key edits.
 //
 // Writers of config.yaml agents.* and of the legacy keys: the Desktop's
-// settings and onboarding (claude_path/codex_path only, ConfigFileLock.swift),
+// settings and onboarding (agents.<id>.path only, ConfigFileLock.swift),
 // `watchtower config set` (exactly the key it is given, either spelling),
 // and this migration. All take the one config write lock (WithWriteLock on
 // <config>.lock) and re-read the file inside it, changing only their own

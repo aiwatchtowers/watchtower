@@ -39,8 +39,12 @@ type Presentation struct {
 // SetupCopy is how the Desktop's onboarding checks and updates the CLI.
 type SetupCopy struct {
 	// PathKey is the config key the Desktop writes a binary picked by
-	// hand to.
+	// hand to: agents.<id>.path.
 	PathKey string
+	// LegacyPathKey is the top-level key that held the path before
+	// agents.<id>.path ("" for a module that never had one). It is read
+	// only when PathKey is absent and never written or removed (P3).
+	LegacyPathKey string
 	// LoginHelp tells whether the installed CLI has the sign-in command.
 	LoginHelp *LoginHelp
 	// Updates is the update command per install way (the Install keys:

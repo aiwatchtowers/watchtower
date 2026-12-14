@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	_ "watchtower/internal/harness/all"
 )
@@ -70,7 +71,10 @@ func TestStaticRowsFromModules(t *testing.T) {
 func TestStaticRowsCarryTheDesktopsData(t *testing.T) {
 	for _, r := range Static().Harnesses {
 		if r.Roles.Session {
-			assert.NotEmpty(t, r.Setup.PathKey, r.ID)
+			// The Desktop writes agents.<id>.path, the key config.AgentPath
+			// reads first; the legacy key is config's own fallback.
+			assert.Equal(t, config.AgentPathKey(r.ID), r.Setup.PathKey, r.ID)
+			assert.Equal(t, config.LegacyAgentPathKey(r.ID), r.Setup.LegacyPathKey, r.ID)
 			if assert.NotNil(t, r.Setup.LoginHelp, r.ID) {
 				assert.NotEmpty(t, r.Setup.LoginHelp.Argv, r.ID)
 				assert.True(t, (r.Setup.LoginHelp.IndentedRow == "") != (r.Setup.LoginHelp.Text == ""), r.ID)

@@ -46,8 +46,9 @@ func (module) Presentation() harness.Presentation {
 		},
 		ToolClasses: map[string]string{ConnectorCallTool: harness.ToolClassConnectorCall},
 		Setup: harness.SetupCopy{
-			PathKey:   "claude_path",
-			LoginHelp: &harness.LoginHelp{Argv: []string{"claude", "auth", "--help"}, IndentedRow: "login"},
+			PathKey:       "agents.claude.path",
+			LegacyPathKey: "claude_path",
+			LoginHelp:     &harness.LoginHelp{Argv: []string{"claude", "auth", "--help"}, IndentedRow: "login"},
 			Updates: map[string]harness.Update{
 				"native":    {Args: []string{"update"}},
 				"brew_cask": {Command: "brew upgrade --cask claude-code"},
