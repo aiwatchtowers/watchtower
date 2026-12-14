@@ -620,6 +620,17 @@ final class ConfigService {
         return (key, section)
     }
 
+    /// Settings' per-provider model edits over the file's buckets.
+    private func mergeEditedBuckets(into buckets: inout [String: [String: Any]]) {
+        for (id, edited) in editedProviderBuckets {
+            var bucket = buckets[id] ?? [:]
+            var models = bucket["models"] as? [String: Any] ?? [:]
+            for (tier, value) in edited["models"] as? [String: Any] ?? [:] { models[tier] = value }
+            bucket["models"] = models
+            buckets[id] = bucket
+        }
+    }
+
     private func applyAISection(to yaml: inout [String: Any]) throws {
         let (aiKey, section) = try Self.aiSectionForWrite(yaml)
         var ai = section
@@ -629,13 +640,7 @@ final class ConfigService {
         try validateAISelection(selected, ai: ai)
         let original = ai["provider"] as? String ?? "claude"
         captureLegacyModels(ai, original: original, selected: selected, buckets: &buckets)
-        for (id, edited) in editedProviderBuckets {
-            var bucket = buckets[id] ?? [:]
-            var models = bucket["models"] as? [String: Any] ?? [:]
-            for (tier, value) in edited["models"] as? [String: Any] ?? [:] { models[tier] = value }
-            bucket["models"] = models
-            buckets[id] = bucket
-        }
+        mergeEditedBuckets(into: &buckets)
         if buckets[selected] != nil || !editedProviderBuckets.isEmpty || original != selected {
             var bucket = buckets[selected] ?? [:]
             var models = bucket["models"] as? [String: Any] ?? [:]

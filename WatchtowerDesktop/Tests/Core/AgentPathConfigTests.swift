@@ -28,7 +28,8 @@ struct AgentPathConfigTests {
             "", id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path",
             in: ["codex_path": "/old", "agents": ["codex": ["path": "/x"]]]
         )
-        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: withLegacy) == "")
+        let cleared = try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: withLegacy)
+        #expect(cleared?.isEmpty == true)
         let bare = try AgentPathConfig.setting(
             "", id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: ["agents": ["codex": ["path": "/x"]]]
         )

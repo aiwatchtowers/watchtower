@@ -353,15 +353,14 @@ extension WorkbenchInstallStatus {
             return codex.flatMap { $0.found || $0.trustError != nil ? "\n" + $0.summary : nil } ?? ""
         }
         let unrepairable = Set(unrepairableParts.map(\.id))
-        return agents.dropFirst().map { part in
-            let shown = part.found || part.trustError != nil || unrepairable.contains(part.id)
-            guard shown else { return "" }
+        let lines = agents.dropFirst().map { part in
+            let cannotRepair = unrepairable.contains(part.id)
+            guard part.found || part.trustError != nil || cannotRepair else { return "" }
             let name = AgentKind(registryID: part.id).displayName
-            return (part.summary.isEmpty ? "" : "\n" + part.summary)
-                + (part.notice.map { "\n" + $0 } ?? "")
-                + (unrepairable.contains(part.id)
-                    ? "\n\(name) needs a fix Repair install cannot run from here — set it up again from a terminal" : "")
-        }.joined()
+            let why = cannotRepair ? "\n\(name) needs a fix Repair install cannot run from here — set it up again from a terminal" : ""
+            return (part.summary.isEmpty ? "" : "\n" + part.summary) + (part.notice.map { "\n" + $0 } ?? "") + why
+        }
+        return lines.joined()
     }
 
     /// Board #476: a skill without the group rules gets a group's Work on It

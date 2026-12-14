@@ -19,7 +19,8 @@ package enum OnboardingAgentPathConfig {
             throw AgentPathConfig.Unreadable(reason: "\(agent.displayName) has no executable path setting")
         }
         let root: Node.Mapping
-        switch try content.flatMap({ try Yams.compose(yaml: $0) }) {
+        let composed = try content.flatMap { try Yams.compose(yaml: $0) }
+        switch composed {
         case nil: root = Node.Mapping([])
         case let .mapping(map)?: root = map
         default: throw AgentPathConfig.Unreadable(reason: "not a YAML mapping")
