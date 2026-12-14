@@ -13,18 +13,29 @@ import WatchtowerTestSupport
 enum WorktreeCleanupShotFixtures {
     private static var poolPath: String?
 
+    /// The default state: detected rows plus one added by an agent and one by the owner.
+    static let sampleFolders: [WorktreeCacheFolder] = [
+        .init(path: ".build", source: "detected", label: "Swift package", marker: "Package.swift", detected: true),
+        .init(path: "node_modules", source: "detected", label: "Node", marker: "package.json", detected: true),
+        .init(path: "DerivedData", source: "detected", label: "Xcode build", byContent: true, detected: true),
+        .init(path: ".derived-mobile", source: "added", addedBy: "agent", session: "Phone tabs",
+              addedAt: "2026-12-12T10:00:00Z"),
+        .init(path: ".cache", source: "added", addedBy: "owner", addedAt: "2026-12-11T09:00:00Z")
+    ]
+
+    static let sampleDisk = WorktreeDisk(
+        worktrees: 14, idle: 9, cacheBytes: 33_285_996_544, totalBytes: 50_465_865_728, partial: false)
+
+    /// What `watchtower workbench worktree-cleanup <id> [--disk] --json` answers in the
+    /// shots that draw the whole Project setup screen.
+    nonisolated static func answer(_ args: [String], workbenchID: Int64) throws -> Data {
+        if args.contains("--disk") { return try JSONEncoder().encode(sampleDisk) }
+        return try JSONEncoder().encode(WorktreeCleanupSettings(workbenchID: workbenchID, folders: sampleFolders))
+    }
+
     static let shots: [DesignShot] = [
         DesignShot(name: "project-setup-worktrees", prepare: {
-            try await section(
-                folders: [
-                    .init(path: ".build", source: "detected", label: "Swift package", marker: "Package.swift", detected: true),
-                    .init(path: "node_modules", source: "detected", label: "Node", marker: "package.json", detected: true),
-                    .init(path: "DerivedData", source: "detected", label: "Xcode build", byContent: true, detected: true),
-                    .init(path: ".derived-mobile", source: "added", addedBy: "agent", session: "Phone tabs",
-                          addedAt: "2026-12-12T10:00:00Z"),
-                    .init(path: ".cache", source: "added", addedBy: "owner", addedAt: "2026-12-11T09:00:00Z")
-                ],
-                mode: .removeMerged)
+            try await section(folders: sampleFolders, mode: .removeMerged)
         }, size: NSSize(width: 760, height: 760)),
         DesignShot(name: "project-setup-worktrees-empty", prepare: {
             try await section(

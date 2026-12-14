@@ -26,7 +26,6 @@ extension WorkbenchesViewModel {
             worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error)
         }
         guard worktreeCleanup[projectID] != nil else { return }
-        worktreeDisk[projectID] = nil
         do {
             let disk = try await cli.worktreeDisk(projectID: projectID)
             try Task.checkCancellation()

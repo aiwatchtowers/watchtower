@@ -635,7 +635,7 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Project setup as a page screen (#2731, Agent Settings before it, #1150).
-            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2200)) {
+            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2700)) {
                 AgentSettingsShotFixtures.screen()
             },
             // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
