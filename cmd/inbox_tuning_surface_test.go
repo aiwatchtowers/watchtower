@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
@@ -216,4 +217,17 @@ func TestDBConnectorCallFloorIsTheStoredName(t *testing.T) {
 	assert.Contains(t, db.ConnectorCallTools(), stored)
 	assert.Contains(t, db.SessionAppliedTools(), stored)
 	assert.Contains(t, db.AwaitingOwnerClause(), "'"+stored+"'")
+}
+
+// TestDBConnectorCallToolsFollowTheRegistry pins internal/harness/all's
+// wiring: a module registered after init reaches db's lists through the
+// production callback, on top of the stored-name floor.
+func TestDBConnectorCallToolsFollowTheRegistry(t *testing.T) {
+	const extra = "zz_test_connector_call"
+	assert.NotContains(t, db.ConnectorCallTools(), extra)
+	harnesstest.RegisterConnectorCaller(t, extra)
+	assert.Contains(t, db.ConnectorCallTools(), extra, "harness/all wires the registry into db")
+	assert.Contains(t, db.ConnectorCallTools(), "claude_ai_connector_call", "the floor stays")
+	assert.Contains(t, db.SessionAppliedTools(), extra)
+	assert.Contains(t, db.AwaitingOwnerClause(), "'"+extra+"'")
 }
