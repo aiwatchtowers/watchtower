@@ -27,6 +27,20 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);verti
 th{font-weight:600}
 .gone{color:var(--red);font-weight:600}.stay{color:var(--slate);font-weight:600}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+.ui{background:light-dark(#f6f7f8,#1c2328);border:1px solid var(--rule);font:13px/1.4 -apple-system,system-ui,sans-serif;color:var(--ink)}
+.ui .bar{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--rule)}
+.ui .cols{display:grid;grid-template-columns:190px 1fr}
+.ui .side{border-right:1px solid var(--rule);padding:10px}
+.ui .row{padding:6px 8px;border-radius:6px}.ui .row.sel{background:light-dark(#dde7f3,#25364a);font-weight:600}
+.ui .cap{font-size:11px;color:var(--mute)}
+.ui .read{padding:14px 18px}
+.ui .sec{font-size:11px;font-weight:600;color:var(--mute);letter-spacing:.04em;margin:14px 0 6px}
+.ui .card{background:light-dark(#fff,#232c32);border:1px solid var(--rule);border-radius:8px;padding:10px 12px;margin-bottom:8px}
+.ui .btn{display:inline-block;background:light-dark(#e7e9eb,#2e383f);border-radius:5px;padding:2px 9px;margin-right:6px;margin-top:6px}
+.ui .menu{border:1px solid var(--rule);border-radius:6px;padding:2px 8px;color:var(--slate)}
+.ui img{display:block;width:100%;max-width:520px;border:0}
+.new{outline:3px solid var(--slate);outline-offset:2px}
+.phone{max-width:340px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body><main>
 <span class="tab">#3058 · design</span>
 <h1>One Watchman: it lives on the session; the project console goes</h1>
@@ -36,20 +50,51 @@ th{font-weight:600}
 <div class="pair">
 <figure><div class="mark"><img src="console-before.png" alt="Project console today"><div class="x" style="inset:0"><span>Whole tab removed</span></div></div>
 <figcaption>Today: the Watchman tab, with the strip, Now, the feed and the orchestrator composer. The merge card, the setup card and the journal move (table below). Now, coach suggestions and the project chat are dropped.</figcaption></figure>
-<figure><div class="mark"><img src="session-after.png" alt="Session Watchman view"><div class="x add" style="left:93%;width:6%;top:39.5%;height:3.5%"><span style="left:auto;right:-3px">Journal › → this view's Progress</span></div><div class="x add" style="left:64%;width:8%;top:90%;height:4%"><span>Journal › → Progress</span></div></div>
-<figcaption>Stays as it is: the handed session's Watchman view, with its goal, criteria, goal chat and Progress. The first-run setup card is not needed: the hand-over sheet already asks who merges. <b>Journal</b> in the chip menu and Home's <b>Journal ›</b> open this view's Progress.</figcaption></figure>
+<figure><div class="mark"><img src="session-after.png" alt="Session Watchman view"><div class="x add" style="left:93%;width:6%;top:39.5%;height:3.5%"><span style="left:auto;right:-3px">Journal › → Inbox journal, this session</span></div></div>
+<figcaption>Stays as it is: the handed session's Watchman view, with its goal, criteria, goal chat and Progress. The first-run setup card is not needed: the hand-over sheet already asks who merges. <b>Journal</b> in the chip menu, this view's <b>Journal ›</b> and Home's <b>Journal ›</b> open the Inbox's Watchman journal (round 2 of the spec; see below), filtered to the session when opened from one.</figcaption></figure>
 </div>
 
 <h2>Mac · header capsule</h2>
 <p>The <b>Session | Board | Watchman</b> capsule becomes <b>Session | Board</b>. <b>Project Setup…</b> stays in the header ⋯ menu, where it already is. After this, the only "Watchman" on screen is the session strip's button and chip.</p>
 <figure><img src="strip.png" alt="Session strip with the Watchman button"><figcaption>Stays: the session strip, whose <b>Watchman</b> button hands the session over; once handed it becomes the "Watchman · since HH:MM" chip with Goal…, Instruction…, Journal and Take back. This is the one Watchman that is left.</figcaption></figure>
 
+<h2>Mac · the Inbox's Watchman entry: the full journal, with the merge card</h2>
+<p>Drawn from <code>WatchmanJournalView</code> as it is in the code today: night list on the left, header with the scope menu, and on the right the night's <b>Waiting for you</b>, <b>Decided</b> and <b>Checks nobody ran</b>. Today the Inbox entry shows only the Waiting cards and a "moved to the Watchman tab" line; it goes back to this full view. The blue outline is what is new: the merge card (the real card, cropped from the console's render) goes first under Waiting for you, and the scope menu shows the session when opened from one.</p>
+<div class="ui"><div class="bar"><span>👁 <b>Watchman</b></span><span style="flex:1"></span><span class="menu new">▤ #56 Billing export ▾</span></div>
+<div class="cols"><div class="side"><div class="row sel">Tonight<div class="cap">3 decided · 1 unsure</div></div><div class="row">Last night<div class="cap">5 decided</div></div></div>
+<div class="read"><div style="font-size:16px;font-weight:600">Tonight</div><div class="cap">21:10 – now · $0.84</div>
+<div class="sec">WAITING FOR YOU · 2</div>
+<div class="card new" style="padding:4px"><img src="merge-card.png" alt="Merge card: PR #12 is approved and green, merging into main is yours; Open PR, I merged it"></div>
+<div class="card"><b>Use the paid font licence for the invoice PDFs?</b><div>Two fonts fit; only one is licensed for embedding.</div><div class="cap">acme-web · #57 Invoice PDF layout</div><span class="btn">Open session</span><span class="btn">Mark done</span></div>
+<div class="sec">DECIDED · 3</div>
+<div class="card"><div class="cap">acme-web · #56 Billing export</div><b>Retry the flaky export test once?</b><div class="cap">CHOSE</div><div>Retry once, then park.</div><div class="cap">22:41 · sure</div><span class="btn">OK</span><span class="btn">Correct…</span></div>
+</div></div></div>
+<p class="cap" style="color:var(--mute);font-size:14px">The scope menu: <b>All workbenches</b> (the default from the sidebar) or one workbench; from a session's Journal link it reads that session. Merge cards follow the same scope. When nothing waits, "Nothing is waiting for you" stays as today.</p>
+
+<h2>Mac · Home row and the goal-less session</h2>
+<div class="pair">
+<figure><div class="ui" style="padding:10px 12px">👁 <b>Watchman</b> · Night: 3 decisions · 1 unsure · <span class="new" style="color:#b8860b;font-weight:600">1 merge waits for you</span> <span style="float:right;color:var(--slate)">Journal ›</span></div>
+<figcaption>Home's Watchman row (<code>WatchmanHomeRow</code>) gains the amber merges part; <b>Journal ›</b> opens the Inbox journal. The part is absent when there are none, and when the read fails the row shows its existing failed state, never a zero.</figcaption></figure>
+<figure><div class="ui" style="padding:22px;text-align:center;color:var(--mute)">👁 Watchman has this session<div style="margin-top:6px">Handed over through #412 — take #412 back on its board panel</div><div style="color:var(--slate);margin-top:6px">Open #412 on the board</div><div class="new" style="display:inline-block;color:var(--slate);margin-top:6px;padding:0 4px">Journal ›</div></div>
+<figcaption><code>WatchmanLegacyPane</code>, shown for a session handed over without a goal (older hand-overs). It has no Progress to show, so it gets a <b>Journal ›</b> link to the session-filtered journal.</figcaption></figure>
+</div>
+
+<h2>iPhone · Sessions with merge cards, Project setup in the switcher</h2>
+<div class="pair">
+<figure><div class="ui phone"><div class="bar"><b>acme-web ▾</b><span style="flex:1"></span><span class="cap">Sessions | Board</span></div><div class="read">
+<div class="card new"><div>PR #12 is approved and green. Merging into main is yours on this project.</div><span class="btn">Open PR</span><span class="btn">I merged it</span></div>
+<div class="row">● #57 Invoice PDF layout<div class="cap">running · 12 min</div></div><div class="row">● #56 Billing export<div class="cap">Watchman · since 21:10</div></div></div></div>
+<figcaption>The Watchman segment goes; its merge card goes to the top of Sessions (the card the segment showed, same buttons). A tap that does not reach the Mac shows the not-delivered line and the card stays.</figcaption></figure>
+<figure><div class="ui phone"><div class="bar"><b>acme-web ▾</b></div><div class="read"><div class="card"><div class="row sel">✓ acme-web</div><div class="row">docs-site</div><div style="border-top:1px solid var(--rule);margin:4px 0"></div><div class="row new">⚙︎ Project setup…</div></div></div></div>
+<figcaption>The workbench switcher menu gains <b>Project setup…</b>, the screen the segment's gear opened (the same <code>ProjectSetupPage</code>).</figcaption></figure>
+</div>
+
 <h2>Where each console-only thing goes</h2>
 <table class="stack"><thead><tr><th>Console thing</th><th>New place</th></tr></thead><tbody>
 <tr><td>Project setup (workflow, columns, Watchman settings)</td><td class="stay">Header ⋯ → Project Setup…, and the "Project" link in the session view; both already exist</td></tr>
 <tr><td>Setup card "Two things for …"</td><td class="gone">Not needed: the hand-over sheet already asks who merges</td></tr>
-<tr><td>Merge-is-yours card</td><td class="stay">The Inbox's Watchman entry ("waiting for you"). Phone: the top of the Sessions list</td></tr>
-<tr><td>Twin decisions, OK / Correct…</td><td class="stay">The session view's Progress (already there). A session handed without a goal gets the same list</td></tr>
+<tr><td>Merge-is-yours card</td><td class="stay">The Inbox's Watchman entry, first under Waiting for you; Home counts them. Phone: the top of the Sessions list</td></tr>
+<tr><td>Twin decisions, OK / Correct…</td><td class="stay">The Inbox's Watchman journal (its home before #2731), filtered by session from a session. The session view keeps its last 8 in Progress. A goal-less session gets a Journal link</td></tr>
 <tr><td>Now paragraph</td><td class="gone">Dropped: the goal chat's 2-hour report (#3048) replaces it</td></tr>
 <tr><td>Coach suggestions</td><td class="gone">Dropped here: the Analytics pane already lists them</td></tr>
 <tr><td>Project chat, Confirm cards, Undo</td><td class="gone">Dropped. Hand-over stays on the strip button, start / stop / message stay in the goal chat, settings stay in Project Setup</td></tr>
