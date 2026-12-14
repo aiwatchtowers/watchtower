@@ -20,7 +20,7 @@ func TestDescribeOutputDisclosesNoContent(t *testing.T) {
 			continue
 		}
 		if strings.Contains(got, word) {
-			t.Errorf("DescribeOutput leaked %q from the input: %s", word, got)
+			t.Errorf("Body leaked %q from the input: %s", word, got)
 		}
 	}
 }
@@ -45,7 +45,7 @@ func TestDescribeOutputStaysDiagnostic(t *testing.T) {
 				t.Errorf("Body(%s) = %q; want it to classify as %q", tt.name, got, tt.want)
 			}
 			if !strings.Contains(got, "sha256:") {
-				t.Errorf("DescribeOutput = %q; want a hash so identical failures correlate", got)
+				t.Errorf("Body = %q; want a hash so identical failures correlate", got)
 			}
 		})
 	}

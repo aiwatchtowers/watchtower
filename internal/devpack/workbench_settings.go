@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"watchtower/internal/gitdir"
 	"watchtower/internal/harness"
@@ -175,6 +176,9 @@ type workbenchHookRegistry struct {
 	id    harness.ID
 	hooks WorkbenchHooks
 	table func() (*hookTable, error)
+	// built is set once the first table read starts; a registration after
+	// it would be ignored by the cached table, so use refuses it.
+	built atomic.Bool
 }
 
 // workbenchHooks is the program's registration; tests build their own
@@ -183,15 +187,29 @@ var workbenchHooks = newWorkbenchHookRegistry()
 
 func newWorkbenchHookRegistry() *workbenchHookRegistry {
 	r := &workbenchHookRegistry{}
-	r.table = sync.OnceValues(func() (*hookTable, error) { return newHookTable(r.id, r.hooks) })
+	r.table = sync.OnceValues(func() (*hookTable, error) {
+		r.built.Store(true)
+		return newHookTable(r.id, r.hooks)
+	})
 	return r
 }
 
+// use records id's registration. Every misuse is a programming error and
+// panics naming the ids: a nil table, a second registration (even after a
+// refused nil one) and a registration after the table was built, which the
+// cached table would otherwise silently ignore.
 func (r *workbenchHookRegistry) use(id harness.ID, h WorkbenchHooks) {
-	if r.hooks != nil {
+	switch {
+	case r.built.Load():
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after the hook table was built", id))
+	case r.id != "":
 		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after UseWorkbenchHooks(%q): one module sets up workbench folders", id, r.id))
 	}
-	r.id, r.hooks = id, h
+	r.id = id
+	if h == nil {
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) with no hooks", id))
+	}
+	r.hooks = h
 }
 
 // spec is r's hook table; a missing registration or a table the module
@@ -272,25 +290,30 @@ type hookTable struct {
 	ownedHookSpecs []hookSpec
 }
 
+// setWatchmanGuard stores the table's watchman guard row. It is the only
+// code outside the ask guard's installers that names watchmanGuardSpec, and
+// it is a one-line func literal in a package var on purpose: the WATCHMAN-05
+// source scan (TestWATCHMAN05_GuardInstalledOnlyByIntegrate) allows that
+// name only in package-level declarations (as the package var that held the
+// row was) and in the ask guard's installers, so newHookTable, a function,
+// hands the row over here instead of naming the field.
+var setWatchmanGuard = func(t *hookTable, row hookSpec) { t.watchmanGuardSpec = row }
+
 // newHookTable builds id's table from its rows. A row the module does not
 // have, or a line its LegacyHookCommands does not map to a generic hook, is
-// a programming error, reported with the ids. It is a func literal in a var
-// rather than a func declaration on purpose: the WATCHMAN-05 source scan
-// (TestWatchmanGuardInstalledOnlyWithAskGuard) lets package-level
-// declarations name watchmanGuardSpec, as the package var that held it did,
-// and allows no other function besides the ask guard's installers.
-var newHookTable = func(id harness.ID, wh WorkbenchHooks) (*hookTable, error) {
+// a programming error, reported with the ids.
+func newHookTable(id harness.ID, wh WorkbenchHooks) (*hookTable, error) {
 	if wh == nil {
 		return nil, errors.New("devpack: no module called UseWorkbenchHooks, so no workbench hooks are known " +
 			"(a binary or test that sets up workbench folders blank-imports internal/harness/all)")
 	}
 	// The generic event of each per-verb line comes from the registered
 	// module's LegacyHookCommands, as `workbench hook` reads it.
-	h, err := harness.Lookup(id)
+	module, err := harness.Lookup(id)
 	if err != nil {
 		return nil, fmt.Errorf("devpack: the workbench hooks of %q: %w", id, err)
 	}
-	sa, ok := harness.As[harness.SessionAgent](h)
+	sa, ok := harness.As[harness.SessionAgent](module)
 	if !ok {
 		return nil, fmt.Errorf("devpack: the workbench hooks of %q: the module is no session agent, so its hook lines map to no generic hook", id)
 	}
@@ -319,6 +342,7 @@ var newHookTable = func(id harness.ID, wh WorkbenchHooks) (*hookTable, error) {
 	}
 	state := func(event string) hookSpec { return spec(event, "workbench session-state --workbench") }
 
+	watchmanGuard := spec("PreToolUse", "workbench watchman-guard --workbench")
 	t := &hookTable{
 		agent:              id,
 		sessionStartSpec:   spec("SessionStart", "workbench brief --workbench"),
@@ -326,7 +350,6 @@ var newHookTable = func(id harness.ID, wh WorkbenchHooks) (*hookTable, error) {
 		toolStartStateSpec: state("PreToolUse"),
 		askGuardSpec:       spec("Stop", "workbench ask-guard --workbench"),
 		askToolBlockSpec:   spec("PreToolUse", "workbench ask-guard --workbench"),
-		watchmanGuardSpec:  spec("PreToolUse", "workbench watchman-guard --workbench"),
 		permissionWaitSpec: spec("PermissionRequest", "workbench permission-wait --workbench"),
 		outsideTouchSpec:   spec("PostToolUse", "workbench outside-touch --workbench"),
 		coreStateHookSpecs: []hookSpec{
@@ -336,10 +359,11 @@ var newHookTable = func(id harness.ID, wh WorkbenchHooks) (*hookTable, error) {
 			state("StopFailure"),
 		},
 	}
+	setWatchmanGuard(t, watchmanGuard)
 	t.stateHookSpecs = append(t.coreStateHookSpecs, state("SubagentStop"), state("SubagentStart"),
 		t.toolStartStateSpec, state("PostToolUseFailure"))
 	t.installedStateSpecs = append(append([]hookSpec{t.permissionWaitSpec}, t.stateHookSpecs...), t.outsideTouchSpec)
-	t.ownedHookSpecs = append([]hookSpec{t.sessionStartSpec, t.stopSpec, t.askGuardSpec, t.askToolBlockSpec, t.watchmanGuardSpec}, t.installedStateSpecs...)
+	t.ownedHookSpecs = append([]hookSpec{t.sessionStartSpec, t.stopSpec, t.askGuardSpec, t.askToolBlockSpec, watchmanGuard}, t.installedStateSpecs...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}

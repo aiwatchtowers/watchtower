@@ -100,3 +100,34 @@ func TestWorkbenchHooks_ConcurrentFirstUseBuildsOnce(t *testing.T) {
 		t.Fatal("the rebuilt table differs from the program's")
 	}
 }
+
+// TestWorkbenchHooks_NilRegistrationPanics: a registration with no hooks
+// panics naming the id, and a second registration after it still panics
+// naming both ids.
+func TestWorkbenchHooks_NilRegistrationPanics(t *testing.T) {
+	r := newWorkbenchHookRegistry()
+	if msg := panicText(t, func() { r.use("first-agent", nil) }); !strings.Contains(msg, `"first-agent"`) || !strings.Contains(msg, "no hooks") {
+		t.Fatalf("panic = %q, want the id and the missing hooks named", msg)
+	}
+	msg := panicText(t, func() { r.use("second-agent", fakeWorkbenchHooks{}) })
+	if !strings.Contains(msg, `"first-agent"`) || !strings.Contains(msg, `"second-agent"`) {
+		t.Fatalf("panic = %q, want both ids named", msg)
+	}
+}
+
+// TestWorkbenchHooks_RegistrationAfterBuildPanics: a registration after the
+// table was built — successfully or not — would be ignored by the cached
+// table, so it panics naming the id.
+func TestWorkbenchHooks_RegistrationAfterBuildPanics(t *testing.T) {
+	built := newWorkbenchHookRegistry()
+	built.use(WorkbenchAgent(), workbenchHooks.hooks)
+	built.spec()
+	failed := newWorkbenchHookRegistry()
+	panicText(t, func() { failed.spec() })
+	for name, r := range map[string]*workbenchHookRegistry{"built": built, "failed build": failed} {
+		msg := panicText(t, func() { r.use("late-agent", fakeWorkbenchHooks{}) })
+		if !strings.Contains(msg, `UseWorkbenchHooks("late-agent") after the hook table was built`) {
+			t.Errorf("%s: panic = %q, want the late registration refused", name, msg)
+		}
+	}
+}
