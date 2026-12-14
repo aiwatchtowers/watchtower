@@ -709,9 +709,9 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// (an object or a list as its JSON) clipped to maxResultValueBytes (a longer
-// url is dropped, never cut); nil when none is present or resultJSON is not
-// an object.
+// clipped to maxResultValueBytes (a longer url is dropped, never cut; a
+// goal's previous object is rendered as text first, previousText); nil when
+// none is present or resultJSON is not an object.
 func cardResult(resultJSON string) map[string]string {
 	if resultJSON == "" {
 		return nil
@@ -732,14 +732,16 @@ func cardResult(resultJSON string) map[string]string {
 			v = x.String()
 		case bool:
 			v = strconv.FormatBool(x)
-		case map[string]any, []any:
-			b, err := json.Marshal(x)
-			if err != nil {
+		case map[string]any:
+			if k != "previous" {
 				continue
 			}
-			v = string(b)
+			v = previousText(x) // text, so the clip below never cuts JSON in half
 		default:
 			continue
+		}
+		if k == "previous" && v == "" {
+			continue // nothing was replaced
 		}
 		if k == "url" && len(v) > maxResultValueBytes {
 			continue // a cut link would still open, somewhere else
@@ -750,6 +752,24 @@ func cardResult(resultJSON string) map[string]string {
 		out[k] = ClipBytes(v, maxResultValueBytes)
 	}
 	return out
+}
+
+// previousText is a Watchman goal write's previous object, the goal and its
+// criteria, as one line; ActionSummaryLines.previousText renders the Mac's
+// stored object the same way.
+func previousText(goal map[string]any) string {
+	text, _ := goal["goal"].(string)
+	list, _ := goal["criteria"].([]any)
+	var criteria []string
+	for _, c := range list {
+		if s, ok := c.(string); ok {
+			criteria = append(criteria, s)
+		}
+	}
+	if len(criteria) == 0 {
+		return text
+	}
+	return text + " — done when: " + strings.Join(criteria, "; ")
 }
 
 // ClipBytes is s cut to at most limit bytes on a rune boundary.

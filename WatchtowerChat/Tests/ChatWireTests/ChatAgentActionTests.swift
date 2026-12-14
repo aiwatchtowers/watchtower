@@ -158,4 +158,33 @@ final class ChatAgentActionTests: XCTestCase {
         }
         XCTAssertTrue(ChatAgentAction(id: 2, tool: "create_jira_issue", status: "approved").canRetry)
     }
+
+    // MARK: - What a Watchman write replaced (#2986)
+
+    /// A done `watchman_instruction_set` row shows the instruction it replaced, on the phone (the relay's text) and on
+    /// the Mac (the stored result); a goal write renders its stored object as one line; nothing replaced, no line.
+    func testDoneWatchmanWriteShowsWhatItReplaced() {
+        let args = #"{"scope":"session","ref_id":4,"text":"run the billing tests"}"#
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 1, tool: "watchman_instruction_set", title: "", argsDisplay: args, argsSHA256: "abc",
+            status: "applied", result: ["previous": "keep the tests green"], argsComplete: true
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone),
+                       ["Instruction for session #4:", "run the billing tests", "Was: keep the tests green"])
+
+        let mac = ChatAgentAction(id: 2, tool: "watchman_instruction_set", argsJSON: args, status: "applied",
+                                  resultJSON: #"{"scope":"session","ref_id":4,"previous":"keep the tests green"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: mac).last, "Was: keep the tests green")
+
+        let goal = ChatAgentAction(
+            id: 3, tool: "watchman_goal_set", argsJSON: #"{"target_id":3,"goal":"Ship billing","criteria":["tests pass"]}"#,
+            status: "applied",
+            resultJSON: #"{"target_id":3,"previous":{"goal":"Ship v1","criteria":["tests pass","lint clean"]}}"#
+        )
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: goal).last, "Was: Ship v1 — done when: tests pass; lint clean")
+
+        let first = ChatAgentAction(id: 4, tool: "watchman_instruction_set", argsJSON: args, status: "applied",
+                                    resultJSON: #"{"scope":"session","ref_id":4,"previous":""}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: first), ["Instruction for session #4:", "run the billing tests"])
+    }
 }

@@ -418,7 +418,7 @@ func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text 
 		return 0, errors.New(refusal.Detail)
 	}
 	if err != nil {
-		return 0, err //nolint:wrapcheck // SendFromOwnerChat names the session
+		return 0, err //nolint:wrapcheck // SendFromOwnerChat and SendOwnerLine name the session
 	}
 	wake(deps.WakeMessages)
 	return id, nil

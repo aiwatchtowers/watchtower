@@ -62,6 +62,8 @@ type Deliverer struct {
 	mu        sync.Mutex
 	submitted map[int64]time.Time // session → its last submitted line
 	lastHold  map[int64]string    // message → why it was last held
+
+	beforeClaim func() // test seam: runs right before a row's claim
 }
 
 func (d *Deliverer) init() {
@@ -203,17 +205,17 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		d.noteHold(m.ID, hold)
 		return
 	}
-	// Last before the claim: a goal chat's line goes in only while its
-	// session is still the goal's (taken back, closed, moved to another
-	// goal or deleted since it was queued fails it).
-	if in, err := d.inGoal(ctx, m); err != nil {
-		d.logf("message %d: %v", m.ID, err)
-		return
-	} else if !in {
+	if d.beforeClaim != nil {
+		d.beforeClaim()
+	}
+	// The claim re-checks a goal chat's line against its goal in the same
+	// transaction: taken back, closed, moved to another goal or deleted
+	// since it was queued fails it, nothing typed.
+	claimed, err := d.DB.ClaimSessionMessage(ctx, m.ID)
+	if errors.Is(err, db.ErrSessionLeftGoal) {
 		d.fail(ctx, m, sessionmsg.ReasonLeftGoal, false)
 		return
 	}
-	claimed, err := d.DB.ClaimSessionMessage(ctx, m.ID)
 	if err != nil || !claimed {
 		if err != nil {
 			d.logf("%v", err)
@@ -228,6 +230,9 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 			// The paste's pause: a goal line whose session left the goal
 			// meanwhile stays typed, never submitted.
 			if in, err := d.inGoal(ctx, m); err != nil || !in {
+				if err != nil { // fail-closed: typed, not submitted
+					d.logf("message %d: re-checking its goal at the paste: %v", m.ID, err)
+				}
 				fresh = false
 			}
 			return handlers.CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog}

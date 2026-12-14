@@ -3,6 +3,9 @@ package delivery
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,17 +115,71 @@ func TestGoalLine_MovedToAnotherGoalFails(t *testing.T) {
 	assert.Empty(t, g.port.deliveries())
 }
 
+// TestGoalLine_TakenBackBeforeTheClaimFails: a take-back that commits after
+// the deliverer's earlier reads and right before the claim still fails the
+// line: the claim reads the goal scope in its own transaction.
+func TestGoalLine_TakenBackBeforeTheClaimFails(t *testing.T) {
+	for name, send := range map[string]func(g goalWorld) (int64, string, error){
+		"agent_line": func(g goalWorld) (int64, string, error) {
+			return sessionmsg.SendOwnerLine(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests",
+				sessionmsg.Goal{TargetID: g.goal, Armed: true})
+		},
+		"message_session": func(g goalWorld) (int64, string, error) {
+			return sessionmsg.SendFromOwnerChat(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests",
+				sessionmsg.Goal{TargetID: g.goal})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGoalWorld(t)
+			id, _, err := send(g)
+			require.NoError(t, err)
+			g.del.beforeClaim = func() {
+				if name == "agent_line" {
+					g.takeBack(t)
+				} else {
+					g.moveTo(t, g.other)
+				}
+			}
+			g.del.Tick(t.Context())
+			assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonLeftGoal}, g.row(t, id))
+			assert.Empty(t, g.port.deliveries(), "nothing typed")
+		})
+	}
+}
+
 // TestGoalLine_TakenBackDuringPasteNotSubmitted: a take-back between the
-// claim and the paste's check leaves the text typed but never submitted.
+// claim and the paste's check leaves the text typed but never submitted, and
+// the row settles as typed_not_submitted.
 func TestGoalLine_TakenBackDuringPasteNotSubmitted(t *testing.T) {
 	g := newGoalWorld(t)
-	_, _, err := sessionmsg.SendOwnerLine(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests",
+	id, _, err := sessionmsg.SendOwnerLine(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests",
 		sessionmsg.Goal{TargetID: g.goal, Armed: true})
 	require.NoError(t, err)
+	g.port.hostRule = true
 	g.port.onPaste = func() { g.takeBack(t) }
 	g.del.Tick(t.Context())
 	require.Len(t, g.port.checks, 1)
 	assert.False(t, g.port.checks[0].Fresh, "the Return is not pressed for a session no longer the goal's")
+	assert.Equal(t, row{state: "delivered", reason: db.SessionMessageTypedNotSubmitted}, g.row(t, id))
+}
+
+// TestGoalLine_PasteCheckReadFailsClosed: a goal lookup that fails at the
+// paste leaves the text typed, not submitted, and is logged.
+func TestGoalLine_PasteCheckReadFailsClosed(t *testing.T) {
+	g := newGoalWorld(t)
+	id, _, err := sessionmsg.SendOwnerLine(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests",
+		sessionmsg.Goal{TargetID: g.goal, Armed: true})
+	require.NoError(t, err)
+	var logged []string
+	g.del.Log = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	g.port.hostRule = true
+	g.port.onPaste = func() { require.NoError(t, g.d.Close()) }
+	g.del.Tick(t.Context())
+	require.Len(t, g.port.checks, 1)
+	assert.False(t, g.port.checks[0].Fresh)
+	assert.True(t, slices.ContainsFunc(logged, func(l string) bool {
+		return strings.Contains(l, fmt.Sprintf("message %d: re-checking its goal at the paste", id))
+	}), "logged: %q", logged)
 }
 
 // TestGoalLine_ConsoleRowUnchecked: a console row (no goal) is typed to a

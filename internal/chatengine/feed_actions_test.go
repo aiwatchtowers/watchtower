@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 	"github.com/stretchr/testify/assert"
@@ -161,10 +162,31 @@ func TestChatengine_FeedActionCarriesTheRuleOutcome(t *testing.T) {
 
 // TestChatengine_FeedActionCarriesWhatWasReplaced: a Watchman goal chat
 // write's card on the phone shows what it overwrote (#2986) — the
-// instruction as text, the goal and its criteria as their JSON.
+// instruction as is, the goal and its criteria as one line; nothing when
+// nothing was replaced.
 func TestChatengine_FeedActionCarriesWhatWasReplaced(t *testing.T) {
 	a := feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"keep the tests green"}`, `{}`)
 	assert.Equal(t, map[string]string{"previous": "keep the tests green"}, a.Result)
-	a = feedActionOf(t, 1, "", `{"target_id":3,"revision":2,"previous":{"goal":"Ship billing","criteria":["tests pass"]}}`, `{}`)
-	assert.Equal(t, map[string]string{"target_id": "3", "previous": `{"criteria":["tests pass"],"goal":"Ship billing"}`}, a.Result)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"revision":2,"previous":{"goal":"Ship billing","criteria":["tests pass","lint clean"]}}`, `{}`)
+	assert.Equal(t, map[string]string{"target_id": "3", "previous": "Ship billing — done when: tests pass; lint clean"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"target_id":3,"revision":1,"previous":{"goal":"","criteria":[]}}`, `{}`)
+	assert.Equal(t, map[string]string{"target_id": "3"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"scope":"target","ref_id":3,"previous":""}`, `{}`)
+	assert.Nil(t, a.Result)
+}
+
+// TestChatengine_FeedActionClipsALongPrevious: a long previous is clipped as
+// text at maxResultValueBytes on a rune boundary; a goal object is rendered
+// to text before the clip, so no half of its JSON reaches the card.
+func TestChatengine_FeedActionClipsALongPrevious(t *testing.T) {
+	long := strings.Repeat("é", maxResultValueBytes) // 2 bytes a rune
+	a := feedActionOf(t, 1, "", `{"scope":"session","ref_id":4,"previous":"`+long+`"}`, `{}`)
+	assert.Equal(t, long[:maxResultValueBytes], a.Result["previous"])
+	assert.True(t, utf8.ValidString(a.Result["previous"]))
+	a = feedActionOf(t, 1, "", `{"target_id":3,"previous":{"goal":"`+long+`","criteria":["tests pass"]}}`, `{}`)
+	got := a.Result["previous"]
+	assert.Len(t, got, maxResultValueBytes)
+	assert.True(t, utf8.ValidString(got))
+	assert.NotContains(t, got, `{`, "text, not cut JSON")
+	assert.True(t, strings.HasPrefix(got, "éé"))
 }

@@ -18,7 +18,7 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
     public let external: Bool
     /// The row's error; "" when none.
     public let error: String
-    /// The result keys the card shows (`url`, `label`, `key`, `target_id`, `board_name`, `version`, `warning`), each
+    /// The result keys the card shows (`url`, `label`, `key`, `target_id`, `board_name`, `version`, `warning`, `rule`, `rule_error`, `previous`), each
     /// value at most 512 bytes; empty when none.
     public let result: [String: String]
     /// The turn that proposed the action; "" when unknown.

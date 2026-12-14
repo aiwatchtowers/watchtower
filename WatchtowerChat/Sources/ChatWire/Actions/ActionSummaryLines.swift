@@ -150,23 +150,44 @@ public enum ActionSummaryLines {
     }
 
     /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
-    /// the line with its session. Go's `inboxfeed.watchmanLines` is its twin. Nil for any other tool.
+    /// the line with its session; a done write adds what it replaced ("Was: …"). Go's `inboxfeed.watchmanLines` is the
+    /// proposal's twin. Nil for any other tool.
     private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
         guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
         let args = action.args
         func value(_ key: String) -> String { ChatAgentAction.stringValue(args[key]) ?? "?" }
+        var lines: [String]
         switch action.tool {
         case "watchman_goal_set":
             let criteria = (args["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
-            return ["Goal: \(value("goal"))", "Done when:"] + criteria.map { "• \($0)" }
+            lines = ["Goal: \(value("goal"))", "Done when:"] + criteria.map { "• \($0)" }
         case "watchman_instruction_set":
             let place = "\(value("scope")) #\(value("ref_id"))"
-            guard let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty else {
-                return ["Remove the instruction for \(place)"]
+            if let text = ChatAgentAction.stringValue(args["text"]), !text.isEmpty {
+                lines = ["Instruction for \(place):", text]
+            } else {
+                lines = ["Remove the instruction for \(place)"]
             }
-            return ["Instruction for \(place):", text]
         case "watchman_agent_line":
             return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
+        default:
+            return nil
+        }
+        if let was = previousText(action.result["previous"]), !was.isEmpty { lines.append("Was: \(was)") }
+        return lines
+    }
+
+    /// A Watchman write's `previous` as one line: the relay's text as is (Go's `chatengine.previousText` rendered
+    /// it), or the Mac's stored object, a goal with its criteria, rendered the same way.
+    static func previousText(_ value: Any?) -> String? {
+        switch value {
+        case let text as String:
+            return text
+        case let goal as [String: Any]:
+            let text = ChatAgentAction.stringValue(goal["goal"]) ?? ""
+            let criteria = (goal["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
+            if criteria.isEmpty { return text }
+            return text + " — done when: " + criteria.joined(separator: "; ")
         default:
             return nil
         }

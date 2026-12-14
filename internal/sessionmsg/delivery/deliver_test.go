@@ -38,6 +38,9 @@ type fakePort struct {
 	onPaste  func() // before Check: what happens while the text is pasted
 
 	checks []handlers.CheckAnswer
+	// hostRule answers as session-host's afterPause does: a Check that is
+	// not Fresh leaves the text typed (TypedCheckFailed).
+	hostRule bool
 
 	delivered   []handlers.DeliverRequest
 	liveCalls   []int64
@@ -83,11 +86,13 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	if p.onPaste != nil {
 		p.onPaste()
 	}
+	stale := false
 	if r.Check != nil {
 		a := r.Check(ctx)
 		p.mu.Lock()
 		p.checks = append(p.checks, a)
 		p.mu.Unlock()
+		stale = !a.Fresh
 	}
 	if p.onDel != nil {
 		p.onDel()
@@ -95,6 +100,9 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.delivered = append(p.delivered, r)
+	if p.hostRule && stale {
+		return handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedCheckFailed}, nil
+	}
 	if len(p.outcomes) == 0 {
 		return handlers.DeliverResult{Outcome: handlers.DeliverSubmitted}, nil
 	}
