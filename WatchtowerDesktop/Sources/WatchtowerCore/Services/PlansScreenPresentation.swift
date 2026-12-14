@@ -69,7 +69,10 @@ package struct PlansScreenPresentation: Sendable {
         return "Your plan limits are up to date"
     }
     package var statusDetail: String {
-        if !enabled { return "Turn on plan limits in Features to refresh both subscriptions." }
+        if !enabled {
+            let which = providers.count == 2 ? "both" : "your"
+            return "Turn on plan limits in Features to refresh \(which) subscriptions."
+        }
         if isLoading {
             return "Reading subscription allowances from \(Self.listed(providers.map(\.id.title), "and"))."
         }
@@ -99,9 +102,11 @@ package struct PlansScreenPresentation: Sendable {
         return available.first
     }
 
-    /// "A and B", "A, B and C": the providers' names in a sentence.
+    /// "A and B", "A, B and C": the providers' names in a sentence; "your
+    /// providers" when the registry has none.
     private static func listed(_ names: [String], _ conjunction: String) -> String {
-        guard let last = names.last, names.count > 1 else { return names.joined() }
+        guard let last = names.last else { return "your providers" }
+        guard names.count > 1 else { return last }
         return names.dropLast().joined(separator: ", ") + " \(conjunction) " + last
     }
 

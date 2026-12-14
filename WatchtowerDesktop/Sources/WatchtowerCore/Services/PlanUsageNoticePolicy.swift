@@ -15,7 +15,9 @@ package struct PlanUsageNotice: Equatable, Sendable {
 package enum PlanUsageNoticePolicy {
     /// `@AppStorage` key of the Settings toggle; absent = on.
     package static let enabledKey = "planUsage.notifications"
-    /// `[String]` of `"<kind>|<limit_key>|<resets_at ISO>"`.
+    /// `[String]` of `"<kind>|<limit_key>|<resets_at ISO>"` (PLANUSAGE-03).
+    /// The key names no provider: v1 supports one notifying row only (the
+    /// registry's Claude row); a second one would share its keys.
     package static let sentKey = "planUsage.sentNotices"
 
     private static let projectedKeys: Set<String> = ["session", "weekly_all"]

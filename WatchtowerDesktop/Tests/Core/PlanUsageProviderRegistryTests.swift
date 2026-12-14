@@ -58,4 +58,27 @@ final class PlanUsageProviderRegistryTests: XCTestCase {
         let screen = PlansScreenPresentation(statuses: [:], refreshing: Set(PlanUsageProvider.allCases), now: now)
         XCTAssertEqual(screen.providers.map(\.id), PlanUsageProvider.allCases)
     }
+
+    /// The screen's copy names no count it cannot know: "both" only for two
+    /// plan rows, and a registry without one reads "your providers".
+    @MainActor
+    func testTheScreenCopyFollowsTheNumberOfPlanRows() {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        func registry(planRows: Int) -> AgentRegistry.Snapshot {
+            var snapshot = AgentRegistry.bundled
+            var kept = 0
+            for index in snapshot.rows.indices where snapshot.rows[index].planUsage.hasUsage {
+                kept += 1
+                if kept > planRows { snapshot.rows[index].planUsage.hasUsage = false }
+            }
+            return snapshot
+        }
+        AgentRegistry.shared.replace(registry(planRows: 1))
+        XCTAssertEqual(PlansScreenPresentation(statuses: [:], now: Date(), enabled: false).statusDetail,
+                       "Turn on plan limits in Features to refresh your subscriptions.")
+        AgentRegistry.shared.replace(registry(planRows: 0))
+        XCTAssertEqual(PlansScreenPresentation(statuses: [:], now: Date()).statusDetail,
+                       "Sign in to your providers, then refresh to load your subscription limits.")
+    }
 }
