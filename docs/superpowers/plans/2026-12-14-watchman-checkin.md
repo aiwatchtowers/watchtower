@@ -26,13 +26,17 @@
 
 ## Review Focus
 
-1. **A goal handed back after being taken back.** It can keep a stale `checkin_due_at` in the past, so a report fires seconds after the re-handover. Expected: the first report comes one interval after the handover. The claim clears `checkin_due_at` for goals it finds disarmed, and the NULL schedule rule then gives `now + interval` (Task 1, `TestClaimWatchmanCheckins_RearmStartsFresh`).
+1. **A goal handed back after being taken back**, even within one 60 s pass. Expected: the first report comes one interval after the new handover, never on the old due time. Task 1 keys the schedule to the handover itself. A new column, `checkin_armed_at`, holds the start of the armed period the due time belongs to: the earliest `armed_at` among the arming rows that make the goal armed. When the claim reads a different value, it sets `checkin_due_at = now + interval`, stores the new value and resets the failures (`TestClaimWatchmanCheckins_RearmStartsFresh`, `_RearmWithinOnePassStartsFresh`). It works for every arming writer (`UpsertWatchmanArming`, `armWatchman`, `ArmWatchmanSetTx`) without touching them. Arming rows also come and go for single sessions, so a reset at write time would shift the due on every newly armed session; this rule moves it only when a new armed period starts.
 2. **An interval changed from 6h to 1h mid-wait.** Expected: the stored due time stands, and the new interval applies from the next finish. The owner does not wait more than one old interval (Task 1, `TestClaimWatchmanCheckins_IntervalChangeAppliesAfterNextFinish`).
 3. **A model reply with two `owner-ask` fences, or one inside other text.** Expected: only the last fence counts, and the others stay as text (Task 4, `TestParseOwnerAsk_LastFenceOnly`).
 4. **The goal chat deleted while a slot is in flight.** This happens when the goal is reached and its chats are deleted. Expected: the run fails cleanly, and the next claim skips the goal because it is reached. No retry storm (Task 4, `TestRunCheckin_ConversationGoneIsFailure`).
 5. **A phone feed page that starts right after a hidden trigger row.** Expected: the reply still renders, and the paging cursors stay unchanged (Task 6, `TestReadTuneFeed_DropsCheckinTrigger` asserts the cursor too).
 
 ---
+
+## Board
+
+Each task has a sub-target under #3048: Task N maps to #3060+N (#3061–#3069). The controller moves it to `in_progress` (with the lane branch) at dispatch, to `in_review` when the task review starts, and to `done` after the review passes, with one done comment. A task sent back returns to `in_progress`. #3048 itself follows its children.
 
 ## Dependencies and lanes
 
@@ -60,7 +64,8 @@
 - Produces:
   - `type WatchmanCheckinClaim struct { TargetID, WorkbenchID int64; Slot time.Time; Interval time.Duration; Failures int }`
   - `func (db *DB) ClaimWatchmanCheckins(ctx context.Context, now time.Time) ([]WatchmanCheckinClaim, error)`
-  - `func (db *DB) FinishWatchmanCheckin(ctx context.Context, targetID int64, slot, replyAt time.Time) error`
+  - `func (db *DB) FinishWatchmanCheckin(ctx context.Context, targetID int64, slot, replyAt time.Time, replyID int64) error`: sets `checkin_reply_id`
+  - `func (db *DB) DropWatchmanCheckin(ctx context.Context, targetID int64, slot time.Time) error`: the goal was reached or taken back while the slot was in flight; slot NULL, failures 0, due untouched (the claim skips the goal anyway)
   - `func (db *DB) DeferWatchmanCheckin(ctx context.Context, targetID int64, slot, now time.Time) error`: busy, due = now+5m, failures untouched
   - `func (db *DB) FailWatchmanCheckin(ctx context.Context, targetID int64, slot, now time.Time) (skipped bool, err error)`
   - `func SetWatchmanCheckinAskTx(tx *sql.Tx, targetID, askID int64) error`
@@ -68,13 +73,15 @@
   - `const WatchmanCheckinLease = 15 * time.Minute`, `WatchmanCheckinBusyBackoff = 5 * time.Minute`, `WatchmanCheckinMaxFailures = 3`
   - Every write is guarded `WHERE target_id = ? AND checkin_slot = ?`, so a stale writer changes nothing.
 
-- [ ] **Step 1: Write the migration.** Follow the `add-migration` skill. Use plain `ALTER TABLE watchman_goals ADD COLUMN` for `checkin_due_at TEXT`, `checkin_slot TEXT`, `checkin_failures INTEGER NOT NULL DEFAULT 0`, `checkin_at TEXT` and `checkin_ask_id INTEGER`. Write a Down migration. Mirror the columns into `schema.sql` with one comment each, worded as in spec §1.
+- [ ] **Step 1: Write the migration.** Follow the `add-migration` skill. Use plain `ALTER TABLE watchman_goals ADD COLUMN` for `checkin_due_at TEXT`, `checkin_slot TEXT`, `checkin_failures INTEGER NOT NULL DEFAULT 0`, `checkin_at TEXT`, `checkin_ask_id INTEGER`, `checkin_reply_id INTEGER` (the slot's reply, which the push reads) and `checkin_armed_at TEXT` (the armed period the due time belongs to; Review Focus 1). Write a Down migration. Mirror the columns into `schema.sql` with one comment each, worded as in spec §1.
 - [ ] **Step 2: Add the settings key.** Add `"checkin_every": {"off","6h","4h","3h","2h","1h"}` to `WatchmanProjectSettingKeys` and `"checkin_every": "2h"` to `watchmanProjectSettingDefault`.
 - [ ] **Step 3: Write the failing tests** in `watchman_checkin_test.go`. Use a temp DB, an armed goal (the fixtures `watchman_judge_test.go` uses) and an explicit `now`:
   - `TestClaimWatchmanCheckins_SchedulesNullDue`: a NULL due becomes `now+2h`, and nothing is claimed. At `now+2h` the goal is claimed with `Slot == now+2h`, and its due becomes `now+2h+15m`.
   - `TestClaimWatchmanCheckins_TwoClaimersOneWins`: two handles on one file claim at the same `now`. Exactly one gets the slot.
   - `TestClaimWatchmanCheckins_SkipsReachedAndDisarmed`: neither goal is claimed, and the disarmed goal's due becomes NULL.
-  - `TestClaimWatchmanCheckins_RearmStartsFresh`: disarm, then re-arm with an old due. The next pass schedules `now+interval`.
+  - `TestClaimWatchmanCheckins_RearmStartsFresh`: disarm, a pass, re-arm with an old due. The next pass schedules `now+interval`.
+  - `TestClaimWatchmanCheckins_RearmWithinOnePassStartsFresh`: disarm and re-arm with no pass between, with the old due in the past. The next pass claims nothing and schedules `now+interval`.
+  - `TestClaimWatchmanCheckins_NewSessionArmKeepsDue`: arming one more session of an armed goal leaves the due as it was.
   - `TestClaimWatchmanCheckins_OffNeverClaims`
   - `TestClaimWatchmanCheckins_AfterPauseOneSlot`: the due is 10h in the past, and one claim returns one slot.
   - `TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce`: an answered `checkin_ask_id` sets `due=now` and `ask_id=NULL`. The second pass claims nothing extra.
@@ -88,7 +95,7 @@
 - [ ] **Step 5: Implement `internal/db/watchman_checkin.go`.**
   - The claim is one write transaction.
   - First it reads candidate goals (unreached rows of `watchman_goals` joined to their target's workbench).
-  - Per goal it checks `WatchmanGoalArmed` (not armed → `checkin_due_at = NULL`, skip) and `WatchmanEffectiveSettings(workbench)["checkin_every"]` (off → skip).
+  - Per goal it reads the armed period: the earliest `armed_at` of `WatchmanGoalArming`'s rows, or of the armed ancestor's row (not armed → skip). A value different from `checkin_armed_at` → `due = now+interval`, store it, failures 0. It also checks `WatchmanEffectiveSettings(workbench)["checkin_every"]` (off → skip).
   - Then step 0 (NULL → `now+interval`; answered ask with no slot → `due=now, ask_id=NULL`).
   - Then the compare-and-set `UPDATE … SET checkin_slot = COALESCE(checkin_slot, checkin_due_at), checkin_due_at = ?lease WHERE target_id = ? AND checkin_due_at = ?read`. Count the row as claimed only when `RowsAffected == 1`.
   - Answered means `owner_asks.status` is answered or delivered, with an answered time after `checkin_at`. Use the same status constants the asks package uses.
@@ -168,15 +175,18 @@
 - [ ] **Step 1: Write the failing tests.** Use a fake spawner that writes rows the way compose would.
   - `TestRunCheckin_TriggerWithoutReplyRetries`: a trigger row exists without a done reply. The spawn is called once and no second trigger is written.
   - `TestRunCheckin_DoneReplyFinishesWithoutTurn`: the spawner is never called, and the outcome is done.
+  - `TestRunCheckin_DoneReplyWithFenceFilesAsk`: a crash after the reply and before the ask leaves a done reply that still holds the fence. The rerun spawns nothing, files the ask once and strips the fence. A third run files nothing more, because the fence is gone.
+  - `TestRunCheckin_GoalReachedBeforeSpawnDrops`: the goal is reached (its chats deleted) after the claim. No chat is created and nothing is spawned. The outcome is `CheckinGone`, and the slot is dropped.
   - `TestRunCheckin_BusyIsBusy`: stderr/event `conversation_busy` gives `OutcomeBusy`.
-  - `TestRunCheckin_ConversationGoneIsFailure`
+  - `TestRunCheckin_ConversationGoneIsFailure`: the chat is deleted during the turn (compose answers `ErrConversationGone`), so the outcome is failed. The next claim skips the reached goal.
   - `TestRunCheckin_FilesOwnerAsk`: one ask with kind question, origin agent, target = goal and no session. `checkin_ask_id` is set and the reply text has no fence.
   - `TestRunCheckin_FilesOwnerAsk_OpenAskKeepsQuestionAsText`, `_CapKeepsQuestionAsText` (`db.ErrTooManyOpenAsks`), `_MalformedLeftAsIs`
   - `TestParseOwnerAsk_LastFenceOnly`
   - `TestRunCheckin_SpawnSetsBackgroundOrigin`: the env has `WATCHTOWER_AI_ORIGIN=background`, and the argv has `--purpose watchman.checkin` and `--turn-origin watchman`.
 - [ ] **Step 2:** `go test ./cmd -run 'RunCheckin|ParseOwnerAsk'` → FAIL.
 - [ ] **Step 3: Implement.**
-  - **Before the spawn**, find the trigger row by key and its done reply by `turn_id`, then create the goal chat if it is missing (the helper the Mac uses).
+  - **Before the spawn**, run one write transaction. It checks that the goal is still armed and not reached (else `CheckinGone`), and only then creates the goal chat if it is missing (the helper the Mac uses). Because it is one `BEGIN IMMEDIATE` transaction, goal-reached's chat delete runs entirely before or entirely after it, so a deleted chat is never re-created for a reached goal. Then find the trigger row by key and its done reply by `turn_id`.
+  - **A done reply** (fresh or found on a rerun) always goes through `fileCheckinAsk`. The ask insert, `checkin_ask_id` and the text rewrite are one transaction, so a rerun after a crash files the ask exactly once.
   - **Spawn argv:** the argv per spec §3.
   - **Map the result:** `conversation_busy` → busy, non-zero exit or error status → failed, done → `fileCheckinAsk` → done.
   - **`fileCheckinAsk`:** one write transaction holding the ask insert (the `fileAutomationAsk` shape with `asks.Validate`), `SetWatchmanCheckinAskTx` and the reply text `UPDATE`. In the open-ask and cap cases it only does the text `UPDATE` with the fallback line.
@@ -193,8 +203,9 @@
 **Interfaces:**
 - Consumes: Task 1.
 - Produces:
-  - `type CheckinOutcome int` with `CheckinDone`, `CheckinBusy` and `CheckinFailed`
-  - `type CheckinDeps struct { Run func(ctx context.Context, c db.WatchmanCheckinClaim) (CheckinOutcome, time.Time /*replyAt*/, error); Now func() time.Time }`
+  - `type CheckinOutcome int` with `CheckinDone`, `CheckinBusy`, `CheckinFailed` and `CheckinGone`
+  - `type CheckinResult struct { Outcome CheckinOutcome; ReplyAt time.Time; ReplyID int64 }`
+  - `type CheckinDeps struct { Run func(ctx context.Context, c db.WatchmanCheckinClaim) (CheckinResult, error); Now func() time.Time }`
   - `func (d *Daemon) SetWatchmanCheckin(deps CheckinDeps)`
   - `func (d *Daemon) startWatchmanCheckin(ctx context.Context) (stop func())`
 
@@ -203,7 +214,7 @@
   - `TestWatchmanCheckin_StopWaits`
   - `TestWatchmanCheckin_PausedNoClaim`: with consent not allowed, nothing is claimed and the due time is untouched.
   - `TestWatchmanCheckin_ReadsConsentDuringThePass`
-  - `TestWatchmanCheckin_OutcomesMapToDB`: done → Finish, busy → Defer, failed → Fail.
+  - `TestWatchmanCheckin_OutcomesMapToDB`: done → Finish (with the reply id), busy → Defer, failed → Fail, gone → Drop.
   - `TestWatchmanCheckin_Wired`: without deps the loop does not start.
 - [ ] **Step 2:** `go test ./internal/daemon -run WatchmanCheckin` → FAIL.
 - [ ] **Step 3: Implement** the loop on the judge's shape: a 60 s ticker; `aiconsent.WithAdmitted(ctx, "phase:watchman-checkin")`; `d.routingJob`; claims run one at a time.
@@ -221,11 +232,11 @@
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestReadTuneFeed_DropsCheckinTrigger`: the path has no user row with that key; the reply is present; the page cursors equal those of the same feed without the filter.
-  - `TestWorkAlert_CheckinPushesOnce`: a fresh `checkin_at` gives one candidate with key `checkin-<goal>-<ms>` and body = the first line of the reply. Two reads give the same key, and an old `checkin_at` (past `WorkAlertLifetime`) gives none.
+  - `TestWorkAlert_CheckinPushesOnce`: a fresh `checkin_at` gives one candidate with key `checkin-<goal>-<ms>` (ms of `checkin_at`), event `eventSessionStopped`, the goal's session id (as `goalCandidates`), and body = the first non-empty line of the `checkin_reply_id` message, cut to the alert body limit. Two reads give the same key, and an old `checkin_at` (past `WorkAlertLifetime`) gives none.
 - [ ] **Step 2:** `go test ./internal/chatengine ./internal/hub/slices/sources -run 'DropsCheckinTrigger|CheckinPushesOnce'` → FAIL.
 - [ ] **Step 3: Implement.**
   - **Feed:** filter on output in the path builder (after #3014 task 6 it reads `ChatPathTx`; before it, the linear window). The rule is `role = 'user' AND client_key LIKE 'watchman:checkin:%'`.
-  - **Push:** `checkinGoals(ctx, tx, names, shown, now)` mirrors `reachedGoals`. Read the reply text by the trigger key of the last slot (`checkin_at`'s turn).
+  - **Push:** `checkinGoals(ctx, tx, names, shown, now)` mirrors `reachedGoals`. The text comes from `chat_messages` by `watchman_goals.checkin_reply_id`; a missing row (chat deleted) means no alert. Like "Goal reached", it travels as a session stop with the goal's session id. The phone's event list is closed, so a tap opens the goal's session, as the reached alert does. A dedicated event that opens the goal chat is out of scope: it would change the closed event list on both ends.
 - [ ] **Step 4:** Run `go test ./internal/chatengine ./internal/hub/...`, then `make lint-diff` → PASS.
 - [ ] **Step 5: Commit** `feat(watchman): hide check-in trigger on the phone, push the report (#3048)`.
 
