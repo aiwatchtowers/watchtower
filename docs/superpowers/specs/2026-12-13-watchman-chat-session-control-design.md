@@ -121,4 +121,4 @@ sub-sessions).
 
 ## Decisions
 
-(Filled from the owner's answers to this design's ask.)
+See `## Decisions` in `2026-12-13-watchman-chat-session-control.md` (the one copy; the owner's later answer is ask #2543, decision #141).

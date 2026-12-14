@@ -1227,16 +1227,18 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   `watchman_chat_start` opens it (`conflict` / `stale` when the shown goal is another target's by now,
   `TestHubWatchmanChat_StartsTheShownGoalsChat`); the record's `progress` is that goal's too; from there it is
   the Tune path: `tune_turn`, `tune_cancel`, `tune_feed_request` and the `tune_feed` record. Its child runs
-  `--compose watchman_goal --tools chat --surface watchman` bound to the target, so it has the surface's three tools and
-  nothing else, and no `--purpose` (`composedChats` in `tune_runner.go`, `TestTuneRunner_WatchmanTurnArgv`,
+  `--compose watchman_goal --tools chat --surface watchman` bound to the target, so it has the surface's ten tools (three cards and the session tools, `watchman.md` "Goal chat session control") and
+  nothing else, always `--turn-origin phone` with the device's grants, and no `--purpose` (`composedChats` in `tune_runner.go`, `TestTuneRunner_WatchmanTurnArgv`,
   `TestTuneRunner_WatchmanTurnMountsItsSurface`). A resend with the
   same `client_key` is the same turn, after a hub restart too (`TestHubWatchmanChat_RetrySameClientKeyOneTurn`).
-- **The chat's cards.** `tune_feed` lists the conversation's proposals, and the card itself is the Inbox's
-  (`a<action id>`). The phone answers it with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant,
-  the digest of the args the owner saw, and for `watchman_agent_line` the daemon that can type it. While its Watchman
-  worker does not run, the approve is refused with that sentence and the card stays
-  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatApproveNeedsItsOwnDigest`,
-  `TestInboxAct_WatchmanLineNeedsDelivery`).
+- **The chat's cards.** The three cards and the session tools run in the turn with no card (ask #2543); `tune_feed` lists the
+  conversation's actions, and a card exists only for an owner's `ask` trust row. That card is the Inbox's (`a<action id>`),
+  answered with `inbox_act`'s approval, the Inbox's own path: the `permissions` grant and the digest of the args the owner saw
+  (`TestInboxAct_WatchmanChatRowNeedsPermissions`, `_WatchmanChatCardRunsOnce`, `_WatchmanChatApproveNeedsItsOwnDigest`).
+  A done row carries `surface` and, for the six session tools, a fixed result `line`.
+- **`session_closed` (control op, `hub.OpSessionClosed`).** The goal chat's `close_session` runs in the CLI's child, which tells
+  the hub which session it dropped (`WorkbenchID`, `SessionID`). The hub writes nothing: it relays `EventSessionClosed` to the
+  Desktop only after its own database confirms the row is gone; a row still there is refused (`ErrClassBadRequest`), and no database or a failed read is `ErrClassFailed`, so the Desktop never drops a live row.
 - **Grants** are read when the action is applied, not when it was sent, and again right before the write, after the
   slow preparation (the learning estimate, the worktree lookups): a grant taken away, or a phone unlinked or linked
   anew, in between refuses it `not_permitted` and nothing is written (`TestHubWatchmanHandOver_NoGrantNotPermitted`,

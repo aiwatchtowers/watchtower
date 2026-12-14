@@ -8,7 +8,17 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. It acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …").
+
+### What the chat does to the goal's sessions
+It sees the goal's sessions, including their sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal. A line to an agent is typed in the session's prompt when the session can take one, and it is not submitted if you take the session back first. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+
+**Close** keeps unmerged work: it stops the session and cleans up, but a branch or worktree with unmerged work stays, with the reason in the answer. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
+
+On the iPhone the chat needs the phone's grants: closing a session or sending the agent a line needs the typing grant, changing the goal or the instruction needs permissions. Without the grant that step is refused.
+
+### Decisions in the chat
+Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
 
 ### The side panel
 - **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.
