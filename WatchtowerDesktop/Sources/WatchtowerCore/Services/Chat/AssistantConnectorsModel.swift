@@ -1,19 +1,22 @@
 import Foundation
 
-/// Settings → Profile → claude.ai tools (#737, spec D2): the account's
-/// connectors as the main chat's last session listed them, and the owner's
-/// switches. Owned by `AppState`, so a write in flight survives closing
-/// Settings. Switches are written through the CLI (`watchtower config set`,
-/// the single writer of `ai.claude_ai.*`); a session reads them when it
-/// starts, so a successful write calls `onSwitched` (the chat pool's
-/// `retireIdleSessions`) and the next turn starts a session with the new
-/// set. Embedded chats never get these tools (v1, decision Q2).
+/// Settings → Profile → assistant connectors (#737, spec D2): the account's
+/// connectors as the main chat's last session listed them (`watchtower chat
+/// connectors --json`), and the owner's switches. Owned by `AppState`, so a
+/// write in flight survives closing Settings. Switches are written through
+/// the CLI (`watchtower config set`, the single writer of the row's
+/// `configKey`); a session reads them when it starts, so a successful write
+/// calls `onSwitched` (the chat pool's `retireIdleSessions`) and the next
+/// turn starts a session with the new set. Embedded chats never get these
+/// tools (v1, decision Q2).
 @MainActor
 @Observable
-package final class ClaudeAIConnectorsModel {
+package final class AssistantConnectorsModel {
+    /// The section's text and the switches' keys (the registry row's).
+    package let copy: AssistantConnectorsCopy
     /// The last list read; nil when there is none yet or it could not be read.
-    package private(set) var file: ClaudeAIConnectorsFile?
-    package private(set) var switches = ClaudeAIConnectorSwitches()
+    package private(set) var file: AssistantConnectorsList?
+    package private(set) var switches: AssistantConnectorSwitches
     package private(set) var isWriting = false
     /// Why the list or the switches could not be read; reset by each read.
     package private(set) var readError: String?
@@ -26,26 +29,37 @@ package final class ClaudeAIConnectorsModel {
 
     /// `config set` is quick; a CLI that hangs becomes a shown error.
     package static let writeTimeout: TimeInterval = 30
+    /// `chat connectors` reads one small file.
+    package static let readTimeout: TimeInterval = 10
 
-    @ObservationIgnored private let filePath: () -> String?
+    @ObservationIgnored private let dbPath: () -> String?
     @ObservationIgnored private let configPath: String
     @ObservationIgnored private let cliRunner: CLIRunnerProtocol?
     /// Writes run one after another, each from the state the previous one left.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
 
-    /// `filePath` is resolved on every read: the active workspace (and so the
-    /// database's directory) can change while the app runs.
+    /// `dbPath` is resolved on every read: the active workspace (and so the
+    /// database) can change while the app runs; nil leaves the choice to the
+    /// CLI's own workspace default.
     package init(
-        filePath: @escaping () -> String?,
+        copy: AssistantConnectorsCopy,
+        dbPath: @escaping () -> String?,
         configPath: String = Constants.configPath,
         cliRunner: CLIRunnerProtocol? = nil
     ) {
-        self.filePath = filePath
+        self.copy = copy
+        self.switches = AssistantConnectorSwitches(serverPrefix: copy.serverPrefix)
+        self.dbPath = dbPath
         self.configPath = configPath
         self.cliRunner = cliRunner
     }
 
-    package var servers: [ClaudeAIConnectorsFile.Server] { file?.servers ?? [] }
+    package var servers: [AssistantConnectorsList.Server] { file?.servers ?? [] }
+
+    /// The `watchtower` arguments that print the list.
+    package func listArgs() -> [String] {
+        ["chat", "connectors", "--json"] + (dbPath().map { ["--db-path", $0] } ?? [])
+    }
 
     /// Whether the owner's own switch for this connector is on.
     package func isEnabled(_ name: String) -> Bool { !switches.isDisabled(name) }
@@ -55,17 +69,18 @@ package final class ClaudeAIConnectorsModel {
 
     /// Re-reads the list and the switches. A failed read keeps what was shown
     /// and reports it.
-    package func reload() {
+    package func reload() async {
         var errors: [String] = []
         do {
-            file = try filePath().flatMap { try ClaudeAIConnectorsFile.read(at: $0) }
+            guard let runner = cliRunner ?? ProcessCLIRunner.makeDefault() else { throw CLIRunnerError.binaryNotFound }
+            file = try AssistantConnectorsList.decode(await runner.run(args: listArgs(), timeout: Self.readTimeout))
         } catch {
-            errors.append("Couldn't read the claude.ai connector list: \(error.localizedDescription)")
+            errors.append("\(copy.listError): \(error.localizedDescription)")
         }
         do {
-            switches = try ClaudeAIConnectorSwitches.read(configPath: configPath)
+            switches = try AssistantConnectorSwitches.read(configPath: configPath, copy: copy)
         } catch {
-            errors.append("Couldn't read the claude.ai switches: \(error.localizedDescription)")
+            errors.append("\(copy.switchesError): \(error.localizedDescription)")
         }
         let error = errors.isEmpty ? nil : errors.joined(separator: "\n")
         // The section re-reads every few seconds: log a failure once, not per read.
@@ -73,17 +88,17 @@ package final class ClaudeAIConnectorsModel {
         readError = error
     }
 
-    /// `ai.claude_ai.connectors`: every connector on or off at once.
+    /// `<configKey>.connectors`: every connector on or off at once.
     package func setAllEnabled(_ on: Bool) async {
         await serialized {
             guard var current = self.currentSwitches(),
-                  await self.write(key: "ai.claude_ai.connectors", value: on ? "true" : "false") else { return }
+                  await self.write(key: "\(self.copy.configKey).connectors", value: on ? "true" : "false") else { return }
             current.connectors = on
             self.switches = current
         }
     }
 
-    /// `ai.claude_ai.disabled_connectors`: one connector on or off. The list
+    /// `<configKey>.disabled_connectors`: one connector on or off. The list
     /// is re-read from disk right before the write, so a name switched off
     /// elsewhere (or no longer listed) is kept, and written sorted.
     package func setEnabled(name: String, _ on: Bool) async {
@@ -95,7 +110,7 @@ package final class ClaudeAIConnectorsModel {
             }
             guard var current = self.currentSwitches() else { return }
             let disabled = current.disabling(name, !on)
-            guard await self.write(key: "ai.claude_ai.disabled_connectors",
+            guard await self.write(key: "\(self.copy.configKey).disabled_connectors",
                                    value: disabled.joined(separator: ",")) else { return }
             current.disabled = disabled
             self.switches = current
@@ -116,9 +131,9 @@ package final class ClaudeAIConnectorsModel {
 
     /// The switches on disk now, for a read-modify-write; nil (and the
     /// error shown) when they can't be read.
-    private func currentSwitches() -> ClaudeAIConnectorSwitches? {
+    private func currentSwitches() -> AssistantConnectorSwitches? {
         do {
-            return try ClaudeAIConnectorSwitches.read(configPath: configPath)
+            return try AssistantConnectorSwitches.read(configPath: configPath, copy: copy)
         } catch {
             writeError = Self.logged("The switch was not saved: couldn't read config.yaml: \(error.localizedDescription)")
             return nil
@@ -143,15 +158,15 @@ package final class ClaudeAIConnectorsModel {
 
     /// House style: a plain tagged print beside the message the owner sees.
     private static func logged(_ message: String) -> String {
-        print("[ClaudeAIConnectors] \(message)")
+        print("[AssistantConnectors] \(message)")
         return message
     }
 }
 
-extension ClaudeAIConnectorsModel {
+extension AssistantConnectorsModel {
     /// A row's status. The list is what the last session saw, so a switch
     /// changed since then speaks for the next turn.
-    package nonisolated static func statusText(_ status: ClaudeAIConnectorsFile.Status, switchedOn: Bool) -> String {
+    package nonisolated static func statusText(_ status: AssistantConnectorsList.Status, switchedOn: Bool) -> String {
         guard switchedOn else { return "Off" }
         switch status {
         case .connected: return "Connected"
@@ -164,7 +179,7 @@ extension ClaudeAIConnectorsModel {
 
     /// The tools with the hints their connector declares, e.g.
     /// "search (read-only) · send · delete (destructive)".
-    package nonisolated static func toolsText(_ tools: [ClaudeAIConnectorsFile.Tool]) -> String {
+    package nonisolated static func toolsText(_ tools: [AssistantConnectorsList.Tool]) -> String {
         tools.map { tool in
             let hints = [tool.readOnly ? "read-only" : nil, tool.destructive ? "destructive" : nil]
                 .compactMap { $0 }

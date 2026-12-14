@@ -29,6 +29,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
     package var copy: Copy
     /// A stored tool name → its neutral class (`connector_call`, …).
     package var toolClasses: [String: String]
+    /// The assistant-connectors section's data; nil unless the row's caps
+    /// carry `assistant_connectors`.
+    package var connectors: AssistantConnectorsCopy?
 
     /// The row's agent kind.
     package var kind: AgentKind { AgentKind(registryID: id) }
@@ -280,6 +283,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         planUsage = c.optional("plan_usage") ?? PlanUsage()
         copy = c.optional("copy") ?? Copy()
         toolClasses = c.value("tool_classes", [:])
+        connectors = c.optional("connectors")
     }
 }
 

@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 
 /// The app's agent registry (spec 2026-12-13-harness-modules-design "Data to
@@ -52,6 +53,15 @@ package final class AgentRegistry: @unchecked Sendable {
     package var sessionRows: [AgentRow] { rows.filter { $0.roles.session && $0.session != nil } }
 
     package func row(_ id: String) -> AgentRow? { rows.first { $0.id == id } }
+
+    /// The stored tool names of class `connector_call` across the rows'
+    /// `tool_classes`: how a stored row, which carries no class, is known as
+    /// an assistant connector call.
+    package var connectorCallToolNames: Set<String> {
+        Set(rows.flatMap { row in
+            row.toolClasses.filter { $0.value == ConnectorCallProposal.connectorCallClass }.map(\.key)
+        })
+    }
 
     /// The session row of `id`; nil for an id no session row has.
     package func sessionRow(_ id: String) -> AgentRow? { sessionRows.first { $0.id == id } }

@@ -107,9 +107,7 @@ package final class AgentRegistryLoader {
     }
 
     private func handToolNames() {
-        let names = Set(registry.rows.flatMap { row in
-            row.toolClasses.filter { $0.value == ConnectorCallProposal.connectorCallClass }.map(\.key)
-        })
+        let names = registry.connectorCallToolNames
         if !names.isEmpty { setToolNames(names) }
     }
 }

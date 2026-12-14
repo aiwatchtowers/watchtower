@@ -48,9 +48,11 @@ struct ProfileSettings: View {
                     .id(SettingsAnchor.instructions)
                 AssistantToolsSettingsSection()
                 ChatToolRulesSection()
-                ClaudeAIConnectorsSection(
-                    model: appState.claudeAIConnectors, lockedOff: !appState.managedPolicy.policy.claudeAIToolsAllowed
-                )
+                if let connectors = appState.assistantConnectors {
+                    AssistantConnectorsSection(
+                        model: connectors, lockedOff: !appState.managedPolicy.policy.assistantConnectorsAllowed
+                    )
+                }
                 onboardingSection
             }
         }

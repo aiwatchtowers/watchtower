@@ -45,7 +45,7 @@ final class ChatSurfaceBuiltinsLineTests: XCTestCase {
             tools: old.tools, toolEvents: old.toolEvents, textStream: old.textStream, usage: old.usage,
             costReported: old.costReported, images: old.images, pdfs: old.pdfs, webSearch: old.webSearch,
             readFolder: old.readFolder, turnCap: old.turnCap, interrupt: old.interrupt, warmSession: old.warmSession,
-            claudeAITools: old.claudeAITools, reservePeer: old.reservePeer, quota: old.quota, chatGateKnown: false)
+            assistantConnectors: old.assistantConnectors, reservePeer: old.reservePeer, quota: old.quota, chatGateKnown: false)
         let surface = spec(.actions(surface: "s"), catalog: AIModelCatalog(providers: rows))
         XCTAssertNil(surface.builtinsNeedClaudeLine(provider: "codex"), "a row without chat_gate")
         XCTAssertNil(surface.builtinsNeedClaudeLine(provider: "no-such-provider"))

@@ -15,14 +15,24 @@ package enum AgentActionQueries {
     private static let notWorkbenchRow = "((context_type IS NOT 'project' OR external = 1)"
         + " AND NOT (surface = 'inbox' AND tool = 'apply_track_action'))"
 
-    /// A failed session-applied call (`claude_ai_connector_call`, Go
-    /// `Tool.AppliedBySession`) has no Retry: Apply refuses it. It is terminal
-    /// for the badge and the strip — except an unknown outcome the owner has
-    /// not dismissed yet (`ConnectorCallProposal.awaitsDismissal`, ask #342),
-    /// which waits on the owner like a pending proposal. Both constants are
-    /// fixed strings without a quote, so interpolating them is safe.
-    private static let settledSessionCall = "(status = 'failed' AND tool = '\(ConnectorCallProposal.tool)'"
-        + " AND NOT (error = '\(ConnectorCallProposal.sessionEndedWhileRunning)' AND dismissed_at = ''))"
+    /// A failed session-applied connector call (a tool of class
+    /// `connector_call` in the registry, Go `Tool.AppliedBySession`) has no
+    /// Retry: Apply refuses it. It is terminal for the badge and the strip —
+    /// except an unknown outcome the owner has not dismissed yet
+    /// (`ConnectorCallProposal.awaitsDismissal`, ask #342), which waits on the
+    /// owner like a pending proposal. The names are quoted by `sqlList`; the
+    /// error constant is a fixed string without a quote.
+    private static var settledSessionCall: String {
+        "(status = 'failed' AND tool IN (\(sqlList(AgentRegistry.shared.connectorCallToolNames)))"
+            + " AND NOT (error = '\(ConnectorCallProposal.sessionEndedWhileRunning)' AND dismissed_at = ''))"
+    }
+
+    /// `names` as an SQL list of string literals, sorted; `NULL` (matches
+    /// nothing) when empty.
+    static func sqlList(_ names: Set<String>) -> String {
+        names.isEmpty ? "NULL"
+            : names.sorted().map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }.joined(separator: ",")
+    }
 
     /// Every proposal of one conversation, oldest first — the feed's
     /// observation query.
@@ -83,8 +93,9 @@ package enum AgentActionQueries {
     /// The `agent_actions` rows that wait on the owner, as an unqualified
     /// WHERE clause with no `?`: `awaitingOwnerCount`'s predicate, shared with
     /// the Inbox's render-time check of an `action` ref (`InboxRefState`).
-    package static let awaitingOwnerClause =
+    package static var awaitingOwnerClause: String {
         "status IN ('pending','failed') AND \(notWorkbenchRow) AND NOT \(settledSessionCall) AND NOT \(dismissedFailure)"
+    }
 
     /// A failed row the owner dismissed, whatever its tool (Go `db.AwaitingOwnerClause`; owner-approved 2026-11-30,
     /// ask #1971: a dismissed failed row no longer counts). Today Dismiss stamps a connector call's unknown outcome
@@ -93,7 +104,7 @@ package enum AgentActionQueries {
     private static let dismissedFailure = "(status = 'failed' AND dismissed_at != '')"
 
     /// A failed row that no longer waits: a settled session call or a dismissed failure.
-    private static let settledFailure = "(\(settledSessionCall) OR \(dismissedFailure))"
+    private static var settledFailure: String { "(\(settledSessionCall) OR \(dismissedFailure))" }
 
     /// The rows `awaitingOwnerCount` counts (pending/failed, `notWorkbenchRow`), newest first.
     package static func awaitingOwner(_ db: Database, limit: Int) throws -> [AgentAction] {

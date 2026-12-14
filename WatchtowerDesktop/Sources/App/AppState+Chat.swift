@@ -75,14 +75,14 @@ extension AppState {
         return ConnectorCallProposal.sessionHolds(action, runningTurnID: running)
     }
 
-    /// The claude.ai list is beside the database (Go: the db path's
-    /// directory); a written switch retires the main chat's idle sessions so
-    /// the next turn starts with it. Embedded chats get none of these tools.
-    func makeClaudeAIConnectors() -> ClaudeAIConnectorsModel {
-        let model = ClaudeAIConnectorsModel { [weak self] in
-            let dir = self?.databaseManager.map { ($0.dbPool.path as NSString).deletingLastPathComponent }
-                ?? Constants.activeWorkspaceDir()
-            return dir.map { ($0 as NSString).appendingPathComponent(ClaudeAIConnectorsFile.fileName) }
+    /// The assistant connectors of the harness that has them (nil: none,
+    /// so no section); the list is asked of the CLI for the open database. A
+    /// written switch retires the main chat's idle sessions so the next turn
+    /// starts with it. Embedded chats get none of these tools.
+    func makeAssistantConnectors() -> AssistantConnectorsModel? {
+        guard let copy = AssistantConnectorsCopy.current() else { return nil }
+        let model = AssistantConnectorsModel(copy: copy) { [weak self] in
+            self?.databaseManager?.dbPool.path
         }
         // The engine reads the list when it starts a session: every warm one
         // is retired (a running turn finishes first), so none keeps the old tools.

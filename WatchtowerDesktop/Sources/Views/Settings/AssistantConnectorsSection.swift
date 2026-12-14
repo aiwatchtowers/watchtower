@@ -1,24 +1,25 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Settings → Profile → claude.ai tools (#737): the account's connectors the
-/// main chat can use and the owner's switches. State lives in
-/// `AppState.claudeAIConnectors`; this view only shows it.
-struct ClaudeAIConnectorsSection: View {
-    let model: ClaudeAIConnectorsModel
-    /// The organization's policy turns claude.ai tools off (#608): the
+/// Settings → Profile → assistant connectors (#737): the account's
+/// connectors the main chat can use and the owner's switches. State lives in
+/// `AppState.assistantConnectors`; its text is the registry row's
+/// (`model.copy`); this view only shows it.
+struct AssistantConnectorsSection: View {
+    let model: AssistantConnectorsModel
+    /// The organization's policy turns the connectors off (#608): the
     /// switches show off and are locked; the owner's stored choice is kept.
     var lockedOff = false
 
-    /// Where a connector the chat lists as not connected gets connected.
-    private static let connectURL = URL(string: "https://claude.ai/customize/connectors")
     private static let refreshInterval: Duration = .seconds(5)
+
+    private var copy: AssistantConnectorsCopy { model.copy }
 
     var body: some View {
         Section {
             if let file = model.file, !file.available {
-                // Go's reasons are whole sentences ("claude.ai tools need a claude.ai login; this chat uses an API key.").
-                Text(file.unavailableReason.isEmpty ? "claude.ai tools are off in the chat." : file.unavailableReason)
+                // Go's reasons are whole sentences.
+                Text(file.unavailableReason.isEmpty ? copy.off : file.unavailableReason)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -29,7 +30,7 @@ struct ClaudeAIConnectorsSection: View {
             .disabled(model.isWriting)
             .managedByOrganization(lockedOff)
             if model.file == nil, model.readError == nil {
-                Text("No connectors listed yet. They appear once a main chat on the Claude provider has started.")
+                Text(copy.empty)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -40,31 +41,29 @@ struct ClaudeAIConnectorsSection: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         } header: {
-            Text("claude.ai tools")
+            Text(copy.title)
         } footer: {
-            Text("The main chat on the Claude provider can use your claude.ai account's connectors. A write "
-                 + "through one waits for your approval, except a private Claude Docs doc the chat made itself. "
-                 + "Switches apply to new chat turns — a turn already running keeps the tools it started with.")
+            Text(copy.footer)
         }
         .task {
             // The main chat's session rewrites the list when it starts.
             while !Task.isCancelled {
-                model.reload()
+                await model.reload()
                 try? await Task.sleep(for: Self.refreshInterval)
             }
         }
     }
 
-    private func serverRow(_ server: ClaudeAIConnectorsFile.Server) -> some View {
+    private func serverRow(_ server: AssistantConnectorsList.Server) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(server.name)
-                Text(ClaudeAIConnectorsModel.statusText(server.status, switchedOn: model.isActive(server.name)))
+                Text(AssistantConnectorsModel.statusText(server.status, switchedOn: model.isActive(server.name)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if server.status == .needsAuth, let url = Self.connectURL {
-                    Link("Connect on claude.ai", destination: url).font(.caption)
+                if server.status == .needsAuth, let url = copy.connectURL {
+                    Link(copy.connectLabel, destination: url).font(.caption)
                 }
                 Toggle(server.name, isOn: Binding(
                     get: { model.isEnabled(server.name) },
@@ -73,7 +72,7 @@ struct ClaudeAIConnectorsSection: View {
                 .labelsHidden()
                 .disabled(lockedOff || model.isWriting || !model.switches.connectors)
             }
-            let tools = ClaudeAIConnectorsModel.toolsText(server.tools)
+            let tools = AssistantConnectorsModel.toolsText(server.tools)
             if !tools.isEmpty {
                 Text(tools).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }

@@ -81,7 +81,7 @@ package final class AgentActionFeed {
     /// it): a session-applied call (a built-in or connector call) never carries one, and a row whose args text does
     /// not name the key cannot — neither is decoded (a built-in call's args can be megabytes of file content).
     package nonisolated static func mayPinWorkbench(_ row: AgentAction) -> Bool {
-        row.tool != BuiltinCallProposal.tool && row.tool != ConnectorCallProposal.tool
+        row.tool != BuiltinCallProposal.tool && !ConnectorCallProposal.isConnectorCall(row)
             && row.argsJSON.contains("\"workbench_id\"")
     }
 
