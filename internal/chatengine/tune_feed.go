@@ -167,6 +167,9 @@ func goalWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool
 		}
 		b.siblings[n.id] = sib
 	}
+	// A check-in's trigger row is the tower's own note: the phone never sees
+	// it, and the page (more, the siblings) is the same with it counted.
+	b.nodes = slices.DeleteFunc(b.nodes, func(n chatNode) bool { return n.hidden })
 	return b, more, nil
 }
 
@@ -175,8 +178,9 @@ func goalWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool
 func goalPathNodesTx(ctx context.Context, tx *sql.Tx, conv int64, p db.ChatPath) ([]chatNode, error) {
 	on, args := p.OnPathSQL()
 	//nolint:gosec // G202: on is OnPathSQL's fixed condition with placeholders
-	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.parent_id FROM chat_messages m
-		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id DESC LIMIT ?`, append(append([]any{conv}, args...), PageSize+1)...)
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.parent_id, m.role = 'user' AND substr(COALESCE(m.client_key, ''), 1, ?) = ? FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id DESC LIMIT ?`,
+		append(append([]any{len(db.CheckinTriggerKeyPrefix), db.CheckinTriggerKeyPrefix, conv}, args...), PageSize+1)...)
 	if err != nil {
 		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
 	}
@@ -184,7 +188,7 @@ func goalPathNodesTx(ctx context.Context, tx *sql.Tx, conv int64, p db.ChatPath)
 	var nodes []chatNode
 	for rows.Next() {
 		var n chatNode
-		if err := rows.Scan(&n.id, &n.parent); err != nil {
+		if err := rows.Scan(&n.id, &n.parent, &n.hidden); err != nil {
 			return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
 		}
 		nodes = append(nodes, n)

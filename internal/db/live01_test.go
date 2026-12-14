@@ -292,6 +292,7 @@ var displayOnlyReadersAt = map[string]string{
 	"orchestrator/commands.go:RegisterCommands":      "names chat_messages and chat_conversations as the commands' change tables (invalidation keys); reads no row",
 	"orchestrator/commands.go:clear":                 "orchestrator.clear: reads the chat's context_id (its workbench), deletes its messages and resets its leaf; no text read",
 	"orchestrator/commands.go:confirm":               "orchestrator.confirm: an existence count of the action's conversation; no text",
+	"hub/slices/sources/work_alert.go:checkinGoals":  "a Watchman goal chat's check-in reply by id, scoped to that goal's conversation and blanked after a Live Slack turn (ChatNotLiveSlack); shown once in a push, stored nowhere (the work_alerts ledger holds keys and times only)",
 	"hub/slices/sources/orchestrator.go:Read":        "the orchestrator_chat timer's signature: the orchestrator conversations' ids, no text",
 	"watchmangoal/goal.go:ClearTx":                   "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
 	"watchmangoal/goal.go:deleteGoalChatsTx":         "deletes a cleared goal's chats and reads their ids (RETURNING id); no text read",
