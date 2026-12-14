@@ -213,7 +213,9 @@ func TestCheckinAtLeaf(t *testing.T) {
 	}{
 		{"the trigger", []pathRow{trig}, true},
 		{"its failed reply", []pathRow{{id: 6, role: "assistant", status: "error"}, trig}, true},
-		{"its partial reply under a note", []pathRow{{id: 7, role: "assistant", note: true}, {id: 6, role: "assistant", status: "partial"}, trig}, true},
+		{"its partial reply", []pathRow{{id: 6, role: "assistant", status: "partial"}, trig}, true},
+		{"a note under its partial reply", []pathRow{{id: 7, role: "assistant", note: true}, {id: 6, role: "assistant", status: "partial"}, trig}, false},
+		{"a note under the trigger", []pathRow{{id: 7, role: "assistant", note: true}, trig}, false},
 		{"its done reply", []pathRow{{id: 6, role: "assistant", status: "complete"}, trig}, false},
 		{"an owner turn after it", []pathRow{{id: 7, role: "user", status: "complete"}, {id: 6, role: "assistant", status: "error"}, trig}, false},
 		{"another branch", []pathRow{{id: 3, role: "assistant", status: "error"}, {id: 2, role: "user"}}, false},
@@ -221,4 +223,117 @@ func TestCheckinAtLeaf(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, checkinAtLeaf(c.rows, trig.id), c.name)
 	}
+}
+
+func TestCheckinRerunAtLeaf(t *testing.T) {
+	trig := pathRow{id: 5, role: "user", note: true, checkin: true}
+	for _, c := range []struct {
+		name  string
+		rows  []pathRow
+		reply int64
+		want  bool
+	}{
+		{"the trigger", []pathRow{trig}, 0, true},
+		{"its done reply, named", []pathRow{{id: 6, role: "assistant", status: "complete"}, trig}, 6, true},
+		{"its failed reply, any", []pathRow{{id: 6, role: "assistant", status: "error"}, trig}, 0, true},
+		{"another reply is the leaf", []pathRow{{id: 8, role: "assistant", status: "complete"}, trig}, 6, false},
+		{"a note under the trigger", []pathRow{{id: 7, role: "assistant", note: true}, trig}, 0, false},
+		{"a note after the reply", []pathRow{{id: 7, role: "assistant", note: true}, {id: 6, role: "assistant", status: "complete"}, trig}, 6, false},
+		{"an owner turn after it", []pathRow{{id: 8, role: "assistant"}, {id: 7, role: "user"}, {id: 6, role: "assistant"}, trig}, 6, false},
+		{"an empty chat", nil, 0, false},
+	} {
+		assert.Equal(t, c.want, checkinRerunAtLeaf(c.rows, trig.id, c.reply), c.name)
+	}
+}
+
+// writeNote adds a Watchman note under the leaf, as a decision line or a
+// goal-reached note is written.
+func writeNote(t *testing.T, d *db.DB, conv int64, key string) int64 {
+	t.Helper()
+	tx, err := d.Begin()
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+		VALUES (?, 'assistant', 'decided: go on', 100, '', ?)`, conv, key)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	require.NoError(t, db.LinkChatRowTx(tx, conv, id, nil))
+	require.NoError(t, tx.Commit())
+	return id
+}
+
+// TestEmbeddedTurn_CheckinRerunAfterADecisionLine: a Watchman note written
+// after a failed check-in reply (a decision line) is a row the rerun would
+// hide: the rerun is stale and writes nothing (#3048 §3).
+func TestEmbeddedTurn_CheckinRerunAfterADecisionLine(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	key := db.CheckinTriggerKey(7, checkinSlot)
+	s := New(d, db.ChatLeaseDesktop, "", WithCheckin(key))
+	run, err := s.BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	note := writeNote(t, d, conv, db.WatchmanChatKeyPrefix+"decision:1")
+	require.Equal(t, note, leafIDOf(t, d, conv).Int64)
+	before := chatRows(t, d, conv)
+
+	_, err = CheckinTrigger(ctx, d, conv, key, "c1")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	_, err = s.BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	assert.Equal(t, before, chatRows(t, d, conv), "nothing written")
+	assert.Equal(t, note, leafIDOf(t, d, conv).Int64)
+}
+
+// TestEmbeddedTurn_OwnerRerunOfAnOldCheckinReplyIsStale: once the chat went
+// on past a check-in's reply (an owner exchange, or a note), the owner's
+// Regenerate or Retry of that reply is refused (ErrCheckinStale) at the
+// start and writes nothing, so it never hides the newer rows (#3048 §3).
+func TestEmbeddedTurn_OwnerRerunOfAnOldCheckinReplyIsStale(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	key := db.CheckinTriggerKey(7, checkinSlot)
+	run, err := New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.NoError(t, err)
+	trigger := run.OwnerID
+	require.NoError(t, run.Finalize("complete", nil))
+	require.NoError(t, CheckinRerunStale(ctx, d, conv, trigger, run.MessageID), "the reply is the leaf")
+
+	text := "and now?"
+	owner, err := New(d, db.ChatLeaseDesktop, "").BeginEmbedded(ctx, conv, &text, "o1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, owner.Finalize("complete", nil))
+	assert.ErrorIs(t, CheckinRerunStale(ctx, d, conv, trigger, run.MessageID), ErrCheckinStale)
+
+	// The owner went back to the check-in's branch: the reply is on the
+	// branch but not the leaf once a note follows it.
+	form := TurnForm{RegenerateOf: run.MessageID}
+	from, _, err := FormStart(ctx, d, conv, form, nil, 0)
+	require.NoError(t, err, "on the branch: the generic form check lets it go")
+	require.Equal(t, trigger, from)
+	before, leaf := chatRows(t, d, conv), leafIDOf(t, d, conv).Int64
+	_, err = New(d, db.ChatLeaseDesktop, "", WithTurnForm(form, from)).BeginEmbedded(ctx, conv, nil, "g1", "claude")
+	require.ErrorIs(t, err, ErrCheckinStale, "the start checks again in its transaction")
+	assert.Equal(t, before, chatRows(t, d, conv))
+	assert.Equal(t, leaf, leafIDOf(t, d, conv).Int64)
+
+	// A note after a failed check-in reply refuses the owner's Retry of it
+	// the same way.
+	conv2, _ := goalChatWithFile(t, d)
+	key2 := db.CheckinTriggerKey(8, checkinSlot)
+	run2, err := New(d, db.ChatLeaseDesktop, "", WithCheckin(key2)).BeginEmbedded(ctx, conv2, nil, "c2", "claude")
+	require.NoError(t, err)
+	require.NoError(t, run2.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	writeNote(t, d, conv2, db.WatchmanChatKeyPrefix+"decision:2")
+	retryOwner, err := RetryOwner(ctx, d, conv2, 0)
+	require.NoError(t, err)
+	require.Equal(t, run2.OwnerID, retryOwner, "the Retry reruns the check-in")
+	assert.ErrorIs(t, CheckinRerunStale(ctx, d, conv2, retryOwner, run2.MessageID), ErrCheckinStale, "the compose's check")
+	before = chatRows(t, d, conv2)
+	_, err = New(d, db.ChatLeaseDesktop, "", WithRetryWithoutText()).BeginEmbedded(ctx, conv2, nil, "r1", "claude")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	assert.Equal(t, before, chatRows(t, d, conv2))
 }

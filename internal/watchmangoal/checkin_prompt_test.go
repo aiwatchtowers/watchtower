@@ -27,9 +27,9 @@ func TestCheckinSection_DigestStaysData(t *testing.T) {
 	addHistory(t, d, child, "todo", "done", digestSince.Add(time.Hour))
 	addHistory(t, d, child, "todo", "in_progress", digestSince.Add(-time.Hour))
 
-	got, err := CheckinSection(context.Background(), d, goal, digestSince.Add(2*time.Hour), true)
+	got, err := CheckinSection(context.Background(), d, goal, digestSince.Add(2*time.Hour), true, false)
 	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(got, checkinRules+"\n"+checkinToolRules+"\n"))
+	assert.True(t, strings.HasPrefix(got, checkinRules+"\n"+checkinAskRules+"\n"+checkinToolRules+"\n"))
 	assert.Equal(t, 1, strings.Count(got, dataOpen))
 	assert.Equal(t, 1, strings.Count(got, dataClose))
 	assert.True(t, strings.HasSuffix(got, dataClose))
@@ -37,11 +37,16 @@ func TestCheckinSection_DigestStaysData(t *testing.T) {
 	assert.NotContains(t, got, "todo → in_progress", "since the last report only")
 	assert.Contains(t, got, "What changed since "+at8601(digestSince))
 
-	bare, err := CheckinSection(context.Background(), d, goal, digestSince.Add(2*time.Hour), false)
+	bare, err := CheckinSection(context.Background(), d, goal, digestSince.Add(2*time.Hour), false, false)
 	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(bare, checkinRules+"\n"+checkinNoToolRules+"\n"))
+	assert.True(t, strings.HasPrefix(bare, checkinRules+"\n"+checkinAskRules+"\n"+checkinNoToolRules+"\n"))
 
-	_, err = CheckinSection(context.Background(), d, child, digestSince, true)
+	rerun, err := CheckinSection(context.Background(), d, goal, digestSince.Add(2*time.Hour), true, true)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(rerun, checkinRules+"\n"+checkinRerunAskRules+"\n"+checkinToolRules+"\n"))
+	assert.NotContains(t, rerun, "owner-ask", "an owner's rerun asks in plain text: nothing files a fence on that path")
+
+	_, err = CheckinSection(context.Background(), d, child, digestSince, true, false)
 	assert.ErrorIs(t, err, sql.ErrNoRows, "no goal row, no check-in")
 }
 
@@ -49,14 +54,19 @@ func TestCheckinSection_DigestStaysData(t *testing.T) {
 // (#3048 §6): its tools are the goal chat's proposal tools, so it never
 // promises an action of its own.
 func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
-	for _, want := range []string{"scheduled check-in", "at most 8 lines", "«стоим, потому что X»", "```owner-ask",
-		"two to four short options", "Do not ask what an open ask in the digest already asks"} {
+	for _, want := range []string{"scheduled check-in", "at most 8 lines", "«стоим, потому что X»"} {
 		assert.Contains(t, checkinRules, want)
 	}
+	for _, want := range []string{"```owner-ask", "two to four short options", "Do not ask what an open ask in the digest already asks"} {
+		assert.Contains(t, checkinAskRules, want)
+	}
+	assert.Equal(t, "The owner reran this check-in by hand and reads the reply in the chat: when you need their answer, "+
+		"ask it in plain text at the end of the reply, with no fenced block.", checkinRerunAskRules)
+	assert.NotContains(t, checkinRules, "owner-ask", "the fence is the daemon's run's only")
 	assert.Contains(t, checkinToolRules, "only file proposals the owner approves or rejects")
 	assert.Contains(t, checkinToolRules, "waiting for the owner's approval, never as done")
 	assert.Contains(t, checkinNoToolRules, "cannot change or propose anything")
-	for _, rules := range []string{checkinRules, checkinToolRules, checkinNoToolRules} {
+	for _, rules := range []string{checkinRules, checkinAskRules, checkinRerunAskRules, checkinToolRules, checkinNoToolRules} {
 		assert.NotContains(t, rules, "act on what is stuck", "no promise of actions the tools cannot take")
 		assert.NotContains(t, rules, "report what you did")
 	}

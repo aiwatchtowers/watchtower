@@ -148,7 +148,7 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
 	if aiFlagCheckin != "" {
-		return composeCheckin(ctx, d, conv, turnID, checkinTrigger, checkinGoal, checkinSlot, withTools, logf)
+		return composeCheckin(ctx, d, conv, turnID, checkinTrigger, checkinGoal, checkinSlot, withTools, false, logf)
 	}
 	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
 	if err != nil {
@@ -162,7 +162,16 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 			return "", "", err
 		}
 		if goal, slot, ok := db.ParseCheckinTriggerKey(key); ok {
-			system, prompt, err = composeCheckin(ctx, d, conv, turnID, from, goal, slot, withTools, logf)
+			// It never hides a newer row (any, a note included); the start
+			// checks again in its transaction.
+			reply := aiFlagRegenerate
+			if reply == 0 {
+				reply = aiFlagExpectReply
+			}
+			if err := chatstore.CheckinRerunStale(ctx, d, conv, from, reply); err != nil {
+				return "", "", err
+			}
+			system, prompt, err = composeCheckin(ctx, d, conv, turnID, from, goal, slot, withTools, true, logf)
 			if err == nil && formAnchor.Row != 0 {
 				composedAnchor = formAnchor
 			}
@@ -183,10 +192,11 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 // the daemon's or an owner's Retry or Regenerate of its reply: the earlier
 // replies stay out) or from the leaf (0, the slot's first run), and the
 // system prompt gets the check-in section with the digest since the slot's
-// last report.
-func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger, goal int64, slot time.Time, withTools bool,
+// last report. ownerRerun: an owner's Retry or Regenerate, whose prompt asks
+// in plain text (nothing files the owner-ask fence on that path).
+func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger, goal int64, slot time.Time, withTools, ownerRerun bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	section, err := watchmangoal.CheckinSection(ctx, d, goal, slot, withTools)
+	section, err := watchmangoal.CheckinSection(ctx, d, goal, slot, withTools, ownerRerun)
 	if err != nil {
 		return "", "", fmt.Errorf("check-in: %w", err)
 	}

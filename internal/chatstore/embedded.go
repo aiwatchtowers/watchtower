@@ -346,15 +346,21 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 		return nil, err
 	}
-	if s.retryWithoutText {
-		// A check-in's rerun has no owner words to lose: its text is the
-		// trigger's.
-		key, err := checkinKeyOfQ(ctx, tx, conv, owner)
-		if err != nil {
+	key, err := checkinKeyOfQ(ctx, tx, conv, owner)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		// An owner's rerun of a check-in's reply never hides a newer row
+		// (#3048 §3); the compose checked it too, under the turn lock.
+		if err := checkinRerunStaleQ(ctx, tx, conv, owner, form.RegenerateOf); err != nil {
 			return nil, err
 		}
+	}
+	if s.retryWithoutText {
 		// Refused before the commit, so the copied console turn row
-		// rolls back.
+		// rolls back. A check-in's rerun has no owner words to lose: its
+		// text is the trigger's.
 		if key == "" {
 			if err := retryWithoutTextTx(tx, owner, len(et.Attachments)); err != nil {
 				return nil, err
@@ -565,25 +571,60 @@ func checkinTriggerQ(ctx context.Context, q db.Querier, conv int64, key, turnID 
 }
 
 // checkinAtLeaf says whether the active path (rows, pathRowsTx's order from
-// the leaf) still ends at trigger or at one of its unfinished replies. Other
-// Watchman notes under the leaf do not move it.
+// the leaf) still ends at trigger or at one of its unfinished replies: any
+// other row past them, a Watchman note (a decision line, goal reached)
+// included, is something a rerun would hide (#3048 §3).
 func checkinAtLeaf(rows []pathRow, trigger int64) bool {
-	var top []pathRow
-	for _, r := range rows {
-		if r.note && r.id != trigger {
-			continue
-		}
-		if top = append(top, r); len(top) == 2 {
-			break
-		}
-	}
 	switch {
-	case len(top) == 0:
+	case len(rows) == 0:
 		return false
-	case top[0].id == trigger:
+	case rows[0].id == trigger:
 		return true
 	}
-	return len(top) == 2 && top[1].id == trigger && top[0].role == "assistant" && top[0].status != "complete"
+	return len(rows) >= 2 && rows[1].id == trigger && isReply(rows[0]) && rows[0].status != "complete"
+}
+
+// checkinRerunAtLeaf is checkinAtLeaf for an owner's Retry or Regenerate of
+// a check-in's reply (#3048 §3): the path ends at trigger or at a reply
+// under it, done or not, and that reply is reply when one is named (a
+// Regenerate's, a Retry's --expect-reply); any later row, a note included,
+// refuses.
+func checkinRerunAtLeaf(rows []pathRow, trigger, reply int64) bool {
+	switch {
+	case len(rows) == 0:
+		return false
+	case rows[0].id == trigger:
+		return true
+	}
+	return len(rows) >= 2 && rows[1].id == trigger && isReply(rows[0]) && (reply == 0 || rows[0].id == reply)
+}
+
+// isReply: r is a turn's reply, not a Watchman note (a note is an
+// assistant row too).
+func isReply(r pathRow) bool { return r.role == "assistant" && !r.note }
+
+// CheckinRerunStale is ErrCheckinStale when an owner's rerun of check-in
+// trigger's reply (reply, 0 = any) in conv would hide a newer row, nil when
+// the chat still ends there. The compose checks it under the turn lock; the
+// start checks it again in its transaction.
+func CheckinRerunStale(ctx context.Context, d *db.DB, conv, trigger, reply int64) error {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("reading the check-in's branch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return checkinRerunStaleQ(ctx, tx, conv, trigger, reply)
+}
+
+func checkinRerunStaleQ(ctx context.Context, q db.Querier, conv, trigger, reply int64) error {
+	rows, err := pathRowsTx(ctx, q, conv, 0, math.MaxInt64)
+	if err != nil {
+		return err
+	}
+	if !checkinRerunAtLeaf(rows, trigger, reply) {
+		return ErrCheckinStale
+	}
+	return nil
 }
 
 // CheckinKeyOf is message id's check-in trigger key in conversation conv,

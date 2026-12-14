@@ -735,7 +735,11 @@ func TestWatchmanCheckinSince(t *testing.T) {
 	assert.Equal(t, slot.Add(-30*time.Minute), since(), "a re-hand-over newer than the last report wins")
 	setArmed(nil)
 	setLast(wmTime(slot.Add(time.Minute)))
-	assert.Equal(t, checkinT0, since(), "a report at or after the slot is its own or a later one: not counted")
+	assert.Equal(t, slot.Add(-2*time.Hour), since(),
+		"a report at or after the slot (an owner's rerun of it): one interval back, the old report not counted")
+	setArmed(wmTime(slot.Add(-time.Hour)))
+	assert.Equal(t, slot.Add(-time.Hour), since(), "... floored at the hand-over")
+	setArmed(nil)
 	setLast(nil)
 
 	// Neither: one interval back from the slot, never before the making.

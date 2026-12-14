@@ -427,10 +427,12 @@ func SetWatchmanCheckinAskTx(tx *sql.Tx, c WatchmanCheckinClaim, askID int64) er
 // goal's hand-over. The hand-over is checkin_armed_at when it is a time (it
 // holds the arm key: a time, or watchmanCheckinSessionsKey), else the armed
 // ancestor's arming time (WatchmanArmedAncestorSince). A report at or after
-// slot is this slot's own or a later one (an owner's Regenerate of a report
-// reruns its slot): it does not count, so the rerun reads what the slot
-// read. With neither, an interval of the project's checkin_every back from
-// the slot. Never before the goal's target was made. A goal with no row
+// slot is this slot's own or a later one (an owner's Retry or Regenerate of
+// a report reruns its slot): it does not count, and the slot minus the
+// project's checkin_every, floored at the hand-over, stands in — close to
+// what the slot read, not exactly (a few old lines may come again). With
+// neither a report nor a hand-over, that interval back from the slot. Never
+// before the goal's target was made. A goal with no row
 // answers sql.ErrNoRows.
 func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot time.Time) (time.Time, error) {
 	var last, armed sql.NullString
@@ -448,8 +450,16 @@ func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot tim
 	}
 	floor, slot = floor.UTC(), slot.UTC()
 	var since time.Time
-	if at, err := time.Parse(time.RFC3339, last.String); last.Valid && err == nil && at.Before(slot) {
-		since = at.UTC()
+	// later: the slot already has its report (an owner's rerun of it): its
+	// checkin_at is no since; slot minus the interval, floored at the
+	// hand-over, stands in (approximate, #3048 §3).
+	later := false
+	if at, err := time.Parse(time.RFC3339, last.String); last.Valid && err == nil {
+		if at.Before(slot) {
+			since = at.UTC()
+		} else {
+			later = true
+		}
 	}
 	handover, err := watchmanCheckinHandover(ctx, q, goalID, armed)
 	if err != nil {
@@ -458,13 +468,13 @@ func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot tim
 	if handover.After(since) {
 		since = handover
 	}
-	if since.IsZero() && workbench.Valid {
+	if (since.IsZero() || later) && workbench.Valid {
 		interval, err := watchmanCheckinIntervalOf(q, workbench.Int64)
 		if err != nil {
 			return time.Time{}, err
 		}
-		if interval > 0 {
-			since = slot.Add(-interval)
+		if w := slot.Add(-interval); interval > 0 && w.After(since) {
+			since = w
 		}
 	}
 	if since.Before(floor) {

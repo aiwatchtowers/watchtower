@@ -205,7 +205,10 @@ func TestWatchmanCompose_OwnerRerunsOfACheckinReply(t *testing.T) {
 	require.True(t, ok, "%+v", evs)
 	require.Contains(t, eventTypes(evs), chat.EventTurnDone, "%+v", evs)
 	assert.Zero(t, retried.OwnerMessageID, "a Retry writes no owner row")
-	assert.Contains(t, e.captured(t, "system.txt"), "scheduled check-in")
+	system := e.captured(t, "system.txt")
+	assert.Contains(t, system, "scheduled check-in")
+	assert.Contains(t, system, "ask it in plain text at the end of the reply, with no fenced block")
+	assert.NotContains(t, system, "owner-ask", "nothing files the fence on an owner's rerun")
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Плановая проверка")
 	var parent int64
 	var turn string
@@ -228,4 +231,36 @@ func TestWatchmanCompose_OwnerRerunsOfACheckinReply(t *testing.T) {
 	ev, ok := firstOf(runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...), chat.EventError)
 	require.True(t, ok)
 	assert.Equal(t, chat.ReasonCheckinStale, ev.Reason)
+}
+
+// TestWatchmanCompose_OwnerRerunOfAnOldCheckinReplyIsStale (#3048 §3): once
+// the chat went on past a check-in's reply, the owner's Regenerate of that
+// reply is refused at the compose (checkin_stale) and writes nothing; the
+// owner's newer exchange stays the leaf.
+func TestWatchmanCompose_OwnerRerunOfAnOldCheckinReplyIsStale(t *testing.T) {
+	e, _ := newCheckinEnv(t)
+	evs := runQuery(t, query(t, "", nil, ""), e.checkinArgs("checkin-1")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	require.Contains(t, eventTypes(evs), chat.EventTurnDone, "%+v", evs)
+	text := "What now?"
+	require.Contains(t, eventTypes(runQuery(t, query(t, text, ptr(text), ""), e.goalArgs("o1")...)), chat.EventTurnDone)
+	// The owner selects the check-in's branch back: the reply is on it, a
+	// newer exchange hangs under it.
+	_, err := e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) WHERE id = ?`,
+		e.conv, e.conv)
+	require.NoError(t, err)
+	var leaf int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
+	rows := rowCount(t, e.d, e.conv)
+
+	evs = runQuery(t, query(t, "", nil, ""), e.goalArgs("g1", "--regenerate", fmt.Sprint(started.AssistantMessageID))...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, chat.ReasonCheckinStale, ev.Reason)
+	assert.Equal(t, rows, rowCount(t, e.d, e.conv), "nothing is written")
+	var after int64
+	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&after))
+	assert.Equal(t, leaf, after)
 }
