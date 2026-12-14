@@ -53,7 +53,8 @@ enum WatchmanChatSurface {
             emptyHint: emptyHint,
             starterPrompts: [],
             isNote: isNote,
-            attachments: true
+            attachments: true,
+            filesNeedText: false
         )
     }
 

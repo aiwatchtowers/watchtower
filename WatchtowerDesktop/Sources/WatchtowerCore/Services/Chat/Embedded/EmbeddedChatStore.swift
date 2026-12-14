@@ -31,6 +31,9 @@ package protocol EmbeddedChatStore: AnyObject {
     func saveUsage(messageID: Int64, usage: ChatUsage) async throws
     /// The stored steps of these replies, by message id.
     func steps(messageIDs: [Int64]) throws -> [Int64: [ChatTurnStep]]
+    /// Whether this owner message holds files: a Retry of a message of files
+    /// only resends them (the process copies them server side), #3014 A1.
+    func hasFiles(messageID: Int64) throws -> Bool
     /// The `sqlite` path handed to `ai query --db-path`; nil for a chat that
     /// reads no workspace data.
     var dbPath: String? { get }
@@ -51,6 +54,7 @@ extension EmbeddedChatStore {
     package func stepFinished(messageID: Int64, end: ChatToolEnd, at date: Date) async throws {}
     package func saveUsage(messageID: Int64, usage: ChatUsage) async throws {}
     package func steps(messageIDs: [Int64]) throws -> [Int64: [ChatTurnStep]] { [:] }
+    package func hasFiles(messageID: Int64) throws -> Bool { false }
 }
 
 /// A database chat: its turns are saved by their own `ai query --persist`
@@ -120,6 +124,12 @@ package final class DatabaseEmbeddedChatStore: EmbeddedChatStore {
 
     package func steps(messageIDs: [Int64]) throws -> [Int64: [ChatTurnStep]] {
         try dbPool.read { db in try ChatStepQueries.fetch(db, messageIDs: messageIDs) }
+    }
+
+    package func hasFiles(messageID: Int64) throws -> Bool {
+        try dbPool.read { db in
+            try !(ChatAttachmentQueries.fetchByMessages(db, messageIDs: [messageID])[messageID] ?? []).isEmpty
+        }
     }
 
     package func loadMessages() throws -> [ChatMessageRecord] {

@@ -396,9 +396,14 @@ package struct ChatSurfaceSpec {
     /// the newest reply — its Retry, `--expect-reply`, the feed's latest-reply actions — skips it.
     package let isNote: @Sendable (ChatMessageRecord) -> Bool
     /// The composer takes files (paperclip, drop, paste) and the owner turn
-    /// carries them as `--attachment` ids (#3001): only the Watchman goal
-    /// chat, a database chat whose `ai query` links them; false everywhere else.
+    /// carries them as `--attachment` ids (#3001): only the two Watchman
+    /// chats (goal and project console, #3014), database chats whose `ai
+    /// query` links them; false everywhere else.
     package let attachments: Bool
+    /// Files alone are no message: Send needs text beside them. False for the
+    /// Watchman chats, which send a message of files only (#3014 B1); true
+    /// for every other surface.
+    package let filesNeedText: Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -423,7 +428,8 @@ package struct ChatSurfaceSpec {
         proposedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
         isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
-        attachments: Bool = false
+        attachments: Bool = false,
+        filesNeedText: Bool = true
     ) {
         self.key = key
         self.persistence = persistence
@@ -448,5 +454,6 @@ package struct ChatSurfaceSpec {
         self.extraEnvironment = extraEnvironment
         self.isNote = isNote
         self.attachments = attachments
+        self.filesNeedText = filesNeedText
     }
 }

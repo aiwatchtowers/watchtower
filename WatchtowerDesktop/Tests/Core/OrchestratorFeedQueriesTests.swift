@@ -178,6 +178,39 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
         XCTAssertNotEqual(try stamp(), afterOther, "the writer itself committed")
     }
 
+    /// An owner message carries the files bound to it (#3014 A5), in attach order; a message with none carries
+    /// none, and a file still pending (no message) belongs to no message.
+    func testMessageCarriesItsFiles() throws {
+        let pool = try seeded(["INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web')"])
+        let (owner, reply) = try pool.write { db in
+            let conv = try TestDatabase.insertChatConversation(db, contextType: OrchestratorFeedQueries.contextType)
+            try db.execute(sql: "UPDATE chat_conversations SET context_id = '1' WHERE id = ?", arguments: [conv])
+            let owner = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "user", text: "",
+                                                           turnID: "t1", createdAt: 2_000_000_000)
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "Seen.",
+                                                           turnID: "t1", createdAt: 2_000_000_001)
+            for (name, mime, size, message) in [("plan.png", "image/png", 2048, Optional(owner)),
+                                                ("notes.md", "text/markdown", 12, owner),
+                                                ("draft.txt", "text/plain", 3, nil)] {
+                try db.execute(sql: """
+                    INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'f', 'x', 0)
+                    """, arguments: [conv, message, name, mime, size])
+            }
+            return (owner, reply)
+        }
+        let feed = try pool.read {
+            try OrchestratorFeedQueries.feed($0, workbenchID: 1, since: Date(timeIntervalSince1970: 1_000_000_000))
+        }
+        let ownerEntry = try XCTUnwrap(feed.first { $0.id == "message-\(owner)" })
+        XCTAssertEqual(ownerEntry.attachments.map(\.name), ["plan.png", "notes.md"])
+        XCTAssertEqual(ownerEntry.attachments.first?.mime, "image/png")
+        XCTAssertEqual(ownerEntry.attachments.first?.size, 2048)
+        XCTAssertEqual(ownerEntry.message?.text, "", "a message of files only")
+        let replyEntry = try XCTUnwrap(feed.first { $0.id == "message-\(reply)" })
+        XCTAssertEqual(replyEntry.attachments, [])
+    }
+
     /// Taking the session back hides its waiting merge card: the card is the
     /// Watchman's, shown only while the session is armed.
     func testOwnerMergeCardHiddenAfterTakeBack() throws {
