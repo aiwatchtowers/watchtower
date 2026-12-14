@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
@@ -350,4 +351,21 @@ func TestChatengine_RoutingCatalogFollowsFallbackPeers(t *testing.T) {
 	assert.Empty(t, catalogRow(c, "claude").ReservePeer, "codex is not in the list")
 	require.NotNil(t, catalogRow(c, "codex"))
 	assert.Empty(t, catalogRow(c, "codex").ReservePeer)
+}
+
+// A registered module no transport builds is never a catalog reserve, even
+// first in the list or named as the reserve: claude ↔ codex stay.
+func TestChatengine_RoutingCatalogSkipsUnwiredPeer(t *testing.T) {
+	id := harnesstest.RegisterUnwiredLLM(t)
+	for _, reserve := range []string{"codex", id} {
+		cfg := catalogConfig()
+		cfg.AI.Fallback.Provider = reserve
+		cfg.AI.Fallback.Peers = []string{id, "claude", "codex"}
+		c := ReadRoutingCatalog(context.Background(), cfg, quotaRouter(t))
+		require.NotNil(t, catalogRow(c, "claude"))
+		assert.Equal(t, "codex", catalogRow(c, "claude").ReservePeer, "reserve %s", reserve)
+		require.NotNil(t, catalogRow(c, "codex"))
+		assert.Equal(t, "claude", catalogRow(c, "codex").ReservePeer, "reserve %s", reserve)
+		assert.Nil(t, catalogRow(c, id), "an unwired module is no catalog row")
+	}
 }

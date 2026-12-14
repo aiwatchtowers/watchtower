@@ -141,7 +141,9 @@ func openAISessionConversation(convID int64, dbPathFlag string) (*config.Config,
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, nil, "", nil, err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, nil, "", nil, fmt.Errorf("invalid config: %w", err)
 	}

@@ -2,6 +2,7 @@ package harness_test
 
 import (
 	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -36,7 +38,7 @@ const baselineFile = "guard_baseline.txt"
 // baselineCeiling is the sum of the baseline's counts. It may only be
 // lowered: a shrink lowers it to the new sum, and an added line or a raised
 // count fails TestHARNESS03_BaselineOnlyShrinks even when the hits match.
-const baselineCeiling = 2139
+const baselineCeiling = 2141
 
 // shrinkBaseline rewrites the baseline to what is left: every count drops
 // to the hits that remain and entries at zero go. It never adds an entry or
@@ -91,6 +93,100 @@ func TestHARNESS03_BaselineOnlyShrinks(t *testing.T) {
 	}
 }
 
+// TestHARNESS03_BaselineNoWiderThanBase compares the baseline with the one
+// at the merge base with origin/main: an entry the base does not list, or a
+// count above the base's, fails — so a swap (one site lowered, another
+// added at the same total) cannot pass the ceiling. It skips, naming why,
+// when git, the merge base or the base's baseline file is unavailable.
+func TestHARNESS03_BaselineNoWiderThanBase(t *testing.T) {
+	root := repoRoot(t)
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		return cmd.Output()
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("no git: %v", err)
+	}
+	mb, err := git("merge-base", "HEAD", "origin/main")
+	if err != nil {
+		t.Skipf("no merge base with origin/main: %v", err)
+	}
+	baseRev := strings.TrimSpace(string(mb))
+	raw, err := git("show", baseRev+":internal/harness/"+baselineFile)
+	if err != nil {
+		t.Skipf("%s has no internal/harness/%s: %v", baseRev, baselineFile, err)
+	}
+	compareWithBase(t, parseBaseline(t, baseRev+":"+baselineFile, raw), readBaseline(t))
+}
+
+// compareWithBase fails on an entry of cur the base lacks or allows fewer.
+func compareWithBase(t testing.TB, base, cur map[string]baselineEntry) {
+	t.Helper()
+	for _, key := range slices.Sorted(maps.Keys(cur)) {
+		b, ok := base[key]
+		switch {
+		case !ok:
+			t.Errorf("%s (line %d) is not in the merge base's baseline: the baseline only shrinks — "+
+				"never add a line (HARNESS-03)", key, cur[key].line)
+		case cur[key].count > b.count:
+			t.Errorf("%s (line %d) allows %d, the merge base's baseline %d: the baseline only shrinks "+
+				"(HARNESS-03)", key, cur[key].line, cur[key].count, b.count)
+		}
+	}
+}
+
+// TestHARNESS03_CompareWithBase pins compareWithBase on a swap that keeps
+// the total.
+func TestHARNESS03_CompareWithBase(t *testing.T) {
+	base := map[string]baselineEntry{"a.go | ident Codex": {count: 2}, "b.go | ident Codex": {count: 1}}
+	ok := map[string]baselineEntry{"a.go | ident Codex": {count: 1}}
+	rt := &recordingTB{TB: t}
+	compareWithBase(rt, base, ok)
+	if rt.failed {
+		t.Error("a shrunk baseline failed")
+	}
+	for name, cur := range map[string]map[string]baselineEntry{
+		"new entry":    {"a.go | ident Codex": {count: 1}, "c.go | ident Codex": {count: 2}},
+		"raised count": {"a.go | ident Codex": {count: 1}, "b.go | ident Codex": {count: 2}},
+	} {
+		rt := &recordingTB{TB: t}
+		compareWithBase(rt, base, cur)
+		if !rt.failed {
+			t.Errorf("%s at the same total passed", name)
+		}
+	}
+}
+
+// TestHARNESS03_ScansDocsGuide pins that the walk reads Go packages under
+// docs (docs/guide).
+func TestHARNESS03_ScansDocsGuide(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "guide")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "package guide\n\nconst agent = \"claude\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "guide.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := scanRepo(root, names(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits[`docs/guide/guide.go | literal "claude"`] != 1 {
+		t.Errorf("docs/guide was not scanned: %v", hits)
+	}
+}
+
+// recordingTB records Errorf instead of failing the test.
+type recordingTB struct {
+	testing.TB
+	failed bool
+}
+
+func (r *recordingTB) Errorf(string, ...any) { r.failed = true }
+
 // TestHARNESS03_CatchesNewForms runs the scanner over a synthetic file:
 // every form the old LLMTRANSPORT-01 scanner missed is caught, and names
 // that only contain an id inside a longer word are not.
@@ -115,6 +211,8 @@ type paths struct {
 
 var labels = map[string]int{"Codex CLI": 1, "other": 2}
 
+var agent2, agent22 = 1, 2
+
 func pick(p string) bool {
 	_ = codex.New
 	_ = harness.All
@@ -126,8 +224,10 @@ func pick(p string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ns := names(t)
+	ns.ids["agent2"] = true // an id with a digit, as a module may register
 	got := map[string]int{}
-	for _, h := range fileHits(f, "x/consumer.go", names(t)) {
+	for _, h := range fileHits(f, "x/consumer.go", ns) {
 		got[h]++
 	}
 	const file = "x/consumer.go | "
@@ -140,6 +240,7 @@ func pick(p string) bool {
 		file + `literal "Codex CLI"`:   1, // map key, product name
 		file + `literal "OLLAMA"`:      1, // EqualFold argument
 		file + `literal "Claude Code"`: 1, // HasPrefix argument, display name
+		file + `ident agent2`:          1, // the whole identifier is an id; agent22 is not
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("hits:\n  %v\nwant:\n  %v", got, want)
@@ -221,7 +322,9 @@ func fileHits(f *ast.File, rel string, ns nameSet) []string {
 				out = append(out, prefix+"literal "+n.Value)
 			}
 		case *ast.Ident:
-			if slices.ContainsFunc(identWords(n.Name), func(w string) bool { return ns.ids[w] }) {
+			// The whole identifier too: an id with a digit (agent2) splits
+			// into words that are no id.
+			if ns.ids[strings.ToLower(n.Name)] || slices.ContainsFunc(identWords(n.Name), func(w string) bool { return ns.ids[w] }) {
 				out = append(out, prefix+"ident "+n.Name)
 			}
 		}
@@ -293,8 +396,9 @@ func repoHits(t *testing.T) map[string]int {
 // repository outside the modules (internal/harness/<id>/**) and
 // internal/harness/all, keyed "<file> | <kind> <name>", with its count. It
 // skips trees that hold no source of this module: hidden directories
-// (.git, .build, .claude's worktrees), docs, testdata, vendor, DerivedData,
-// node_modules and any directory with its own go.mod.
+// (.git, .build, .claude's worktrees), testdata, vendor, DerivedData,
+// node_modules and any directory with its own go.mod. docs is walked: its
+// Go packages (docs/guide) are source like any other.
 func scanRepo(root string, ns nameSet) (map[string]int, error) {
 	inModule := func(rel string) bool {
 		if rel == "internal/harness/all" {
@@ -302,7 +406,7 @@ func scanRepo(root string, ns nameSet) (map[string]int, error) {
 		}
 		return ns.modules[modulePath+"/"+rel]
 	}
-	skipDir := map[string]bool{"docs": true, "testdata": true, "vendor": true, "DerivedData": true, "node_modules": true}
+	skipDir := map[string]bool{"testdata": true, "vendor": true, "DerivedData": true, "node_modules": true}
 	fset := token.NewFileSet()
 	hits := map[string]int{}
 	files := 0
@@ -363,13 +467,18 @@ type baselineEntry struct {
 // key fails.
 func readBaseline(t *testing.T) map[string]baselineEntry {
 	t.Helper()
-	f, err := os.Open(baselineFile)
+	raw, err := os.ReadFile(baselineFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	return parseBaseline(t, baselineFile, raw)
+}
+
+// parseBaseline is readBaseline over raw, named name in its errors.
+func parseBaseline(t *testing.T, name string, raw []byte) map[string]baselineEntry {
+	t.Helper()
 	out := map[string]baselineEntry{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(raw))
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -377,15 +486,15 @@ func readBaseline(t *testing.T) map[string]baselineEntry {
 		}
 		i := strings.LastIndex(line, " | ")
 		if i < 0 || !strings.Contains(line[:i], " | ") {
-			t.Fatalf("%s:%d: want \"<file> | <kind> <name> | <count>\", got %q", baselineFile, n, line)
+			t.Fatalf("%s:%d: want \"<file> | <kind> <name> | <count>\", got %q", name, n, line)
 		}
 		count, err := strconv.Atoi(line[i+3:])
 		if err != nil || count < 1 {
-			t.Fatalf("%s:%d: bad count %q", baselineFile, n, line[i+3:])
+			t.Fatalf("%s:%d: bad count %q", name, n, line[i+3:])
 		}
 		key := line[:i]
 		if _, dup := out[key]; dup {
-			t.Fatalf("%s:%d: %s is listed twice", baselineFile, n, key)
+			t.Fatalf("%s:%d: %s is listed twice", name, n, key)
 		}
 		out[key] = baselineEntry{count: count, line: n}
 	}

@@ -42,13 +42,24 @@ A custom list drives every reserve decision: `providers.ReservePeer`,
 `providers.PairsFor` in the router (chat, tools, automations, generators) and
 the chat engine's routing catalog. An entry counts only when its module has the
 `LLM` facet and `Caps.Quota`; a registered harness that is not in the list is
-never picked (`TestRouterCustomPeersDriveTheReserve`). With a custom list, a
-disabled fallback may name a reserve outside the list (validation fails only
-when fallback is enabled); errors name the effective list. `watchtower config
-set ai.fallback.peers` accepts a list or a `claude,codex` string.
+never picked (`TestRouterCustomPeersDriveTheReserve`). A custom list never
+fails Load, so a pair the Desktop writes cannot lock the owner out: a reserve
+outside the list, an enabled fallback without a reserve, or an entry no
+provider knows is reported by diagnostics as "reserve invalid"
+(`config.FallbackPeersProblem`), and the router refuses such a pair. The
+default list keeps today's validation refusals and their texts. Load and
+diagnostics read the same value, `WATCHTOWER_AI_FALLBACK_PEERS` included.
+`watchtower config set ai.fallback.peers claude,codex` stores a list and
+refuses an entry no provider knows. The catalog's `reserve_peer` (chat engine
+and `ai models --json`) is the configured reserve when it pairs under the list
+and runs in this build, else the first runnable paired entry in list order
+(`providers.CatalogPeer`); an unwired entry is never published.
 
 A known harness id with no transport wired in this build is refused with
-`transport.ErrUnwired` — never run on Claude (`TestHARNESS02_TransportRefusesUnwiredModule`).
+`transport.ErrUnwired` by every dispatch — never run on Claude or in the
+in-process loop (`TestHARNESS02_TransportRefusesUnwiredModule`,
+`TestHARNESS02_UnwiredProviderRefusedByEveryDispatch`). An unknown `--provider`
+is refused where it is applied (`applyProviderOverride`), never read as Claude.
 
 `agents.<id>.path` is the new spelling of `claude_path`/`codex_path`. Load
 folds them in memory: the new key wins when present, even when it is an

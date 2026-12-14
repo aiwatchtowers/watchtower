@@ -181,7 +181,9 @@ func ApplyLegacyDigestOff(cfg *Config) {
 func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, deletes []string) error {
 	return patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) error {
 		for key, value := range sets {
-			setYAMLPath(root, strings.Split(key, "."), value)
+			if err := setYAMLPath(root, strings.Split(key, "."), value); err != nil {
+				return err
+			}
 		}
 		for _, key := range deletes {
 			deleteYAMLPath(root, strings.Split(key, "."))
@@ -231,9 +233,14 @@ func patchConfigYAMLWith(lk *WriteLock, configPath string, edit func(root *yaml.
 
 // setYAMLPath finds or creates the mapping node at path within root and sets
 // its final segment to a bool scalar, preserving the casing of every key
-// already present and leaving every node off the path untouched.
-func setYAMLPath(root *yaml.Node, path []string, value bool) {
-	setYAMLScalar(root, path, "!!bool", boolYAML(value))
+// already present and leaving every node off the path untouched. A node on
+// the path that cannot hold a key (setYAMLScalar's false) is an error, so
+// patchConfigYAML writes nothing rather than drop the set.
+func setYAMLPath(root *yaml.Node, path []string, value bool) error {
+	if !setYAMLScalar(root, path, "!!bool", boolYAML(value)) {
+		return fmt.Errorf("config key %s: a node on its path is not a mapping; nothing was written", strings.Join(path, "."))
+	}
+	return nil
 }
 
 // setYAMLScalar is setYAMLPath for a scalar of any tag. A null node on the

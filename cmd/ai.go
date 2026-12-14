@@ -423,7 +423,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
 		return nil
@@ -609,7 +611,9 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	wireLLMUsage(cfg)
 
 	_, model := providers.ResolveModelsFor(cfg, cfg.AI.Provider)
@@ -715,7 +719,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 
 	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
 	defer cancel()
@@ -723,6 +729,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	out := aiModelsOutput{ActiveProvider: providers.ByID(cfg.AI.Provider).ID}
 	for _, p := range providers.All() {
 		entry := aiModelsProvider{Provider: p}
+		// The Desktop's reserve picker reads capabilities.reserve_peer:
+		// derived from the effective fallback list, never the table's.
+		entry.Caps.ReservePeer = providers.CatalogPeer(p.ID, cfg, providers.Wired)
 		entry.ResolvedLight, entry.ResolvedStrong = providers.ResolveModelsFor(cfg, p.ID)
 		entry.Models = p.KnownModels
 		if sub := p.Subscription; sub != (providers.Subscription{}) {

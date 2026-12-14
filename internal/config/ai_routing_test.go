@@ -73,32 +73,84 @@ func TestAIConfigValidate_CustomPeers(t *testing.T) {
 	if err := off.Validate(); err != nil {
 		t.Fatalf("disabled fallback outside a custom list refused: %v", err)
 	}
+	// The Desktop's picker writes default-list pairs until Task 10: under a
+	// custom list an enabled pair the list does not hold, or an unknown
+	// entry, still loads; FallbackPeersProblem reports it.
 	on := off
 	on.Fallback.Enabled = true
-	if err := on.Validate(); err == nil || err.Error() != "fallback provider must be claude or ollama" {
-		t.Fatalf("enabled fallback outside a custom list: %v", err)
+	if err := on.Validate(); err != nil {
+		t.Fatalf("enabled fallback outside a custom list refused: %v", err)
+	}
+	if !FallbackPeersProblem(on.Fallback.Peers, "claude", "codex", true) {
+		t.Fatal("enabled pair outside the custom list: no problem reported")
+	}
+	if FallbackPeersProblem(on.Fallback.Peers, "claude", "codex", false) {
+		t.Fatal("disabled fallback reported as a problem")
 	}
 	three := AIConfig{Provider: "claude", Fallback: AIFallbackConfig{Enabled: true, Peers: []string{"claude", "codex", "ollama"}}}
-	if err := three.Validate(); err == nil || err.Error() != "enabled fallback requires a Claude/Codex/Ollama pair" {
+	if err := three.Validate(); err != nil {
 		t.Fatalf("enabled fallback without a reserve under a three-entry list: %v", err)
 	}
+	if !FallbackPeersProblem(three.Fallback.Peers, "claude", "", true) {
+		t.Fatal("enabled fallback without a reserve: no problem reported")
+	}
+	unknown := AIConfig{Provider: "claude", Fallback: AIFallbackConfig{Peers: []string{"claude", "gemini"}}}
+	if err := unknown.Validate(); err != nil {
+		t.Fatalf("unknown entry in a custom list refused: %v", err)
+	}
+	if !FallbackPeersProblem(unknown.Fallback.Peers, "claude", "", false) {
+		t.Fatal("unknown entry: no problem reported")
+	}
+	if got := UnknownFallbackPeers([]string{"claude", "gemini", "codex", "x"}); !slices.Equal(got, []string{"gemini", "x"}) {
+		t.Fatalf("UnknownFallbackPeers = %v", got)
+	}
+	if FallbackPeersProblem([]string{"claude", "codex", "ollama"}, "", "codex", true) {
+		t.Fatal("a pair the custom list holds reported as a problem")
+	}
+
+	// The default list (absent, empty or spelled out) refuses as today,
+	// with today's texts, and never reports a list problem.
 	for _, peers := range [][]string{nil, {}, {"claude", "codex"}} {
 		c := AIConfig{Provider: "claude", Fallback: AIFallbackConfig{Provider: "ollama", Peers: peers}}
 		if err := c.Validate(); err == nil || err.Error() != "fallback provider must be claude or codex" {
 			t.Fatalf("peers %v: disabled fallback outside the default list = %v, want today's refusal", peers, err)
 		}
+		e := AIConfig{Provider: "claude", Fallback: AIFallbackConfig{Enabled: true, Peers: peers}}
+		if err := e.Validate(); err == nil || err.Error() != "enabled fallback requires a Claude/Codex pair" {
+			t.Fatalf("peers %v: enabled fallback without a reserve = %v, want today's refusal", peers, err)
+		}
+		if FallbackPeersProblem(peers, "claude", "", true) {
+			t.Fatalf("peers %v: the default list reported a problem", peers)
+		}
 	}
 
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	body := "ai:\n  provider: claude\n  fallback:\n    enabled: false\n    provider: codex\n    peers: [claude, ollama]\n"
+	body := "ai:\n  provider: claude\n  fallback:\n    enabled: true\n    provider: codex\n    peers: [claude, ollama]\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
 	if err != nil {
-		t.Fatalf("Load with a disabled fallback outside a custom list: %v", err)
+		t.Fatalf("Load with an enabled fallback outside a custom list: %v", err)
 	}
 	if got := cfg.AI.Fallback.PeerList(); !slices.Equal(got, custom) {
+		t.Fatalf("PeerList = %v", got)
+	}
+}
+
+// WATCHTOWER_AI_FALLBACK_PEERS sets the list even when the file holds no
+// ai.fallback.peers.
+func TestLoadFallbackPeersEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("ai:\n  provider: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WATCHTOWER_AI_FALLBACK_PEERS", "claude,ollama")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.AI.Fallback.PeerList(); !slices.Equal(got, []string{"claude", "ollama"}) {
 		t.Fatalf("PeerList = %v", got)
 	}
 }

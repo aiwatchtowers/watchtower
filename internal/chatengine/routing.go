@@ -53,9 +53,9 @@ func ReadRoutingCatalog(ctx context.Context, cfg *config.Config, r *providerrout
 		}
 		row := RoutingProvider{ID: p.ID, DisplayName: p.DisplayName, Images: p.Caps.Images, PDFs: p.Caps.PDFs,
 			ReadFolder: p.Caps.ReadsFolder(), ClaudeAI: p.Caps.ClaudeAITools, ChatGate: p.Caps.ChatGate}
-		if peer, ok := providers.ReservePeer(p.ID, cfg); ok && allowed[peer] {
-			row.ReservePeer = peer
-		}
+		// allowed holds only wired providers (providers.All), so an
+		// unwired module in the list is never shown as a reserve.
+		row.ReservePeer = providers.CatalogPeer(p.ID, cfg, func(id string) bool { return allowed[id] })
 		out.Providers = append(out.Providers, row)
 	}
 	status, err := providerrouting.ReadStatus(ctx, cfg, r, false)

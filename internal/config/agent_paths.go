@@ -28,13 +28,7 @@ type AgentConfig struct {
 // path before agents.<id>.path, by id: "<id>_path". They are compat data
 // (P3): still read when the new key is absent, never removed. Until Task 10
 // the Desktop writes only these keys.
-var legacyAgentPathKeys = func() map[string]string {
-	m := map[string]string{}
-	for _, key := range []string{"claude_path", "codex_path"} {
-		m[strings.TrimSuffix(key, "_path")] = key
-	}
-	return m
-}()
+var legacyAgentPathKeys = map[string]string{"claude": "claude_path", "codex": "codex_path"}
 
 // agentPathKey is the new key of id's binary path.
 func agentPathKey(id string) string { return "agents." + id + ".path" }

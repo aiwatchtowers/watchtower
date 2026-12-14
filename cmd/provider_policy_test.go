@@ -108,7 +108,7 @@ func TestProviderPolicy_ProviderFlagRefused(t *testing.T) {
 	flagProvider = "ollama"
 	t.Cleanup(func() { flagProvider = orig })
 	cfg := &config.Config{}
-	applyProviderOverride(cfg)
+	require.NoError(t, applyProviderOverride(cfg))
 	_, _, _, err := cliGenerator(cfg).Generate(context.Background(), "", "", "")
 	require.ErrorIs(t, err, policy.ErrNotAllowed)
 	assert.Contains(t, err.Error(), "AI provider ollama")

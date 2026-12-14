@@ -53,7 +53,7 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 	assert.True(t, RunsChild("codex"))
 	assert.False(t, RunsChild("ollama"))
 	assert.False(t, RunsChild("gemini"))
-	assert.True(t, Pairs("", "codex"), `"" pairs as the default provider`)
+	assert.True(t, PairsFor(nil, "", "codex"), `"" pairs as the default provider`)
 }
 
 // The JSON keys the Desktop decodes (ProviderCapabilities.swift).
@@ -123,10 +123,10 @@ func TestCapabilities_SatisfiesProfile(t *testing.T) {
 // The fallback pair is data: each side names the other as its reserve
 // peer; ollama has none.
 func TestCapabilities_PairsFromReservePeer(t *testing.T) {
-	assert.True(t, Pairs("claude", "codex"))
-	assert.True(t, Pairs("codex", "claude"))
-	assert.False(t, Pairs("ollama", "claude"))
-	assert.False(t, Pairs("claude", "ollama"))
-	assert.False(t, Pairs("claude", "claude"))
-	assert.False(t, Pairs("claude", ""))
+	assert.True(t, PairsFor(nil, "claude", "codex"))
+	assert.True(t, PairsFor(nil, "codex", "claude"))
+	assert.False(t, PairsFor(nil, "ollama", "claude"))
+	assert.False(t, PairsFor(nil, "claude", "ollama"))
+	assert.False(t, PairsFor(nil, "claude", "claude"))
+	assert.False(t, PairsFor(nil, "claude", ""))
 }

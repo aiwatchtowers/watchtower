@@ -37,16 +37,10 @@ func RunsChild(id string) bool {
 	return false
 }
 
-// Pairs reports whether preferred and reserve form a fallback pair under
-// the default fallback list (config.DefaultFallbackPeers); "" is the
-// default provider.
-func Pairs(preferred, reserve string) bool {
-	return PairsFor(nil, preferred, reserve)
-}
-
-// PairsFor is Pairs under the fallback list peers — the routing config's
-// effective ai.fallback.peers (config.AIFallbackConfig.PeerList); nil or
-// empty = the default list.
+// PairsFor reports whether preferred and reserve form a fallback pair under
+// the fallback list peers — the routing config's effective
+// ai.fallback.peers (config.AIFallbackConfig.PeerList); nil or empty = the
+// default list. "" is the default provider.
 func PairsFor(peers []string, preferred, reserve string) bool {
 	if preferred == "" {
 		preferred = rows()[0].ID

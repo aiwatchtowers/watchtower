@@ -37,7 +37,6 @@ func (a AIConfig) Validate() error {
 		}
 	}
 	reserve := a.Fallback.Provider
-	peers := a.Fallback.PeerList()
 	if reserve != "" {
 		if !KnownAIProvider(reserve) {
 			return invalidValue("unknown fallback provider %q", reserve)
@@ -45,12 +44,19 @@ func (a AIConfig) Validate() error {
 		if reserve == preferred {
 			return invalidValue("fallback provider must differ from preferred provider")
 		}
-		// Under the default list a stored reserve outside it is refused even
-		// while fallback is off, as before ai.fallback.peers. Under a custom
-		// list only an enabled fallback is checked: the list drives the
-		// catalog, so a reserve it no longer names must not make Load (and
-		// with it every reader, the Desktop's included) fail.
-		if _, ok := caps.Peer(peers, reserve); !ok && (a.Fallback.Enabled || !a.Fallback.customPeers()) {
+	}
+	// A custom ai.fallback.peers never fails Load on the pair or on its
+	// entries: until harness Task 10 the Desktop's picker writes pairs from
+	// the default list, and every reader (the Desktop's included) must keep
+	// loading the file. FallbackPeersProblem reports such a list
+	// (diagnostics), the router refuses a pair it does not hold (no
+	// fallback), and `config set ai.fallback.peers` refuses unknown entries.
+	if a.Fallback.customPeers() {
+		return nil
+	}
+	peers := DefaultFallbackPeers
+	if reserve != "" {
+		if _, ok := caps.Peer(peers, reserve); !ok {
 			return invalidValue("fallback provider must be %s", joinPeers(peers, " or ", strings.ToLower))
 		}
 	}
@@ -58,6 +64,36 @@ func (a AIConfig) Validate() error {
 		return invalidValue("enabled fallback requires a %s pair", FallbackPairName(peers))
 	}
 	return nil
+}
+
+// FallbackPeersProblem reports a custom fallback list (one other than
+// DefaultFallbackPeers) that Validate accepted but routing cannot use: an
+// entry that is no known provider, or an enabled fallback whose preferred
+// ("" = the default provider) and reserve are no pair under the list. The
+// default list is Validate's to refuse, so it never has a problem here.
+func FallbackPeersProblem(peers []string, preferred, reserve string, enabled bool) bool {
+	if len(peers) == 0 || slices.Equal(peers, DefaultFallbackPeers) {
+		return false
+	}
+	if len(UnknownFallbackPeers(peers)) > 0 {
+		return true
+	}
+	if preferred == "" {
+		preferred = DefaultAIProvider
+	}
+	return enabled && (reserve == "" || !caps.PairsIn(peers, preferred, reserve))
+}
+
+// UnknownFallbackPeers is the entries of a fallback list that name no
+// known provider, in list order.
+func UnknownFallbackPeers(peers []string) []string {
+	var out []string
+	for _, id := range peers {
+		if !KnownAIProvider(id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // customPeers reports whether ai.fallback.peers names a list other than

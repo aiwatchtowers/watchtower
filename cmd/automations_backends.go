@@ -29,6 +29,7 @@ import (
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
 
@@ -149,12 +150,27 @@ func newAutomationAgentRunner(cfg *config.Config, configPath, dbPath string, dat
 	if provider == "" {
 		provider = providers.ByID("").ID
 	}
+	// A registered module no transport builds runs nothing: neither the
+	// default CLI child nor the in-process loop.
+	if transport.Unwired(provider) {
+		return unwiredAgentRunner{provider: provider}
+	}
 	// Not providers.ByID(provider): an unknown id runs the in-process loop,
 	// never the default CLI child.
 	if providers.RunsChild(provider) {
 		return &cliAgentRunner{cfg: cfg, configPath: configPath, dbPath: dbPath, provider: provider, database: database}
 	}
 	return &runtimeBAgentRunner{cfg: cfg, database: database, reg: buildAutomationRegistry(cfg, database)}
+}
+
+// unwiredAgentRunner is agent()'s runner for a provider this build knows
+// but has no transport for: every run fails with transport.ErrUnwired.
+type unwiredAgentRunner struct{ provider string }
+
+func (r unwiredAgentRunner) Name() string { return r.provider }
+
+func (r unwiredAgentRunner) Run(context.Context, automations.AgentRequest) (automations.AgentResult, error) {
+	return automations.AgentResult{}, transport.UnwiredError(r.provider)
 }
 
 // tierModel is the provider's model for an agent() tier.

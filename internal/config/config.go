@@ -647,6 +647,10 @@ func Load(configPath string) (*Config, error) {
 	_ = v.BindEnv("ai.model", "WATCHTOWER_AI_MODEL")
 	_ = v.BindEnv("ai.workers", "WATCHTOWER_AI_WORKERS")
 	_ = v.BindEnv("sync.workers", "WATCHTOWER_SYNC_WORKERS")
+	// The fallback list sits under ai.fallback, which the file may not
+	// hold: bound so WATCHTOWER_AI_FALLBACK_PEERS ("claude,codex") applies
+	// either way. diagnostics reads the same leaf the same way.
+	_ = v.BindEnv("ai.fallback.peers", "WATCHTOWER_AI_FALLBACK_PEERS")
 
 	cfg := &Config{}
 	if err := v.Unmarshal(cfg); err != nil {

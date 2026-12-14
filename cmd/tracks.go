@@ -679,7 +679,9 @@ func runTracksGenerate(cmd *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
@@ -864,7 +866,9 @@ func runTracksCreate(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	gen, closeGen := cliBuiltinGenerator(cfg)
 	defer closeGen()
 	pipe := customtracks.New(database, gen, cfg.Digest.Language, nil)
@@ -1114,7 +1118,9 @@ func runTracksScan(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer database.Close()
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	since := ""
 	if tracksScanFlagSince != "" {
 		at, err := time.Parse(time.RFC3339, tracksScanFlagSince)

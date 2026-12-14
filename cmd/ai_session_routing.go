@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 )
 
 func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc) (chat.Backend, error) {
@@ -155,6 +156,11 @@ func (b *sessionMetadataBackend) RoutingEvent() chat.Event { return b.ready }
 func buildSessionActual(ctx context.Context, cmd *cobra.Command, cfg *config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc, p, m string) (chat.Backend, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if transport.Unwired(p) {
+		// Before the claude.ai resolution and its connector write, which
+		// read such an id as Claude (providers.ByID).
+		return nil, transport.UnwiredError(p)
 	}
 	actual := *cfg
 	actual.AI = cfg.AI

@@ -441,6 +441,10 @@ func newCodexAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
 // configured provider (claude or codex; the caller checked the capability)
 // and returns its answer. The error is already labelled for the caller.
 func specReviewReadFolder(ctx context.Context, cfg *config.Config, model, folder, system, user string) (string, error) {
+	if transport.Unwired(cfg.AI.Provider) {
+		// providers.ByID would read such an id as Claude.
+		return "", wrapSpecReviewErr("reviewer", transport.UnwiredError(cfg.AI.Provider))
+	}
 	if providers.ByID(cfg.AI.Provider).ID == "codex" {
 		home, removeHome, err := specReviewCodexHome()
 		if err != nil {

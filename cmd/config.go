@@ -325,6 +325,14 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 			agentkind.Choices("or"), value)
 	}
 
+	// A fallback list entry no provider of this build knows would sit in
+	// the file unused (Load reads such a list and diagnostics report it).
+	if lk == "ai.fallback.peers" {
+		if unknown := config.UnknownFallbackPeers(splitFallbackPeers(value)); len(unknown) > 0 {
+			return fmt.Errorf("ai.fallback.peers: unknown AI provider %q; nothing was written", strings.Join(unknown, ", "))
+		}
+	}
+
 	// A live hub would stay off on a malformed relay origin; "" unsets it
 	// (the build's default applies again).
 	if lk == "hub.relay_origin" && value != "" {
@@ -365,6 +373,10 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if lk == "ai.fallback.peers" {
+		// Stored as a list; "" = the default list.
+		typedValue = append([]string{}, splitFallbackPeers(value)...)
+	}
 	if err := setAIConfigKey(configPath, key, typedValue); err != nil {
 		return err
 	}
@@ -376,6 +388,18 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+// splitFallbackPeers is the entries of a comma-separated
+// ai.fallback.peers value (blank entries dropped).
+func splitFallbackPeers(value string) []string {
+	var out []string
+	for _, id := range strings.Split(value, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // claudeAIConfigValue types the claude.ai connector switches (#737), which

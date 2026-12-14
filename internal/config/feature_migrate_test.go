@@ -192,10 +192,10 @@ func TestMigrateFeatureGates_PreservesWorkspaceKeyCasing(t *testing.T) {
 // wins," silently dropping the first section).
 func TestSetYAMLPath_ReusesExistingMappingNode(t *testing.T) {
 	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	setYAMLPath(root, []string{"digest", "enabled"}, true)
+	require.NoError(t, setYAMLPath(root, []string{"digest", "enabled"}, true))
 	require.Len(t, root.Content, 2, "one top-level key: digest")
 
-	setYAMLPath(root, []string{"digest", "min_messages_enabled"}, false)
+	require.NoError(t, setYAMLPath(root, []string{"digest", "min_messages_enabled"}, false))
 	require.Len(t, root.Content, 2, "still one top-level key — no duplicate 'digest' section")
 
 	digestNode := root.Content[1]
@@ -212,10 +212,10 @@ func TestSetYAMLPath_ReusesExistingMappingNode(t *testing.T) {
 // rather than appending a second (duplicate, YAML-illegal-in-spirit) key.
 func TestSetYAMLPath_OverwritesExistingScalarLeaf(t *testing.T) {
 	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	setYAMLPath(root, []string{"features", "migrated"}, true)
+	require.NoError(t, setYAMLPath(root, []string{"features", "migrated"}, true))
 	require.Len(t, root.Content, 2)
 
-	setYAMLPath(root, []string{"features", "migrated"}, false)
+	require.NoError(t, setYAMLPath(root, []string{"features", "migrated"}, false))
 	require.Len(t, root.Content, 2, "no duplicate 'features' key from re-setting the same path")
 
 	featuresNode := root.Content[1]
@@ -469,4 +469,23 @@ func TestFeatureMigrationPending(t *testing.T) {
 		_, statErr := os.Stat(path)
 		assert.True(t, os.IsNotExist(statErr), "a missing config must stay missing")
 	})
+}
+
+// A set whose path runs through a scalar (setYAMLScalar's false) is an
+// error, and patchConfigYAML writes nothing — not even the other sets.
+func TestPatchConfigYAML_UnsettablePathWritesNothing(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	const before = "digest: 5\nfeatures:\n  migrated: false\n"
+	require.NoError(t, os.WriteFile(cfgPath, []byte(before), 0o600))
+
+	err := patchConfigYAMLLocked(cfgPath, map[string]bool{"digest.enabled": true, "features.migrated": true}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "digest.enabled")
+	got, rerr := os.ReadFile(cfgPath)
+	require.NoError(t, rerr)
+	assert.Equal(t, before, string(got))
+
+	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	require.NoError(t, setYAMLPath(root, []string{"a"}, true))
+	require.Error(t, setYAMLPath(root, []string{"a", "b"}, true), "a scalar on the path holds no key")
 }

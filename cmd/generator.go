@@ -198,6 +198,11 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 	if err := aiconsent.Check(context.Background()); err != nil {
 		return nil, func() {}, err // BGAI-01, as newAIClientWithModel
 	}
+	if transport.Unwired(cfg.AI.Provider) {
+		// Every branch below reads the provider through providers.ByID,
+		// which would take such an id for Claude.
+		return nil, func() {}, transport.UnwiredError(cfg.AI.Provider)
+	}
 	narrow := toolSet != toolsConnect && tools.NarrowSurface(queryChatSurface())
 	if narrow && opts.ReadFolder != "" {
 		// A folder brings the provider's own file tools.
@@ -825,9 +830,16 @@ func markConnectionOK(database *db.DB, c db.ExternalConnection) {
 	}
 }
 
-// applyProviderOverride applies the --provider CLI flag to the config.
-func applyProviderOverride(cfg *config.Config) {
-	if flagProvider != "" {
-		cfg.AI.Provider = flagProvider
+// applyProviderOverride applies the --provider CLI flag to the config. A
+// non-empty id no provider of this build knows is refused: providers.ByID
+// would run it on the default provider.
+func applyProviderOverride(cfg *config.Config) error {
+	if flagProvider == "" {
+		return nil
 	}
+	if !config.KnownAIProvider(flagProvider) {
+		return fmt.Errorf("--provider %q: unknown AI provider", flagProvider)
+	}
+	cfg.AI.Provider = flagProvider
+	return nil
 }

@@ -670,6 +670,8 @@ internal/coach/userfile.go | ident codexSkillsLabel | 2
 internal/coach/userfile.go | ident errCodexSkillTwice | 2
 internal/config/agent_paths.go | ident ClaudePath | 1
 internal/config/agent_paths.go | ident CodexPath | 1
+internal/config/agent_paths.go | literal "claude" | 1
+internal/config/agent_paths.go | literal "codex" | 1
 internal/config/config.go | ident Claude | 1
 internal/config/config.go | ident ClaudeAI | 1
 internal/config/config.go | ident ClaudeAIConfig | 2

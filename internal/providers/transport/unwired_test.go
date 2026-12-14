@@ -3,35 +3,18 @@ package transport
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 
 	"watchtower/internal/config"
-	"watchtower/internal/harness"
-	"watchtower/internal/providers"
-	"watchtower/internal/providers/caps"
+	"watchtower/internal/harness/harnesstest"
 )
-
-// unwiredLLM is a registered LLM harness module no transport builds.
-type unwiredLLM struct{}
-
-func (unwiredLLM) ID() harness.ID                          { return "unwired-llm" }
-func (unwiredLLM) Info() harness.Info                      { return harness.Info{Label: "Unwired", DisplayName: "Unwired"} }
-func (unwiredLLM) Setup() harness.Setup                    { return nil }
-func (unwiredLLM) ClassifyFailure(error) providers.Failure { return providers.Failure{} }
-func (unwiredLLM) Caps() harness.Caps {
-	return harness.Caps{LLM: caps.Capabilities{Tools: caps.ToolsNone, Quota: true}, Quota: true}
-}
-
-var registerUnwired sync.Once
 
 // TestHARNESS02_TransportRefusesUnwiredModule: an id the config accepts —
 // a registered LLM harness module — that no transport builds is refused
 // with ErrUnwired, never run on the default provider. An id nothing knows
 // keeps resolving to the default row (TestFor_UnknownIsDefault).
 func TestHARNESS02_TransportRefusesUnwiredModule(t *testing.T) {
-	registerUnwired.Do(func() { harness.Register(unwiredLLM{}) })
-	const id = "unwired-llm"
+	id := harnesstest.RegisterUnwiredLLM(t)
 	if !config.KnownAIProvider(id) {
 		t.Fatal("the registered module is not a known AI provider; the test proves nothing")
 	}
