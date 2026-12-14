@@ -9,8 +9,8 @@ import (
 // coach_proposals stores a destination as a neutral pair (00235):
 // destination plus the harness id that owns it, NULL for the destinations no
 // harness owns. Go above this package and the coach's LLM tools keep the
-// names they used before (claude_md_user, repo_agents_md, …); the codec the
-// coach package registers maps a name to its pair on every write and back on
+// names they used before (claude_md_user, repo_agents_md, …); the codec
+// internal/harness/all registers maps a name to its pair on every write and back on
 // every read. db holds no harness names itself.
 
 // CoachNeutralDestinations are the destinations no harness owns: stored
@@ -30,7 +30,8 @@ var (
 	coachCodec   CoachDestinationCodec
 )
 
-// RegisterCoachDestinationCodec installs the codec (internal/coach's init).
+// RegisterCoachDestinationCodec installs the codec (internal/harness/all's
+// init, next to the kind validator).
 // A later call replaces the earlier one.
 func RegisterCoachDestinationCodec(c CoachDestinationCodec) {
 	coachCodecMu.Lock()

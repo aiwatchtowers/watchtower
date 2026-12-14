@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/gittest"
 	"watchtower/internal/guide"
+	_ "watchtower/internal/harness/all" // the coach destination codec, installed as main installs it
 	"watchtower/internal/inbox"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/sync"

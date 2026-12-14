@@ -13,10 +13,14 @@ import (
 // coach's tools, prompt and CLI output keep the names they always had
 // (claude_md_user, repo_agents_md, …); each harness module's Coach facet
 // lists its names, and the two functions below translate between them. The
-// db package stores pairs through them (the codec registered below).
+// db package stores pairs through them: internal/harness/all installs
+// DestinationCodec next to the kind validator, so every process that has the
+// harness modules — and only then can a name be translated — also reads and
+// writes coach rows by name, whether or not it imports this package.
 
-func init() {
-	db.RegisterCoachDestinationCodec(db.CoachDestinationCodec{
+// DestinationCodec is the db codec over LegacyDestination and LegacyName.
+func DestinationCodec() db.CoachDestinationCodec {
+	return db.CoachDestinationCodec{
 		Encode: func(name string) (string, string, bool) {
 			dest, h, ok := LegacyDestination(name)
 			return dest, h, ok && h != ""
@@ -25,7 +29,7 @@ func init() {
 			name := LegacyName(dest, h)
 			return name, name != ""
 		},
-	})
+	}
 }
 
 // LegacyDestination is the neutral pair of a destination name: a

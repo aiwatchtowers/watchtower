@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 
+	"watchtower/internal/coach"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 
@@ -43,6 +44,10 @@ var errAppSessionIDMissing = errors.New("the harness's session id is chosen by t
 func init() {
 	harness.Order(shownFirst...)
 	db.RegisterKindValidator(validKind)
+	// coach_proposals stores a destination as a neutral pair (00235); every
+	// reader of the rows — the coach, the orchestrator feed, the hub — names
+	// it through this codec.
+	db.RegisterCoachDestinationCodec(coach.DestinationCodec())
 }
 
 // validKind is the terminal_sessions kind check (spec
