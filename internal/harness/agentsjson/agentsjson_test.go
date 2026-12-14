@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	_ "watchtower/internal/harness/all"
 )
@@ -190,4 +192,61 @@ func TestSetupShapeMatchesSpec(t *testing.T) {
 	assert.Nil(t, live["version"])
 	assert.Equal(t, map[string]any{"state": "signed_in", "detail": nil}, live["auth"])
 	assert.Equal(t, 1, lookups, "the live document looks the binary up once, for its status")
+}
+
+// The primary agent and provider are the first registered module with the
+// role, whatever the owner configured: the Desktop's stand-in for "the
+// built-in first agent", where the default is the owner's choice.
+func TestPrimaryIsTheRegistrysFirstNotTheConfigured(t *testing.T) {
+	var firstSession, firstLLM string
+	for _, r := range Static().Harnesses {
+		if r.Roles.Session && firstSession == "" {
+			firstSession = r.ID
+		}
+		if r.Roles.LLM && firstLLM == "" {
+			firstLLM = r.ID
+		}
+	}
+	require.NotEmpty(t, firstSession)
+	require.NotEmpty(t, firstLLM)
+	d := Static()
+	assert.Equal(t, firstSession, d.PrimaryAgent)
+	assert.Equal(t, firstLLM, d.PrimaryProvider)
+
+	cfg := &config.Config{}
+	cfg.Workbench.DefaultAgent = "codex"
+	cfg.AI.Provider = "codex"
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	live := Live(context.Background(), harness.Env{Config: cfg})
+	assert.Equal(t, "codex", live.DefaultAgent)
+	assert.Equal(t, firstSession, live.PrimaryAgent)
+	assert.Equal(t, firstLLM, live.PrimaryProvider)
+}
+
+// A hyphenated id (Go allows `-`) becomes a valid Swift member name; the
+// stored id stays the raw string.
+func TestSwiftFixtureNamesAreSwiftIdentifiers(t *testing.T) {
+	d := Doc{DefaultAgent: "sample-agent", PrimaryAgent: "sample-agent", Harnesses: []Row{
+		{ID: "sample-agent", Roles: Roles{Session: true}},
+		{ID: "x2-b-c", Roles: Roles{Session: true}},
+	}}
+	out, err := swiftFixture(d)
+	require.NoError(t, err)
+	src := string(out)
+	assert.Contains(t, src, `package static let sampleAgent = AgentKind(registryID: "sample-agent")`)
+	assert.Contains(t, src, `package static let sampleAgent = TerminalSession.Kind.agent(.sampleAgent)`)
+	assert.Contains(t, src, `package static let x2BC = AgentKind(registryID: "x2-b-c")`)
+	assert.NotContains(t, src, "let sample-agent")
+
+	// Two ids that would share a member name are an error, never a file
+	// that does not compile.
+	_, err = swiftFixture(Doc{Harnesses: []Row{
+		{ID: "a-b", Roles: Roles{Session: true}}, {ID: "a--b", Roles: Roles{Session: true}},
+	}})
+	assert.Error(t, err)
+	// A Swift keyword is escaped.
+	out, err = swiftFixture(Doc{Harnesses: []Row{{ID: "default", Roles: Roles{Session: true}}}})
+	require.NoError(t, err)
+	assert.True(t, strings.Contains(string(out), "package static let `default` = AgentKind"), string(out))
 }

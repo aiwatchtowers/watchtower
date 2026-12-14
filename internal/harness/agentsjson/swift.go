@@ -40,7 +40,7 @@ func swiftBundled(capabilities []byte) ([]byte, error) {
 }
 
 // swiftFixture is the tests' constants and expected facts, from d's rows.
-func swiftFixture(d Doc) []byte {
+func swiftFixture(d Doc) ([]byte, error) {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	b.WriteString(swiftHeader)
@@ -57,13 +57,17 @@ import WatchtowerCore
 			session = append(session, r)
 		}
 	}
+	names, err := swiftMemberNames(session)
+	if err != nil {
+		return nil, err
+	}
 	w("extension AgentKind {\n")
-	for _, r := range session {
-		w("    package static let %s = AgentKind(registryID: %s)\n", r.ID, swiftString(r.ID))
+	for i, r := range session {
+		w("    package static let %s = AgentKind(registryID: %s)\n", names[i], swiftString(r.ID))
 	}
 	w("}\n\nextension TerminalSession.Kind {\n")
-	for _, r := range session {
-		w("    package static let %s = TerminalSession.Kind.agent(.%s)\n", r.ID, r.ID)
+	for i := range session {
+		w("    package static let %s = TerminalSession.Kind.agent(.%s)\n", names[i], names[i])
 	}
 	w("}\n\n")
 
@@ -71,12 +75,13 @@ import WatchtowerCore
 /// the decoded registry with it.
 package enum AgentFixtures {
     package static let defaultAgent = %s
+    package static let primaryAgent = %s
     /// The session rows' ids, in the registry's order.
     package static let sessionKinds: [String] = [%s]
     /// Every stored tool name of the connector_call class.
     package static let connectorCallToolNames: Set<String> = [%s]
     package static let rows: [AgentFixtureRow] = [
-`, swiftString(d.DefaultAgent), swiftStrings(ids(session)), swiftStrings(connectorCallNames(d)))
+`, swiftString(d.DefaultAgent), swiftString(d.PrimaryAgent), swiftStrings(ids(session)), swiftStrings(connectorCallNames(d)))
 	for _, r := range d.Harnesses {
 		writeFixtureRow(&b, r)
 	}
@@ -128,7 +133,53 @@ package struct AgentFixtureRow: Sendable {
     package let planNotify: Bool
 }
 `)
-	return []byte(b.String())
+	return []byte(b.String()), nil
+}
+
+// swiftKeywords are the words a member name cannot be unescaped.
+var swiftKeywords = map[string]bool{
+	"associatedtype": true, "class": true, "deinit": true, "enum": true, "extension": true, "fileprivate": true,
+	"func": true, "import": true, "init": true, "inout": true, "internal": true, "let": true, "open": true,
+	"operator": true, "private": true, "protocol": true, "public": true, "rethrows": true, "static": true,
+	"struct": true, "subscript": true, "typealias": true, "var": true, "break": true, "case": true, "continue": true,
+	"default": true, "defer": true, "do": true, "else": true, "fallthrough": true, "for": true, "guard": true,
+	"if": true, "in": true, "repeat": true, "return": true, "switch": true, "where": true, "while": true, "as": true,
+	"catch": true, "false": true, "is": true, "nil": true, "super": true, "self": true, "Self": true, "throw": true,
+	"throws": true, "true": true, "try": true, "package": true, "any": true, "some": true,
+}
+
+// swiftMemberNames is each row's id as a Swift member name: a Go id
+// (`[a-z][a-z0-9-]*`) in lower camel case, `sample-agent` → `sampleAgent`,
+// a keyword in backticks. Two ids that would share a name are an error.
+func swiftMemberNames(rows []Row) ([]string, error) {
+	out := make([]string, len(rows))
+	seen := map[string]string{}
+	for i, r := range rows {
+		var b strings.Builder
+		upper := false
+		for _, c := range r.ID {
+			if c == '-' {
+				upper = true
+				continue
+			}
+			if upper {
+				b.WriteString(strings.ToUpper(string(c)))
+			} else {
+				b.WriteRune(c)
+			}
+			upper = false
+		}
+		name := b.String()
+		if other, ok := seen[name]; ok {
+			return nil, fmt.Errorf("agentsjson: ids %q and %q share the Swift name %s", other, r.ID, name)
+		}
+		seen[name] = r.ID
+		if swiftKeywords[name] {
+			name = "`" + name + "`"
+		}
+		out[i] = name
+	}
+	return out, nil
 }
 
 func writeFixtureRow(b *strings.Builder, r Row) {

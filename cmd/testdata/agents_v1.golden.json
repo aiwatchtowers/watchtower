@@ -2,6 +2,8 @@
   "v": 1,
   "default_agent": "claude",
   "default_provider": "claude",
+  "primary_agent": "claude",
+  "primary_provider": "claude",
   "harnesses": [
     {
       "id": "claude",

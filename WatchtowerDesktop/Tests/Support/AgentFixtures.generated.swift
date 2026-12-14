@@ -19,6 +19,7 @@ extension TerminalSession.Kind {
 /// the decoded registry with it.
 package enum AgentFixtures {
     package static let defaultAgent = "claude"
+    package static let primaryAgent = "claude"
     /// The session rows' ids, in the registry's order.
     package static let sessionKinds: [String] = ["claude", "codex"]
     /// Every stored tool name of the connector_call class.
