@@ -2,8 +2,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-21-db-encryption-design.md` §6 (all of it, with the
 2026-12-14 Stage 3 revision: §6.1–6.6), §8.1 (the Stage 3 note and additions), §9, §10 (Stage 3),
-§12.2 (O11–O16), §13 (R1–R12). Approved: the spec and O1–O10 (ask #483, ask #1227). **Pending ask:**
-the Stage 3 revision, O11–O16 and R1–R12 go to the owner with this plan's review; no task that depends
+§12.2 (O11–O16), §13 (R1–R13). Approved: the spec and O1–O10 (ask #483, ask #1227). **Pending ask:**
+the Stage 3 revision, O11–O16 and R1–R13 go to the owner with this plan's review; no task that depends
 on an open question starts before it is answered (each task names its question). Stage 2 as built:
 `docs/features/db-encryption.md` ("Seams Stage 3 needs"). Mockups:
 `docs/design/mockups/db-encryption-stage3/index.html` (on this branch).
@@ -76,7 +76,7 @@ folded in or dropped with a reason (below).
 
 ## Decisions fixed by this plan
 
-These are the spec's R1–R12 (§13), written here as the tasks use them. All wait for the plan-review
+These are the spec's R1–R13 (§13), written here as the tasks use them. All wait for the plan-review
 ask (pending ask); each §13 row says what happens on refusal.
 
 1. **The key comes from the workspace's files (R1).** `dbkey.json` → `Store.Existing`; else
@@ -98,6 +98,12 @@ ask (pending ask); each §13 row says what happens on refusal.
 7. **One run at a time (R7):** flock `<workspace>/dbencrypt.lock`, non-blocking → `busy`.
 8. **Disk rule over the due files (R10); `journal_mode=WAL` restored after an abort (R11).**
 9. **The plaintext-copies rule (R12)** (spec §9).
+10a. **The way back (R13, spec §6.3.1).** In the swapped state the owner can restore the unencrypted
+    copy (`db encrypt --restore-plaintext`, Desktop **Restore Unencrypted Copy…**): quick_check, a
+    `dbencrypt.restore` marker, swap back, the encrypted file and (with no encrypted file left) the
+    sidecar set aside as `.unreadable-<stamp>`, never deleted; not retried under this CLI version
+    (`skipped: restored`). `db start-fresh` refuses the swapped state (`encryption_unfinished`). The
+    Desktop shows the R9 variant there whatever the key error.
 10. **Exit codes of `db encrypt`:** 0 encrypted / `not_due` / `no_keychain`; 1 any error (export,
     verify, swap, key errors, `gave_up`); 2 `disk`; 3 `daemon_running`; 4 `interrupted`; 5 `in_use`;
     6 `busy`; 7 `unsupported_fs`. With `--json` the result is the last stdout line on every outcome.
@@ -148,16 +154,16 @@ Each was checked against the code on `feature/1279-stage3` (base `21f829e73`).
 | Lane | Tasks | Kind |
 |---|---|---|
 | A — key and openers (Go) | 1, 2 | Go |
-| B — engine (Go) | 3 → 4; 5 (after 3) | Go |
-| C — commands (Go) | 6 (after 1, 4, 5); 7 | Go |
+| B — engine (Go) | 3 → 4 → 4b; 5 (after 3) | Go |
+| C — commands (Go) | 6 (after 1, 4, 4b, 5); 7 | Go |
 | D — Desktop | 8 (after 6) → 9 → 10; 11 (after 7); 12 (after 2, 9; O15) | Swift, Go |
 | — | 13 (after 6), 14 docs (after 6–12, 16), 15 CI (after 3–6), 16 manual (after 9, 10, 11), 17 gate | controller and agents |
 
 Dependencies:
 
 - Task 1: none. Task 2: none. Task 3: none. Task 7: none (its O14 part waits for the answer).
-- Task 4: Depends on: Task 1, Task 2, Task 3. Task 5: Depends on: Task 3.
-- Task 6: Depends on: Task 1, Task 4, Task 5.
+- Task 4: Depends on: Task 1, Task 2, Task 3. Task 4b: Depends on: Task 4. Task 5: Depends on: Task 3.
+- Task 6: Depends on: Task 1, Task 4, Task 4b, Task 5.
 - Task 8: Depends on: Task 6 (the goldens). Task 9: Depends on: Task 8. Task 10: Depends on: Task 9.
 - Task 11: Depends on: Task 7 (the start-fresh goldens); its m8–m10 part waits for O16.
 - Task 12: Depends on: Task 2, Task 9; waits for O15.
@@ -170,7 +176,7 @@ Phases (at most three implementers at a time; `bash scripts/dev-health.sh` befor
 `feature/1279-stage3`):
 
 - **P1** = 1, 2, 3 in parallel; then 7 and 5.
-- **P2** = 4 → 6; 15 once 6 is merged. 13 after 6 (controller, owner present for the copy).
+- **P2** = 4 → 4b → 6; 15 once 6 is merged. 13 after 6 (controller, owner present for the copy).
 - **P3** = 8 → 9 → 10; 11 beside them; 12 after 9 if O15 (a).
 - **P4** = 16 (manual), then 14 (docs), then 17.
 
@@ -300,6 +306,11 @@ Interfaces:
     headers only (`dbfile.Classify`), never opens SQLite. `Main == Absent` → `ActionNone` (a missing
     `agentlog.db` is not due; a missing `watchtower.db` is not due either — a fresh install).
   - `func Due(states []FileState, pendingSidecar bool) bool`.
+  - `const RestoreMarker = "dbencrypt.restore"`; `type Restore struct { State, Version, Stamp string }`
+    (`State` `restoring`|`restored`); `func ReadRestore(dir string) (*Restore, error)` (absent → nil;
+    a torn file → an error naming it, never "absent"). `Inspect` reports it, and with a `restoring`
+    marker `Action()` returns `ActionFinishRestore` for a file whose temp is encrypted beside a
+    plaintext main (the encrypted copy is set aside by Task 4b, never cleaned as a leftover).
 
 Tests:
 
@@ -309,6 +320,8 @@ Tests:
 - `TestInspect_Actions`, a table over every pair of (main, temp) states for both files → the action
   above; a zero-byte temp is `ActionCleanTemp` beside an encrypted main and `ActionCleanThenEncrypt`
   beside a plaintext one; a retired temp (one zeroed page) is `ActionCleanTemp`.
+- `TestInspect_RestoringMarkerNeverCleans`: a `restoring` marker, plaintext main, encrypted temp →
+  `ActionFinishRestore`, not `ActionCleanThenEncrypt`; `TestReadRestore_TornIsAnError`.
 - `TestDue`: nothing due on an all-encrypted workspace with no temp and no pending; due with a pending
   sidecar beside an encrypted `watchtower.db` (spec §6.3's last row).
 
@@ -328,9 +341,10 @@ Interfaces:
 - `type Options struct { Store *dbkey.Store; Version string; Force bool; Phase func(string) }`
   (`Phase` gets `"encrypt"` before the first export; nil in tests that do not care).
 - `type Check struct { Due bool; Reason string; Files []string; DBBytes, WALBytes, FreeDiskBytes,
-  NeedsDiskBytes int64; DiskOK bool; Skipped string; Failures int }` with JSON tags `due`, `reason`
+  NeedsDiskBytes int64; DiskOK bool; Skipped string; Failures int; Swapped bool }` with JSON tags `due`, `reason`
   (`plaintext`, `leftover`, `""`), `files`, `db_bytes`, `wal_bytes`, `free_disk_bytes`,
-  `needs_disk_bytes`, `disk_ok`, `skipped` (`no_keychain`, `gave_up`), `failures`.
+  `needs_disk_bytes`, `disk_ok`, `skipped` (`no_keychain`, `gave_up`, `restored`), `failures`,
+  `swapped`.
 - `func CheckDir(dir string, opts Options) (Check, error)` — reads only (headers, sizes, `statfs`,
   `Capability()`, the failure keys through `db.OpenExisting` read-only on `watchtower.db`).
 - `type Result struct { Encrypted bool; Files []string; KeyID string; Skipped, Reason, Error string;
@@ -445,6 +459,10 @@ store; every one runs on Linux):
   - `VerifyKey` fails with an I/O error (seam) → nothing changed;
   - the same rows for `agentlog.db` (its sidecar from an earlier run) → the same outcomes, `watchtower.db`
     untouched.
+- `TestRun_NeverRetiresWithoutVerifiedKey`: a counting seam on the retire; across every row of
+  `TestRun_SwappedStateTable` and a `VerifyKey` seam that fails with each error class, the retire runs
+  only in the row where the loaded key verifies against the swapped file, and the plaintext at
+  `F.encrypting` is byte-identical after every other row.
 - `TestRun_Step0BeforeSwap`, one sub-test per step 0 case with no swapped file: sidecar key fails to
   load → that error, nothing written; pending resumed; nothing → minted; and a workspace with a
   swapped file **and** a failing sidecar key → the table's row (no step 0 error path, no mint).
@@ -482,11 +500,59 @@ store; every one runs on Linux):
   encrypts.
 - `TestRun_SourceWALRestoredAfterAbort`: after any abort above the source reports `journal_mode=wal`.
 - `TestCheckDir_Fields`: due/reason/files/bytes/disk for plaintext, leftover, all-encrypted,
-  `no_keychain`, `gave_up`; reads only (the directory's mtime and files unchanged).
+  `no_keychain`, `gave_up`, `restored` (a `restored` marker of this version → not due; of another
+  version → due); reads only (the directory's mtime and files unchanged).
+- `TestCheckDir_SwappedState`: the check reports `swapped: true` (JSON `swapped`) when some F is
+  encrypted beside a plaintext `F.encrypting`; the Desktop reads it for the Restore button.
 
 Commands: `go test ./internal/dbencrypt ./internal/db -run 'Encrypt|CopyRecord|Compact'`,
 `make lint-diff`. Once at the end: `go test -race ./internal/dbencrypt`.
 Contracts: `Check`/`Result` JSON (Task 6 pins it), the sentinels (Task 6), the cap keys.
+
+## Task 4b: `internal/dbencrypt` — restore the unencrypted copy (R13, spec §6.3.1)
+
+Depends on: Task 4. The Desktop button waits for **O11**; the command itself ships with R13.
+
+Files: `internal/dbencrypt/restore.go`, `restore_test.go`.
+
+Interfaces:
+
+- `func RestorePlaintext(ctx context.Context, dir string, opts Options) (RestoreResult, error)`;
+  `type RestoreResult struct { Restored bool; Files, SetAside []string }` (JSON `restored`, `files`,
+  `set_aside`); sentinels `ErrNotNeeded`, `ErrCopyDamaged` (and `ErrBusy` from Task 4).
+- `Run` calls the same resume path first when a `restoring` marker exists (spec §6.3.1: `--if-due`
+  finishes a restore before anything else), and `CheckDir` reports `skipped: restored` for a
+  `restored` marker of this version.
+
+Behaviour: spec §6.3.1 steps 1–7, per swapped file, `watchtower.db` first. `quick_check` on a
+read-only plaintext connection to `F.encrypting` (no key); the marker written (temp, fsync, rename,
+directory fsync) before the first swap; `.unreadable-<stamp>` names from `dbkey.SetAsideStampLayout`,
+`-wal`/`-shm` paired as `db start-fresh` pairs them (`setAsideName`, exported from `cmd` into
+`internal/dbencrypt` or duplicated with a shared test); never over an existing name (error, nothing
+more renamed); the sidecar and pending file set aside only when no encrypted `watchtower.db`/
+`agentlog.db` is left. The daemon and agent refusals are the command's (Task 6).
+
+Tests (all on Linux):
+
+- `TestRestore_SwappedWatchtowerDB`: after a crash at `afterSwapHook` and `FakeKeychain.Wipe()` →
+  `watchtower.db` plaintext with all rows, `watchtower.db.unreadable-<stamp>` encrypted (same bytes as
+  before), `dbkey.json`/pending set aside, marker `restored` with this version; `CheckDir` →
+  `skipped: restored`; a new version → due again and a new key is minted (one `CreateSEKey`).
+- `TestRestore_AgentlogBesideStage2DB`: only `agentlog.db` swapped, `watchtower.db` encrypted with a
+  working sidecar → `agentlog.db` restored, the sidecar **kept**.
+- `TestRestore_NotNeeded`: no swapped file → `ErrNotNeeded`, nothing written (no marker).
+- `TestRestore_CopyDamaged`: the plaintext at `F.encrypting` corrupted (a page overwritten) →
+  `ErrCopyDamaged`, nothing changed, no marker.
+- `TestRestore_Busy`: another run holds `dbencrypt.lock` → `ErrBusy`, nothing changed.
+- `TestRestore_CrashResumes`: a seam crashes after the marker, after the swap, after the set-aside of
+  the encrypted file, after the sidecar set-aside; then both `RestorePlaintext` and `Run` (`--if-due`)
+  finish it → the same final state as `TestRestore_SwappedWatchtowerDB`, the encrypted file never
+  deleted, a second call → `ErrNotNeeded` (idempotent).
+- `TestRestore_NeverOverwritesSetAsideName`: an existing `watchtower.db.unreadable-<stamp>` → error,
+  nothing renamed after it, a re-run with a later stamp finishes.
+- `TestRestore_TornMarkerStops`: a torn marker → an error naming it, nothing changed.
+
+Commands: `go test ./internal/dbencrypt -run 'Restore|Inspect|CheckDir'`, `make lint-diff`.
 
 ## Task 5: plaintext copies — find and delete (R12)
 
@@ -537,6 +603,16 @@ Interfaces:
   encrypt.", the skip's sentence, the key error's sentence from `classifyKeyError`).
 - `--json` phase line `{"phase":"encrypt"}` before the first export (only with `--json`); the result
   is the last line on every outcome.
+- `watchtower db encrypt --restore-plaintext [--json]` (exclusive with `--check`/`--if-due`/`--force`;
+  misuse exit 1): `refuseUnderAgent` first, then the daemon rule (exit 3), then
+  `dbencrypt.RestorePlaintext`. `--json` line: `{"restored":true,"files":[…],"set_aside":[…]}` or
+  `{"restored":false,"error":"not_needed"|"copy_damaged"|"busy"|"daemon_running"|"refused_under_agent"|
+  "failed","message":"…"}`; exits 0, 1 (`not_needed`, `copy_damaged`, `refused_under_agent`, `failed`),
+  3, 6. Messages: spec §6.5's `copy_damaged` sentence; `not_needed`: "Nothing to restore: no
+  encryption is waiting to finish."; the others as for `db encrypt`.
+- `db start-fresh` (`cmd/db_start_fresh.go`): before its other checks after the agent and daemon
+  refusals, `dbencrypt.Inspect` finding a swapped file → code `encryption_unfinished`, spec §6.5's
+  sentence, exit 1, nothing renamed (also under the lock, after the same check again).
 - `watchtower db plaintext-copies [--delete NAME…] [--json]`: list `{"copies":[{"name","bytes"}]}`;
   delete `{"ok":true,"deleted":[…]}` or `{"ok":false,"error":"not_a_copy"|"refused_under_agent"|
   "failed","message":"…"}`, exit 1 on any refusal. `--delete` goes through `refuseUnderAgent`.
@@ -561,6 +637,14 @@ Tests:
 - `TestDBEncrypt_InterruptExit4` (SIGTERM through the shutdown context seam).
 - `TestDBEncrypt_PhaseLineOnlyWithJSON`.
 - `TestDBEncrypt_NotRefusedUnderAgent`: under `CLAUDECODE=1` the run works (it deletes nothing).
+- `TestDBEncryptRestore_Goldens`: `cmd/testdata/db_encrypt_answers/{restored,restore_not_needed,
+  restore_copy_damaged,restore_busy,restore_daemon_running,restore_refused_under_agent}.json`.
+- `TestDBEncryptRestore_RefusedUnderAgent` (each `refuseUnderAgent` marker; nothing changed, no marker
+  file), `TestDBEncryptRestore_RefusedWhileDaemonRuns`, `TestDBEncryptRestore_FlagMisuse`.
+- `TestStartFresh_RefusesSwappedState`: an encrypted `watchtower.db` beside a plaintext
+  `watchtower.db.encrypting`, key missing → `encryption_unfinished`, the sentence names
+  `watchtower db encrypt --restore-plaintext`, nothing renamed; golden
+  `cmd/testdata/start_fresh_answers/encryption_unfinished.json` (Task 7's directory).
 - `TestDBPlaintextCopies_ListAndDelete`, `TestDBPlaintextCopies_DeleteRefusedUnderAgent` (each marker of
   `refuseUnderAgent`; nothing deleted), `TestDBPlaintextCopies_NotACopySentence`.
 - `TestRunSyncDaemon_LogsWhenEncryptionDue` (O13 (a)): one line, once; none when not due, none for a
@@ -706,7 +790,17 @@ Interfaces:
   `DatabaseKeyStore.key(forDatabaseAt:)` for an encrypted file with no `dbkey.json` and a
   `dbkey.json.pending`, and for an encrypted file beside a plaintext `<file>.encrypting` whatever the
   key does (spec §6.3: a load error there is never proof, so Start fresh is never offered); `DatabaseKeyScreenModel` shows the "couldn't read its database key" variant
-  with no OSStatus line. `DatabaseKeyStore.status` reports it as a failure too.
+  with no OSStatus line. `DatabaseKeyStore.status` reports it as a failure too. The case carries
+  `swapped: Bool` (a plaintext `<file>.encrypting` beside its encrypted file, read by
+  `DatabaseFileState`); with `swapped` the variant adds **Restore Unencrypted Copy…** next to Try Again.
+- `DatabaseRestoreCenter` (owned by `AppState`, so a running restore survives the screen): the confirm
+  (title, message, **Restore**, **Cancel** default: spec §6.5), then
+  `watchtower db encrypt --restore-plaintext --json` in a task it owns; working state "Restoring…" with
+  the buttons disabled; success → `retryDatabaseKeyOpen()` (the launch's steps run again; the check
+  says `restored`, so no new encryption); a refusal or failure → the CLI's sentence under the buttons,
+  the screen kept. `RestoreAnswer` decodes Task 6's goldens.
+- `DatabaseStartFreshResult` gains `encryptionUnfinished` (code `encryption_unfinished`); the key
+  screen never offers Start fresh in that state anyway, but a result carrying it shows its sentence.
 
 Tests:
 
@@ -723,11 +817,19 @@ Tests:
 - `DatabaseKeyStoreTests.testPendingSidecarBesideEncryptedFileIsUnfinished` and
   `testSwappedPlaintextBesideIsUnfinishedEvenWhenKeyMissing`, `testNoSidecarNoPendingIsKeyMissing`
   (unchanged behaviour); `DatabaseKeyScreenModelTests.testUnfinishedNeverOffersStartFresh`.
+- `DatabaseRestoreCenterTests` (fake CLI): Restore shown only when `swapped`; the confirm's default is
+  Cancel; success re-runs the launch's database steps once; `copy_damaged`, `busy`, `daemon_running`,
+  `refused_under_agent` and a launch failure each keep the screen with their sentence; a restore still
+  running when the screen re-renders keeps its state; `testRestoreAnswerGoldensDecode`.
+- `DatabaseKeyScreenModelTests.testSwappedStateAlwaysUnfinished`: in the swapped state the variant is
+  R9 with Restore for every key error (`keyMissing`, `locked`, `keychain`, `notThisBuild`, `wrongKey`),
+  never key loss, never Start fresh.
 - `ProcessEncryptionCLITests`: `/bin/sh` stubs for each exit, stderr captured, the phase line read as
   it arrives, process groups reaped in `tearDown`.
 - DesignShots: `launch-encrypting`, `launch-encrypting-skip`, `encrypt-notice-disk`, `-in-use`,
-  `-failed`, `-gave-up`, `-unsupported-fs`, `key-screen-unfinished-sidecar` (mockup §7), looked at
-  against the mockup before hand-back.
+  `-failed`, `-gave-up`, `-unsupported-fs`, `key-screen-unfinished-sidecar`,
+  `key-screen-swapped-restore`, `key-screen-restore-confirm`, `key-screen-restoring`,
+  `key-screen-restore-damaged` (mockup §4, §7), looked at against the mockup before hand-back.
 
 Commands: `make test-swift FILTER='DatabaseEncryptionLaunchTests|ProcessEncryptionCLITests|DatabaseKeyStoreTests|DatabaseKeyScreenModelTests|DatabaseCompactionLaunchTests|DaemonLaunchSequenceTests'`,
 `make desktop-shots DESKTOP_SHOTS=<scratch>`, `make lint-swift`.
@@ -810,7 +912,7 @@ Tests:
   `AppStateRecoveryCardTests.testOnboardingRerunOnStage3InstallShowsNoCard`; the existing Stage 2
   card tests unchanged (`testStartFreshThenOnboardingShowsCardForNewKey` still passes: the start id is
   nil after Start fresh).
-- `StartFreshAnswerDecodingTests`: each golden decodes to its case.
+- `StartFreshAnswerDecodingTests`: each golden decodes to its case, `encryption_unfinished` included.
 - O16 (a): `DatabaseSettingsModelTests.testKeyProblemLineForEachFailure`,
   `DatabaseRecoveryFileTests.testUnreadableIsNotCorrupt` (a 0000-mode file), 
   `DatabaseRecoveryCenterTests.testLaunchFailureSentenceWrapsReason`; Go
@@ -895,6 +997,8 @@ Depends on: Task 6 to Task 13, Task 16.
   - `docs/guide/features/headless-host.md`: O13's answer; O14's command (replacing the
     `launchctl kickstart gui/$(id -u)/…` line);
   - `docs/guide/troubleshooting/database-cannot-be-unlocked.md`: the unfinished-sidecar Try Again; the
+    swapped state's Restore Unencrypted Copy… and `watchtower db encrypt --restore-plaintext` for a Mac
+    without the app; the
     damaged variant (O15 (a)); the `service install` restart (O14 (a));
   - `docs/guide/reference/settings.md`: O16's lines.
 - `docs/inventory/workbench.md` changelog: PROJ-13 — supporting guard
@@ -953,6 +1057,13 @@ ids go to the board (no prune in v1).
   restarting the session, the next launch encrypts.
 - [ ] An idle MCP server from before the launch: after encryption its next tool call works (R2).
 - [ ] Kill the CLI child (`kill -9`) at the phase line, relaunch: encrypted, no leftovers.
+- [ ] The swapped state on `stage3-check-3`, built by hand with the app quit: the workspace's
+  plaintext `watchtower.db` renamed to `watchtower.db.encrypting`, and an encrypted `watchtower.db`
+  (with its `dbkey.json`) copied in from another scratch workspace whose Keychain item was then deleted
+  (no debug seam in the build), launch → the R9 variant with Restore
+  Unencrypted Copy…; Cancel does nothing; Restore → the app opens on the plaintext data, the encrypted
+  file is `watchtower.db.unreadable-<stamp>`, the next launch does not encrypt; `db start-fresh` before
+  the restore refuses with `encryption_unfinished`.
 - [ ] Disk: a scratch workspace whose folder is a symlink onto a small disk image (`hdiutil create
   -size …`, APFS) that cannot hold the copy → the disk notice; onto an exFAT image → the unsupported
   notice.
@@ -992,11 +1103,14 @@ approval.
 
 ## Owner decisions / visible changes
 
-**Pending ask (the plan review), one ask for all of these:** O11–O16 (spec §12.2) and R1–R12 (spec
+**Pending ask (the plan review), one ask for all of these:** O11–O16 (spec §12.2) and R1–R13 (spec
 §13). Each spec entry states what happens on refusal; the tasks name the question they wait for.
 
 - **O11 (Tasks 6, 8, 9, 10).** The Stage 3 splash, notices, done notice, the delete of plaintext
-  backups and `db plaintext-copies` (refused under an agent with `--delete`).
+  backups and `db plaintext-copies` (refused under an agent with `--delete`), and the key screen's
+  **Restore Unencrypted Copy…** with its confirm (refused: the CLI command only).
+- **R13 (Tasks 3, 4b, 6, 9).** `db encrypt --restore-plaintext`, Start fresh refused in the swapped
+  state, the R9 variant whatever the key error.
 - **O12 (Tasks 4, 6, 8).** Failure cap 3 per CLI version.
 - **O13 (Task 6).** CLI-only Macs: (a) manual `db encrypt` plus a daemon log line; (b) the daemon runs
   the step at start.
@@ -1004,7 +1118,7 @@ approval.
 - **O15 (Task 12).** A damaged database gets its own key-screen body and CLI code.
 - **O16 (Task 11).** Wording on three rare failures (m8–m10), with `recovery: "unreadable"` in
   `db key status --json`.
-- **R1–R12** (Decisions fixed by this plan, 1–9), including R2's per-process effect and the
+- **R1–R13** (Decisions fixed by this plan, 1–9), including R2's per-process effect and the
   positive-proof rollback (spec §13).
 - **Recorded, not asked again:** Decision 15 (ask #1262) — manual checks at the release check; the
   #1286 ordering constraint (spec §6, §13).
@@ -1021,7 +1135,9 @@ Visible changes:
   **Delete N plaintext backups (<size>)…** and its confirm.
 - **V4.** The key screen's "couldn't read its database key" variant also after an unfinished sidecar
   (Try Again repairs it).
-- **V5.** CLI: `db encrypt [--check|--if-due] [--force] [--json]`, `db plaintext-copies [--delete …]
+- **V4b.** In the swapped state: **Restore Unencrypted Copy…** on the key screen, and `db start-fresh`
+  refuses with `encryption_unfinished`.
+- **V5.** CLI: `db encrypt [--check|--if-due] [--force] [--json]`, `db encrypt --restore-plaintext`, `db plaintext-copies [--delete …]
   [--json]`.
 - **V6.** O13 (a): a daemon log line on a CLI-only Mac while encryption is due.
 - **V7.** O14: `service install` restarts a stopped agent; the daemon's stop hint says so.
@@ -1053,6 +1169,8 @@ Visible changes:
 | §6.2 steps 0–6 | 4 (`TestRun_EncryptsBothFiles`, `TestRun_NoEncryptingWALLeft`, `TestRun_OpenedBeforeTheSwap`), 1, 3 |
 | §6.3 every row, rollback on positive proof only, step 0 vs table precedence | 4 (`TestRun_CrashStates`, `TestRun_SwappedStateTable`, `TestRun_Step0BeforeSwap`, `TestRun_RetireWithSidecarCommittedEarly`), 1 (`TestExisting_PromotesPendingBesideEncryptedDB`) |
 | §6 ordering: #1286 before the launch step ships | Global Constraints; Task 17 (the controller checks #1286 is merged before the PR that carries Tasks 9–10) |
+| §6.3.1 restore, every exit, crash mid-restore | 4b (`TestRestore_*`), 6 (`TestDBEncryptRestore_*`, `TestStartFresh_RefusesSwappedState`), 9 (`DatabaseRestoreCenterTests`) |
+| retire only with a verified key | 4 (`TestRun_NeverRetiresWithoutVerifiedKey`) |
 | §6.4 races | 2 (MCP pools), 4 (`InUse`, `OpenedBeforeTheSwap`, `Busy`), 9 (daemon gate) |
 | §6.5 UI text | 8 (`DatabaseEncryptionCopyTests`), 9, 10, mockups |
 | §6.6 failure exits | 4, 6, 8 (one test per row) |
