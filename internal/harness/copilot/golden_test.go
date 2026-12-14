@@ -2,7 +2,6 @@ package copilot
 
 import (
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,10 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var update = flag.Bool("update", false, "rewrite the golden files under testdata/golden")
-
 // checkGolden compares got (marshalled as indented JSON) with
-// testdata/golden/<name>; -update rewrites it.
+// testdata/golden/<name>; -update (feed_events_test.go) rewrites it.
 func checkGolden(t *testing.T, name string, got any) {
 	t.Helper()
 	raw, err := json.MarshalIndent(got, "", "  ")

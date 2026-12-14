@@ -172,8 +172,10 @@ func (adapter) Probe(sessionagent.Row, sessionagent.ProcInfo, time.Time) (outcom
 	return sessionagent.ProbeUnknown, "", nil
 }
 
-// Watch: nothing is pulled yet (the feed's abort read comes with Task C3).
-func (adapter) Watch() (sessionagent.Puller, bool) { return nil, false }
+// Watch is the feed's pull reader (feed_turn.go): a turn the owner cancels
+// fires no hook, its end is the events.jsonl `abort` line. Caps.RolloutWatch
+// stays off (no not-watched mark lands on a Copilot row yet).
+func (adapter) Watch() (sessionagent.Puller, bool) { return NewPuller(), true }
 
 func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 
@@ -182,13 +184,14 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 // var (LaunchHooks: the env-row handlers); the app picks the session id
 // (--session-id). A turn ended with Esc fires no agentStop (capture 0.4):
 // a cancelled tool's postToolUse reads as Interrupt (toolCancelled), and
-// an Esc with no tool to cancel is heard only by the feed's abort (Task
-// C3), so InterruptSignal stays none until then. Failure is not heard yet.
+// an Esc with no tool to cancel is heard only by the feed's abort line,
+// which Watch's reader pulls: InterruptSignal is pull. Failure is not
+// heard yet, so FailureSignal is none and Caps.RolloutWatch stays off.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:     []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Interrupt", "Stop"},
 		FailureSignal:   sessionagent.SignalNone,
-		InterruptSignal: sessionagent.SignalNone,
+		InterruptSignal: sessionagent.SignalPull,
 		LaunchHooks:     true,
 		AppSessionID:    true,
 	}

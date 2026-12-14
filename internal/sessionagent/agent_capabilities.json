@@ -90,7 +90,7 @@
         "Stop"
       ],
       "failure_signal": "none",
-      "interrupt_signal": "none",
+      "interrupt_signal": "pull",
       "idle_signal": false,
       "permission_wait": false,
       "midturn_input": false,
@@ -438,7 +438,7 @@
             "Stop"
           ],
           "failure_signal": "none",
-          "interrupt_signal": "none",
+          "interrupt_signal": "pull",
           "idle_signal": false,
           "permission_wait": false,
           "midturn_input": false,

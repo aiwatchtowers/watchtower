@@ -213,7 +213,13 @@ func pullCodexTurn(database *db.DB, puller sessionagent.Puller, row *db.Terminal
 		}
 		return markCodexNotWatched(database, row, db.WatchIssueMissing, now)
 	}
-	path, ok := puller.Locate(terminalCodexHome(), sessionID, row.TranscriptPath.String)
+	// The row's agent home (Codex's is terminalCodexHome through
+	// sessionFeedEnv's seam).
+	home := ""
+	if a, ok := sessionagent.Of(row.Kind); ok {
+		home = a.Home(sessionFeedEnv())
+	}
+	path, ok := puller.Locate(home, sessionID, row.TranscriptPath.String)
 	if !ok {
 		return missing()
 	}

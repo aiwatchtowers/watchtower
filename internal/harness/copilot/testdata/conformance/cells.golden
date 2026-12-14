@@ -3,6 +3,10 @@
 # The transport suite's matrix rows of this harness, byte for byte
 # (internal/transporttest/testdata/matrix.golden):
 # Cells: pass, or unsupported with the module's reason.
+feed/format-version unsupported: the session feed checks no transcript format version; Copilot's reader reads on through another events.jsonl format and shows a notice instead (TestCopilotFeedNewerVersionKeepsKnownItems)
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
 session/session-analytics unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
 session/session-compressed-transcript unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
 session/session-failure unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
