@@ -190,10 +190,26 @@ const (
 	stopSessionEnded                   // the child had already exited when the stop came; no answer is due
 )
 
+// controlWriter is the child a permission request came from, as the gate
+// sees it: it takes one control-response line and reports when the child is
+// gone. The backend's process implements it; the gate never names it.
+type controlWriter interface {
+	// WriteControl writes one control-response line to the child's input;
+	// an error means the child stopped reading.
+	WriteControl(line []byte) error
+	// Exited is closed once the child has exited.
+	Exited() <-chan struct{}
+	// Released is closed when the child is stopped or replaced.
+	Released() <-chan struct{}
+	// Events is the child's event stream; nil when it has none (a one-shot
+	// run's child).
+	Events() chan<- Event
+}
+
 // gateWait is one request the gate is answering; registered by dispatch,
 // before its goroutine starts, so a Stop or a withdrawal never misses it.
 type gateWait struct {
-	proc     *claudeProc // the child the request came from
+	proc     controlWriter // the child the request came from
 	stop     chan struct{}
 	stopOnce sync.Once
 	why      stopReason
@@ -211,7 +227,7 @@ func (w *gateWait) signal(why stopReason) {
 // due from proc.
 type claimedCall struct {
 	id   int64
-	proc *claudeProc
+	proc controlWriter
 }
 
 // gate answers one session's can_use_tool requests. Safe for concurrent use:
@@ -226,7 +242,7 @@ type gate struct {
 	// p's mcp_status (bounded) before a connector call it does not list is
 	// decided.
 	catalog *connectorCatalog
-	refresh func(p *claudeProc)
+	refresh func(p controlWriter)
 
 	wg sync.WaitGroup // every request goroutine; Add only while !closed
 
@@ -299,7 +315,7 @@ func (g *gate) expireOrphans(ctx context.Context) error {
 
 // dispatch answers req on its own goroutine: the reader never waits on a
 // decision, a write or the owner.
-func (g *gate) dispatch(p *claudeProc, req permissionRequest) {
+func (g *gate) dispatch(p controlWriter, req permissionRequest) {
 	w := &gateWait{proc: p, stop: make(chan struct{}), done: make(chan struct{})}
 	g.mu.Lock()
 	_, dup := g.waits[req.RequestID]
@@ -331,7 +347,7 @@ func (g *gate) dispatch(p *claudeProc, req permissionRequest) {
 	}()
 }
 
-func (g *gate) handle(p *claudeProc, req permissionRequest, w *gateWait) {
+func (g *gate) handle(p controlWriter, req permissionRequest, w *gateWait) {
 	if req.Malformed != "" {
 		g.answer(p, permissionDenyLine(req.RequestID, req.Malformed))
 		return
@@ -409,13 +425,13 @@ func (g *gate) policyFor(call connectorpolicy.Call) connectorpolicy.Policy {
 
 // answerControl writes one control answer; a child that stopped reading is
 // gone, and its calls with it.
-func answerControl(p *claudeProc, line []byte, warn io.Writer) {
-	if err := p.write(line); err != nil {
+func answerControl(p controlWriter, line []byte, warn io.Writer) {
+	if err := p.WriteControl(line); err != nil {
 		fmt.Fprintf(warn, "chat gate: answering the CLI: %v\n", err)
 	}
 }
 
-func (g *gate) answer(p *claudeProc, line []byte) { answerControl(p, line, g.warn) }
+func (g *gate) answer(p controlWriter, line []byte) { answerControl(p, line, g.warn) }
 
 // stopRequested reports whether w must not go on — Stop, Close or the CLI's
 // withdrawal — and why.
@@ -441,7 +457,7 @@ func (g *gate) stopRequested(w *gateWait) (bool, stopReason) {
 // settledByStop answers a request that Stop or Close ended (denied when the
 // owner stopped it; the CLI's withdrawal needs no answer). False when it may
 // go on.
-func (g *gate) settledByStop(p *claudeProc, req permissionRequest, w *gateWait) bool {
+func (g *gate) settledByStop(p controlWriter, req permissionRequest, w *gateWait) bool {
 	stop, why := g.stopRequested(w)
 	if stop && why == stopByOwner {
 		g.answer(p, permissionDenyLine(req.RequestID, denyStopped))
@@ -450,11 +466,11 @@ func (g *gate) settledByStop(p *claudeProc, req permissionRequest, w *gateWait) 
 }
 
 // childGone reports whether p exited or was replaced.
-func childGone(p *claudeProc) bool {
+func childGone(p controlWriter) bool {
 	select {
-	case <-p.exited:
+	case <-p.Exited():
 		return true
-	case <-p.stop:
+	case <-p.Released():
 		return true
 	default:
 		return false
@@ -464,7 +480,7 @@ func childGone(p *claudeProc) bool {
 // ask proposes the call (a built-in's as a builtin_tool_call card with the
 // decision's Allow always rule, anything else as a connector call), shows
 // the waiting step and waits for the owner.
-func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connectorpolicy.Decision) {
+func (g *gate) ask(p controlWriter, req permissionRequest, w *gateWait, d connectorpolicy.Decision) {
 	if g.settledByStop(p, req, w) {
 		return
 	}
@@ -490,12 +506,12 @@ func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connecto
 	}
 	// A one-shot run's child (StreamGate) has no event stream: its card
 	// shows from the row alone.
-	if p.events != nil {
+	if events := p.Events(); events != nil {
 		select {
-		case p.events <- toolWaitEvent(turn, req.ToolUseID, id):
+		case events <- toolWaitEvent(turn, req.ToolUseID, id):
 		case <-w.stop:
-		case <-p.exited:
-		case <-p.stop:
+		case <-p.Exited():
+		case <-p.Released():
 		}
 	}
 	g.await(p, req, w, id)
@@ -530,7 +546,7 @@ func connectorCall(turnID string, req permissionRequest) ConnectorCall {
 // withdrawing the request or the child's exit — exactly one of them settles
 // the call, and only a claim of an approved row by a live child ever lets it
 // run.
-func (g *gate) await(p *claudeProc, req permissionRequest, w *gateWait, id int64) {
+func (g *gate) await(p controlWriter, req permissionRequest, w *gateWait, id int64) {
 	ctx := context.Background()
 	deadline := g.opts.Now().Add(g.opts.ApprovalTimeout)
 	var lastErr string
@@ -568,8 +584,8 @@ func (g *gate) await(p *claudeProc, req permissionRequest, w *gateWait, id int64
 		}
 		select {
 		case <-w.stop:
-		case <-p.exited:
-		case <-p.stop:
+		case <-p.Exited():
+		case <-p.Released():
 		case <-time.After(g.opts.PollInterval):
 		}
 	}
@@ -584,7 +600,7 @@ func (g *gate) await(p *claudeProc, req permissionRequest, w *gateWait, id int64
 // stop. Whether the child had already exited is snapshotted when the stop
 // comes (halt): a call whose child was dead before the stop lands as a
 // session end, with no answer, whenever this wait wakes.
-func (g *gate) settledByStopOrExit(p *claudeProc, req permissionRequest, w *gateWait, id int64) bool {
+func (g *gate) settledByStopOrExit(p controlWriter, req permissionRequest, w *gateWait, id int64) bool {
 	if stop, why := g.stopRequested(w); stop {
 		g.stopped(p, req, why, id)
 		return true
@@ -617,7 +633,7 @@ func closedRowMessage(status string) string {
 // while nothing stopped the call and its child lives, checked right before
 // the claim and again before the answer. False when the row was not
 // claimable after all (the caller polls again).
-func (g *gate) claim(p *claudeProc, req permissionRequest, w *gateWait, id int64) bool {
+func (g *gate) claim(p controlWriter, req permissionRequest, w *gateWait, id int64) bool {
 	if g.settledByStopOrExit(p, req, w, id) {
 		return true
 	}
@@ -656,7 +672,7 @@ func (g *gate) claim(p *claudeProc, req permissionRequest, w *gateWait, id int64
 			"The approved input could not be sent ("+err.Error()+"). It was not sent."))
 		return true
 	}
-	if err := p.write(line); err != nil {
+	if err := p.WriteControl(line); err != nil {
 		g.finish(req.ToolUseID, "", "the session ended before the approved call was sent")
 		fmt.Fprintf(g.warn, "chat gate: sending approved action #%d: %v\n", id, err)
 	}
@@ -666,7 +682,7 @@ func (g *gate) claim(p *claudeProc, req permissionRequest, w *gateWait, id int64
 // timeOut cancels a call the owner did not answer in time. An Approve that
 // landed first wins: the row is then claimed and runs. Every other outcome
 // that is not a settled row expires it and tells the model.
-func (g *gate) timeOut(p *claudeProc, req permissionRequest, w *gateWait, id int64) {
+func (g *gate) timeOut(p controlWriter, req permissionRequest, w *gateWait, id int64) {
 	ctx := context.Background()
 	window := approvalWindow(g.opts.ApprovalTimeout)
 	cancelled, err := g.opts.Sink.CancelCall(ctx, id, reasonNotApproved(g.opts.ApprovalTimeout))
@@ -696,7 +712,7 @@ func (g *gate) timeOut(p *claudeProc, req permissionRequest, w *gateWait, id int
 // row is rejected, an approved one the session will not run is expired. A
 // call whose child had already exited when the stop came ended with its
 // session: expired as such, with no answer.
-func (g *gate) stopped(p *claudeProc, req permissionRequest, why stopReason, id int64) {
+func (g *gate) stopped(p controlWriter, req permissionRequest, why stopReason, id int64) {
 	if why == stopSessionEnded {
 		g.expire(id, reasonSessionEnded)
 		return
@@ -769,7 +785,7 @@ func (g *gate) lost(toolUseID string) {
 
 // procGone records every claimed call of p whose result never arrived (the
 // child exited or was replaced) as of unknown outcome.
-func (g *gate) procGone(p *claudeProc) {
+func (g *gate) procGone(p controlWriter) {
 	if g == nil {
 		return
 	}
@@ -822,7 +838,7 @@ func (g *gate) halt(closing bool) {
 		// no wait sees the halt without its reason.
 		why := stopByOwner
 		select {
-		case <-w.proc.exited:
+		case <-w.proc.Exited():
 			why = stopSessionEnded
 		default:
 		}

@@ -171,19 +171,12 @@ func startClaudeProcess(spec childSpec) (*claudeChild, error) {
 
 // claudeProc is one running `claude -p --input-format stream-json` child.
 type claudeProc struct {
-	child *claudeChild // nil in a test's constructed proc
-	stdin io.WriteCloser
-	// writeLock (one slot) serialises the writes to stdin; a channel, not
-	// a sync.Mutex, so a writer queued behind a stuck write is durably
-	// blocked (testing/synctest can run the grace timer that kills it).
-	writeLock chan struct{}
-	events    chan Event
-	exited    chan struct{} // closed once the child's wait returns
+	procPipe
+	child     *claudeChild  // nil in a test's constructed proc
 	exitOK    bool          // the child exited 0 (set before exited closes)
 	exitState string        // how it ended (set before exited closes)
 	outDone   chan struct{} // closed when stdout reaches EOF
 	errDone   chan struct{} // closed when stderr reaches EOF
-	stop      chan struct{} // closed to release a reader blocked on events
 	stopOnce  sync.Once
 	stderr    *boundedBuffer
 	served    bool // a turn's message was sent to this child (under b.mu)
@@ -213,20 +206,42 @@ type readError struct{ err error }
 // load the reader can lag the exit.
 const exitedOutputWait = 5 * time.Second
 
-func (p *claudeProc) lockWrite()   { p.writeLock <- struct{}{} }
-func (p *claudeProc) unlockWrite() { <-p.writeLock }
+// procPipe is a child's input and lifecycle as the permission gate sees it
+// (controlWriter): its stdin, the event stream and the exit/stop signals.
+type procPipe struct {
+	stdin io.WriteCloser
+	// writeLock (one slot) serialises the writes to stdin; a channel, not
+	// a sync.Mutex, so a writer queued behind a stuck write is durably
+	// blocked (testing/synctest can run the grace timer that kills it).
+	writeLock chan struct{}
+	events    chan Event
+	exited    chan struct{} // closed once the child's wait returns
+	stop      chan struct{} // closed to release a reader blocked on events
+}
 
-func (p *claudeProc) write(b []byte) error {
+var _ controlWriter = (*procPipe)(nil)
+
+func (p *procPipe) lockWrite()   { p.writeLock <- struct{}{} }
+func (p *procPipe) unlockWrite() { <-p.writeLock }
+
+func (p *procPipe) write(b []byte) error {
 	p.lockWrite()
 	defer p.unlockWrite()
 	_, err := p.stdin.Write(b)
 	return err
 }
 
+// WriteControl, Exited, Released and Events are the gate's view of the
+// child (controlWriter).
+func (p *procPipe) WriteControl(line []byte) error { return p.write(line) }
+func (p *procPipe) Exited() <-chan struct{}        { return p.exited }
+func (p *procPipe) Released() <-chan struct{}      { return p.stop }
+func (p *procPipe) Events() chan<- Event           { return p.events }
+
 // closeStdin closes the child's stdin without taking writeLock: a write blocked
 // on a child that stopped reading must not block Close. The pipe is
 // pollable, so closing it fails the pending write instead of waiting on it.
-func (p *claudeProc) closeStdin() {
+func (p *procPipe) closeStdin() {
 	_ = p.stdin.Close()
 }
 
@@ -669,9 +684,9 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 	}
 
 	p := &claudeProc{
-		child: child, stdin: child.stdin, writeLock: make(chan struct{}, 1),
-		events: make(chan Event, 256), exited: make(chan struct{}), outDone: make(chan struct{}),
-		errDone: make(chan struct{}), stop: make(chan struct{}),
+		procPipe: procPipe{stdin: child.stdin, writeLock: make(chan struct{}, 1),
+			events: make(chan Event, 256), exited: make(chan struct{}), stop: make(chan struct{})},
+		child: child, outDone: make(chan struct{}), errDone: make(chan struct{}),
 		stderr: &boundedBuffer{limit: 64 << 10},
 	}
 	go func() {

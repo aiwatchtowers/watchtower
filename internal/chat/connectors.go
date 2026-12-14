@@ -456,7 +456,7 @@ type mcpStatusAnswer struct {
 
 // queryMCPStatus asks p for its MCP servers and waits, up to connAnswer, for
 // the answer the reader routes back (routeStatusAnswer).
-func (b *claudeBackend) queryMCPStatus(p *claudeProc) ([]MCPServerStatus, error) {
+func (b *claudeBackend) queryMCPStatus(p controlWriter) ([]MCPServerStatus, error) {
 	id := fmt.Sprintf("wt-mcp-status-%d", b.statusSeq.Add(1))
 	ch := make(chan mcpStatusAnswer, 1)
 	b.statusMu.Lock()
@@ -467,7 +467,7 @@ func (b *claudeBackend) queryMCPStatus(p *claudeProc) ([]MCPServerStatus, error)
 		delete(b.statusWaits, id)
 		b.statusMu.Unlock()
 	}()
-	if err := p.write(mcpStatusRequestLine(id)); err != nil {
+	if err := p.WriteControl(mcpStatusRequestLine(id)); err != nil {
 		if childGone(p) {
 			return nil, errChildGone
 		}
@@ -476,9 +476,9 @@ func (b *claudeBackend) queryMCPStatus(p *claudeProc) ([]MCPServerStatus, error)
 	select {
 	case a := <-ch:
 		return a.servers, a.err
-	case <-p.exited:
+	case <-p.Exited():
 		return nil, errChildGone
-	case <-p.stop:
+	case <-p.Released():
 		return nil, errChildGone
 	case <-time.After(b.connAnswer):
 		return nil, fmt.Errorf("mcp_status: no answer within %v", b.connAnswer)
@@ -590,7 +590,7 @@ func (b *claudeBackend) carryOverConnectors() {
 // refreshConnectors is the gate's one re-read of the catalog before it
 // decides a connector call the catalog does not list. An answer listing no
 // account connector (a transient one) does not replace the catalog.
-func (b *claudeBackend) refreshConnectors(p *claudeProc) {
+func (b *claudeBackend) refreshConnectors(p controlWriter) {
 	servers, err := b.queryMCPStatus(p)
 	switch {
 	case errors.Is(err, errChildGone):

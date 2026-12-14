@@ -25,7 +25,7 @@ import (
 // (ExpireOrphans; an executing built-in call lands `failed: interrupted`).
 type StreamGate struct {
 	g *gate
-	p *claudeProc
+	p *streamGateChild
 
 	mu    sync.Mutex
 	write func(string) error // the run's stdin writer; set by the first Control
@@ -45,7 +45,7 @@ func NewStreamGate(opts GateOptions, turnID string, warn io.Writer) (*StreamGate
 		return nil, err
 	}
 	s := &StreamGate{g: g}
-	s.p = &claudeProc{stdin: streamGateInput{s}, writeLock: make(chan struct{}, 1),
+	s.p = &streamGateChild{s: s, writeLock: make(chan struct{}, 1),
 		exited: make(chan struct{}), stop: make(chan struct{})}
 	return s, nil
 }
@@ -97,21 +97,31 @@ func (s *StreamGate) Ended() {
 	})
 }
 
-// streamGateInput is the gate's view of the run's stdin: one control
-// answer per write, without its newline (the run's writer adds it).
-type streamGateInput struct{ s *StreamGate }
-
-func (in streamGateInput) Write(b []byte) (int, error) {
-	in.s.mu.Lock()
-	write := in.s.write
-	in.s.mu.Unlock()
-	if write == nil {
-		return 0, errors.New("the chat run's input is not open")
-	}
-	if err := write(strings.TrimRight(string(b), "\n")); err != nil {
-		return 0, err
-	}
-	return len(b), nil
+// streamGateChild is the gate's view of the run's child (controlWriter):
+// one control answer per write, without its newline (the run's writer adds
+// it), serialised by writeLock; exited closes at Ended, stop never does,
+// and the run has no event stream.
+type streamGateChild struct {
+	s         *StreamGate
+	writeLock chan struct{} // one slot: serialises the writes
+	exited    chan struct{}
+	stop      chan struct{}
 }
 
-func (in streamGateInput) Close() error { return nil }
+var _ controlWriter = (*streamGateChild)(nil)
+
+func (c *streamGateChild) WriteControl(b []byte) error {
+	c.writeLock <- struct{}{}
+	defer func() { <-c.writeLock }()
+	c.s.mu.Lock()
+	write := c.s.write
+	c.s.mu.Unlock()
+	if write == nil {
+		return errors.New("the chat run's input is not open")
+	}
+	return write(strings.TrimRight(string(b), "\n"))
+}
+
+func (c *streamGateChild) Exited() <-chan struct{}   { return c.exited }
+func (c *streamGateChild) Released() <-chan struct{} { return c.stop }
+func (c *streamGateChild) Events() chan<- Event      { return nil }

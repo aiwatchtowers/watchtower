@@ -261,7 +261,7 @@ func TestConnectors_WithdrawnDuringTheRefreshIsNotAllowed(t *testing.T) {
 		// settles an answer would be there to see.
 		stdin := newChanPipe()
 		p.stdin = pipeWriter{stdin}
-		g.refresh = func(*claudeProc) {
+		g.refresh = func(controlWriter) {
 			// The refresh finds the new read-only tool — and the CLI withdraws
 			// the request meanwhile.
 			snap := testCatalog(t)

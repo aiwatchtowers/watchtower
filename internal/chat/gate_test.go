@@ -924,7 +924,7 @@ func pipeProc(t *testing.T) (*claudeProc, *os.File) {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-	return &claudeProc{stdin: w, writeLock: make(chan struct{}, 1), events: make(chan Event, 16), exited: make(chan struct{}), stop: make(chan struct{})}, r
+	return &claudeProc{procPipe: procPipe{stdin: w, writeLock: make(chan struct{}, 1), events: make(chan Event, 16), exited: make(chan struct{}), stop: make(chan struct{})}}, r
 }
 
 func readLine(t *testing.T, r *os.File) string {
@@ -1466,5 +1466,86 @@ func TestGate_SkippedResultLineSettlesTheCall(t *testing.T) {
 		assert.Equal(t, 1, row.finishes)
 		assert.True(t, fx.files.cli.last().alive(), "the child stays up")
 		require.NoError(t, h.finish())
+	})
+}
+
+// closedWriter is a child that stopped reading: every control answer fails,
+// and it has exited.
+type closedWriter struct {
+	mu    sync.Mutex
+	lines []string
+	gone  chan struct{}
+}
+
+func newClosedWriter() *closedWriter {
+	c := &closedWriter{gone: make(chan struct{})}
+	close(c.gone)
+	return c
+}
+
+func (c *closedWriter) WriteControl(line []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lines = append(c.lines, string(line))
+	return io.ErrClosedPipe
+}
+func (c *closedWriter) Exited() <-chan struct{}   { return c.gone }
+func (c *closedWriter) Released() <-chan struct{} { return c.gone }
+func (c *closedWriter) Events() chan<- Event      { return nil }
+
+func (c *closedWriter) written() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.lines...)
+}
+
+// lockedWarn is a warn writer the gate's goroutines may share.
+type lockedWarn struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedWarn) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedWarn) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A request whose child died before the answer is still denied, through
+// the writer the gate was handed: the failed write is reported, nothing is
+// proposed and the request settles.
+func TestGate_ClosedWriterDenies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := newFakeSink()
+		warn := &lockedWarn{}
+		g, err := newGate(GateOptions{Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
+			PollInterval: 10 * time.Millisecond}, func() string { return "t1" }, warn)
+		require.NoError(t, err)
+		w := newClosedWriter()
+		req, ok := parseControlRequest([]byte(canUseTool("r1", "tu1", "mcp__local__run", "", `{}`)))
+		require.True(t, ok)
+
+		g.dispatch(w, req)
+		g.shutdown()
+
+		lines := w.written()
+		require.Len(t, lines, 1, "one answer, written to the closed writer")
+		var answer struct {
+			Response struct {
+				RequestID string                     `json:"request_id"`
+				Response  map[string]json.RawMessage `json:"response"`
+			} `json:"response"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(lines[0])), &answer))
+		assert.Equal(t, "r1", answer.Response.RequestID)
+		assert.Equal(t, "deny", behavior(t, answer.Response.Response))
+		assert.Equal(t, 0, sink.count(), "nothing proposed")
+		assert.Contains(t, warn.String(), "chat gate: answering the CLI")
 	})
 }

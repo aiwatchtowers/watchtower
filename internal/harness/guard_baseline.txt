@@ -452,7 +452,7 @@ internal/chat/claude_backend.go | ident claudeArgs | 2
 internal/chat/claude_backend.go | ident claudeBackend | 37
 internal/chat/claude_backend.go | ident claudeChild | 5
 internal/chat/claude_backend.go | ident claudeEnv | 2
-internal/chat/claude_backend.go | ident claudeProc | 24
+internal/chat/claude_backend.go | ident claudeProc | 20
 internal/chat/claude_backend.go | ident claudeUserLine | 1
 internal/chat/claude_backend.go | ident startClaudeProcess | 2
 internal/chat/claude_backend.go | import watchtower/internal/harness/claude | 1
@@ -487,10 +487,9 @@ internal/chat/connectorpolicy/overrides.go | ident claudeSlackToken | 3
 internal/chat/connectors.go | ident ClaudeAI | 1
 internal/chat/connectors.go | ident claudeAIServerPrefix | 5
 internal/chat/connectors.go | ident claudeBackend | 9
-internal/chat/connectors.go | ident claudeProc | 3
+internal/chat/connectors.go | ident claudeProc | 1
 internal/chat/controlproto.go | ident mcpServerSourceClaudeAI | 2
 internal/chat/failure_code.go | ident ClassifyClaudeError | 1
-internal/chat/gate.go | ident claudeProc | 16
 internal/chat/listenstub/stub.go | literal "claude" | 1
 internal/chat/prompt.go | ident ClaudeAI | 2
 internal/chat/prompt.go | ident ClaudeAIPrompt | 2
@@ -514,7 +513,6 @@ internal/chat/prompt_sections.go | ident claudeAIHeader | 4
 internal/chat/prompt_sections.go | ident claudeAIPublishing | 2
 internal/chat/prompt_sections.go | ident otherProviderClaudeAILine | 2
 internal/chat/session.go | ident ClassifyClaudeError | 2
-internal/chat/stream_gate.go | ident claudeProc | 2
 internal/chatstore/turn.go | ident ClaudeStepPrefix | 1
 internal/chatstore/turn.go | ident CodexStepPrefix | 1
 internal/coach/apply.go | ident CodexHome | 3

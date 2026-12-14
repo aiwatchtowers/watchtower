@@ -242,7 +242,7 @@ func TestClaudeBackend_SecondCancelWaitsForTheFirstInterrupt(t *testing.T) {
 			mu.Unlock()
 			return nil
 		}
-		cb.proc, cb.inFlight = &claudeProc{exited: make(chan struct{})}, true
+		cb.proc, cb.inFlight = &claudeProc{procPipe: procPipe{exited: make(chan struct{})}}, true
 
 		require.NoError(t, cb.Cancel())
 		require.NoError(t, cb.Cancel())
