@@ -41,6 +41,11 @@ const composeDeleteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_DELETE_BEFORE_START
 // select landing in between.
 const composeLeafBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_LEAF_BEFORE_START"
 
+// composeNoteBeforeStartEnv makes a CLI subprocess write a Watchman note
+// (linked under the leaf, as every note writer links it) into its chat after
+// compose, before the start commit (TestMain).
+const composeNoteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_NOTE_BEFORE_START"
+
 // composeEnv is a workspace with one Inbox Tune chat (folder 3) and a
 // claude stub that saves the system prompt and the prompt it got
 // (capture/system.txt, capture/prompt.txt). With a release FIFO the stub

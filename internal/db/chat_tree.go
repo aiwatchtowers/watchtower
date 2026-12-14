@@ -302,5 +302,16 @@ func ChatLeafUnderTx(ctx context.Context, q Querier, conv int64, anchor ChatAnch
 	if parent.Valid {
 		return parent.Int64 == anchor.Base, nil
 	}
+	if anchor.Base == 0 {
+		// A tail with no base was the whole chat. Chained by a link since,
+		// First stays the root of the path it starts (a note extended the
+		// same path); a select elsewhere leaves First off the path.
+		var onPath bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages m WHERE m.id = ? AND `+on+`)`,
+			append([]any{anchor.First}, args...)...).Scan(&onPath); err != nil {
+			return false, fmt.Errorf("reading the branch of chat %d: %w", conv, err)
+		}
+		return onPath, nil
+	}
 	return t.base == anchor.Base && p.tailFirst == anchor.First, nil
 }

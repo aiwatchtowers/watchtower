@@ -462,3 +462,125 @@ func TestOrchestratorRetention_ChainsAnOlderBinarysTailFirst(t *testing.T) {
 	}
 	assert.Equal(t, []int64{kept, tail}, ids)
 }
+
+// TestChatLeafUnderTx_UnlinkedChatChainedByANote: in a chat an older binary
+// left wholly unlinked, the compose's anchor has no base. A note linked
+// meanwhile chains the rows as one path from the first, a root as before,
+// and the turn still starts; a branch picked meanwhile refuses it.
+func TestChatLeafUnderTx_UnlinkedChatChainedByANote(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	first := unlinkedMessage(t, d, conv, "user", "q")
+	last := unlinkedMessage(t, d, conv, "assistant", "a")
+	p, err := ChatPathTx(ctx, d, conv, 0)
+	require.NoError(t, err)
+	anchor := p.Anchor()
+	require.Equal(t, ChatAnchor{Row: last, First: first}, anchor)
+	under := func() bool {
+		t.Helper()
+		ok, err := ChatLeafUnderTx(ctx, d, conv, anchor)
+		require.NoError(t, err)
+		return ok
+	}
+	assert.True(t, under(), "the chat reads as the compose read it")
+
+	note := insertLinkedMessage(t, d, conv, nil, "system", "note")
+	require.False(t, parentOf(t, d, first).Valid, "the first row stays the root")
+	assert.True(t, under(), "a note extended the same path")
+
+	other := insertLinkedMessage(t, d, conv, &first, "assistant", "other answer")
+	assert.False(t, under(), "another branch under the first row")
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, note, conv)
+	require.NoError(t, err)
+	assert.True(t, under())
+	root := int64(0)
+	insertLinkedMessage(t, d, conv, &root, "user", "elsewhere")
+	assert.False(t, under(), "another root")
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, other, conv)
+	require.NoError(t, err)
+	assert.False(t, under())
+}
+
+// replayIDs is the rows a compose replays of conv's effective path (the
+// path ChatPathTx gives and OnPathSQL selects, as watchmangoal.chatHistory
+// and orchestrator.history read it).
+func replayIDs(t *testing.T, d *DB, conv int64) []int64 {
+	t.Helper()
+	p, err := ChatPathTx(context.Background(), d, conv, 0)
+	require.NoError(t, err)
+	if p.End == 0 {
+		return []int64{}
+	}
+	on, args := p.OnPathSQL()
+	rows, err := d.Query(`SELECT m.id FROM chat_messages m WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id`,
+		append([]any{conv}, args...)...)
+	require.NoError(t, err)
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	return ids
+}
+
+// TestOrchestratorRetention_DeletedLeafMovesToTheNewestSurvivor: the sweep
+// deletes a question and the reply the owner had picked, and keeps two newer
+// sibling replies, now roots. The leaf moves to the newest of them, so the
+// path is not empty, the replay reads the same rows and the next send links
+// under it. A picked reply the sweep keeps stays the leaf.
+func TestOrchestratorRetention_DeletedLeafMovesToTheNewestSurvivor(t *testing.T) {
+	seed := func(t *testing.T, d *DB) (conv, picked int64, kept []int64) {
+		t.Helper()
+		conv = insertChatConversation(t, d, OrchestratorContextType, "7")
+		question := insertLinkedMessage(t, d, conv, nil, "user", "q")
+		picked = insertLinkedMessage(t, d, conv, &question, "assistant", "picked reply")
+		now := float64(time.Now().UnixNano()) / 1e9
+		for _, text := range []string{"reply B", "reply C"} {
+			id := insertLinkedMessage(t, d, conv, &question, "assistant", text)
+			_, err := d.Exec(`UPDATE chat_messages SET created_at = ? WHERE id = ?`, now, id)
+			require.NoError(t, err)
+			kept = append(kept, id)
+		}
+		return conv, picked, kept
+	}
+	activeIDs := func(t *testing.T, d *DB, conv int64) []int64 {
+		t.Helper()
+		path, err := d.ActiveChatPath(conv)
+		require.NoError(t, err)
+		return pathIDs(t, path)
+	}
+	setLeaf := func(t *testing.T, d *DB, conv, id int64) {
+		t.Helper()
+		_, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, id, conv)
+		require.NoError(t, err)
+	}
+
+	t.Run("the picked leaf is deleted", func(t *testing.T) {
+		d := openTestDB(t)
+		conv, picked, kept := seed(t, d)
+		setLeaf(t, d, conv, picked)
+		n, err := d.DeleteOrchestratorHistoryBefore(context.Background(), time.Now().Add(-time.Hour))
+		require.NoError(t, err)
+		require.EqualValues(t, 2, n)
+		assert.Equal(t, sql.NullInt64{Int64: kept[1], Valid: true}, leafOf(t, d, conv))
+		assert.Equal(t, []int64{kept[1]}, activeIDs(t, d, conv), "the path goes on from the newest survivor")
+		assert.Equal(t, activeIDs(t, d, conv), replayIDs(t, d, conv), "the replay reads the path")
+		next := insertLinkedMessage(t, d, conv, nil, "user", "next")
+		assert.Equal(t, sql.NullInt64{Int64: kept[1], Valid: true}, parentOf(t, d, next), "the next send links under it")
+		assert.Equal(t, []int64{kept[1], next}, activeIDs(t, d, conv))
+	})
+	t.Run("the picked leaf stays", func(t *testing.T) {
+		d := openTestDB(t)
+		conv, _, kept := seed(t, d)
+		setLeaf(t, d, conv, kept[0])
+		_, err := d.DeleteOrchestratorHistoryBefore(context.Background(), time.Now().Add(-time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, sql.NullInt64{Int64: kept[0], Valid: true}, leafOf(t, d, conv), "a valid leaf is left alone")
+		assert.Equal(t, []int64{kept[0]}, activeIDs(t, d, conv))
+		assert.Equal(t, activeIDs(t, d, conv), replayIDs(t, d, conv))
+	})
+}

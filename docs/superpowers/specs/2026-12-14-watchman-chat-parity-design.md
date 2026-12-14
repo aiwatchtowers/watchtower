@@ -212,7 +212,13 @@ are roots on purpose, not a tail: in its write transaction it first chains any u
 (the leaf moves to the tail's end, as a link would), then sets `chat_conversations.tail_floor` (00237) to the chat's
 newest id; a row with no parent at or below the floor is never a tail
 (`TestOrchestratorRetention_SiblingRootsAreNotATail`, `TestOrchestratorRetention_ChainsAnOlderBinarysTailFirst`).
-An older binary's own sweep sets no floor, so its re-rooted siblings still read as a tail until this binary sweeps.
+When the sweep deleted the chat's leaf (or the leaf is NULL), the same write moves it to the chat's newest surviving
+row, so the path, the replay and the next link go on from there rather than from nothing; a leaf that survives is left
+alone (`TestOrchestratorRetention_DeletedLeafMovesToTheNewestSurvivor`). An anchor whose tail had no base (an older
+binary left the whole chat unlinked) still holds when a note chained the tail meanwhile: its first row is then the
+root of the active path (`TestChatLeafUnderTx_UnlinkedChatChainedByANote`, `TestQueryCompose_WatchmanLegacyTail`
+"a note chains an unlinked chat"). An older binary's own sweep sets no floor, so its re-rooted siblings read as a
+tail and the next link or sweep chains them.
 `ActiveChatPath` reads the path's bounds and its rows in one read-only transaction.
 
 **D4b. Two more turn forms of `ai query --persist --compose`.**

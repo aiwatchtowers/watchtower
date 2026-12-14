@@ -254,10 +254,18 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		}
 		// The sweep's survivors that lost their parent are roots on purpose:
 		// a sibling reply re-rooted newer than every linked row must not read
-		// as an older binary's unlinked tail (#3014 D3b, 00237).
+		// as an older binary's unlinked tail (#3014 D3b, 00237). A leaf that
+		// no longer names a row of the chat (the sweep deleted it) moves to
+		// the newest row that stays, so the path, the replay and the next
+		// link all go on from it instead of from nothing; a leaf that stays
+		// is left alone.
 		for _, conv := range convs {
-			if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET tail_floor =
-				(SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) WHERE id = ?`, conv, conv); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET
+				tail_floor = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?),
+				active_leaf_message_id = CASE WHEN EXISTS (SELECT 1 FROM chat_messages
+					WHERE id = active_leaf_message_id AND conversation_id = ?) THEN active_leaf_message_id
+					ELSE (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) END
+				WHERE id = ?`, conv, conv, conv, conv); err != nil {
 				return fmt.Errorf("marking the roots of orchestrator chat %d: %w", conv, err)
 			}
 		}

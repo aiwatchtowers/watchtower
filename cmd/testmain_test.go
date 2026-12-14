@@ -162,6 +162,15 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		// A Watchman note written after compose, before the start commit.
+		if os.Getenv(composeNoteBeforeStartEnv) == "1" {
+			composeBeforeStartHook = func() {
+				if err := writeTestNote(aiFlagDBPath, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
 		os.Exit(Execute())
 	}
 	// The test binary as a stdio MCP server, a Quick Connection's command
@@ -355,4 +364,32 @@ func TestRefuseAgentCLIRunnerIsNotFound(t *testing.T) {
 			t.Fatalf("%s: %v does not wrap exec.ErrNotFound", name, err)
 		}
 	}
+}
+
+// writeTestNote writes a system note into conv and links it under the leaf in
+// the same transaction, as the Watchman note writers do.
+func writeTestNote(path string, conv int64) error {
+	d, err := db.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'system', 'watchman note', 'complete', 9, 'note')`, conv)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := db.LinkChatRowTx(tx, conv, id, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

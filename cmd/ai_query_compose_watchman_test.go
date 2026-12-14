@@ -293,6 +293,27 @@ func TestQueryCompose_WatchmanLegacyTail(t *testing.T) {
 		assert.Equal(t, chat.ReasonBranchMoved, ev.Reason)
 		assert.Equal(t, 5, rowCount(t, e.d, e.conv), "nothing is written")
 	})
+	t.Run("a note chains an unlinked chat before the start", func(t *testing.T) {
+		// Every row an older binary's (no base): the note links them as one
+		// path from 50, which is the path the prompt read, so the turn starts.
+		e, _ := newGoalComposeEnv(t)
+		_, err := e.d.Exec(`INSERT INTO chat_messages (id, conversation_id, role, text, status, created_at, turn_id, parent_id)
+			VALUES (50, ?, 'user', 'tail question', 'complete', 1, 'b', NULL), (51, ?, 'assistant', 'tail answer', 'complete', 2, 'b', NULL)`,
+			e.conv, e.conv)
+		require.NoError(t, err)
+		_, err = e.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, e.conv)
+		require.NoError(t, err)
+		t.Setenv(composeNoteBeforeStartEnv, "1")
+		evs := runQuery(t, query(t, "go on", ptr("go on"), ""), e.goalArgs("t1")...)
+		require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+		prompt := e.captured(t, "prompt.txt")
+		assert.Contains(t, prompt, "tail question")
+		assert.Contains(t, prompt, "tail answer")
+		var note, parent int64
+		require.NoError(t, e.d.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND text = 'watchman note'`, e.conv).Scan(&note))
+		require.NoError(t, e.d.QueryRow(`SELECT parent_id FROM chat_messages WHERE conversation_id = ? AND text = 'go on'`, e.conv).Scan(&parent))
+		assert.Equal(t, note, parent, "the turn hangs under the note")
+	})
 	t.Run("a leaf whose row is gone", func(t *testing.T) {
 		e, _ := newGoalComposeEnv(t)
 		legacyTail(t, e, 99999)
