@@ -10,8 +10,6 @@
 WatchtowerDesktop/Sources/Services/ConfigService.swift | migratedModel | "claude" | 1 | permanent: config migration: the legacy model regexes
 WatchtowerDesktop/Sources/Services/ConfigService.swift | migratedModel | "codex" | 1 | permanent: config migration: the legacy model regexes
 WatchtowerDesktop/Sources/Views/Settings/ImportExternalConnectionsView.swift | serverRow | "codex" | 1 | permanent: path convention of the import source (~/.codex vs ~/.claude.json), not a transport
-WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | pathField | "codex" | 2 | permanent: the CLI path setting of a provider id (ai.claude_path / ai.codex_path)
-WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | selection | "codex" | 1 | permanent: the CLI path setting of a provider id (ai.claude_path / ai.codex_path)
 WatchtowerDesktop/Sources/Views/Settings/QuickConnectionsDetail.swift | var body | "codex" | 1 | permanent: the import source name (an owner's codex MCP config file), not a transport
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | fallbackDisplayName | "claude" | 1 | permanent: presentation fallback before the catalog is read, pinned to the catalog by ProviderCatalogRegistryTests (A7b)
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | fallbackDisplayName | "codex" | 1 | permanent: presentation fallback before the catalog is read, pinned to the catalog by ProviderCatalogRegistryTests (A7b)

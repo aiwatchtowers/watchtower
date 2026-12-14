@@ -18,9 +18,10 @@ extension SystemSettings {
             // Cloud AI settings show both CLI paths; a local AI server does
             // not, so a default agent other than the registry's shows its own.
             if config.workbenchDefaultAgent != .defaultAgent, appState.aiModelCatalog.isLocalServer(config.aiProvider ?? "") {
-                LabeledContent(ProviderSettingsCopy.path("codex")) {
-                    TextField(ProviderSettingsCopy.path("codex"), text: Binding(
-                    get: { config.codexPath ?? "" }, set: { config.codexPath = $0.isEmpty ? nil : $0 }
+                let id = config.workbenchDefaultAgent.rawValue
+                LabeledContent(ProviderSettingsCopy.path(id)) {
+                    TextField(ProviderSettingsCopy.path(id), text: Binding(
+                    get: { config.agentPath(id) ?? "" }, set: { config.setAgentPath(id, $0) }
                     ), prompt: Text(ProviderSettingsCopy.autoDetect)).textFieldStyle(.kit)
                 }
             }

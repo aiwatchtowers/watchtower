@@ -22,4 +22,11 @@ package enum ProviderSettingsCopy {
         return listed.contains(preferred) ? listed : listed + [preferred]
     }
     package static func catalogError(_ error: String) -> String { "Model list unavailable: " + error }
+    /// A saved reserve that no longer pairs with the preferred provider
+    /// (`ConfigService.staleReserve`): the fallback is off until it is
+    /// cleared or another reserve is picked.
+    package static func staleReserve(_ id: String) -> String {
+        "Reserve \(ProviderConnection.name(id)) no longer pairs with the preferred provider, so automatic switching is off."
+    }
+    package static let clearReserve = "Clear"
 }

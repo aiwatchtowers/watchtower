@@ -1,28 +1,46 @@
 import XCTest
 @testable import WatchtowerCore
 import WatchtowerTestSupport
+import Yams
 
-/// The agent check's `claude_path` / `codex_path` config edit ("Choose the executable…").
+/// The agent check's `agents.<id>.path` config edit ("Choose the executable…").
 final class OnboardingAgentPathConfigTests: XCTestCase {
 
-    // MARK: - claude_path
+    // MARK: - agents.<id>.path
 
-    func testYAMLQuoteDoublesSingleQuotes() {
-        XCTAssertEqual(OnboardingAgentPathConfig.yamlQuote("/opt/bin/claude"), "'/opt/bin/claude'")
-        XCTAssertEqual(OnboardingAgentPathConfig.yamlQuote("/it's/claude"), "'/it''s/claude'")
-    }
-
-    func testSettingReplacesAnExistingPathAndKeepsOtherLines() {
+    /// The new key is written and wins; the legacy `claude_path` stays (P3).
+    func testSettingWritesTheNewKeyAndKeepsTheLegacyOneAndOtherKeys() throws {
         let existing = "digest:\n  language: English\nclaude_path: '/old'\nsync:\n  poll_interval: 15m"
         XCTAssertEqual(
-            OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
-            "digest:\n  language: English\nsync:\n  poll_interval: 15m\nclaude_path: '/new'\n"
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
+            "agents:\n  claude:\n    path: /new\nclaude_path: /old\ndigest:\n  language: English\nsync:\n  poll_interval: 15m\n"
         )
     }
 
-    func testSettingIntoNoOrAnEmptyFileWritesTheLineAlone() {
-        XCTAssertEqual(OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: nil), "claude_path: '/c'\n")
-        XCTAssertEqual(OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: ""), "claude_path: '/c'\n")
+    func testSettingReplacesAnExistingNewKey() throws {
+        let existing = "agents:\n  Claude:\n    path: /old\n    extra: kept\n"
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
+            "agents:\n  Claude:\n    extra: kept\n    path: /new\n",
+            "a key in another case is the same key, as viper reads it"
+        )
+    }
+
+    func testSettingIntoNoOrAnEmptyFileWritesTheKeyAlone() throws {
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: nil), "agents:\n  claude:\n    path: /c\n")
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: ""), "agents:\n  claude:\n    path: /c\n")
+    }
+
+    /// A quote or a YAML-looking path stays one string.
+    func testSettingQuotesWhatYAMLWouldRead() throws {
+        let text = try OnboardingAgentPathConfig.settingPath("/it's: {x}", for: .claude, in: nil)
+        let yaml = try XCTUnwrap(try Yams.load(yaml: text) as? [String: Any])
+        XCTAssertEqual(try AgentPathConfig.path(key: "agents.claude.path", legacyKey: "", in: yaml), "/it's: {x}")
+    }
+
+    func testSettingRefusesANonMappingAgentsKey() {
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents: [a]\n"))
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "- a\n"))
     }
 
     private func tempDir() throws -> URL {
@@ -36,7 +54,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         try OnboardingAgentPathConfig.save("/opt/claude", for: .claude, configPath: configPath)
 
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "claude_path: '/opt/claude'\n")
+        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "agents:\n  claude:\n    path: /opt/claude\n")
         let mode = try FileManager.default.attributesOfItem(atPath: configPath)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600)
     }
@@ -51,7 +69,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         try OnboardingAgentPathConfig.save("/new", for: .claude, configPath: configPath)
 
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "active_workspace: acme\nclaude_path: '/new'\n")
+        XCTAssertEqual(
+            try String(contentsOfFile: configPath, encoding: .utf8),
+            "active_workspace: acme\nagents:\n  claude:\n    path: /new\nclaude_path: /old\n"
+        )
         let mode = try FileManager.default.attributesOfItem(atPath: configPath)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600, "a rewrite locks a loose config down")
         XCTAssertEqual(
@@ -105,7 +126,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         try OnboardingAgentPathConfig.save("/opt/codex", for: .codex, configPath: configPath)
 
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "codex_path: '/opt/codex'\n")
+        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "agents:\n  codex:\n    path: /opt/codex\n")
     }
 
     // MARK: - Under the config write lock
@@ -120,7 +141,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         try OnboardingAgentPathConfig.save("/opt/claude", for: .claude, configPath: configPath, access: recorder.access)
 
         XCTAssertEqual(recorder.events, ["lock", "read(locked)", "write(locked)", "unlock"])
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "active_workspace: acme\nclaude_path: '/opt/claude'\n")
+        XCTAssertEqual(
+            try String(contentsOfFile: configPath, encoding: .utf8),
+            "active_workspace: acme\nagents:\n  claude:\n    path: /opt/claude\n"
+        )
     }
 
     /// Review #1484: `ai.background_runs: allowed`, written by
@@ -148,15 +172,21 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         XCTAssertEqual(
             try String(contentsOfFile: configPath, encoding: .utf8),
-            "active_workspace: acme\nai:\n  background_runs: allowed\nclaude_path: '/opt/claude'\n"
+            "active_workspace: acme\nagents:\n  claude:\n    path: /opt/claude\nai:\n  background_runs: allowed\n"
         )
     }
 
-    func testKeepsOtherLinesIncludingTheOtherAgentsPath() {
-        let existing = "claude_path: '/c'\ncodex_path: '/old'\nsync:\n  poll_interval: 15m"
+    func testKeepsOtherKeysIncludingTheOtherAgentsPath() throws {
+        let existing = "agents:\n  claude:\n    path: /c\ncodex_path: '/old'\nsync:\n  poll_interval: 15m"
         XCTAssertEqual(
-            OnboardingAgentPathConfig.settingPath("/new", for: .codex, in: existing),
-            "claude_path: '/c'\nsync:\n  poll_interval: 15m\ncodex_path: '/new'\n"
+            try OnboardingAgentPathConfig.settingPath("/new", for: .codex, in: existing),
+            "agents:\n  claude:\n    path: /c\n  codex:\n    path: /new\ncodex_path: /old\nsync:\n  poll_interval: 15m\n"
         )
+    }
+
+    func testSaveRefusesAnEmptyPath() throws {
+        let configPath = try tempDir().appendingPathComponent("config.yaml").path
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.save("", for: .claude, configPath: configPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: configPath))
     }
 }

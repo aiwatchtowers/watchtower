@@ -265,7 +265,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
         fakes.result = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .ready])
         await coordinator.chooseExecutable(for: .codex)
         let saved = try String(contentsOfFile: configPath, encoding: .utf8)
-        XCTAssertEqual(saved, "codex_path: '/opt/acme/bin/codex'\n")
+        XCTAssertEqual(saved, "agents:\n  codex:\n    path: /opt/acme/bin/codex\n")
         XCTAssertNil(coordinator.pathError)
         XCTAssertEqual(coordinator.model.agentChoice.status(.codex), .ready, "the agents are checked again")
     }

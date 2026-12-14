@@ -533,8 +533,8 @@ struct ConfigServiceTests {
         """)
         let svc = ConfigService(configPath: path)
         #expect(svc.activeWorkspace == "dev")
-        #expect(svc.claudePath == "/opt/claude")
-        #expect(svc.codexPath == "/opt/codex")
+        #expect(svc.agentPath("claude") == "/opt/claude")
+        #expect(svc.agentPath("codex") == "/opt/codex")
         #expect(svc.parseError == nil)
     }
 
@@ -1341,14 +1341,14 @@ struct ConfigServiceTests {
 
         try "claude_path: /opt/b\n".write(toFile: path, atomically: true, encoding: .utf8)
         svc.reloadUnlessEdited()
-        #expect(svc.claudePath == "/opt/b", "a change on disk since the last load shows")
+        #expect(svc.agentPath("claude") == "/opt/b", "a change on disk since the last load shows")
 
-        svc.codexPath = "/opt/mine"
+        svc.setAgentPath("codex", "/opt/mine")
         #expect(svc.hasUnsavedEdits)
         try "claude_path: /opt/c\n".write(toFile: path, atomically: true, encoding: .utf8)
         svc.reloadUnlessEdited()
-        #expect(svc.codexPath == "/opt/mine", "an unsaved edit is kept")
-        #expect(svc.claudePath == "/opt/b")
+        #expect(svc.agentPath("codex") == "/opt/mine", "an unsaved edit is kept")
+        #expect(svc.agentPath("claude") == "/opt/b")
 
         try svc.save()
         #expect(!svc.hasUnsavedEdits, "saved: nothing waits")
@@ -1371,9 +1371,9 @@ struct ConfigServiceTests {
         try "calendar:\n  enabled: true\ngmail:\n  enabled: true\nclaude_path: /opt/new\n"
             .write(toFile: path, atomically: true, encoding: .utf8)
         svc.reloadUnlessEdited()
-        #expect(svc.claudePath == "/opt/new", "a later reload still runs")
+        #expect(svc.agentPath("claude") == "/opt/new", "a later reload still runs")
 
-        svc.codexPath = "/opt/mine"
+        svc.setAgentPath("codex", "/opt/mine")
         try "calendar:\n  enabled: false\ngmail:\n  enabled: true\n".write(toFile: path, atomically: true, encoding: .utf8)
         svc.adoptGoogleSyncSwitchesFromDisk()
         #expect(svc.hasUnsavedEdits, "the unsaved edit elsewhere still counts")

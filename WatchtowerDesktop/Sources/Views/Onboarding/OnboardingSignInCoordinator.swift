@@ -150,7 +150,7 @@ final class OnboardingSignInCoordinator {
     }
 
     /// Choose the executable…: the picked file becomes the agent's
-    /// `claude_path` / `codex_path`, then the agents are checked again.
+    /// `agents.<id>.path`, then the agents are checked again.
     func chooseExecutable(for agent: Agent) async {
         guard let path = pickExecutable(agent) else { return }
         do {

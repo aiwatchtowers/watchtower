@@ -14,13 +14,15 @@ struct ProviderSettings: View {
     private var reserve: String? { config.reservePeer }
     private var connection: ProviderConnection { config.providerConnection }
     private var signature: String {
-        [preferred, config.aiModelLight, config.aiModelStrong, config.claudePath, config.codexPath,
-         config.aiFallbackProvider, config.aiOllamaURL, config.activeWorkspace].map { $0 ?? "" }.joined(separator: "\n")
+        ([preferred, config.aiModelLight, config.aiModelStrong,
+          config.aiFallbackProvider, config.aiOllamaURL, config.activeWorkspace].map { $0 ?? "" }
+            + config.agentPaths.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }).joined(separator: "\n")
     }
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             preferredSection
             if let reserve { reserveSection(reserve) }
+            if let stale = config.staleReserve { staleReserveRow(stale) }
             if catalog.isLocalServer(preferred) { ollamaSection }
             VStack(alignment: .leading, spacing: Spacing.small) {
                 Text(ProviderSettingsCopy.workers).font(.caption).foregroundStyle(.secondary)
@@ -77,6 +79,14 @@ struct ProviderSettings: View {
             Text(ProviderFallbackPreview.recovery).font(.caption).foregroundStyle(.secondary)
         }
     }
+    private func staleReserveRow(_ stale: String) -> some View {
+        HStack {
+            Text(ProviderSettingsCopy.staleReserve(stale)).font(.caption).foregroundStyle(Tone.warning)
+            Spacer()
+            Button(ProviderSettingsCopy.clearReserve) { config.clearReserve() }
+                .buttonStyle(.link).font(.caption)
+        }
+    }
     private var ollamaSection: some View {
         SettingsSection(title: ProviderSettingsCopy.server) {
             TextField(ProviderSettingsCopy.server, text: Binding(
@@ -124,9 +134,7 @@ struct ProviderSettings: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Text(ProviderSettingsCopy.path(provider)).font(.caption).foregroundStyle(.secondary)
             TextField(ProviderSettingsCopy.path(provider), text: Binding(
-                get: { (provider == "codex" ? config.codexPath : config.claudePath) ?? "" },
-                set: { if provider == "codex" { config.codexPath = $0.isEmpty ? nil : $0 } else { config.claudePath = $0.isEmpty ? nil : $0 }
-                }
+                get: { config.agentPath(provider) ?? "" }, set: { config.setAgentPath(provider, $0) }
             ), prompt: Text(ProviderSettingsCopy.autoDetect)).textFieldStyle(.kit)
         }
     }
@@ -134,7 +142,7 @@ struct ProviderSettings: View {
         let form = provider == preferred ? config.aiModelStrong : config.reserveModel("strong")
         let model = form?.isEmpty == false ? form : catalog.provider(provider)?.resolvedStrong
         return .init(provider: provider, model: model ?? "",
-                     path: (provider == "codex" ? config.codexPath : config.claudePath) ?? "",
+                     path: config.agentPath(provider) ?? "",
                      configPath: config.connectionConfigPath, serverURL: config.aiOllamaURL,
                      lightModel: config.aiModelLight ?? catalog.provider(provider)?.resolvedLight,
                      localServer: catalog.isLocalServer(provider))

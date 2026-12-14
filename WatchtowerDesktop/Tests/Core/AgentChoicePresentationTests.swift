@@ -13,11 +13,11 @@ final class AgentChoicePresentationTests: XCTestCase {
         XCTAssertEqual(noCodex.map(\.agent), [.claude, .codex], "a missing agent stays listed")
         XCTAssertEqual(noCodex[1].title, "New Codex session (not installed)")
         XCTAssertFalse(noCodex[1].isAvailable)
-        XCTAssertEqual(noCodex[1].hint, "Codex was not found. Install it, or set codex_path in Watchtower's config.")
+        XCTAssertEqual(noCodex[1].hint, "Codex was not found. Install it, or set agents.codex.path in Watchtower's config.")
 
         let noClaude = AgentChoicePresentation.newSessionAgentChoices { $0 == .codex }
         XCTAssertFalse(noClaude[0].isAvailable)
-        XCTAssertTrue(noClaude[0].hint?.contains("claude_path") == true)
+        XCTAssertTrue(noClaude[0].hint?.contains("agents.claude.path") == true)
 
         let none = AgentChoicePresentation.newSessionAgentChoices { _ in false }
         XCTAssertEqual(none.map(\.isAvailable), [false, false])

@@ -42,8 +42,13 @@ final class ConfigService {
     @ObservationIgnored private var loadedFallbackProvider: String?
     let providerConnection: ProviderConnection
     let providerHealth = ProviderSettingsHealth()
-    var claudePath: String?
-    var codexPath: String?
+    /// Each session agent's executable path by registry id, read as Go's
+    /// `config.AgentPath` reads it (`AgentPathConfig`): `agents.<id>.path`,
+    /// else the row's legacy key. Absent: auto-detect.
+    private(set) var agentPaths: [String: String] = [:]
+    /// `agentPaths` as the last load or save left it: save writes only the
+    /// ids edited since, so an untouched legacy-only path is not copied.
+    @ObservationIgnored private var loadedAgentPaths: [String: String] = [:]
     /// `workbench.default_agent` (board #399, D1): the agent a new workbench
     /// session, Work on It and a phone start launch unless the owner picks
     /// the other one. Go twin: `config.WorkbenchConfig.Agent()` — a missing,
@@ -433,6 +438,24 @@ final class ConfigService {
     /// read yet — Settings then hides the reserve.
     var reservePeer: String? { catalog.reservePeer(of: aiProvider ?? "claude") }
 
+    /// The reserve `ai.fallback.provider` names when it no longer pairs with
+    /// the preferred provider under the effective `ai.fallback.peers` list —
+    /// the catalog's `reserve_peer` (from `ai models --json`, which follows
+    /// that list) is another provider or none. Go reads such a fallback as
+    /// off (`FallbackOn`); Settings offers `clearReserve()`. Nil when the
+    /// reserve pairs, none is set, or the catalog is not read yet.
+    var staleReserve: String? {
+        guard catalog.isLoaded, let reserve = aiFallbackProvider, !reserve.isEmpty else { return nil }
+        return reservePeer == reserve ? nil : reserve
+    }
+
+    /// Drops the reserve (a stale one, most often): the fallback is off and
+    /// names no provider once saved.
+    func clearReserve() {
+        aiFallbackEnabled = false
+        aiFallbackProvider = nil
+    }
+
     var connectionConfigPath: String { configPath }
     func refreshProviderHealth() async {
         await providerHealth.refresh {
@@ -475,9 +498,23 @@ final class ConfigService {
         ]]
     }
 
+    /// The executable path set for the agent `id`; nil: auto-detect.
+    func agentPath(_ id: String) -> String? { agentPaths[id] }
+
+    /// Sets (an empty `value` clears) the agent `id`'s executable path; saved
+    /// to `agents.<id>.path` by `save()`.
+    func setAgentPath(_ id: String, _ value: String?) {
+        // Clearing a path that was never set is no edit.
+        agentPaths[id] = value?.isEmpty != false && loadedAgentPaths[id] == nil ? nil : value
+    }
+
     private func loadCLIPaths(_ yaml: [String: Any]) {
-        claudePath = yaml["claude_path"] as? String
-        codexPath = yaml["codex_path"] as? String
+        var paths: [String: String] = [:]
+        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
+            paths[row.id] = try? AgentPathConfig.path(key: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml)
+        }
+        agentPaths = paths
+        loadedAgentPaths = paths
         workbenchDefaultAgent = Self.agent(fromYAML: yaml)
     }
 
@@ -506,21 +543,22 @@ final class ConfigService {
         }
     }
 
-    /// The provider and the reserve pair against the catalog's rows. With no
-    /// catalog read yet the pair cannot be confirmed, so an enabled fallback
-    /// is refused (Go refuses to load a file whose fallback is not a pair).
+    /// The provider and the reserve pair against the catalog's rows, whose
+    /// `reserve_peer` follows the effective `ai.fallback.peers` list. Only an
+    /// edit to the pair is checked: a save of other settings keeps the file's
+    /// fallback as Go last loaded it, a stale reserve included (Go reads it
+    /// as off; `staleReserve` offers to clear it). With no catalog read yet
+    /// the pair cannot be confirmed, so an enabled fallback edit is refused.
     private func validateAISelection(_ selected: String, ai: [String: Any]) throws {
         let fallback = ai["fallback"] as? [String: Any] ?? [:]
         let reserve = fallback["provider"] as? String ?? ""
         let enabled = fallback["enabled"] as? Bool == true
+        let pairEdited = aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider
+            || editableFields["_aiProvider"] != loadedFields["_aiProvider"]
         guard catalog.isLoaded else {
             if !reserve.isEmpty && reserve == selected {
                 throw ConfigUnreadableError(reason: "Reserve must be a different provider")
             }
-            // Only an edit to the pair is refused: a save of other settings
-            // keeps the file's fallback as Go last loaded it.
-            let pairEdited = aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider
-                || editableFields["_aiProvider"] != loadedFields["_aiProvider"]
             if enabled && pairEdited {
                 throw ConfigUnreadableError(reason: "Provider details are still loading; turn the reserve on again once they load")
             }
@@ -529,6 +567,7 @@ final class ConfigService {
         guard catalog.provider(selected) != nil else {
             throw ConfigUnreadableError(reason: "Unknown AI provider")
         }
+        guard pairEdited else { return }
         if !reserve.isEmpty && (catalog.reservePeer(of: reserve) == nil || reserve == selected) {
             throw ConfigUnreadableError(reason: "Reserve must be a different provider that has a reserve pair")
         }
@@ -737,6 +776,7 @@ final class ConfigService {
         adoptBackgroundRuns(.mapping(yaml))
         lastSaveChangedPurge = purgeChanged
         diskPurgeRevokedData = purgeRevokedData
+        loadedAgentPaths = agentPaths
         // Adopt what is on disk now, so a switch the CLI turned on behind this
         // instance also shows as on.
         adoptGoogleSyncSwitches(from: yaml)
@@ -802,11 +842,12 @@ final class ConfigService {
         transcripts["audio_retention_days"] = transcriptAudioRetentionDays
         yaml["transcripts"] = transcripts
 
-        // Claude path override
-        if let val = claudePath, !val.isEmpty { yaml["claude_path"] = val } else { yaml.removeValue(forKey: "claude_path") }
-
-        // Codex path override
-        if let val = codexPath, !val.isEmpty { yaml["codex_path"] = val } else { yaml.removeValue(forKey: "codex_path") }
+        // Executable path overrides: only the ones edited since the load.
+        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty && agentPaths[row.id] != loadedAgentPaths[row.id] {
+            yaml = try AgentPathConfig.setting(
+                agentPaths[row.id] ?? "", key: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
+            )
+        }
 
         applyWorkbenchSection(to: &yaml)
 
@@ -836,7 +877,7 @@ final class ConfigService {
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
         "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
-        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields",
+        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider"
     ]

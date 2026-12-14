@@ -1,0 +1,102 @@
+import Foundation
+import Testing
+import Yams
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+/// Plan Task 10 Step 2a: the reserve pair follows the effective
+/// `ai.fallback.peers` list, as `ai models --json`'s `reserve_peer` carries
+/// it. A reserve the file names that no longer pairs (outside the list, or no
+/// `reserve_peer` at all) is stale: Go reads the fallback as off
+/// (`FallbackOn`), it blocks no unrelated save, and Settings offers to clear
+/// it.
+@MainActor
+@Suite("ConfigService stale reserve")
+struct ConfigServiceStaleReserveTests {
+    init() { ProviderCatalogFixture.seedShared() }
+
+    private func makeTempConfig(_ yaml: String) -> String {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watchtower-stale-reserve-tests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        TestTempDirectories.register(dir.path)
+        let path = dir.appendingPathComponent("config.yaml").path
+        try? yaml.write(toFile: path, atomically: true, encoding: .utf8)
+        return path
+    }
+
+    /// The catalog Go writes when the custom peers list leaves the pair out:
+    /// no row carries a `reserve_peer`.
+    private func catalogOutsideThePeers() -> AIModelCatalog {
+        AIModelCatalog(providers: ProviderCatalogFixture.providers().map { row in
+            var row = row
+            if let caps = row.capabilities {
+                row.capabilities = ProviderCapabilities(
+                    tools: caps.tools, images: caps.images, pdfs: caps.pdfs, readFolder: caps.readFolder)
+            }
+            return row
+        })
+    }
+
+    private func fallback(_ path: String) throws -> [String: Any]? {
+        let yaml = try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])
+        return (yaml["ai"] as? [String: Any])?["fallback"] as? [String: Any]
+    }
+
+    @Test("A stale reserve does not block an unrelated save, and stays as it was")
+    func staleReserveDoesNotBlockOtherSaves() throws {
+        let path = makeTempConfig("ai: {provider: claude, fallback: {enabled: true, provider: codex}}\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path, catalog: catalogOutsideThePeers())
+        svc.syncWorkers = 4
+
+        try svc.save()
+
+        #expect(ConfigService(configPath: path).syncWorkers == 4)
+        let fb = try fallback(path)
+        #expect(fb?["enabled"] as? Bool == true, "only the owner clears it")
+        #expect(fb?["provider"] as? String == "codex")
+    }
+
+    @Test("A reserve outside the peers list is stale; a paired one is not")
+    func staleReserveIsReported() {
+        let config = "ai: {provider: claude, fallback: {enabled: true, provider: codex}}\n"
+        #expect(ConfigService(configPath: makeTempConfig(config), catalog: catalogOutsideThePeers()).staleReserve == "codex")
+        #expect(ConfigService(configPath: makeTempConfig(config)).staleReserve == nil, "the fixture pairs claude and codex")
+        #expect(ConfigService(configPath: makeTempConfig("ai: {provider: claude}\n"), catalog: catalogOutsideThePeers())
+            .staleReserve == nil, "no reserve set")
+        #expect(ConfigService(configPath: makeTempConfig(config), catalog: AIModelCatalog()).staleReserve == nil,
+                "unknown before the catalog is read")
+    }
+
+    @Test("A reserve the preferred provider does not pair with is stale even when it pairs with another")
+    func reserveOfAnotherPairIsStale() {
+        let svc = ConfigService(
+            configPath: makeTempConfig("ai: {provider: claude, fallback: {enabled: false, provider: claude}}\n"))
+        #expect(svc.staleReserve == "claude")
+    }
+
+    @Test("Clearing a stale reserve turns the fallback off and saves")
+    func clearingAStaleReserve() throws {
+        let path = makeTempConfig("ai: {provider: claude, fallback: {enabled: true, provider: codex}}\n")
+        let svc = ConfigService(configPath: path, catalog: catalogOutsideThePeers())
+
+        svc.clearReserve()
+        #expect(svc.staleReserve == nil)
+        #expect(svc.hasUnsavedEdits)
+        try svc.save()
+
+        let fb = try fallback(path)
+        #expect(fb?["enabled"] as? Bool == false)
+        #expect((fb?["provider"] as? String ?? "").isEmpty)
+    }
+
+    @Test("Turning a stale reserve on again is still refused")
+    func editingToAStaleReserveIsRefused() {
+        let path = makeTempConfig("ai: {provider: claude}\n")
+        let svc = ConfigService(configPath: path, catalog: catalogOutsideThePeers())
+        svc.aiFallbackProvider = "codex"
+        svc.aiFallbackEnabled = true
+        #expect(throws: (any Error).self) { try svc.save() }
+    }
+}
