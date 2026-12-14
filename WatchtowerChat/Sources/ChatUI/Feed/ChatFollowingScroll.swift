@@ -90,16 +90,11 @@ struct ChatFollowingScroll: View {
         ScrollViewReader { proxy in
             GeometryReader { viewport in
                 ScrollView {
-                    VStack(spacing: 0) {
-                        ChatFeedColumn(context: context) {
-                            if follow.loadsEarlierAtTop, context.hasEarlier {
-                                loadingEarlierRow.chatFeedItemFrame()
-                            }
-                            ChatFeedRows(rows: rows, messages: messages, context: rowsContext)
+                    ChatFeedColumn(context: context, bottomID: Self.bottomID) {
+                        if follow.loadsEarlierAtTop, context.hasEarlier {
+                            loadingEarlierRow.chatFeedItemFrame()
                         }
-                        // The bottom margin, below the column's padding: scrolling to it lands at the content's true
-                        // bottom.
-                        Color.clear.frame(height: Spacing.tight).id(Self.bottomID)
+                        ChatFeedRows(rows: rows, messages: messages, context: rowsContext)
                     }
                     // Measured on the whole content: a lazy row off screen may never publish.
                     .background(
@@ -134,7 +129,8 @@ struct ChatFollowingScroll: View {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
                 }
-                .bottomAnchoredScroll(follow.anchorsBottom, hasContent: !rows.isEmpty)
+                // The follow tracker pulls a following feed down as it grows (`measure`), and knows a reader who scrolled away.
+                .bottomAnchoredScroll(follow.anchorsBottom, followsGrowth: false)
                 .onPreferenceChange(ContentFrameKey.self) { frame in
                     guard let frame else { return }
                     measure(.init(contentTop: frame.minY, contentHeight: frame.height,

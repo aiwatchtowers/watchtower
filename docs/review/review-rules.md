@@ -149,7 +149,7 @@ assistant a "secretary", is the tell. [5/6]
   `.defaultScrollAnchor(.bottom)`: the plain anchor's initial-offset role stays live after the open and makes each
   scroll step of a lazy stack about four times dearer (`ChatFeedScrollCostTests`). A `ForEach` in a lazy stack yields
   one view per element: an element that yields a varying number of views (an `if` beside the row) makes the stack
-  build rows off screen on every step. [4]
+  build rows off screen on every step. (#2997) [4]
 
 ### Tests
 
