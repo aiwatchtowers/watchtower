@@ -188,19 +188,29 @@ func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, now time
 	if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv); err != nil {
 		return goalData{}, nil, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
 	}
-	if rows, err = chatHistory(ctx, tx, conv, turnID); err != nil {
+	if rows, err = chatHistory(ctx, tx, conv, turnID, 0); err != nil {
 		return goalData{}, nil, fmt.Errorf("reading the Watchman chat's messages: %w", err)
 	}
 	return data, rows, nil
 }
 
 // chatHistory is the chat's earlier turns, without Watchman's own notes: they
-// quote agents' text, which belongs in the data block only.
-func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string) ([]chat.EmbeddedReplayRow, error) {
-	//nolint:gosec // G202: NotWatchmanNoteSQL and ChatMessageFileNamesSQL are constant clauses; the values are bound
+// quote agents' text, which belongs in the data block only. It replays the
+// path from the root to from (0 = the chat's leaf), root first (#3014 D3b);
+// a chat with no leaf (flat, or its leaf gone) replays every row.
+func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string, from int64) ([]chat.EmbeddedReplayRow, error) {
+	end, err := db.ChatPathEndTx(ctx, tx, conv, from)
+	if err != nil {
+		return nil, err
+	}
+	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID}
+	if end != 0 {
+		onPath, order, args = " AND "+db.OnChatPathSQL, "m.id ASC", append(args, end, conv)
+	}
+	//nolint:gosec // G202: NotWatchmanNoteSQL, OnChatPathSQL and ChatMessageFileNamesSQL are constant clauses; the values are bound
 	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text, `+db.ChatMessageFileNamesSQL+` FROM chat_messages m
-		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+`
-		ORDER BY m.created_at ASC, m.id ASC`, conv, turnID)
+		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+onPath+`
+		ORDER BY `+order, args...)
 	if err != nil {
 		return nil, err
 	}

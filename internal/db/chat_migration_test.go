@@ -222,3 +222,70 @@ func TestChatFTS_TriggersFollowWrites(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, count("chat_title_fts", "quarterly"))
 }
+
+// TestMigration00235_ChainsWatchmanChats: Up chains the flat rows of both
+// Watchman chats in id order and sets each leaf to the newest row, so a
+// flat chat's ActiveChatPath is its rows in id order (Review Focus 1); a
+// main chat, a meeting chat and an empty Watchman chat are untouched. Down
+// sets those parents and leaves back to NULL.
+func TestMigration00235_ChainsWatchmanChats(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 234))
+	flat := func(conv int64, n int) []int64 {
+		ids := []int64{}
+		for range n {
+			ids = append(ids, insertBranchMessage(t, d, conv, 0, "user", "x", ""))
+		}
+		return ids
+	}
+	goal := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	console := insertChatConversation(t, d, OrchestratorContextType, "4")
+	meeting := insertChatConversation(t, d, "meeting", "1")
+	empty := insertChatConversation(t, d, WatchmanGoalContextType, "9")
+	main := insertChatConversation(t, d, "", "")
+	_, err := d.Exec(`UPDATE chat_conversations SET context_type = NULL, context_id = NULL WHERE id = ?`, main)
+	require.NoError(t, err)
+	goalRows := flat(goal, 2)
+	consoleRows := flat(console, 1)
+	meetingRows := flat(meeting, 2)
+	mainRoot := insertBranchMessage(t, d, main, 0, "user", "q", "t")
+	mainReply := insertBranchMessage(t, d, main, mainRoot, "assistant", "a", "t")
+	// Rows interleave across chats: the chain follows each chat's own ids.
+	goalRows = append(goalRows, flat(goal, 1)...)
+	consoleRows = append(consoleRows, flat(console, 2)...)
+	before, err := d.ActiveChatPath(goal)
+	require.NoError(t, err)
+
+	require.NoError(t, gooseUp(d.DB, "migrations"))
+	for _, rows := range [][]int64{goalRows, consoleRows} {
+		conv := int64(0)
+		require.NoError(t, d.QueryRow(`SELECT conversation_id FROM chat_messages WHERE id = ?`, rows[0]).Scan(&conv))
+		assert.False(t, parentOf(t, d, rows[0]).Valid, "the first row stays a root")
+		for i := 1; i < len(rows); i++ {
+			assert.Equal(t, rows[i-1], parentOf(t, d, rows[i]).Int64, "chained by id")
+		}
+		assert.Equal(t, rows[len(rows)-1], leafOf(t, d, conv).Int64, "leaf = the newest row")
+		path, err := d.ActiveChatPath(conv)
+		require.NoError(t, err)
+		assert.Equal(t, rows, pathIDs(t, path), "a flat chat reads the same")
+	}
+	after, err := d.ActiveChatPath(goal)
+	require.NoError(t, err)
+	assert.Equal(t, pathIDs(t, before), pathIDs(t, after))
+	for _, id := range meetingRows {
+		assert.False(t, parentOf(t, d, id).Valid, "a meeting chat stays flat")
+	}
+	assert.False(t, leafOf(t, d, meeting).Valid)
+	assert.False(t, leafOf(t, d, main).Valid, "a main chat's leaf is its own")
+	assert.Equal(t, mainRoot, parentOf(t, d, mainReply).Int64)
+	assert.False(t, leafOf(t, d, empty).Valid, "an empty chat has no leaf")
+
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 234))
+	for _, id := range append(goalRows, consoleRows...) {
+		assert.False(t, parentOf(t, d, id).Valid, "down: parents back to NULL")
+	}
+	assert.False(t, leafOf(t, d, goal).Valid, "down: leaf back to NULL")
+	assert.False(t, leafOf(t, d, console).Valid)
+	assert.Equal(t, mainRoot, parentOf(t, d, mainReply).Int64, "down leaves the main chat alone")
+	require.NoError(t, gooseUp(d.DB, "migrations"))
+}

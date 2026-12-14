@@ -141,3 +141,60 @@ func TestChatHistory_FileOnlyRowNamesItsFiles(t *testing.T) {
 	head, _, _ := strings.Cut(prompt, "[files: ")
 	assert.Contains(t, head, "=== CONVERSATION SO FAR", "the names are inside the replay's fence")
 }
+
+// branchedConsole writes q1 → a1, then two branches under a1: "old branch"
+// (turn t2) and "new branch" (turn t3), the leaf on the new one. It
+// answers the rows' ids in insert order.
+func branchedConsole(t *testing.T, d *db.DB, conv int64, at time.Time) []int64 {
+	t.Helper()
+	ids := []int64{
+		newOwnerTurn(t, d, conv, "q1", "t1", at),
+		newMessage(t, d, conv, "assistant", "a1", "t1", at.Add(time.Second)),
+		newOwnerTurn(t, d, conv, "old branch", "t2", at.Add(2*time.Second)),
+		newMessage(t, d, conv, "assistant", "old reply", "t2", at.Add(3*time.Second)),
+		newOwnerTurn(t, d, conv, "new branch", "t3", at.Add(4*time.Second)),
+		newMessage(t, d, conv, "assistant", "new reply", "t3", at.Add(5*time.Second)),
+	}
+	for child, parent := range map[int]int{1: 0, 2: 1, 3: 2, 4: 1, 5: 4} {
+		exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, ids[parent], ids[child])
+	}
+	exec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, ids[5], conv)
+	return ids
+}
+
+// TestChatHistory_WalksTheActiveBranch: the console's replay is the path
+// from the root to the leaf (#3014 D3b); a branch off it is not replayed.
+func TestChatHistory_WalksTheActiveBranch(t *testing.T) {
+	d := db.OpenTestDB(t)
+	conv := newChat(t, d, newWorkbench(t, d))
+	branchedConsole(t, d, conv, time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
+	_, prompt, err := Compose(context.Background(), d, conv, "t4", "go on", false, true, liveOf())
+	require.NoError(t, err)
+	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\nOwner: new branch\nAssistant: new reply\n")
+	assert.NotContains(t, prompt, "old branch")
+	assert.NotContains(t, prompt, "old reply")
+}
+
+// TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch: a turn
+// whose rows hang on the new branch reads that branch from its owner row
+// even when a select moved the leaf to the old one in between (#3014
+// D3b); its own rows stay out.
+func TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch(t *testing.T) {
+	d := db.OpenTestDB(t)
+	conv := newChat(t, d, newWorkbench(t, d))
+	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	ids := branchedConsole(t, d, conv, at)
+	owner := newOwnerTurn(t, d, conv, "now", "t4", at.Add(time.Minute))
+	reply := newMessage(t, d, conv, "assistant", "", "t4", at.Add(time.Minute))
+	exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, ids[5], owner)
+	exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, owner, reply)
+	exec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, ids[3], conv)
+
+	rows, err := history(context.Background(), d, conv, "t4", owner)
+	require.NoError(t, err)
+	texts := []string{}
+	for _, r := range rows {
+		texts = append(texts, r.Text)
+	}
+	assert.Equal(t, []string{"q1", "a1", "new branch", "new reply"}, texts)
+}

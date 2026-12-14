@@ -125,9 +125,12 @@ func TestOrchestratorClear(t *testing.T) {
 	otherConv := newChat(t, fx.d, other)
 	newMessage(t, fx.d, otherConv, "user", "keep me", "o1", time.Now())
 	require.Equal(t, 2, fx.messages())
+	exec(t, fx.d, `UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) WHERE id = ?`, fx.conv, fx.conv)
 
 	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
 	assert.Equal(t, 0, fx.messages())
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND active_leaf_message_id IS NULL`, fx.conv),
+		"a cleared chat has no leaf (#3014 D1b)")
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, fx.conv), "the chat stays")
 

@@ -52,7 +52,7 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, ret
 		}
 		return "", "", fmt.Errorf("reading workbench %d: %w", wb, err)
 	}
-	rows, err := history(ctx, d, conv, turnID)
+	rows, err := history(ctx, d, conv, turnID, 0)
 	if err != nil {
 		return "", "", fmt.Errorf("reading the console chat: %w", err)
 	}
@@ -65,20 +65,30 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, ret
 }
 
 // history reads conv's messages but the running turn's, oldest first, in one
-// read-only transaction. An owner row is read only when a turn key names it
-// (a composed turn wrote it): any other owner row is never replayed as the
+// read-only transaction: the path from the root to from (0 = the chat's
+// leaf), root first (#3014 D3b); a chat with no leaf (flat, or its leaf gone)
+// reads every row. An owner row is read only when a turn key names it (a
+// composed turn wrote it): any other owner row is never replayed as the
 // owner's words.
-func history(ctx context.Context, d *db.DB, conv int64, turnID string) ([]chat.EmbeddedReplayRow, error) {
+func history(ctx context.Context, d *db.DB, conv int64, turnID string, from int64) ([]chat.EmbeddedReplayRow, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	//nolint:gosec // G202: ChatMessageFileNamesSQL is a constant clause; the values are bound
+	end, err := db.ChatPathEndTx(ctx, tx, conv, from)
+	if err != nil {
+		return nil, err
+	}
+	onPath, order, args := "", "m.created_at ASC, m.id ASC", []any{conv, turnID, conv}
+	if end != 0 {
+		onPath, order, args = " AND "+db.OnChatPathSQL, "m.id ASC", append(args, end, conv)
+	}
+	//nolint:gosec // G202: ChatMessageFileNamesSQL and OnChatPathSQL are constant clauses; the values are bound
 	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text, `+db.ChatMessageFileNamesSQL+` FROM chat_messages m
 		WHERE m.conversation_id = ? AND m.turn_id != ? AND (m.role != 'user' OR m.id IN
-			(SELECT owner_message_id FROM orchestrator_turns WHERE conversation_id = ?))
-		ORDER BY m.created_at ASC, m.id ASC`, conv, turnID, conv)
+			(SELECT owner_message_id FROM orchestrator_turns WHERE conversation_id = ?))`+onPath+`
+		ORDER BY `+order, args...)
 	if err != nil {
 		return nil, err
 	}

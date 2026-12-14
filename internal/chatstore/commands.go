@@ -647,7 +647,14 @@ func chatMessageAppend(ctx context.Context, c *tower.Ctx, q api.ChatMessageAppen
 			return api.ChatMessageAppendResponse{}, fmt.Errorf("appending a chat message: %w", err)
 		}
 		id, err := res.LastInsertId()
-		return api.ChatMessageAppendResponse{MessageID: id}, err
+		if err != nil {
+			return api.ChatMessageAppendResponse{}, err
+		}
+		// A Watchman chat's note joins its tree under the leaf (#3014 D1b).
+		if err := db.LinkChatRowTx(tx, q.ConversationID, id, nil); err != nil {
+			return api.ChatMessageAppendResponse{}, err
+		}
+		return api.ChatMessageAppendResponse{MessageID: id}, nil
 	})
 }
 

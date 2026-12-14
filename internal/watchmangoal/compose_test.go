@@ -244,3 +244,72 @@ func TestChatHistory_FileOnlyRowNamesItsFiles(t *testing.T) {
 	head, _, _ := strings.Cut(prompt, "[files: ")
 	assert.Contains(t, head, "=== CONVERSATION SO FAR", "the names are inside the replay's fence")
 }
+
+// branchedGoalChat writes q1 → a1, then two branches under a1: "old branch"
+// (turn t2) and "new branch" (turn t3), the leaf on the new one. It
+// answers the rows' ids in insert order.
+func branchedGoalChat(t *testing.T, d *db.DB, conv int64) []int64 {
+	t.Helper()
+	for i, r := range []struct{ turn, role, text string }{
+		{"t1", "user", "q1"}, {"t1", "assistant", "a1"},
+		{"t2", "user", "old branch"}, {"t2", "assistant", "old reply"},
+		{"t3", "user", "new branch"}, {"t3", "assistant", "new reply"},
+	} {
+		say(t, d, conv, r.turn, r.role, r.text, float64(i+1))
+	}
+	ids := []int64{}
+	rows, err := d.Query(`SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY id`, conv)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	for child, parent := range map[int]int{1: 0, 2: 1, 3: 2, 4: 1, 5: 4} {
+		exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, ids[parent], ids[child])
+	}
+	exec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, ids[5], conv)
+	return ids
+}
+
+// TestChatHistory_WalksTheActiveBranch: the goal chat's replay is the path
+// from the root to the leaf (#3014 D3b); a branch off it is not replayed.
+func TestChatHistory_WalksTheActiveBranch(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	branchedGoalChat(t, d, conv)
+	_, prompt, _ := composed(t, d, conv, "t4", "go on", false)
+	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\nOwner: new branch\nAssistant: new reply\n")
+	assert.NotContains(t, prompt, "old branch")
+	assert.NotContains(t, prompt, "old reply")
+}
+
+// TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch: a turn
+// whose rows hang on the new branch reads that branch from its owner row
+// even when a select moved the leaf to the old one in between (#3014
+// D3b); its own rows stay out.
+func TestChatHistory_SelectBetweenBeginAndReadKeepsTheTurnsBranch(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	ids := branchedGoalChat(t, d, conv)
+	say(t, d, conv, "t4", "user", "now", 7)
+	say(t, d, conv, "t4", "assistant", "", 8)
+	var owner, reply int64
+	require.NoError(t, d.QueryRow(`SELECT MAX(id) - 1, MAX(id) FROM chat_messages WHERE conversation_id = ?`, conv).Scan(&owner, &reply))
+	exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, ids[5], owner)
+	exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, owner, reply)
+	exec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, ids[3], conv)
+
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	rows, err := chatHistory(context.Background(), tx, conv, "t4", owner)
+	require.NoError(t, err)
+	texts := []string{}
+	for _, r := range rows {
+		texts = append(texts, r.Text)
+	}
+	assert.Equal(t, []string{"q1", "a1", "new branch", "new reply"}, texts)
+}

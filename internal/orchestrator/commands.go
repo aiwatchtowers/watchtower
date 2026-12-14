@@ -304,6 +304,10 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE conversation_id = ?`, conv); err != nil {
 			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
 		}
+		// No row left to be the leaf (#3014 D1b): the next row is a root.
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, conv); err != nil {
+			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
+		}
 		return api.OrchestratorDone{}, nil
 	})
 	// Only a committed clear (a replayed request answers errAlreadyDone,

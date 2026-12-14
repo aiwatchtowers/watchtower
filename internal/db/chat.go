@@ -196,18 +196,7 @@ func (db *DB) ActiveChatPath(conversationID int64) ([]ChatMessage, error) {
 		return nil, fmt.Errorf("reading active leaf of conversation %d: %w", conversationID, err)
 	}
 	if leaf.Valid {
-		rows, err := db.Query(`WITH RECURSIVE path(id, parent_id, depth) AS (
-				SELECT id, parent_id, 0 FROM chat_messages WHERE id = ? AND conversation_id = ?
-				UNION ALL
-				SELECT p.id, p.parent_id, path.depth + 1 FROM chat_messages p
-				JOIN path ON p.id = path.parent_id AND p.id < path.id
-			)
-			SELECT `+chatMessageColumns+` FROM chat_messages m JOIN path ON path.id = m.id
-			ORDER BY path.depth DESC`, leaf.Int64, conversationID)
-		if err != nil {
-			return nil, fmt.Errorf("reading active path of conversation %d: %w", conversationID, err)
-		}
-		out, err := scanChatMessages(rows)
+		out, err := db.ChatPathFrom(conversationID, leaf.Int64)
 		if err != nil || len(out) > 0 {
 			return out, err
 		}

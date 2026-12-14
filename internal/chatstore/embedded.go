@@ -21,7 +21,9 @@ import (
 // meeting, tuning, the automation editor) saved by its own `ai query
 // --events v2 --persist` process: the Go twin of the Desktop's
 // DatabaseEmbeddedChatStore as EmbeddedChatEngine drives it. An embedded
-// chat is a linear thread: no parent ids, no active leaf, no lease, no
+// chat is a linear thread — no parent ids, no active leaf — except the two
+// Watchman chats (db.ChatBranches), whose rows are linked into a tree like
+// the main chat's in the start transaction (#3014 D1b). No lease, no
 // artifacts. Apply and Finalize run on one goroutine.
 type EmbeddedTurn struct {
 	s         *Store
@@ -148,6 +150,9 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	case !console && ct != nil:
 		return nil, ErrNotConsole
 	}
+	// replyParent is the reply's parent in a Watchman chat's tree: the
+	// turn's owner row, a Retry's rerun owner; nil = the leaf.
+	var replyParent *int64
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -155,6 +160,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, fmt.Errorf("inserting the owner message: %w", err)
 		}
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
+			return nil, err
+		}
+		// A Watchman chat's owner row hangs under the leaf (#3014 D1b).
+		if err := db.LinkChatRowTx(tx, conv, et.OwnerID, nil); err != nil {
 			return nil, err
 		}
 		if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
@@ -168,7 +177,8 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 	} else if goal || console {
 		// A Retry resends the files of the owner message it reruns: the
-		// goal chat's newest, the console turn's own.
+		// goal chat's newest, the console turn's own. Its reply hangs
+		// under that owner, a sibling of the reply it reruns.
 		var owner int64
 		if goal {
 			owner, err = newestOwnerTx(tx, conv)
@@ -177,6 +187,9 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		if err != nil {
 			return nil, err
+		}
+		if owner != 0 {
+			replyParent = &owner
 		}
 		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 			return nil, err
@@ -202,6 +215,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		return nil, fmt.Errorf("inserting the reply: %w", err)
 	}
 	if et.MessageID, err = res.LastInsertId(); err != nil {
+		return nil, err
+	}
+	if replyParent == nil && et.OwnerID != 0 {
+		replyParent = &et.OwnerID
+	}
+	if err := db.LinkChatRowTx(tx, conv, et.MessageID, replyParent); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
