@@ -152,8 +152,12 @@ PRAGMA foreign_keys = ON;
 -- references cleared, as ON DELETE would. The guard below aborts the Down
 -- when a table this list does not know references terminal_sessions, and
 -- the foreign-key check after the rebuild aborts it on any dangling link.
--- agent_log_sessions is listed with no statement: a leftover of 00116 that
--- moved to agentlog.db (#849); it stays empty in this file, or is gone.
+-- agent_log_sessions is listed with no statement and left out of that check:
+-- a leftover of 00116 that moved to agentlog.db (#849). Nothing in this file
+-- reads or writes it any more, and SQL cannot name a table that may be gone
+-- (a file without it would fail the UPDATE), so a legacy row pointing at a
+-- deleted session keeps its dangling id instead of the old SET NULL — dead
+-- data, never worth aborting the Down for.
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
@@ -288,7 +292,7 @@ END;
 CREATE TEMP TABLE terminal_sessions_down_fk_guard (n INTEGER NOT NULL CHECK (n = 0));
 INSERT INTO terminal_sessions_down_fk_guard
 SELECT count(*) FROM sqlite_master m, pragma_foreign_key_check(m.name) c
-WHERE m.type = 'table' AND c."parent" = 'terminal_sessions';
+WHERE m.type = 'table' AND c."parent" = 'terminal_sessions' AND m.name <> 'agent_log_sessions';
 DROP TABLE terminal_sessions_down_fk_guard;
 
 COMMIT;

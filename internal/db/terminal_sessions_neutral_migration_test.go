@@ -399,6 +399,43 @@ func TestMigration00232DownFailsWhole(t *testing.T) {
 	assertNoFKViolations(t, raw)
 }
 
+// TestMigration00232DownLegacyAgentLog: agent_log_sessions (a 00116
+// leftover, analytics moved to agentlog.db in #849) may hold a row pointing
+// at a session the Down deletes, or the table may be gone. Neither aborts
+// the Down: the legacy row keeps its dangling id (dead data the Down cannot
+// clear without naming a table that may not exist), and every other link is
+// still checked.
+func TestMigration00232DownLegacyAgentLog(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup string
+	}{
+		{"legacy row", `INSERT INTO agent_log_sessions (session_uuid, agent, folder_path, home_cwd, terminal_session_id,
+			source_path, started_at, ended_at) VALUES ('u-1', 'claude', '/tmp', '/tmp', 50, '/tmp/u-1.jsonl', 'a', 'b')`},
+		{"table gone", `DROP VIEW agent_log_session_totals; DROP TABLE agent_log_events; DROP TABLE agent_log_sessions`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := openRawDBAtVersion(t, neutralSessionsPrev)
+			seedSessionsV231(t, raw)
+			applyNextMigration(t, raw)
+			seedNeutralDoomed(t, raw)
+			tcExec(t, raw, tc.setup)
+
+			require.NoError(t, gooseDownTo(raw, "migrations", neutralSessionsPrev))
+
+			assert.Equal(t, []string{"10", "11", "12", "13", "52"},
+				dumpSQLRows(t, raw, `SELECT id FROM terminal_sessions ORDER BY id`))
+			assert.Contains(t, neutralDownLinks(t, raw), "ask|31|NULL", "the other actions still ran")
+			if tcObjectExists(t, raw, "table", "agent_log_sessions") {
+				assert.Equal(t, []string{"u-1|50"},
+					dumpSQLRows(t, raw, `SELECT session_uuid, terminal_session_id FROM agent_log_sessions`))
+			}
+		})
+	}
+}
+
 // TestCreateTerminalSessionPassesTheSessionID: the validator sees the row's
 // agent session id ("" when none), so a harness whose id the app chooses
 // can refuse a row without it — the rule 00231's CHECK held for claude —
