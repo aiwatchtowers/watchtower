@@ -91,6 +91,48 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     public struct Table: Decodable, Sendable {
         public let kinds: [Kind]
         public let agents: [String: AgentSessionCapabilities]
+        /// The harness registry's rows (`agents --json` v1); nil in a file older than harness modules.
+        public let harnesses: [Harness]?
+
+        public init(kinds: [Kind], agents: [String: AgentSessionCapabilities], harnesses: [Harness]? = nil) {
+            self.kinds = kinds; self.agents = agents; self.harnesses = harnesses
+        }
+
+        /// Every stored tool name of `class` (`tool_classes`), or nil when the file cannot say: no harness rows, or a
+        /// harness with assistant connectors but no `connector_call` name. A reader then fails closed.
+        public func toolNames(ofClass toolClass: String) -> Set<String>? {
+            guard let harnesses else { return nil }
+            var names = Set<String>()
+            for row in harnesses {
+                for (name, cls) in row.toolClasses ?? [:] where cls == toolClass { names.insert(name) }
+            }
+            if toolClass == Self.connectorCallClass, names.isEmpty,
+               harnesses.contains(where: { $0.caps?.assistantConnectors == true }) {
+                return nil
+            }
+            return names
+        }
+
+        /// The class of a tool that records one write through the owner's assistant connectors.
+        public static let connectorCallClass = "connector_call"
+    }
+
+    /// One harness row of the file: only what the Kit reads.
+    public struct Harness: Decodable, Equatable, Sendable {
+        public let id: String
+        public let caps: Caps?
+        /// A stored tool name → its neutral class (`connector_call`, …).
+        public let toolClasses: [String: String]?
+
+        public struct Caps: Decodable, Equatable, Sendable {
+            public let assistantConnectors: Bool?
+            enum CodingKeys: String, CodingKey { case assistantConnectors = "assistant_connectors" }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, caps
+            case toolClasses = "tool_classes"
+        }
     }
 
     /// Decodes a fixture's bytes.
@@ -116,6 +158,11 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
 
     /// The bundled rows by agent kind.
     public static var bundled: [String: Self] { bundledTable.agents }
+
+    /// The bundled connector-call tool names (`tool_classes`); nil when the bundled file cannot say (fail closed).
+    public static var bundledConnectorCallToolNames: Set<String>? {
+        bundledTable.toolNames(ofClass: Table.connectorCallClass)
+    }
 
     /// The bundled registry list, in Go's order.
     public static var bundledKinds: [Kind] { bundledTable.kinds }
