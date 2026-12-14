@@ -358,7 +358,7 @@ package enum OrchestratorFeedQueries {
 
     private static func coach(_ db: Database, workbenchID wb: Int64) throws -> [Keyed] {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT id, title, why, kind, destination, created_at FROM coach_proposals
+            SELECT id, title, why, kind, destination, harness, created_at FROM coach_proposals
             WHERE workbench_id = ? AND status = 'open'
             """, arguments: [wb])
         return try rows.map { row in
@@ -366,7 +366,9 @@ package enum OrchestratorFeedQueries {
             let created: String = row["created_at"]
             guard let at = FeedStamp.parse(created) else { throw FeedError.badStamp(created) }
             let coach = OrchestratorCoachEntry(proposalID: id, title: row["title"], why: row["why"],
-                                               kind: row["kind"], destination: row["destination"])
+                                               kind: row["kind"],
+                                               destination: CoachProposal.destinationName(
+                                                   row["destination"], harness: row["harness"]))
             return Keyed(id: "coach-\(id)", kind: .coach, at: at, row: id) { $0.coach = coach }
         }
     }

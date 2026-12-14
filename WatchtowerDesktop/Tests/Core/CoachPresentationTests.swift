@@ -42,6 +42,26 @@ final class CoachPresentationTests: XCTestCase {
         return try! JSONDecoder().decode(CoachProposal.self, from: data)  // swiftlint:disable:this force_try
     }
 
+    /// A `coach_proposals` row stores a neutral pair since migration 00235;
+    /// the table readers (Home, the Watchman feed) name it as the CLI does,
+    /// so every label below keeps its text.
+    func testStoredPairReadsAsTheOldName() {
+        let cases: [(String, String?, String)] = [
+            ("session", nil, "session"), ("repo_workflow", nil, "repo_workflow"),
+            ("settings_allow", "claude", "claude_settings_allow"), ("instructions_user", "claude", "claude_md_user"),
+            ("skill_user", "claude", "claude_skill_user"), ("instructions_repo", "claude", "repo_claude_md"),
+            ("skill_repo", "claude", "repo_claude_skill"), ("instructions_user", "codex", "codex_agents_md_user"),
+            ("skill_user", "codex", "codex_skill_user"), ("rules_allow", "codex", "codex_rules_allow"),
+            ("instructions_repo", "codex", "repo_agents_md"), ("skill_repo", "codex", "repo_codex_skill")
+        ]
+        for (dest, harness, name) in cases {
+            XCTAssertEqual(CoachProposal.destinationName(dest, harness: harness), name, "\(dest)/\(harness ?? "-")")
+        }
+        XCTAssertEqual(CoachProposal.destinationName("instructions_user", harness: "gemini"), "instructions_user:gemini")
+        XCTAssertEqual(proposal(destination: CoachProposal.destinationName("instructions_repo", harness: "codex"))
+            .destinationLabel, "Workbench AGENTS.md")
+    }
+
     func testTrendTable() {
         XCTAssertEqual(CoachTrend.of(metric(2.1, prev: 3.0), points: false), .better("↓ 30% · was 3.0"))
         XCTAssertEqual(CoachTrend.of(metric(7.4, prev: 7.6), points: false), .same)

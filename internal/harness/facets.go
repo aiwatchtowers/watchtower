@@ -123,6 +123,13 @@ type Coach interface {
 	// InstructionFiles are the instruction-file names the agent reads in a
 	// folder (CLAUDE.md, AGENTS.md, …).
 	InstructionFiles() []string
+	// CoachDestinations are the coach destinations the agent has, each
+	// neutral destination (instructions_user, instructions_repo, skill_user,
+	// skill_repo, settings_allow, rules_allow) to the name the coach's LLM
+	// tools and CLI output use for it (claude_md_user, repo_agents_md, …).
+	// coach_proposals stores the pair (destination, harness id); the name is
+	// what crosses the coach's boundary, unchanged since before the modules.
+	CoachDestinations() map[string]string
 }
 
 // WorkbenchSetup integrates the agent with a workbench folder: hooks,

@@ -2985,13 +2985,15 @@ CREATE TABLE IF NOT EXISTS spec_review_thread_findings (
 -- repository (repo_*) destinations, and origin/skill/conversation_id/
 -- written_branch/measure_from. 00218 (coach v2): signal/signal_arg,
 -- context_baseline/context_value and the not_measured verdict.
+-- 00235 (harness modules): destination is neutral, harness names the
+-- harness of an instructions/skill/allow destination (e.g. instructions_user
+-- + claude is the owner's ~/.claude/CLAUDE.md).
 CREATE TABLE IF NOT EXISTS coach_proposals (
     id            INTEGER PRIMARY KEY,
     fingerprint   TEXT NOT NULL UNIQUE,
     kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
-                  'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
-                  'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
+    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow',
+                  'instructions_user','instructions_repo','skill_user','skill_repo','settings_allow','rules_allow')),
     workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
     prompt_id     TEXT NOT NULL DEFAULT '',
     title         TEXT NOT NULL,
@@ -3020,7 +3022,9 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     signal           TEXT NOT NULL DEFAULT '', -- 00218: the per-session signal the edit targets ('' = before v2)
     signal_arg       TEXT NOT NULL DEFAULT '', -- 00218: the signal's argument (denied: a shell verb or tool name)
     context_baseline REAL,                     -- 00218: the workbench-wide metric at Accept (NULL = before v2)
-    context_value    REAL                      -- 00218: the workbench-wide metric at the verdict
+    context_value    REAL,                     -- 00218: the workbench-wide metric at the verdict
+    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- 00235: the harness (id) of a harness-specific destination, NULL otherwise
+    CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 );
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 

@@ -2620,43 +2620,6 @@ CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
     line_id         INTEGER NULL,
     added_at        TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS "coach_proposals" (
-    id            INTEGER PRIMARY KEY,
-    fingerprint   TEXT NOT NULL UNIQUE,
-    kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
-                  'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
-                  'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
-    workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
-    prompt_id     TEXT NOT NULL DEFAULT '',
-    title         TEXT NOT NULL,
-    why           TEXT NOT NULL,
-    metric        TEXT NOT NULL CHECK (metric IN ('corrections','task_cost','owner_loop','review_findings')),
-    before_text   TEXT NOT NULL DEFAULT '', -- the whole destination text before
-    after_text    TEXT NOT NULL DEFAULT '', -- the whole destination text after
-    evidence      TEXT NOT NULL DEFAULT '[]', -- JSON [{kind,ref}]
-    sources       INTEGER NOT NULL,         -- distinct sources, recomputed in Go
-    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','declined','superseded','rolled_back')),
-    reverts_id    INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL, -- a cut of an earlier no-effect edit
-    created_at    TEXT NOT NULL,
-    decided_at    TEXT NOT NULL DEFAULT '',
-    baseline      REAL,
-    baseline_n    INTEGER NOT NULL DEFAULT 0,
-    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data','not_measured')),
-    verdict_value REAL,
-    verdict_at    TEXT NOT NULL DEFAULT '',
-    origin          TEXT NOT NULL DEFAULT 'weekly' CHECK (origin IN ('weekly','chat')),
-    skill           TEXT NOT NULL DEFAULT '',
-    conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE SET NULL,
-    written_branch  TEXT NOT NULL DEFAULT '',
-    measure_from    TEXT,
-    pr_url          TEXT NOT NULL DEFAULT '',
-    revert_pr_url   TEXT NOT NULL DEFAULT '',
-    signal           TEXT NOT NULL DEFAULT '', -- the per-signal measure the edit targets ('' = before v2)
-    signal_arg       TEXT NOT NULL DEFAULT '', -- the signal's argument (denied: a shell verb or tool name)
-    context_baseline REAL,                     -- the workbench-wide metric at Accept (NULL = before v2)
-    context_value    REAL                      -- the workbench-wide metric at the verdict
-);
 CREATE TABLE IF NOT EXISTS session_decisions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2877,6 +2840,44 @@ CREATE TABLE IF NOT EXISTS "plan_usage_samples" (
     resets_at  TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (provider, scope, limit_key, taken_at),
     CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
+);
+CREATE TABLE IF NOT EXISTS "coach_proposals" (
+    id            INTEGER PRIMARY KEY,
+    fingerprint   TEXT NOT NULL UNIQUE,
+    kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
+    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow',
+                  'instructions_user','instructions_repo','skill_user','skill_repo','settings_allow','rules_allow')),
+    workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
+    prompt_id     TEXT NOT NULL DEFAULT '',
+    title         TEXT NOT NULL,
+    why           TEXT NOT NULL,
+    metric        TEXT NOT NULL CHECK (metric IN ('corrections','task_cost','owner_loop','review_findings')),
+    before_text   TEXT NOT NULL DEFAULT '', -- the whole destination text before
+    after_text    TEXT NOT NULL DEFAULT '', -- the whole destination text after
+    evidence      TEXT NOT NULL DEFAULT '[]', -- JSON [{kind,ref}]
+    sources       INTEGER NOT NULL,         -- distinct sources, recomputed in Go
+    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','declined','superseded','rolled_back')),
+    reverts_id    INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL, -- a cut of an earlier no-effect edit
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT NOT NULL DEFAULT '',
+    baseline      REAL,
+    baseline_n    INTEGER NOT NULL DEFAULT 0,
+    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data','not_measured')),
+    verdict_value REAL,
+    verdict_at    TEXT NOT NULL DEFAULT '',
+    origin          TEXT NOT NULL DEFAULT 'weekly' CHECK (origin IN ('weekly','chat')),
+    skill           TEXT NOT NULL DEFAULT '',
+    conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE SET NULL,
+    written_branch  TEXT NOT NULL DEFAULT '',
+    measure_from    TEXT,
+    pr_url          TEXT NOT NULL DEFAULT '',
+    revert_pr_url   TEXT NOT NULL DEFAULT '',
+    signal           TEXT NOT NULL DEFAULT '', -- the per-signal measure the edit targets ('' = before v2)
+    signal_arg       TEXT NOT NULL DEFAULT '', -- the signal's argument (denied: a shell verb or tool name)
+    context_baseline REAL,                     -- the workbench-wide metric at Accept (NULL = before v2)
+    context_value    REAL,                     -- the workbench-wide metric at the verdict
+    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- the harness of a harness-specific destination
+    CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -3250,7 +3251,6 @@ CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
-CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
 CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
@@ -3264,6 +3264,7 @@ CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_parent ON terminal_sessions(parent_session_id);
+CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

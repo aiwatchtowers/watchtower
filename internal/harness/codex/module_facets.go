@@ -46,6 +46,17 @@ func (module) AnalyticsRoots(e harness.Env) []string {
 // InstructionFiles is the instruction file Codex reads in a folder.
 func (module) InstructionFiles() []string { return []string{"AGENTS.md"} }
 
+// CoachDestinations are Codex's coach destinations under their legacy names.
+func (module) CoachDestinations() map[string]string {
+	return map[string]string{
+		"instructions_user": "codex_agents_md_user",
+		"instructions_repo": "repo_agents_md",
+		"skill_user":        "codex_skill_user",
+		"skill_repo":        "repo_codex_skill",
+		"rules_allow":       "codex_rules_allow",
+	}
+}
+
 // HookConfigPaths are the two files integrate codex writes hooks into.
 func (module) HookConfigPaths(folder string) []string {
 	return []string{codexHooksJSONPath(folder), codexConfigTOMLPath(folder)}
