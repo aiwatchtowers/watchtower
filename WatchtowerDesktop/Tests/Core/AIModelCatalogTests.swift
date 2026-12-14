@@ -139,6 +139,47 @@ struct AIModelCatalogTests {
         #expect(catalog.isLoaded)
         await running.value
     }
+
+    /// A row whose capabilities name `peer` as its reserve ("" pairs with none).
+    private static func pairedRow(_ id: String, peer: String) -> String {
+        """
+        {"id": "\(id)", "display_name": "\(id)", "kind": "cli", "default_light": "", "default_strong": "",
+         "live_models": false, "resolved_light": "", "resolved_strong": "",
+         "capabilities": {"tools": "none", "tool_events": false, "text_stream": "none", "usage": "none",
+           "cost_reported": false, "images": false, "pdfs": false, "web_search": false, "read_folder": "none",
+           "turn_cap": "none", "interrupt": "none", "warm_session": false, "claude_ai_tools": false,
+           "reserve_peer": "\(peer)", "quota": false}}
+        """
+    }
+
+    @Test("A fresh read never reuses one that started before it: it waits, then reads again")
+    func freshLoadReadsAfterTheInFlightOne() async {
+        let unpaired = #"{"active_provider": "claude", "providers": ["#
+            + Self.pairedRow("claude", peer: "") + "," + Self.pairedRow("codex", peer: "") + "]}"
+        let paired = #"{"active_provider": "claude", "providers": ["#
+            + Self.pairedRow("claude", peer: "codex") + "," + Self.pairedRow("codex", peer: "claude") + "]}"
+        let calls = CallCounter()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let catalog = AIModelCatalog {
+            // The first read started before the config was saved; the second after.
+            if calls.bump() == 1 {
+                for await _ in gate { break }
+                return ProcessOutput(exitCode: 0, stdout: unpaired, stderr: "")
+            }
+            return ProcessOutput(exitCode: 0, stdout: paired, stderr: "")
+        }
+        let running = Task { await catalog.load() }
+        while !catalog.isLoading { await Task.yield() }
+        let fresh = Task { await catalog.load(fresh: true) }
+        await Task.yield()
+        open.yield()
+        await fresh.value
+        await running.value
+        #expect(calls.count == 2, "the fresh read made its own fetch")
+        #expect(catalog.reservePeer(of: "claude") == "codex", "the pairing comes from the read after the open")
+        await catalog.load()
+        #expect(calls.count == 3, "nothing left in flight: a plain load reads again")
+    }
 }
 
 /// Counts a fetch's calls across its `@Sendable` boundary.

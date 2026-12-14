@@ -121,7 +121,7 @@ extension AppState {
     /// `consentCatalogReloadOverride`.
     func reloadCatalogForConsent() async -> Bool {
         if let consentCatalogReloadOverride { return await consentCatalogReloadOverride() }
-        await aiModelCatalog.load()
+        await aiModelCatalog.load(fresh: true) // never a read that started before the open
         return aiModelCatalog.lastError == nil
     }
 

@@ -224,15 +224,19 @@ package final class AIModelCatalog {
 
     /// Fetch the registry from the CLI. Safe to call repeatedly: a call
     /// while a read runs waits for that read instead of starting another.
-    package func load() async {
-        if let loadTask {
-            await loadTask.value
-            return
+    /// `fresh` waits for that read and then makes its own, so the rows it
+    /// leaves were read after the call (the consent sheet's reserve pairs
+    /// follow the config as saved when it opens).
+    package func load(fresh: Bool = false) async {
+        while let running = loadTask {
+            await running.value
+            if !fresh { return }
+            if loadTask == running { break } // finished; its caller has not cleared it yet
         }
         let task = Task { await performLoad() }
         loadTask = task
         await task.value
-        loadTask = nil
+        if loadTask == task { loadTask = nil }
     }
 
     /// Returns when the read in flight, if any, has finished; starts none.
