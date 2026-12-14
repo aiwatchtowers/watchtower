@@ -3329,9 +3329,9 @@ updated_at TEXT NOT NULL
 )
 
 table	slack_live_status
-CREATE TABLE slack_live_status (
-team_id TEXT NOT NULL, -- '' = workspace not identified
-provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+CREATE TABLE "slack_live_status" (
+team_id TEXT NOT NULL,
+provider TEXT NOT NULL CHECK (provider <> ''),
 status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
 error_class TEXT NOT NULL DEFAULT '',
 connector_id TEXT NOT NULL DEFAULT '',

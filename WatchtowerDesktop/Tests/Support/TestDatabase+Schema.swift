@@ -2367,15 +2367,6 @@ CREATE TABLE IF NOT EXISTS skill_pack_overlays (
     proposal_id INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL,
     created_at  TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS slack_live_status (
-  team_id TEXT NOT NULL,            -- '' = workspace not identified
-  provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
-  status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
-  error_class TEXT NOT NULL DEFAULT '',
-  connector_id TEXT NOT NULL DEFAULT '',
-  checked_at TEXT NOT NULL,
-  PRIMARY KEY (team_id, provider)
-);
 CREATE TABLE IF NOT EXISTS chat_turn_leases (
   conversation_id        INTEGER PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
   owner                  TEXT NOT NULL CHECK (owner IN ('desktop','hub')),
@@ -2894,6 +2885,15 @@ CREATE TABLE IF NOT EXISTS "terminal_sessions" (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     CHECK (title != '' AND folder_path != '')
+);
+CREATE TABLE IF NOT EXISTS "slack_live_status" (
+  team_id TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider <> ''),
+  status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
+  error_class TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  checked_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, provider)
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,

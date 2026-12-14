@@ -3998,9 +3998,10 @@ BEGIN
 END;
 
 -- Slack Live probe verdict per workspace and provider (00188). team_id '' = workspace not identified.
+-- provider is the id of the harness whose Slack Live check wrote the row (00233).
 CREATE TABLE IF NOT EXISTS slack_live_status (
     team_id      TEXT NOT NULL,
-    provider     TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+    provider     TEXT NOT NULL CHECK (provider <> ''),
     status       TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
     error_class  TEXT NOT NULL DEFAULT '',
     connector_id TEXT NOT NULL DEFAULT '',                    -- the Codex Slack app id the probe saw; '' for Claude
