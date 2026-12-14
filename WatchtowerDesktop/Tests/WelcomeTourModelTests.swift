@@ -91,6 +91,33 @@ final class WelcomeTourModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed, "a ready after an error never brings the map back")
     }
 
+    func testTimeoutAfterAnErrorStaysFailed() async {
+        let clock = TowerTestClock()
+        let model = model(clock)
+        model.start()
+        await clock.waitForSleepers(1)
+        model.handle(.error("TypeError: x is undefined"))
+        clock.advance(by: .seconds(3))
+        await settle(model)
+        XCTAssertEqual(model.phase, .failed, "the deadline never turns a failure into a slow page")
+        model.handle(.ready)
+        XCTAssertEqual(model.phase, .failed)
+    }
+
+    func testProcessCrashWhileSlowFails() async {
+        let clock = TowerTestClock()
+        let model = model(clock)
+        model.start()
+        await clock.waitForSleepers(1)
+        clock.advance(by: .seconds(3))
+        await settle(model)
+        XCTAssertEqual(model.phase, .slow)
+        model.handle(.error("web content process terminated"))
+        XCTAssertEqual(model.phase, .failed)
+        model.handle(.ready)
+        XCTAssertEqual(model.phase, .failed, "a reload's ready never brings the map back")
+    }
+
     func testLateReadyAfterErrorStaysFailed() {
         let model = model()
         model.start()

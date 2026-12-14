@@ -73,7 +73,7 @@ final class WelcomeTourModel {
         case .ready:
             guard phase == .loading || phase == .slow else { return nil }
             if phase == .slow {
-                welcomeTourModelLog.info("Welcome tour page ready after the deadline, \(self.elapsed, privacy: .public)")
+                welcomeTourModelLog.notice("Welcome tour page ready after the deadline, \(self.elapsed, privacy: .public)")
             }
             phase = .ready
             timeout?.cancel()
