@@ -270,10 +270,6 @@ func fakeShell(t *testing.T, output string) {
 	t.Setenv("SHELL", script)
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 func TestLoginShellWhich_SuccessViaFakeShell(t *testing.T) {
 	// Fake shell echoes the path of a real executable file → loginShellWhich
 	// must os.Stat it and return it. Covers the success branch on any platform.

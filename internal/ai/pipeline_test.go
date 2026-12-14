@@ -1,12 +1,8 @@
 package ai
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -174,110 +170,4 @@ func TestIntegrationResponseRenderer(t *testing.T) {
 	// The renderer should resolve the reference to a Slack deep link
 	assert.Contains(t, rendered, "slack://channel?team=T001&id=")
 	assert.Contains(t, rendered, "Sources")
-}
-
-// TestIntegrationEndToEnd verifies the complete pipeline:
-// pre-populated DB -> parse query -> build context -> call Claude (mocked) ->
-// render response -> verify output references correct data.
-func TestIntegrationEndToEnd(t *testing.T) {
-	database, refTime := setupIntegrationDB(t)
-
-	// Step 1: Verify the DB is populated (simulating post-sync state)
-	ws, err := database.GetWorkspace()
-	require.NoError(t, err)
-	require.NotNil(t, ws)
-	assert.Equal(t, "my-company", ws.Name)
-
-	users, err := database.GetUsers(db.UserFilter{})
-	require.NoError(t, err)
-	assert.Len(t, users, 3)
-
-	channels, err := database.GetChannels(db.ChannelFilter{})
-	require.NoError(t, err)
-	assert.Len(t, channels, 3)
-
-	// Step 2: Parse a question and build workspace summary
-	question := "what happened in #general today"
-	query := Parse(question)
-	query.TimeRange = &TimeRange{
-		From: refTime.Add(-4 * time.Hour),
-		To:   refTime,
-	}
-
-	assert.Contains(t, query.Channels, "general")
-
-	// Step 3: Build prompts (DB path + schema in system prompt, no pre-loaded context)
-	systemPrompt := BuildSystemPrompt("my-company", "my-company", "T001", db.Schema, "")
-	timeHints := FormatTimeHints(query)
-	userMessage := AssembleUserMessage(question, timeHints)
-
-	assert.Contains(t, systemPrompt, "Watchtower")
-	assert.Contains(t, systemPrompt, "list_messages")
-	assert.Contains(t, userMessage, question)
-
-	// Step 4: Mock Claude CLI and send the query
-	mockResponseText := "Here's what happened in #general:\n\nAlice deployed v2.3 to production. Bob monitored the dashboards and confirmed everything was stable. Carol praised the team."
-
-	mockPath := filepath.Join(t.TempDir(), "claude")
-	escapedResp := strings.ReplaceAll(mockResponseText, `"`, `\"`)
-	escapedResp = strings.ReplaceAll(escapedResp, "\n", `\n`)
-	jsonResp := fmt.Sprintf(`{"type":"result","result":"%s","usage":{"input_tokens":100,"output_tokens":50},"total_cost_usd":0.01}`, escapedResp)
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' '%s'\n", strings.ReplaceAll(jsonResp, "'", "'\\''"))
-	require.NoError(t, os.WriteFile(mockPath, []byte(script), 0o755))
-
-	client := NewClient("claude-sonnet-4-6", "", "")
-	client.claudeCmd = mockPath
-
-	response, _, err := client.QuerySync(context.Background(), systemPrompt, userMessage, "")
-	require.NoError(t, err)
-	assert.Contains(t, response, "v2.3")
-	assert.Contains(t, response, "Alice")
-	assert.Contains(t, response, "Bob")
-
-	// Step 5: Render the response
-	renderer := NewResponseRenderer(database, "my-company", "T001")
-	rendered, err := renderer.Render(response)
-	require.NoError(t, err)
-	assert.NotEmpty(t, rendered)
-	assert.True(t, strings.Contains(rendered, "v2.3") || strings.Contains(rendered, "Alice"),
-		"rendered output should contain key information from the response")
-}
-
-// TestIntegrationEndToEndStreaming verifies the streaming variant of the
-// end-to-end pipeline works correctly.
-func TestIntegrationEndToEndStreaming(t *testing.T) {
-	_, refTime := setupIntegrationDB(t)
-
-	question := "summarize #engineering"
-	query := Parse(question)
-	query.TimeRange = &TimeRange{
-		From: refTime.Add(-4 * time.Hour),
-		To:   refTime,
-	}
-
-	systemPrompt := BuildSystemPrompt("my-company", "my-company", "T001", db.Schema, "")
-	timeHints := FormatTimeHints(query)
-	userMessage := AssembleUserMessage(question, timeHints)
-
-	mockResponseText := "Bob optimized the CI pipeline, reducing build time by 40% through parallel test execution and better caching."
-
-	mockPath := filepath.Join(t.TempDir(), "claude")
-	escapedText := strings.ReplaceAll(mockResponseText, `"`, `\"`)
-	script := fmt.Sprintf("#!/bin/sh\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}]}}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"%s\"}'\n",
-		escapedText, escapedText)
-	require.NoError(t, os.WriteFile(mockPath, []byte(script), 0o755))
-
-	client := NewClient("claude-sonnet-4-6", "", "")
-	client.claudeCmd = mockPath
-
-	textCh, errCh, _ := client.Query(context.Background(), systemPrompt, userMessage, "")
-
-	var result strings.Builder
-	for chunk := range textCh {
-		result.WriteString(chunk.Text)
-	}
-
-	err := <-errCh
-	require.NoError(t, err)
-	assert.Equal(t, mockResponseText, result.String())
 }

@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providerrouting"
 )
@@ -32,7 +33,7 @@ func TestRoutingAuthoritativeZeroUsageSurvivesHookAndReplay(t *testing.T) {
 					script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}'\n"
 					require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
 				}
-				leaf := digest.NewClaudeGenerator("haiku", "opus", path)
+				leaf := claude.NewGenerator("haiku", "opus", path)
 				cfg := &config.Config{}
 				cfg.AI.Provider = "claude"
 				cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}

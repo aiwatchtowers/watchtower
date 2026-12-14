@@ -193,7 +193,7 @@ func (s *queryStream) anonTool(eventType string) string {
 
 // tool streams a tool item. A tool call interrupts the turn: a boundary
 // tells a v1 consumer to drop the pre-tool preamble and start the answer
-// fresh from what follows (the ai.Client tool_use precedent). Codex wraps one
+// fresh from what follows (the claude.Client tool_use precedent). Codex wraps one
 // item across item.started/updated/completed, so a single call fires a
 // boundary per stage — idempotent, each extra boundary re-clears an empty
 // accumulator. With the v2 events on, the item's start and end become one

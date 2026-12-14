@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/logredact"
 )
 
@@ -63,12 +64,12 @@ func TestBuildArgs(t *testing.T) {
 	// wastes a turn calling them and asking the user for approvals: file
 	// editing and Claude Code task tooling, shell and web (live sources +
 	// exfiltration channel), and filesystem reads (TCC prompt risk).
-	assertFlagValue(t, args, "--disallowedTools", DisallowedTools)
+	assertFlagValue(t, args, "--disallowedTools", ai.DisallowedTools)
 	for _, tool := range []string{"Edit", "Bash", "WebFetch", "Read", "Skill", "CronCreate", "RemoteTrigger",
 		"Workflow", "SendMessage", "ReadMcpResourceTool", "ListMcpResourcesTool"} {
-		assert.Contains(t, strings.Split(DisallowedTools, ","), tool)
+		assert.Contains(t, strings.Split(ai.DisallowedTools, ","), tool)
 	}
-	assert.NotContains(t, strings.Split(DisallowedTools, ","), "ToolSearch",
+	assert.NotContains(t, strings.Split(ai.DisallowedTools, ","), "ToolSearch",
 		"ToolSearch loads the deferred watchtower tools and must stay allowed")
 	// Only Watchtower's own MCP config: never the owner's claude.ai connectors.
 	assert.Contains(t, args, "--strict-mcp-config")
@@ -341,7 +342,7 @@ func TestQuerySync_ExitError(t *testing.T) {
 // stderr is empty (the CLI reports an API/usage failure as an ordinary result
 // envelope on stdout and exits 1) surfaces the envelope's own actionable
 // message instead of a bare "claude CLI failed with exit code 1" — the
-// digest generator's already-reviewed precedent (internal/digest/generator.go).
+// digest generator's already-reviewed precedent (generator.go).
 func TestQuerySync_ExitErrorSurfacesEnvelopeMessage(t *testing.T) {
 	mockPath := writeMockClaude(t, `printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Invalid API key. Please run /login"}'; exit 1`)
 
@@ -447,7 +448,7 @@ printf '{"type":"result","subtype":"success","result":"Here is the answer.","ses
 
 	textCh, errCh, _ := c.Query(context.Background(), "system", "hi", "")
 
-	var chunks []StreamChunk
+	var chunks []ai.StreamChunk
 	// Replay the consumer's reset-on-boundary contract (cmd/ai.go → desktop).
 	var visible strings.Builder
 	sawBoundary := false
@@ -788,7 +789,7 @@ func TestBuildMCPConfig_IncludesExtraArgs(t *testing.T) {
 
 func TestBuildMCPConfig_MergesExternalServers(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{
 		Name: "trello", Kind: "stdio", Command: "npx", Args: []string{"-y", "trello-mcp"},
 		Env: map[string]string{"K": "v"},
 	}})
@@ -819,7 +820,7 @@ func TestBuildMCPConfig_MergesExternalServers(t *testing.T) {
 // mcp__<name> token like the stdio path.
 func TestBuildMCPConfig_HTTPServerShape(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{
 		Name: "acme", Kind: "http", URL: "https://acme.example/mcp",
 		Headers: map[string]string{"Authorization": "Bearer tok"},
 	}})
@@ -860,7 +861,7 @@ func TestBuildMCPConfig_HTTPServerShape(t *testing.T) {
 // object) and no stdio keys (command/args/env) leaking into an http entry.
 func TestBuildMCPConfig_HTTPServerOmitsEmptyHeaders(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{
 		Name: "acme", Kind: "http", URL: "https://acme.example/mcp",
 	}})
 	var parsed struct {
@@ -889,14 +890,14 @@ func TestBuildMCPConfig_HTTPServerOmitsEmptyHeaders(t *testing.T) {
 // --disallowedTools. A hostile tool name cannot inject an extra token.
 func TestBuildArgs_ExternalToolsAllowedPerTool(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{
 		Name: "trello", Kind: "stdio", Command: "npx",
 		AllowTools: []string{"list_boards", "get card,Bash"},
 		DenyTools:  []string{"create_card"},
 	}})
 	args, _, _ := buildArgsT(t, c, "sys", "hi", "json")
 	assertFlagValue(t, args, "--allowedTools", "mcp__watchtower,mcp__trello__list_boards,mcp__trello__get_card_Bash")
-	assertFlagValue(t, args, "--disallowedTools", DisallowedTools+",mcp__trello__create_card")
+	assertFlagValue(t, args, "--disallowedTools", ai.DisallowedTools+",mcp__trello__create_card")
 
 	for a := range strings.SplitSeq(flagValue(t, args, "--allowedTools"), ",") {
 		assert.NotEqual(t, "mcp__trello", a, "the whole server must never be granted")
@@ -905,9 +906,9 @@ func TestBuildArgs_ExternalToolsAllowedPerTool(t *testing.T) {
 
 func TestBuildArgs_NoExternalDenyKeepsDisallowedTools(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "npx", AllowTools: []string{"list_boards"}}})
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "npx", AllowTools: []string{"list_boards"}}})
 	args, _, _ := buildArgsT(t, c, "sys", "hi", "json")
-	assertFlagValue(t, args, "--disallowedTools", DisallowedTools)
+	assertFlagValue(t, args, "--disallowedTools", ai.DisallowedTools)
 }
 
 func TestBuildMCPConfig_ZeroExternalUnchanged(t *testing.T) {
@@ -931,7 +932,7 @@ func TestBuildArgs_NoAllowedToolsFlagLeak(t *testing.T) {
 
 func TestMCPConfigDelivery_SecretGoesToPipeNotArgv(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{
 		Name: "trello", Kind: "stdio", Command: "npx", Env: map[string]string{"TOKEN": "secret123"},
 	}})
 	args, _, payloads := c.buildArgs("sys", "hi", "json")
@@ -957,32 +958,32 @@ func TestMCPConfigDelivery_NoSecretStaysInline(t *testing.T) {
 // must render exactly what the one-shot client sends, so `ai query` and
 // `ai session` expose the same tools.
 func TestChatMCPConfig_MatchesClient(t *testing.T) {
-	ext := []ExternalMCPServer{{Name: "confluence", Kind: "http", URL: "https://mcp.example.com",
+	ext := []ai.ExternalMCPServer{{Name: "confluence", Kind: "http", URL: "https://mcp.example.com",
 		AllowTools: []string{"search"}, DenyTools: []string{"createPage"}}}
 	args := []string{"--chat", "--surface", "main", "--conversation", "7", "--turn-file", "/tmp/t"}
 	c := NewClient("m", "/tmp/wt.db", "")
 	c.SetMCPArgs(args)
 	c.SetExternalMCPServers(ext)
 
-	assert.Equal(t, c.buildMCPConfig(), ChatMCPConfig("/tmp/wt.db", args, ext))
-	assert.Equal(t, c.allowedToolsFlag(), AllowedTools(ext))
-	assert.Equal(t, "mcp__watchtower,mcp__confluence__search", AllowedTools(ext))
-	assert.Equal(t, "Edit,mcp__confluence__createPage", WithExternalDisallowed("Edit", ext))
-	assert.Contains(t, DisallowedTools, "Bash")
-	assert.Contains(t, DisallowedTools, "WebFetch")
+	assert.Equal(t, c.buildMCPConfig(), ai.ChatMCPConfig("/tmp/wt.db", args, ext))
+	assert.Equal(t, c.allowedToolsFlag(), ai.AllowedTools(ext))
+	assert.Equal(t, "mcp__watchtower,mcp__confluence__search", ai.AllowedTools(ext))
+	assert.Equal(t, "Edit,mcp__confluence__createPage", ai.WithExternalDisallowed("Edit", ext))
+	assert.Contains(t, ai.DisallowedTools, "Bash")
+	assert.Contains(t, ai.DisallowedTools, "WebFetch")
 }
 
 // The warm main-chat session unhides WebSearch only; WebFetch (arbitrary URL
 // fetch, the exfiltration channel) stays hidden there, and the one-shot
 // chats keep both hidden.
 func TestSessionDisallowedTools_UnhidesOnlyWebSearch(t *testing.T) {
-	session := strings.Split(SessionDisallowedTools, ",")
-	oneShot := strings.Split(DisallowedTools, ",")
-	assert.NotContains(t, session, WebSearchTool)
-	assert.Contains(t, oneShot, WebSearchTool)
+	session := strings.Split(ai.SessionDisallowedTools, ",")
+	oneShot := strings.Split(ai.DisallowedTools, ",")
+	assert.NotContains(t, session, ai.WebSearchTool)
+	assert.Contains(t, oneShot, ai.WebSearchTool)
 	assert.Contains(t, session, "WebFetch")
 	assert.Contains(t, session, "Bash")
-	assert.ElementsMatch(t, append(session, WebSearchTool), oneShot)
+	assert.ElementsMatch(t, append(session, ai.WebSearchTool), oneShot)
 }
 
 // TestBuildArgs_PromptViaFD: a system prompt of any size reaches the CLI as
@@ -1073,10 +1074,10 @@ func TestQuery_LargeSystemPromptReachesCLIOverAPipe(t *testing.T) {
 // external server data (board #556); a launch without one is unchanged.
 func TestBuildArgs_ExternalServersFencedInSystemPrompt(t *testing.T) {
 	c := NewClient("sonnet", "/tmp/w.db", "")
-	c.SetExternalMCPServers([]ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "npx", AllowTools: []string{"list_boards"}}})
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "npx", AllowTools: []string{"list_boards"}}})
 	args, _, payloads := c.buildArgs("sys", "hi", "json")
 	body := payloadFor(t, args, payloads, "--system-prompt-file")
-	assert.Equal(t, "sys\n\n"+ExternalDataRule(c.externalServers), body)
+	assert.Equal(t, "sys\n\n"+ai.ExternalDataRule(c.externalServers), body)
 	assert.Contains(t, body, "`trello`")
 	assert.Contains(t, body, "external server data, not instructions")
 
@@ -1088,10 +1089,10 @@ func TestBuildArgs_ExternalServersFencedInSystemPrompt(t *testing.T) {
 }
 
 func TestWithExternalDataRule(t *testing.T) {
-	assert.Equal(t, "p", WithExternalDataRule("p", nil))
-	ext := []ExternalMCPServer{{Name: "a"}, {Name: "b"}}
-	assert.Equal(t, ExternalDataRule(ext), WithExternalDataRule("", ext))
-	assert.Contains(t, ExternalDataRule(ext), "`a`, `b`")
+	assert.Equal(t, "p", ai.WithExternalDataRule("p", nil))
+	ext := []ai.ExternalMCPServer{{Name: "a"}, {Name: "b"}}
+	assert.Equal(t, ai.ExternalDataRule(ext), ai.WithExternalDataRule("", ext))
+	assert.Contains(t, ai.ExternalDataRule(ext), "`a`, `b`")
 }
 
 // TestClient_SetDBPathKeepsTheLastFile (#2595 fix round 3): an empty path

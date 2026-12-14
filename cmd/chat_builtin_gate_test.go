@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/tools"
 )
 
@@ -340,7 +341,7 @@ func TestOneShotChatRun_RoutesCanUseToolToGate(t *testing.T) {
 	setAIChatFlags(t, "main", 7, "turn-1", "", "")
 	folder := t.TempDir()
 
-	client := ai.NewClient("sonnet", dbPath, bin)
+	client := claude.NewClient("sonnet", dbPath, bin)
 	client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 	client.SetReadFolder(folder)
 	client.SetChildEnv(append(os.Environ(), "DIR="+dir))
@@ -526,7 +527,7 @@ func liveGatedRunWith(t *testing.T, prompt string, readFolder bool, plant func(c
 	if plant != nil {
 		plant(cwd)
 	}
-	client := ai.NewClient("haiku", dbPath, claudePath)
+	client := claude.NewClient("haiku", dbPath, claudePath)
 	client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 	client.SetReadFolder(folder)
 	client.EmitToolEvents()

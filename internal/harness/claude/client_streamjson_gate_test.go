@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/harness/claude"
+	"watchtower/internal/ai"
 )
 
 // recordingGate is a StreamGate that answers every control request with an
@@ -77,7 +77,7 @@ func TestQuery_StreamJSONGateAnswersAndHearsResults(t *testing.T) {
 		dir := t.TempDir()
 		cl := gatedChatClient(t, "")
 		g := &recordingGate{}
-		cl.SetStreamJSONHooks(StreamJSONHooks{Gate: g, Wrap: unwrapped})
+		cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: unwrapped})
 		cl.SetChildEnv(append(os.Environ(), "DIR="+dir))
 		cl.claudeCmd = writeReapedMockClaude(t, gateMockScript)
 		if events {
@@ -107,7 +107,7 @@ func TestQuery_StreamJSONGateAnswersAndHearsResults(t *testing.T) {
 func TestQuery_StreamJSONWithoutSandboxRefused(t *testing.T) {
 	cl := NewClient("m", "", "")
 	cl.SetStreamJSONInput(true)
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}})
 	cl.claudeCmd = writeMockClaude(t, "exit 1")
 	textCh, errCh, sidCh := cl.Query(context.Background(), "", "hi", "")
 	for range textCh {
@@ -182,7 +182,7 @@ func TestQuery_GatedSkippedControlLineCancelsTheChild(t *testing.T) {
 	t.Cleanup(func() { maxStreamLine = old })
 	big := strings.Repeat("x", 1024)
 	cl := gatedChatClient(t, "")
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
 printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu0","content":"`+big+`"}]}}'
 printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"`+big+`"},"tool_use_id":"tu1"}}'
@@ -199,7 +199,7 @@ func TestQuery_GatedDrainIsBounded(t *testing.T) {
 	streamDrainGrace = 50 * time.Millisecond
 	t.Cleanup(func() { streamDrainGrace = old })
 	cl := gatedChatClient(t, "")
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
 printf '%s\n' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
@@ -218,7 +218,7 @@ func TestQuerySync_GatedSkippedControlLineCancelsTheChild(t *testing.T) {
 	t.Cleanup(func() { maxStreamLine = old })
 	big := strings.Repeat("x", 1024)
 	cl := gatedChatClient(t, "")
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
 printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"`+big+`"},"tool_use_id":"tu1"}}'
 read -r answer
@@ -252,7 +252,7 @@ func TestQuery_GatedCloseNeverWaitsForABlockedWrite(t *testing.T) {
 	t.Cleanup(func() { streamDrainGrace = old })
 	cl := gatedChatClient(t, "")
 	g := &blockingGate{}
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: g, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
 printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"tu1"}}'
 sleep 0.2
@@ -274,7 +274,7 @@ func TestQuerySync_GatedResultAfterLostLineIsNotASuccess(t *testing.T) {
 	t.Cleanup(func() { maxStreamLine = old })
 	big := strings.Repeat("x", 1024)
 	cl := gatedChatClient(t, "")
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
 printf '%s\n%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"`+big+`"},"tool_use_id":"tu1"}}' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
 exec sleep 60
@@ -290,7 +290,7 @@ exec sleep 60
 // the run blocked 14 min on the second send).
 func TestQuery_GatedSecondResultNeverBlocks(t *testing.T) {
 	cl := gatedChatClient(t, "")
-	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
 printf '%s\n' '{"type":"result","subtype":"success","result":"one","session_id":"s1"}'
 printf '%s\n' '{"type":"result","subtype":"success","result":"two","session_id":"s1"}'
@@ -320,16 +320,16 @@ exit 0
 // every Bash call, so a `cd` never moves where the gate placed the next
 // command's relative paths; a run without the gate is unchanged.
 func TestChildEnviron_GatedChatKeepsTheStartFolder(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
+	ai.SetChatBuiltinsForTest(t, true)
 	plain := NewClient("m", "", "claude")
-	assert.NotContains(t, plain.childEnviron(), claude.KeepStartFolderEnv)
+	assert.NotContains(t, plain.childEnviron(), KeepStartFolderEnv)
 	for _, set := range []bool{false, true} {
 		c := NewClient("m", "", "claude")
 		if set {
 			c.SetChildEnv([]string{"A=1"})
 		}
 		c.SetStreamJSONInput(true)
-		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
-		assert.Contains(t, c.childEnviron(), claude.KeepStartFolderEnv, "SetChildEnv=%v", set)
+		c.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		assert.Contains(t, c.childEnviron(), KeepStartFolderEnv, "SetChildEnv=%v", set)
 	}
 }

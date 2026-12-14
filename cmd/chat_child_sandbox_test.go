@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/tools"
 )
 
@@ -95,7 +96,7 @@ func TestChatChild_NoSandboxNoBuiltins(t *testing.T) {
 		require.NoError(t, os.WriteFile(bin, []byte(argvRecordingStub), 0o755))
 		dbPath, _ := gateTestDB(t)
 		setAIChatFlags(t, "main", 7, "turn-1", "", "")
-		client := ai.NewClient("sonnet", dbPath, bin)
+		client := claude.NewClient("sonnet", dbPath, bin)
 		client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 		client.SetChildEnv(append(os.Environ(), "DIR="+dir))
 		var warn strings.Builder
@@ -231,7 +232,7 @@ func TestChatChild_CardCwdIsTheChildsCwd(t *testing.T) {
 			strings.TrimPrefix(oneShotStub, "#!/bin/sh\n")), 0o755))
 		dbPath, database := gateTestDB(t)
 		setAIChatFlags(t, "main", 7, "turn-1", "", "")
-		client := ai.NewClient("sonnet", dbPath, bin)
+		client := claude.NewClient("sonnet", dbPath, bin)
 		client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 		client.SetChildEnv(append(os.Environ(), "DIR="+dir))
 		q, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
@@ -458,7 +459,7 @@ func TestChatChild_ReadFolderWithoutSandboxHasNoFileReads(t *testing.T) {
 			dbPath, _ := gateTestDB(t)
 			folder := physical(t, t.TempDir())
 			setAIChatFlags(t, "main", 7, "turn-1", shape.ctxType, shape.ctxID)
-			client := ai.NewClient("sonnet", dbPath, bin)
+			client := claude.NewClient("sonnet", dbPath, bin)
 			client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 			client.SetReadFolder(folder)
 			client.SetChildEnv(append(os.Environ(), "DIR="+dir))
@@ -562,7 +563,7 @@ func TestChatChild_RelativeDBPathReachesMCPAbsolute(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = database.Close() })
 		setAIChatFlags(t, "main", 7, "turn-1", "", "")
-		client := ai.NewClient("sonnet", "watchtower.db", bin)
+		client := claude.NewClient("sonnet", "watchtower.db", bin)
 		client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 		client.SetChildEnv(append(os.Environ(), "DIR="+dir))
 		q, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{

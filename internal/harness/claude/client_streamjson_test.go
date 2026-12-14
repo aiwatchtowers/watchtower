@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/ai"
 )
 
 func TestAIClient_StreamJSONInputArgs(t *testing.T) {
@@ -26,7 +28,7 @@ func TestAIClient_StreamJSONInputArgs(t *testing.T) {
 	}
 	off := newC()
 	offArgs := off.ArgsForTest("sys", "msg")
-	off.SetStreamJSONHooks(StreamJSONHooks{ExtraAllowed: []string{"A"}, ExtraDisallowed: []string{"D"}})
+	off.SetStreamJSONHooks(ai.StreamJSONHooks{ExtraAllowed: []string{"A"}, ExtraDisallowed: []string{"D"}})
 	assert.Equal(t, offArgs, off.ArgsForTest("sys", "msg"), "hooks without the mode change nothing")
 	off.SetStreamJSONInput(false)
 	assert.Equal(t, offArgs, off.ArgsForTest("sys", "msg"))
@@ -34,7 +36,7 @@ func TestAIClient_StreamJSONInputArgs(t *testing.T) {
 
 	on := newC()
 	on.SetStreamJSONInput(true)
-	on.SetStreamJSONHooks(StreamJSONHooks{ExtraAllowed: []string{"mcp__claude_ai_Slack__slack_read_channel"},
+	on.SetStreamJSONHooks(ai.StreamJSONHooks{ExtraAllowed: []string{"mcp__claude_ai_Slack__slack_read_channel"},
 		ExtraDisallowed: []string{"mcp__claude_ai_Slack__slack_send_message"}})
 	args, stdin, _ := on.buildArgs("sys", "msg", "stream-json")
 	assert.Empty(t, stdin, "the message goes as a stream-json line, not raw stdin")
@@ -67,7 +69,7 @@ cat >/dev/null
 	var ready, controls []string
 	var results []string
 	var wrapped []string
-	c.SetStreamJSONHooks(StreamJSONHooks{
+	c.SetStreamJSONHooks(ai.StreamJSONHooks{
 		Wrap: func(bin string, args []string) (string, []string) {
 			wrapped = append([]string{bin}, args...)
 			return "/bin/sh", append([]string{bin}, args...) // a stand-in for sandbox-exec … -- <claude> <argv>
@@ -106,7 +108,7 @@ func TestAIClient_StreamJSONWaitErrorEndsRun(t *testing.T) {
 	bin := writeMockClaude(t, "cat >/dev/null\n")
 	c := NewClient("m", "", bin)
 	c.SetStreamJSONInput(true)
-	c.SetStreamJSONHooks(StreamJSONHooks{Wrap: passWrap, WaitReady: func(context.Context, <-chan string, func(string) error) error {
+	c.SetStreamJSONHooks(ai.StreamJSONHooks{Wrap: passWrap, WaitReady: func(context.Context, <-chan string, func(string) error) error {
 		return assert.AnError
 	}})
 	_, _, err := c.QuerySync(t.Context(), "sys", "msg", "")
@@ -129,12 +131,13 @@ exec sleep 30
 			}
 		}
 	})
-	oldGrace, oldKill := streamDrainGrace, groupKillGrace
-	streamDrainGrace, groupKillGrace = time.Millisecond, time.Millisecond
-	t.Cleanup(func() { streamDrainGrace, groupKillGrace = oldGrace, oldKill })
+	oldGrace := streamDrainGrace
+	streamDrainGrace = time.Millisecond
+	t.Cleanup(func() { streamDrainGrace = oldGrace })
+	ai.SetGroupKillGraceForTest(t, time.Millisecond)
 	c := NewClient("m", "", bin)
 	c.SetStreamJSONInput(true)
-	c.SetStreamJSONHooks(StreamJSONHooks{Wrap: passWrap})
+	c.SetStreamJSONHooks(ai.StreamJSONHooks{Wrap: passWrap})
 	text, _, err := c.QuerySync(t.Context(), "sys", "msg", "")
 	require.NoError(t, err)
 	assert.Equal(t, "done", text)
@@ -176,7 +179,7 @@ func TestAIClient_StreamJSONRefusedWithoutSandbox(t *testing.T) {
 	bin := writeMockClaude(t, "touch '"+marker+"'\ncat >/dev/null\n")
 	c := NewClient("m", "", bin)
 	c.SetStreamJSONInput(true)
-	c.SetStreamJSONHooks(StreamJSONHooks{OnControl: func(string) string { return "" }})
+	c.SetStreamJSONHooks(ai.StreamJSONHooks{OnControl: func(string) string { return "" }})
 	_, _, err := c.QuerySync(t.Context(), "sys", "msg", "")
 	require.ErrorIs(t, err, ErrStreamJSONNoSandbox)
 	_, statErr := os.Stat(marker)

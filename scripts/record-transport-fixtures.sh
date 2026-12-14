@@ -51,7 +51,7 @@ if [ -n "${WATCHTOWER_LIVE_CLAUDE:-}${WATCHTOWER_LIVE_CODEX:-}" ]; then
   (cd "$repo" && go build -o "$work/watchtower" .)
 fi
 
-# ---- claude: the one-shot (ai.Client) and batch (digest) shapes ----------
+# ---- claude: the one-shot (claude.Client) and batch (claude.Generator) shapes ----------
 if [ -n "${WATCHTOWER_LIVE_CLAUDE:-}" ]; then
   mkdir -p "$rec_dir/claude"
   cat > "$work/mcp.json" <<JSON

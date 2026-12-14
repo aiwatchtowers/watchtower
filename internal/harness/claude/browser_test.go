@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"encoding/json"
@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/connectwire"
 )
 
@@ -48,9 +49,9 @@ func TestClaudeArgs_BrowserOnlyWhenSet(t *testing.T) {
 
 	on, _, _ := connectClient(true).buildArgs("sys", "hi", "stream-json")
 	assert.Equal(t, 1, count(on, "--chrome"))
-	assert.Contains(t, strings.Split(flagValue(t, on, "--allowedTools"), ","), BrowserToolsToken)
+	assert.Contains(t, strings.Split(flagValue(t, on, "--allowedTools"), ","), ai.BrowserToolsToken)
 	disallowed := strings.Split(flagValue(t, on, "--disallowedTools"), ",")
-	for _, tool := range strings.Split(BrowserDeniedTools, ",") {
+	for _, tool := range strings.Split(ai.BrowserDeniedTools, ",") {
 		assert.Contains(t, disallowed, tool)
 	}
 	var settings struct {
@@ -65,12 +66,12 @@ func TestClaudeArgs_BrowserOnlyWhenSet(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(flagValue(t, on, "--settings")), &settings))
 	require.Len(t, settings.Hooks.PreToolUse, 1)
-	assert.Equal(t, BrowserNavigateTool, settings.Hooks.PreToolUse[0].Matcher)
+	assert.Equal(t, ai.BrowserNavigateTool, settings.Hooks.PreToolUse[0].Matcher)
 	require.Len(t, settings.Hooks.PreToolUse[0].Hooks, 1)
-	assert.Equal(t, shellQuote(watchtowerBinary())+" ai connect-guard --host 'api.slack.com' --host 'app.slack.com'",
+	assert.Equal(t, shellQuote(ai.WatchtowerBinary())+" ai connect-guard --host 'api.slack.com' --host 'app.slack.com'",
 		settings.Hooks.PreToolUse[0].Hooks[0].Command)
 
-	golden := strings.ReplaceAll(strings.Join(on, "\n")+"\n", watchtowerBinary(), "<watchtower>")
+	golden := strings.ReplaceAll(strings.Join(on, "\n")+"\n", ai.WatchtowerBinary(), "<watchtower>")
 	path := filepath.Join("testdata", "connect_argv.golden")
 	if *updateGolden {
 		require.NoError(t, os.WriteFile(path, []byte(golden), 0o644))
@@ -98,7 +99,7 @@ func TestClaudeArgs_BrowserKeepsStrictMCP(t *testing.T) {
 	assert.Equal(t, 1, count(args, "--strict-mcp-config"))
 	assert.Empty(t, flagValue(t, args, "--tools"), "S3.argv: no built-in, ToolSearch included")
 	words, _, _ := connectClient(false).buildArgs("sys", "hi", "stream-json")
-	assert.Equal(t, legacyChatBuiltinTools, flagValue(t, words, "--tools"), "a run without the browser keeps today's built-ins")
+	assert.Equal(t, ai.LegacyChatBuiltinTools, flagValue(t, words, "--tools"), "a run without the browser keeps today's built-ins")
 	assert.NotContains(t, strings.Split(flagValue(t, args, "--allowedTools"), ","), "Bash")
 	assert.True(t, slices.Contains(strings.Split(flagValue(t, args, "--disallowedTools"), ","), "Bash"))
 }
@@ -116,7 +117,7 @@ func TestClaudeArgs_BrowserProbe(t *testing.T) {
 	args, _, payloads := c.buildArgs("sys", "hi", "stream-json")
 
 	assert.Equal(t, 1, count(args, "--chrome"))
-	assert.Equal(t, BrowserProbeTool, flagValue(t, args, "--allowedTools"))
+	assert.Equal(t, ai.BrowserProbeTool, flagValue(t, args, "--allowedTools"))
 	assert.Empty(t, flagValue(t, args, "--tools"), "no built-in")
 	assert.Equal(t, 1, count(args, "--strict-mcp-config"))
 	assert.Zero(t, count(args, "--mcp-config"), "no MCP server of ours")
@@ -125,9 +126,9 @@ func TestClaudeArgs_BrowserProbe(t *testing.T) {
 	require.Len(t, browserToolNames, 20, "the S1/S3 init listed 20 Claude in Chrome tools")
 	for _, name := range browserToolNames {
 		tool := "mcp__claude-in-chrome__" + name
-		assert.Equal(t, tool != BrowserProbeTool, slices.Contains(disallowed, tool), tool)
+		assert.Equal(t, tool != ai.BrowserProbeTool, slices.Contains(disallowed, tool), tool)
 	}
-	assert.Contains(t, disallowed, BrowserNavigateTool, "navigate has no host guard here: hidden")
+	assert.Contains(t, disallowed, ai.BrowserNavigateTool, "navigate has no host guard here: hidden")
 	joined := strings.Join(append(slices.Clone(args), payloads...), "\n")
 	for _, s := range []string{"tok-sample", "/tmp/connect.sock", "mcp__watchtower", "--connect"} {
 		assert.NotContains(t, joined, s)
@@ -165,7 +166,7 @@ func TestChatMCPConfig_EnvVarsCopied(t *testing.T) {
 	assert.Equal(t, map[string]string{connectwire.SocketEnv: "/tmp/connect.sock"}, cfg.MCPServers["watchtower"].Env)
 	assert.Equal(t, []string{"mcp", "--db-path", "/tmp/wt.db", "--connect", "slack"}, cfg.MCPServers["watchtower"].Args)
 
-	assert.NotContains(t, ChatMCPConfig("/tmp/wt.db", nil, nil), `"env"`)
+	assert.NotContains(t, ai.ChatMCPConfig("/tmp/wt.db", nil, nil), `"env"`)
 }
 
 // TestBuildArgs_ConnectTokenNeverInArgv: the run token is copied into the

@@ -2,9 +2,10 @@
 // row per registry provider whose constructors take an Options struct, so
 // a caller states what it needs up front instead of probing a client for
 // optional setters. It is an adapter package (LLMTRANSPORT-01): it may name
-// the transports, and it imports the adapter packages to build their
-// clients. It lives under internal/providers, not in it, because every
-// adapter imports internal/providers. The constructors that need the cmd
+// the transports, and it builds their clients through the Constructors of
+// each provider's registered harness module. It lives under
+// internal/providers, not in it, because every adapter imports
+// internal/providers. The constructors that need the cmd
 // wiring (chat backends, the automation agent() runner) are in
 // cmd/transport_wiring.go.
 package transport
@@ -13,14 +14,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 
 	"watchtower/internal/ai"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/harness/codex"
-	"watchtower/internal/harness/ollama"
+	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/caps"
 )
@@ -80,25 +78,39 @@ type Transport struct {
 	NewQuerier   func(Options) ai.Provider
 }
 
-// constructor is one provider's pair of constructors.
-type constructor struct {
-	newGenerator func(Options) digest.Generator
-	newQuerier   func(Options) ai.Provider
+// Constructors is a module's LLM constructors: the registered module of a
+// registry provider implements it, and For builds that provider's clients
+// through it. A registry provider whose module is not registered or does
+// not implement it is a bug CheckConstructors reports.
+type Constructors interface {
+	NewGenerator(o Options) digest.Generator
+	NewQuerier(o Options) ai.Provider
 }
 
-// constructors is every registry provider's constructors, by id. It covers
-// the registry exactly (CheckConstructors, TestLLMTRANSPORT01_*), so For
-// never meets a registered provider it cannot build.
-var constructors = map[string]constructor{
-	"claude": {newClaudeGenerator, newClaudeQuerier},
-	"codex":  {newCodexGenerator, newCodexQuerier},
-	"ollama": {newOllamaGenerator, newOllamaQuerier},
+// lookupModule is the registry lookup For and CheckConstructors use; a test
+// replaces it with a registry missing a module.
+var lookupModule = harness.Lookup
+
+// constructorsOf is the Constructors of the module registered under id.
+func constructorsOf(id string) (Constructors, bool) {
+	h, err := lookupModule(harness.ID(id))
+	if err != nil {
+		return nil, false
+	}
+	return harness.As[Constructors](h)
 }
 
 // CheckConstructors reports every registered provider without constructors
-// and every constructor row of no registered provider; nil when they match.
+// and every module with constructors that is no registered provider; nil
+// when they match.
 func CheckConstructors() error {
-	return providers.CheckRegistryRows("internal/providers/transport's constructors", slices.Collect(maps.Keys(constructors)))
+	var rows []string
+	for _, h := range harness.With[Constructors]() {
+		if _, ok := constructorsOf(string(h.ID())); ok {
+			rows = append(rows, string(h.ID()))
+		}
+	}
+	return providers.CheckRegistryRows("internal/providers/transport's constructors", rows)
 }
 
 // ErrUnwired refuses a provider this binary knows — a registered LLM
@@ -130,11 +142,11 @@ func For(id string) Transport {
 			NewQuerier:   func(Options) ai.Provider { return refuse }}
 	}
 	p := providers.ByID(id)
-	c, ok := constructors[p.ID]
+	c, ok := constructorsOf(p.ID)
 	if !ok {
 		panic("transport: no constructors for provider " + p.ID)
 	}
-	return Transport{ID: p.ID, Caps: p.Caps, NewGenerator: c.newGenerator, NewQuerier: c.newQuerier}
+	return Transport{ID: p.ID, Caps: p.Caps, NewGenerator: c.NewGenerator, NewQuerier: c.NewQuerier}
 }
 
 // refused is the generator and querier of an Unwired provider: every call
@@ -158,101 +170,19 @@ func (r refused) Query(context.Context, string, string, string) (<-chan ai.Strea
 	return chunks, errs, ids
 }
 
-// models is the generator's light and strong model under o.
-func (o Options) models(id string) (light, strong string) {
+// Models is the generator's light and strong model under o for provider id.
+func (o Options) Models(id string) (light, strong string) {
 	if o.Model != "" {
 		return o.Model, o.Model
 	}
 	return providers.ResolveModelsFor(o.Config, id)
 }
 
-// model is the querier's model under o.
-func (o Options) model(id string) string {
+// QuerierModel is the querier's model under o for provider id.
+func (o Options) QuerierModel(id string) string {
 	if o.Model != "" {
 		return o.Model
 	}
 	_, strong := providers.ResolveModelsFor(o.Config, id)
 	return strong
-}
-
-func newClaudeGenerator(o Options) digest.Generator {
-	light, strong := o.models("claude")
-	g := digest.NewClaudeGenerator(light, strong, o.Config.ClaudePath)
-	if o.IsolatedChild {
-		g.SetIsolatedChild()
-	}
-	return g
-}
-
-func newCodexGenerator(o Options) digest.Generator {
-	light, strong := o.models("codex")
-	g := codex.NewCodexGenerator(light, strong, o.Config.CodexPath)
-	if o.IsolatedChild {
-		g.SetIsolatedChild()
-	}
-	return g
-}
-
-// newOllamaGenerator: an HTTP call has no child to isolate.
-func newOllamaGenerator(o Options) digest.Generator {
-	light, strong := o.models("ollama")
-	return ollama.NewGenerator(light, strong, o.Config.AI.OllamaURL)
-}
-
-func newClaudeQuerier(o Options) ai.Provider {
-	if o.NoMCP {
-		o.DBPath = "" // the owner's own servers never mount (--strict-mcp-config)
-	}
-	c := ai.NewClient(o.model("claude"), o.DBPath, o.Config.ClaudePath)
-	c.SetMCPArgs(o.MCPArgs)
-	c.SetMCPEnvVars(o.MCPEnvVars)
-	c.SetBrowser(o.Browser)
-	c.SetBrowserHosts(o.BrowserHosts)
-	c.SetBrowserProbe(o.BrowserProbe)
-	if o.ChildEnv != nil {
-		c.SetChildEnv(o.ChildEnv)
-	}
-	if o.ExternalMCP != nil {
-		c.SetExternalMCPServers(o.ExternalMCP)
-	}
-	if o.ReadFolder != "" {
-		c.SetReadFolder(o.ReadFolder)
-	}
-	if o.ToolEvents {
-		c.EmitToolEvents()
-	}
-	return c
-}
-
-func newCodexQuerier(o Options) ai.Provider {
-	c := codex.NewClient(o.model("codex"), o.DBPath, o.Config.CodexPath)
-	if o.NoMCP {
-		c.SetNoMCPServers()
-	}
-	c.SetMCPArgs(o.MCPArgs)
-	c.SetMCPEnvVars(o.MCPEnvVars)
-	// No Browser: the codex CLI has no browser that drives the customer's
-	// Chrome (agent connect spec §10 S3.verdict), so its row's Connect is
-	// words and its browser features stay forced off (disabledFeatures);
-	// a BrowserProbe never reaches it (cmd refuses a probe without a browser).
-	if o.ExternalMCP != nil {
-		c.SetExternalMCPServers(o.ExternalMCP)
-	}
-	if o.ReadFolder != "" {
-		c.SetReadFolder(o.ReadFolder)
-	}
-	if o.ToolEvents {
-		c.EmitToolEvents()
-	}
-	return c
-}
-
-// newOllamaQuerier is the plain HTTP client: no tools, no folder, no child
-// (the tool-bearing ollama chat is the runtime-B loop, built in cmd).
-func newOllamaQuerier(o Options) ai.Provider {
-	c := ollama.NewClient(o.model("ollama"), o.Config.AI.OllamaURL)
-	if o.ToolEvents {
-		c.EmitToolEvents()
-	}
-	return c
 }

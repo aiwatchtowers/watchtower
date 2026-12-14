@@ -57,9 +57,9 @@ type Generator interface {
 
 ## Reference files
 - IDs/templates: `internal/prompts/store.go`, `internal/prompts/defaults.go`
-- Generators: `internal/digest/generator.go` (Claude), `internal/codex/generator.go` (Codex), interface in `internal/digest/pipeline.go`
+- Generators: `internal/harness/claude/generator.go` (Claude), `internal/harness/codex/generator.go` (Codex), interface in `internal/digest/pipeline.go`
 - Routing: `internal/digest/models.go`, `internal/codex/models.go`
 - Factory/flags: `cmd/generator.go`, `cmd/root.go`
-- Interactive provider: `internal/ai/provider.go`, `internal/ai/client.go`, `internal/codex/client.go`
+- Interactive provider: `internal/ai/provider.go`, `internal/harness/claude/client.go`, `internal/harness/codex/client.go`
 
 When done, run `local-review` before opening a PR.

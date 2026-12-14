@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/ai"
 )
 
 // TestBuildArgs_WithoutReadFolderIsUnchanged pins today's argv byte for byte:
@@ -45,8 +47,8 @@ func TestBuildArgs_WithoutReadFolderIsUnchanged(t *testing.T) {
 // ReadOnlyFolderDisallowedTools is DisallowedTools with exactly the four
 // file-read tools taken out — everything else stays hidden.
 func TestReadOnlyFolderDisallowedTools_DropsOnlyTheReadTools(t *testing.T) {
-	readOnly := strings.Split(ReadOnlyFolderDisallowedTools, ",")
-	all := strings.Split(DisallowedTools, ",")
+	readOnly := strings.Split(ai.ReadOnlyFolderDisallowedTools, ",")
+	all := strings.Split(ai.DisallowedTools, ",")
 	for _, tool := range []string{"Read", "Grep", "Glob", "LS"} {
 		assert.NotContains(t, readOnly, tool)
 	}
@@ -80,9 +82,9 @@ func TestBuildArgs_ReadFolderUnhidesOnlyTheReadTools(t *testing.T) {
 func TestBuildArgs_ReadFolderGatedIsTheChatSetInTheFolder(t *testing.T) {
 	args, _, err := buildArgsT(t, gatedChatClient(t, "/work/acme"), "sys", "hello", "stream-json")
 	require.NoError(t, err)
-	assertFlagValue(t, args, "--tools", ChatBuiltinTools)
-	assertFlagValue(t, args, "--disallowedTools", ChatDisallowedTools)
-	assertFlagValue(t, args, "--allowedTools", "mcp__watchtower,"+chatPreAllowed)
+	assertFlagValue(t, args, "--tools", ai.ChatBuiltinTools)
+	assertFlagValue(t, args, "--disallowedTools", ai.ChatDisallowedTools)
+	assertFlagValue(t, args, "--allowedTools", "mcp__watchtower,"+ai.ChatPreAllowed)
 	assertFlagValue(t, args, "--setting-sources", "")
 	assert.Contains(t, args, "--strict-mcp-config")
 }
@@ -91,16 +93,16 @@ func TestBuildArgs_ReadFolderGatedIsTheChatSetInTheFolder(t *testing.T) {
 func TestBuildArgs_ReadFolderKeepsExternalDenyList(t *testing.T) {
 	c := NewClient("m", "/tmp/db.sqlite", "")
 	c.SetReadFolder("/work/acme")
-	c.SetExternalMCPServers([]ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "x", DenyTools: []string{"create_card"}}})
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "x", DenyTools: []string{"create_card"}}})
 	args, _, err := buildArgsT(t, c, "sys", "hello", "stream-json")
 	require.NoError(t, err)
-	assertFlagValue(t, args, "--disallowedTools", ReadOnlyFolderDisallowedTools+",mcp__trello__create_card")
+	assertFlagValue(t, args, "--disallowedTools", ai.ReadOnlyFolderDisallowedTools+",mcp__trello__create_card")
 
 	g := gatedChatClient(t, "/work/acme")
-	g.SetExternalMCPServers([]ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "x", DenyTools: []string{"create_card"}}})
+	g.SetExternalMCPServers([]ai.ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "x", DenyTools: []string{"create_card"}}})
 	args, _, err = buildArgsT(t, g, "sys", "hello", "stream-json")
 	require.NoError(t, err)
-	assertFlagValue(t, args, "--disallowedTools", ChatDisallowedTools+",mcp__trello__create_card")
+	assertFlagValue(t, args, "--disallowedTools", ai.ChatDisallowedTools+",mcp__trello__create_card")
 }
 
 // The CLI runs in the folder for a read run, and in the TCC-neutral temp

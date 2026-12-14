@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/ai"
 )
 
 // TestConfigureChild_AlwaysGroup pins the group-only runner (spec
@@ -16,11 +18,11 @@ import (
 // own that a cancel reaps whole, a SIGINT-ignoring grandchild included.
 func TestConfigureChild_AlwaysGroup(t *testing.T) {
 	cmd := exec.Command("/usr/bin/true")
-	reap := ConfigureChild(cmd)
+	reap := ai.ConfigureChild(cmd)
 	t.Cleanup(reap)
 	require.NotNil(t, cmd.SysProcAttr)
 	assert.True(t, cmd.SysProcAttr.Setpgid, "the child leads its own process group")
-	assert.Equal(t, GroupKillGrace, cmd.WaitDelay)
+	assert.Equal(t, ai.GroupKillGrace, cmd.WaitDelay)
 
 	setGroupKillGrace(t, 10*time.Millisecond) // the group ignores SIGINT: the timer ends it
 	g := newGroupFIFO(t)

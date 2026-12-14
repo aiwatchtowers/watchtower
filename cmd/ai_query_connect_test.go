@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providers"
@@ -225,7 +226,7 @@ func TestAIQueryConnect_ProbeRefusals(t *testing.T) {
 	}
 	client, _, err := newQueryClient(&config.Config{AI: config.AIConfig{Provider: "claude"}}, "/tmp/wt.db", transport.Options{})
 	require.NoError(t, err)
-	args := client.(*ai.Client).ArgsForTest("sys", "hi")
+	args := client.(*claude.Client).ArgsForTest("sys", "hi")
 	assert.NotContains(t, args, "--mcp-config")
 	assert.Contains(t, args, "--chrome")
 
@@ -340,7 +341,7 @@ func TestAIQueryConnect_NoQuickConnections(t *testing.T) {
 		require.NoError(t, err)
 		cleanup()
 		switch c := client.(type) {
-		case *ai.Client:
+		case *claude.Client:
 			assert.Nil(t, c.ExternalServersForTest(), provider)
 		case *codex.Client:
 			assert.NotContains(t, strings.Join(c.ArgsForTest("sys", "hi"), " "), "trello", provider)
@@ -353,7 +354,7 @@ func TestAIQueryConnect_NoQuickConnections(t *testing.T) {
 		client, cleanup, err = newQueryClient(cfg, dbPath, transport.Options{})
 		require.NoError(t, err)
 		cleanup()
-		if c, ok := client.(*ai.Client); ok {
+		if c, ok := client.(*claude.Client); ok {
 			assert.Len(t, c.ExternalServersForTest(), 1)
 		}
 	}
@@ -368,7 +369,7 @@ func TestAIQueryConnect_WordsModeHasNoChrome(t *testing.T) {
 		setConnectFlags(t, "slack", mode)
 		client, _, err := newQueryClient(cfg, "/tmp/wt.db", transport.Options{BrowserHosts: []string{"api.slack.com"}})
 		require.NoError(t, err)
-		args := client.(*ai.Client).ArgsForTest("sys", "hi")
+		args := client.(*claude.Client).ArgsForTest("sys", "hi")
 		assert.Equal(t, want, slices.Contains(args, "--chrome"), mode)
 		assert.Equal(t, want, strings.Contains(strings.Join(args, " "), "claude-in-chrome"), mode)
 		assert.Contains(t, args, "--strict-mcp-config", mode)
@@ -434,7 +435,7 @@ func TestAIQueryConnect_NeverRouted(t *testing.T) {
 
 	client, _, err := newQueryClient(cfg, "/tmp/wt.db", transport.Options{})
 	require.NoError(t, err)
-	c, ok := client.(*ai.Client)
+	c, ok := client.(*claude.Client)
 	require.True(t, ok, "the pinned claude client, got %T", client)
 	assert.Contains(t, c.ArgsForTest("sys", "hi"), "--chrome")
 

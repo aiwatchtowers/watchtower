@@ -1,4 +1,4 @@
-package digest
+package claude
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -14,38 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/sessions"
 )
-
-// callSink collects the ledger calls recorded while it is installed.
-type callSink struct {
-	mu    sync.Mutex
-	calls []llmusage.Call
-}
-
-func (s *callSink) Write(c llmusage.Call) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, c)
-	return nil
-}
-
-func (s *callSink) recorded() []llmusage.Call {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]llmusage.Call(nil), s.calls...)
-}
-
-// collectCalls installs a callSink as the process's ledger sink until the
-// test ends.
-func collectCalls(t *testing.T) *callSink {
-	t.Helper()
-	s := &callSink{}
-	llmusage.SetSink(s)
-	t.Cleanup(func() { llmusage.SetSink(nil) })
-	return s
-}
 
 // ledgerStub writes a fake claude that drains stdin, prints body and exits
 // with code. It records its pid; t.Cleanup kills its process group (an
@@ -72,7 +43,7 @@ func ledgerStub(t *testing.T, body string, code int) string {
 	return script
 }
 
-const usageEnvelope = `{"type":"result","subtype":"success","is_error":false,"result":"the digest",` +
+const generatorUsageEnvelope = `{"type":"result","subtype":"success","is_error":false,"result":"the digest",` +
 	`"total_cost_usd":0.0123,"usage":{"input_tokens":2,"cache_read_input_tokens":5000,` +
 	`"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":1000,` +
 	`"ephemeral_1h_input_tokens":0},"output_tokens":300},` +
@@ -81,10 +52,10 @@ const usageEnvelope = `{"type":"result","subtype":"success","is_error":false,"re
 func TestClaudeGeneratorRecordsUsage(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sink := collectCalls(t)
-	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, usageEnvelope, 0))
+	gen := NewGenerator("haiku", "opus", ledgerStub(t, generatorUsageEnvelope, 0))
 	gen.SetIsolatedChild()
 
-	got, usage, _, err := gen.Generate(WithSource(context.Background(), "digest.channel"), "sys", "msg", "")
+	got, usage, _, err := gen.Generate(digest.WithSource(context.Background(), "digest.channel"), "sys", "msg", "")
 	require.NoError(t, err)
 	assert.Equal(t, "the digest", got)
 	assert.Equal(t, 2, usage.InputTokens(), "the caller's Usage is unchanged")
@@ -110,7 +81,7 @@ func TestClaudeGeneratorErrorEnvelopeRecordsFailed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sink := collectCalls(t)
 	envelope := `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: overloaded"}`
-	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, envelope, 1))
+	gen := NewGenerator("haiku", "opus", ledgerStub(t, envelope, 1))
 	gen.SetIsolatedChild()
 
 	_, _, _, err := gen.Generate(context.Background(), "a system prompt", "a user message", "")
@@ -132,7 +103,7 @@ func TestClaudeGeneratorZeroUsageEnvelopeIsNotEstimated(t *testing.T) {
 	sink := collectCalls(t)
 	envelope := `{"type":"result","subtype":"success","result":"cached answer","total_cost_usd":0,` +
 		`"usage":{"input_tokens":0,"output_tokens":0}}`
-	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, envelope, 0))
+	gen := NewGenerator("haiku", "opus", ledgerStub(t, envelope, 0))
 	gen.SetIsolatedChild()
 
 	_, _, _, err := gen.Generate(context.Background(), "a system prompt", "a user message", "")
@@ -148,7 +119,7 @@ func TestClaudeGeneratorZeroUsageEnvelopeIsNotEstimated(t *testing.T) {
 func TestClaudeGeneratorBinaryNotFoundRecordsNoTokens(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sink := collectCalls(t)
-	gen := NewClaudeGenerator("haiku", "opus", unrunnableCLI(t, "claude"))
+	gen := NewGenerator("haiku", "opus", unrunnableCLI(t, "claude"))
 	gen.SetIsolatedChild()
 
 	_, _, _, err := gen.Generate(context.Background(), "a system prompt", "a user message", "")
@@ -165,7 +136,7 @@ func TestClaudeGeneratorBinaryNotFoundRecordsNoTokens(t *testing.T) {
 func TestClaudeGeneratorNoEnvelopeIsEstimated(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sink := collectCalls(t)
-	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, "not json", 1))
+	gen := NewGenerator("haiku", "opus", ledgerStub(t, "not json", 1))
 	gen.SetIsolatedChild()
 
 	_, _, _, err := gen.Generate(context.Background(), "a system prompt", "a user message", "")
@@ -182,7 +153,7 @@ func TestClaudeGeneratorUnsplitCacheWriteIsFiveMinute(t *testing.T) {
 	sink := collectCalls(t)
 	envelope := `{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":1,` +
 		`"cache_creation_input_tokens":700,"cache_creation":{"ephemeral_1h_input_tokens":200},"output_tokens":5}}`
-	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, envelope, 0))
+	gen := NewGenerator("haiku", "opus", ledgerStub(t, envelope, 0))
 	gen.SetIsolatedChild()
 
 	_, _, _, err := gen.Generate(context.Background(), "", "msg", "")
@@ -196,11 +167,11 @@ func TestClaudeGeneratorUnsplitCacheWriteIsFiveMinute(t *testing.T) {
 func TestPooledGeneratorDoesNotDoubleRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sink := collectCalls(t)
-	inner := NewClaudeGenerator("haiku", "opus", ledgerStub(t, usageEnvelope, 0))
+	inner := NewGenerator("haiku", "opus", ledgerStub(t, generatorUsageEnvelope, 0))
 	inner.SetIsolatedChild()
-	pg := NewPooledGenerator(WithCallTimeout(inner, time.Minute), sessions.NewSessionPool(1))
+	pg := digest.NewPooledGenerator(digest.WithCallTimeout(inner, time.Minute), sessions.NewSessionPool(1))
 
-	_, _, _, err := pg.Generate(WithSource(context.Background(), "digest.channel"), "sys", "msg", "")
+	_, _, _, err := pg.Generate(digest.WithSource(context.Background(), "digest.channel"), "sys", "msg", "")
 	require.NoError(t, err)
 	assert.Len(t, sink.recorded(), 1)
 }
@@ -222,7 +193,7 @@ func TestClaudeGenerateWithImageRecords(t *testing.T) {
 
 func TestValidateModelRecordsProbe(t *testing.T) {
 	sink := collectCalls(t)
-	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, `{"type":"result","result":"ok","usage":{"input_tokens":3,"output_tokens":1}}`, 0))
+	gen := NewGenerator("haiku", "opus", ledgerStub(t, `{"type":"result","result":"ok","usage":{"input_tokens":3,"output_tokens":1}}`, 0))
 
 	require.NoError(t, gen.ValidateModel())
 	calls := sink.recorded()
@@ -231,14 +202,4 @@ func TestValidateModelRecordsProbe(t *testing.T) {
 	assert.Equal(t, "opus", calls[0].Model)
 	assert.Equal(t, int64(3), calls[0].Input)
 	assert.True(t, calls[0].OK)
-}
-
-// unrunnableCLI is an existing, non-executable file: the binary resolver
-// keeps it (a missing path would fall back to a real claude on PATH) and the
-// start fails before any child runs.
-func unrunnableCLI(t *testing.T, name string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), name)
-	require.NoError(t, os.WriteFile(p, []byte("not a program"), 0o600))
-	return p
 }

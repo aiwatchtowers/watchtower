@@ -332,7 +332,7 @@ func TestConnections_AddRejectsUnsafeName(t *testing.T) {
 	writeConnectionsConfig(t)
 
 	// A comma would inject an extra --allowedTools token when joined as
-	// mcp__<Name> (see buildArgs in internal/ai/client.go).
+	// mcp__<Name> (see buildArgs in internal/harness/claude/client.go).
 	_, err := runConnections(t, "", "add", "--name", "x,Bash", "--kind", "stdio", "--command", "npx")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid")

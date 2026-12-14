@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/providers"
 )
 
@@ -45,7 +46,7 @@ func TestBuildArgs_WatchtowerToolsEmptyGrantsNone(t *testing.T) {
 	// External tokens follow with no leading comma.
 	c := NewClient("m", "", "")
 	c.SetWatchtowerTools(nil)
-	c.SetExternalMCPServers([]ExternalMCPServer{{Name: "github", AllowTools: []string{"get_issue"}}})
+	c.SetExternalMCPServers([]ai.ExternalMCPServer{{Name: "github", AllowTools: []string{"get_issue"}}})
 	args, _, err := buildArgsT(t, c, "sys", "hi", "json")
 	require.NoError(t, err)
 	assert.Equal(t, "mcp__github__get_issue", flagValue(t, args, "--allowedTools"))
@@ -71,7 +72,7 @@ func TestBuildArgs_DefaultsUnchanged(t *testing.T) {
 		"--model", "m",
 		"--allowedTools", "mcp__watchtower",
 		"--tools", c.builtinTools(),
-		"--disallowedTools", DisallowedTools,
+		"--disallowedTools", ai.DisallowedTools,
 		"--setting-sources", c.settingSources(),
 		"--strict-mcp-config",
 		"--no-session-persistence",
@@ -162,7 +163,7 @@ func TestCLIAgent_ProcessGroupKilledOnDeadline(t *testing.T) {
 // so the call returns with the whole group dead. The test's grace is short:
 // what it checks is that the timer's SIGKILL is what ends the group.
 func TestCLIAgent_SIGINTIgnoringGroupKilledWithinGrace(t *testing.T) {
-	require.Less(t, GroupKillGrace, 2*time.Second, "the grace stays under the sandbox's AbandonGrace")
+	require.Less(t, ai.GroupKillGrace, 2*time.Second, "the grace stays under the sandbox's AbandonGrace")
 	setGroupKillGrace(t, 10*time.Millisecond)
 	g := newGroupFIFO(t)
 	c := NewClient("m", "", "")

@@ -29,6 +29,7 @@ var adapterDirs = []string{
 	"internal/agentloop",
 	"internal/ai",
 	"internal/digest",
+	"internal/harness/claude",
 	"internal/harness/codex",
 	"internal/harness/ollama",
 	"internal/providers",

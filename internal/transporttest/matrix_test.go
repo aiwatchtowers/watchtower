@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/ollama"
 )
@@ -327,7 +328,7 @@ func TestTransportSuite_Live(t *testing.T) {
 		gen  func() digest.Generator
 	}{
 		{"WATCHTOWER_LIVE_CLAUDE", "claude",
-			func() digest.Generator { return digest.NewClaudeGenerator("haiku", "haiku", "") }},
+			func() digest.Generator { return claude.NewGenerator("haiku", "haiku", "") }},
 		{"WATCHTOWER_LIVE_CODEX", "codex",
 			func() digest.Generator {
 				model := cmp.Or(os.Getenv("CODEX_MODEL"), "gpt-6.1-sol")

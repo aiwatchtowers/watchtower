@@ -1,4 +1,4 @@
-package ai
+package claude
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/llmusage"
 )
 
@@ -136,7 +137,7 @@ func TestAIClientNeverStartedRecordsNoTokens(t *testing.T) {
 
 // drain reads a Query's channels to the end and returns the text and the
 // error.
-func drain(textCh <-chan StreamChunk, errCh <-chan error, sidCh <-chan string) (string, error) {
+func drain(textCh <-chan ai.StreamChunk, errCh <-chan error, sidCh <-chan string) (string, error) {
 	var sb strings.Builder
 	for ch := range textCh {
 		sb.WriteString(ch.Text)

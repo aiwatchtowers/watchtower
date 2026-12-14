@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providerrouting"
@@ -44,7 +45,7 @@ func TestLLMBudgetDebitsUncachedInputOnEveryProvider(t *testing.T) {
 			llmusage.SetSink(sink)
 			t.Cleanup(func() { llmusage.SetSink(nil) })
 			leaves := map[string]digest.Generator{
-				"claude": digest.NewClaudeGenerator("haiku", "opus", fakeCLI(t, claudeOut)),
+				"claude": claude.NewGenerator("haiku", "opus", fakeCLI(t, claudeOut)),
 				"codex":  codex.NewCodexGenerator("gpt-light", "gpt-strong", fakeCLI(t, codexOut)),
 			}
 			gen := leaves[tc.provider]

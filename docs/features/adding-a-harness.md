@@ -95,8 +95,9 @@ change beyond its capability row.
    (agent name, plan, usage limits): the background-AI consent text
    (`watchtower ai background allow`) reads it; a model server leaves it nil.
 2. **Capabilities**: its row in `internal/providers/caps`.
-3. **Factory**: constructors in `internal/providers/transport`
-   (`constructors`) and cmd's wiring in `cmd/transport_wiring.go`
+3. **Factory**: the module implements `transport.Constructors`
+   (`NewGenerator`/`NewQuerier`, in its own `constructors.go`; `transport.For`
+   finds it through the registry) and cmd's wiring in `cmd/transport_wiring.go`
    (`wirings`).
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
