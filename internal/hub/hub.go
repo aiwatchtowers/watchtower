@@ -626,6 +626,7 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	}
 	name := s.hostName()
 	want := on && mode != policy.MobileOff
+	hadHub := s.hub != nil
 	if h := s.hub; h != nil && (!want || h.mode != mode || h.name != name) {
 		switch {
 		case mode == policy.MobileOff:
@@ -654,6 +655,11 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	s.laterMobileHub()
 	if want && s.hub == nil && !time.Now().Before(s.nextStart) {
 		if s.held = s.desktopHold(ctx); s.held == "" {
+			if hadHub {
+				// The stopped run's relay facts must not stay in the status
+				// while the new runtime's start waits on its first account read.
+				s.refreshStatus(mode, on)
+			}
 			s.startHub(ctx, mode, name)
 		}
 	}
@@ -794,15 +800,17 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		if h.isPaused() || h.iCloudPaused() {
 			st.State = StatePaused
 		}
-		st.RelayDeviceID = h.relayID
+		// The transport comes from the switch's snapshot when there is one, so
+		// it matches the attribution; the refusals and paying read the same
+		// kind, so the status never mixes two transports.
+		kind := h.tr.Kind()
 		if h.sw != nil && sw.kind != "" {
-			st.Transport = sw.kind
-		} else {
-			st.Transport = string(h.tr.Kind())
+			kind = transport.Kind(sw.kind)
 		}
+		st.RelayDeviceID, st.Transport = h.relayID, string(kind)
 		st.Bridge = h.bridgeState()
 		st.CloudKit = h.cloudKitStatus()
-		st.Relay, st.PayingPhones, st.MailboxFullPhones = h.relayFacts(devices, devErr == nil)
+		st.Relay, st.PayingPhones, st.MailboxFullPhones, st.ApnsFailures = h.relayFacts(kind, devices, devErr == nil)
 	}
 	s.setStatus(st)
 }
