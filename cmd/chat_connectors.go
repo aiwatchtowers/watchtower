@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,7 +30,8 @@ var chatConnectorsCmd = &cobra.Command{
 (the harness whose caps carry assistant_connectors), as the chat last saw
 them. Reads the connector file beside the database; opens no database and
 starts no chat. No file yet, or no such harness: listed and available are
-false and the list is empty.
+false and the list is empty. A file that is not JSON or lacks updated_at or
+available is an error (non-zero exit), never an empty list.
 
 --json is the only output (the flag is accepted for symmetry with the other
 data commands):
@@ -92,20 +96,44 @@ func runChatConnectors(cmd *cobra.Command, _ []string) error {
 			}
 			dbPath = cfg.DBPath()
 		}
-		snap, err := chat.ReadConnectorsFile(connectorsFilePath(dbPath))
-		if err != nil {
-			return err
+		data, err := os.ReadFile(connectorsFilePath(dbPath))
+		switch {
+		case errors.Is(err, fs.ErrNotExist): // not listed yet
+		case err != nil:
+			return fmt.Errorf("reading %s: %w", chat.ConnectorsFileName, err)
+		default:
+			snap, err := decodeWrittenConnectors(data)
+			if err != nil {
+				return err
+			}
+			fillChatConnectors(&out, snap)
 		}
-		fillChatConnectors(&out, snap)
 	}
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	enc.SetIndent("", "  ")
 	return enc.Encode(out)
 }
 
+// decodeWrittenConnectors decodes a connector file that exists. The chat
+// writes updated_at (never zero) and available on every list, so a file
+// without either is broken, not "not listed yet": an error, as one that is
+// not JSON (the Desktop keeps its last list and says so).
+func decodeWrittenConnectors(data []byte) (chat.ConnectorSnapshot, error) {
+	var required struct {
+		UpdatedAt *time.Time `json:"updated_at"`
+		Available *bool      `json:"available"`
+	}
+	if err := json.Unmarshal(data, &required); err != nil {
+		return chat.ConnectorSnapshot{}, fmt.Errorf("decoding %s: %w", chat.ConnectorsFileName, err)
+	}
+	if required.UpdatedAt == nil || required.UpdatedAt.IsZero() || required.Available == nil {
+		return chat.ConnectorSnapshot{}, fmt.Errorf("decoding %s: updated_at and available are required", chat.ConnectorsFileName)
+	}
+	return chat.DecodeConnectorsFile(data)
+}
+
 func fillChatConnectors(out *chatConnectorsJSON, s chat.ConnectorSnapshot) {
-	// The chat stamps every list it writes: a zero time is no file.
-	out.Listed = !s.UpdatedAt.IsZero()
+	out.Listed = true
 	out.UpdatedAt, out.Available, out.UnavailableReason = s.UpdatedAt.UTC(), s.Available, s.UnavailableReason
 	for _, srv := range s.Servers {
 		row := chatConnectorServer{Name: chat.ConnectorDisplayName(srv.Name), Status: srv.Status, Tools: []chatConnectorTool{}}

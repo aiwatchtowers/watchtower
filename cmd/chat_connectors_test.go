@@ -55,6 +55,36 @@ func TestChatConnectorsJSON(t *testing.T) {
 	}
 }
 
+// TestChatConnectorsJSONRefusesABrokenFile: a connector file that exists is
+// "listed" only when it decodes with its required fields; one without
+// updated_at or available, or one that is not JSON, is an error (non-zero
+// exit), never an empty unlisted list (review-rules missing vs undecodable).
+func TestChatConnectorsJSONRefusesABrokenFile(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty object":      `{}`,
+		"no updated_at":     `{"available": true, "servers": []}`,
+		"no available":      `{"updated_at": "2026-12-01T09:30:00Z", "servers": []}`,
+		"zero updated_at":   `{"updated_at": "0001-01-01T00:00:00Z", "available": false}`,
+		"not JSON":          `not json`,
+		"updated_at number": `{"updated_at": 5, "available": true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "watchtower.db")
+			require.NoError(t, os.WriteFile(connectorsFilePath(dbPath), []byte(body), 0o600))
+			old := chatConnectorsFlagDBPath
+			chatConnectorsFlagDBPath = dbPath
+			t.Cleanup(func() { chatConnectorsFlagDBPath = old })
+			var buf bytes.Buffer
+			chatConnectorsCmd.SetOut(&buf)
+			t.Cleanup(func() { chatConnectorsCmd.SetOut(nil) })
+			err := runChatConnectors(chatConnectorsCmd, nil)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), chat.ConnectorsFileName)
+			require.Empty(t, buf.String(), "no document on a broken file")
+		})
+	}
+}
+
 // TestChatConnectorsJSONGolden: the Go connector-file fixture as `chat
 // connectors --json` prints it — the document the Desktop's
 // AssistantConnectorsListTests decode (cmd/testdata/chat_connectors.json,
