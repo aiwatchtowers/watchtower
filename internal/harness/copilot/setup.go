@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 
 	"watchtower/internal/harness"
 )
@@ -11,13 +12,16 @@ import (
 // setup finds, installs and signs in to the Copilot CLI.
 type setup struct{}
 
-// Binary is agents.copilot.path when it names a file, else the Env's
-// finder (PATH by default); "" when none finds it.
+// Binary is agents.copilot.path when it names a file, made absolute (the
+// probe runs in another folder, where a relative path names nothing), else
+// the Env's finder (PATH by default); "" when none finds it.
 func (setup) Binary(e harness.Env) (string, string) {
 	if e.Config != nil {
 		if p := e.Config.AgentPath(string(ID)); p != "" {
 			if info, err := os.Stat(p); err == nil && !info.IsDir() {
-				return p, bare
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs, bare
+				}
 			}
 		}
 	}

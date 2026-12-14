@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/agentsjson"
 )
 
 // runAgentsRegistryCmd runs `watchtower agents <args>` with no binary of any module
@@ -87,4 +89,39 @@ func TestAgentsJSONDefaults(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &d), out)
 	assert.Equal(t, string(harness.DefaultID), d.DefaultAgent)
 	assert.Len(t, d.Harnesses, len(harness.All()))
+}
+
+// `agents --json` hands the sign-in probes a context that ends with the
+// command: a signal.NotifyContext, so a SIGINT/SIGTERM cancels it too (a bare cmd.Context() never ends, and a probe in its own process
+// group would outlive the CLI).
+func TestAgentsJSONProbeContextEndsWithCommand(t *testing.T) {
+	var done <-chan struct{}
+	orig := agentsLive
+	agentsLive = func(ctx context.Context, e harness.Env) agentsjson.Doc {
+		done = ctx.Done()
+		require.NoError(t, ctx.Err(), "the probes start on a live context")
+		return agentsjson.Static()
+	}
+	t.Cleanup(func() { agentsLive = orig })
+	_, err := runAgentsRegistryCmd(t, "active_workspace: test\n", "--json")
+	require.NoError(t, err)
+	require.NotNil(t, done, "a context that can never end")
+	select {
+	case <-done:
+	default:
+		t.Fatal("the probe context is still live after the command returned")
+	}
+}
+
+// The plain list shows no sign-in state, so it asks no module for one.
+func TestAgentsPlainListRunsNoAuthProbe(t *testing.T) {
+	orig := agentsLive
+	agentsLive = func(context.Context, harness.Env) agentsjson.Doc {
+		t.Error("the plain list read the live document with sign-in states")
+		return agentsjson.Static()
+	}
+	t.Cleanup(func() { agentsLive = orig })
+	out, err := runAgentsRegistryCmd(t, "active_workspace: test\n")
+	require.NoError(t, err)
+	assert.Contains(t, out, "copilot")
 }

@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -44,15 +47,28 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		cfg = nil // the defaults: the Desktop must get a list even with a broken config
 	}
-	doc := agentsjson.Live(cmd.Context(), agentsEnv(cfg))
-	if flagAgentsListJSON {
-		b, err := agentsjson.Marshal(doc)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+	if !flagAgentsListJSON {
+		// The plain list shows no sign-in state: no module's probe runs.
+		return printAgentsList(cmd, agentsjson.LivePaths(agentsEnv(cfg)))
+	}
+	// A sign-in probe (copilot's) leads its own process group, so a
+	// SIGINT/SIGTERM to this CLI (the Desktop's runner cancelling the call)
+	// reaches it only through the context, as in runWorkbenchGitFetch. A
+	// local context, not cmd.SetContext: the command keeps no cancelled one.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	b, err := agentsjson.Marshal(agentsLive(ctx, agentsEnv(cfg)))
+	if err != nil {
 		return err
 	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+	return err
+}
+
+// agentsLive is the tests' seam on the --json document's source.
+var agentsLive = agentsjson.Live
+
+func printAgentsList(cmd *cobra.Command, doc agentsjson.Doc) error {
 	for _, r := range doc.Harnesses {
 		state := "not found"
 		if r.Setup.Found != nil && *r.Setup.Found {

@@ -121,7 +121,14 @@ func Static() Doc {
 
 // Live is the registry as this machine sees it: the configured defaults and
 // each module's binary and sign-in state, read through e.
-func Live(ctx context.Context, e harness.Env) Doc {
+func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
+
+// LivePaths is Live without the sign-in state: auth stays out of the rows,
+// so no module runs its sign-in probe (a child process for some, seconds
+// long). For the plain-text `agents` list, which never shows auth.
+func LivePaths(e harness.Env) Doc { return live(context.Background(), e, false) }
+
+func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	d := Static()
 	if h, err := harness.Resolve("", e.Config); err == nil {
 		d.DefaultAgent = string(h.ID())
@@ -138,7 +145,9 @@ func Live(ctx context.Context, e harness.Env) Doc {
 		if found {
 			s.Path = path
 		}
-		s.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
+		if auth {
+			s.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
+		}
 	})
 	return d
 }

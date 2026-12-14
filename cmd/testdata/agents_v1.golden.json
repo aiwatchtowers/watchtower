@@ -319,6 +319,55 @@
         "permission_prompt": "",
         "not_found_reason": ""
       }
+    },
+    {
+      "id": "copilot",
+      "label": "",
+      "display_name": "Copilot",
+      "product_name": "GitHub Copilot CLI",
+      "tag": "Copilot",
+      "icon": "chevron.left.forwardslash.chevron.right",
+      "tint": "blue",
+      "docs_url": "https://github.com/github/copilot-cli",
+      "wire_agent": "",
+      "roles": {
+        "session": false,
+        "llm": false
+      },
+      "caps": {
+        "launch_via_cli": false,
+        "assistant_connectors": false,
+        "quota": false
+      },
+      "setup": {
+        "found": false,
+        "version": null,
+        "install": {
+          "brew_cask": "copilot-cli",
+          "npm": "@github/copilot",
+          "native": null
+        },
+        "login": {
+          "argv": [
+            "copilot",
+            "login"
+          ]
+        },
+        "auth": {
+          "state": "not_installed",
+          "detail": null
+        }
+      },
+      "plan_usage": {
+        "has_usage": false,
+        "notify": false
+      },
+      "copy": {
+        "not_installed": "GitHub Copilot CLI is not installed. Install it with `brew install copilot-cli` or `npm install -g @github/copilot`, then run `copilot login`.",
+        "delete": "",
+        "permission_prompt": "",
+        "not_found_reason": ""
+      }
     }
   ]
 }

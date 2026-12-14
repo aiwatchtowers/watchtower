@@ -43,8 +43,9 @@ func probeAuth(ctx context.Context, bin string) harness.AuthState {
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
 	if ctx.Err() != nil && cmd.Process != nil {
-		// A child forked as the group was killed escapes that kill; the
-		// group lives on while it does, so its id still names it.
+		// Best effort: a child forked as the group was killed escapes that
+		// kill; the group lives on while it does, so its id still names
+		// it. ESRCH (the group already gone) is the usual answer, ignored.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	if err != nil || ctx.Err() != nil {

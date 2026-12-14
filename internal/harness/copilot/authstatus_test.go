@@ -42,22 +42,6 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// startResult is a ready fake's Started answer.
-type startResult struct {
-	exited func() error
-	err    error
-}
-
-// watch runs bin.Started off the test's goroutine.
-func watch(bin *copilottest.Bin) chan startResult {
-	c := make(chan startResult, 1)
-	go func() {
-		_, exited, err := bin.Started()
-		c <- startResult{exited, err}
-	}()
-	return c
-}
-
 // TestCopilotAuthStatusProbe: the probe's exit is the state. Exit 0 is
 // signed in; every other exit is unknown (C0 0.5 saw no signed-out answer,
 // so none maps to signed out), whatever stderr says; a hang is unknown
@@ -88,10 +72,6 @@ func TestCopilotAuthStatusProbe(t *testing.T) {
 				probeTimeout = 200 * time.Millisecond
 			}
 			bin := copilottest.Write(t, c.fake, c.fake.Hang)
-			var started chan startResult
-			if c.fake.Hang {
-				started = watch(bin)
-			}
 			got := setup{}.AuthStatus(context.Background(), envWith(bin.Path))
 			if got != c.want {
 				t.Fatalf("AuthStatus = %q, want %q", got, c.want)
@@ -100,15 +80,15 @@ func TestCopilotAuthStatusProbe(t *testing.T) {
 				t.Fatalf("state carries stderr: %q", got)
 			}
 			if c.fake.Hang {
-				// The probe is back, so the fake is dead or never ran.
+				// The probe is back, so the fake is dead or never ran:
+				// Release makes Started answer at once either way.
 				bin.Release()
-				r := <-started
-				if r.err != nil {
+				if _, err := bin.Started(); err != nil {
 					// Killed before its first line: nothing more to check.
-					t.Logf("fake killed before it started: %v", r.err)
+					t.Logf("fake killed before it started: %v", err)
 					return
 				}
-				if err := r.exited(); err != nil {
+				if err := bin.Exited(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -141,21 +121,24 @@ func TestCopilotAuthStatusProbeCancel(t *testing.T) {
 	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started := make(chan startResult, 1)
+	started := make(chan error, 1)
 	go func() {
-		_, exited, err := bin.Started()
-		started <- startResult{exited, err}
+		_, err := bin.Started()
+		started <- err
 		cancel()
 	}()
-	if got := (setup{}).AuthStatus(ctx, envWith(bin.Path)); got != harness.AuthUnknown {
+	got := (setup{}).AuthStatus(ctx, envWith(bin.Path))
+	// A probe back before the fake started (it failed to run) must not
+	// leave the watcher waiting: Release answers it.
+	bin.Release()
+	if err := <-started; err != nil {
+		t.Fatalf("the probe returned %q before the fake started: %v", got, err)
+	}
+	if got != harness.AuthUnknown {
 		t.Fatalf("AuthStatus = %q, want %q", got, harness.AuthUnknown)
 	}
-	r := <-started
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
 	// EOF on the fake's pipe: the fake and its child have both exited.
-	if err := r.exited(); err != nil {
+	if err := bin.Exited(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -194,6 +177,17 @@ func TestCopilotBinaryOverride(t *testing.T) {
 			}
 		})
 	}
+	t.Run("relative config path is made absolute", func(t *testing.T) {
+		t.Chdir(filepath.Dir(pinned))
+		path, _ := setup{}.Binary(harness.Env{Config: cfg("copilot")})
+		if path != pinned {
+			t.Fatalf("Binary = %q, want %q", path, pinned)
+		}
+		// The probe runs in another folder: the absolute path still runs it.
+		if got := (setup{}).AuthStatus(context.Background(), harness.Env{Config: cfg("copilot")}); got != harness.AuthSignedIn {
+			t.Fatalf("AuthStatus = %q, want %q", got, harness.AuthSignedIn)
+		}
+	})
 	if _, err := os.Stat(missing); err == nil {
 		t.Fatal("the missing path exists")
 	}

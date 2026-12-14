@@ -6,6 +6,7 @@ package copilottest
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -39,14 +40,23 @@ type Bin struct {
 	// ready (read it with Started).
 	PIDFile string
 
-	// seen is the last pid PID read, for the cleanup.
+	// keeper is the test's own read-write end of the ready pipe, open from
+	// Write to the cleanup: the fake's open never blocks on it, the pipe
+	// keeps what was written, and Release writes to it.
+	keeper *os.File
+	lines  *bufio.Reader
+	// seen is the last pid read, for the cleanup.
 	seen atomic.Int64
 }
 
+// released is the line Release writes; Started answers it with an error.
+const released = "released"
+
 // Write writes the fake into a new folder under t's temp dir. With ready,
-// PIDFile is a named pipe: the fake blocks at start until the test opens
-// it (Started), so a test acts on a running fake with no wall-clock wait.
-// The fake's process group is killed in t.Cleanup, whatever the test did.
+// PIDFile is a named pipe that the test holds open: the fake writes its
+// pid there at start (Started reads it), so a test acts on a running fake
+// with no wall-clock wait. t.Cleanup kills the fake's process group and
+// closes the pipe, whatever the test did.
 func Write(t testing.TB, f Fake, ready bool) *Bin {
 	t.Helper()
 	dir := t.TempDir()
@@ -59,13 +69,20 @@ func Write(t testing.TB, f Fake, ready bool) *Bin {
 		if err := syscall.Mkfifo(b.PIDFile, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// Read-write: the open never waits for the other end.
+		k, err := os.OpenFile(b.PIDFile, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.keeper, b.lines = k, bufio.NewReader(k)
 	}
 	var s strings.Builder
 	s.WriteString("#!/bin/sh\n")
 	s.WriteString("printf '%s\\n' \"$@\" > " + quote(b.ArgsFile) + "\n")
 	if ready {
-		// fd 9 stays open in the fake and in its child: the pipe's reader
-		// sees EOF only once every process of the fake has exited.
+		// fd 9 stays open in the fake and in its child: once the test's
+		// own end is closed (Exited), the pipe's reader sees EOF only
+		// when every process of the fake has exited.
 		s.WriteString("exec 9> " + quote(b.PIDFile) + "\n")
 	}
 	if f.Stderr != "" {
@@ -96,6 +113,9 @@ func Write(t testing.TB, f Fake, ready bool) *Bin {
 		if pid > 0 {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
+		if b.keeper != nil {
+			_ = b.keeper.Close() // ends a Started still reading; a second close is harmless
+		}
 	})
 	return b
 }
@@ -110,32 +130,47 @@ func (b *Bin) filePID() (int, error) {
 	return b.parsePID(raw)
 }
 
-// Started is for a fake written with ready: it opens the pipe (blocking
-// until the fake starts), reads the fake's pid, and returns it with a
-// function that blocks until every process of the fake has exited (the
-// pipe's EOF, as the fake and its child hold its write end), so a test
-// proves the group dead with no wall-clock wait. Safe off the test's
+// Started is for a fake written with ready: it blocks until the fake has
+// written its pid, or Release was called, and returns that pid; an error
+// when Release came first (the fake never started). Safe off the test's
 // goroutine; Write's cleanup kills the pid's group.
-func (b *Bin) Started() (pid int, exited func() error, err error) {
-	f, err := os.Open(b.PIDFile)
+func (b *Bin) Started() (int, error) {
+	line, err := b.lines.ReadString('\n')
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
-	r := bufio.NewReader(f)
-	line, err := r.ReadString('\n')
+	if strings.TrimSpace(line) == released {
+		return 0, errors.New("copilottest: released before the fake started")
+	}
+	return b.parsePID([]byte(line))
+}
+
+// Release unblocks Started, now or later: it answers an error unless the
+// fake's pid was written first. A test calls it once the probe is back,
+// so a fake killed before it started never leaves Started waiting.
+func (b *Bin) Release() {
+	_, _ = b.keeper.WriteString(released + "\n") // the pipe's buffer: never blocks for one line
+}
+
+// Exited blocks until every process of a ready fake has exited (the
+// pipe's EOF once the test's end is closed, as the fake and its child
+// hold its write end), so a test proves the group dead with no wall-clock
+// wait. Call it after Started; it closes the test's end of the pipe.
+func (b *Bin) Exited() error {
+	// Non-blocking open: a reader end needs no writer to open.
+	r, err := os.OpenFile(b.PIDFile, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		f.Close()
-		return 0, nil, err
-	}
-	if pid, err = b.parsePID([]byte(line)); err != nil {
-		f.Close()
-		return 0, nil, err
-	}
-	return pid, func() error {
-		defer f.Close()
-		_, err := io.Copy(io.Discard, r)
 		return err
-	}, nil
+	}
+	defer r.Close()
+	if err := syscall.SetNonblock(int(r.Fd()), false); err != nil {
+		return err
+	}
+	if err := b.keeper.Close(); err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, r)
+	return err
 }
 
 func (b *Bin) parsePID(raw []byte) (int, error) {
@@ -155,16 +190,6 @@ func (b *Bin) Args(t testing.TB) []string {
 		t.Fatal(err)
 	}
 	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-}
-
-// Release unblocks a Started still waiting for a fake that never started
-// (killed before it opened the pipe): Started then returns an error. A
-// no-op once Started has opened the pipe.
-func (b *Bin) Release() {
-	f, err := os.OpenFile(b.PIDFile, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	if err == nil {
-		f.Close()
-	}
 }
 
 // quote is s as one single-quoted shell word.
