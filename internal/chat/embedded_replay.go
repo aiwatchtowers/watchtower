@@ -9,10 +9,16 @@ import (
 )
 
 // EmbeddedReplayRow is one stored row of an embedded chat as the replay
-// reads it: chat_messages.role, status and text.
+// reads it: chat_messages.role, status and text. Files is the names of an
+// owner row's files joined by ", " ("" for none): an owner row of files
+// only is replayed by them (#3014 B5).
 type EmbeddedReplayRow struct {
 	Role, Status, Text string
+	Files              string
 }
+
+// filesOnlyText is how the replay shows an owner message of files only.
+func filesOnlyText(names string) string { return "[files: " + names + "]" }
 
 // embeddedOmittedHint names the chat-history reads in the omitted line,
 // only on a chat that mounts them (docs/inventory/chat.md:468).
@@ -24,7 +30,8 @@ const embeddedOmittedHint = " — get_chat_history reads them, list_chat_artifac
 // (the main chat's): system rows, failed and empty replies are skipped, a
 // reply stopped early says so, and a trailing owner message whose text is
 // currentText (the message a Retry sends again) is left out, while an
-// unanswered one the owner moved on from stays. rows are the conversation's
+// unanswered one the owner moved on from stays. An owner row of files only
+// (no text, Files set) is shown as "[files: <names>]". rows are the conversation's
 // in order without the current turn's own rows. readsHistory names the
 // history reads in the omitted line. The newest messages are kept first
 // under ReplayCapChars, counted and cut in grapheme clusters as Swift
@@ -64,23 +71,30 @@ func prefixRunes(s string, n int) string {
 }
 
 func buildEmbeddedReplay(rows []EmbeddedReplayRow, currentText string, readsHistory bool, capChars int, c replayCounting) string {
-	type entry struct{ role, text string }
+	// sent is what the owner sent as text: a Retry's currentText is matched
+	// against it, so a Retry of a message of files only (no text sent
+	// again) leaves that message out too.
+	type entry struct{ role, text, sent string }
 	var entries []entry
 	for _, r := range rows {
 		text := strings.TrimSpace(r.Text)
+		if text == "" && r.Role == "user" && r.Files != "" {
+			entries = append(entries, entry{"Owner", filesOnlyText(r.Files), ""})
+			continue
+		}
 		if text == "" {
 			continue
 		}
 		switch {
 		case r.Role == "user":
-			entries = append(entries, entry{"Owner", text})
+			entries = append(entries, entry{"Owner", text, text})
 		case r.Role == "assistant" && r.Status == "complete":
-			entries = append(entries, entry{"Assistant", text})
+			entries = append(entries, entry{"Assistant", text, text})
 		case r.Role == "assistant" && r.Status == "partial":
-			entries = append(entries, entry{"Assistant (stopped early)", text})
+			entries = append(entries, entry{"Assistant (stopped early)", text, text})
 		}
 	}
-	if n := len(entries); n > 0 && entries[n-1].role == "Owner" && entries[n-1].text == strings.TrimSpace(currentText) {
+	if n := len(entries); n > 0 && entries[n-1].role == "Owner" && entries[n-1].sent == strings.TrimSpace(currentText) {
 		entries = entries[:n-1]
 	}
 	if len(entries) == 0 {

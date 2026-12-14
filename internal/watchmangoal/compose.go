@@ -196,8 +196,8 @@ func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, now time
 // chatHistory is the chat's earlier turns, without Watchman's own notes: they
 // quote agents' text, which belongs in the data block only.
 func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string) ([]chat.EmbeddedReplayRow, error) {
-	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause; the values are bound
-	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text FROM chat_messages m
+	//nolint:gosec // G202: NotWatchmanNoteSQL and ChatMessageFileNamesSQL are constant clauses; the values are bound
+	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text, `+db.ChatMessageFileNamesSQL+` FROM chat_messages m
 		WHERE m.conversation_id = ? AND m.turn_id != ? AND `+db.NotWatchmanNoteSQL+`
 		ORDER BY m.created_at ASC, m.id ASC`, conv, turnID)
 	if err != nil {
@@ -207,7 +207,7 @@ func chatHistory(ctx context.Context, tx *sql.Tx, conv int64, turnID string) ([]
 	var rows []chat.EmbeddedReplayRow
 	for q.Next() {
 		var r chat.EmbeddedReplayRow
-		if err := q.Scan(&r.Role, &r.Status, &r.Text); err != nil {
+		if err := q.Scan(&r.Role, &r.Status, &r.Text, &r.Files); err != nil {
 			return nil, err
 		}
 		rows = append(rows, r)

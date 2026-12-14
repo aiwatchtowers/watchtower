@@ -340,6 +340,11 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonAttachmentMissing, Message: attachmentGoneMessage}}
 	}
+	if errors.Is(err, chatstore.ErrNothingToResend) {
+		// Not retryable: the message has nothing to send again.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: nothingToResendMessage}}
+	}
 	if errors.Is(err, composeKinds[aiFlagCompose].NotThisKind) || errors.Is(err, chatstore.ErrConversationGone) {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonNotFound, Message: err.Error()}}
@@ -349,6 +354,10 @@ func composeNotFound(err error) error {
 
 // attachmentGoneMessage is attachment_missing's sentence.
 const attachmentGoneMessage = "A file of this message is no longer attached. Attach it again."
+
+// nothingToResendMessage answers a Retry of a message with no text whose
+// files are gone too.
+const nothingToResendMessage = "This message has no text and no files left to send again."
 
 // release lets go of the turn lock; the process is about to exit.
 func (c *composedTurn) release() {

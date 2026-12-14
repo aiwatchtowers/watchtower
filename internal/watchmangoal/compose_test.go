@@ -218,3 +218,29 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 	}
 }
+
+// TestChatHistory_FileOnlyRowNamesItsFiles: an earlier owner message of
+// files only is replayed by its files' names in the order they were
+// attached, inside the replay's fence (#3014 B5); a message with text
+// replays its text.
+func TestChatHistory_FileOnlyRowNamesItsFiles(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	attach := func(turn, name string) {
+		exec(t, d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+			VALUES (?, (SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user'), ?, 'image/png', 1, ?, 'x', 1)`,
+			conv, conv, turn, name, "/files/"+name)
+	}
+	say(t, d, conv, "t1", "user", "", 1)
+	attach("t1", "a.png")
+	attach("t1", "notes.pdf")
+	say(t, d, conv, "t1", "assistant", "Seen both.", 2)
+	say(t, d, conv, "t2", "user", "and this one", 3)
+	attach("t2", "b.png")
+	say(t, d, conv, "t2", "assistant", "Noted.", 4)
+	_, prompt, _ := composed(t, d, conv, "t3", "go on", false)
+	assert.Contains(t, prompt, "Owner: [files: a.png, notes.pdf]\nAssistant: Seen both.\nOwner: and this one\n")
+	assert.NotContains(t, prompt, "b.png", "a message with text replays its text")
+	head, _, _ := strings.Cut(prompt, "[files: ")
+	assert.Contains(t, head, "=== CONVERSATION SO FAR", "the names are inside the replay's fence")
+}

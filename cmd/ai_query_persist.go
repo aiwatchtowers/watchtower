@@ -84,7 +84,11 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if err != nil {
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
-	store := chatstore.New(database, db.ChatLeaseDesktop, "", orchestratorStoreOptions()...)
+	opts := orchestratorStoreOptions()
+	if aiQueryRetryWithoutText {
+		opts = append(opts, chatstore.WithRetryWithoutText())
+	}
+	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn
 	if aiFlagCompose == db.OrchestratorContextType {
 		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,

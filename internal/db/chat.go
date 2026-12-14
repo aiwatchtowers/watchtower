@@ -125,6 +125,12 @@ func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) 
 // makes chat text lasting applies it.
 const ChatNotLiveSlack = `(c.live_slack_since IS NULL OR m.id < c.live_slack_since)`
 
+// ChatMessageFileNamesSQL is the names of message m's files, joined by ", "
+// in the order they were attached ("" for none): an embedded chat's replay
+// shows an owner message of files only by them (#3014 B5).
+const ChatMessageFileNamesSQL = `COALESCE((SELECT group_concat(a.name, ', ' ORDER BY a.id) FROM chat_attachments a
+		WHERE a.conversation_id = m.conversation_id AND a.message_id = m.id), '')`
+
 // activeBranchCTE yields active_path(id, parent_id): every message on its
 // conversation's active branch (root → active_leaf_message_id). Paired with
 // onActiveBranch. The p.id < a.id guard makes a malformed parent cycle

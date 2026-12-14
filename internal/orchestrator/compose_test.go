@@ -112,3 +112,32 @@ func TestOrchestratorCompose_RefusesOtherChats(t *testing.T) {
 	_, _, err = Compose(ctx, d, conv, "t", "x", true, liveOf())
 	require.ErrorIs(t, err, ErrNotOrchestratorChat, "a gone workbench composes nothing")
 }
+
+// TestChatHistory_FileOnlyRowNamesItsFiles: an earlier owner message of
+// files only is replayed by its files' names in the order they were
+// attached, inside the replay's fence (#3014 B5); a message with text
+// replays its text, and a file of another chat is never named.
+func TestChatHistory_FileOnlyRowNamesItsFiles(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	conv := newChat(t, d, wb)
+	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	attach := func(conv, msg int64, name string) {
+		exec(t, d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+			VALUES (?, ?, ?, 'image/png', 1, ?, 'x', 1)`, conv, msg, name, "/files/"+name)
+	}
+	files := newOwnerTurn(t, d, conv, "", "t1", at)
+	attach(conv, files, "a.png")
+	attach(conv, files, "notes.pdf")
+	newMessage(t, d, conv, "assistant", "Seen both.", "t1", at.Add(time.Second))
+	worded := newOwnerTurn(t, d, conv, "and this one", "t2", at.Add(time.Minute))
+	attach(conv, worded, "b.png")
+	newMessage(t, d, conv, "assistant", "Noted.", "t2", at.Add(time.Minute+time.Second))
+
+	_, prompt, err := Compose(context.Background(), d, conv, "now", "go on", true, liveOf())
+	require.NoError(t, err)
+	assert.Contains(t, prompt, "Owner: [files: a.png, notes.pdf]\nAssistant: Seen both.\nOwner: and this one\n")
+	assert.NotContains(t, prompt, "b.png", "a message with text replays its text")
+	head, _, _ := strings.Cut(prompt, "[files: ")
+	assert.Contains(t, head, "=== CONVERSATION SO FAR", "the names are inside the replay's fence")
+}

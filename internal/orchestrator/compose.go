@@ -73,10 +73,11 @@ func history(ctx context.Context, d *db.DB, conv int64, turnID string) ([]chat.E
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	q, err := tx.QueryContext(ctx, `SELECT role, status, text FROM chat_messages
-		WHERE conversation_id = ? AND turn_id != ? AND (role != 'user' OR id IN
+	//nolint:gosec // G202: ChatMessageFileNamesSQL is a constant clause; the values are bound
+	q, err := tx.QueryContext(ctx, `SELECT m.role, m.status, m.text, `+db.ChatMessageFileNamesSQL+` FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.turn_id != ? AND (m.role != 'user' OR m.id IN
 			(SELECT owner_message_id FROM orchestrator_turns WHERE conversation_id = ?))
-		ORDER BY created_at ASC, id ASC`, conv, turnID, conv)
+		ORDER BY m.created_at ASC, m.id ASC`, conv, turnID, conv)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +85,7 @@ func history(ctx context.Context, d *db.DB, conv int64, turnID string) ([]chat.E
 	var rows []chat.EmbeddedReplayRow
 	for q.Next() {
 		var r chat.EmbeddedReplayRow
-		if err := q.Scan(&r.Role, &r.Status, &r.Text); err != nil {
+		if err := q.Scan(&r.Role, &r.Status, &r.Text, &r.Files); err != nil {
 			return nil, err
 		}
 		rows = append(rows, r)

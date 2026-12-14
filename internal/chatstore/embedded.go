@@ -185,6 +185,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, err
 		}
 	}
+	if ownerText == nil && s.retryWithoutText && len(et.Attachments) == 0 {
+		// Before the commit: the copied console turn row rolls back.
+		return nil, ErrNothingToResend
+	}
 	var swept []string
 	if takesFiles {
 		// After the link: the files this turn binds are no longer pending.

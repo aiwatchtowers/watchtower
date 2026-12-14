@@ -364,7 +364,9 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			return failed(reasonInvalidParams, "tune_turn takes a context only for the orchestrator chat")
 		case !byContext && !okConv:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case !okText || strings.TrimSpace(text) == "":
+		case !okText || (strings.TrimSpace(text) == "" && len(files) == 0):
+			// A Watchman message may be files only (#3014 B3); a chat that
+			// takes no files is refused below.
 			return failed(reasonInvalidParams, chatTurnInvalidMessage)
 		case utf8.RuneCountInString(text) > MaxChatText:
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
@@ -400,6 +402,10 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		}
 		if len(files) > 0 && !chatstore.TakesFiles(chatContext.Type) {
 			return failed(reasonInvalidParams, tuneNoFilesMessage)
+		}
+		if strings.TrimSpace(text) == "" {
+			// Files only: the owner row stores no text, as the main chat's.
+			text = ""
 		}
 		turnID := tuneTurnPrefix + key
 		mu := h.tuneConversationLock(conv)
