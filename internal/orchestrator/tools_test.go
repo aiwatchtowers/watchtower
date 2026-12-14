@@ -78,7 +78,9 @@ type fakeSessions struct {
 	closes      [][2]int64
 	notifyErr   error
 	notifyPanic bool
-	notified    [][2]int64
+	// runPanic makes Run panic (close_session's re-checks past its mark).
+	runPanic bool
+	notified [][2]int64
 }
 
 func (f *fakeSessions) gitRunner() watchman.GitRunner {
@@ -140,6 +142,9 @@ func (f *fakeSessions) deps() ToolDeps {
 		Now:       f.clock(),
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
+			if f.runPanic {
+				panic("host reader bug")
+			}
 			if f.runErr != nil {
 				return askanswer.LiveRun{}, false, f.runErr
 			}

@@ -541,22 +541,7 @@ package enum TerminalSessionQueries {
     /// Deletes row `id` only while it still carries `mark`: a re-queued
     /// row's cleanup ends in it, and the hub may have kept or deleted the
     /// row meanwhile. True when this call deleted it.
-    ///
-    /// A row that still has sub-session rows (`parent_session_id`, shells
-    /// aside) is kept instead, its mark cleared while it is still `mark`: the
-    /// Watchman's close_session keeps such a parent too (#2986), so a close
-    /// it marked and a crash interrupted never loses the tree's root here.
-    /// False then: the row stays as an ordinary finished session.
     package static func delete(_ db: Database, id: Int64, ifMark mark: String) throws -> Bool {
-        let hasChildren = try Bool.fetchOne(
-            db,
-            sql: "SELECT EXISTS(SELECT 1 FROM terminal_sessions WHERE parent_session_id = ? AND kind <> 'shell')",
-            arguments: [id]
-        ) ?? false
-        if hasChildren {
-            _ = try clearDeleteRequested(db, id: id, ifMark: mark)
-            return false
-        }
         try db.execute(
             sql: "DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?",
             arguments: [id, mark]

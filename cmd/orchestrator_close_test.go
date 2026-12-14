@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,8 +153,10 @@ func TestClose_ListFailureRunsNothing(t *testing.T) {
 
 // TestClose_NotifySessionClosed: the notice reaches a listening hub as one
 // session_closed request with the ids; with no hub it is an error (the
-// tool logs it). ctx's deadline bounds the dial as well as the write and
-// the read: with it passed (no wall-clock wait) nothing reaches the hub.
+// tool logs it). ctx's deadline bounds the dial: past it, the hub accepts
+// no connection at all. It bounds the exchange too: a hub that is
+// connected and never answers fails the notice at the deadline. No case
+// waits on the clock: the deadlines have already passed.
 func TestClose_NotifySessionClosed(t *testing.T) {
 	dir, err := os.MkdirTemp("", "wtclose") // short: a unix socket path is capped
 	require.NoError(t, err)
@@ -162,33 +165,48 @@ func TestClose_NotifySessionClosed(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	require.Error(t, notifySessionClosed(ctx, at, 3, 9), "no hub")
+	require.Error(t, notifySessionClosed(ctx, at, hub.DialContext, 3, 9), "no hub")
 
 	ln, err := net.Listen("unix", filepath.Join(dir, hub.SocketName))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
-	got := make(chan hub.ControlRequest, 2)
+	var accepts atomic.Int32
+	got := make(chan hub.ControlRequest, 3)
+	answer := make(chan bool, 3) // true: answer ok; false: hold the connection, never answer
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			var r hub.ControlRequest
-			if err := json.NewDecoder(bufio.NewReader(c)).Decode(&r); err == nil {
-				got <- r
+			accepts.Add(1)
+			if <-answer {
+				var r hub.ControlRequest
+				if err := json.NewDecoder(bufio.NewReader(c)).Decode(&r); err == nil {
+					got <- r
+				}
+				_, _ = c.Write([]byte(`{"op":"session_closed","ok":true}` + "\n"))
+			} else {
+				<-release
 			}
-			_, _ = c.Write([]byte(`{"op":"session_closed","ok":true}` + "\n"))
 			_ = c.Close()
 		}
 	}()
-
-	// Past its deadline: no dial, so the hub's first request is the next
-	// call's (the hub serves connections in order).
 	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now())
 	defer cancelExpired()
-	require.Error(t, notifySessionClosed(expired, at, 3, 10))
 
-	require.NoError(t, notifySessionClosed(ctx, at, 3, 9))
+	// Past the deadline: no connection reaches the hub.
+	require.Error(t, notifySessionClosed(expired, at, hub.DialContext, 3, 10))
+	answer <- true
+	require.NoError(t, notifySessionClosed(ctx, at, hub.DialContext, 3, 9))
 	assert.Equal(t, hub.ControlRequest{Op: hub.OpSessionClosed, WorkbenchID: 3, SessionID: 9}, <-got)
+	assert.Equal(t, int32(1), accepts.Load(), "the expired notice never connected")
+
+	// Connected (a dial that ignores ctx), a hub that never answers: the
+	// exchange ends at the deadline already passed.
+	answer <- false
+	connected := func(_ context.Context, dir string) (*hub.ControlClient, error) { return hub.Dial(dir) }
+	require.Error(t, notifySessionClosed(expired, at, connected, 3, 11))
 }

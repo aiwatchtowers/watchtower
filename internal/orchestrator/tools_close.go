@@ -73,7 +73,22 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 			return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
 	}
-	// 2. Mark. The stamp is this close's own: the clear and the delete act
+	// 2. A session with sub-session rows is never marked: its row stays
+	// (deleting it would cut them off the tree), and a mark a crash left
+	// behind would let the Desktop's launch recovery delete it. Its cleanup
+	// runs unmarked.
+	children, err := childRows(ctx, d, id)
+	if err != nil {
+		return nil, fmt.Errorf("#%d was stopped but not closed: %w", id, err)
+	}
+	if len(children) > 0 {
+		res, err := cleanUnmarked(ctx, deps, wb, id, children)
+		if err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+	// 3. Mark. The stamp is this close's own: the clear and the delete act
 	// only on it.
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	marked, err := d.MarkTerminalDeleteRequested(ctx, id, stamp)
@@ -108,56 +123,109 @@ func cleanUp(ctx context.Context, deps ToolDeps, wb, id int64) (out CloseOutcome
 	return deps.Close(ctx, wb, id)
 }
 
-// closeMarked is the close past its mark: clean up, decide, tell the
-// Desktop. A cleanup that fails or panics takes the mark back (only this
-// close's stamp) and the action fails.
-func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (sessionResult, error) {
-	// 3. Clean up.
+// cleanUnmarked is the close of a session that still has sub-session
+// rows: its cleanup runs, its row is never marked nor deleted, and the
+// line says why it stays. A failed or panicked cleanup has no mark to take
+// back.
+func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []int64) (sessionResult, error) {
 	out, err := cleanUp(ctx, deps, wb, id)
 	if errors.Is(err, errClosePanicked) {
+		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; its row stays", id)
+	}
+	if err != nil {
+		return sessionResult{}, fmt.Errorf("#%d was stopped but not cleaned up: %w", id, err)
+	}
+	line := fmt.Sprintf("Stopped #%d, kept the row: sub-sessions %s still exist", id, idList(children))
+	switch summary := strings.TrimSpace(out.Summary); {
+	case len(out.Kept) > 0:
+		line += "; kept: " + strings.Join(out.Kept, "; ")
+	case summary != "":
+		line += "; " + summary
+	}
+	return sessionResult{Line: line, Stopped: id}, nil
+}
+
+// closeMarked is the close past its mark: clean up, decide, tell the
+// Desktop. Everything between the mark and the delete (the cleanup and
+// the re-checks) is settleMarked; a failure or a panic there takes the
+// mark back (only this close's stamp) and the action fails. The notice
+// after the delete is best effort (closed).
+func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (sessionResult, error) {
+	res, summary, gone, err := settleMarked(ctx, d, deps, wb, id, stamp)
+	if errors.Is(err, errClosePanicked) {
+		// A panic past the delete would leave nothing to take back: the row
+		// is gone, and the close says so.
+		if g, _ := closeRowMark(ctx, d, id); g {
+			return closed(ctx, deps, wb, id, summary), nil
+		}
 		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, stamp))
+	}
+	if err != nil {
+		return sessionResult{}, err
+	}
+	if gone {
+		return closed(ctx, deps, wb, id, summary), nil
+	}
+	return res, nil
+}
+
+// settleMarked runs the cleanup and decides: gone (the row is deleted,
+// summary what the cleanup removed) or a kept result. A panic anywhere in it
+// is errClosePanicked.
+func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (res sessionResult, summary string, gone bool, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			// The value's type and the stack, never the value (FILES-01).
+			log.Printf("orchestrator: close_session panicked past its mark (%T)\n%s", p, debug.Stack())
+			err = errClosePanicked
+		}
+	}()
+	// 4. Clean up.
+	out, err := cleanUp(ctx, deps, wb, id)
+	if errors.Is(err, errClosePanicked) {
+		return sessionResult{}, "", false, err
 	}
 	if err != nil {
 		// The Desktop's launch recovery of marked rows may have run the same
 		// cleanup first and deleted the row: whoever deletes first wins, and
 		// the session is closed.
-		if gone, _ := closeRowMark(ctx, d, id); gone {
-			return closed(ctx, deps, wb, id, ""), nil
+		if g, _ := closeRowMark(ctx, d, id); g {
+			return sessionResult{}, "", true, nil
 		}
-		return sessionResult{}, fmt.Errorf("#%d was not cleaned up: %w; %s", id, err, clearCloseMark(ctx, d, id, stamp))
+		return sessionResult{}, "", false, fmt.Errorf("#%d was not cleaned up: %w; %s", id, err, clearCloseMark(ctx, d, id, stamp))
 	}
-	// 4. Decide.
+	// 5. Decide.
 	if len(out.Kept) > 0 {
-		return kept(ctx, d, id, stamp, "kept: "+strings.Join(out.Kept, "; ")), nil
+		return kept(ctx, d, id, stamp, "kept: "+strings.Join(out.Kept, "; ")), "", false, nil
 	}
 	children, err := childRows(ctx, d, id)
 	if err != nil {
-		return kept(ctx, d, id, stamp, "kept the row: its sub-sessions could not be read"), nil //nolint:nilerr // a failed read keeps the row: an outcome, not a failure
+		return kept(ctx, d, id, stamp, "kept the row: its sub-sessions could not be read"), "", false, nil
 	}
 	if len(children) > 0 {
-		return kept(ctx, d, id, stamp, "kept the row: sub-sessions "+idList(children)+" still exist"), nil
+		return kept(ctx, d, id, stamp, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
 	}
 	// A run started again since the stop (a restart from elsewhere) keeps
 	// the row, as the phone close does.
 	if _, live, err := runOf(ctx, deps, id); err != nil || live {
-		return kept(ctx, d, id, stamp, "kept the row: its agent is running again"), nil //nolint:nilerr // a failed read keeps the row: an outcome, not a failure
+		return kept(ctx, d, id, stamp, "kept the row: its agent is running again"), "", false, nil
 	}
 	deleted, err := d.DeleteMarkedTerminalSession(ctx, id, stamp)
 	if err != nil {
 		log.Printf("orchestrator: close_session: deleting #%d failed (%T)", id, err)
-		return kept(ctx, d, id, stamp, "kept the row: deleting it failed"), nil
+		return kept(ctx, d, id, stamp, "kept the row: deleting it failed"), "", false, nil
 	}
 	if !deleted {
-		gone, mark := closeRowMark(ctx, d, id)
+		g, mark := closeRowMark(ctx, d, id)
 		switch {
-		case gone:
-			return closed(ctx, deps, wb, id, out.Summary), nil
+		case g:
+			return sessionResult{}, out.Summary, true, nil
 		case mark == "":
-			return kept(ctx, d, id, stamp, "kept the row: it was reopened meanwhile"), nil
+			return kept(ctx, d, id, stamp, "kept the row: it was reopened meanwhile"), "", false, nil
 		}
-		return kept(ctx, d, id, stamp, "kept the row: another delete holds it"), nil
+		return kept(ctx, d, id, stamp, "kept the row: another delete holds it"), "", false, nil
 	}
-	return closed(ctx, deps, wb, id, out.Summary), nil
+	return sessionResult{}, out.Summary, true, nil
 }
 
 // closed is a close whose row is gone: the Desktop hears of it (5), best
@@ -242,11 +310,16 @@ func closeRowMark(ctx context.Context, d *db.DB, id int64) (gone bool, mark stri
 	return false, mark
 }
 
+// startingGrace is how long a sub-session row stays "starting" while its
+// run may not be on the host yet: a younger one counts as running.
+const startingGrace = 2 * time.Minute
+
 // runningChildren are the session's sub-sessions in the goal's tree that
-// run: a starting one whatever the host says (it may have no run yet; a
-// stale starting row blocks the close until it is stopped), a running one
-// when the host lists it live (a row with no live run is stopped). A host
-// that cannot be read refuses the close.
+// run: one the host lists live (running or starting), and a starting one
+// created less than startingGrace ago (by deps' clock) even with no run on
+// the host yet. An older starting row with no run is stopped, so a launch
+// that never came up does not block the close. A host or a row that cannot
+// be read refuses the close.
 func runningChildren(ctx context.Context, d *db.DB, deps ToolDeps, goal, id int64) ([]int64, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -264,8 +337,14 @@ func runningChildren(ctx context.Context, d *db.DB, deps ToolDeps, goal, id int6
 			continue
 		}
 		if s.State == "starting" {
-			out = append(out, s.ID)
-			continue
+			fresh, err := startedWithin(ctx, d, s.ID, deps.now(), startingGrace)
+			if err != nil {
+				return nil, err
+			}
+			if fresh {
+				out = append(out, s.ID)
+				continue
+			}
 		}
 		ok, err := live(ctx, s.ID)
 		if err != nil {
@@ -277,6 +356,21 @@ func runningChildren(ctx context.Context, d *db.DB, deps ToolDeps, goal, id int6
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// startedWithin: row id was created less than grace before now. A
+// creation stamp that cannot be parsed counts as fresh (the close is
+// refused rather than cut a launch off).
+func startedWithin(ctx context.Context, d *db.DB, id int64, now time.Time, grace time.Duration) (bool, error) {
+	var created string
+	if err := d.QueryRowContext(ctx, `SELECT created_at FROM terminal_sessions WHERE id = ?`, id).Scan(&created); err != nil {
+		return false, fmt.Errorf("reading sub-session #%d's start: %w", id, err)
+	}
+	at, err := time.Parse(time.RFC3339, created)
+	if err != nil {
+		return true, nil //nolint:nilerr // an unreadable stamp counts as a fresh launch
+	}
+	return now.Sub(at) < grace, nil
 }
 
 // childRows are every agent row whose parent is id, rows being deleted

@@ -82,7 +82,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		Close: orchestratorClose(database, log.New(os.Stderr, "", log.LstdFlags), closeCleanupLock(cfg.DBPath(), cleanupLockWait),
 			func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }),
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {
-			return notifySessionClosed(ctx, hubWriteDir, workbenchID, sessionID)
+			return notifySessionClosed(ctx, hubWriteDir, hub.DialContext, workbenchID, sessionID)
 		},
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
@@ -153,14 +153,15 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 // notifySessionClosed tells the running hub a session's row is gone
 // (hub.OpSessionClosed, relayed to the Desktop's watch). Best effort: no
 // hub is an error the caller logs, and the Desktop's reload drops the row.
-// The dial, the write and the answer's wait are all bounded by ctx's
-// deadline.
-func notifySessionClosed(ctx context.Context, dirOf func() (string, error), workbenchID, sessionID int64) error {
+// The dial (dial, hub.DialContext in the daemon), the write and the
+// answer's wait are all bounded by ctx's deadline.
+func notifySessionClosed(ctx context.Context, dirOf func() (string, error),
+	dial func(context.Context, string) (*hub.ControlClient, error), workbenchID, sessionID int64) error {
 	dir, err := dirOf()
 	if err != nil {
 		return err
 	}
-	c, err := hub.DialContext(ctx, dir)
+	c, err := dial(ctx, dir)
 	if err != nil {
 		return err //nolint:wrapcheck // "hub: the hub is not running"
 	}

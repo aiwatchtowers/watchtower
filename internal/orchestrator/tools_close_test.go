@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -188,25 +189,71 @@ func TestClose_RefusesParentWithRunningChild(t *testing.T) {
 	fx.untouched(fx.in)
 }
 
-// TestClose_RefusesParentWithStartingChild: a sub-session still starting
-// counts as running whatever the host says (it may have no run yet).
-func TestClose_RefusesParentWithStartingChild(t *testing.T) {
-	fx := newGoalFx(t)
-	c := fx.subSession("child", 0, fx.in) // starting in the database, no run on the host
-	rc := fx.closeOn(fx.in)
-	require.Equal(t, "failed", rc.Status)
-	assert.Contains(t, rc.Error, fmt.Sprintf("#%d has running sub-sessions #%d; stop or close them first", fx.in, c))
-	assert.Empty(t, fx.fake.stops, "refused before the stop")
-	fx.untouched(fx.in)
+// startingAt makes id a starting row (no agent state) created at the
+// given time, with the deps' clock at now.
+func (fx *goalFx) startingAt(id int64, created, now time.Time) {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE terminal_sessions SET agent_state = NULL, finished_at = NULL, created_at = ? WHERE id = ?`,
+		created.UTC().Format(time.RFC3339), id)
+	fx.fake.now = func() time.Time { return now }
 }
 
+// TestClose_StartingChild: a starting sub-session younger than
+// startingGrace counts as running with no run on the host yet; an older
+// one with no run is stopped (a launch that never came up), unless the host
+// lists it live.
+func TestClose_StartingChild(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("fresh, no run: refused", func(t *testing.T) {
+		fx := newGoalFx(t)
+		c := fx.subSession("child", 0, fx.in)
+		fx.startingAt(c, now.Add(-startingGrace+time.Second), now)
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "failed", rc.Status)
+		assert.Contains(t, rc.Error, fmt.Sprintf("#%d has running sub-sessions #%d; stop or close them first", fx.in, c))
+		assert.Empty(t, fx.fake.stops, "refused before the stop")
+		fx.untouched(fx.in)
+	})
+	t.Run("stale, no run: not counted", func(t *testing.T) {
+		fx := newGoalFx(t)
+		c := fx.subSession("child", 0, fx.in)
+		fx.startingAt(c, now.Add(-startingGrace), now)
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		assert.Contains(t, resultOf(t, rc).Line, fmt.Sprintf("kept the row: sub-sessions #%d still exist", c))
+	})
+	t.Run("stale, live on the host: refused", func(t *testing.T) {
+		fx := newGoalFx(t)
+		c := fx.subSession("child", 0, fx.in)
+		fx.startingAt(c, now.Add(-time.Hour), now)
+		fx.running(c, 3)
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "failed", rc.Status)
+		assert.Contains(t, rc.Error, fmt.Sprintf("#%d has running sub-sessions #%d; stop or close them first", fx.in, c))
+		assert.Empty(t, fx.fake.stops)
+		fx.untouched(fx.in)
+	})
+}
+
+// TestClose_ParentWithKeptChildKeepsRowThenCloses: a session with child
+// rows is stopped and cleaned but never marked (a crash mid-cleanup leaves
+// no mark for the Desktop's launch recovery to delete it by) nor deleted.
 func TestClose_ParentWithKeptChildKeepsRowThenCloses(t *testing.T) {
 	fx := newGoalFx(t)
 	child := fx.subSession("child", 0, fx.in) // stopped: its own close kept unmerged work
 	fx.finished(child)
+	var markAtCleanup []string
+	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+		m, _ := fx.mark(fx.in)
+		markAtCleanup = append(markAtCleanup, m)
+		return CloseOutcome{Summary: "removed the worktree and the branch"}, nil
+	}
 	rc := fx.closeOn(fx.in)
 	require.Equal(t, "applied", rc.Status, rc.Error)
-	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept the row: sub-sessions #%d still exist", fx.in, child), resultOf(t, rc).Line)
+	assert.Equal(t, []string{""}, markAtCleanup, "the cleanup runs on an unmarked row")
+	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept the row: sub-sessions #%d still exist; removed the worktree and the branch", fx.in, child),
+		resultOf(t, rc).Line)
 	assert.Equal(t, [][2]int64{{fx.in, 1}}, fx.fake.stops, "the parent is stopped")
 	assert.Equal(t, [][2]int64{{fx.wb, fx.in}}, fx.fake.closes, "and cleaned")
 	mark, gone := fx.mark(fx.in)
@@ -223,13 +270,17 @@ func TestClose_ParentWithKeptChildKeepsRowThenCloses(t *testing.T) {
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	assert.Contains(t, resultOf(t, rc).Line, "kept the row")
 
-	// The child's row gone, a second close deletes the parent.
+	assert.Equal(t, []string{"", ""}, markAtCleanup, "never marked")
+
+	// The child's row gone, a second close marks and deletes the parent.
 	exec(t, fx.d, `DELETE FROM terminal_sessions WHERE id = ?`, child)
 	rc = fx.closeOn(fx.in)
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	assert.Equal(t, fmt.Sprintf("Closed #%d: removed the worktree and the branch", fx.in), resultOf(t, rc).Line)
 	_, gone = fx.mark(fx.in)
 	assert.True(t, gone)
+	require.Len(t, markAtCleanup, 3)
+	assert.NotEmpty(t, markAtCleanup[2], "with no child rows the cleanup runs marked")
 	assert.Len(t, fx.fake.stops, 1, "a stopped session is not stopped again")
 	assert.Equal(t, [][2]int64{{fx.wb, fx.in}}, fx.fake.notified)
 }
@@ -264,6 +315,43 @@ func TestClose_NoHubStillCloses(t *testing.T) {
 func TestClose_PanicClearsMark(t *testing.T) {
 	fx := newGoalFx(t)
 	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) { panic("cleanup bug") }
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("closing #%d failed part-way; it is visible again", fx.in))
+	mark, gone := fx.mark(fx.in)
+	require.False(t, gone)
+	assert.Empty(t, mark, "the mark is cleared")
+	assert.Empty(t, fx.fake.notified)
+}
+
+// TestClose_ChildAddedDuringCleanupKeepsRow: a child row inserted after
+// the pre-mark check (an explicit start under the stopped session) is
+// caught by the re-check past the cleanup: the row stays, its mark taken
+// back.
+func TestClose_ChildAddedDuringCleanupKeepsRow(t *testing.T) {
+	fx := newGoalFx(t)
+	var child int64
+	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+		child = fx.subSession("late child", 0, fx.in)
+		return CloseOutcome{Summary: "removed the worktree"}, nil
+	}
+	rc := fx.closeOn(fx.in)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept the row: sub-sessions #%d still exist", fx.in, child), resultOf(t, rc).Line)
+	mark, gone := fx.mark(fx.in)
+	require.False(t, gone)
+	assert.Empty(t, mark)
+}
+
+// TestClose_PanicPastCleanupClearsMark: a panic in the re-checks between
+// the mark and the delete (here the host read) takes the mark back and
+// fails the close.
+func TestClose_PanicPastCleanupClearsMark(t *testing.T) {
+	fx := newGoalFx(t)
+	fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+		fx.fake.runPanic = true
+		return CloseOutcome{Summary: "removed the worktree"}, nil
+	}
 	rc := fx.closeOn(fx.in)
 	require.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("closing #%d failed part-way; it is visible again", fx.in))
