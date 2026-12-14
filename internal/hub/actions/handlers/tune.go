@@ -57,6 +57,7 @@ const (
 	// orchestratorWorkbenchGone is the tower's sentence for a gone
 	// workbench (chatstore), for a console chat that left its workbench.
 	orchestratorWorkbenchGone = "This workbench no longer exists."
+	tuneNoFilesMessage        = "This chat takes no files"
 	tuneTurnParamsMessage     = "tune_turn needs a conversation_id or the orchestrator's context_type and context_id, a text and a client_key"
 )
 
@@ -115,6 +116,30 @@ type TuneTurn struct {
 	Device         string
 	Grants         string
 	SentAt         time.Time
+	// AttachmentIDs are the pending files of a Watchman goal chat the
+	// owner's message carries (ids only on the child's argv: CHAT-04).
+	AttachmentIDs []int64
+}
+
+// maxTuneAttachments caps one turn's files: each is an argv flag.
+const maxTuneAttachments = 32
+
+// attachmentIDsParam is params' attachment_ids: nil when absent or null,
+// ok false when it is no list of positive ids or too long.
+func attachmentIDsParam(r actions.Request) ([]int64, bool) {
+	if isNull(r, "attachment_ids") {
+		return nil, true
+	}
+	var ids []int64
+	if err := json.Unmarshal(r.Action.Params["attachment_ids"], &ids); err != nil || len(ids) > maxTuneAttachments {
+		return nil, false
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, false
+		}
+	}
+	return ids, true
 }
 
 // TuneStart is how a child's start went, read from its events, never from
@@ -127,6 +152,9 @@ type TuneStart struct {
 	OwnerMessageID int64
 	Errored        bool
 	Reason         string
+	// Message is the child's error sentence; only attachment_unsupported's
+	// reaches the phone (it names the file and why).
+	Message string
 }
 
 // TuneRunner runs the hub's Tune children (hub.tuneRunner).
@@ -310,7 +338,7 @@ func (h *Handlers) tuneConversationLock(conv int64) *sync.Mutex {
 }
 
 // tuneTurn is `tune_turn` (params {conversation_id | context_type +
-// context_id, text, client_key}): a turn of turn id hub-<client_key> on the
+// context_id, text, client_key, attachment_ids?}): a turn of turn id hub-<client_key> on the
 // runner. The context form names the orchestrator's chat of a workbench
 // only, made on first use through the tower's chat.new (one per workbench).
 // A resend of the key is answered with the first turn (already: true);
@@ -325,6 +353,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		ctxID, okID := stringParam(r, "context_id")
 		text, okText := stringParam(r, "text")
 		key, okKey := stringParam(r, "client_key")
+		files, okFiles := attachmentIDsParam(r)
 		byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
 		switch {
 		case !okKey || !validTuneClientKey(key):
@@ -339,6 +368,12 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			return failed(reasonInvalidParams, chatTurnInvalidMessage)
 		case utf8.RuneCountInString(text) > MaxChatText:
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
+		case !okFiles:
+			return failed(reasonInvalidParams, tuneTurnParamsMessage)
+		case byContext && len(files) > 0:
+			// A by-context turn starts a console chat, which takes no files:
+			// refused before that chat is created.
+			return failed(reasonInvalidParams, tuneNoFilesMessage)
 		}
 		var chatContext api.ChatContext
 		if byContext {
@@ -361,6 +396,9 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 				}
 			}
 		}
+		if len(files) > 0 && chatContext.Type != db.WatchmanGoalContextType {
+			return failed(reasonInvalidParams, tuneNoFilesMessage)
+		}
 		turnID := tuneTurnPrefix + key
 		mu := h.tuneConversationLock(conv)
 		mu.Lock()
@@ -376,7 +414,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		startCtx, cancel := context.WithTimeout(ctx, h.d.Timeout)
 		defer cancel()
 		st, err := c.Tune.Start(startCtx, TuneTurn{ConversationID: conv, ContextType: chatContext.Type, ContextID: chatContext.ID,
-			TurnID: turnID, Text: text, Device: r.Device.String(), SentAt: r.Action.CreatedAt.Time})
+			TurnID: turnID, Text: text, Device: r.Device.String(), SentAt: r.Action.CreatedAt.Time, AttachmentIDs: files})
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
@@ -500,6 +538,16 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 		return failed(reasonConversationBusy, chatBusyMessage)
 	case st.Errored && st.Reason == chat.ReasonNotFound:
 		return failed(reasonNotFound, chatGoneMessage)
+	case st.Errored && st.Reason == chat.ReasonAttachmentMissing:
+		return failed(reasonAttachmentMissing, chatAttachmentGone)
+	case st.Errored && st.Reason == chat.ReasonAttachmentUnsupported:
+		// A file the provider cannot take, refused before the child wrote
+		// anything: the phone keeps the text and the pills.
+		msg := st.Message
+		if msg == "" {
+			msg = chatAttachmentUnsupported
+		}
+		return failed(reasonAttachmentUnsupported, msg)
 	}
 	return failed(reasonWriteFailed, tuneStartFailed)
 }

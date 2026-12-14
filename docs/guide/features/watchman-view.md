@@ -8,7 +8,7 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A file goes with a message, so type a line too: Send stays off for files alone.
 
 ### The side panel
 - **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.
@@ -39,6 +39,8 @@ A session handed over with a goal opens a Watchman chat on the phone, with the g
 - "Couldn't read the goal again — this may be out of date": the panel shows the last good read; it reads again by itself.
 - "Couldn't read the progress": press **Retry**.
 - "The chat is off": the app could not open the chat; the panel still works.
+- "Attached files expired — attach them again": a file you attached was removed before you sent it (files left unsent for a week are cleared); your text is still in the field.
+- "images need a provider that reads them" (or "PDFs need …") under your message: the AI provider in use cannot read that file; remove the file, or switch the provider in Settings.
 - "A Watchman decision no longer shown here" on the phone: your tower refused a judgement after its decision left the chat, or after **Take back**; it stays over the session until **Dismiss**.
 - A session handed over without a goal keeps the plain look: what it was handed over through, and its links.
 

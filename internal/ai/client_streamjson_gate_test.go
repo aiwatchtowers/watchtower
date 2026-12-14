@@ -121,6 +121,19 @@ func TestQuery_StreamJSONWithoutSandboxRefused(t *testing.T) {
 	assert.ErrorIs(t, got, ErrStreamJSONNoSandbox)
 }
 
+// TestQuery_ConcurrentQueriesWithoutFilesDoNotRace: a Client shared by
+// concurrent queries that hand no files never writes userBlocks (run with
+// -race).
+func TestQuery_ConcurrentQueriesWithoutFilesDoNotRace(t *testing.T) {
+	cl := NewClient("m", "", "")
+	cl.claudeCmd = writeReapedMockClaude(t, "exit 1")
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { _, _ = drain(cl.Query(context.Background(), "", "hi", "")) })
+	}
+	wg.Wait()
+}
+
 // writeReapedMockClaude is writeMockClaude whose process group (the stub
 // leads it: ConfigureChild) is killed when the test ends, with a bounded
 // wait for it to go: a stub left blocked on its input never outlives its

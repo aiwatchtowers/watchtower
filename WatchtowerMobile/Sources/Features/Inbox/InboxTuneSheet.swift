@@ -147,7 +147,13 @@ struct TuneChatPane<Header: View>: View {
     var shot: InboxTuneShot?
     /// What is drawn under a message: the Watchman chat's OK / Correct… on a decision line; nil draws nothing.
     var messageAccessory: ((ChatFeed.Message) -> AnyView?)?
+    /// The Watchman chat's composer takes files (the + menu, paste, the pills), as the main chat's; the Inbox Tune
+    /// sheet's takes none (the hub refuses files on any chat but a Watchman goal chat).
+    var takesFiles = false
     @ViewBuilder var header: () -> Header
+    @State private var attachNotice: String?
+    @State private var capRefused = false
+    @State private var camera = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -157,7 +163,11 @@ struct TuneChatPane<Header: View>: View {
             )
         }
         .onAppear { session.setVisible(true) }
-        .onDisappear { session.setVisible(false) }
+        .onDisappear {
+            // The camera's full-screen cover only pauses the chat: its queued messages stay queued.
+            guard !camera else { return }
+            session.setVisible(false)
+        }
         .sheet(item: Binding(get: { session.artifact }, set: { session.artifact = $0 })) { artifact in
             NavigationStack {
                 ScrollView {
@@ -208,7 +218,7 @@ struct TuneChatPane<Header: View>: View {
         context.messageAccessory = messageAccessory
         return VStack(spacing: 0) {
             ChatFeedView(messages: conversation.messages, context: context)
-            ForEach([session.notice, tune?.notice].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
+            ForEach([session.notice, tune?.notice, fileLine].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
                 Text(line)
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)
@@ -217,10 +227,56 @@ struct TuneChatPane<Header: View>: View {
             proposals(tune?.proposals ?? [], inputs: inputs)
             // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
             let send = { session.send() }
-            ChatComposerView(model: session.composer, field: session.fieldConfig, onSend: send)
+            if takesFiles {
+                ChatComposerView(
+                    model: session.composer, field: session.fieldConfig, attachButton: attachButton,
+                    onPasteData: { data, name in stage(data, name) }, shellFiles: draftFiles, onSend: send
+                )
+            } else {
+                ChatComposerView(model: session.composer, field: session.fieldConfig, onSend: send)
+            }
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
+        .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
+        .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
+    }
+
+    // MARK: - Files (the Watchman chat only)
+
+    /// The files staged in the chat's draft. A chat not started yet has no draft to stage into: the + menu waits.
+    private var files: [ComposerAttachment] {
+        guard takesFiles, let id = session.conversation.conversationID else { return [] }
+        return chats.drafts.draft(id).attachments
+    }
+
+    private var attachButton: AnyView {
+        let room = session.conversation.conversationID == nil ? 0 : ChatConversationView.imageRoom(files)
+        return AnyView(ImageAddMenu(remaining: room, allowsFiles: true, cameraShown: $camera) { pick in
+            guard let id = session.conversation.conversationID else { return }
+            ChatConversationView.stage(pick, center: chats, conversation: id).forEach(show)
+        })
+    }
+
+    private var draftFiles: ChatComposerShellFiles? {
+        guard let id = session.conversation.conversationID else { return nil }
+        return ChatConversationView.draftFiles(files, center: chats, conversation: id)
+    }
+
+    private func stage(_ data: Data, _ name: String) -> Bool {
+        guard let id = session.conversation.conversationID else { return false }
+        let notice = ChatConversationView.stageImage(data, name: name, center: chats, conversation: id)
+        show(notice)
+        return notice == nil
+    }
+
+    private func show(_ notice: String?) {
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+    }
+
+    /// A refused pick's line, or "Up to 4 images" while the draft stays full.
+    private var fileLine: String? {
+        attachNotice ?? ChatConversationView.capNotice(refused: capRefused, files: files)
     }
 
     @ViewBuilder

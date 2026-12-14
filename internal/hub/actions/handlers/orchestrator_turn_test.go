@@ -121,6 +121,21 @@ func wantOutcomeNamed(t *testing.T, name string, got actions.Outcome, status, re
 	}
 }
 
+// TestOrchestratorTurn_FilesRefusedBeforeTheChat: a by-context turn with
+// attachment_ids is refused (the console chat takes no files) before the
+// workbench's console chat is created or a child starts (#3001).
+func TestOrchestratorTurn_FilesRefusedBeforeTheChat(t *testing.T) {
+	c := newChatEnv(t, true)
+	wb := c.orchestratorWorkbench()
+	c.startWrites()
+	params := orchestratorTurnParams(wb, "k1")
+	params["attachment_ids"] = []any{7}
+	wantOutcome(t, c.runTune("tune_turn", params), wire.StatusFailed, reasonInvalidParams)
+	if n := c.orchestratorChats(); n != 0 || c.tune.startCount() != 0 {
+		t.Fatalf("%d chats, %d starts after the refusal", n, c.tune.startCount())
+	}
+}
+
 // TestOrchestratorTurn_ResendAnswersFirstTurn: a resend of the key answers
 // the first turn with already: true and starts no second child.
 func TestOrchestratorTurn_ResendAnswersFirstTurn(t *testing.T) {

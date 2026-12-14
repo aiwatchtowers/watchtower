@@ -128,4 +128,17 @@ final class TuneWireTests: XCTestCase {
         XCTAssertEqual(ChatActionReason(decoded.reason), .conversationBusy)
         XCTAssertEqual(decoded.errorMessage, "This chat is already answering. Wait for it or stop it.")
     }
+
+    /// A Watchman turn's files go as `attachment_ids` and read back; a turn without files has no such key (the hub
+    /// and an older tower read the fixture's shape).
+    func testTurnAttachmentIDsRoundTripAndAbsentWhenNone() throws {
+        let withFiles = TuneTurnParams(conversationID: 9, text: "Read this", clientKey: "k", attachmentIDs: [501, 502])
+        let wire = try withFiles.wireParams()
+        XCTAssertEqual(wire["attachment_ids"], .array([.integer(501), .integer(502)]))
+        XCTAssertEqual(try TuneTurnParams(wireParams: wire), withFiles)
+
+        let bare = TuneTurnParams(conversationID: 9, text: "Hi", clientKey: "k", attachmentIDs: [])
+        XCTAssertNil(try bare.wireParams()["attachment_ids"], "no files, no key")
+        XCTAssertNil(try TuneTurnParams(wireParams: try bare.wireParams()).attachmentIDs)
+    }
 }

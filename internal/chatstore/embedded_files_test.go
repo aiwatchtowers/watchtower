@@ -1,0 +1,178 @@
+package chatstore
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"watchtower/internal/db"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// goalChatWithFile is a Watchman goal chat and one pending file of it.
+func goalChatWithFile(t *testing.T, d *db.DB) (conv, file int64) {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, '7', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	conv, err = res.LastInsertId()
+	require.NoError(t, err)
+	file, err = SaveAttachment(context.Background(), d, t.TempDir(), conv, "shot.png", AttachmentKind{"image", "image/png"}, []byte("png"), 1)
+	require.NoError(t, err)
+	return conv, file
+}
+
+// TestEmbeddedTurn_LinksPendingAttachments: a Watchman goal chat turn links
+// its pending files to the owner row in the start transaction and hands
+// them to the run; a Retry resends the newest owner message's files, read
+// by message id (they survive a restart between attach and send).
+func TestEmbeddedTurn_LinksPendingAttachments(t *testing.T) {
+	d, s, _ := newStore(t)
+	ctx := context.Background()
+	conv, file := goalChatWithFile(t, d)
+	text := "look"
+	et, err := s.BeginEmbeddedWithFiles(ctx, conv, &text, "t1", "claude", []int64{file})
+	require.NoError(t, err)
+	require.Len(t, et.Attachments, 1)
+	assert.Equal(t, "image/png", et.Attachments[0].Mime)
+	var linked int64
+	require.NoError(t, d.QueryRow(`SELECT message_id FROM chat_attachments WHERE id = ?`, file).Scan(&linked))
+	assert.Equal(t, et.OwnerID, linked)
+	require.NoError(t, et.Finalize("complete", nil))
+
+	retry, err := s.BeginEmbedded(ctx, conv, nil, "t2", "claude")
+	require.NoError(t, err)
+	require.Len(t, retry.Attachments, 1)
+	assert.Equal(t, et.Attachments[0].Path, retry.Attachments[0].Path)
+}
+
+// TestEmbeddedTurn_AttachmentMissingWritesNothing: a file discarded or
+// already sent meanwhile fails the start with ErrAttachmentMissing and no
+// row is written (the composer keeps the draft); files never go with a
+// Retry, nor to a chat other than a Watchman goal chat.
+func TestEmbeddedTurn_AttachmentMissingWritesNothing(t *testing.T) {
+	d, s, _ := newStore(t)
+	ctx := context.Background()
+	conv, file := goalChatWithFile(t, d)
+	text := "look"
+	_, err := s.BeginEmbeddedWithFiles(ctx, conv, &text, "t1", "", []int64{file, 999})
+	require.ErrorIs(t, err, ErrAttachmentMissing)
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv).Scan(&n))
+	assert.Zero(t, n)
+	var pending int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE id = ? AND message_id IS NULL`, file).Scan(&pending))
+	assert.Equal(t, 1, pending, "the refused start linked a file")
+
+	_, err = s.BeginEmbeddedWithFiles(ctx, conv, nil, "t1", "", []int64{file})
+	require.ErrorIs(t, err, ErrInvalid)
+	_, err = s.BeginEmbeddedWithFiles(ctx, newEmbeddedConversation(t, d), &text, "t1", "", []int64{file})
+	require.ErrorIs(t, err, ErrNotAttachable)
+}
+
+// TestEmbeddedTurn_SweepsStalePendingFiles: a Watchman turn deletes the
+// chat's pending files attached more than seven days ago, and their files
+// once no row points at them; a fresh pending file, the file the turn binds
+// and another chat's stale file stay; a path another row still shares stays
+// on disk. A main or other embedded chat's turn sweeps nothing.
+func TestEmbeddedTurn_SweepsStalePendingFiles(t *testing.T) {
+	d, s, clock := newStore(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	now := float64(clock.now().Unix())
+	stale, fresh := now-stalePendingAge.Seconds()-1, now-60
+	conv, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, '7', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	goal, _ := conv.LastInsertId()
+	other, _ := goalChatWithFile(t, d)
+	n := 0
+	save := func(c int64, at float64) (int64, string) {
+		n++ // distinct bytes: equal bytes of one chat share a file
+		id, err := SaveAttachment(ctx, d, root, c, "a.png", AttachmentKind{"image", "image/png"}, []byte(fmt.Sprint("png", n)), at)
+		require.NoError(t, err)
+		var p string
+		require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, id).Scan(&p))
+		return id, p
+	}
+	oldID, oldPath := save(goal, stale)
+	sharedID, sharedPath := save(goal, stale)
+	_, err = d.Exec(`INSERT INTO chat_attachments (conversation_id, name, mime, size, path, sha256, created_at)
+		VALUES (?, 'b.png', 'image/png', 3, ?, 'x', ?)`, other, sharedPath, fresh)
+	require.NoError(t, err)
+	boundID, boundPath := save(goal, stale)
+	freshID, _ := save(goal, fresh)
+	otherStaleID, _ := save(other, stale)
+
+	text := "look"
+	et, err := s.BeginEmbeddedWithFiles(ctx, goal, &text, "t1", "claude", []int64{boundID})
+	require.NoError(t, err)
+	exists := func(id int64) bool {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE id = ?`, id).Scan(&n))
+		return n == 1
+	}
+	assert.False(t, exists(oldID))
+	assert.False(t, exists(sharedID))
+	assert.True(t, exists(boundID) && exists(freshID) && exists(otherStaleID))
+	assert.NoFileExists(t, oldPath)
+	assert.FileExists(t, sharedPath, "another row still points at it")
+	assert.FileExists(t, boundPath)
+	require.Len(t, et.Attachments, 1)
+}
+
+// TestEmbeddedTurn_RemovesGoneChatsFolders: after a Watchman turn's sweep
+// commits, a <root>/conversations/<id> folder whose chat is gone (a file
+// saved while the chat was deleted, or a chat cleared with its target)
+// goes; the folder of a live chat, of an id never given yet, a non-numeric
+// name, a zero-padded id and a link to a gone chat's id all stay, and the
+// link's target is never followed.
+func TestEmbeddedTurn_RemovesGoneChatsFolders(t *testing.T) {
+	d, s, _ := newStore(t)
+	ctx := context.Background()
+	root := filesRoot(ctx, d)
+	require.NotEmpty(t, root)
+	conv, file := goalChatWithFile(t, d)
+	gone, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, '8', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	goneID, _ := gone.LastInsertId()
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, goneID)
+	require.NoError(t, err)
+
+	dirs := filepath.Join(root, "conversations")
+	mk := func(name string) string {
+		p := filepath.Join(dirs, name)
+		require.NoError(t, os.MkdirAll(p, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(p, "f.png"), []byte("x"), 0o600))
+		return p
+	}
+	goneDir, liveDir := mk(fmt.Sprint(goneID)), mk(fmt.Sprint(conv))
+	futureDir, oddDir, paddedDir := mk(fmt.Sprint(goneID+50)), mk("notes"), mk(fmt.Sprintf("0%d", goneID))
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	require.NoError(t, os.MkdirAll(outside, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("x"), 0o600))
+	_, err = d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM chat_conversations WHERE id = (SELECT MAX(id) FROM chat_conversations)`)
+	require.NoError(t, err)
+	var linkID int64
+	require.NoError(t, d.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'chat_conversations'`).Scan(&linkID))
+	link := filepath.Join(dirs, fmt.Sprint(linkID))
+	require.NoError(t, os.Symlink(outside, link))
+
+	text := "look"
+	_, err = s.BeginEmbeddedWithFiles(ctx, conv, &text, "t1", "claude", []int64{file})
+	require.NoError(t, err)
+	assert.NoDirExists(t, goneDir)
+	for _, kept := range []string{liveDir, futureDir, oddDir, paddedDir} {
+		assert.DirExists(t, kept)
+	}
+	_, err = os.Lstat(link)
+	assert.NoError(t, err, "a link stays")
+	assert.FileExists(t, filepath.Join(outside, "keep"), "a link is never followed")
+}

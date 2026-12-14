@@ -755,3 +755,27 @@ func TestSweepLinkMedia_CleanTableDoesNotWrite(t *testing.T) {
 		t.Fatalf("clean sweep left %d rows, want 2", c)
 	}
 }
+
+// TestMigration00233_WatchmanChatImagesAreNotMedia: a Watchman goal chat's
+// image is that turn's input, not knowledge — no media_items row; a main
+// chat's image (and any other chat's) still becomes one.
+func TestMigration00233_WatchmanChatImagesAreNotMedia(t *testing.T) {
+	d := openTestDB(t)
+	mustExecAll(t, d,
+		`INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (1, 0, 0)`,
+		`INSERT INTO chat_conversations (id, context_type, context_id, created_at, updated_at) VALUES (2, '`+WatchmanGoalContextType+`', '7', 0, 0)`,
+		`INSERT INTO chat_conversations (id, context_type, context_id, created_at, updated_at) VALUES (3, 'inbox_tuning', '3', 0, 0)`,
+		`INSERT INTO chat_attachments (id, conversation_id, name, mime, size, path, sha256, created_at)
+			VALUES (1, 1, 'main.png', 'image/png', 10, '/tmp/a/main.png', 'ab', 0)`,
+		`INSERT INTO chat_attachments (id, conversation_id, name, mime, size, path, sha256, created_at)
+			VALUES (2, 2, 'goal.png', 'image/png', 10, '/tmp/a/goal.png', 'cd', 0)`,
+		`INSERT INTO chat_attachments (id, conversation_id, name, mime, size, path, sha256, created_at)
+			VALUES (3, 3, 'tune.jpg', 'image/jpeg', 10, '/tmp/a/tune.jpg', 'ef', 0)`,
+	)
+	if n := count(t, d, `SELECT COUNT(*) FROM media_items WHERE chat_attachment_id = 2`); n != 0 {
+		t.Fatalf("a Watchman chat image made %d media items, want 0", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM media_items WHERE chat_attachment_id IN (1, 3)`); n != 2 {
+		t.Fatalf("main and other chat images made %d media items, want 2", n)
+	}
+}

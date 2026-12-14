@@ -372,7 +372,7 @@ final class RelayChatClient: ChatClient {
         case let .manage(conversationID, manage, title, _):
             return await request(op, ChatManageParams(conversationID: conversationID, op: manage, title: title))
         case let .attach(conversationID, .sealedUpload(upload)):
-            return await attach(upload, conversationID: conversationID)
+            return await sender.attach(upload, conversationID: conversationID)
         case let .entitySearch(query, kinds):
             return await request(op, ChatEntitySearchParams(query: query, kinds: kinds))
         case .skillsList:
@@ -467,17 +467,6 @@ final class RelayChatClient: ChatClient {
         case let .failed(failure): Self.refusal(failure.reason, failure.message)
         case .lost: .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
         }
-    }
-
-    private func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
-        let payload = ChatAttachmentUploadPayload(
-            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
-        )
-        guard let echo = await sender.upload(payload, file: upload.file) else {
-            return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
-        }
-        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
-        return .refused(code: "invalid", message: echo.errorMessage ?? ChatSendCoordinator.couldNotSend)
     }
 
     /// Asks for a record (a page, a search) and waits for it to reach the replica, for the action's refusal, or for
@@ -604,7 +593,8 @@ final class RelayChatClient: ChatClient {
         // The hub's own busy message is shown (ChatUI shows its generic line for "busy").
         case .conversationBusy?: "conversation_busy"
         case .notFound?: "not_found"
-        case .invalidParams?, .attachmentMissing?, .changed?: "invalid"
+        // A file the provider cannot take is a definitive refusal: the text and the pills come back (#3001).
+        case .invalidParams?, .attachmentMissing?, .attachmentUnsupported?, .changed?: "invalid"
         case .deviceNotAllowed?: "forbidden"
         case .notSupported?: "unsupported"
         case nil: "unreachable"

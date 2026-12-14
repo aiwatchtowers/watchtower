@@ -220,6 +220,8 @@ type Client struct {
 	// streamHooks drive it (SetStreamJSONHooks).
 	streamJSON  bool
 	streamHooks StreamJSONHooks
+	// userBlocks (SetUserBlocks) are the next Query's file content blocks.
+	userBlocks []json.RawMessage
 	// mcpEnvVars name process environment variables copied into the
 	// watchtower server's env in the mcp-config (SetMCPEnvVars).
 	mcpEnvVars []string
@@ -1020,6 +1022,12 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 	textCh := make(chan StreamChunk, 64)
 	errCh := make(chan error, 1)
 	sidCh := make(chan string, 1)
+	blocks := c.userBlocks
+	if blocks != nil {
+		// This run's only (SetUserBlocks). Written only when set: a Client
+		// shared by concurrent queries without files only reads it.
+		c.userBlocks = nil
+	}
 
 	go func() {
 		defer close(textCh)
@@ -1027,6 +1035,11 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		defer close(sidCh)
 
 		args, promptStdin, payloads := c.buildArgs(systemPrompt, userMessage, "stream-json")
+		if len(blocks) > 0 && !c.streamJSON {
+			// Files go as content blocks of one stream-json input line; only
+			// the input format changes (no connectors, no permission prompts).
+			args, promptStdin = append(args, "--input-format", "stream-json"), ""
+		}
 		name, argv, err := c.queryProgram(args)
 		if err != nil {
 			errCh <- err
@@ -1074,7 +1087,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		cmd.Dir = c.workDir()
 		cmd.Env = c.childEnviron()
 		var in *streamInput
-		if c.streamJSON {
+		if c.streamJSON || len(blocks) > 0 {
 			if in, err = newStreamInput(cmd); err != nil {
 				fail(err)
 				return
@@ -1103,7 +1116,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		if in != nil {
 			// The message goes as a stream-json line; the input stays open
 			// for the permission answers until the result event.
-			if err := in.write(streamUserLine(userMessage)); err != nil {
+			if err := in.write(streamUserLine(userMessage, blocks...)); err != nil {
 				cancelRun()
 				_ = cmd.Wait()
 				fail(classifyError(err, stderrBuf.String()))
