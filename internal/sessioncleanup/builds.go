@@ -344,10 +344,12 @@ func holdsForeignGit(ctx context.Context, f foundBuild, budget time.Duration) (s
 		if d.IsDir() && f.managedChild(path) && !guards {
 			return filepath.SkipDir // the tool's own clone or mirror of a package
 		}
-		if d.Name() == ".git" && f.inManaged(path) {
-			// A package clone's own .git (or a submodule's) is the tool's: a
-			// guarded scan only looks past it for protected names (fix
-			// round 3).
+		if guards && d.Name() == ".git" && f.managedChild(filepath.Dir(path)) {
+			// A package clone's own .git (<managed>/<pkg>/.git) is the
+			// tool's: a guarded scan only looks past it for protected names
+			// (fix round 3). A .git directly in a managed folder, or deeper
+			// in a clone, is foreign (fix round 4); an unguarded scan never
+			// gets here for a clone, whose folder it skips.
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -380,25 +382,6 @@ func (f foundBuild) managedChild(path string) bool {
 		return false
 	}
 	return slices.Contains(f.kind.managed, filepath.Dir(rel))
-}
-
-// inManaged: path is a managed folder's child or lies below one.
-func (f foundBuild) inManaged(path string) bool {
-	content := f.path
-	if f.trash {
-		content = filepath.Join(f.path, f.name)
-	}
-	rel, err := filepath.Rel(content, path)
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	for i := 1; i < len(parts); i++ {
-		if slices.Contains(f.kind.managed, filepath.Join(parts[:i]...)) {
-			return true
-		}
-	}
-	return false
 }
 
 // inSet: the find is still a cache folder of cs, read afresh — an added

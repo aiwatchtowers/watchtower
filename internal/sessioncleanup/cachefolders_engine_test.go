@@ -859,3 +859,47 @@ func TestProj18_UnreadableEntryInAGuardedScanIsACheckFailure(t *testing.T) {
 		t.Fatalf("detail %q", it.Detail)
 	}
 }
+
+// TestProj18_GitDirectlyInAManagedFolderKeepsTheFind: only a package
+// clone's own .git (<managed>/<pkg>/.git) is the tool's, and only in a
+// guarded scan; a .git directly in SourcePackages/checkouts (checkouts
+// itself a linked worktree of another repository) keeps the find, guarded
+// or not (fix round 4).
+func TestProj18_GitDirectlyInAManagedFolderKeepsTheFind(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.keptWith("xcbuild/\nDerivedData/\n")
+	xc := derivedData(t, filepath.Join(root, "xcbuild"), "Logs")
+	xcGit := filepath.Join(xc, "SourcePackages", "checkouts", ".git")
+	writeFile(t, xcGit, "gitdir: /elsewhere/.git/worktrees/checkouts\n")
+	dd := derivedData(t, filepath.Join(root, "DerivedData"), "Logs")
+	ddGit := filepath.Join(dd, "SourcePackages", "checkouts", ".git")
+	writeFile(t, ddGit, "gitdir: /elsewhere/.git/worktrees/checkouts\n")
+	it := f.pruned(root, Request{})
+	slices.Sort(it.BuildsKept)
+	want := []string{dd, xc}
+	slices.Sort(want)
+	if !slices.Equal(it.BuildsKept, want) || len(it.BuildsRemoved) != 0 || !exists(xcGit) || !exists(ddGit) {
+		t.Fatalf("item %+v", it)
+	}
+
+	// Control: a package clone's own .git in the guarded find is the tool's.
+	c := newFixture(t)
+	croot := c.keptWith("xcbuild/\n")
+	cx := derivedData(t, filepath.Join(croot, "xcbuild"), "Logs")
+	writeFile(t, filepath.Join(cx, "SourcePackages", "checkouts", "pkg", ".git"), "gitdir: x\n")
+	if it := c.pruned(croot, Request{}); !slices.Equal(it.BuildsRemoved, []string{cx}) {
+		t.Fatalf("package clone's .git kept the find: %+v", it)
+	}
+
+	g := newFixture(t)
+	done := g.doneWith("xcbuild/\n")
+	xc = derivedData(t, filepath.Join(done, "xcbuild"), "Logs")
+	writeFile(t, filepath.Join(xc, "SourcePackages", "checkouts", "pkg", ".git"), "gitdir: x\n")
+	wantItem(t, g.plan(Request{}), "worktree:"+done, ActionRemove, "")
+	writeFile(t, filepath.Join(xc, "SourcePackages", "checkouts", ".git"), "gitdir: x\n")
+	it = findItem(t, g.plan(Request{}), "worktree:"+done)
+	if it.Action != ActionKeep {
+		t.Fatalf("W10 removes the worktree: %+v", it)
+	}
+}
