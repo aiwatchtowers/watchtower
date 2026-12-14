@@ -51,13 +51,13 @@ Each thing that only the console has moves to a place that already exists:
 | Console-only thing | New place |
 |---|---|
 | Project setup | Header ⋯ → **Project Setup…** (already there) and the "Project" link in the session view (already there). The strip gear goes with the tab. |
-| First-run card "Two things for <name>" | The top of a handed session's Watchman view, while the project has no merge choice. The hand-over is when the question matters. |
-| Merge-is-yours card | The Inbox, as a Watchman entry "waiting for you". The Inbox already keeps exactly the Watchman items that wait for the owner (D12 of #2731). The session may be finished by then, so its view cannot host the card. Phone: the top of the workbench's Sessions list, using the same card component the segment draws today. |
+| First-run card "Two things for <name>" | Not needed: the hand-over sheet already asks who merges before the first hand-over (decision 53, `ErrAutoMergeUnset`). The project goal sits in Project Setup. |
+| Merge-is-yours card | The Inbox's Watchman entry, as a **Waiting for you** card, which is what it is; Home's Watchman row counts it. The Inbox already keeps exactly the Watchman items that wait for the owner (D12 of #2731). The session may be finished by then, so its view cannot host the card. Phone: the top of the **Sessions** segment, from the same `orchestrator_feed` slice. |
 | The twin's decisions | The session view's **Progress** (already there). **Journal** in the chip menu and Home's **Journal ›** open that view instead of the tab. A session handed over without a goal gets the same Progress list in its plain pane. |
 | Now | Dropped. The goal chat's report every 2 h (#3048, session #485) replaces it, per goal. |
 | Coach suggestions | Dropped from the feed. The Analytics pane already lists them with Accept / Decline. |
 | Project chat (orchestrator) | Dropped. Hand-over and take-back stay on the strip button; columns, workflow and settings stay in Project Setup; start, stop and message stay in the goal chat; move a target on the board. Undo and Confirm cards go with the chat. |
-| Phone Project setup | A **Project setup** row in the phone's workbench screen (the built `WatchmanSettingsView`, which no screen mounts today apart from the segment's card). |
+| Phone Project setup | The gear that shows only on the Watchman segment today moves into the workbench switcher menu in the title, under the workbench list. It opens the same Project setup screen, and the Who merges / Goal card shows there. |
 
 The header capsule becomes **Session | Board**, so a single "Watchman" is left on screen: the session's.
 
@@ -67,20 +67,20 @@ Other options, one line each:
 
 ## Migration and compatibility
 
-- **Old console chats.** The `chat_conversations`/`chat_messages` rows with `context_type='orchestrator'` stay in the database. They get no migration and no UI; nothing reads them. Dropping them is a later cleanup, if ever.
+- **Old console chats.** The `chat_conversations`/`chat_messages` rows with `context_type='orchestrator'` stay in the database. They get no migration and no UI; nothing reads them. Deleting the workbench still removes them (`TestDeleteWorkbench_RemovesOrchestratorRows`). A turn that is already running when the app updates finishes and is never shown.
 - **Orchestrator tables** (`orchestrator_now`, `orchestrator_undo`, the 00225 trust seed) stay in place without readers in v1. This means no table rebuild and no risk for a file that is open in an older app.
 - **`internal/orchestrator` package.** The goal chat's tools live here (`tools_sessions.go`, `tools_close.go`, `access.go`, `GoalToolGrants`), so the package stays. Only the console's pieces go: `ai query --compose orchestrator`, the `orchestrator` surface and its prompt, the Now refresher, feed, setup chat tools, undo and the `orchestrator.*` tower commands. The goal chat keeps running on the `watchman` surface.
-- **Hub slices.** `orchestrator_feed` and `orchestrator_chat` are no longer published, and the hub deletes the stale ones on its next publish. `orchestrator_setup` stays, because the phone's Project setup reads it. A new slice `watchman_merge_cards-<wb>`, or the existing feed's merge kind under the setup slice (the spec picks), carries the merge cards to the phone. `watchman_act` stops accepting `orchestrator.undo/confirm/clear/now_refresh` and answers `unsupported`. An older phone build shows an empty Watchman segment and can still merge through the card's CLI path on the Mac. The phone ships with the release, so there is no long overlap.
+- **Hub slices.** `orchestrator_setup` stays, because it feeds Project setup on the phone. `orchestrator_feed` stays too: it carries the merge cards and the per-session log. `orchestrator_chat` is no longer published. An older phone build keeps its Watchman segment with the setup card and the log, the way a `workbench_only` phone already sees it today (D25). `watchman_act` keeps `orchestrator.undo/confirm/clear/now_refresh`, but they refuse with `unsupported` once there is no chat, and an old phone shows its usual failure line.
 - **Mac layout state.** A saved `WorkspacePane.console` or `WorkspaceView.console` decodes to `.board`, so an old window restore never lands on a dead tab.
 - **Deep links.** `AppState.openWatchmanConsole()` is renamed and opens the session's Watchman view. With no session, it opens the Inbox's Watchman entries.
 
 ## Guard tests touched (names are exact; the spec gives each one's fix)
 
-- **AGENT-04** (`docs/inventory/agent-actions.md`): the `orchestrator` narrow-surface row goes. `TestNarrowSurfaces_Pinned` loses one surface and `TestAgent04_WatchmanChatMountsExactlyTheSpecSet` is unchanged. **Removing a surface from a closed set is an inventory change: this ask is the owner's approval.**
-- **AGENT-07**: `TestAgent07_OrchestratorTrustIsSeedOnly` stays (the seed stays). `TestAgent07_OrchestratorConfirmIsPhoneOwnerOnly` goes with the Confirm command, and the inventory notes the removal.
-- **WATCHMAN-04**: the orchestrator amendment (a project's orchestrator acts only on armed sessions) becomes moot for the console. Its goal-chat half stays. `TestWATCHMAN03_OrchestratorAnswerIsNotASource` stays, because `answer_ask` stays in the goal chat.
+- **AGENT-04 / AGENT-07** (`docs/inventory/agent-actions.md`): the console's turn path, the `orchestrator` surface and its tools are deleted. Together with what they guard go `TestAgent04_OrchestratorMountsExactlyTheSpecSet`, `TestAgent04_OrchestratorToolSetIsClosed`, `TestAgent04_OrchestratorMountsNoConnections`, `TestAgent07_Orchestrator*` (trust seed-only, Confirm phone-owner-only, undo/clear need Desktop), `TestOrchestratorChat_*` and `TestActionsContract_OrchestratorNamesItsWrites`. `TestNarrowSurfaces_Pinned` loses its `orchestrator` row, and both inventory entries drop their orchestrator paragraphs. `TestAgent04_WatchmanChatMountsExactlyTheSpecSet` is untouched. The Go package stays, because it also runs the goal chat's turn (`TestBeginOrchestratorTurn_WatchmanGoal`). **Removing a surface from a closed set is an inventory change: this ask is the owner's approval.**
+- **WATCHMAN-0x**: no assertion is weakened. WATCHMAN-01/03/06 guard the twin and the merge, and both stay. The orchestrator paragraph of the WATCHMAN-04 changelog becomes history. `TestWATCHMAN03_OrchestratorAnswerIsNotASource` stays, because `answer_ask` stays in the goal chat.
 - **WATCHMAN-09** `TestHandOver_WithoutReviews` ("every origin, the orchestrator's too"): the orchestrator origin goes and the other origins stay.
 - **BROWSER-04** `TestBROWSER04_WatchmanChatRefusesGrant`, `…RefusesSignin`, `…CheckErrorFailsClosed`: they stay. They guard the shared `answer_ask`.
+- **Desktop and Kit tests of the console views** go with those views: `OrchestratorFeedQueriesTests` (its merge-card cases move to the Inbox card's tests), the `orchestrator-console-*` shots and the phone `WatchmanSegment*` tests. `OrchestratorFeedMergeTests` and `WatchmanFeedFixture` stay for the merge cards on Sessions.
 - **LIVE-01** `LiveSlack01GuardTests.testReaderList`: `OrchestratorFeedQueries.swift` leaves the list.
 - **MCP** `TestMCP_NoWatchmanSettingsWrite`: the `internal/orchestrator/commands.go` allowance goes once `orchestrator.setup` moves under `watchman.settings`.
 
