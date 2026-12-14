@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"watchtower/internal/db"
 )
 
 // Cache folders of a workbench (#2987, spec §3.2): the kinds of
@@ -30,6 +32,17 @@ type CacheKind struct {
 	ByContent   bool
 	// proof is how the prune proves a folder of this name is the kind's.
 	proof cacheProof
+	// files must be regular files and dirs real directories inside a
+	// proofContent folder.
+	files, dirs []string
+	// managed are the folders (relative to the cache folder) whose every
+	// child is the tool's own git clone or mirror of a package — SwiftPM's
+	// checkouts (a clone, with its submodules' gitfiles) and repositories
+	// (bare mirrors). SwiftPM resets them on the next resolve, and an
+	// edited package lives in Packages/ (`swift package edit`), outside the
+	// build folder, so they are build output. A `.git` anywhere else in the
+	// folder keeps it (holdsForeignGit).
+	managed []string
 }
 
 // cacheProof is how a folder of a kind's name is proven to be that kind.
@@ -39,9 +52,12 @@ const (
 	// proofSibling: one of the kind's markers is a regular file in the
 	// folder's parent (package.json beside node_modules).
 	proofSibling cacheProof = iota
-	// proofContent: the folder holds its tool's own files (buildKinds:
+	// proofContent: the folder holds its tool's own files (files, dirs:
 	// .build's workspace-state.json, DerivedData's info.plist and Build).
 	proofContent
+	// proofAdded: the folder is at a path the workbench added (addedKind);
+	// no proof of its own, its path is the declaration.
+	proofAdded
 )
 
 // cacheKinds is the one table of cache kinds, in display order (spec §3.2).
@@ -49,9 +65,9 @@ const (
 // release output, and no marker tells a cache apart; a project adds them
 // by hand.
 var cacheKinds = []CacheKind{
-	{Name: ".build", Label: "Swift package", Markers: []string{"Package.swift"}, proof: proofContent},
-	{Name: "DerivedData", Label: "Xcode build", Markers: []string{"Package.swift", "*.xcodeproj", "project.yml"},
-		ByContent: true, proof: proofContent},
+	{Name: ".build", Label: "Swift package", Markers: []string{"Package.swift"}, proof: proofContent,
+		files: []string{"workspace-state.json"}, managed: []string{"checkouts", "repositories"}},
+	derivedDataKind,
 	{Name: "node_modules", Label: "Node", Markers: []string{"package.json"}},
 	{Name: "target", Label: "Rust or Maven", Markers: []string{"Cargo.toml", "pom.xml"}},
 	{Name: ".next", Label: "Next.js", Markers: []string{"next.config.js", "next.config.mjs", "next.config.ts"}},
@@ -63,14 +79,38 @@ var cacheKinds = []CacheKind{
 
 var gradleMarkers = []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}
 
+// derivedDataKind is Xcode's DerivedData (its info.plist and Build). A
+// folder of another name a build was pointed at (-derivedDataPath .derived,
+// .build-mobile-dd, …) is one by its content (derivedDataByContent, #2402
+// §4), at the worktree's root or one level below (derivedDataDepth).
+var derivedDataKind = CacheKind{Name: "DerivedData", Label: "Xcode build",
+	Markers: []string{"Package.swift", "*.xcodeproj", "project.yml"}, ByContent: true, proof: proofContent,
+	files: []string{"info.plist"}, dirs: []string{"Build"},
+	managed: []string{filepath.Join("SourcePackages", "checkouts"), filepath.Join("SourcePackages", "repositories")}}
+
+// addedKind is the kind of a folder found at a path the workbench added
+// (spec §3.2): its trash marker says `kind: added`.
+var addedKind = CacheKind{Name: "added", Label: "Added", proof: proofAdded}
+
 // CacheKinds is the cacheKinds table, in display order; a copy the caller
 // may change.
 func CacheKinds() []CacheKind {
 	out := slices.Clone(cacheKinds)
 	for i := range out {
-		out[i].Markers = slices.Clone(out[i].Markers)
+		k := &out[i]
+		k.Markers, k.files, k.dirs, k.managed = slices.Clone(k.Markers), slices.Clone(k.files),
+			slices.Clone(k.dirs), slices.Clone(k.managed)
 	}
 	return out
+}
+
+// guardsProtected: a folder of this kind is no cache while a protected
+// name (protectedName) is inside it — an added folder and the kinds that
+// came with the cache set (target, .next, .venv, …). The silent built-ins
+// W9 skips (.build, node_modules, DerivedData) keep their behaviour from
+// before the set (controller ruling 1): no walk for them.
+func (k CacheKind) guardsProtected() bool {
+	return k.proof == proofAdded || !regenerableCaches[k.Name] && k.Name != derivedDataKind.Name
 }
 
 // cacheKindNamed is the kind called name.
@@ -121,28 +161,69 @@ func SameCacheFolderPath(a, b string) bool {
 // walks (derivedDataByContent), not here. Any lookup that fails is "not
 // proven".
 func cacheKindProven(dir, name string) (CacheKind, bool) {
-	k, ok := cacheKindNamed(name)
-	if !ok {
+	if _, known := cacheKindNamed(name); !known {
 		return CacheKind{}, false
 	}
 	folder := filepath.Join(dir, name)
-	if fi, err := os.Lstat(folder); err != nil || !fi.IsDir() || hasGitEntry(folder) {
+	if fi, err := os.Lstat(folder); err != nil || !fi.IsDir() {
 		return CacheKind{}, false
 	}
-	switch k.proof {
-	case proofContent:
-		if _, ok, _ := buildDirKind(folder, name, false); ok {
-			return k, true
-		}
-	case proofSibling:
-		for _, m := range k.Markers {
-			if fi, err := os.Lstat(filepath.Join(dir, m)); err == nil && fi.Mode().IsRegular() {
-				return k, true
+	k, ok, _ := buildDirKind(CacheSet{}, folder, name, false)
+	return k, ok
+}
+
+// CacheSet is the cache folders of a workbench, resolved (spec §3.2): every
+// kind of cacheKinds and the silent built-ins, less the kinds switched off,
+// plus the paths added. The zero value is the default set: every kind on,
+// nothing added — a workbench with no settings row.
+type CacheSet struct {
+	off   map[string]bool // kind names switched off
+	added []string        // cleaned paths from the worktree root, with `/`
+}
+
+// cacheSetOf is the cache set of one workbench's settings, or of several
+// under the union rule (D12): a kind is off only when every one switched it
+// off; a path is added when any one lists it. An off row of a name that is
+// no kind, and an added row CleanCacheFolderPath refuses (written before a
+// rule tightened), count for nothing — the latter fails closed: the folder
+// is work, not a cache.
+func cacheSetOf(settings ...db.WorktreeCleanupSettings) CacheSet {
+	var cs CacheSet
+	offCount := map[string]int{}
+	for _, s := range settings {
+		seen := map[string]bool{}
+		for _, r := range s.Rows {
+			switch r.State {
+			case db.CacheFolderOff:
+				if _, ok := cacheKindNamed(r.Path); ok && !seen[r.Path] {
+					seen[r.Path] = true
+					offCount[r.Path]++
+				}
+			case db.CacheFolderAdded:
+				if p, refusal := CleanCacheFolderPath(r.Path); refusal == nil && !slices.Contains(cs.added, p) {
+					cs.added = append(cs.added, p)
+				}
 			}
 		}
 	}
-	return CacheKind{}, false
+	for name, n := range offCount {
+		if n == len(settings) {
+			if cs.off == nil {
+				cs.off = map[string]bool{}
+			}
+			cs.off[name] = true
+		}
+	}
+	slices.Sort(cs.added)
+	return cs
 }
+
+// kindOn: the kind called name is not switched off.
+func (cs CacheSet) kindOn(name string) bool { return !cs.off[name] }
+
+// isAdded: rel (from the worktree root, with `/`) is an added path, matched
+// exactly.
+func (cs CacheSet) isAdded(rel string) bool { return slices.Contains(cs.added, rel) }
 
 // Refusal codes of an added cache folder (spec §8.1).
 const (
@@ -155,6 +236,7 @@ const (
 	RefusalNotIgnored      = "not_ignored"
 	RefusalNoRepository    = "no_repository"
 	RefusalCheckFailed     = "check_failed"
+	RefusalTrashName       = "trash_name"
 )
 
 // Refusal texts (spec §8.1, §4.4). A placeholder is written bare, without
@@ -170,6 +252,7 @@ const (
 	textNoRepository    = "None of this workbench's folders is a git repository, so nothing can be a cache."
 	textCheckFailed     = "git could not be asked whether %s is ignored: %v. Nothing was saved."
 	textOwnerRowRemove  = "%s was added by the owner; only the owner removes it, in Project setup"
+	textTrashName       = "%s cannot be a cache folder: its name has “*” or “" + trashInfix + "” in it."
 
 	// DetectedRemoveRefusal is the agent's refusal to remove a detected
 	// kind (spec §4.4).
@@ -205,7 +288,8 @@ func protectedName(name string) bool {
 // CleanCacheFolderPath is raw as an added cache folder: a path from the
 // worktree root, cleaned, with `/` (`./.cache/` is `.cache`), or the
 // refusal of an empty, absolute or outside path, a protected element
-// (named in the text) or a detected kind's name. It reads no file.
+// (named in the text), a detected kind's name, or a last element the prune
+// could not move aside and find again (trashableName). It reads no file.
 func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 	raw = strings.TrimSpace(raw)
 	switch {
@@ -227,6 +311,9 @@ func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 	}
 	if IsCacheKind(p) {
 		return "", refuse(RefusalAlreadyDetected, fmt.Sprintf(textAlreadyDetected, p))
+	}
+	if !trashableName(path.Base(p)) {
+		return "", refuse(RefusalTrashName, fmt.Sprintf(textTrashName, p))
 	}
 	return p, nil
 }
@@ -318,6 +405,10 @@ func inGitRepository(folder string) (bool, error) {
 	}
 }
 
+// dirMarker: the marker is a directory (Xcode's *.xcodeproj), detected by
+// the files git tracks under it; every other marker is a file.
+func dirMarker(m string) bool { return strings.HasSuffix(m, ".xcodeproj") }
+
 // DetectedKind is a cache kind found in a folder, and the first of its
 // markers git tracks there.
 type DetectedKind struct {
@@ -331,13 +422,13 @@ type DetectedKind struct {
 // detects nothing. A folder that is not a git repository detects nothing.
 // The screen shows it; the engine never reads it.
 func DetectCacheKinds(ctx context.Context, git GitRunner, folder string) ([]DetectedKind, error) {
-	bin, ok := git.GitBinary()
-	if !ok {
-		return nil, ErrNoGit
-	}
 	in, err := inGitRepository(folder)
 	if err != nil || !in {
 		return nil, err
+	}
+	bin, ok := git.GitBinary()
+	if !ok {
+		return nil, ErrNoGit
 	}
 	g := gitCmd{run: git, bin: bin}
 	tracked := map[string]bool{}
@@ -346,7 +437,11 @@ func DetectCacheKinds(ctx context.Context, git GitRunner, folder string) ([]Dete
 		for _, m := range k.Markers {
 			has, seen := tracked[m]
 			if !seen {
-				list, err := g.output(ctx, folder, "ls-files", "-z", "--", ":(glob)**/"+m, ":(glob)**/"+m+"/**")
+				specs := []string{":(glob)**/" + m}
+				if dirMarker(m) {
+					specs = append(specs, ":(glob)**/"+m+"/**")
+				}
+				list, err := g.output(ctx, folder, append([]string{"ls-files", "-z", "--"}, specs...)...)
 				if err != nil {
 					return nil, fmt.Errorf("detect cache folders in %s: %w", folder, err)
 				}
