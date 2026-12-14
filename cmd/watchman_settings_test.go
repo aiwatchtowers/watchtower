@@ -51,8 +51,8 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	wb := strconv.FormatInt(agentsFixture(t), 10)
 	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"armed", "auto_merge", "last_saved", "learning_line", "pre_fill", "review_pre_fill", "reviews", "sources", "workbench_id"}, jsonKeys(t, out))
-	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all",
+	assert.Equal(t, []string{"armed", "auto_merge", "checkin_every", "last_saved", "learning_line", "pre_fill", "review_pre_fill", "reviews", "sources", "workbench_id"}, jsonKeys(t, out))
+	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","checkin_every":"2h",
 		"sources":{"auto_merge":"default","review_design":"default","review_spec":"default","review_plan":"default","checkin_every":"default"},
 		"last_saved":{"auto_merge":"","review_design":"","review_spec":"","review_plan":""},
 		"armed":false,"learning_line":"Not learning on this project yet","pre_fill":{"auto_merge":"umbrella",
@@ -66,6 +66,7 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	require.NoError(t, err, out)
 	var got struct {
 		AutoMerge     string            `json:"auto_merge"`
+		CheckinEvery  string            `json:"checkin_every"`
 		Sources       map[string]string `json:"sources"`
 		LastSaved     map[string]string `json:"last_saved"`
 		Reviews       map[string]string `json:"reviews"`
@@ -73,6 +74,7 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Equal(t, "off", got.AutoMerge)
+	assert.Equal(t, "2h", got.CheckinEvery)
 	assert.Equal(t, map[string]string{"auto_merge": "project", "review_design": "default", "review_spec": "default", "review_plan": "project", "checkin_every": "default"}, got.Sources)
 	assert.Equal(t, map[string]string{"auto_merge": "off", "review_design": "", "review_spec": "", "review_plan": "me"}, got.LastSaved)
 	assert.Equal(t, map[string]string{"design": "watchman", "spec": "watchman", "plan": "me"}, got.Reviews)
@@ -109,6 +111,24 @@ func TestWatchmanSettingsSet_SavesAndPrintsPrevious(t *testing.T) {
 	assert.Equal(t, "Watchman settings of workbench "+wb+" saved.\ngoal was \"Ship billing\"\n", out)
 	_, goal = storedSetup(t, d, id)
 	assert.Empty(t, goal)
+}
+
+func TestWatchmanSettingsSet_CheckinEvery(t *testing.T) {
+	id := agentsFixture(t)
+	wb := strconv.FormatInt(id, 10)
+	_, err := settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "checkin_every", "--value", "1h")
+	require.NoError(t, err)
+	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
+	require.NoError(t, err, out)
+	var got struct {
+		CheckinEvery string            `json:"checkin_every"`
+		Sources      map[string]string `json:"sources"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, "1h", got.CheckinEvery)
+	assert.Equal(t, "project", got.Sources["checkin_every"])
+	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "checkin_every", "--value", "5h")
+	require.Error(t, err)
 }
 
 func TestWatchmanSettingsSet_RefusesBadInput(t *testing.T) {
