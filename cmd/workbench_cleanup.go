@@ -288,6 +288,10 @@ func checkCleanupFlags(f cleanupFlags, sessionGiven bool) error {
 		return usageError("--session and --workbench take a positive id")
 	case len(f.items) > 0 && !f.apply:
 		return usageError("--item names what to apply: it needs --apply")
+	case f.automatic && f.apply && len(f.items) == 0:
+		// An unnamed apply also prunes builds and the coach's scratch
+		// folders: more than a placed session's own worktree and branch.
+		return usageError("--automatic --apply applies only named items: pass --item")
 	case f.sweep:
 		return checkSweepFlags(f, sessionGiven)
 	}

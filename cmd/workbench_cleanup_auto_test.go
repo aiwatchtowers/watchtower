@@ -76,6 +76,12 @@ func TestProj18_CleanupAutomaticFlag(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--automatic") {
 		t.Fatalf("a sweep with --automatic: err %v, want a usage error naming the flag", err)
 	}
+	// An unnamed apply also prunes builds and the coach's scratch folders:
+	// more than the placed session's own worktree and branch.
+	_, err = cleanupRequest(cleanupFlags{session: 5, workbench: 2, apply: true, automatic: true}, true, noEnv)
+	if err == nil || !strings.Contains(err.Error(), "--automatic") {
+		t.Fatalf("--automatic --apply without --item: err %v, want a usage error naming the flag", err)
+	}
 	if workbenchCleanupCmd.Flags().Lookup("automatic") == nil {
 		t.Fatal("workbench cleanup has no --automatic flag")
 	}

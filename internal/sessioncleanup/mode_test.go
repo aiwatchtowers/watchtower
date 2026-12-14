@@ -794,9 +794,7 @@ func TestProj18_PlacedExitCleanupFollowsTheMode(t *testing.T) {
 				t.Fatalf("worktree item %+v", it)
 			}
 			// Its worktree stays, so the branch is kept as checked out there.
-			if it := findItem(t, p, "branch:wt/p"); it.Action != ActionKeep {
-				t.Fatalf("branch item %+v", it)
-			}
+			wantItem(t, p, "branch:wt/p", ActionKeep, ReasonCheckedOut)
 
 			res := f.apply(Request{Automatic: true}, []string{"worktree:" + root, "branch:wt/p"}, nil)
 			if !f.listsWorktree(root) || !f.branchExists("wt/p") {
@@ -844,20 +842,30 @@ func TestProj18_PlacedExitApplyRereadsTheMode(t *testing.T) {
 	}
 }
 
-// TestProj18_PlacedExitApplyFailsClosedOnUnreadableSettings (F7): settings
-// that cannot be read in the apply run fail it before any removal.
-func TestProj18_PlacedExitApplyFailsClosedOnUnreadableSettings(t *testing.T) {
+// TestProj18_PlacedApplyFailsClosedOnUnreadableSettings (F7, pin): a
+// session apply reads the workbench's settings in its evaluation whether
+// or not it is automatic, so settings that cannot be read fail the apply
+// run before any removal. This pins the session path's existing
+// fail-closed read, which the automatic exit cleanup relies on; the
+// automatic-only halt (a prune's re-check, haltOnLiveUnreadable) needs an
+// unnamed apply, which --automatic refuses.
+func TestProj18_PlacedApplyFailsClosedOnUnreadableSettings(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	root := f.placedSession()
-	f.store.cleanupErr = errors.New("database is locked")
+	for _, automatic := range []bool{true, false} {
+		t.Run(fmt.Sprintf("automatic=%v", automatic), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			root := f.placedSession()
+			f.store.cleanupErr = errors.New("database is locked")
 
-	_, err := Apply(context.Background(), f.deps(),
-		Request{SessionID: testSession, Automatic: true}, []string{"worktree:" + root, "branch:wt/p"})
-	if !errors.Is(err, errSettingsUnreadable) {
-		t.Fatalf("err = %v, want the settings read error", err)
-	}
-	if !f.listsWorktree(root) || !f.branchExists("wt/p") {
-		t.Fatal("removed with the settings unreadable")
+			_, err := Apply(context.Background(), f.deps(),
+				Request{SessionID: testSession, Automatic: automatic}, []string{"worktree:" + root, "branch:wt/p"})
+			if !errors.Is(err, errSettingsUnreadable) {
+				t.Fatalf("err = %v, want the settings read error", err)
+			}
+			if !f.listsWorktree(root) || !f.branchExists("wt/p") {
+				t.Fatal("removed with the settings unreadable")
+			}
+		})
 	}
 }

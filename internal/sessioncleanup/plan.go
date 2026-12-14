@@ -1109,8 +1109,9 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 	}
 	if it.Action == ActionRemove && b.req.automatic() {
 		if mode, _ := b.settingsOf(w); mode != db.CleanupRemoveMerged {
-			// The workbench keeps its worktrees (caches_only; leave never
-			// gets here but by a change mid-pass): its caches still go.
+			// The workbench keeps its worktrees: under caches_only its
+			// caches may still go; under leave (an automatic session plan
+			// or apply, or a switch mid-pass) nothing does.
 			it.Action, it.Reason, it.Detail = ActionKeep, ReasonCleanupSetting, string(mode)
 		}
 	}
