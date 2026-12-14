@@ -584,3 +584,33 @@ func TestOrchestratorRetention_DeletedLeafMovesToTheNewestSurvivor(t *testing.T)
 		assert.Equal(t, activeIDs(t, d, conv), replayIDs(t, d, conv))
 	})
 }
+
+// TestChatLeafUnderTx_RootPickedBeforeAnUnlinkedTail: a console whose leaf is
+// gone, with a root the sweep kept (at its tail_floor) and an older binary's
+// unlinked tail above it. The compose read the tail alone (no base). Picking
+// the kept root meanwhile puts it before the tail: the tail rows are still on
+// the path, but the prompt never read the root, so the start refuses.
+func TestChatLeafUnderTx_RootPickedBeforeAnUnlinkedTail(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, OrchestratorContextType, "7")
+	kept := unlinkedMessage(t, d, conv, "assistant", "kept root")
+	_, err := d.Exec(`UPDATE chat_conversations SET tail_floor = ?, active_leaf_message_id = 99999 WHERE id = ?`, kept, conv)
+	require.NoError(t, err)
+	first := unlinkedMessage(t, d, conv, "user", "tail question")
+	last := unlinkedMessage(t, d, conv, "assistant", "tail answer")
+	p, err := ChatPathTx(ctx, d, conv, 0)
+	require.NoError(t, err)
+	anchor := p.Anchor()
+	require.Equal(t, ChatAnchor{Row: last, First: first}, anchor)
+	under := func() bool {
+		t.Helper()
+		ok, err := ChatLeafUnderTx(ctx, d, conv, anchor)
+		require.NoError(t, err)
+		return ok
+	}
+	assert.True(t, under(), "the chat reads as the compose read it")
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, kept, conv)
+	require.NoError(t, err)
+	assert.False(t, under(), "the kept root picked before the tail: branch_moved")
+}
