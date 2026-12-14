@@ -195,17 +195,25 @@ public struct ChatFeedView: View {
         .accessibilityIdentifier("chat.feed")
     }
 
+    private static let bottomID = "chat-feed-plain-bottom"
+
     private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                ChatFeedColumn(context: context) {
-                    ChatFeedRows(rows: rows, messages: messages, context: context)
+                VStack(spacing: 0) {
+                    ChatFeedColumn(context: context) {
+                        ChatFeedRows(rows: rows, messages: messages, context: context)
+                    }
+                    // Below the column's padding, so the plain feed keeps its old bottom gap (the following feed's
+                    // marker, `ChatFeedColumn.bottomID`, carries its own): scrolling to it lands at the true bottom.
+                    Color.clear.frame(height: 0).id(Self.bottomID)
                 }
             }
-            .defaultScrollAnchor(.bottom)
+            // A focused message (a search hit) is the reader's place: a growth does not pull the feed away from it.
+            .bottomAnchoredScroll(followsGrowth: context.focusMessageID == nil)
             .onChange(of: rows.last?.id) { _, last in
-                guard let last, focusRow(in: rows) == nil else { return }
-                proxy.scrollTo(last, anchor: .bottom)
+                guard last != nil, focusRow(in: rows) == nil else { return }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
             // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom.
             .onChange(of: context.provisional?.turn.clientKey) { _, key in
@@ -230,18 +238,26 @@ public struct ChatFeedView: View {
 /// The feed's column: the rows' spacing and margins, at most `columnMaxWidth` wide and centred.
 struct ChatFeedColumn<Content: View>: View {
     let context: ChatFeedContext
+    /// A marker closing the rows, with the column's bottom margin inside it: scrolling to it lands at the content's
+    /// true bottom.
+    var bottomID: String?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
-            content()
-        }
-        .padding(context.margins ?? EdgeInsets(
+        let margins = context.margins ?? EdgeInsets(
             top: context.compact ? Spacing.regular : Spacing.medium,
             leading: context.compact ? Spacing.cozy : Spacing.large,
             bottom: context.compact ? Spacing.regular : Spacing.medium,
             trailing: context.compact ? Spacing.cozy : Spacing.large
-        ))
+        )
+        LazyVStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
+            content()
+            if let bottomID {
+                Color.clear.frame(height: Spacing.tight + margins.bottom).id(bottomID)
+            }
+        }
+        .padding(EdgeInsets(top: margins.top, leading: margins.leading, bottom: bottomID == nil ? margins.bottom : 0,
+                            trailing: margins.trailing))
         .frame(maxWidth: context.columnMaxWidth ?? .infinity)
         .frame(maxWidth: .infinity)
     }
@@ -280,18 +296,24 @@ public struct ChatFeedRows: View {
         if let header = context.header {
             header.chatFeedItemFrame()
         }
+        // One view per row: a ForEach element that yields a varying number of views makes the lazy stack build and
+        // measure rows off screen on every scroll step (about 30% of the feed's scroll cost).
         ForEach(rows) { row in
-            if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
-                heading.chatFeedItemFrame()
+            VStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
+                if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
+                    heading
+                }
+                rowView(row)
+                if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
+                   let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
+                    ApproveAllRow(turnID: turn, approveAll: approveAll)
+                }
+                if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
+                    accessory
+                }
             }
-            rowView(row).id(row.id).chatFeedItemFrame()
-            if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
-               let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
-                ApproveAllRow(turnID: turn, approveAll: approveAll).chatFeedItemFrame()
-            }
-            if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
-                accessory.chatFeedItemFrame()
-            }
+            .id(row.id)
+            .chatFeedItemFrame()
         }
         if let provisional = context.provisional {
             ChatProvisionalBubble(provisional: provisional,

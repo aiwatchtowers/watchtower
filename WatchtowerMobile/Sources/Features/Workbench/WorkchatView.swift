@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
@@ -308,7 +309,7 @@ struct WorkchatView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
         }
-        .defaultScrollAnchor(.bottom)
+        .bottomAnchoredScroll()
         // Without entries, the newest own row on screen is the newest bubble.
         .onChange(of: feedShape(model, lines: lines), initial: true) { _, shape in
             chat.feedChanged(entriesEmpty: shape.entriesEmpty, newestLocalRow: shape.newestLocalRow)
