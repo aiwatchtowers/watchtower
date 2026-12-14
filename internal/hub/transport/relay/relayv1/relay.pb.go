@@ -32,6 +32,9 @@ const (
 	ControlKind_CONTROL_KIND_SESSION_EXPIRED     ControlKind = 5
 	// To a hub: a phone put it into a slot (detail: the phone's device id). Best effort, not retried.
 	ControlKind_CONTROL_KIND_SLOT_ADDED ControlKind = 6
+	// To a hub: the last final APNs outcome of a phone's alert pushes changed (detail: the phone's
+	// device id); re-read get_account_state. Best effort.
+	ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED ControlKind = 7
 )
 
 // Enum value maps for ControlKind.
@@ -44,6 +47,7 @@ var (
 		4: "CONTROL_KIND_PAIRING_OPENED",
 		5: "CONTROL_KIND_SESSION_EXPIRED",
 		6: "CONTROL_KIND_SLOT_ADDED",
+		7: "CONTROL_KIND_PUSH_HEALTH_CHANGED",
 	}
 	ControlKind_value = map[string]int32{
 		"CONTROL_KIND_UNSPECIFIED":         0,
@@ -53,6 +57,7 @@ var (
 		"CONTROL_KIND_PAIRING_OPENED":      4,
 		"CONTROL_KIND_SESSION_EXPIRED":     5,
 		"CONTROL_KIND_SLOT_ADDED":          6,
+		"CONTROL_KIND_PUSH_HEALTH_CHANGED": 7,
 	}
 )
 
@@ -3849,7 +3854,14 @@ type SlotHolder struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PhoneDeviceId string                 `protobuf:"bytes,1,opt,name=phone_device_id,json=phoneDeviceId,proto3" json:"phone_device_id,omitempty"`
 	// The phone's account is active or in grace: the Mac may write for it.
-	Paying        bool `protobuf:"varint,2,opt,name=paying,proto3" json:"paying,omitempty"`
+	Paying bool `protobuf:"varint,2,opt,name=paying,proto3" json:"paying,omitempty"`
+	// The last final APNs outcome of an alert push to the phone: "" when APNs accepted it (or none is
+	// known), otherwise APNs' reason (at most 64 characters), or "status_<code>" when its answer had
+	// none.
+	PushFailure string `protobuf:"bytes,3,opt,name=push_failure,json=pushFailure,proto3" json:"push_failure,omitempty"`
+	// Since when: the time APNs first gave the current push_failure (repeats of it keep it), Unix ms;
+	// 0 when none is known.
+	PushFailureAt int64 `protobuf:"varint,4,opt,name=push_failure_at,json=pushFailureAt,proto3" json:"push_failure_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3896,6 +3908,20 @@ func (x *SlotHolder) GetPaying() bool {
 		return x.Paying
 	}
 	return false
+}
+
+func (x *SlotHolder) GetPushFailure() string {
+	if x != nil {
+		return x.PushFailure
+	}
+	return ""
+}
+
+func (x *SlotHolder) GetPushFailureAt() int64 {
+	if x != nil {
+		return x.PushFailureAt
+	}
+	return 0
 }
 
 var File_relay_v1_relay_proto protoreflect.FileDescriptor
@@ -4125,11 +4151,13 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\ventitlement\x18\x01 \x01(\v2\x1a.relay.v1.EntitlementStateR\ventitlement\x12\x14\n" +
 	"\x05moved\x18\x02 \x01(\bR\x05moved\x12$\n" +
 	"\x0emac_device_ids\x18\x03 \x03(\tR\fmacDeviceIds\x12,\n" +
-	"\x06phones\x18\x04 \x03(\v2\x14.relay.v1.SlotHolderR\x06phones\"L\n" +
+	"\x06phones\x18\x04 \x03(\v2\x14.relay.v1.SlotHolderR\x06phones\"\x97\x01\n" +
 	"\n" +
 	"SlotHolder\x12&\n" +
 	"\x0fphone_device_id\x18\x01 \x01(\tR\rphoneDeviceId\x12\x16\n" +
-	"\x06paying\x18\x02 \x01(\bR\x06paying*\xf5\x01\n" +
+	"\x06paying\x18\x02 \x01(\bR\x06paying\x12!\n" +
+	"\fpush_failure\x18\x03 \x01(\tR\vpushFailure\x12&\n" +
+	"\x0fpush_failure_at\x18\x04 \x01(\x03R\rpushFailureAt*\x9b\x02\n" +
 	"\vControlKind\x12\x1c\n" +
 	"\x18CONTROL_KIND_UNSPECIFIED\x10\x00\x12$\n" +
 	" CONTROL_KIND_ENTITLEMENT_EXPIRED\x10\x01\x12#\n" +
@@ -4137,7 +4165,8 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\x19CONTROL_KIND_SLOT_REMOVED\x10\x03\x12\x1f\n" +
 	"\x1bCONTROL_KIND_PAIRING_OPENED\x10\x04\x12 \n" +
 	"\x1cCONTROL_KIND_SESSION_EXPIRED\x10\x05\x12\x1b\n" +
-	"\x17CONTROL_KIND_SLOT_ADDED\x10\x06*\xf8\x05\n" +
+	"\x17CONTROL_KIND_SLOT_ADDED\x10\x06\x12$\n" +
+	" CONTROL_KIND_PUSH_HEALTH_CHANGED\x10\a*\xf8\x05\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eERROR_CODE_UNSUPPORTED_VERSION\x10\x01\x12\x1e\n" +

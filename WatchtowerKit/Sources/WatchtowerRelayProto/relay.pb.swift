@@ -36,6 +36,10 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
 
   /// To a hub: a phone put it into a slot (detail: the phone's device id). Best effort, not retried.
   case slotAdded // = 6
+
+  /// To a hub: the last final APNs outcome of a phone's alert pushes changed (detail: the phone's
+  /// device id); re-read get_account_state. Best effort.
+  case pushHealthChanged // = 7
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -51,6 +55,7 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
     case 4: self = .pairingOpened
     case 5: self = .sessionExpired
     case 6: self = .slotAdded
+    case 7: self = .pushHealthChanged
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -64,6 +69,7 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
     case .pairingOpened: return 4
     case .sessionExpired: return 5
     case .slotAdded: return 6
+    case .pushHealthChanged: return 7
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -77,6 +83,7 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
     .pairingOpened,
     .sessionExpired,
     .slotAdded,
+    .pushHealthChanged,
   ]
 
 }
@@ -1671,6 +1678,15 @@ public nonisolated struct Relay_V1_SlotHolder: Sendable {
   /// The phone's account is active or in grace: the Mac may write for it.
   public var paying: Bool = false
 
+  /// The last final APNs outcome of an alert push to the phone: "" when APNs accepted it (or none is
+  /// known), otherwise APNs' reason (at most 64 characters), or "status_<code>" when its answer had
+  /// none.
+  public var pushFailure: String = String()
+
+  /// Since when: the time APNs first gave the current push_failure (repeats of it keep it), Unix ms;
+  /// 0 when none is known.
+  public var pushFailureAt: Int64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1681,7 +1697,7 @@ public nonisolated struct Relay_V1_SlotHolder: Sendable {
 fileprivate nonisolated let _protobuf_package = "relay.v1"
 
 nonisolated extension Relay_V1_ControlKind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CONTROL_KIND_UNSPECIFIED\0\u{1}CONTROL_KIND_ENTITLEMENT_EXPIRED\0\u{1}CONTROL_KIND_SUBSCRIPTION_MOVED\0\u{1}CONTROL_KIND_SLOT_REMOVED\0\u{1}CONTROL_KIND_PAIRING_OPENED\0\u{1}CONTROL_KIND_SESSION_EXPIRED\0\u{1}CONTROL_KIND_SLOT_ADDED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CONTROL_KIND_UNSPECIFIED\0\u{1}CONTROL_KIND_ENTITLEMENT_EXPIRED\0\u{1}CONTROL_KIND_SUBSCRIPTION_MOVED\0\u{1}CONTROL_KIND_SLOT_REMOVED\0\u{1}CONTROL_KIND_PAIRING_OPENED\0\u{1}CONTROL_KIND_SESSION_EXPIRED\0\u{1}CONTROL_KIND_SLOT_ADDED\0\u{1}CONTROL_KIND_PUSH_HEALTH_CHANGED\0")
 }
 
 nonisolated extension Relay_V1_ErrorCode: SwiftProtobuf._ProtoNameProviding {
@@ -4267,7 +4283,7 @@ nonisolated extension Relay_V1_AccountState: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SlotHolder"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}phone_device_id\0\u{1}paying\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}phone_device_id\0\u{1}paying\0\u{3}push_failure\0\u{3}push_failure_at\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4277,6 +4293,8 @@ nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf.
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.phoneDeviceID) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.paying) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.pushFailure) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.pushFailureAt) }()
       default: break
       }
     }
@@ -4289,12 +4307,20 @@ nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf.
     if self.paying != false {
       try visitor.visitSingularBoolField(value: self.paying, fieldNumber: 2)
     }
+    if !self.pushFailure.isEmpty {
+      try visitor.visitSingularStringField(value: self.pushFailure, fieldNumber: 3)
+    }
+    if self.pushFailureAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.pushFailureAt, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Relay_V1_SlotHolder, rhs: Relay_V1_SlotHolder) -> Bool {
     if lhs.phoneDeviceID != rhs.phoneDeviceID {return false}
     if lhs.paying != rhs.paying {return false}
+    if lhs.pushFailure != rhs.pushFailure {return false}
+    if lhs.pushFailureAt != rhs.pushFailureAt {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
