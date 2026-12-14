@@ -79,6 +79,15 @@ type ChatSetModelRequest struct {
 	Model          string `json:"model,omitempty"`
 }
 
+// ChatSelectBranchRequest is chat.select_branch: a Watchman goal chat shows
+// message MessageID's branch, its leaf moved to the newest leaf under it
+// (#3014 D5b). Any other chat is refused not_found.
+type ChatSelectBranchRequest struct {
+	WriteParams
+	ConversationID int64 `json:"conversation_id"`
+	MessageID      int64 `json:"message_id"`
+}
+
 // ChatContextRequest is chat.context: a new automation's draft chat becomes
 // the saved automation's chat. A conversation the target context already
 // has wins when it holds messages (Changed false).

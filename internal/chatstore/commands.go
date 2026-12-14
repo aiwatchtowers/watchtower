@@ -128,6 +128,7 @@ func RegisterCommands(r *tower.Registry) {
 	register(r, "chat.set_title", tConversations, chatSetTitle)
 	register(r, "chat.delete", []string{"chat_conversations", "chat_messages", "chat_attachments"}, chatDelete)
 	register(r, "chat.set_model", tConversations, chatSetModel)
+	register(r, "chat.select_branch", tConversations, chatSelectBranch)
 	register(r, "chat.context", tConversations, chatContext)
 	register(r, "chat.reviewer_thread", []string{"chat_conversations", "review_reviewer_threads"}, chatReviewerThread)
 	register(r, "chat.code_question.delete_empty", tConversations, chatDeleteEmptyCodeQuestions)
@@ -367,6 +368,18 @@ func chatSetModel(ctx context.Context, c *tower.Ctx, q api.ChatSetModelRequest) 
 		}
 		return api.ChatDone{}, requireConversation(tx.Exec(`UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?`,
 			q.Provider, nullString(q.Model), q.ConversationID))
+	})
+}
+
+// chatSelectBranch is the Mac's branch switch of a Watchman goal chat
+// (SelectEmbeddedBranch); a main chat is refused not_permitted, as
+// chat.set_model refuses it, any other chat or message not_found.
+func chatSelectBranch(ctx context.Context, c *tower.Ctx, q api.ChatSelectBranchRequest) (api.ChatDone, error) {
+	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
+		if err := refuseMainChatTx(tx, q.ConversationID); err != nil {
+			return api.ChatDone{}, err
+		}
+		return api.ChatDone{}, selectEmbeddedBranchTx(ctx, tx, q.ConversationID, q.MessageID)
 	})
 }
 

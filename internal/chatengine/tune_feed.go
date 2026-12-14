@@ -44,7 +44,8 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
 		var meta FeedConversation
 		var ok bool
-		for _, contextType := range chatstore.ComposedContextTypes {
+		var contextType string
+		for _, contextType = range chatstore.ComposedContextTypes {
 			var err error
 			if meta, _, ok, err = chatFeedConversationTx(ctx, tx, conv, contextType, now); err != nil {
 				return err
@@ -56,7 +57,11 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		if !ok {
 			return chatstore.ErrConversationGone
 		}
-		path, more, err := tuneWindowTx(ctx, tx, conv)
+		window := tuneWindowTx
+		if contextType == db.WatchmanGoalContextType {
+			window = goalWindowTx
+		}
+		path, more, err := window(ctx, tx, conv)
 		if err != nil {
 			return err
 		}
@@ -83,7 +88,8 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 }
 
 // tuneWindowTx is a Tune chat's newest PageSize messages, oldest first, and
-// whether older ones exist: a Tune chat is linear (each composed turn
+// whether older ones exist (a Watchman goal chat reads goalWindowTx): an
+// Inbox Tune chat is linear (each composed turn
 // appends its rows, no branches), so only the newest PageSize+1 ids are
 // read, never the whole tree.
 func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
@@ -110,6 +116,99 @@ func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool
 	}
 	slices.Reverse(b.nodes)
 	return b, more, nil
+}
+
+// goalWindowTx is a Watchman goal chat's window (#3014 D6b): the newest
+// PageSize messages of its effective path (db.ChatPathTx: the active branch,
+// plus the unlinked tail an older binary appended), oldest first, each with
+// its siblings — the children of its parent, a root's the chat's other
+// roots. A tail row has none: it reads as chained, not as a branch.
+func goalWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
+	p, err := db.ChatPathTx(ctx, tx, conv, 0)
+	if err != nil {
+		return chatBranch{}, false, err
+	}
+	b := chatBranch{siblings: map[int64]FeedSiblings{}}
+	if p.End == 0 {
+		return b, false, nil
+	}
+	if b.nodes, err = goalPathNodesTx(ctx, tx, conv, p); err != nil {
+		return chatBranch{}, false, err
+	}
+	more := len(b.nodes) > PageSize
+	if more {
+		b.nodes = b.nodes[:PageSize]
+	}
+	slices.Reverse(b.nodes)
+	for _, n := range b.nodes {
+		sibs := []int64{n.id}
+		switch {
+		case n.parent.Valid:
+			sibs, err = goalSiblingsTx(ctx, tx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND parent_id = ? ORDER BY id`, conv, n.parent.Int64)
+		case !p.Unlinked(n.id):
+			var roots []int64
+			roots, err = goalSiblingsTx(ctx, tx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND parent_id IS NULL ORDER BY id`, conv)
+			sibs = slices.DeleteFunc(roots, p.Unlinked)
+		}
+		if err != nil {
+			return chatBranch{}, false, err
+		}
+		if !slices.Contains(sibs, n.id) {
+			sibs = []int64{n.id}
+		}
+		sib := FeedSiblings{Index: slices.Index(sibs, n.id) + 1, Count: len(sibs)}
+		if len(sibs) > 1 {
+			sib.IDs = sibs
+		}
+		b.siblings[n.id] = sib
+	}
+	return b, more, nil
+}
+
+// goalPathNodesTx reads the newest PageSize+1 rows of a Watchman goal
+// chat's effective path p, newest first.
+func goalPathNodesTx(ctx context.Context, tx *sql.Tx, conv int64, p db.ChatPath) ([]chatNode, error) {
+	on, args := p.OnPathSQL()
+	//nolint:gosec // G202: on is OnPathSQL's fixed condition with placeholders
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.parent_id FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id DESC LIMIT ?`, append(append([]any{conv}, args...), PageSize+1)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var nodes []chatNode
+	for rows.Next() {
+		var n chatNode
+		if err := rows.Scan(&n.id, &n.parent); err != nil {
+			return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+		}
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+	}
+	return nodes, nil
+}
+
+// goalSiblingsTx reads the ids query answers.
+func goalSiblingsTx(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+	}
+	return out, nil
 }
 
 // rememberOutcomesTx is each owner message's recorded remember outcome
