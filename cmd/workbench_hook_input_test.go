@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
 )
 
 // The private input structs the Claude hooks decoded before hookEvent,
@@ -81,7 +82,7 @@ func claudeHookInputs(t *testing.T) map[string][]byte {
 func TestParseHookEvent_ClaudeFixturesUnchanged(t *testing.T) {
 	for name, raw := range claudeHookInputs(t) {
 		t.Run(name, func(t *testing.T) {
-			ev, err := parseHookEvent(agentkind.Claude, raw)
+			ev, err := parseHookEvent(hookModule(t, "claude"), raw)
 			require.NoError(t, err)
 			require.NotEmpty(t, ev.SessionID, "every fixture names its session")
 			assertSameAsSessionState(t, raw, ev)
@@ -135,7 +136,7 @@ func assertSameAsSmallInputs(t *testing.T, raw []byte, ev hookEvent) {
 func TestParseHookEvent_ClaudeFixtureValues(t *testing.T) {
 	inputs := claudeHookInputs(t)
 
-	stop, err := parseHookEvent(agentkind.Claude, inputs[filepath.Join("testdata", "stop_background_tasks.json")])
+	stop, err := parseHookEvent(hookModule(t, "claude"), inputs[filepath.Join("testdata", "stop_background_tasks.json")])
 	require.NoError(t, err)
 	assert.Equal(t, "Stop", stop.Event)
 	assert.True(t, stop.BackgroundTasks.Present)
@@ -143,18 +144,18 @@ func TestParseHookEvent_ClaudeFixtureValues(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, int64(2), n)
 
-	failure, err := parseHookEvent(agentkind.Claude, inputs[filepath.Join("testdata", "stopfailure_rate_limit.json")])
+	failure, err := parseHookEvent(hookModule(t, "claude"), inputs[filepath.Join("testdata", "stopfailure_rate_limit.json")])
 	require.NoError(t, err)
 	assert.Equal(t, "StopFailure", failure.Event)
 	require.NotNil(t, agentFailure(failure))
 	assert.Equal(t, "rate_limit", agentFailure(failure).Error)
 
-	note, err := parseHookEvent(agentkind.Claude, inputs["notification"])
+	note, err := parseHookEvent(hookModule(t, "claude"), inputs["notification"])
 	require.NoError(t, err)
 	assert.Equal(t, "permission_prompt", note.NotificationType)
 	assert.Equal(t, "/tmp/x.jsonl", note.TranscriptPath)
 
-	start, err := parseHookEvent(agentkind.Claude, inputs["session start"])
+	start, err := parseHookEvent(hookModule(t, "claude"), inputs["session start"])
 	require.NoError(t, err)
 	assert.Equal(t, hookEvent{Event: "SessionStart", SessionID: briefClearedID, Source: "clear", TranscriptPath: "/tmp/x.jsonl",
 		Cwd: "/tmp/acme"}, start)
@@ -228,7 +229,7 @@ func TestParseHookEvent_CodexFixtures(t *testing.T) {
 	for name, want := range codexFixtureWants {
 		t.Run(name, func(t *testing.T) {
 			raw := codexHookFixture(t, name)
-			ev, err := parseHookEvent(agentkind.Codex, raw)
+			ev, err := parseHookEvent(hookModule(t, "codex"), raw)
 			require.NoError(t, err)
 			// tool_input is kept verbatim (the fixture's own indentation):
 			// checked as JSON against the fixture, then left out of the
@@ -254,14 +255,14 @@ func TestParseHookEvent_CodexDropsClaudeOnlyFields(t *testing.T) {
 			` "notification_type": "permission_prompt", "error": "rate_limit",`, 1)
 	require.Contains(t, raw, "background_tasks")
 
-	ev, err := parseHookEvent(agentkind.Codex, []byte(raw))
+	ev, err := parseHookEvent(hookModule(t, "codex"), []byte(raw))
 
 	require.NoError(t, err)
 	assert.Equal(t, codexFixtureWants["stop"], ev)
 	_, ok := backgroundAgents(ev.BackgroundTasks, nil, "", nil)
 	assert.False(t, ok, "no count from a codex payload")
 
-	claude, err := parseHookEvent(agentkind.Claude, []byte(raw))
+	claude, err := parseHookEvent(hookModule(t, "claude"), []byte(raw))
 	require.NoError(t, err)
 	assert.True(t, claude.BackgroundTasks.Present, "the same bytes as Claude Code's keep it")
 	assert.Equal(t, "permission_prompt", claude.NotificationType)
@@ -270,11 +271,11 @@ func TestParseHookEvent_CodexDropsClaudeOnlyFields(t *testing.T) {
 func TestParseHookEvent_EmptyStdinIsCleanExit(t *testing.T) {
 	for _, agent := range []agentkind.Kind{agentkind.Claude, agentkind.Codex} {
 		for _, raw := range []string{"", " \n\t"} {
-			ev, err := parseHookEvent(agent, []byte(raw))
+			ev, err := parseHookEvent(hookModule(t, string(agent)), []byte(raw))
 			assert.ErrorIs(t, err, io.EOF, "%s %q", agent, raw)
 			assert.Equal(t, hookEvent{}, ev)
 		}
-		ev, err := readHookEvent(context.Background(), strings.NewReader(""), hookStdinLimit, agent)
+		ev, err := readHookEvent(context.Background(), strings.NewReader(""), hookStdinLimit, hookModule(t, string(agent)))
 		assert.ErrorIs(t, err, io.EOF, "a closed stdin reads as a manual run")
 		assert.Equal(t, hookEvent{}, ev)
 	}
@@ -283,7 +284,7 @@ func TestParseHookEvent_EmptyStdinIsCleanExit(t *testing.T) {
 func TestParseHookEvent_NonJSONIsNoop(t *testing.T) {
 	for _, raw := range []string{"not json", `{"session_id":`, `[1,2]`, `"Stop"`, `{"session_id":5}`} {
 		for _, agent := range []agentkind.Kind{agentkind.Claude, agentkind.Codex} {
-			ev, err := parseHookEvent(agent, []byte(raw))
+			ev, err := parseHookEvent(hookModule(t, string(agent)), []byte(raw))
 			require.Error(t, err, "%s %q", agent, raw)
 			assert.NotErrorIs(t, err, io.EOF, "a broken input is reported, not read as a manual run")
 			assert.Equal(t, hookEvent{}, ev)
@@ -294,7 +295,7 @@ func TestParseHookEvent_NonJSONIsNoop(t *testing.T) {
 func TestParseHookEvent_UnknownEventIsNoop(t *testing.T) {
 	raw := strings.Replace(string(codexHookFixture(t, "session_end")), `"SessionEnd"`, `"PreCompact"`, 1)
 
-	ev, err := parseHookEvent(agentkind.Codex, []byte(raw))
+	ev, err := parseHookEvent(hookModule(t, "codex"), []byte(raw))
 
 	require.NoError(t, err, "an unknown event decodes")
 	assert.Equal(t, "PreCompact", ev.Event)
@@ -319,7 +320,7 @@ func TestParseHookEvent_MissingSessionIDIsNoWrite(t *testing.T) {
 	raw, err := json.Marshal(fields)
 	require.NoError(t, err)
 
-	ev, err := parseHookEvent(agentkind.Codex, raw)
+	ev, err := parseHookEvent(hookModule(t, "codex"), raw)
 
 	require.NoError(t, err)
 	assert.Equal(t, "UserPromptSubmit", ev.Event)
@@ -342,7 +343,13 @@ func TestParseHookEvent_MissingSessionIDIsNoWrite(t *testing.T) {
 	assert.Equal(t, agentStateWorking, storedAgentState(t, database, row))
 }
 
-func TestParseHookEvent_UnknownAgentIsAnError(t *testing.T) {
-	_, err := parseHookEvent("shell", codexHookFixture(t, "stop"))
-	assert.ErrorContains(t, err, "unknown agent")
+// noSessionHarness is a module without the SessionAgent facet.
+type noSessionHarness struct{ harness.Harness }
+
+func (noSessionHarness) ID() harness.ID { return "llm-only" }
+
+func TestParseHookEvent_ModuleWithoutSessionIsAnError(t *testing.T) {
+	_, err := parseHookEvent(noSessionHarness{}, codexHookFixture(t, "stop"))
+	assert.ErrorIs(t, err, errNoSessionAgent)
+	assert.ErrorContains(t, err, "llm-only runs no workbench session")
 }

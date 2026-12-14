@@ -45,7 +45,20 @@ change beyond its capability row.
    and the phone half in `WatchtowerKit/Tests/Fixtures/workbench/phone_caps.json`.
    Declare `analytics: false` until an importer reads its transcript.
 4. **Signals**: hook specs (`HookSpecs`) that devpack installs, or a
-   pull-only signal (`Watch`).
+   pull-only signal (`Watch`). A hook runs the generic
+   `watchtower workbench hook --agent <id> <event> [--workbench N]`
+   (`cmd/workbench_hook.go`; events are `harness.HookEvents()`, a launch-hook
+   agent (`LaunchHooks`) finds its row through the terminal env var and takes
+   no `--workbench`). An unknown id, event or flag is one stderr line and
+   exit 0. `SessionAgent.LegacyHookCommands()` lists every older per-verb
+   line the module's installs still run (`workbench session-state
+   --workbench {workbench_id}`, `workbench ask-guard --agent codex --stop`,
+   …) with its event: those commands stay as aliases and find their module
+   only there, so a new module declares none and an old line never changes
+   module. The installs (devpack, Codex launch flags) still write the
+   per-verb lines; switching them to the generic argv waits on the owner
+   (guard WATCHMAN-05, the Desktop's install check and the Codex trust
+   hashes read the exact lines).
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
 6. **Schema**: the kind in `terminal_sessions.kind`'s CHECK (a migration

@@ -1,0 +1,18 @@
+step session-state --agent bogus
+stdout: ""
+stderr: "watchtower: session state not recorded: unsupported --agent \"bogus\" (only codex)\n"
+state: "-"
+question: "-"
+
+step ask-guard --agent claude
+stdout: ""
+stderr: "watchtower: ask guard skipped: unsupported --agent \"claude\" (only codex)\n"
+state: "-"
+question: "-"
+
+step brief --agent codex --workbench
+stdout: ""
+stderr: "watchtower: workbench brief: --agent codex replaces --workbench: give one of them\n"
+state: "-"
+question: "-"
+

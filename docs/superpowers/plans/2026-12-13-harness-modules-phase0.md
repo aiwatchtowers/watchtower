@@ -140,7 +140,7 @@ Same shape as Task 2 for Claude: `internal/claude/*`, `internal/claudesession/*`
 **Files:** `cmd/workbench_hook_input.go`, `cmd/workbench_brief_session.go`, `workbench_askguard*.go`, `workbench_check.go`, `workbench_permission_wait.go`, `workbench_session_state.go`, `workbench_hook_row.go`, `workbench_watchman_guard.go`, `resync`, `session_probe`, `session_host_watch` commands; new `cmd/workbench_hook.go`.
 
 **Interfaces:**
-- Produces: `watchtower workbench hook --agent <id> <event>`; `SessionAgent.LegacyHookCommands() []LegacyHook` with `type LegacyHook struct{ Command string; Event string }`; `readHookEvent(ctx, stdin, limit, h harness.Harness)`. Codex-only families gated by caps `LaunchHooks`, `RolloutWatch`, `ReportsPermissionPrompt` (added to `harness.Caps.Session`).
+- Produces: `watchtower workbench hook --agent <id> <event>`; `SessionAgent.LegacyHookCommands() []LegacyHook` with `type LegacyHook struct{ Command string; Event string }`; `readHookEvent(ctx, stdin, limit, h harness.Harness)`. Codex-only families gated by caps `LaunchHooks`, `RolloutWatch` (added to `harness.Caps.Session`) and the existing `PermissionWait` and `StateEvents`.
 - `WorkbenchSetup` writes the new argv on install/repair.
 
 - [ ] Step 1: tests `TestHookLegacyCommandAliases` (every old command name resolves to its module id; askguard stop and session-state through an old command produce today's golden output), `TestHookUnknownAgent` (exit 0, no effect, one log line), `TestHookNewArgv`.

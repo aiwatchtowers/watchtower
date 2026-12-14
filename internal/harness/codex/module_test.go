@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -181,6 +182,28 @@ func TestUsageBuckets_GenericShape(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("bucket %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestModule_LegacyHookCommandsCoverTheLaunchHooks: every launch hook line
+// (codexHookSpecs) is one of LegacyHookCommands, so a running launch's line
+// always finds its module and event.
+func TestModule_LegacyHookCommandsCoverTheLaunchHooks(t *testing.T) {
+	sa, ok := harness.As[harness.SessionAgent](module{})
+	if !ok {
+		t.Fatal("the codex module has no SessionAgent facet")
+	}
+	declared := map[string]bool{}
+	for _, l := range sa.LegacyHookCommands() {
+		if !slices.Contains(harness.HookEvents(), l.Event) {
+			t.Errorf("%q: unknown event %q", l.Command, l.Event)
+		}
+		declared[l.Command] = true
+	}
+	for _, s := range codexHookSpecs {
+		if line := s.Subcommand + s.Flags; !declared[line] {
+			t.Errorf("launch hook line %q is not in LegacyHookCommands", line)
 		}
 	}
 }

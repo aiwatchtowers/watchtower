@@ -23,7 +23,7 @@
 | `wal_bytes` | `wal`: size of the `-wal` file (absent = 0 or none yet). |
 | `checkpoint` | `wal`: `busy=N log=N ckpt=N`, the three columns of `PRAGMA wal_checkpoint(PASSIVE)`. |
 
-**Process roles** (`proc`). Go sets the role once at start (`cmd/root.go` → `roleFor` in `cmd/process_role.go`, before `Execute`, because the hook subcommands replace the root's `PersistentPreRunE`): `daemon` (`sync --daemon`), `mcp`, `hook:<subcommand>` for the hook commands (`workbench brief|check|ask-guard|session-state`), `cli:<command path>` for everything else (`cli:sync`, `cli:workbench cleanup`), `cli` for the bare root. The Desktop is `desktop`. A new hook subcommand belongs in `hookCommands`.
+**Process roles** (`proc`). Go sets the role once at start (`cmd/root.go` → `roleFor` in `cmd/process_role.go`, before `Execute`, because the hook subcommands replace the root's `PersistentPreRunE`): `daemon` (`sync --daemon`), `mcp`, `hook:<subcommand>` for the hook commands (`workbench brief|check|ask-guard|session-state|watchman-guard|outside-touch|permission-wait`; the generic `workbench hook <event>` is named after the event's per-verb command — its event read as cobra reads the positional args, every flag value skipped — both ask guard events `hook:ask-guard`), `cli:<command path>` for everything else (`cli:sync`, `cli:workbench cleanup`), `cli` for the bare root. The Desktop is `desktop`. A new hook subcommand belongs in `hookCommands`.
 
 ## How each side measures
 

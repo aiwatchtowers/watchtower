@@ -45,6 +45,43 @@ type SessionAgent interface {
 	// StoresTranscriptPath: the row keeps the transcript path the agent's
 	// SessionStart reported.
 	StoresTranscriptPath() bool
+	// LegacyHookCommands is every hook command line an install of the
+	// module still runs (spec 2026-12-13 P3): each stays an alias of
+	// `workbench hook --agent <id> <event>`, and the command a line names
+	// decides the module it runs for. Nil for a module that only ever
+	// installed the generic command.
+	LegacyHookCommands() []LegacyHook
+}
+
+// LegacyHook is one hook command line an older install wrote.
+type LegacyHook struct {
+	// Command is the line after the watchtower binary; a folder hook carries
+	// PlaceholderWorkbenchID where the workbench id goes.
+	Command string
+	// Event is the generic hook the line runs (a Hook* name).
+	Event string
+}
+
+// PlaceholderWorkbenchID stands for the workbench id in a folder hook's
+// LegacyHook.Command.
+const PlaceholderWorkbenchID = "{workbench_id}"
+
+// The generic hooks `workbench hook --agent <id> <event>` runs.
+const (
+	HookBrief              = "brief"                  // SessionStart: the workbench brief
+	HookCheck              = "check"                  // Stop: the board drift check
+	HookAskGuardStop       = "ask-guard-stop"         // Stop: a plain-text question sent back to ask_owner
+	HookAskGuardPreToolUse = "ask-guard-pre-tool-use" // PreToolUse: the agent's own ask tool denied
+	HookWatchmanGuard      = "watchman-guard"         // PreToolUse: Watchman's hard limits
+	HookPermissionWait     = "permission-wait"        // PermissionRequest held for the phone's answer
+	HookSessionState       = "session-state"          // the row's state from every state event
+	HookOutsideTouch       = "outside-touch"          // PostToolUse: repositories outside the bench
+)
+
+// HookEvents is every generic hook, in a fixed order.
+func HookEvents() []string {
+	return []string{HookBrief, HookCheck, HookAskGuardStop, HookAskGuardPreToolUse, HookWatchmanGuard,
+		HookPermissionWait, HookSessionState, HookOutsideTouch}
 }
 
 // Feed reads the agent's transcripts into the Workchat feed.

@@ -305,3 +305,20 @@ func claudeMainTranscript(ctx context.Context, database *db.DB, session *db.Term
 	}
 	return "", nil
 }
+
+// LegacyHookCommands is the folder install's hook lines (claudeHookSpecs),
+// each naming the workbench. The pre-rename `project …` lines are not here:
+// the `project` tombstone answers them (ask #312).
+func (adapter) LegacyHookCommands() []harness.LegacyHook {
+	w := " --workbench " + harness.PlaceholderWorkbenchID
+	return []harness.LegacyHook{
+		{Command: "workbench brief" + w, Event: harness.HookBrief},
+		{Command: "workbench check" + w + " --stop-hook", Event: harness.HookCheck},
+		{Command: "workbench ask-guard" + w + " --stop", Event: harness.HookAskGuardStop},
+		{Command: "workbench ask-guard" + w + " --pre-tool-use", Event: harness.HookAskGuardPreToolUse},
+		{Command: "workbench watchman-guard" + w, Event: harness.HookWatchmanGuard},
+		{Command: "workbench permission-wait" + w, Event: harness.HookPermissionWait},
+		{Command: "workbench session-state" + w, Event: harness.HookSessionState},
+		{Command: "workbench outside-touch" + w, Event: harness.HookOutsideTouch},
+	}
+}

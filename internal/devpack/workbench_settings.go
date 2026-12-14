@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"watchtower/internal/gitdir"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 )
 
@@ -139,6 +140,11 @@ type hookSpec struct {
 	async                bool
 	matcher              string
 	replacesMarkerPrompt bool
+	// genericEvent is the generic hook (a harness.Hook* name) the line
+	// runs: `workbench hook --agent claude <event> --workbench N` is the
+	// same entry (spec 2026-12-13-harness-modules P3). Installs still write
+	// the per-verb line; the generic one is only recognised as ours.
+	genericEvent string
 }
 
 // The specs below are the claude session adapter's install rows
@@ -209,11 +215,11 @@ var (
 )
 
 // OwnedHookSuffixes are the command tails of every Claude hook the workbench
-// install owns for workbenchID, in current and pre-rename spellings.
+// install owns for workbenchID, in current, generic and pre-rename spellings.
 func OwnedHookSuffixes(workbenchID int64) []string {
 	var out []string
 	for _, spec := range ownedHookSpecs {
-		out = append(out, spec.suffix(workbenchID))
+		out = append(out, spec.suffix(workbenchID), spec.genericSuffix(workbenchID))
 		if l := spec.legacySuffix(workbenchID); l != "" {
 			out = append(out, l)
 		}
@@ -230,10 +236,25 @@ func claudeHookSpec(event, subcommand string) hookSpec {
 		if h.Event == event && h.Subcommand == subcommand {
 			return hookSpec{event: h.Event, subcommand: h.Subcommand, legacySubcommand: h.LegacySubcommand,
 				flags: h.Flags, timeoutSec: h.TimeoutSec, async: h.Async, matcher: h.Matcher,
-				replacesMarkerPrompt: h.ReplacesMarkerPrompt}
+				replacesMarkerPrompt: h.ReplacesMarkerPrompt, genericEvent: claudeGenericEvent(h.Subcommand, h.Flags)}
 		}
 	}
 	panic("devpack: the claude session adapter has no " + event + " hook running " + subcommand)
+}
+
+// claudeGenericEvent is the generic hook the Claude module's per-verb line
+// (subcommand, the workbench id, flags) runs, from its LegacyHookCommands;
+// a line the module does not map is a programming error.
+func claudeGenericEvent(subcommand, flags string) string {
+	line := subcommand + " " + harness.PlaceholderWorkbenchID + flags
+	if sa, ok := harness.As[harness.SessionAgent](claude.New()); ok {
+		for _, l := range sa.LegacyHookCommands() {
+			if l.Command == line {
+				return l.Event
+			}
+		}
+	}
+	panic("devpack: the claude module maps no generic hook to " + line)
 }
 
 // askGuardMarkerTemplate opens the Stop prompt hook an install from before
@@ -270,6 +291,18 @@ func (h hookSpec) command(bin string, workbenchID int64) string {
 
 func (h hookSpec) suffix(workbenchID int64) string {
 	return " " + h.subcommand + " " + strconv.FormatInt(workbenchID, 10) + h.flags
+}
+
+// genericSuffix is spec's line in the generic command's form, the shape
+// `workbench hook` documents: " workbench hook --agent claude <event>
+// --workbench N".
+func (h hookSpec) genericSuffix(workbenchID int64) string {
+	return genericMarker(h.genericEvent) + strconv.FormatInt(workbenchID, 10)
+}
+
+// genericMarker is genericSuffix up to the workbench id.
+func genericMarker(event string) string {
+	return " workbench hook --agent " + string(claude.ID) + " " + event + " --workbench "
 }
 
 // legacySuffix is "" for a hook with no pre-rename spelling, which no
@@ -515,7 +548,9 @@ func InstalledWorkbenchIDs(dir string) ([]int64, error) {
 		return nil, err
 	}
 	var ids []int64
-	marker := " " + spec.subcommand + " "
+	// The per-verb line ends "<marker><id><flags>", the generic one
+	// "<generic marker><id>".
+	forms := [][2]string{{" " + spec.subcommand + " ", spec.flags}, {genericMarker(spec.genericEvent), ""}}
 	for _, g := range groups {
 		m, hs, ok := GroupHooks(g)
 		if !ok || !inOurGroup(m, spec) {
@@ -526,14 +561,16 @@ func InstalledWorkbenchIDs(dir string) ([]int64, error) {
 			if !ok {
 				continue
 			}
-			i := strings.LastIndex(cmd, marker)
-			if i < 0 {
-				continue
-			}
-			rest, _ := strings.CutSuffix(cmd[i+len(marker):], spec.flags)
-			id, perr := strconv.ParseInt(rest, 10, 64)
-			if perr == nil && looksLikeOurHook(cmd, spec, id) && !slices.Contains(ids, id) {
-				ids = append(ids, id)
+			for _, f := range forms {
+				i := strings.LastIndex(cmd, f[0])
+				if i < 0 {
+					continue
+				}
+				rest, _ := strings.CutSuffix(cmd[i+len(f[0]):], f[1])
+				id, perr := strconv.ParseInt(rest, 10, 64)
+				if perr == nil && looksLikeOurHook(cmd, spec, id) && !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
 			}
 		}
 	}
@@ -695,7 +732,8 @@ func GroupHooks(g any) (map[string]any, []any, bool) {
 // " project brief --project <workbenchID>" (looksLikeLegacyHook) — and the
 // binary's basename must be "watchtower".
 func looksLikeOurHook(cmd string, spec hookSpec, workbenchID int64) bool {
-	return EndsInOurCommand(cmd, spec.suffix(workbenchID)) || looksLikeLegacyHook(cmd, spec, workbenchID)
+	return EndsInOurCommand(cmd, spec.suffix(workbenchID)) || EndsInOurCommand(cmd, spec.genericSuffix(workbenchID)) ||
+		looksLikeLegacyHook(cmd, spec, workbenchID)
 }
 
 // looksLikeLegacyHook is looksLikeOurHook for the pre-rename command only.
@@ -704,17 +742,42 @@ func looksLikeLegacyHook(cmd string, spec hookSpec, workbenchID int64) bool {
 }
 
 // EndsInOurCommand reports whether hook command cmd ends in suffix, one of
-// our command tails, run by any watchtower binary.
+// our command tails, run by any watchtower binary. What precedes the suffix
+// must be the binary alone: one well-formed single-quoted string (ShellQuote's
+// form, or a hand-quoted safe path such as '/usr/local/bin/watchtower'), or
+// a bare path without quotes or shell operators. So an owner's wrapper
+// (`echo ready && ./bin/watchtower …`, `cd x; watchtower …`, `a | watchtower
+// …`) is never ours, and repair or removal never touch it (PROJ-04).
 func EndsInOurCommand(cmd, suffix string) bool {
 	if suffix == "" {
 		return false
 	}
-	bin, ok := strings.CutSuffix(cmd, suffix)
-	if !ok || bin == "" {
+	token, ok := strings.CutSuffix(cmd, suffix)
+	if !ok || token == "" {
 		return false
 	}
-	return filepath.Base(unquoteShellSingle(bin)) == "watchtower"
+	bin := unquoteShellSingle(token)
+	if filepath.Base(bin) != "watchtower" {
+		return false
+	}
+	// The bare form keeps an unquoted path with a space ours, as PROJ-04's
+	// fixtures write it.
+	return singleQuotedWord(token) || !strings.ContainsAny(token, shellOperatorRunes)
 }
+
+// singleQuotedWord reports whether s is one single-quoted shell word: 'x',
+// where x holds no quote but inside ShellQuote's escaped quote. Two quoted
+// words joined by an operator ('a' && 'b') are not one.
+func singleQuotedWord(s string) bool {
+	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
+		return false
+	}
+	return !strings.Contains(strings.ReplaceAll(s[1:len(s)-1], `'\''`, ""), "'")
+}
+
+// shellOperatorRunes are the characters that join commands or open a
+// substitution, a redirect, a quote or a comment in a shell line.
+const shellOperatorRunes = "&;|`$<>()'\"\\#\n\r"
 
 // unquoteShellSingle reverses ShellQuote's single-quoting ('a b' -> a b,
 // '\” unescaped back to '). A token ShellQuote left bare, because it held

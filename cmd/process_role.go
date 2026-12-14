@@ -1,21 +1,31 @@
 package cmd
 
 import (
+	"slices"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/harness"
+
+	"github.com/spf13/cobra"
 )
 
 // hookCommands are the subcommands Claude Code and Codex hooks run (the
 // hook specs in internal/devpack): their DB work is timed against an
 // agent's hook budget, so lock metrics name them apart from the CLI.
 var hookCommands = map[string]bool{
-	"workbench brief":          true,
-	"workbench check":          true,
-	"workbench ask-guard":      true,
-	"workbench session-state":  true,
-	"workbench watchman-guard": true,
-	"workbench outside-touch":  true,
+	"workbench brief":           true,
+	"workbench check":           true,
+	"workbench ask-guard":       true,
+	"workbench session-state":   true,
+	"workbench watchman-guard":  true,
+	"workbench outside-touch":   true,
+	"workbench permission-wait": true,
 }
+
+// genericHookCommand is the generic hook command's path (workbench_hook.go):
+// its role names the event it runs, as the per-verb commands' roles do.
+const genericHookCommand = "workbench hook"
 
 // roleFor names this process in lock-metrics events from its arguments,
 // resolving the command the way cobra's Execute will. It runs before
@@ -43,10 +53,73 @@ func processRole(path string, args []string) string {
 		return "mcp"
 	case hookCommands[path]:
 		return "hook:" + path[strings.LastIndexByte(path, ' ')+1:]
+	case path == genericHookCommand:
+		return "hook:" + genericHookVerb(args)
 	case path == "":
 		return "cli"
 	}
 	return "cli:" + path
+}
+
+// genericHookVerb is the per-verb command's name of the event a generic
+// hook's args run, so both forms of one hook share a role: the event is the
+// positional arg after "workbench hook", read the way cobra reads it (the
+// value of every value-taking flag, the root's persistent ones included,
+// skipped), the two ask guard events as "ask-guard" like `workbench
+// ask-guard`. Args with no known event are "hook" (the command refuses
+// them).
+func genericHookVerb(args []string) string {
+	pos := positionalArgs(workbenchHookCmd, args)
+	if len(pos) < 3 {
+		return "hook"
+	}
+	switch ev := pos[2]; {
+	case ev == harness.HookAskGuardStop, ev == harness.HookAskGuardPreToolUse:
+		return "ask-guard"
+	case slices.Contains(harness.HookEvents(), ev):
+		return ev
+	}
+	return "hook"
+}
+
+// positionalArgs is args without the flags c (or a parent) defines and
+// their values: "--name v", "--name=v", "-n v"; everything after "--" is
+// positional. A flag c does not know takes no value (cobra refuses it
+// anyway).
+func positionalArgs(c *cobra.Command, args []string) []string {
+	takesValue := func(name string, short bool) bool {
+		f := c.Flags().Lookup(name)
+		if short {
+			f = c.Flags().ShorthandLookup(name)
+		}
+		if f == nil {
+			if short {
+				f = c.InheritedFlags().ShorthandLookup(name)
+			} else {
+				f = c.InheritedFlags().Lookup(name)
+			}
+		}
+		return f != nil && f.NoOptDefVal == ""
+	}
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return append(out, args[i+1:]...)
+		case strings.HasPrefix(a, "--"):
+			if !strings.Contains(a, "=") && takesValue(a[2:], false) {
+				i++
+			}
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			if len(a) == 2 && takesValue(a[1:], true) {
+				i++
+			}
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // daemonFlag reports whether args set --daemon.

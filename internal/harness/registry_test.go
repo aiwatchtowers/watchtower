@@ -32,12 +32,13 @@ func (fakeLLM) ClassifyFailure(error) providers.Failure { return providers.Failu
 // fakeSession is a test module with the SessionAgent facet.
 type fakeSession struct{ fake }
 
-func (fakeSession) Normalize([]byte) (Event, error) { return Event{}, nil }
-func (fakeSession) ComposerNewline() []byte         { return nil }
-func (fakeSession) ComposerExactBackspace() bool    { return false }
-func (fakeSession) NotFoundReason() string          { return "" }
-func (fakeSession) NotFoundMessage() string         { return "" }
-func (fakeSession) StoresTranscriptPath() bool      { return false }
+func (fakeSession) Normalize([]byte) (Event, error)  { return Event{}, nil }
+func (fakeSession) ComposerNewline() []byte          { return nil }
+func (fakeSession) ComposerExactBackspace() bool     { return false }
+func (fakeSession) NotFoundReason() string           { return "" }
+func (fakeSession) NotFoundMessage() string          { return "" }
+func (fakeSession) StoresTranscriptPath() bool       { return false }
+func (fakeSession) LegacyHookCommands() []LegacyHook { return nil }
 
 var llmCaps = Caps{LLM: caps.Capabilities{Tools: caps.ToolsNone}}
 

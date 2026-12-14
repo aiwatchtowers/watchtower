@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/sqlcipher"
 )
@@ -351,7 +352,7 @@ func TestApplySessionStart_BusyIDMoveIsRetried(t *testing.T) {
 		}
 		return orig(d, id, workbenchID, sessionID)
 	}
-	require.NoError(t, applySessionStart(database, row, pid, briefClearedID, "", true, false))
+	require.NoError(t, applySessionStart(database, row, pid, agentkind.Claude, briefClearedID, "", true, false))
 	assert.Equal(t, 2, calls)
 	assert.Equal(t, briefClearedID, storedClaudeSessionID(t, database, row))
 }

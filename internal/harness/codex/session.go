@@ -415,3 +415,19 @@ func (a adapter) SessionModel(ctx context.Context, database *db.DB, session *db.
 	}
 	return sessionagent.TranscriptModel(ctx, conversations[len(conversations)-1].Path, true)
 }
+
+// LegacyHookCommands is the launch hook lines (codexHookSpecs), each naming
+// the agent instead of a workbench, plus the drift check's Stop line an
+// earlier install wrote (now inside the ask guard's Stop handler). Codex's
+// trust key hashes these exact lines, so they stay what installs carry.
+func (adapter) LegacyHookCommands() []harness.LegacyHook {
+	a := " --agent " + string(ID)
+	return []harness.LegacyHook{
+		{Command: "workbench brief" + a, Event: harness.HookBrief},
+		{Command: "workbench session-state" + a, Event: harness.HookSessionState},
+		{Command: "workbench ask-guard" + a + " --pre-tool-use", Event: harness.HookAskGuardPreToolUse},
+		{Command: "workbench watchman-guard" + a, Event: harness.HookWatchmanGuard},
+		{Command: "workbench ask-guard" + a + " --stop", Event: harness.HookAskGuardStop},
+		{Command: "workbench check" + a + " --stop-hook", Event: harness.HookCheck},
+	}
+}

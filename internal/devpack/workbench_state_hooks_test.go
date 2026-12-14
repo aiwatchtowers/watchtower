@@ -3,6 +3,7 @@ package devpack
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -447,5 +448,184 @@ func TestInstalledWorkbenchIDs(t *testing.T) {
 	}
 	if ids, err := InstalledWorkbenchIDs(dir); err != nil || !slices.Equal(ids, []int64{12}) {
 		t.Fatalf("after removing 7: ids=%v err=%v", ids, err)
+	}
+}
+
+// A folder whose entries carry the generic hook form (`workbench hook
+// --agent claude <event> --workbench N`, spec 2026-12-13-harness-modules
+// P3) counts as installed, names its workbench, is repaired without a
+// duplicate entry and is removed like the per-verb lines.
+func TestStateHooksRecogniseTheGenericForm(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	file := settingsFile(dir)
+	text := readTestFile(t, file)
+	for _, spec := range installedStateSpecs {
+		text = strings.ReplaceAll(text, `"watchtower`+spec.suffix(7)+`"`, `"watchtower`+spec.genericSuffix(7)+`"`)
+	}
+	if strings.Contains(text, " workbench session-state ") || !strings.Contains(text, " workbench hook --agent claude session-state --workbench 7") {
+		t.Fatalf("the fixture still holds a per-verb line or lacks the generic one:\n%s", text)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if core, err := HasCoreStateHooks(dir, 7); err != nil || !core {
+		t.Fatalf("HasCoreStateHooks = %v err=%v over generic entries", core, err)
+	}
+	if full, err := HasStateHooks(dir, 7); err != nil || !full {
+		t.Fatalf("HasStateHooks = %v err=%v over generic entries", full, err)
+	}
+	if core, err := HasCoreStateHooks(dir, 8); err != nil || core {
+		t.Fatalf("workbench 8's hooks read as installed: %v err=%v", core, err)
+	}
+	if ids, err := InstalledWorkbenchIDs(dir); err != nil || !slices.Equal(ids, []int64{7}) {
+		t.Fatalf("InstalledWorkbenchIDs = %v err=%v, want [7]", ids, err)
+	}
+
+	// A repair keeps one entry per spec: the generic line is ours, so it is
+	// rewritten in place, never doubled.
+	if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	m := decodeSettings(t, dir)
+	for _, spec := range installedStateSpecs {
+		var ours []string
+		for _, g := range eventGroups(t, m, spec.event) {
+			_, hs, _ := GroupHooks(g)
+			for _, h := range hs {
+				if isOurHook(h, spec, 7) {
+					cmd, _ := HookCommand(h)
+					ours = append(ours, cmd)
+				}
+			}
+		}
+		if want := []string{"watchtower" + spec.suffix(7)}; !slices.Equal(ours, want) {
+			t.Errorf("%s (%s): our entries after the repair = %q, want the per-verb line %q",
+				spec.event, spec.subcommand, ours, want)
+		}
+	}
+
+	if _, err := RemoveStateHooks(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := InstalledWorkbenchIDs(dir); err != nil || len(ids) != 0 {
+		t.Fatalf("after the removal: ids=%v err=%v", ids, err)
+	}
+}
+
+// Every Claude hook the install owns has a generic form, and
+// OwnedHookSuffixes lists it.
+func TestOwnedHookSuffixesListTheGenericForm(t *testing.T) {
+	got := OwnedHookSuffixes(3)
+	for _, spec := range ownedHookSpecs {
+		if spec.genericEvent == "" {
+			t.Errorf("%s %s maps no generic event", spec.event, spec.subcommand)
+		}
+		if !slices.Contains(got, spec.genericSuffix(3)) {
+			t.Errorf("OwnedHookSuffixes lacks %q", spec.genericSuffix(3))
+		}
+	}
+	if !slices.Contains(got, " workbench hook --agent claude ask-guard-stop --workbench 3") {
+		t.Errorf("OwnedHookSuffixes lacks the ask guard's generic line: %q", got)
+	}
+}
+
+// Only the binary may precede our command tail — one single-quoted word, or
+// bare with no quote or shell operator: an owner's wrapper
+// around our command is the owner's (PROJ-04) — a repair adds ours beside
+// it and a removal leaves it.
+func TestHookRecognitionNeedsOneBinaryToken(t *testing.T) {
+	spec := coreStateHookSpecs[0]
+	for _, c := range []struct {
+		cmd  string
+		ours bool
+	}{
+		{"watchtower" + spec.suffix(7), true},
+		{"/usr/local/bin/watchtower" + spec.suffix(7), true},
+		{"'/tmp/Application Support/watchtower'" + spec.suffix(7), true},
+		{`'/tmp/it'\''s/watchtower'` + spec.suffix(7), true},
+		{"./bin/watchtower" + spec.genericSuffix(7), true},
+		{"/tmp/acme bin/watchtower" + spec.suffix(7), true}, // PROJ-04's fixtures' bare form
+		{"echo ready && ./bin/watchtower" + spec.suffix(7), false},
+		{"echo ready && ./bin/watchtower" + spec.genericSuffix(7), false},
+		{"cd /tmp; watchtower" + spec.suffix(7), false},
+		{"true | watchtower" + spec.suffix(7), false},
+		{"'/tmp/a b/watchtower' && 'x/watchtower'" + spec.suffix(7), false},
+		{"'/usr/local/bin/watchtower'" + spec.suffix(7), true}, // hand-quoted safe path
+		{"'/usr/local/bin/watchtower'" + spec.genericSuffix(7), true},
+		{"'a' && '/x/watchtower'" + spec.suffix(7), false},
+		{"'a'; '/x/watchtower'" + spec.suffix(7), false},
+		{"'a''/x/watchtower'" + spec.suffix(7), false},
+		{"'/x/watchtower' ''" + spec.suffix(7), false},
+		{"'/x/not-watchtower'" + spec.suffix(7), false},
+	} {
+		if got := looksLikeOurHook(c.cmd, spec, 7); got != c.ours {
+			t.Errorf("looksLikeOurHook(%q) = %v, want %v", c.cmd, got, c.ours)
+		}
+	}
+
+	dir := t.TempDir()
+	wrapper := "echo ready && ./bin/watchtower" + spec.genericSuffix(7)
+	writeTestFile(t, settingsFile(dir), `{"hooks":{"`+spec.event+`":[{"hooks":[{"type":"command","command":"`+wrapper+`"}]}]}}`)
+	if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	groups := eventGroups(t, decodeSettings(t, dir), spec.event)
+	if countCommand(groups, wrapper) != 1 || countCommand(groups, "watchtower"+spec.suffix(7)) != 1 {
+		t.Fatalf("the repair must keep the wrapper and add ours beside it: %#v", groups)
+	}
+	if _, err := RemoveStateHooks(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	groups = eventGroups(t, decodeSettings(t, dir), spec.event)
+	if countCommand(groups, wrapper) != 1 || countCommand(groups, "watchtower"+spec.suffix(7)) != 0 {
+		t.Fatalf("the removal must take ours and leave the wrapper: %#v", groups)
+	}
+}
+
+// A hand-quoted safe binary path is ours: status sees it, a repair adds no
+// second entry, and a removal takes it.
+func TestHookRecognitionTakesAHandQuotedBinary(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := InstallStateHooks(dir, "/usr/local/bin/watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(settingsFile(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := strings.ReplaceAll(string(raw), `"/usr/local/bin/watchtower workbench`, `"'/usr/local/bin/watchtower' workbench`)
+	if quoted == string(raw) {
+		t.Fatal("no command to hand-quote")
+	}
+	writeTestFile(t, settingsFile(dir), quoted)
+	if ok, err := HasStateHooks(dir, 7); err != nil || !ok {
+		t.Fatalf("HasStateHooks = %v, %v; want true", ok, err)
+	}
+	if _, err := InstallStateHooks(dir, "/usr/local/bin/watchtower", 7); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range stateHookSpecs {
+		n := 0
+		for _, g := range eventGroups(t, decodeSettings(t, dir), spec.event) {
+			for _, h := range g.(map[string]any)["hooks"].([]any) {
+				if cmd, _ := HookCommand(h); looksLikeOurHook(cmd, spec, 7) {
+					n++
+				}
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%s: %d of our entries after the repair, want 1", spec.event, n)
+		}
+	}
+	if _, err := RemoveStateHooks(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	// The file held only our entries, so removing them all removes it.
+	if _, err := os.Stat(settingsFile(dir)); !os.IsNotExist(err) {
+		t.Fatalf("the removal must take every hand-quoted entry: stat = %v", err)
 	}
 }

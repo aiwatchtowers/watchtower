@@ -354,7 +354,7 @@ func TestPermissionWait_CancelExitsSilently(t *testing.T) {
 	}()
 	var out, errOut bytes.Buffer
 
-	runPermissionWaitHook(ctx, strings.NewReader(permissionPayload(briefLaunchID)), &out, &errOut, strconv.FormatInt(pid, 10))
+	runPermissionWaitHook(ctx, hookModule(t, "claude"), strings.NewReader(permissionPayload(briefLaunchID)), &out, &errOut, strconv.FormatInt(pid, 10))
 
 	require.NoError(t, <-done)
 	assert.Empty(t, out.String())
