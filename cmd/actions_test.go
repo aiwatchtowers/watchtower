@@ -849,3 +849,24 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no action #999999")
 }
+
+// TestActionJSONToolClass: action JSON carries the tool's neutral class
+// beside its stored name; a tool with no class carries no tool_class key.
+func TestActionJSONToolClass(t *testing.T) {
+	for _, tc := range []struct {
+		tool, class string
+	}{{"claude_ai_connector_call", "connector_call"}, {"create_target", ""}} {
+		b, err := json.Marshal(toActionJSON(db.AgentAction{Tool: tc.tool, ArgsJSON: "{}"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		got, has := m["tool_class"]
+		if tc.class == "" && has || tc.class != "" && got != tc.class {
+			t.Errorf("%s: tool_class %v (present %v), want %q", tc.tool, got, has, tc.class)
+		}
+	}
+}

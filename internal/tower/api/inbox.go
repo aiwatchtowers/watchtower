@@ -320,7 +320,12 @@ type RefFacts struct {
 
 // Approval is an approval card's proposal.
 type Approval struct {
-	Tool       string `json:"tool"`
+	Tool string `json:"tool"`
+	// ToolClass is Tool's neutral class from the harness registry
+	// ("connector_call", …); absent for a tool with no class and from an
+	// older tower, so a reader that needs the class falls back to the
+	// bundled tool_classes and fails closed without them.
+	ToolClass  string `json:"tool_class,omitempty" swift:"zero"`
 	Title      string `json:"title"`
 	Summary    string `json:"summary"`
 	ArgsSHA256 string `json:"args_sha256"`

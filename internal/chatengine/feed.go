@@ -293,8 +293,11 @@ type FeedArtifact struct {
 }
 
 type FeedAction struct {
-	ID          int64   `json:"id"`
-	Tool        string  `json:"tool"`
+	ID   int64  `json:"id"`
+	Tool string `json:"tool"`
+	// ToolClass is Tool's neutral class ("connector_call", …); absent for
+	// a tool with no class and from an older engine.
+	ToolClass   string  `json:"tool_class,omitempty"`
 	Title       string  `json:"title"`
 	ArgsDisplay string  `json:"args_display"`
 	ArgsSHA256  string  `json:"args_sha256"`
@@ -673,6 +676,7 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 			return nil, fmt.Errorf("reading chat actions: %w", err)
 		}
 		a.Title = actionTitle(a.Tool)
+		a.ToolClass = tools.ClassOf(a.Tool)
 		a.ArgsDisplay, a.ArgsComplete = argsDisplay(argsJSON)
 		a.Result = cardResult(resultJSON)
 		// A tool failure's error may hold a whole API response; the card

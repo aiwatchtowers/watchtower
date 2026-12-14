@@ -6625,6 +6625,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "claude_ai_connector_call",
+            "tool_class": "connector_call",
             "title": "Use a claude.ai connector",
             "summary": "{\"text\":\"Call Vasya\",\"reason\":\"r\"}",
             "args_sha256": "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91",
@@ -16097,6 +16098,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "claude_ai_connector_call",
+            "tool_class": "connector_call",
             "title": "Use a claude.ai connector",
             "summary": "{}",
             "args_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -16181,6 +16183,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "claude_ai_connector_call",
+            "tool_class": "connector_call",
             "title": "Use a claude.ai connector",
             "summary": "Connector: claude.ai Gmail\nTool: send\n{\n  \"to\": \"a@example.com\"\n}",
             "args_sha256": "38b9158bb6e724fdd423fbf79c6407f400165f337e121e1f29d6d302174fbd7c",
@@ -16223,6 +16226,7 @@
           "ref_facts": [],
           "approval": {
             "tool": "claude_ai_connector_call",
+            "tool_class": "connector_call",
             "title": "Use a claude.ai connector",
             "summary": "Connector: claude.ai Gmail\nTool: send\n{\n  \"to\": \"a@example.com\"\n}",
             "args_sha256": "38b9158bb6e724fdd423fbf79c6407f400165f337e121e1f29d6d302174fbd7c",
