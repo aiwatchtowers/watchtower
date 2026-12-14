@@ -13,7 +13,7 @@ import (
 	"watchtower/internal/tools"
 )
 
-// Ask #2543: under the trust migration 00233 seeds, the chat's three tools
+// Ask #2543: under the trust migration 00234 seeds, the chat's three tools
 // act inside the call, without a card.
 
 // acted proposes tool and requires it applied at once; it returns the row's

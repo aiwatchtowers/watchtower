@@ -245,6 +245,48 @@ final class InboxTuneSheetTests: XCTestCase {
         ], "oldest first, the record's order")
     }
 
+    /// A Watchman chat's proposal the phone's Inbox does not hold yet (#2985: its `inbox_card` record lags the
+    /// `tune_feed` one) is the card the proposal carries: Approve is `inbox.act` on its `a<id>`; once decided it is
+    /// the status line in the owner's words.
+    func testWatchmanProposalNotInTheInboxApprovesFromItsCard() async throws {
+        var feed = feedWithApproval(tool: "watchman_instruction_set")
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == DemoSeed.Inbox.slackProposal })
+        var carried = feed.cards.remove(at: index)
+        carried.approval?.title = "Change the instruction"
+        let json = try XCTUnwrap(String(data: try JSONEncoder().encode(carried), encoding: .utf8))
+        let hub = FakeInboxHub(feed: feed)
+        let inbox = try await startedInboxCenter(hub)
+        let proposal = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "pending", messageID: 2, card: json)
+        XCTAssertNil(inbox.approvalCard(actionID: 101), "the Inbox has no card for it")
+        guard case let .card(card)? = InboxTuneProposals.rows([proposal], inbox: inbox).first else {
+            return XCTFail("the carried card")
+        }
+        XCTAssertEqual(card.approval?.title, "Change the instruction")
+        let services = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        let action = ChatAgentAction(inboxCard: card)
+        XCTAssertEqual(services.state?(action)?.canAnswer, true)
+        services.decide(action, .approve(patch: nil))
+        try await pollBounded({ hub.requests.count == 1 }, "inbox.act sent")
+        XCTAssertEqual(hub.requests.first?.target, "a101")
+        XCTAssertEqual(hub.requests.first?.params.approvalVerb, .approve)
+        XCTAssertEqual(hub.requests.first?.params.argsSHA256, carried.approval?.argsSHA256, "pinned by the args the owner saw")
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        try await pollBounded({ inbox.decidedHere.contains("a101") }, "the ok lands")
+        hub.publish(feed)
+        inbox.cardsPublished()
+        await inbox.reload()
+        XCTAssertFalse(inbox.hidden.isHidden("a101"), "the Inbox's hide forgot the row its feed leaves out")
+        XCTAssertEqual(InboxTuneProposals.rows([proposal], inbox: inbox),
+                       [.status("Change the instruction · Awaiting your approval")],
+                       "decided here: the stale card never comes back while the chat's record still says pending")
+
+        let decided = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "applied", messageID: 2, card: json)
+        XCTAssertEqual(InboxTuneProposals.rows([decided], inbox: inbox), [.status("Change the instruction · Done")],
+                       "a decided proposal never draws a stale card")
+        let broken = TuneFeed.Proposal(actionID: 101, tool: "watchman_instruction_set", status: "pending", messageID: 2, card: "{")
+        XCTAssertEqual(InboxTuneProposals.rows([broken], inbox: inbox), [.status("Change the instruction · Awaiting your approval")])
+    }
+
     // MARK: - Sends
 
     func testBusyKeepsTheTextAndSaysWhy() async throws {
@@ -283,6 +325,26 @@ final class InboxTuneSheetTests: XCTestCase {
         let sent = try await finished(send)
         XCTAssertTrue(sent)
         XCTAssertEqual(composer.draft, "")
+    }
+
+    /// The applied `tune_turn` names the owner's message: the bubble waits for that row, so an older identical row
+    /// (the echo came before the feed) does not take it, and Stop stays the record's.
+    func testTheTuneBubbleWaitsForTheOwnerMessageTheEchoNamed() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (_, conversation, composer) = try await openedScreen(center)
+        let send = try await sendTurn(center, composer, "Hi")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, [
+            "conversation_id": .integer(3), "turn_id": .string("hub-k"), "owner_message_id": .integer(7), "already": .bool(false)
+        ]))
+        let sent = try await finished(send)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(composer.provisional?.userMessageID, 7)
+        XCTAssertNil(conversation.runningTurnID, "the echo's turn id is not kept: Stop comes from the record")
+        publish(center, 3, Self.tune(messages: [ChatFixture.message(3, "user", "Hi")]))
+        try await pollBounded({ conversation.messages.count == 1 }, "the older row is in the feed")
+        XCTAssertNotNil(composer.provisional, "an older row of the same words is not this send's")
+        publish(center, 3, Self.tune(messages: [ChatFixture.message(3, "user", "Hi"), ChatFixture.message(7, "user", "Hi")]))
+        try await pollBounded({ composer.provisional == nil }, "its own row takes the bubble")
     }
 
     func testOfflineHoldsSendAndKeepsTheText() async throws {

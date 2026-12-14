@@ -103,7 +103,7 @@ struct ChatsSnapshot: Equatable {
             .filter { ChatsCenter.chatKinds.contains($0.action.kind) }.map(\.createdAt).max()
         snapshot.failures = Self.failures(in: pending)
         for row in pending where row.state == .pending && ChatsCenter.chatKinds.contains(row.action.kind) {
-            snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params)
+            snapshot.queued[row.id] = QueuedChatAction(kind: row.action.kind, params: row.action.params, echoStatus: row.echoStatus)
         }
         return snapshot
     }
@@ -285,6 +285,43 @@ final class ChatsCenter {
         prefetch.onPatience = { [weak self] in self?.stepPrefetch() }
         sending.ownsDraft = { [weak self] conversation, key in self?.hasLiveComposer(conversation, sending: key) ?? false }
         sending.onPendingChange = { [weak self] in self?.tuneSessions.forEach { $0.session?.updateHold() } }
+        drafts.load(Self.keptDraftFiles(copy))
+        drafts.onFilesChange = { conversation, files in Self.keepDraftFiles(files, conversation: conversation, in: copy) }
+    }
+
+    /// The draft files a previous run kept (#3015): one the hub holds as its uploaded pill, one not uploaded yet while
+    /// its plaintext is still there, under a fresh upload id (the old one may be a finished record on the hub). Read
+    /// before any kept send is recovered, which puts its own files ahead of these.
+    private static func keptDraftFiles(_ copy: ChatOfflineCopy) -> [Int64: [ComposerAttachment]] {
+        let kept: [Int64: [ChatOutgoingSend.File]]
+        do {
+            kept = try copy.draftFiles()
+        } catch {
+            logger.error("kept draft files unreadable: \(String(describing: type(of: error)), privacy: .public)")
+            return [:]
+        }
+        return kept.mapValues { files in
+            files.compactMap { file in
+                let url = URL(fileURLWithPath: file.path)
+                if let id = file.attachmentID {
+                    return ComposerAttachment(id: file.id, name: file.name, mime: file.mime, size: file.size, file: url, state: .uploaded(id))
+                }
+                guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+                return ComposerAttachment(id: UUID().uuidString, name: file.name, mime: file.mime, size: file.size, file: url)
+            }
+        }
+    }
+
+    private static func keepDraftFiles(_ files: [ComposerAttachment], conversation: Int64, in copy: ChatOfflineCopy) {
+        let kept = files.map { file -> ChatOutgoingSend.File in
+            let id: Int64? = if case let .uploaded(id) = file.state { id } else { nil }
+            return ChatOutgoingSend.File(id: file.id, name: file.name, mime: file.mime, size: file.size, path: file.file.path, attachmentID: id)
+        }
+        do {
+            try copy.saveDraftFiles(kept, conversation: conversation)
+        } catch {
+            logger.error("draft files not kept: \(String(describing: type(of: error)), privacy: .public)")
+        }
     }
 
     /// The Chats tab's line while the copy is off (nil otherwise).
@@ -467,11 +504,12 @@ final class ChatsCenter {
     @discardableResult
     func attach(data: Data, fileName: String, conversation: Int64) -> String? {
         guard !filesClosed else { return ChatSendCoordinator.couldNotSend }
+        let held = drafts.draft(conversation).attachments
+        guard held.count < ComposerAttachment.fileLimit else { return ComposerAttachment.fileLimitNotice }
         switch ChatAttachmentPrep.prepare(data: data, fileName: fileName) {
         case let .failure(rejection):
             return rejection.message
         case let .success(prepared):
-            let held = drafts.draft(conversation).attachments
             let all = held.map { (mime: $0.mime, size: $0.size) } + [(mime: prepared.mime, size: Int64(prepared.data.count))]
             guard ChatAttachmentLimits.fitsMessage(all) else { return ChatAttachmentLimits.Rejection.overMessage.message }
             do {
@@ -504,6 +542,28 @@ final class ChatsCenter {
         guard let id = conversation, let turn = sending.pending[id], !turn.isApplied else { return nil }
         guard turn.isStalled || turn.isRecovered || !composerSending else { return nil }
         return ChatText.waitingForHub(host)
+    }
+
+    /// Where the composer's send of `clientKey` stands (the provisional bubble's line); it never goes back:
+    /// - received once its turn is applied (the outbox row is gone, the feed may still be behind), or once the hub's
+    ///   `received` echo is on its queued turn;
+    /// - waiting for the host while its turn (a first send's included: conversation 0) is stalled or kept from a
+    ///   previous run;
+    /// - else sending.
+    func stage(clientKey: String) -> ChatSendStage {
+        if let turn = sending.pending.values.first(where: { $0.clientKey == clientKey }) {
+            if turn.isApplied { return .received }
+            if turn.isStalled || turn.isRecovered { return .waitingForHost }
+        }
+        let received = snapshot.queued.values.contains { action in
+            guard action.echoStatus == .received else { return false }
+            switch action.kind {
+            case .chatTurn: return (try? ChatTurnParams(wireParams: action.params))?.clientKey == clientKey
+            case .tuneTurn: return (try? TuneTurnParams(wireParams: action.params))?.clientKey == clientKey
+            default: return false
+            }
+        }
+        return received ? .received : .sending
     }
 
     /// The Chats tab's gate as the screen on top computes it: whether the hub answers, and the copy the chat shows

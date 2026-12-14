@@ -318,7 +318,7 @@ func TestSessionChatTailIsStoredBeforeTheFullEncode(t *testing.T) {
 		lines := openLog(t)
 		r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
 		var atFull []int // entries stored and nudges when the full encode began
-		s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+		s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, act *chatActivity, limit int) ([]byte, error) {
 			if limit == MaxChatEntries {
 				_, _, n := entryIDs(t, stored(t, s, "7"))
 				atFull = append(atFull, n, r.nudgeCount())
@@ -326,7 +326,7 @@ func TestSessionChatTailIsStoredBeforeTheFullEncode(t *testing.T) {
 					return nil, errors.New("encode")
 				}
 			}
-			return encodeChatCut(feed, id, agent, live, limit)
+			return encodeChatPayload(feed, id, agent, live, act, limit)
 		}
 		r.watch(7, "", "")
 		s.RunDue(ctx)
@@ -402,7 +402,7 @@ func TestSessionChatTailSavedDuringTheFullEncode(t *testing.T) {
 	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
 	var tailBytes int
 	duringEncode := -1
-	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, act *chatActivity, limit int) ([]byte, error) {
 		if limit == MaxChatEntries && duringEncode < 0 {
 			items, _ := s.Items(ctx) // a publisher cycle takes the tail
 			tailBytes = len(items[0].Payload)
@@ -410,7 +410,7 @@ func TestSessionChatTailSavedDuringTheFullEncode(t *testing.T) {
 			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
 			duringEncode = len(lines())
 		}
-		return encodeChatCut(feed, id, agent, live, limit)
+		return encodeChatPayload(feed, id, agent, live, act, limit)
 	}
 	r.watch(7, "", "")
 	s.RunDue(ctx)
@@ -490,7 +490,7 @@ func tailSaveDuringEncode(t *testing.T, during func(*chatRig, *SessionChatSource
 	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
 	var tailBytes int
 	inEncode := false
-	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, act *chatActivity, limit int) ([]byte, error) {
 		if limit == MaxChatEntries && !inEncode {
 			inEncode = true
 			items, _ := s.Items(ctx)
@@ -499,7 +499,7 @@ func tailSaveDuringEncode(t *testing.T, during func(*chatRig, *SessionChatSource
 			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
 			during(r, s)
 		}
-		return encodeChatCut(feed, id, agent, live, limit)
+		return encodeChatPayload(feed, id, agent, live, act, limit)
 	}
 	return r, s, &tailBytes
 }
@@ -583,7 +583,7 @@ func TestSessionChatEarlyTailSaveHoldFullWakes(t *testing.T) {
 	ctx := context.Background()
 	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
 	wokeOnSave := true
-	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, act *chatActivity, limit int) ([]byte, error) {
 		if limit == MaxChatEntries {
 			offer(t, s)
 			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
@@ -593,7 +593,7 @@ func TestSessionChatEarlyTailSaveHoldFullWakes(t *testing.T) {
 				wokeOnSave = false
 			}
 		}
-		return encodeChatCut(feed, id, agent, live, limit)
+		return encodeChatPayload(feed, id, agent, live, act, limit)
 	}
 	r.watch(7, "", "")
 	s.RunDue(ctx)

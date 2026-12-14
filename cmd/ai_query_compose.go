@@ -369,15 +369,23 @@ var composeWaitHook func()
 
 // composeNotFound turns a conversation that is gone or of another kind, found anywhere
 // before started (the pre-lock check, the reads under the lock,
-// BeginEmbedded), into the not_found refusal; any other error is returned
-// as it is.
+// BeginEmbedded), into the not_found refusal, and a file the message names
+// that is no pending file of the chat into attachment_missing; any other
+// error is returned as it is.
 func composeNotFound(err error) error {
+	if errors.Is(err, chatstore.ErrAttachmentMissing) {
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonAttachmentMissing, Message: attachmentGoneMessage}}
+	}
 	if errors.Is(err, composeKinds[aiFlagCompose].NotThisKind) || errors.Is(err, chatstore.ErrConversationGone) {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonNotFound, Message: err.Error()}}
 	}
 	return err
 }
+
+// attachmentGoneMessage is attachment_missing's sentence.
+const attachmentGoneMessage = "A file of this message is no longer attached. Attach it again."
 
 // release lets go of the turn lock; the process is about to exit.
 func (c *composedTurn) release() {

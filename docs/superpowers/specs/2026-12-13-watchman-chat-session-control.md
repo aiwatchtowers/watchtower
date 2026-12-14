@@ -15,7 +15,7 @@ restarts, closes, starts and answers asks inside that tree, right away, without 
 
 ## Decisions
 
-- **Superseded by ask #2543 (decision #141): no card per step for the goal chat's four session tool groups, `watchman_agent_line`, `watchman_instruction_set` and `watchman_goal_set`; all run as `execute` (migration 00233). Later rows, tests and notes that say the three `watchman_*` tools are `AlwaysAsk`, and the 2-minute `starting` grace, are superseded: the grace is 5 minutes, measured from `MAX(created_at, last_active_at)`.**
+- **Superseded by ask #2543 (decision #141): no card per step for the goal chat's four session tool groups, `watchman_agent_line`, `watchman_instruction_set` and `watchman_goal_set`; all run as `execute` (migration 00234). Later rows, tests and notes that say the three `watchman_*` tools are `AlwaysAsk`, and the 2-minute `starting` grace, are superseded: the grace is 5 minutes, measured from `MAX(created_at, last_active_at)`.**
 - Session tools in the goal chat run as **execute** right away; Settings keeps a per-tool toggle back to a card — ask #2525.
 - **`close_session`** is added (stop + cleanup + drop the row, the phone's close) — ask #2525.
 - **`answer_ask`** and **`start_project_session`** are added too, scoped to the tree — ask #2525.
@@ -267,7 +267,7 @@ The result is `sessionResult{Line: "Closed #N: <summary>" | "Stopped #N, kept: <
   gets the row's surface, and Swift `ChatAgentAction.askAgainNote` reads the row's `surface` field.
   `watchman` gives "Ask Watchman to propose it again." and `orchestrator` keeps today's note.
   `message_session` failed in the goal chat thus says "Ask Watchman…" on the Mac and the phone.
-- **Trust**: migration `00233_watchman_chat_session_trust.sql` inserts `(tool, 'watchman', 'execute')`
+- **Trust**: migration `00234_watchman_chat_session_trust.sql` inserts `(tool, 'watchman', 'execute')`
   rows for the six write tools with `INSERT OR IGNORE`, so a row the owner already set stays. Down deletes
   only rows still `execute`. Settings → Assistant tools shows them under "Watchman chat" by itself
   (`TrustSurfaces`).
@@ -281,7 +281,7 @@ The result is `sessionResult{Line: "Closed #N: <summary>" | "Stopped #N, kept: <
 - `TestWatchmanTurn_StalePhoneReadsOnly`;
 - `TestCheckQueryCompose_WatchmanTurnFlags`;
 - `TestBeginOrchestratorTurn_WatchmanGoal`;
-- `TestSeed00233_InsertOrIgnore`, which keeps an `ask` row (Task 7);
+- `TestSeed00234_InsertOrIgnore`, which keeps an `ask` row (Task 7);
 - `TestResultsFenced_Watchman` (Task 3);
 - `TestRetryNote_BySurface` (Task 8).
 
@@ -305,7 +305,7 @@ The result is `sessionResult{Line: "Closed #N: <summary>" | "Stopped #N, kept: <
 | lines queued to a session | goal chat, orchestrator chat, owner typing, other agents, `watchman_agent_line` | queue order; nothing overwrites |
 | an ask's answer | goal chat, orchestrator chat, owner (Mac/phone), Watchman's twin | `askanswer`'s existing open-check: the first answer wins, a later one reads "not open" |
 | a new session row | goal chat, orchestrator, phone start, Mac | independent rows; no race |
-| `tool_trust` watchman rows | migration 00233 (`INSERT OR IGNORE`), the owner in Settings | the owner's row stays |
+| `tool_trust` watchman rows | migration 00234 (`INSERT OR IGNORE`), the owner in Settings | the owner's row stays |
 | the tree | arming, sessions starting sub-sessions, targets moving, cleanup | read under the apply lock; the last committed state wins |
 
 ## 7. Mac and iPhone
@@ -337,7 +337,7 @@ same tools, scope and refusals apply.
 | `TestWATCHMAN06_NoActingImports` (internal/watchman) | no | nothing in `internal/watchman` changes; the new code sits in `internal/orchestrator`, `internal/db`, `internal/hub`, `internal/watchmanact` and `cmd` |
 | Swift `ActionHeadlineTests` / `ChatAgentAction` tests (WatchtowerChat) | no, extended | a test per new rule: `close_session` offers no Retry, the note by surface |
 | `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` | no | Surfaces stay `{orchestrator, watchman}`; `session` never |
-| `TestAgent07_OrchestratorTrustIsSeedOnly` | no | it runs to 00225; 00233 gets its own test; AGENT-07 amended |
+| `TestAgent07_OrchestratorTrustIsSeedOnly` | no | it runs to 00225; 00234 gets its own test; AGENT-07 amended |
 | `TestOrchestratorTools_SeedEqualsWriteTools`, `…EveryWriteToolHasAGrant` | no | `WriteTools`/`ToolGrants` unchanged (`close_session` in `GoalTools`/`GoalToolGrants`) |
 | `TestMCP_NoWatchmanSettingsWrite` (HandOver allowlist) | no | the `watchman` arg is refused on the goal chat (§3.3) |
 | `TestWatchmanChat_NoArmDisarmTool`, `TestWatchmanChat_BindingIsTheTargetsChat` | no | nothing arms; gating is at execute, not mount |
@@ -349,7 +349,7 @@ same tools, scope and refusals apply.
 Inventory amendments (owner approval ask #2525), written in Task 9:
 - **AGENT-04**: the watchman row is the ten names, and the reused tools carry exactly
   `{orchestrator, watchman}`.
-- **AGENT-07**: 00233 seeds the watchman execute rows, seed-only.
+- **AGENT-07**: 00234 seeds the watchman execute rows, seed-only.
 - **WATCHMAN-04**: "nothing acts on a session that is not armed" gains "except the goal chat, in an owner's
   turn, on its session tree (§1)".
 
@@ -363,7 +363,7 @@ Inventory amendments (owner approval ask #2525), written in Task 9:
 | 4. compose: tree in the data block, rules text | §2 | compose tests |
 | 5. start/restart parent + brief | §3.4, §3.5 | start/restart tests |
 | 6. `close_session` + hub op + NoRetry fixture and both Swift `noRetryTools` sets | §3.6, §4 NoRetry | close and control tests, `TestBuildToolRegistry_NoRetryToolsMatchFixture`, `make interface-test FILTER=InboxApprovalModelTests`, `ChatAgentActionTests` |
-| 7. migration 00233 | §4 trust | `TestSeed00233_InsertOrIgnore` |
+| 7. migration 00234 | §4 trust | `TestSeed00234_InsertOrIgnore` |
 | 8. Mac/phone text, retry note (Go + Swift), Swift turn origin | §4 NoRetry and note, §7 | Swift `ActionHeadlineTests` + `ChatAgentActionTests` (FILTER), `TestApprovalText_CloseSession`, `TestRetryNote_BySurface`, the flipped hub runner test |
 | 9. docs | watchman.md, README summary, inventory, docs/guide | `go test ./docs/guide` |
 

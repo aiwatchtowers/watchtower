@@ -42,7 +42,7 @@ struct WatchmanChatView: View {
     ) -> some View {
         TuneChatPane(
             session: chat, chats: chats, inbox: inbox, shot: shot, messageAccessory: accessory.map { draw in { draw($0.id) } },
-            header: header
+            takesFiles: true, header: header
         ).id(key)
     }
 

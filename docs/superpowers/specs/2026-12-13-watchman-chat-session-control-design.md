@@ -109,13 +109,13 @@ passes the iPhone turn's origin and grants for `watchman_goal` like it does for 
 | `TestOrchestratorRunner_HubTurnIsNeverMac` tail | yes | the watchman argv now carries the phone origin and grants |
 | `TestRetryAction_NoRetryNamesTheToolsChat` | behaviour | the "ask Watchman again" note is chosen by the row's surface, not the tool's |
 | `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` | no | the tools' surfaces become exactly `{orchestrator, watchman}` |
-| `TestAgent07_OrchestratorTrustIsSeedOnly` | no | new seed is migration 00233; AGENT-07 gets an amendment |
+| `TestAgent07_OrchestratorTrustIsSeedOnly` | no | new seed is migration 00234; AGENT-07 gets an amendment |
 | `TestOrchestratorTools_SeedEqualsWriteTools`, `…EveryWriteToolHasAGrant` | no | `WriteTools`/`ToolGrants` unchanged |
 | `TestWatchmanChat_NoArmDisarmTool`, compose fence tests | no | new tools are mounted from `cmd/`, not `ChatTools`; the tree is a new fenced, bounded field |
 | `TestOrchestratorTools_ResultsFenced` | no | the fence is extended to `watchman` (+ a test) |
 | schema goldens | no | data-only migration |
 
-Inventory text that changes: AGENT-04 (watchman row), AGENT-07 (00233 seed), WATCHMAN-04 ("nothing acts
+Inventory text that changes: AGENT-04 (watchman row), AGENT-07 (00234 seed), WATCHMAN-04 ("nothing acts
 on a session that is not armed" → the goal chat acts, in an owner's turn, on its tree: armed roots and their
 sub-sessions).
 

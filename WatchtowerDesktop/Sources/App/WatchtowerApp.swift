@@ -479,10 +479,10 @@ struct WatchtowerApp: App {
             // Issue #288: the workbench page's chords, before Navigate.
             WorkbenchCommands(appState: appState)
             // #711: ⌃` Show Terminal / Show Workchat, in the View menu.
-            WorkchatCommands()
+            WorkchatCommands(appState: appState)
             // View → Back (⌘[) and Go to Item (⌘1…⌘9): the Workbench page's
             // and the Chats tab's, one set (spec 2026-10-26 §4, §5.4).
-            ItemShortcutCommands()
+            ItemShortcutCommands(appState: appState)
             // Code navigation, only while a workbench window is key.
             NavigateCommands(appState: appState)
             HelpCommands(appState: appState)

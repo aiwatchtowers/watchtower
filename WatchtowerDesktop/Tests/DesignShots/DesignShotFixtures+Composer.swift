@@ -374,7 +374,8 @@ private final class ShotWorkchatControl: WorkchatControl {
 }
 
 /// The composer shots' engine: attaches files, answers the pickers, and holds or refuses what a shot asks.
-private final class ComposerShotClient: ChatClient, @unchecked Sendable {
+/// The Watchman chat's files shot attaches through it too.
+final class ComposerShotClient: ChatClient, @unchecked Sendable {
     private let holdsAttach: Bool
     private let refusesTurns: Bool
     private let lock = NSLock()

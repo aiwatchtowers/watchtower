@@ -164,13 +164,13 @@ Lanes: {1, 2, 7} in parallel; then {3, 4}; then {5, 6}; then 8; Task 10 runs aft
 - [ ] **Step 4:** `go test ./internal/orchestrator ./internal/hub`, `go test ./cmd -run 'TestClose_|TestBuildToolRegistry_NoRetryToolsMatchFixture|TestAgent04|TestOrchestratorTools'`, `make interface-test FILTER=InboxApprovalModelTests`, `make test-swift FILTER=ChatAgentActionTests`, `make lint-swift` → PASS.
 - [ ] **Step 5: Commit** `feat(watchman): close_session in the goal chat (#2986)`.
 
-### Task 7: Migration 00233 — trust seed
+### Task 7: Migration 00234 — trust seed
 
 **Files:**
-- Create: `internal/db/migrations/00233_watchman_chat_session_trust.sql`, test in `internal/db/migrations_00233_test.go`.
+- Create: `internal/db/migrations/00234_watchman_chat_session_trust.sql`, test in `internal/db/migrations_00234_test.go`.
 
-- [ ] **Step 1: Failing test** `TestSeed00233_InsertOrIgnore`: before Up, a `(message_session, 'watchman', 'ask')` row exists → after Up it stays `ask`, the other five are `execute`; Down removes only rows still `execute`.
-- [ ] **Step 2:** `go test ./internal/db -run TestSeed00233` → FAIL.
+- [ ] **Step 1: Failing test** `TestSeed00234_InsertOrIgnore`: before Up, a `(message_session, 'watchman', 'ask')` row exists → after Up it stays `ask`, the other five are `execute`; Down removes only rows still `execute`.
+- [ ] **Step 2:** `go test ./internal/db -run TestSeed00234` → FAIL.
 - [ ] **Step 3: Implement.** Up: `INSERT OR IGNORE INTO tool_trust (tool, surface, trust) VALUES` for `message_session`, `stop_session`, `restart_session`, `start_project_session`, `answer_ask`, `close_session` on `'watchman'` (match `tool_trust`'s real column names). Down: `DELETE … WHERE surface='watchman' AND trust='execute' AND tool IN (…)`. Data-only: no schema.sql or golden change.
 - [ ] **Step 4:** `go test ./internal/db` → PASS (`TestAgent07_OrchestratorTrustIsSeedOnly` included).
 - [ ] **Step 5: Commit** `feat(db): seed execute trust for the goal chat's session tools (#2986)`.
@@ -198,7 +198,7 @@ Owner decision, ask #2543, «Всё 1–4 без апрува»: `watchman_agent
 - `internal/orchestrator/access.go`:
   - `WatchmanTurnGate` loses its allowlist and becomes `a.Allows`.
   - `GoalToolGrants` gains `watchman_agent_line: Typing`, `watchman_instruction_set: Permissions` and `watchman_goal_set: Permissions`. These follow the console's `message_session`, `set_instructions` and `set_goal`.
-- `internal/db/migrations/00233_watchman_chat_session_trust.sql`: seed `execute` for the three names on surface `watchman` in Up, and delete them in Down. 00233 is not in main yet, so it is edited in place.
+- `internal/db/migrations/00234_watchman_chat_session_trust.sql`: seed `execute` for the three names on surface `watchman` in Up, and delete them in Down. 00234 is not in main yet, so it is edited in place.
 - `internal/watchmangoal/compose.go`, `chatToolRules`:
   - Drop the proposal line.
   - All of the chat's tools act at once unless the owner's trust setting asks for a card.
@@ -212,13 +212,13 @@ Owner decision, ask #2543, «Всё 1–4 без апрува»: `watchman_agent
 - `TestWatchmanTurn_GoalSetRefusedOnPhoneWithoutPermissions`.
 - `TestWatchmanTurn_StaleTurnOnlyReads`.
 - `TestWatchmanTurn_NoGateRefusesAll`: the former card tools are refused with no gate too.
-- `TestMigration00233_SeedsNineAndDownKeepsOwnerAsk`.
+- `TestMigration00234_SeedsNineAndDownKeepsOwnerAsk`.
 - `TestInstructionSet_ResultCarriesPrevious` and `TestGoalSet_ResultCarriesPrevious`.
 - `TestGoalSet_CASStillRefusesAChangedGoal`.
 - Guards to run: `TestAgent04*`, `TestAgent07*`, `TestWATCHMAN04*`, `TestWatchmanChat_*`, `TestLLMTRANSPORT*`, the registry NoRetry test, and `TestSchemaGolden` if the snapshot sees the seed.
 
 **Verify:**
-- `go test ./internal/watchmangoal ./internal/tools ./internal/orchestrator ./internal/db -run 'Migration00233|SchemaGolden'`
+- `go test ./internal/watchmangoal ./internal/tools ./internal/orchestrator ./internal/db -run 'Migration00234|SchemaGolden'`
 - `go test ./cmd -run 'TestAgent04|TestAgent07|TestWATCHMAN04|TestWatchmanChat_|TestWatchmanTurn_|TestMCP_NoWatchmanSettingsWrite'`
 
 **Commit:** `feat(watchman): goal chat's own tools act without a card (#2986, ask #2543)`.

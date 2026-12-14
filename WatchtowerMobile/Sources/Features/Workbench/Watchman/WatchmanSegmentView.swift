@@ -1,3 +1,4 @@
+import ChatUI
 import Observation
 import SwiftUI
 import UIKit
@@ -155,7 +156,7 @@ struct WatchmanSegmentContent: View {
                 .padding(Spacing.large)
             }
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(.bottom)
+            .bottomAnchoredScroll()
         }
         .safeAreaInset(edge: .bottom) { composer }
         .confirmationDialog(WatchmanSegmentText.clearQuestion, isPresented: $askingClear, titleVisibility: .visible) {

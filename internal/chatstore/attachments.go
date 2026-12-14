@@ -237,6 +237,12 @@ func PathExtension(name string) string {
 	return ext
 }
 
+// attachableConversation is the chat_conversations condition of a chat that
+// takes files: a main chat, or the Watchman goal chat, which behaves as one
+// (#3001). Every other embedded chat (a meeting, a Discuss chat, a project
+// console) stays refused.
+const attachableConversation = `(context_type IS NULL OR context_type = '` + db.WatchmanGoalContextType + `')`
+
 // ConversationDir is ChatAttachmentOwner.conversation(id).directoryName.
 func ConversationDir(conv int64) string {
 	return "conversations/" + strconv.FormatInt(conv, 10)
@@ -273,11 +279,12 @@ func RemoveProjectFiles(root string, project int64) error {
 // pending chat_attachments row (message_id NULL) is inserted. A new file is
 // written to a temporary name and renamed into place; it is removed when the
 // row cannot be written. ErrConversationGone when the conversation does not
-// exist or is not a main chat (spec §1).
+// exist or takes no files: a main chat or a Watchman goal chat only
+// (attachableConversation; spec §1, #3001).
 func SaveAttachment(ctx context.Context, d *db.DB, root string, conv int64, name string, kind AttachmentKind, data []byte, now float64) (int64, error) {
 	return saveAttachment(ctx, d, root, attachmentOwner{dir: ConversationDir(conv), column: "conversation_id", id: conv,
 		insert: `INSERT INTO chat_attachments (conversation_id, project_id, name, mime, size, path, sha256, created_at)
-		SELECT id, NULL, ?, ?, ?, ?, ?, ? FROM chat_conversations WHERE id = ? AND context_type IS NULL`,
+		SELECT id, NULL, ?, ?, ?, ?, ?, ? FROM chat_conversations WHERE id = ? AND ` + attachableConversation,
 		gone: ErrConversationGone}, name, kind, data, now)
 }
 
@@ -302,6 +309,23 @@ type attachmentOwner struct {
 	gone          error
 }
 
+// errReusedFileGone: the file a save meant to share lost its last row
+// before the save's transaction (a Watchman turn's stale-pending sweep), so
+// the sweep may already have removed it from disk.
+var errReusedFileGone = errors.New("the shared chat attachment file was swept")
+
+// beforeAttachmentInsert is a test seam: it runs between the pick of a
+// file to share and the insert's transaction.
+var beforeAttachmentInsert func()
+
+// saveAttachment stores data for o. Equal bytes of one owner share a file
+// (sha256 dedup). Who wins against a Watchman turn's sweep of the same
+// file (sweepStalePendingTx deletes its last row, then the file): the first
+// transaction to commit under the write lock. The insert re-checks in its
+// own transaction that some row still points at the shared path; when none
+// does, the sweep committed first and the save writes a fresh file instead
+// (once). When the insert commits first, the sweep sees its row and keeps
+// the file.
 func saveAttachment(ctx context.Context, d *db.DB, root string, o attachmentOwner, name string, kind AttachmentKind, data []byte, now float64) (int64, error) {
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
@@ -311,37 +335,57 @@ func saveAttachment(ctx context.Context, d *db.DB, root string, o attachmentOwne
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading chat attachments: %w", err)
 	}
-	path, fresh := "", false
+	path := ""
 	if existing.Valid {
 		if _, err := os.Stat(existing.String); err == nil {
 			path = existing.String
 		}
 	}
-	if path == "" {
-		if path, err = writeAttachmentFile(root, o.dir, kind.FileExtension(name), data); err != nil {
-			return 0, err
-		}
-		fresh = true
+	if path != "" && beforeAttachmentInsert != nil {
+		beforeAttachmentInsert()
 	}
-	id, err := insertAttachment(ctx, d, o, name, kind.Mime, len(data), path, sha, now)
-	if err != nil {
+	for {
+		fresh := path == ""
 		if fresh {
-			_ = os.Remove(path)
+			if path, err = writeAttachmentFile(root, o.dir, kind.FileExtension(name), data); err != nil {
+				return 0, err
+			}
 		}
-		if errors.Is(err, o.gone) {
-			return 0, err
+		id, err := insertAttachment(ctx, d, o, name, kind.Mime, len(data), path, sha, now, !fresh)
+		if errors.Is(err, errReusedFileGone) {
+			path = "" // one retry, with a file of its own
+			continue
 		}
-		return 0, fmt.Errorf("saving a chat attachment: %w", err)
+		if err != nil {
+			if fresh {
+				_ = os.Remove(path)
+			}
+			if errors.Is(err, o.gone) {
+				return 0, err
+			}
+			return 0, fmt.Errorf("saving a chat attachment: %w", err)
+		}
+		return id, nil
 	}
-	return id, nil
 }
 
-func insertAttachment(ctx context.Context, d *db.DB, o attachmentOwner, name, mime string, size int, path, sha string, now float64) (int64, error) {
+// insertAttachment inserts the row; reused says path is another row's
+// file, which must still have a row in this transaction (errReusedFileGone).
+func insertAttachment(ctx context.Context, d *db.DB, o attachmentOwner, name, mime string, size int, path, sha string, now float64, reused bool) (int64, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if reused {
+		var shared bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_attachments WHERE path = ?)`, path).Scan(&shared); err != nil {
+			return 0, err
+		}
+		if !shared {
+			return 0, errReusedFileGone
+		}
+	}
 	res, err := tx.ExecContext(ctx, o.insert, name, mime, size, path, sha, now, o.id)
 	if err != nil {
 		return 0, err

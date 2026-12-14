@@ -48,7 +48,7 @@ func (fx *goalFx) goalBinding() tools.Binding {
 }
 
 // callGoal proposes tool from the goal chat; the seeded execute trust
-// (migration 00233) applies it at once.
+// (migration 00234) applies it at once.
 func (fx *goalFx) callGoal(reg *tools.Registry, tool string, args map[string]any) (tools.Receipt, error) {
 	fx.t.Helper()
 	args["reason"] = "the owner asked"

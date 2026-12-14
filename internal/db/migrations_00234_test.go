@@ -10,9 +10,9 @@ import (
 // #2986: the goal chat's session tools and its three own tools (ask #2543)
 // are seeded execute on the watchman surface; an owner's earlier row survives, and Down removes only rows still
 // at execute.
-func TestSeed00233_InsertOrIgnore(t *testing.T) {
+func TestSeed00234_InsertOrIgnore(t *testing.T) {
 	t.Parallel()
-	raw := openRawDBAtVersion(t, 232)
+	raw := openRawDBAtVersion(t, 233)
 	tcExec(t, raw, `INSERT INTO tool_trust (tool, surface, trust) VALUES ('message_session', 'watchman', 'ask')`)
 
 	applyNextMigration(t, raw)
@@ -41,14 +41,14 @@ func TestSeed00233_InsertOrIgnore(t *testing.T) {
 	assert.Equal(t, map[string]string{"message_session": "ask"}, trust(), "Down keeps the owner's ask")
 }
 
-// TestMigration00233_SeedsNineAndDownKeepsOwnerAsk: with no earlier watchman
+// TestMigration00234_SeedsNineAndDownKeepsOwnerAsk: with no earlier watchman
 // rows all nine tools are seeded execute (dropping one from the seed fails
 // here, which the override case cannot catch); an owner who then sets one of
 // the chat's own tools to ask keeps that row through Down, which removes only
 // the rows still at execute.
-func TestMigration00233_SeedsNineAndDownKeepsOwnerAsk(t *testing.T) {
+func TestMigration00234_SeedsNineAndDownKeepsOwnerAsk(t *testing.T) {
 	t.Parallel()
-	raw := openRawDBAtVersion(t, 232)
+	raw := openRawDBAtVersion(t, 233)
 
 	applyNextMigration(t, raw)
 

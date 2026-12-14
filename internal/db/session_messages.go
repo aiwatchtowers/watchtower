@@ -26,7 +26,7 @@ type SessionMessage struct {
 	// the receiver's prompt; NULL while it may still sit there.
 	PromptClearedAt sql.NullString
 	// GoalTargetID ties a row a Watchman goal chat queued to its goal
-	// (00233): the deliverer types it only while the receiver is still the
+	// (00234): the deliverer types it only while the receiver is still the
 	// goal's (SessionInGoalScope); NULL for every other sender.
 	GoalTargetID sql.NullInt64
 	// GoalArmed: the goal's scope is its handed-over sessions

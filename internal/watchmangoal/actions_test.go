@@ -39,7 +39,7 @@ func newChatEnv(t *testing.T) *chatEnv {
 	return e
 }
 
-// newActingChatEnv is chatEnv under the trust migration 00233 seeds: the
+// newActingChatEnv is chatEnv under the trust migration 00234 seeds: the
 // three tools act at once, without a card.
 func newActingChatEnv(t *testing.T) *chatEnv {
 	t.Helper()

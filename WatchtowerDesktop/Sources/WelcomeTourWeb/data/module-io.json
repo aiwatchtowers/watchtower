@@ -1,0 +1,662 @@
+{
+  "inbox": {
+    "in": [
+      [
+        "slack",
+        "mentions, DMs, replies"
+      ],
+      [
+        "mail",
+        "mail to you"
+      ],
+      [
+        "jira",
+        "assigned issues"
+      ],
+      [
+        "reactions",
+        "actions to approve"
+      ],
+      [
+        "automations",
+        "cards"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "one list to act on"
+      ],
+      [
+        "slack",
+        "approved replies"
+      ],
+      [
+        "targets",
+        "approved tasks"
+      ]
+    ]
+  },
+  "your-day": {
+    "in": [
+      [
+        "digests",
+        "channel highlights"
+      ],
+      [
+        "tracks",
+        "updated tracks"
+      ],
+      [
+        "targets",
+        "due targets"
+      ],
+      [
+        "calendar",
+        "today's events"
+      ],
+      [
+        "people",
+        "team pulse"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "morning brief, day plan"
+      ],
+      [
+        "inbox",
+        "Your day card"
+      ],
+      [
+        "agents",
+        "today's briefing"
+      ]
+    ]
+  },
+  "catch-up": {
+    "in": [
+      [
+        "digests",
+        "Slack and stream digests"
+      ],
+      [
+        "meetings",
+        "recaps, transcripts"
+      ],
+      [
+        "ideas",
+        "decisions"
+      ],
+      [
+        "inbox",
+        "attention items"
+      ],
+      [
+        "tracks",
+        "tracks"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "recap of a window"
+      ]
+    ]
+  },
+  "tracks": {
+    "in": [
+      [
+        "digests",
+        "channel digests"
+      ],
+      [
+        "reactions",
+        "eyes-reaction tracks"
+      ],
+      [
+        "you",
+        "watch instructions"
+      ]
+    ],
+    "out": [
+      [
+        "inbox",
+        "Track my threads"
+      ],
+      [
+        "your-day",
+        "updated tracks"
+      ],
+      [
+        "targets",
+        "Make a Task"
+      ],
+      [
+        "catch-up",
+        "tracks"
+      ],
+      [
+        "agents",
+        "tracks via MCP"
+      ]
+    ]
+  },
+  "reactions": {
+    "in": [
+      [
+        "slack",
+        "emoji reactions"
+      ]
+    ],
+    "out": [
+      [
+        "inbox",
+        "proposals to approve"
+      ],
+      [
+        "tracks",
+        "new track"
+      ],
+      [
+        "ideas",
+        "captured idea"
+      ],
+      [
+        "targets",
+        "new target"
+      ],
+      [
+        "jira",
+        "drafted issue"
+      ]
+    ]
+  },
+  "meetings": {
+    "in": [
+      [
+        "meetings-audio",
+        "mic + call audio"
+      ],
+      [
+        "calendar",
+        "meeting schedule"
+      ]
+    ],
+    "out": [
+      [
+        "targets",
+        "action items"
+      ],
+      [
+        "digests",
+        "meeting recaps"
+      ],
+      [
+        "knowledge",
+        "transcripts, recaps"
+      ],
+      [
+        "ideas",
+        "ideas, decisions"
+      ],
+      [
+        "iphone",
+        "recaps"
+      ]
+    ]
+  },
+  "people-memory": {
+    "in": [
+      [
+        "slack",
+        "channel history"
+      ],
+      [
+        "mail",
+        "email threads"
+      ],
+      [
+        "calendar",
+        "ended meetings"
+      ],
+      [
+        "jira",
+        "issue episodes"
+      ],
+      [
+        "chat",
+        "remember this: facts"
+      ]
+    ],
+    "out": [
+      [
+        "chat",
+        "memory map"
+      ],
+      [
+        "your-day",
+        "beliefs, open loops"
+      ],
+      [
+        "agents",
+        "memory tools"
+      ]
+    ]
+  },
+  "chat": {
+    "in": [
+      [
+        "knowledge",
+        "search results"
+      ],
+      [
+        "people-memory",
+        "memory map"
+      ],
+      [
+        "you",
+        "questions, files"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "answers, documents"
+      ],
+      [
+        "slack",
+        "approved messages"
+      ],
+      [
+        "targets",
+        "approved tasks"
+      ],
+      [
+        "ideas",
+        "chat-found ideas"
+      ],
+      [
+        "automations",
+        "drafted recipes"
+      ]
+    ]
+  },
+  "knowledge": {
+    "in": [
+      [
+        "slack",
+        "threads"
+      ],
+      [
+        "mail",
+        "threads"
+      ],
+      [
+        "jira",
+        "issues, comments"
+      ],
+      [
+        "confluence",
+        "chosen spaces"
+      ],
+      [
+        "meetings",
+        "transcripts, recaps"
+      ]
+    ],
+    "out": [
+      [
+        "chat",
+        "search results"
+      ],
+      [
+        "agents",
+        "search_knowledge"
+      ],
+      [
+        "automations",
+        "workbench folder text"
+      ]
+    ]
+  },
+  "digests": {
+    "in": [
+      [
+        "slack",
+        "channel messages"
+      ],
+      [
+        "mail",
+        "new mail"
+      ],
+      [
+        "jira",
+        "changed issues"
+      ],
+      [
+        "meetings",
+        "meeting recaps"
+      ]
+    ],
+    "out": [
+      [
+        "tracks",
+        "digests"
+      ],
+      [
+        "people",
+        "observations"
+      ],
+      [
+        "your-day",
+        "what happened"
+      ],
+      [
+        "ideas",
+        "ideas, decisions"
+      ],
+      [
+        "catch-up",
+        "digests"
+      ]
+    ]
+  },
+  "ideas": {
+    "in": [
+      [
+        "digests",
+        "pre-digested ideas"
+      ],
+      [
+        "meetings",
+        "recaps"
+      ],
+      [
+        "chat",
+        "quiet chats"
+      ],
+      [
+        "reactions",
+        "bulb captures"
+      ]
+    ],
+    "out": [
+      [
+        "inbox",
+        "Idea finder"
+      ],
+      [
+        "targets",
+        "Make a Task"
+      ],
+      [
+        "digests",
+        "Decisions journal"
+      ],
+      [
+        "knowledge",
+        "ideas, decisions"
+      ],
+      [
+        "agents",
+        "ideas via MCP"
+      ]
+    ]
+  },
+  "people": {
+    "in": [
+      [
+        "digests",
+        "7 days of digests"
+      ],
+      [
+        "jira",
+        "issue expertise"
+      ],
+      [
+        "you",
+        "org links"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "colleague cards"
+      ],
+      [
+        "your-day",
+        "team pulse"
+      ],
+      [
+        "agents",
+        "people, find_experts"
+      ]
+    ]
+  },
+  "workbench": {
+    "in": [
+      [
+        "agent-sessions",
+        "Claude Code/Codex sessions"
+      ],
+      [
+        "you",
+        "board edits, answers"
+      ],
+      [
+        "targets",
+        "board targets"
+      ]
+    ],
+    "out": [
+      [
+        "agents",
+        "board, asks via MCP"
+      ],
+      [
+        "you",
+        "asks"
+      ],
+      [
+        "iphone",
+        "asks, boards, sessions"
+      ],
+      [
+        "your-day",
+        "workbench activity"
+      ],
+      [
+        "agent-insights",
+        "session history"
+      ]
+    ]
+  },
+  "targets": {
+    "in": [
+      [
+        "you",
+        "new targets"
+      ],
+      [
+        "tracks",
+        "Make a Task"
+      ],
+      [
+        "ideas",
+        "Make a Task"
+      ],
+      [
+        "meetings",
+        "action items"
+      ],
+      [
+        "reactions",
+        "checkmark reaction"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "Today list, next step"
+      ],
+      [
+        "your-day",
+        "due targets"
+      ],
+      [
+        "catch-up",
+        "targets"
+      ],
+      [
+        "agents",
+        "targets via MCP"
+      ]
+    ]
+  },
+  "watchman": {
+    "in": [
+      [
+        "workbench",
+        "asks, reviews, prompts"
+      ],
+      [
+        "you",
+        "your decisions, commits"
+      ],
+      [
+        "agent-insights",
+        "your lines to agents"
+      ]
+    ],
+    "out": [
+      [
+        "workbench",
+        "answers handed sessions"
+      ],
+      [
+        "you",
+        "backtest verdict"
+      ]
+    ]
+  },
+  "automations": {
+    "in": [
+      [
+        "slack",
+        "new messages"
+      ],
+      [
+        "mail",
+        "new mail"
+      ],
+      [
+        "jira",
+        "issue changes"
+      ],
+      [
+        "calendar",
+        "event changes"
+      ],
+      [
+        "you",
+        "recipe in words"
+      ]
+    ],
+    "out": [
+      [
+        "inbox",
+        "cards"
+      ],
+      [
+        "your-day",
+        "briefing notes"
+      ],
+      [
+        "slack",
+        "posts"
+      ],
+      [
+        "targets",
+        "targets"
+      ]
+    ]
+  },
+  "agent-insights": {
+    "in": [
+      [
+        "agent-sessions",
+        "session transcripts"
+      ],
+      [
+        "workbench",
+        "review marks"
+      ],
+      [
+        "you",
+        "lines to agents"
+      ]
+    ],
+    "out": [
+      [
+        "you",
+        "cost, coach suggestions"
+      ],
+      [
+        "agents",
+        "edited instructions"
+      ],
+      [
+        "watchman",
+        "your agent lines"
+      ]
+    ]
+  },
+  "connections": {
+    "in": [
+      [
+        "slack",
+        "messages"
+      ],
+      [
+        "mail",
+        "mail"
+      ],
+      [
+        "calendar",
+        "events"
+      ],
+      [
+        "jira",
+        "issues"
+      ],
+      [
+        "linear",
+        "issues"
+      ]
+    ],
+    "out": [
+      [
+        "digests",
+        "synced data"
+      ],
+      [
+        "inbox",
+        "attention items"
+      ],
+      [
+        "knowledge",
+        "indexed sources"
+      ],
+      [
+        "automations",
+        "event triggers"
+      ],
+      [
+        "people-memory",
+        "episodes"
+      ]
+    ]
+  }
+}

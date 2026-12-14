@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -173,7 +174,7 @@ struct SessionDecisionDiscussChatView: View {
                 .padding(.vertical, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .defaultScrollAnchor(.bottom)
+            .bottomAnchoredScroll()
             .frame(maxHeight: .infinity)
             composer
         }

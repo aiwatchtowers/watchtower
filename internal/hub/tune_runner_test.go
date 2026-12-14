@@ -199,9 +199,10 @@ func TestTuneRunner_StartReadByEventsNotExitStatus(t *testing.T) {
 	release()
 	g.r.waitConversation(5)
 	for name, want := range map[string]handlers.TuneStart{
-		"hub-error-conversation_busy": {Errored: true, Reason: "conversation_busy"},
-		"hub-error-":                  {Errored: true},
-		"hub-die-1":                   {},
+		"hub-error-conversation_busy":      {Errored: true, Reason: "conversation_busy", Message: "refused"},
+		"hub-error-attachment_unsupported": {Errored: true, Reason: "attachment_unsupported", Message: "refused"},
+		"hub-error-":                       {Errored: true, Message: "refused"},
+		"hub-die-1":                        {},
 	} {
 		st, err := g.start(6, name)
 		if err != nil || st != want {

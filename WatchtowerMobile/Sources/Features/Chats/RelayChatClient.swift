@@ -138,6 +138,14 @@ final class RelayChatClient: ChatClient {
 
     nonisolated var createsConversationOnTurn: Bool { true }
 
+    /// The provisional bubble's stage, from the outbox and the hub's echo (`ChatsCenter.stage(clientKey:)`).
+    func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
+
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
+
     /// A new chat's screen: it adopts the chat its first turn creates.
     func follow(_ model: ChatConversationModel) {
         newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model)]
@@ -364,7 +372,7 @@ final class RelayChatClient: ChatClient {
         case let .manage(conversationID, manage, title, _):
             return await request(op, ChatManageParams(conversationID: conversationID, op: manage, title: title))
         case let .attach(conversationID, .sealedUpload(upload)):
-            return await attach(upload, conversationID: conversationID)
+            return await sender.attach(upload, conversationID: conversationID)
         case let .entitySearch(query, kinds):
             return await request(op, ChatEntitySearchParams(query: query, kinds: kinds))
         case .skillsList:
@@ -426,10 +434,8 @@ final class RelayChatClient: ChatClient {
         } else {
             []
         }
-        // A queued message's files restored beside newer pills can pass the cap: refused, the draft kept.
-        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
-            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
-        }
+        // A queued message's files restored beside newer pills can pass a cap: refused, the draft kept.
+        if let over = ComposerAttachment.overCap(files) { return over }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
@@ -446,6 +452,9 @@ final class RelayChatClient: ChatClient {
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
                 conversationID: request.conversationID == 0 ? conversation : nil
             )))
+        case .refused(.attachmentMissing, _):
+            center?.drafts.dropSent(files, frozenKey: frozenKey)
+            return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
             return Self.refusal(reason, message)
         case .lost:
@@ -459,17 +468,6 @@ final class RelayChatClient: ChatClient {
         case let .failed(failure): Self.refusal(failure.reason, failure.message)
         case .lost: .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
         }
-    }
-
-    private func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
-        let payload = ChatAttachmentUploadPayload(
-            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
-        )
-        guard let echo = await sender.upload(payload, file: upload.file) else {
-            return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
-        }
-        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
-        return .refused(code: "invalid", message: echo.errorMessage ?? ChatSendCoordinator.couldNotSend)
     }
 
     /// Asks for a record (a page, a search) and waits for it to reach the replica, for the action's refusal, or for
@@ -596,7 +594,8 @@ final class RelayChatClient: ChatClient {
         // The hub's own busy message is shown (ChatUI shows its generic line for "busy").
         case .conversationBusy?: "conversation_busy"
         case .notFound?: "not_found"
-        case .invalidParams?, .attachmentMissing?, .changed?: "invalid"
+        // A file the provider cannot take is a definitive refusal: the text and the pills come back (#3001).
+        case .invalidParams?, .attachmentMissing?, .attachmentUnsupported?, .changed?: "invalid"
         case .deviceNotAllowed?: "forbidden"
         case .notSupported?: "unsupported"
         case nil: "unreachable"
