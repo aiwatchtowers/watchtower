@@ -77,6 +77,14 @@ final class WorkbenchesViewModel {
     /// Each workbench's latest methodology call: an older call's answer
     /// (a sheet's load still in flight when a picker changed) is dropped.
     @ObservationIgnored private var methodologyCallSeq: [Int64: Int] = [:]
+    /// Project setup → Worktrees (#2987): the stored cleanup settings, the last
+    /// failed write's error, an add's refusal text and the disk counts, per
+    /// workbench. In memory only; a write replaces the settings with the CLI's
+    /// answer, never an optimistic edit.
+    var worktreeCleanup: [Int64: WorktreeCleanupSettings] = [:]
+    var worktreeCleanupErrors: [Int64: String] = [:]
+    var worktreeCleanupRefusals: [Int64: String] = [:]
+    var worktreeDisk: [Int64: WorktreeDisk] = [:]
     /// Project setup → "Your instructions": the owner's texts per workbench,
     /// and the last refusal per field (the sheet keeps its draft on one).
     private(set) var instructions: [Int64: OwnerInstructionsState] = [:]

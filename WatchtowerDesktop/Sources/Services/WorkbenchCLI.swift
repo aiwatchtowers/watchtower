@@ -928,6 +928,27 @@ enum WorkbenchCLIError: LocalizedError, Equatable {
 /// to workbench rows it does not own goes through here — never a direct write.
 /// Folder paths travel as a single argv element (`Process` does no shell
 /// parsing), so spaces and Unicode need no quoting.
+/// One write of the Worktrees section. `mode` takes the wire value
+/// (`remove_merged`); `off` and `on` take a detected row's canonical `path`.
+enum WorktreeCleanupChange: Equatable {
+    case mode(String)
+    case add(String)
+    case remove(String)
+    case off(String)
+    case on(String)
+
+    /// Values travel as `--flag=value`, so one starting with "-" is no flag.
+    var flag: String {
+        switch self {
+        case .mode(let wire): "--mode=\(WorktreeCleanupMode(rawValue: wire)?.flag ?? wire)"
+        case .add(let path): "--add=\(path)"
+        case .remove(let path): "--remove=\(path)"
+        case .off(let kind): "--off=\(kind)"
+        case .on(let kind): "--on=\(kind)"
+        }
+    }
+}
+
 struct WorkbenchCLI {
     let runner: any CLIRunnerProtocol
 
@@ -1021,6 +1042,30 @@ struct WorkbenchCLI {
     private func methodologyCall(projectID: Int64, extra: [String]) async throws -> WorkbenchMethodologyState {
         let data = try await runner.run(args: ["workbench", "methodology", String(projectID)] + extra + ["--json"])
         return try JSONDecoder().decode(WorkbenchMethodologyState.self, from: data)
+    }
+
+    // MARK: - Worktree cleanup (#2987)
+
+    /// `watchtower workbench worktree-cleanup <id> --json`.
+    func worktreeCleanup(projectID: Int64) async throws -> WorktreeCleanupSettings {
+        try await worktreeCleanupCall(projectID: projectID, extra: [])
+    }
+
+    /// One write; the answer is the stored state (a refused add carries
+    /// `refused` and writes nothing).
+    func setWorktreeCleanup(projectID: Int64, change: WorktreeCleanupChange) async throws -> WorktreeCleanupSettings {
+        try await worktreeCleanupCall(projectID: projectID, extra: [change.flag])
+    }
+
+    /// `--disk --json`: read-only, can take a while on a big repository.
+    func worktreeDisk(projectID: Int64) async throws -> WorktreeDisk {
+        let data = try await runner.run(args: ["workbench", "worktree-cleanup", String(projectID), "--disk", "--json"])
+        return try JSONDecoder().decode(WorktreeDisk.self, from: data)
+    }
+
+    private func worktreeCleanupCall(projectID: Int64, extra: [String]) async throws -> WorktreeCleanupSettings {
+        let data = try await runner.run(args: ["workbench", "worktree-cleanup", String(projectID)] + extra + ["--json"])
+        return try JSONDecoder().decode(WorktreeCleanupSettings.self, from: data)
     }
 
     // MARK: - Owner instructions (agent instructions, Task 9)

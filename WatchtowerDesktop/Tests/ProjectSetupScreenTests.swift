@@ -7,7 +7,7 @@ import ViewInspector
 import WatchtowerTestSupport
 
 /// Project setup (#2731 §4.3): the page screen behind the Watchman tab's
-/// gear that replaced Agent Settings — Workflow, Board, Watchman.
+/// gear that replaced Agent Settings — Workflow, Board, Worktrees, Watchman.
 @MainActor
 final class ProjectSetupScreenTests: XCTestCase {
     private var pool: DatabasePool!
@@ -43,14 +43,15 @@ final class ProjectSetupScreenTests: XCTestCase {
         ProjectSetupScreen(vm: vm, project: project).environment(appState)
     }
 
-    func testTheThreeSectionsInOrder() async throws {
-        XCTAssertEqual(ProjectSetupSection.allCases, [.workflow, .board, .watchman])
-        XCTAssertEqual(ProjectSetupSection.allCases.map(\.title), ["Workflow", "Board", "Watchman"])
+    func testTheFourSectionsInOrder() async throws {
+        XCTAssertEqual(ProjectSetupSection.allCases, [.workflow, .board, .worktrees, .watchman])
+        XCTAssertEqual(ProjectSetupSection.allCases.map(\.title), ["Workflow", "Board", "Worktrees", "Watchman"])
         let (vm, project) = try await loaded()
         let sut = try screen(vm, project).inspect()
         XCTAssertNoThrow(try sut.find(text: "Workflow"))
         XCTAssertNoThrow(try sut.find(text: "Board"))
         XCTAssertNoThrow(try sut.find(ProjectSetupBoardSection.self))
+        XCTAssertNoThrow(try sut.find(ProjectSetupWorktreesSection.self))
         XCTAssertNoThrow(try sut.find(WatchmanProjectSettingsSection.self), "#2730's section, as is")
         for section in ProjectSetupSection.allCases {
             XCTAssertNoThrow(try sut.find(viewWithId: section), "\(section)'s scroll anchor")
