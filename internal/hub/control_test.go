@@ -483,3 +483,44 @@ func TestPairSASAnswerCarriesTypingRequested(t *testing.T) {
 		t.Fatalf("sas answer %s, want typing_requested true", b)
 	}
 }
+
+// TestControl_SessionClosedRelaysEvent: a session_closed request (the
+// Watchman goal chat's close_session, spec 2026-12-13 §3.6) reaches every
+// desktop watch as the phone close's session_closed event, ids only.
+func TestControl_SessionClosedRelaysEvent(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 1)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	if a := s.handle(ControlRequest{Op: OpSessionClosed, WorkbenchID: 3, SessionID: 9}, nil); !a.OK || a.Error != "" {
+		t.Fatalf("session_closed answer = %+v, want ok", a)
+	}
+	raw, err := json.Marshal(<-w.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"event":"session_closed","ok":true,"workbench_id":3,"session_id":9}` {
+		t.Errorf("session_closed = %s", raw)
+	}
+	if opClass(OpSessionClosed) != OpSessionClosed {
+		t.Errorf("opClass(session_closed) = %q", opClass(OpSessionClosed))
+	}
+}
+
+// TestControl_SessionClosedBadIDsRefused: a session_closed without both ids
+// is bad_request and sends no event.
+func TestControl_SessionClosedBadIDsRefused(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 3)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	for _, r := range []ControlRequest{
+		{Op: OpSessionClosed},
+		{Op: OpSessionClosed, WorkbenchID: 3},
+		{Op: OpSessionClosed, SessionID: 9},
+		{Op: OpSessionClosed, WorkbenchID: -1, SessionID: 9},
+	} {
+		if a := s.handle(r, nil); a.OK || a.Error != ErrClassBadRequest {
+			t.Errorf("%+v answer = %+v, want bad_request", r, a)
+		}
+	}
+	if len(w.queue) != 0 {
+		t.Errorf("a refused session_closed sent %d events", len(w.queue))
+	}
+}

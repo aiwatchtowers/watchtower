@@ -67,6 +67,17 @@ type fakeSessions struct {
 	git          watchman.GitRunner // nil = a repository with 7 commits
 	workspace    string             // ToolDeps.Workspace: the limits sidecar's home
 	now          func() time.Time   // nil = the wall clock
+
+	// close_session's effects: closeFn is Close's answer (nil = a clean
+	// cleanup); closes its calls; notifyErr NotifyClosed's answer and
+	// notified its calls.
+	// stopExits makes a stop end the run, as the port's StopLaunch waits
+	// for the exit (close_session re-reads the run before its delete).
+	stopExits bool
+	closeFn   func(ctx context.Context, wb, id int64) (CloseOutcome, error)
+	closes    [][2]int64
+	notifyErr error
+	notified  [][2]int64
 }
 
 func (f *fakeSessions) gitRunner() watchman.GitRunner {
@@ -172,6 +183,9 @@ func (f *fakeSessions) deps() ToolDeps {
 				return f.stopErr
 			}
 			f.stops = append(f.stops, [2]int64{id, int64(launch)})
+			if f.stopExits {
+				delete(f.runs, id)
+			}
 			return nil
 		},
 		Answer: func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error) {
@@ -184,6 +198,19 @@ func (f *fakeSessions) deps() ToolDeps {
 			return res, err
 		},
 		WakeMessages: func() { f.wakes++ },
+		Close: func(ctx context.Context, wb, id int64) (CloseOutcome, error) {
+			f.hit("close")
+			f.closes = append(f.closes, [2]int64{wb, id})
+			if f.closeFn != nil {
+				return f.closeFn(ctx, wb, id)
+			}
+			return CloseOutcome{Summary: "removed the worktree and the branch"}, nil
+		},
+		NotifyClosed: func(_ context.Context, wb, id int64) error {
+			f.hit("notify_closed")
+			f.notified = append(f.notified, [2]int64{wb, id})
+			return f.notifyErr
+		},
 		HandOver: watchmangoal.Deps{
 			ArmedRoots: func(context.Context) (map[string]bool, error) {
 				f.handOvers++
@@ -232,7 +259,7 @@ func newToolFx(t *testing.T) *toolFx {
 	newOwnerTurn(t, d, fx.conv, "do it", "t1", time.Now())
 	fx.fake = &fakeSessions{d: d, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}, workspace: t.TempDir()}
 	fx.reg = tools.New(d)
-	for _, tl := range WriteTools(fx.fake.deps()) {
+	for _, tl := range append(WriteTools(fx.fake.deps()), GoalTools(fx.fake.deps())...) {
 		require.NoError(t, fx.reg.Register(tl))
 	}
 	return fx

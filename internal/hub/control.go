@@ -70,6 +70,11 @@ const (
 	// after the key hand-over (plan 3 Task 16): identity adopted ->
 	// confirmed, written by the running hub, the sidecar's one writer.
 	OpConfirmDeleted = "confirm_deleted"
+	// OpSessionClosed is a session another process closed (the Watchman goal
+	// chat's close_session, spec 2026-12-13-watchman-chat-session-control
+	// §3.6): WorkbenchID and SessionID only; the hub writes nothing and
+	// relays it to Desktop as EventSessionClosed (its drop is idempotent).
+	OpSessionClosed = "session_closed"
 )
 
 // The desktop_watch events.
@@ -93,8 +98,9 @@ const (
 	// brings forward.
 	EventBringForward = "bring_forward"
 	// EventSessionClosed is a session the phone closed (session_close, phone
-	// session close spec §4.3): WorkbenchID and SessionID name the row the
-	// hub deleted, so Desktop drops it from its list without a re-read.
+	// session close spec §4.3) or another process did (OpSessionClosed):
+	// WorkbenchID and SessionID name the deleted row, so Desktop drops it
+	// from its list without a re-read.
 	EventSessionClosed = "session_closed"
 	// EventDevicesChanged is a change of the linked phones or their grants
 	// (a link, an unlink from either side): no fields; Desktop reads the
@@ -170,6 +176,9 @@ type ControlRequest struct {
 	// ignored for one release (unified chat §6.4: no desktop_too_old any
 	// more), then gone with the app's field.
 	ChatLease int `json:"chat_lease,omitempty"`
+	// WorkbenchID and SessionID name a session_closed's row.
+	WorkbenchID int64 `json:"workbench_id,omitempty"`
+	SessionID   int64 `json:"session_id,omitempty"`
 }
 
 // ControlAnswer is one line from the hub: the answer to a request (Op set,
@@ -626,7 +635,7 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 func opClass(op string) string {
 	for _, known := range []string{OpUnlink, OpAllow, OpName, OpEnable, OpDisable, OpPair, OpConfirm,
 		OpDesktopHeartbeat, OpRecordingClaim, OpRecordingFinish, OpRecordings,
-		OpDesktopView, OpRecordingProgress, OpDesktopWatch, OpConfirmDeleted, OpRecordingDiscard} {
+		OpDesktopView, OpRecordingProgress, OpDesktopWatch, OpConfirmDeleted, OpRecordingDiscard, OpSessionClosed} {
 		if op == known {
 			return known
 		}
@@ -689,6 +698,12 @@ func (s *supervisor) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 		} else if err != nil {
 			return ControlAnswer{Error: ErrClassFailed}
 		}
+		return ControlAnswer{OK: true}
+	case OpSessionClosed:
+		if r.WorkbenchID <= 0 || r.SessionID <= 0 {
+			return ControlAnswer{Error: ErrClassBadRequest}
+		}
+		s.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: r.WorkbenchID, SessionID: r.SessionID})
 		return ControlAnswer{OK: true}
 	case OpDesktopWatch:
 		// A second watch on one connection: its stream is already there

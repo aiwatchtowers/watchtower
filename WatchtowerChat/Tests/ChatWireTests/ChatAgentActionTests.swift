@@ -158,4 +158,13 @@ final class ChatAgentActionTests: XCTestCase {
         }
         XCTAssertTrue(ChatAgentAction(id: 2, tool: "create_jira_issue", status: "approved").canRetry)
     }
+
+    /// The Watchman goal chat's close_session (Go `Tool.NoRetry`) is never run twice: a failed close offers no Retry
+    /// and no Reject, only Dismiss.
+    func testFailedCloseSessionIsNeverRetried() {
+        let action = ChatAgentAction(id: 1, tool: "close_session", status: "failed")
+        XCTAssertFalse(action.canRetry)
+        XCTAssertFalse(action.canRejectFailure)
+        XCTAssertTrue(action.awaitsNoRetryDismissal)
+    }
 }

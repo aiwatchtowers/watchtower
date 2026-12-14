@@ -63,6 +63,15 @@ type ToolDeps struct {
 	// restart_session runs it before its stop, so a start that would be
 	// refused stops nothing. nil = no pre-check; the start still checks.
 	CheckFolder func(ctx context.Context, wb, folderID int64, sub bool) error
+	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
+	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
+	// a stopped session this close has marked. The tool takes the mark and
+	// decides (steps 2 and 4), so they run the same over any cleanup.
+	Close func(ctx context.Context, workbenchID, sessionID int64) (CloseOutcome, error)
+	// NotifyClosed tells the Desktop a closed row is gone (hub.sock's
+	// session_closed, step 5): best effort, bounded at 1 s; its error is
+	// logged, never the action's.
+	NotifyClosed func(ctx context.Context, workbenchID, sessionID int64) error
 	// HandOver arms a started session (Task 6).
 	HandOver watchmangoal.Deps
 	// WakeLearner, WakeMessages and WakeAutomations nudge the daemon's
@@ -171,9 +180,10 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 // GoalTools are the Watchman goal chat's own write tools (spec
 // 2026-12-13-watchman-chat-session-control §3.1): the watchman surface only,
 // their phone grants in GoalToolGrants. The session tools it shares with the
-// console are WriteTools (goalWriteTool). None yet: close_session comes with
-// its own task.
-func GoalTools(ToolDeps) []*tools.Tool { return nil }
+// console are WriteTools (goalWriteTool).
+func GoalTools(deps ToolDeps) []*tools.Tool {
+	return []*tools.Tool{closeSessionTool(deps)}
+}
 
 // goalScope is a session tool's scope on a Watchman goal chat (spec
 // 2026-12-13-watchman-chat-session-control §3.3): the session must be in the

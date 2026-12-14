@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"os"
 	"sync"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/sessioncleanup"
@@ -74,6 +77,12 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			// dies with it, and the tool queues it as a chat message instead.
 			return askanswer.New(askanswer.Deps{DB: database, Sessions: portOf()}).Answer(ctx, r) //nolint:wrapcheck // the tool names the ask
 		},
+		// close_session's cleanup is the phone close's (spec 2026-12-13
+		// §3.6), its log on stderr: stdout is the MCP protocol.
+		Close: orchestratorClose(database, log.New(os.Stderr, "", log.LstdFlags), closeCleanupLock(cfg.DBPath(), cleanupLockWait)),
+		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {
+			return notifySessionClosed(ctx, hubWriteDir, workbenchID, sessionID)
+		},
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
 		Now:             time.Now,
@@ -88,4 +97,56 @@ func orchestratorStartRequest(r orchestrator.StartRequest) handlers.StartRequest
 		req.Target = &r.TargetID
 	}
 	return req
+}
+
+// orchestratorClose is close_session's cleanup: daemonSessionClose, the
+// phone close's own, under lock (closeCleanupLock: one cleanup of a
+// repository at a time across processes). Kept items come back in the
+// owner's words.
+func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error)) func(context.Context, int64, int64) (orchestrator.CloseOutcome, error) {
+	run := daemonSessionClose(database, logger, lock)
+	return func(ctx context.Context, workbenchID, sessionID int64) (orchestrator.CloseOutcome, error) {
+		res, err := run(ctx, handlers.CloseRequest{WorkbenchID: workbenchID, SessionID: sessionID})
+		if err != nil {
+			return orchestrator.CloseOutcome{}, err
+		}
+		out := orchestrator.CloseOutcome{Summary: res.Summary}
+		for _, k := range res.Kept {
+			why := sessioncleanup.ReasonPhrase(k.Reason)
+			if why == "" {
+				why = "could not be removed"
+			}
+			out.Kept = append(out.Kept, fmt.Sprintf("%s %s: %s", k.Kind, k.Name, why))
+		}
+		return out, nil
+	}
+}
+
+// notifySessionClosed tells the running hub a session's row is gone
+// (hub.OpSessionClosed, relayed to the Desktop's watch). Best effort: no
+// hub is an error the caller logs, and the Desktop's reload drops the row.
+// The answer's wait is bounded by ctx's deadline.
+func notifySessionClosed(ctx context.Context, dirOf func() (string, error), workbenchID, sessionID int64) error {
+	dir, err := dirOf()
+	if err != nil {
+		return err
+	}
+	c, err := hub.Dial(dir)
+	if err != nil {
+		return err //nolint:wrapcheck // "hub: the hub is not running"
+	}
+	defer func() { _ = c.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := c.SetReadDeadline(deadline); err != nil {
+			return fmt.Errorf("hub: bounding session_closed: %w", err)
+		}
+	}
+	a, err := c.Do(hub.ControlRequest{Op: hub.OpSessionClosed, WorkbenchID: workbenchID, SessionID: sessionID})
+	if err != nil {
+		return fmt.Errorf("hub: session_closed: %w", err)
+	}
+	if a.Error != "" {
+		return fmt.Errorf("hub: session_closed refused: %s", a.Error)
+	}
+	return nil
 }
