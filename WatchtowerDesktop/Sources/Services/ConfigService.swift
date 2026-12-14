@@ -696,10 +696,11 @@ final class ConfigService {
     /// since the load (`defaultAgentEdited`). Its writers are this Save, Go's
     /// `watchtower config set workbench.default_agent` and onboarding (which
     /// runs that command); the last writer wins only for an edited value: an
-    /// unedited one keeps what the file holds when Save re-reads it under the
-    /// lock, its node byte for byte (`dumpKeepingDefaultAgent`) — Yams reads
-    /// `yes` or `!!binary` otherwise than Go, so writing back what it read
-    /// would change the agent Go starts. Claude Code, the default, is written
+    /// unedited one keeps the value Yams parsed from the file Save re-reads
+    /// under the lock, never the model's `goString` text of it. Yams then
+    /// re-serialises that value like every other scalar of the file (`yes`
+    /// is written `true`, a `!!binary` tag is dropped): pre-existing
+    /// ConfigService behaviour, not this key's. Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
     /// Other `workbench` keys are kept.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) {
@@ -798,91 +799,15 @@ final class ConfigService {
     /// fallback only when the file is gone, without `ai.background_runs`. A file that exists but cannot be
     /// read or parsed throws `ConfigUnreadableError` and is not written: a
     /// snapshot would drop the keys only the file holds.
-    /// `keepingDefaultAgentNode` (every writer but a Save that edited it):
-    /// `workbench.default_agent` is written as the re-read file's text of
-    /// it, byte for byte (`dumpKeepingDefaultAgent`).
-    private func writeLocked(
-        keepingDefaultAgentNode: Bool = true, _ change: (inout [String: Any]) throws -> Void
-    ) throws -> [String: Any] {
+    private func writeLocked(_ change: (inout [String: Any]) throws -> Void) throws -> [String: Any] {
         var written: [String: Any] = [:]
         try fileAccess.withLock(configPath) { token in
-            let source = try lockedTextOnDisk()
-            var yaml = try source.map(Self.parseLocked) ?? Self.withoutBackgroundRuns(rawYAML)
+            var yaml = try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML)
             try change(&yaml)
-            let text = if keepingDefaultAgentNode, let source {
-                try Self.dumpKeepingDefaultAgent(yaml, source: source)
-            } else {
-                try Yams.dump(object: yaml, allowUnicode: true)
-            }
-            try fileAccess.writeConfigFile(text, configPath, token)
+            try fileAccess.writeConfigFile(try Yams.dump(object: yaml, allowUnicode: true), configPath, token)
             written = yaml
         }
         return written
-    }
-
-    /// `yaml` dumped with `workbench.default_agent` as `source` spells it:
-    /// a dump of the dictionary re-renders every value, which loses a tag
-    /// (`!!binary`) and turns a YAML 1.1 boolean (`yes`) into `true` — Go's
-    /// decoder reads both otherwise than before. The value's text runs from
-    /// its node's start to the end of its line, plus the lines indented
-    /// deeper than its key (a block or multi-line scalar). The result must
-    /// parse to the same `default_agent` node and the same rest; when it
-    /// does not (a flow mapping, an alias), the plain dump is written.
-    nonisolated private static func dumpKeepingDefaultAgent(_ yaml: [String: Any], source: String) throws -> String {
-        let plain = try Yams.dump(object: yaml, allowUnicode: true)
-        guard var workbench = yaml["workbench"] as? [String: Any], workbench["default_agent"] != nil,
-              case let .mapping(onDisk)? = (try? Yams.compose(yaml: source))?["workbench"],
-              let pair = onDisk.first(where: { $0.key.string == "default_agent" }),
-              let valueText = sourceText(of: pair, in: source) else { return plain }
-        let sentinel = "watchtower-default-agent-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        var marked = yaml
-        workbench["default_agent"] = sentinel
-        marked["workbench"] = workbench
-        let dumped = try Yams.dump(object: marked, allowUnicode: true)
-        let parts = dumped.components(separatedBy: sentinel)
-        guard parts.count == 2 else { return plain }
-        let spliced = parts[0] + valueText + parts[1]
-        guard (try? Yams.compose(yaml: spliced))?["workbench"]?["default_agent"] == pair.value,
-              let reread = try? Yams.load(yaml: spliced) as? [String: Any],
-              try sortedDump(withoutDefaultAgent(reread)) == sortedDump(withoutDefaultAgent(yaml)) else {
-            NSLog("ConfigService: workbench.default_agent could not be kept as written; saved as read")
-            return plain
-        }
-        return spliced
-    }
-
-    /// The text of `pair`'s value in `source`; nil when the marks fall
-    /// outside it.
-    nonisolated private static func sourceText(of pair: (key: Node, value: Node), in source: String) -> String? {
-        guard let keyMark = pair.key.mark, let valueMark = pair.value.mark else { return nil }
-        let lines = source.components(separatedBy: "\n")
-        guard valueMark.line >= 1, valueMark.line <= lines.count else { return nil }
-        let first = Array(lines[valueMark.line - 1].unicodeScalars)
-        guard valueMark.column >= 1, valueMark.column - 1 <= first.count else { return nil }
-        var text = [String(String.UnicodeScalarView(first[(valueMark.column - 1)...]))]
-        var continuation: [String] = []
-        for line in lines[valueMark.line...] {
-            let blank = line.allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
-            guard blank || line.prefix(while: { $0 == " " }).count >= keyMark.column else { break }
-            continuation.append(line)
-        }
-        while let last = continuation.last, last.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
-            continuation.removeLast()
-        }
-        text += continuation
-        return text.joined(separator: "\n")
-    }
-
-    nonisolated private static func withoutDefaultAgent(_ yaml: [String: Any]) -> [String: Any] {
-        guard var workbench = yaml["workbench"] as? [String: Any] else { return yaml }
-        var copy = yaml
-        workbench.removeValue(forKey: "default_agent")
-        copy["workbench"] = workbench
-        return copy
-    }
-
-    nonisolated private static func sortedDump(_ yaml: [String: Any]) throws -> String {
-        try Yams.dump(object: yaml, allowUnicode: true, sortKeys: true)
     }
 
     func save() throws {
@@ -890,7 +815,7 @@ final class ConfigService {
         providerHealth.invalidate()
         var purgeChanged = false
         let keepDefaultAgent = !defaultAgentEdited
-        let yaml = try writeLocked(keepingDefaultAgentNode: keepDefaultAgent) { yaml in
+        let yaml = try writeLocked { yaml in
             purgeChanged = try applySettings(to: &yaml)
         }
         // An unedited default agent shows what the file holds now (another
@@ -1070,9 +995,9 @@ final class ConfigService {
         return yaml
     }
 
-    /// The file's text as `writeLocked` re-reads it: nil when there is no
-    /// file; an unreadable file throws.
-    private func lockedTextOnDisk() throws -> String? {
+    /// The file as `writeLocked` re-reads it: nil when there is no file; an
+    /// unreadable or unparsable file throws.
+    private func lockedYAMLOnDisk() throws -> [String: Any]? {
         let data: Data?
         do { data = try fileAccess.read(configPath) } catch {
             throw ConfigUnreadableError(reason: error.localizedDescription)
@@ -1081,11 +1006,6 @@ final class ConfigService {
         guard let str = String(data: data, encoding: .utf8) else {
             throw ConfigUnreadableError(reason: "not UTF-8 text")
         }
-        return str
-    }
-
-    /// `lockedTextOnDisk`'s text as a mapping; an unparsable one throws.
-    private static func parseLocked(_ str: String) throws -> [String: Any] {
         let loaded: Any?
         do { loaded = try Yams.load(yaml: str) } catch {
             throw ConfigUnreadableError(reason: "invalid YAML")

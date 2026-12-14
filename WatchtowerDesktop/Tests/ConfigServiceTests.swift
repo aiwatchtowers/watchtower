@@ -1325,23 +1325,33 @@ struct ConfigServiceTests {
         }
     }
 
-    /// A save that did not edit the default agent leaves its node on disk
-    /// byte for byte — Go and Yams read `yes` or `!!binary` differently, so a
-    /// rewrite would change the agent Go starts — and keeps a value another
-    /// writer (`watchtower config set`, onboarding) put there since the load.
-    /// An edited value is written (#2850).
-    @Test("An unrelated save keeps the default agent's node; an edit writes it")
+    /// A save that did not edit the default agent never writes the model's
+    /// text of it (`goString`): the value Yams parsed from the re-read file
+    /// stays, and a value another writer (`watchtower config set`,
+    /// onboarding) put there since the load is kept. An edited value is
+    /// written (#2850).
+    @Test("An unrelated save keeps the default agent as read from disk; an edit writes it")
     func testUnrelatedSaveKeepsDefaultAgentNode() throws {
-        for raw in ["yes", "3", "!!binary Y29kZXg=", "\"codex\"", "'gemini' # a comment"] {
+        let cases: [(raw: String, kept: (Any?) -> Bool)] = [
+            ("\"codex\"", { $0 as? String == "codex" }),
+            ("'gemini' # a comment", { $0 as? String == "gemini" }),
+            ("3", { $0 as? Int == 3 }),
+            ("yes", { $0 as? String != "1" && $0 != nil }),
+            ("!!binary Y29kZXg=", { $0 as? String != "codex" && $0 != nil }),
+            ("!!binary //79", { ($0 as? String).map { !$0.hasPrefix("binary ") && !$0.hasSuffix("bytes") } ?? ($0 != nil) })
+        ]
+        for (raw, kept) in cases {
             let path = makeTempConfig("workbench:\n  default_agent: \(raw)\n  other_key: kept\nsync:\n  workers: 1\n")
             let svc = ConfigService(configPath: path)
             svc.syncWorkers = 2
             try svc.save()
             let text = try String(contentsOfFile: path, encoding: .utf8)
-            #expect(text.contains("  default_agent: \(raw)\n"), "\(raw): \(text)")
             let saved = try Yams.load(yaml: text) as? [String: Any]
+            let workbench = saved?["workbench"] as? [String: Any]
+            #expect(kept(workbench?["default_agent"]), "\(raw): \(text)")
+            #expect(!text.contains("binary "), "\(raw): \(text)")
             #expect((saved?["sync"] as? [String: Any])?["workers"] as? Int == 2, "\(raw)")
-            #expect((saved?["workbench"] as? [String: Any])?["other_key"] as? String == "kept", "\(raw)")
+            #expect(workbench?["other_key"] as? String == "kept", "\(raw)")
         }
 
         let path = makeTempConfig("workbench:\n  default_agent: yes\n")
