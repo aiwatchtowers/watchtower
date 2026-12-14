@@ -566,7 +566,7 @@ func TestProgress_GuardDenialHidesTheCommand(t *testing.T) {
 	slices.Reverse(timeline) // it is newest first
 	assert.Equal(t, want, timeline)
 
-	_, prompt, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", true, testNow, nil, t.Logf)
+	_, prompt, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", false, true, testNow, nil, t.Logf)
 	require.NoError(t, err)
 	assert.NotContains(t, prompt, "hunter2")
 	var items []string

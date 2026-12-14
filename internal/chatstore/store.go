@@ -35,6 +35,12 @@ var (
 	ErrNotFound          = errors.New("chatstore: message not found")
 	ErrInvalid           = errors.New("chatstore: invalid request")
 	ErrAttachmentMissing = errors.New("chatstore: attachment missing")
+	// ErrNothingToResend: a Retry with no text reruns an owner message that
+	// has no files either (WithRetryWithoutText).
+	ErrNothingToResend = fmt.Errorf("%w: the message has no text and no files to send again", ErrInvalid)
+	// ErrRetryTextMissing: a Retry with no text reruns an owner message that
+	// has text, so its words did not arrive (WithRetryWithoutText).
+	ErrRetryTextMissing = fmt.Errorf("%w: the Retry carries no text for a message with text", ErrInvalid)
 	// ErrDuplicateClientKey: the request's client key is already on a row of
 	// the conversation (the unique index refused the insert); nothing was
 	// written, and the caller answers with the existing turn.
@@ -72,6 +78,8 @@ type Store struct {
 	turnAt    time.Time
 	title     func(conv int64)
 	preferred string
+	// retryWithoutText: a Retry carries no text, so it must resend files.
+	retryWithoutText bool
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -105,6 +113,13 @@ func WithTitleHook(fn func(conv int64)) Option { return func(s *Store) { s.title
 // config names (the Mac's preferred provider): only the empty reply added
 // under a legacy unanswered owner question records it.
 func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferred = p } }
+
+// WithRetryWithoutText marks a Retry that sends no text (`ai query` with an
+// empty prompt): it reruns a Watchman message of files only, so the owner
+// message it reruns must have no text and some files. One with text is
+// refused with ErrRetryTextMissing, one with neither with ErrNothingToResend,
+// and nothing is written (#3014 A1, B2).
+func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

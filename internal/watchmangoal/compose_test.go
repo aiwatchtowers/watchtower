@@ -37,7 +37,7 @@ func item(t *testing.T, d *db.DB, wb, session int64, n int, question string) {
 // composed runs Compose and returns the prompts and the decoded data block.
 func composed(t *testing.T, d *db.DB, conv int64, turn, text string, withTools bool) (system, prompt string, data goalData) {
 	t.Helper()
-	system, prompt, err := Compose(context.Background(), d, conv, turn, text, withTools, nil, t.Logf)
+	system, prompt, err := Compose(context.Background(), d, conv, turn, text, false, withTools, nil, t.Logf)
 	require.NoError(t, err)
 	return system, prompt, dataOf(t, prompt)
 }
@@ -182,7 +182,7 @@ func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
 			conv := goalChat(t, d, target)
 			composed(t, d, conv, "t1", "Hi", true)
 			exec(t, d, `DROP TABLE `+table)
-			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", true, nil, t.Logf)
+			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", false, true, nil, t.Logf)
 			require.ErrorContains(t, err, "no such table")
 			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
 			assert.Empty(t, system+prompt)
@@ -212,9 +212,35 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (91, '', 1, 1)`)
 	require.NoError(t, d.DeleteTarget(int(target))) // its chat goes too
 	for _, c := range []int64{conv, 90, 91, 999} {
-		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, nil, nil)
+		_, _, err := Compose(context.Background(), d, c, "t1", "Hi", false, true, nil, nil)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 		_, err = ContextID(context.Background(), d, c)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 	}
+}
+
+// TestChatHistory_FileOnlyRowNamesItsFiles: an earlier owner message of
+// files only is replayed by its files' names in the order they were
+// attached, inside the replay's fence (#3014 B5); a message with text
+// replays its text.
+func TestChatHistory_FileOnlyRowNamesItsFiles(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	attach := func(turn, name string) {
+		exec(t, d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+			VALUES (?, (SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user'), ?, 'image/png', 1, ?, 'x', 1)`,
+			conv, conv, turn, name, "/files/"+name)
+	}
+	say(t, d, conv, "t1", "user", "", 1)
+	attach("t1", "a.png")
+	attach("t1", "notes.pdf")
+	say(t, d, conv, "t1", "assistant", "Seen both.", 2)
+	say(t, d, conv, "t2", "user", "and this one", 3)
+	attach("t2", "b.png")
+	say(t, d, conv, "t2", "assistant", "Noted.", 4)
+	_, prompt, _ := composed(t, d, conv, "t3", "go on", false)
+	assert.Contains(t, prompt, "Owner: [files: a.png, notes.pdf]\nAssistant: Seen both.\nOwner: and this one\n")
+	assert.NotContains(t, prompt, "b.png", "a message with text replays its text")
+	head, _, _ := strings.Cut(prompt, "[files: ")
+	assert.Contains(t, head, "=== CONVERSATION SO FAR", "the names are inside the replay's fence")
 }

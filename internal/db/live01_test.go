@@ -204,7 +204,8 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:NewestEmbeddedReply":          "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
 	"chatstore/embedded.go:setTitleIfEmptyTx":            "the end of a composed turn (Inbox Tune, Watchman) reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
 	"chatstore/embedded.go:EmbeddedTurnExists":           "an existence probe of a turn id in the conversation (turn_exists); no text",
-	"chatstore/embedded.go:newestOwnerAttachmentsTx":     "a Watchman Retry reads the id of its chat's newest owner row (role 'user') to resend that message's files; ids only, no text",
+	"chatstore/embedded.go:newestOwnerTx":                "a Watchman Retry reads the id of its chat's newest owner row (role 'user') to resend that message's files; ids only, no text",
+	"chatstore/embedded.go:retryWithoutTextTx":           "a Watchman Retry with no text asks whether the owner row it reruns has blank text (a yes/no, #3014 A1); no text is read",
 	"chatstore/embedded.go:removeOrphanConversationDirs": "after a Watchman turn: an existence probe per chat files folder's id (gone chat → its folder removed); no text",
 	"inboxtune/compose.go:tuneHistory":                   "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
 	"inboxtune/compose.go:Folder":                        "reads a Tune chat's context_type and context_id (its folder); no text",
@@ -254,9 +255,10 @@ var displayOnlyReadersAt = map[string]string{
 	"db/orchestrator.go:MergeOrchestratorChatTx":         "re-keys or drops the merged workbench's orchestrator chat, existence check only",
 	// The Watchman tab's feed (#2731): rendered on the Mac and in the phone's
 	// in-memory slice, never stored or handed to a model.
-	"orchestrator/feed.go:ChatOf":       "the orchestrator conversation's id only, no text",
-	"orchestrator/feed.go:feedMessages": "the console feed's messages, display only, like chatengine/feed.go:chatFeedMessageRowsTx",
-	"orchestrator/feed.go:feedActions":  "existence and time of the turn's messages, no text",
+	"orchestrator/feed.go:ChatOf":           "the orchestrator conversation's id only, no text",
+	"orchestrator/feed.go:feedMessages":     "the console feed's messages, display only, like chatengine/feed.go:chatFeedMessageRowsTx",
+	"orchestrator/feed.go:feedActions":      "existence and time of the turn's messages, no text",
+	"orchestrator/feed.go:feedMessageFiles": "the console feed's messages' file names and sizes (#3014), display only, like feedMessages",
 	// The console chat's turn (#2731), like the Watchman chat's.
 	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
 	"chatstore/embedded.go:contextTypeTx":            "reads the turn's conversation context_type (console, Watchman goal chat); no text",

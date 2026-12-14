@@ -75,7 +75,7 @@ func TestWatchmanCompose_ProposalsAreBounded(t *testing.T) {
 // TestWatchmanCompose_NoProposals: an empty list, not a missing one.
 func TestWatchmanCompose_NoProposals(t *testing.T) {
 	e := newChatEnv(t)
-	_, prompt, err := Compose(context.Background(), e.d, e.b.ConversationID, "t1", "Hi", false, nil, t.Logf)
+	_, prompt, err := Compose(context.Background(), e.d, e.b.ConversationID, "t1", "Hi", false, false, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, prompt, `"proposals":[]`)
 }

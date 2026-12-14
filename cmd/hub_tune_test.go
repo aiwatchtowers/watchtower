@@ -34,6 +34,7 @@ func resetAIQueryFlags(t *testing.T) {
 			f.Changed = false
 		})
 		flagConfig, flagWorkspace = oldConfig, oldWorkspace
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
 	})
 }
 

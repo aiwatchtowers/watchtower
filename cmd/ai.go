@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
@@ -77,6 +78,10 @@ var (
 	aiFlagPersist bool
 	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
 	aiQueryOwnerText *string
+	// aiQueryRetryWithoutText: --prompt-stdin's query is a Retry with an
+	// empty prompt, the rerun of a Watchman message of files only; the
+	// rerun owner message must have files (chatstore.WithRetryWithoutText).
+	aiQueryRetryWithoutText bool
 	// aiFlagAttachments are the chat_attachments rows (pending, of
 	// --conversation) the owner's new message binds (--persist only). Ids
 	// only: a file's path and bytes never ride argv (CHAT-04).
@@ -294,6 +299,7 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		if len(args) != 1 {
 			return "", "", errors.New("a prompt is required: pass it as the argument or use --prompt-stdin")
 		}
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
 		systemPrompt, err = querySystemPrompt(stdin)
 		return args[0], systemPrompt, err
 	}
@@ -317,15 +323,33 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		// A second object or stray bytes: the writer is not the one we expect.
 		return "", "", errors.New("--prompt-stdin: unexpected data after the query object")
 	}
-	if q.Prompt == "" {
+	if q.Prompt == "" && !filesOnlyQuery(q.OwnerText) {
 		// An empty prompt means the delivery failed: never run without it.
+		// Only a Watchman message of files only, or its Retry, has none.
 		return "", "", errors.New("--prompt-stdin: the query has no prompt")
 	}
 	if q.OwnerText != nil && !aiFlagPersist {
 		return "", "", errors.New("--prompt-stdin: owner_text is read with --persist only")
 	}
 	aiQueryOwnerText = q.OwnerText
+	aiQueryRetryWithoutText = q.Prompt == "" && q.OwnerText == nil
 	return q.Prompt, q.SystemPrompt, nil
+}
+
+// filesOnlyQuery reports whether a --prompt-stdin query may have an empty
+// prompt (#3014 B2): a persisted owner message of files only — it sends
+// files (--attachment) and its text is blank, since a prompt lost on the way
+// would otherwise save the owner's text the model never saw — or a
+// persisted Retry of a chat that takes files, which must find files and no
+// text on the message it reruns.
+func filesOnlyQuery(ownerText *string) bool {
+	if !aiFlagPersist {
+		return false
+	}
+	if ownerText != nil {
+		return len(aiFlagAttachments) > 0 && strings.TrimSpace(*ownerText) == ""
+	}
+	return len(aiFlagAttachments) == 0 && chatstore.TakesFiles(aiFlagCompose)
 }
 
 // childDBPath is dbPath as a CLI child's MCP server is handed it: the

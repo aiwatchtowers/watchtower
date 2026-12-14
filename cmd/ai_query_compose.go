@@ -100,7 +100,7 @@ var orchestratorTurnNow = time.Now
 // to say it again.
 func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
+	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, !ownerRow, withTools, composeLive)
 	if err != nil {
 		return system, prompt, err
 	}
@@ -118,9 +118,9 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 	return system, prompt, nil
 }
 
-func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
+func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	return watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), logf)
+	return watchmangoal.Compose(ctx, d, conv, turnID, text, !ownerRow, withTools, sessionActivity(d, os.Stderr), logf)
 }
 
 func composeKindNames() string {
@@ -340,6 +340,16 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonAttachmentMissing, Message: attachmentGoneMessage}}
 	}
+	if errors.Is(err, chatstore.ErrNothingToResend) {
+		// Not retryable: the message has nothing to send again.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: nothingToResendMessage}}
+	}
+	if errors.Is(err, chatstore.ErrRetryTextMissing) {
+		// Not retried as is: the same delivery would lose the words again.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: retryTextMissingMessage}}
+	}
 	if errors.Is(err, composeKinds[aiFlagCompose].NotThisKind) || errors.Is(err, chatstore.ErrConversationGone) {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonNotFound, Message: err.Error()}}
@@ -349,6 +359,14 @@ func composeNotFound(err error) error {
 
 // attachmentGoneMessage is attachment_missing's sentence.
 const attachmentGoneMessage = "A file of this message is no longer attached. Attach it again."
+
+// nothingToResendMessage answers a Retry of a message with no text whose
+// files are gone too.
+const nothingToResendMessage = "This message has no text and no files left to send again."
+
+// retryTextMissingMessage answers a Retry with no text of a message that
+// has text: its words did not reach Watchtower.
+const retryTextMissingMessage = "This message's text didn't arrive with the Retry. Try again."
 
 // release lets go of the turn lock; the process is about to exit.
 func (c *composedTurn) release() {

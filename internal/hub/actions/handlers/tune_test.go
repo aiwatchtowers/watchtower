@@ -769,3 +769,41 @@ func TestTuneTurn_UnsupportedFileIsRefused(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// TestTuneTurn_BlankTextNeedsFiles: a turn of blank text is refused as
+// before when it carries no files, and spawned when it does (#3014 B3): a
+// Watchman message may be files only, and its owner row stores no text. An
+// Inbox Tune chat takes no files, so its blank turn stays refused.
+func TestTuneTurn_BlankTextNeedsFiles(t *testing.T) {
+	c := newChatEnv(t, false)
+	res, err := c.db.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, '7', 1, 1)`, db.WatchmanGoalContextType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, _ := res.LastInsertId()
+	tune := c.tuneChat("7")
+	for name, params := range map[string]map[string]any{
+		"blank, no ids":          {"conversation_id": goal, "text": "  \n", "client_key": "K1"},
+		"blank, empty ids":       {"conversation_id": goal, "text": "", "client_key": "K2", "attachment_ids": []int64{}},
+		"blank, inbox tune file": {"conversation_id": tune, "text": "", "client_key": "K3", "attachment_ids": []int64{4}},
+	} {
+		if out := c.runTune("tune_turn", params); out.Reason != reasonInvalidParams {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	if c.tune.startCount() != 0 {
+		t.Fatal("a refused turn spawned a child")
+	}
+
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": goal, "text": " \n ", "client_key": "K4", "attachment_ids": []int64{4, 5}})
+	if out.Status != wire.StatusApplied {
+		t.Fatalf("%+v", out)
+	}
+	c.tune.mu.Lock()
+	got := c.tune.starts[0]
+	c.tune.mu.Unlock()
+	if got.Text != "" || len(got.AttachmentIDs) != 2 {
+		t.Fatalf("the runner got text %q and files %v; want no text and both files", got.Text, got.AttachmentIDs)
+	}
+}
