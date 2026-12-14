@@ -1,6 +1,9 @@
 package copilot
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,13 +20,21 @@ var (
 	uuidShape = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	email     = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	token     = regexp.MustCompile(`\b(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]+`)
-	// A credit or token count with a non-zero value: "totalNanoAiu": 12.
-	creditNumber = regexp.MustCompile(`"(?i:[a-z_]*(nanoaiu|premium[a-z_]*|tokencount|[a-z_]*tokens|cost))"\s*:\s*[1-9]`)
+	// A hex run long enough to be an account or content hash.
+	longHex = regexp.MustCompile(`(?i)\b[0-9a-f]{12,}\b`)
 )
 
+// localPaths are path prefixes that only a live machine would put in a
+// fixture.
+var localPaths = []string{"/Users/", "/home/", "/private/", "/var/folders/", "/tmp/", `C:\Users`, "~/"}
+
+// numberKeysAllowed may hold a number other than 0 or 1: JSON-RPC ids and
+// the protocol version are part of the shape, not live data.
+var numberKeysAllowed = map[string]bool{"id": true, "protocolVersion": true}
+
 // TestCopilotGoldensRedacted fails when a capture fixture carries a live
-// value: a non-synthetic UUID, an email, a GitHub token, a home path or a
-// non-zero credit or token count.
+// value: a non-synthetic UUID or hash, an email, a GitHub token, a local
+// path, or any number other than 0 or 1 (usage, credits, sizes, durations).
 func TestCopilotGoldensRedacted(t *testing.T) {
 	err := filepath.WalkDir("testdata", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -33,25 +44,83 @@ func TestCopilotGoldensRedacted(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		text := string(raw)
-		for _, id := range uuidShape.FindAllString(text, -1) {
-			if !syntheticUUID.MatchString(id) {
-				t.Errorf("%s: live-looking id %q", path, id)
+		checkText(t, path, string(raw))
+		switch filepath.Ext(path) {
+		case ".json":
+			checkJSON(t, path, raw)
+		case ".jsonl":
+			sc := bufio.NewScanner(bytes.NewReader(raw))
+			sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
+			for sc.Scan() {
+				if line := bytes.TrimSpace(sc.Bytes()); len(line) > 0 {
+					checkJSON(t, path, line)
+				}
 			}
-		}
-		for _, re := range []*regexp.Regexp{email, token, creditNumber} {
-			if m := re.FindString(text); m != "" {
-				t.Errorf("%s: live value %q", path, m)
-			}
-		}
-		for _, home := range []string{"/Users/", "/home/", "/private/"} {
-			if strings.Contains(text, home) {
-				t.Errorf("%s: carries a local path (%s)", path, home)
+			if err := sc.Err(); err != nil {
+				t.Errorf("%s: %v", path, err)
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func checkText(t *testing.T, path, text string) {
+	t.Helper()
+	for _, id := range uuidShape.FindAllString(text, -1) {
+		if !syntheticUUID.MatchString(id) {
+			t.Errorf("%s: live-looking id %q", path, id)
+		}
+	}
+	for _, re := range []*regexp.Regexp{email, token} {
+		if m := re.FindString(text); m != "" {
+			t.Errorf("%s: live value %q", path, m)
+		}
+	}
+	for _, h := range longHex.FindAllString(text, -1) {
+		if strings.Trim(h, "0123456789") != "" {
+			t.Errorf("%s: hash-like value %q", path, h)
+		}
+	}
+	for _, p := range localPaths {
+		if strings.Contains(text, p) {
+			t.Errorf("%s: carries a local path (%s)", path, p)
+		}
+	}
+}
+
+func checkJSON(t *testing.T, path string, raw []byte) {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		t.Errorf("%s: not JSON: %v", path, err)
+		return
+	}
+	walkNumbers(v, "", func(key string, n json.Number) {
+		if numberKeysAllowed[key] || n == "0" || n == "1" {
+			return
+		}
+		t.Errorf("%s: %q holds number %s, want 0 or 1", path, key, n)
+	})
+}
+
+// walkNumbers calls fn for every number in v with the key it sits under
+// (an array element inherits its array's key).
+func walkNumbers(v any, key string, fn func(string, json.Number)) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			walkNumbers(e, k, fn)
+		}
+	case []any:
+		for _, e := range x {
+			walkNumbers(e, key, fn)
+		}
+	case json.Number:
+		fn(key, x)
 	}
 }
