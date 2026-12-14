@@ -1,0 +1,11 @@
+# Conformance row of harness copilot (internal/harness/conformance).
+# Regenerate with: go test ./internal/harness/conformance -update
+# The transport suite's matrix rows of this harness, byte for byte
+# (internal/transporttest/testdata/matrix.golden):
+# Cells: pass, or unsupported with the module's reason.
+setup/auth/not-installed pass
+setup/auth/signed_in pass
+setup/auth/signed_out unsupported: the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)
+setup/auth/unknown unsupported: the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits
+setup/install-recipe pass
+setup/login pass

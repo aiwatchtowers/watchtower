@@ -1,0 +1,60 @@
+package copilot
+
+import (
+	"maps"
+
+	"watchtower/internal/harness"
+)
+
+// ID is the Copilot harness's id: the agent kind, the provider id and the
+// config key agents.copilot.
+const ID harness.ID = "copilot"
+
+// bare is the command name the binary lookup falls back to.
+const bare = "copilot"
+
+func init() { harness.Register(New()) }
+
+// New is the Copilot harness module. internal/harness/all registers it.
+func New() harness.Harness { return Module{} }
+
+// Module is the Copilot harness. Task C1 gives it Setup only: the session
+// agent, its feed and the LLM transport come with the later tasks of plan
+// 2026-12-14-copilot-harness, each declaring its facets and caps.
+type Module struct{}
+
+// ID implements harness.Harness.
+func (Module) ID() harness.ID { return ID }
+
+// Info implements harness.Harness. No agent label or wire value yet: they
+// belong to the session agent (Task C2).
+func (Module) Info() harness.Info {
+	return harness.Info{
+		DisplayName: "Copilot",
+		ProductName: "GitHub Copilot CLI",
+		DocsURL:     "https://github.com/github/copilot-cli",
+		Tag:         "Copilot",
+		Icon:        "chevron.left.forwardslash.chevron.right",
+		Tint:        "blue",
+	}
+}
+
+// Caps implements harness.Harness: no session and no transport row yet,
+// so only the conformance setup cells run on the module.
+func (Module) Caps() harness.Caps {
+	return harness.Caps{Unsupported: maps.Clone(unsupported)}
+}
+
+// Setup implements harness.Harness.
+func (Module) Setup() harness.Setup { return setup{} }
+
+// probeNotHome is why a setup/auth cell that reads a state from the home
+// folder fixtures is no cell of this module.
+const probeNotHome = "the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits"
+
+// unsupported are the conformance cells Copilot cannot pass, with why.
+// Each later task adds the cells of the facet it builds.
+var unsupported = map[string]string{
+	"setup/auth/signed_out": probeNotHome + " (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)",
+	"setup/auth/unknown":    probeNotHome,
+}

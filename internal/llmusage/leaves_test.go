@@ -55,6 +55,7 @@ var knownNonLLMExec = map[string]string{
 	"cmd.detachedChild":                  "re-execs this binary as the detached daemon, which records its own calls",
 	"cmd.startSlackLiveProbe":            "runs this binary's `slack live probe`, whose probe child records its model call in that process",
 	"codewalk.gitCheckIgnore":            "git check-ignore",
+	"copilot.probeAuth":                  "copilot sessions list --remote --json: the sign-in probe, lists the account's remote sessions, no model call",
 	"codewalk.gitListFiles":              "git ls-files",
 	"codex.codexVersion":                 "codex --version probe",
 	"codex.loginShellPATH":               "login shell `echo $PATH`",

@@ -26,9 +26,10 @@ func init() {
 // TestConformance_<id> (a "-" of the id is "_" in the name). Each runs the
 // whole suite on its module against internal/harness/<id>/testdata/conformance.
 
-func TestConformance_claude(t *testing.T) { runModule(t) }
-func TestConformance_codex(t *testing.T)  { runModule(t) }
-func TestConformance_ollama(t *testing.T) { runModule(t) }
+func TestConformance_claude(t *testing.T)  { runModule(t) }
+func TestConformance_codex(t *testing.T)   { runModule(t) }
+func TestConformance_copilot(t *testing.T) { runModule(t) }
+func TestConformance_ollama(t *testing.T)  { runModule(t) }
 
 // runModule runs the suite on the registered module the test's name names.
 func runModule(t *testing.T) {

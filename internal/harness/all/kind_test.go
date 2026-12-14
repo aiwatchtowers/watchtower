@@ -69,3 +69,17 @@ func TestValidKind_AppSessionIDByCapability(t *testing.T) {
 		}
 	}
 }
+
+// TestCopilotKindRefusedUntilSession: copilot is a registered harness, so
+// the kind check knows it, but until its session agent lands (plan
+// 2026-12-14-copilot-harness, Task C2) it runs no session, so no
+// terminal_sessions row of kind copilot can be stored. C2 turns this into
+// TestCopilotKindAccepted.
+func TestCopilotKindRefusedUntilSession(t *testing.T) {
+	if _, err := harness.Lookup("copilot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validKind("copilot", "s-1"); !errors.Is(err, errNotSessionAgent) {
+		t.Fatalf("validKind(copilot) = %v, want errNotSessionAgent", err)
+	}
+}
