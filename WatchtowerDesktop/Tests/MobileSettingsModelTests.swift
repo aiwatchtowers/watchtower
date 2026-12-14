@@ -1486,6 +1486,10 @@ final class MobileSettingsModelTests: XCTestCase {
             refusal("BadEnvironmentKeyInToken", at: at, relay: true),
             Model.HubLine(text: Model.alertAcceptedLine, tone: .neutral)
         ])
+        // The linked pairing step keeps the notifications line and leaves the refusal out.
+        XCTAssertEqual(rows(model).first?.pairingLines, [
+            notificationsOff, Model.HubLine(text: Model.alertAcceptedLine, tone: .neutral)
+        ])
     }
 
     /// The new lines go above every older one, in the plan's order.

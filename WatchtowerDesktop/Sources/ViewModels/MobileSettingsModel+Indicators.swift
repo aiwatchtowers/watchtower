@@ -135,7 +135,7 @@ extension MobileSettingsModel {
         return formatter.string(from: date)
     }
 
-    /// A phone's row with its six lines from `hub phones`, each nil when its
+    /// A phone's row with its eight lines from `hub phones`, each nil when its
     /// key is null (not known). The updates line needs a hub on Relay and
     /// `paying` false (never null); a phone without a subscription shows no
     /// "Last alert: …".
