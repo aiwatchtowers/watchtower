@@ -40,11 +40,21 @@ public enum ActionSummaryLines {
     /// The card's lines: the proposal's own, then, for a done Watchman write, what it replaced ("Was: …"), which the
     /// result carries whole even when the args reached this device clipped.
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
-        let lines = argLines(for: action)
+        var lines = argLines(for: action)
+        if action.surface == ChatAgentAction.watchmanSurface, lineTools.contains(action.tool), action.status == "applied",
+           let line = action.result["line"] as? String, !line.isEmpty {
+            lines.append(line)
+        }
         guard watchmanWrites.contains(action.tool),
               let was = previousText(action.result["previous"]), !was.isEmpty else { return lines }
         return lines + ["Was: \(was)"]
     }
+
+    /// The goal chat's session tools whose result carries `line` ("Closed #12: worktree removed"), shown under a
+    /// done card (Go `chatengine.goalChatLineTools`).
+    public static let lineTools: Set<String> = [
+        "close_session", "stop_session", "restart_session", "start_project_session", "message_session", "answer_ask"
+    ]
 
     /// The Watchman chat's writes whose result carries `previous`.
     private static let watchmanWrites: Set<String> = ["watchman_goal_set", "watchman_instruction_set"]

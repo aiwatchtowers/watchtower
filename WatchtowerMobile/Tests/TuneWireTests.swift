@@ -90,6 +90,18 @@ final class TuneWireTests: XCTestCase {
         XCTAssertFalse(tune.more)
     }
 
+    /// A goal chat proposal's `line` decodes and the strip shows it under "tool · status"; a proposal without one
+    /// (an older tower) decodes with "" and shows the head alone.
+    func testProposalLineDecodesAndShows() throws {
+        let dec = JSONDecoder()
+        let withLine = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":3,"tool":"close_session","status":"applied","messageId":2,"line":"Closed #12: worktree removed"}"#.utf8))
+        XCTAssertEqual(TuneText.proposalLine(withLine), "Close a session · Done\nClosed #12: worktree removed")
+        let bare = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":3,"tool":"close_session","status":"applied","messageId":2}"#.utf8))
+        XCTAssertEqual(TuneText.proposalLine(bare), "Close a session · Done")
+    }
+
     /// A record with nothing running: the optional keys are absent and `proposals` may be null (a Go nil slice).
     func testIdleFeedWithoutOptionalKeysDecodes() throws {
         let json = #"""

@@ -313,6 +313,10 @@ type FeedAction struct {
 	// is unknown; "" while not dismissed (mobile Inbox spec §12.9: the
 	// phone's card then stops offering Dismiss).
 	DismissedAt string `json:"dismissed_at,omitempty"`
+	// Surface is the chat surface that proposed the row ("watchman" for the
+	// goal chat): the card's retry note names the chat by it. Optional on
+	// the wire for a client one version behind.
+	Surface string `json:"surface,omitempty"`
 }
 
 type Feed struct {
@@ -656,7 +660,7 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 	in, args := inList(ids)
 	//nolint:gosec // G202: in is "?,?,…" placeholders only
 	rows, err := tx.QueryContext(ctx, `SELECT id, tool, args_json, status, reason, turn_id, external, error, result_json,
-		       dismissed_at
+		       dismissed_at, surface
 		FROM agent_actions
 		WHERE conversation_id = ? AND turn_id <> ''
 		  AND turn_id IN (SELECT turn_id FROM chat_messages WHERE id IN (`+in+`))
@@ -669,12 +673,18 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 		var a FeedAction
 		var argsJSON, reason, resultJSON string
 		if err := rows.Scan(&a.ID, &a.Tool, &argsJSON, &a.Status, &reason, &a.TurnID,
-			&a.External, &a.Error, &resultJSON, &a.DismissedAt); err != nil {
+			&a.External, &a.Error, &resultJSON, &a.DismissedAt, &a.Surface); err != nil {
 			return nil, fmt.Errorf("reading chat actions: %w", err)
 		}
 		a.Title = actionTitle(a.Tool)
 		a.ArgsDisplay, a.ArgsComplete = argsDisplay(argsJSON)
 		a.Result = cardResult(resultJSON)
+		if line := ResultLine(a.Tool, a.Surface, resultJSON); line != "" {
+			if a.Result == nil {
+				a.Result = map[string]string{}
+			}
+			a.Result["line"] = line
+		}
 		// A tool failure's error may hold a whole API response; the card
 		// needs its first line's worth (maxLabel), and the Mac reads the row.
 		a.Error, _ = clipText(a.Error, maxLabel)
@@ -707,6 +717,30 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 // saved or rule_error, #2595, and the text a Watchman goal chat write
 // replaced, previous, #2986); nothing else leaves the Mac.
 var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
+
+// goalChatLineTools are the Watchman goal chat's session tools whose result
+// carries a one-line outcome ("Closed #12: worktree removed"); the phone's
+// card and strip show it (ActionSummaryLines.lineTools is the Swift twin).
+var goalChatLineTools = map[string]bool{
+	"close_session": true, "stop_session": true, "restart_session": true,
+	"start_project_session": true, "message_session": true, "answer_ask": true,
+}
+
+// ResultLine is a goal chat row's outcome line, clipped; "" for any other
+// surface or tool, so a main-chat connector result never reaches a card by
+// the key.
+func ResultLine(tool, surface, resultJSON string) string {
+	if surface != tools.SurfaceWatchman || !goalChatLineTools[tool] {
+		return ""
+	}
+	var r struct {
+		Line string `json:"line"`
+	}
+	if json.Unmarshal([]byte(resultJSON), &r) != nil {
+		return ""
+	}
+	return ClipBytes(r.Line, maxResultValueBytes)
+}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
 // clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a

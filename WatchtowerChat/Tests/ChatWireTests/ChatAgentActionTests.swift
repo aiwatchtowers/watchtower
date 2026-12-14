@@ -211,4 +211,54 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertFalse(action.canRejectFailure)
         XCTAssertTrue(action.awaitsNoRetryDismissal)
     }
+
+    /// The note beside Dismiss follows the row's surface (Go `inboxfeed.noRetryReason`): the goal chat's rows ask
+    /// Watchman, the console's keep the Tune note; the phone's payload has no surface, so only the three `watchman_*`
+    /// tools name Watchman there.
+    func testAskAgainNoteFollowsTheRowsSurface() {
+        let goalChat = ChatAgentAction(id: 1, tool: "message_session", surface: "watchman", status: "failed")
+        XCTAssertEqual(goalChat.askAgainNote, "Ask Watchman to do it again.")
+        let console = ChatAgentAction(id: 2, tool: "message_session", surface: "orchestrator", status: "failed")
+        XCTAssertEqual(console.askAgainNote, ChatAgentAction.askAgainNote)
+        let phone = ChatAgentAction(id: 3, tool: "watchman_goal_set", status: "failed")
+        XCTAssertEqual(phone.askAgainNote, "Ask Watchman to do it again.")
+    }
+
+    /// The phone's payload carries the row's surface (Go `FeedAction.surface`): each surface's failed
+    /// `message_session` names its own chat; a payload from an older engine falls back to the tool's name.
+    func testPayloadSurfaceDecidesTheAskAgainNote() throws {
+        func note(_ surface: String?) throws -> String {
+            let tail = surface.map { #", "surface": "\#($0)""# } ?? ""
+            let json = #"{"id": 5, "tool": "message_session", "status": "failed", "argsDisplay": "{}", "argsSha256": "a""#
+                + tail + "}"
+            let payload = try ChatWireCoder.makeDecoder().decode(ChatApprovalPayload.self, from: Data(json.utf8))
+            return ChatAgentAction(payload: payload).askAgainNote
+        }
+        XCTAssertEqual(try note("watchman"), ChatAgentAction.askWatchmanAgainNote)
+        XCTAssertEqual(try note("orchestrator"), ChatAgentAction.askAgainNote)
+        XCTAssertEqual(try note(nil), ChatAgentAction.askAgainNote)
+    }
+
+    /// A done close on the goal chat shows its result line under the card (spec 2026-12-13 §7); a failed or
+    /// line-less one adds nothing.
+    func testDoneGoalChatRowShowsResultLine() {
+        let done = ChatAgentAction(id: 1, tool: "close_session", argsJSON: #"{"session_id":12}"#, surface: "watchman",
+                                   status: "applied", resultJSON: #"{"line":"Closed #12: worktree removed"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: done).last, "Closed #12: worktree removed")
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 2, tool: "close_session", title: "", argsDisplay: #"{"session_id":12}"#, argsSHA256: "abc",
+            status: "applied", result: ["line": "Closed #12: worktree removed"], argsComplete: true, surface: "watchman"
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone).last, "Closed #12: worktree removed")
+        for tool in ["stop_session", "restart_session", "start_project_session", "message_session", "answer_ask"] {
+            let row = ChatAgentAction(id: 4, tool: tool, argsJSON: "{}", surface: "watchman", status: "applied",
+                                      resultJSON: #"{"line":"Done #1"}"#)
+            XCTAssertEqual(ActionSummaryLines.summaryLines(for: row).last, "Done #1", tool)
+        }
+        let console = ChatAgentAction(id: 5, tool: "close_session", argsJSON: "{}", surface: "orchestrator",
+                                      status: "applied", resultJSON: #"{"line":"Closed #12"}"#)
+        XCTAssertFalse(ActionSummaryLines.summaryLines(for: console).contains("Closed #12"))
+        let bare = ChatAgentAction(id: 3, tool: "close_session", argsJSON: #"{"session_id":12}"#, status: "applied")
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: bare), [#"{"session_id":12}"#])
+    }
 }

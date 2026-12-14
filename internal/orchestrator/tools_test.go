@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -503,6 +506,43 @@ func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("#%d was not running; started #%d", s, res.SessionID), res.Line)
 }
 
+// TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText: a
+// restart whose worktree hand-over fails (the new session's folder holds a
+// ".git" that is neither a git directory nor a gitdir file) says so in a
+// fixed phrase; the error's path never reaches the phone's line.
+func TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	fx.running(s, 2)
+	bad := filepath.Join(t.TempDir(), "My Project")
+	require.NoError(t, os.MkdirAll(bad, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bad, ".git"), []byte("denied\n"), 0o600))
+	// The replacement starts in the stopped session's folder.
+	exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, bad, s)
+	logs := logcanary.Capture(t)
+	rc, err := fx.call("restart_session", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := resultOf(t, rc)
+	assert.Equal(t, fmt.Sprintf("Restarted session #%d as #%d; its worktree stays with #%d: the worktree could not be handed over",
+		s, res.SessionID, s), res.Line)
+	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
+	assert.NotContains(t, res.Line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: restart_session: #%d's worktree not handed over to #%d (", s, res.SessionID), bad)
+}
+
+// assertFailureLogged: the failure is logged once, under its fixed prefix,
+// and the seeded error text (a path in "My Project") never reaches the log
+// (FILES-01).
+func assertFailureLogged(t *testing.T, logs *logcanary.Sink, prefix, path string) {
+	t.Helper()
+	out := logs.String()
+	assert.Equal(t, 1, strings.Count(out, prefix), "logged once: %s", out)
+	assert.NotContains(t, out, "Project")
+	assert.NotContains(t, out, path)
+}
+
 // TestOrchestratorRestart_InTheAgentsWorktree: the new session starts where
 // the agent works — the worktree Watchtower placed the session in, or the
 // linked worktree the agent moved to — and takes over what the stopped one
@@ -736,6 +776,28 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, next))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, s), "nothing more to the stopped one")
 	assert.Equal(t, next, resultOf(t, rc).SessionID)
+}
+
+// TestOrchestratorAnswer_QueueFailureLineOmitsErrorText: a held line that
+// cannot be queued says so in a fixed phrase; the error's path never reaches
+// the phone's line.
+func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
+	fx := newToolFx(t)
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	fx.running(s, 1)
+	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
+	exec(t, fx.d, `CREATE TRIGGER queue_fails BEFORE INSERT ON session_messages
+		BEGIN SELECT RAISE(ABORT, 'open /Users/x/My Project/.git: denied'); END`)
+	fx.fake.delivery = askanswer.DeliveryHeld
+	logs := logcanary.Capture(t)
+	rc, err := fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "ship it"}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	line := resultOf(t, rc).Line
+	assert.Contains(t, line, fmt.Sprintf("the line for #%d was not queued", s))
+	assert.NotContains(t, line, "/")
+	assert.NotContains(t, line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: answer_ask: ask #%d's line for #%d was not queued (", ask, s), "/Users/x/My Project")
 }
 
 // TestOrchestratorAnswer_OwnerWasFirst: an ask the owner answered first is

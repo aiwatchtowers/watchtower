@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -197,18 +196,18 @@ func (r *ActionRefusal) Error() string { return string(r.Code) + ": " + r.Reason
 const reasonSessionOnly = "it runs only in its chat on the Mac."
 
 // reasonNoRetry refuses a Retry of a failed row of a tools.Tool.NoRetry
-// tool (propose_inbox_route): only a fresh proposal moves it.
-// reasonNoRetryWatchman is the same for the Watchman chat's tools: the chat
-// that proposes again is another one. ChatAgentAction's askAgainNote says
-// the same words on the card.
+// tool: only a fresh proposal moves it. reasonNoRetryWatchman is the same
+// for a row of the Watchman goal chat, where the owner asks Watchman for it
+// again. ChatAgentAction's askAgainNote says the same words on the card.
 const (
 	reasonNoRetry         = "ask Tune to propose it again."
-	reasonNoRetryWatchman = "ask Watchman to propose it again."
+	reasonNoRetryWatchman = "ask Watchman to do it again."
 )
 
-// noRetryReason names the chat that can propose t's change again.
-func noRetryReason(t *tools.Tool) string {
-	if slices.Contains(t.Surfaces, tools.SurfaceWatchman) {
+// noRetryReason names the chat that can do a failed row's change again: the
+// row's surface decides, not the tool's (message_session is in two chats).
+func noRetryReason(surface string) string {
+	if surface == tools.SurfaceWatchman {
 		return reasonNoRetryWatchman
 	}
 	return reasonNoRetry
@@ -244,7 +243,7 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
 	if known && t.NoRetry && row.Status == "failed" {
-		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(t)}
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(row.Surface)}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves
 	// it — a chat proposal a workbench merge closed): the state changed under

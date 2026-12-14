@@ -308,6 +308,9 @@ func approvalPart(a FeedAction) Part {
 	if a.DismissedAt != "" {
 		payload["dismissed_at"] = a.DismissedAt
 	}
+	if a.Surface != "" {
+		payload["surface"] = a.Surface
+	}
 	var tail string
 	switch a.Status {
 	case "pending":

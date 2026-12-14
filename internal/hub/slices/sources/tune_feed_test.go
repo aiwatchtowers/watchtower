@@ -128,6 +128,7 @@ type tuneFeedWire struct {
 		Tool      string `json:"tool"`
 		Status    string `json:"status"`
 		MessageID int64  `json:"message_id"`
+		Line      string `json:"line"`
 	} `json:"proposals"`
 	Notice string `json:"notice"`
 	More   bool   `json:"more"`
@@ -493,6 +494,39 @@ func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
 	for i := 1; i < len(msgs); i++ {
 		if msgs[i].ID <= msgs[i-1].ID || msgs[i].Siblings.Count != 1 {
 			t.Fatalf("message %d out of order or branched", i)
+		}
+	}
+}
+
+// TestTuneFeed_GoalChatProposalCarriesItsLine: the phone's goal chat reads
+// this feed (no approval parts), so an applied Watchman session tool's
+// result line rides on its proposal; a pending row, another tool or another
+// surface carries none (#2986).
+func TestTuneFeed_GoalChatProposalCarriesItsLine(t *testing.T) {
+	r := newTuneRig(t)
+	conv := execID(t, r.seed.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
+	r.seed.turn(conv, "hub-a", "Close it", "Closed", "complete")
+	row := func(tool, surface, status, result string) int64 {
+		return execID(t, r.seed.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
+			VALUES (?, '{}', ?, ?, 'hub-a', ?, ?)`, tool, surface, conv, status, result)
+	}
+	closed := row("close_session", "watchman", "applied", `{"line":"Closed #12: worktree removed"}`)
+	pending := row("close_session", "watchman", "pending", `{"line":"never"}`)
+	other := row("create_jira_issue", "main", "applied", `{"line":"Closed #99"}`)
+	wrongSurface := row("close_session", "main", "applied", `{"line":"Closed #98"}`)
+	r.watch(conv)
+	got := map[int64]string{}
+	for _, p := range r.records(t)[idStr(conv)].Proposals {
+		got[p.ActionID] = p.Line
+	}
+	want := map[int64]string{closed: "Closed #12: worktree removed", pending: "", other: "", wrongSurface: ""}
+	for id, line := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("proposal %d is missing from the feed", id)
+		}
+		if got[id] != line {
+			t.Errorf("proposal %d line = %q, want %q", id, got[id], line)
 		}
 	}
 }

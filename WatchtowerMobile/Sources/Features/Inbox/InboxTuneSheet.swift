@@ -21,6 +21,7 @@ enum TuneText {
         case "propose_inbox_route": "Route rule"
         case "save_automation": "Automation"
         case BuiltinCallProposal.tool: "Built-in call"
+        case "close_session": ActionToolCatalog.title(for: tool)
         default: tool
         }
     }
@@ -38,9 +39,10 @@ enum TuneText {
         }
     }
 
-    /// "Route rule · Done".
+    /// "Route rule · Done"; a goal chat row's outcome line under it.
     static func proposalLine(_ proposal: TuneFeed.Proposal) -> String {
-        "\(tool(proposal.tool)) · \(status(proposal.status))"
+        let head = "\(tool(proposal.tool)) · \(status(proposal.status))"
+        return proposal.line.isEmpty ? head : "\(head)\n\(proposal.line)"
     }
 }
 

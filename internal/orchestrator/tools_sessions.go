@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"watchtower/internal/agentkind"
@@ -166,7 +167,16 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	// says why.
 	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, &merge)
 	if err != nil {
-		out.Line = fmt.Sprintf("#%d started, not handed over: %v", res.SessionID, err)
+		// Only a refusal's own line reaches the phone: fixed text and ids,
+		// never an error's (FILES-01 keeps it out of the log too).
+		var r *Refusal
+		if errors.As(err, &r) {
+			log.Printf("orchestrator: start_project_session: #%d not handed over: refused %s", res.SessionID, r.Code)
+			out.Line = fmt.Sprintf("#%d started, not handed over: ", res.SessionID) + r.Line
+			return out, nil
+		}
+		log.Printf("orchestrator: start_project_session: #%d not handed over (%T)", res.SessionID, err)
+		out.Line = fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID)
 		return out, nil
 	}
 	out.Line = fmt.Sprintf("Started session #%d and handed it over to the Watchman", res.SessionID) + line
@@ -503,7 +513,8 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	// The new session runs; a hand-over that fails leaves the worktree with
 	// the stopped one (as before the restart) and says so.
 	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
-		out.Line += fmt.Sprintf("; its worktree stays with #%d: %v", a.SessionID, err)
+		log.Printf("orchestrator: restart_session: #%d's worktree not handed over to #%d (%T)", a.SessionID, id, err)
+		out.Line += fmt.Sprintf("; its worktree stays with #%d: the worktree could not be handed over", a.SessionID)
 	}
 	return out, nil
 }
@@ -741,7 +752,8 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
 		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
 		if err != nil {
-			out.Line += fmt.Sprintf("; the line for #%d was not queued: %v", to, err)
+			log.Printf("orchestrator: answer_ask: ask #%d's line for #%d was not queued (%T)", a.AskID, to, err)
+			out.Line += fmt.Sprintf("; the line for #%d was not queued: the answer could not be queued", to)
 			return out, nil
 		}
 		out.MessageID, out.SessionID = id, to
