@@ -246,7 +246,7 @@ enum AgentRegistryBundled {
       },
       "copy": {
         "not_installed": "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart.",
-        "delete": "",
+        "delete": "Its process stops and it leaves the list. Claude Code's own transcript is kept.",
         "permission_prompt": "",
         "not_found_reason": "claude_not_found"
       },
@@ -394,7 +394,7 @@ enum AgentRegistryBundled {
       },
       "copy": {
         "not_installed": "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
-        "delete": "",
+        "delete": "Its process stops and it leaves the list. Codex's own session file is kept.",
         "permission_prompt": "Codex is waiting for your answer in its terminal.",
         "not_found_reason": "codex_not_found"
       }

@@ -41,6 +41,7 @@ func (module) Presentation() harness.Presentation {
 		},
 		Copy: harness.Copy{
 			NotInstalled:   adapter{}.NotFoundMessage(),
+			Delete:         "Its process stops and it leaves the list. Claude Code's own transcript is kept.",
 			NotFoundReason: adapter{}.NotFoundReason(),
 		},
 		ToolClasses: map[string]string{ConnectorCallTool: harness.ToolClassConnectorCall},

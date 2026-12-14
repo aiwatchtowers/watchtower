@@ -38,6 +38,7 @@ func (module) Presentation() harness.Presentation {
 		},
 		Copy: harness.Copy{
 			NotInstalled:     adapter{}.NotFoundMessage(),
+			Delete:           "Its process stops and it leaves the list. Codex's own session file is kept.",
 			PermissionPrompt: "Codex is waiting for your answer in its terminal.",
 			NotFoundReason:   adapter{}.NotFoundReason(),
 		},
