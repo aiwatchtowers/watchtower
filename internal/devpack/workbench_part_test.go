@@ -10,7 +10,7 @@ func TestWorkbenchStatusPart(t *testing.T) {
 	whole := WorkbenchStatus{Skill: SkillStatus{State: StateUnchanged}, Hook: true, StopHook: true, StateHooks: true,
 		AskGuard: true, AskToolBlock: true, PermissionWait: true, CleanupPermission: true, OutsideTouch: true,
 		WatchmanGuard: true, MCP: true, CurrentMCP: true, CLIFound: true}
-	if p := whole.Part(""); p.State != harness.PartReady || p.MCP == nil || !*p.MCP || p.ID != string(WorkbenchAgent) {
+	if p := whole.Part(""); p.State != harness.PartReady || p.MCP == nil || !*p.MCP || p.ID != string(WorkbenchAgent()) {
 		t.Fatalf("whole: %+v", p)
 	}
 	noCLI := whole

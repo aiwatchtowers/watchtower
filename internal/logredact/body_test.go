@@ -1,4 +1,4 @@
-package claude
+package logredact
 
 import (
 	"strings"
@@ -11,7 +11,7 @@ import (
 // the Desktop UI. No run of the input may appear in the output.
 func TestDescribeOutputDisclosesNoContent(t *testing.T) {
 	secret := "Northwind acquisition closes Friday, do not tell the board — legal is reviewing"
-	got := DescribeOutput([]byte(secret))
+	got := Body([]byte(secret))
 
 	// Short stopwords are skipped: a 4-char run is already well past anything
 	// the fixed labels or the hex hash could collide with by chance.
@@ -20,7 +20,7 @@ func TestDescribeOutputDisclosesNoContent(t *testing.T) {
 			continue
 		}
 		if strings.Contains(got, word) {
-			t.Errorf("DescribeOutput leaked %q from the input: %s", word, got)
+			t.Errorf("Body leaked %q from the input: %s", word, got)
 		}
 	}
 }
@@ -40,12 +40,12 @@ func TestDescribeOutputStaysDiagnostic(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := DescribeOutput([]byte(tt.input))
+			got := Body([]byte(tt.input))
 			if !strings.Contains(got, tt.want) {
-				t.Errorf("DescribeOutput(%s) = %q; want it to classify as %q", tt.name, got, tt.want)
+				t.Errorf("Body(%s) = %q; want it to classify as %q", tt.name, got, tt.want)
 			}
 			if !strings.Contains(got, "sha256:") {
-				t.Errorf("DescribeOutput = %q; want a hash so identical failures correlate", got)
+				t.Errorf("Body = %q; want a hash so identical failures correlate", got)
 			}
 		})
 	}
@@ -55,8 +55,8 @@ func TestDescribeOutputStaysDiagnostic(t *testing.T) {
 // nothing, just the fact that the CLI returned nothing at all.
 func TestDescribeOutputEmpty(t *testing.T) {
 	for _, in := range []string{"", "   \n\t "} {
-		if got := DescribeOutput([]byte(in)); got != "empty output" {
-			t.Errorf("DescribeOutput(%q) = %q; want %q", in, got, "empty output")
+		if got := Body([]byte(in)); got != "empty output" {
+			t.Errorf("Body(%q) = %q; want %q", in, got, "empty output")
 		}
 	}
 }
@@ -65,11 +65,11 @@ func TestDescribeOutputEmpty(t *testing.T) {
 // same failing output must fingerprint the same across runs, and a different
 // one must look different.
 func TestDescribeOutputHashIsStableAndDistinguishing(t *testing.T) {
-	a := DescribeOutput([]byte("some failure"))
-	if b := DescribeOutput([]byte("some failure")); a != b {
+	a := Body([]byte("some failure"))
+	if b := Body([]byte("some failure")); a != b {
 		t.Errorf("same input described differently: %q vs %q", a, b)
 	}
-	if c := DescribeOutput([]byte("another failure")); a == c {
+	if c := Body([]byte("another failure")); a == c {
 		t.Errorf("different inputs described identically: %q", a)
 	}
 }

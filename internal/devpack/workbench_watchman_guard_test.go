@@ -25,7 +25,7 @@ func TestWATCHMAN05_GuardInstalledOnlyByIntegrate(t *testing.T) {
 			t.Fatalf("install: %v", err)
 		}
 	}
-	cmd := watchmanGuardSpec.command(o.Bin, 7)
+	cmd := hookSpecs().watchmanGuardSpec.command(o.Bin, 7)
 	if !strings.Contains(cmd, "workbench watchman-guard --workbench 7") {
 		t.Fatalf("the guard's command is %q", cmd)
 	}

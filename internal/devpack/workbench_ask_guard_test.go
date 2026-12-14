@@ -194,7 +194,7 @@ func assertAskToolBlockGroup(t *testing.T, pre []any, bin string) {
 	state := WorkbenchSessionStateHookCommand(bin, 7)
 	// Since Watchman phase 2 the Watchman guard's "*" group follows it.
 	if len(pre) != 3 || countCommand(pre, cmd) != 1 || countCommand(pre, state) != 1 ||
-		countCommand(pre[2:], watchmanGuardSpec.command(bin, 7)) != 1 {
+		countCommand(pre[2:], hookSpecs().watchmanGuardSpec.command(bin, 7)) != 1 {
 		t.Fatalf("PreToolUse must hold one group running %q, the state group and the Watchman guard's, got %#v", cmd, pre)
 	}
 	g := pre[1].(map[string]any)
@@ -262,7 +262,7 @@ func TestProj04_AskGuardReplacesOurEditedPromptAndKeepsOwnerHooks(t *testing.T) 
 	// Watchman guard's "*" group.
 	if len(pre) != 4 || !reflect.DeepEqual(pre[0], eventGroups(t, before, "PreToolUse")[0]) ||
 		countCommand(pre, WorkbenchSessionStateHookCommand(o.Bin, 7)) != 1 || countCommand(pre, WorkbenchAskGuardHookCommand(o.Bin, 7)) != 1 ||
-		countCommand(pre, watchmanGuardSpec.command(o.Bin, 7)) != 1 {
+		countCommand(pre, hookSpecs().watchmanGuardSpec.command(o.Bin, 7)) != 1 {
 		t.Fatalf("PROJ-04: the owner's PreToolUse group must stay first and as it was, got %#v", pre)
 	}
 	assertOwnerNumberLiteralsKept(t, folder, `"x-owner": 1.50`, `"x-owner-stop": 4.50`, `"x-owner-pre": 2.50`, `"x-ours": 3.50`)
@@ -430,13 +430,13 @@ func TestStatusWorkbench_AskGuardFlagsEachMissingHook(t *testing.T) {
 	if _, err := InstallWorkbench(context.Background(), o); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	for _, spec := range []hookSpec{askGuardSpec, askToolBlockSpec} {
+	for _, spec := range []hookSpec{hookSpecs().askGuardSpec, hookSpecs().askToolBlockSpec} {
 		t.Run(spec.event, func(t *testing.T) {
 			if changed, err := removeHook(folder, spec, 7); err != nil || !changed {
 				t.Fatalf("remove %s: changed=%v err=%v", spec.event, changed, err)
 			}
 			st, err := StatusWorkbench(context.Background(), o)
-			if err != nil || st.AskGuard == (spec == askGuardSpec) || st.AskToolBlock == (spec == askToolBlockSpec) || !st.StopHook {
+			if err != nil || st.AskGuard == (spec == hookSpecs().askGuardSpec) || st.AskToolBlock == (spec == hookSpecs().askToolBlockSpec) || !st.StopHook {
 				t.Fatalf("status with the %s entry missing: %+v err=%v", spec.event, st, err)
 			}
 			rep, err := InstallWorkbench(context.Background(), o)
@@ -455,7 +455,7 @@ func TestStatusWorkbench_AskGuardFlagsAMarkerPromptOnly(t *testing.T) {
 	if _, err := InstallWorkbench(context.Background(), o); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if changed, err := removeHook(folder, askGuardSpec, 7); err != nil || !changed {
+	if changed, err := removeHook(folder, hookSpecs().askGuardSpec, 7); err != nil || !changed {
 		t.Fatalf("remove: changed=%v err=%v", changed, err)
 	}
 	m := decodeSettings(t, folder)
@@ -503,22 +503,22 @@ func TestIsOurHook_AskGuardPromptMarker(t *testing.T) {
 		if got := isOurMarkerPrompt(h, 7); got != tc.ours {
 			t.Errorf("%q: ours=%v, want %v", tc.prompt, got, tc.ours)
 		}
-		if isOurHook(h, askGuardSpec, 7) {
+		if isOurHook(h, hookSpecs().askGuardSpec, 7) {
 			t.Errorf("%q: a prompt hook matched the Stop command spec", tc.prompt)
 		}
 	}
 	stop := map[string]any{"type": "command", "command": "/usr/local/bin/watchtower workbench ask-guard --workbench 7 --stop"}
 	pre := map[string]any{"type": "command", "command": "/usr/local/bin/watchtower workbench ask-guard --workbench 7 --pre-tool-use"}
-	if !isOurHook(stop, askGuardSpec, 7) || isOurHook(stop, askToolBlockSpec, 7) || isOurHook(stop, askGuardSpec, 70) {
+	if !isOurHook(stop, hookSpecs().askGuardSpec, 7) || isOurHook(stop, hookSpecs().askToolBlockSpec, 7) || isOurHook(stop, hookSpecs().askGuardSpec, 70) {
 		t.Fatal("the Stop command entry must match only the Stop spec of its workbench")
 	}
-	if isOurHook(pre, askGuardSpec, 7) || !isOurHook(pre, askToolBlockSpec, 7) {
+	if isOurHook(pre, hookSpecs().askGuardSpec, 7) || !isOurHook(pre, hookSpecs().askToolBlockSpec, 7) {
 		t.Fatal("the PreToolUse command entry must match only the PreToolUse spec")
 	}
 	if isOurMarkerPrompt(stop, 7) {
 		t.Fatal("a command hook matched the marker prompt")
 	}
-	if isOurHook(map[string]any{"type": "prompt", "prompt": "[watchtower-workbench ask-guard 7]"}, askToolBlockSpec, 7) {
+	if isOurHook(map[string]any{"type": "prompt", "prompt": "[watchtower-workbench ask-guard 7]"}, hookSpecs().askToolBlockSpec, 7) {
 		t.Fatal("a prompt hook matched the command spec")
 	}
 }

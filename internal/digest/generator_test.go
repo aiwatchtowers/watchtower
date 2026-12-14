@@ -245,7 +245,7 @@ func TestClaudeGeneratorEnvelopeTruncationKeepsValidUTF8(t *testing.T) {
 }
 
 // TestClaudeGeneratorUnparseableStdoutIsDescribedNotEchoed keeps the
-// DescribeOutput doctrine on the failure path: stdout the parser cannot
+// logredact.Body doctrine on the failure path: stdout the parser cannot
 // understand is model-derived text and must reach logs/UI as a fingerprint.
 func TestClaudeGeneratorUnparseableStdoutIsDescribedNotEchoed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -261,7 +261,7 @@ func TestClaudeGeneratorUnparseableStdoutIsDescribedNotEchoed(t *testing.T) {
 		t.Errorf("error = %q, want the stdout content described, not echoed", err)
 	}
 	if !strings.Contains(logredact.Full(err), "sha256:") {
-		t.Errorf("error = %q, want a DescribeOutput fingerprint", err)
+		t.Errorf("error = %q, want a Body fingerprint", err)
 	}
 }
 

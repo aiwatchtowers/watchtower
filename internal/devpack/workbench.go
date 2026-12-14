@@ -223,31 +223,31 @@ func legacySkill() Skill {
 
 // WorkbenchHookCommand is the SessionStart hook's command line (the brief).
 func WorkbenchHookCommand(bin string, workbenchID int64) string {
-	return sessionStartSpec.command(bin, workbenchID)
+	return hookSpecs().sessionStartSpec.command(bin, workbenchID)
 }
 
 // WorkbenchStopHookCommand is the Stop hook's command line (the board drift
 // check, PROJ-07).
 func WorkbenchStopHookCommand(bin string, workbenchID int64) string {
-	return stopSpec.command(bin, workbenchID)
+	return hookSpecs().stopSpec.command(bin, workbenchID)
 }
 
 // WorkbenchSessionStateHookCommand is the session state hooks' command line,
 // the same for every event it is installed under.
 func WorkbenchSessionStateHookCommand(bin string, workbenchID int64) string {
-	return stateHookSpecs[0].command(bin, workbenchID)
+	return hookSpecs().stateHookSpecs[0].command(bin, workbenchID)
 }
 
 // WorkbenchAskGuardHookCommand is the PreToolUse hook's command line (the
 // block of AskUserQuestion).
 func WorkbenchAskGuardHookCommand(bin string, workbenchID int64) string {
-	return askToolBlockSpec.command(bin, workbenchID)
+	return hookSpecs().askToolBlockSpec.command(bin, workbenchID)
 }
 
 // WorkbenchAskGuardStopHookCommand is the Stop ask guard's command line
 // (PROJ-13).
 func WorkbenchAskGuardStopHookCommand(bin string, workbenchID int64) string {
-	return askGuardSpec.command(bin, workbenchID)
+	return hookSpecs().askGuardSpec.command(bin, workbenchID)
 }
 
 // WorkbenchMCPCommand is the registration the owner can run by hand when the

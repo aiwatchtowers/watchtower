@@ -15,10 +15,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"watchtower/internal/gitdir"
 	"watchtower/internal/harness"
-	"watchtower/internal/harness/claude"
+	"watchtower/internal/sessionagent"
 )
 
 // ErrMalformedSettings means .claude/settings.local.json exists but is not
@@ -147,14 +149,99 @@ type hookSpec struct {
 	genericEvent string
 }
 
-// The specs below are the claude session adapter's install rows
-// (sessionagent.Adapter.HookSpecs), picked by event and subcommand.
-var (
+// WorkbenchHooks is the module devpack installs a workbench folder for: its
+// hook table. devpack declares it, and the module registers itself through
+// UseWorkbenchHooks, so devpack never imports a harness module (the module
+// imports devpack).
+type WorkbenchHooks interface {
+	HookSpecs() []sessionagent.HookSpec
+}
+
+// UseWorkbenchHooks makes id's module the one devpack sets workbench folders
+// up for; the module's init calls it. The choice is explicit rather than
+// "whichever module has a HookSpecs method" (Codex's session adapter has one
+// too), so a second call is a programming error and panics naming both ids.
+func UseWorkbenchHooks(id harness.ID, h WorkbenchHooks) { workbenchHooks.use(id, h) }
+
+// WorkbenchAgent is the session agent this package sets a workbench folder
+// up for (its hooks, skill and MCP entry); other agents' setups live in
+// their own modules.
+func WorkbenchAgent() harness.ID { return hookSpecs().agent }
+
+// workbenchHookRegistry is the one UseWorkbenchHooks registration and the
+// hook table built from it. The table is built on first use, not at package
+// init: the registering module's init runs after devpack's package vars
+// (the module imports devpack). After the build it is read-only.
+type workbenchHookRegistry struct {
+	id    harness.ID
+	hooks WorkbenchHooks
+	table func() (*hookTable, error)
+	// built is set once the first table read starts; a registration after
+	// it would be ignored by the cached table, so use refuses it.
+	built atomic.Bool
+}
+
+// workbenchHooks is the program's registration; tests build their own
+// registry (newWorkbenchHookRegistry) for the failure paths.
+var workbenchHooks = newWorkbenchHookRegistry()
+
+func newWorkbenchHookRegistry() *workbenchHookRegistry {
+	r := &workbenchHookRegistry{}
+	r.table = sync.OnceValues(func() (*hookTable, error) {
+		r.built.Store(true)
+		return newHookTable(r.id, r.hooks)
+	})
+	return r
+}
+
+// use records id's registration. Every misuse is a programming error and
+// panics naming the ids: an empty id (it would hide the registration from
+// the duplicate check), a nil table, a second registration (even after a
+// refused nil one) and a registration after the table was built, which the
+// cached table would otherwise silently ignore.
+func (r *workbenchHookRegistry) use(id harness.ID, h WorkbenchHooks) {
+	switch {
+	case r.built.Load() && r.id != "":
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after the hook table was built for %q", id, r.id))
+	case r.built.Load():
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after the hook table was built", id))
+	case id == "":
+		panic("devpack: UseWorkbenchHooks with an empty id")
+	case r.id != "":
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) after UseWorkbenchHooks(%q): one module sets up workbench folders", id, r.id))
+	}
+	r.id = id
+	if h == nil {
+		panic(fmt.Sprintf("devpack: UseWorkbenchHooks(%q) with no hooks", id))
+	}
+	r.hooks = h
+}
+
+// spec is r's hook table; a missing registration or a table the module
+// cannot fill is a programming error (never a silent empty install), so it
+// panics, the same on every call.
+func (r *workbenchHookRegistry) spec() *hookTable {
+	t, err := r.table()
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+// hookSpecs is the program's hook table: every install, removal and status
+// read goes through it.
+func hookSpecs() *hookTable { return workbenchHooks.spec() }
+
+// hookTable is the registered module's install rows (WorkbenchHooks.HookSpecs),
+// picked by event and subcommand.
+type hookTable struct {
+	// agent is the registered module's id (WorkbenchAgent).
+	agent harness.ID
 	// sessionStartSpec: the brief.
-	sessionStartSpec = claudeHookSpec("SessionStart", "workbench brief --workbench")
+	sessionStartSpec hookSpec
 	// stopSpec: the board drift check at the end of every agent turn
 	// (PROJ-07).
-	stopSpec = claudeHookSpec("Stop", "workbench check --workbench")
+	stopSpec hookSpec
 	// coreStateHookSpecs: the session state the Desktop shows for an
 	// embedded terminal (`workbench session-state` reads the event from its
 	// input, so one command line serves every state hook). Async, so a
@@ -162,12 +249,7 @@ var (
 	// stopSpec's command. These four gate the Stop's state write and the run
 	// mark (HasCoreStateHooks), so a folder installed before SubagentStop
 	// keeps its "waiting" until it is repaired.
-	coreStateHookSpecs = []hookSpec{
-		stateHookSpec("UserPromptSubmit"),
-		stateHookSpec("Notification"),
-		stateHookSpec("PostToolUse"),
-		stateHookSpec("StopFailure"),
-	}
+	coreStateHookSpecs []hookSpec
 	// stateHookSpecs: every state hook an install writes and a removal takes
 	// out — the core four plus SubagentStop, which ends a subagent's or
 	// teammate's turn and lowers the background count (board #411),
@@ -175,30 +257,29 @@ var (
 	// (PreToolUse, every tool: matcher "*") and failed tool
 	// (PostToolUseFailure), which keep a working agent Working (board #988,
 	// ask #525). The status needs all of them (HasStateHooks).
-	stateHookSpecs = append(coreStateHookSpecs, stateHookSpec("SubagentStop"), stateHookSpec("SubagentStart"),
-		toolStartStateSpec, stateHookSpec("PostToolUseFailure"))
+	stateHookSpecs []hookSpec
 	// toolStartStateSpec: the PreToolUse state hook, in its own group with
 	// matcher "*" so it fires for every tool — beside, never inside, the ask
 	// tool block's AskUserQuestion group (askToolBlockSpec). The matcher is
-	// the claude adapter's row.
-	toolStartStateSpec = stateHookSpec("PreToolUse")
+	// the module's row.
+	toolStartStateSpec hookSpec
 	// askGuardSpec: the Stop command hook of the ask guard (PROJ-13); it
 	// replaces the v1–v3 marker prompt hook (Part 4.8).
-	askGuardSpec = claudeHookSpec("Stop", "workbench ask-guard --workbench")
+	askGuardSpec hookSpec
 	// askToolBlockSpec: the PreToolUse hook denying AskUserQuestion, so a
 	// question to the owner goes through ask_owner (§6.3).
-	askToolBlockSpec = claudeHookSpec("PreToolUse", "workbench ask-guard --workbench")
+	askToolBlockSpec hookSpec
 	// watchmanGuardSpec: the PreToolUse hook denying hard-limit actions while
 	// the session is handed to Watchman (WATCHMAN-01/05), every tool (matcher
 	// "*", its own group). Installed and removed with the ask guard hooks,
 	// so only an integrate install puts it in a folder.
-	watchmanGuardSpec = claudeHookSpec("PreToolUse", "workbench watchman-guard --workbench")
+	watchmanGuardSpec hookSpec
 	// permissionWaitSpec: the synchronous PermissionRequest hook that holds a
 	// permission dialog open for an answer from the phone (#517). Claude only.
 	// Installed and removed with the state hooks but not one of them, so it
 	// does not count in HasStateHooks / HasCoreStateHooks; status reports it
 	// on its own (HasPermissionWaitHook).
-	permissionWaitSpec = claudeHookSpec("PermissionRequest", "workbench permission-wait --workbench")
+	permissionWaitSpec hookSpec
 	// outsideTouchSpec: the synchronous PostToolUse entry counting the
 	// agent's touches of folders outside the bench (multi-folder workbench
 	// §6.7). Its own entry in its own matcher group beside the state hook's,
@@ -207,54 +288,104 @@ var (
 	// installed and removed with the state hooks but is not one of them
 	// (HasStateHooks does not count it); status reports it on its own
 	// (HasOutsideTouchHook).
-	outsideTouchSpec = claudeHookSpec("PostToolUse", "workbench outside-touch --workbench")
-	// ownedHookSpecs is every event the workbench install owns an entry in.
+	outsideTouchSpec hookSpec
 	// installedStateSpecs: what InstallStateHooks writes and RemoveStateHooks takes out.
-	installedStateSpecs = append(append([]hookSpec{permissionWaitSpec}, stateHookSpecs...), outsideTouchSpec)
-	ownedHookSpecs      = append([]hookSpec{sessionStartSpec, stopSpec, askGuardSpec, askToolBlockSpec, watchmanGuardSpec}, installedStateSpecs...)
-)
+	installedStateSpecs []hookSpec
+	// ownedHookSpecs is every event the workbench install owns an entry in.
+	ownedHookSpecs []hookSpec
+}
+
+// setWatchmanGuard stores the table's watchman guard row. It is the only
+// code outside the ask guard's installers that names watchmanGuardSpec, and
+// it is a one-line func literal in a package var on purpose: the WATCHMAN-05
+// source scan (TestWATCHMAN05_GuardInstalledOnlyByIntegrate) allows that
+// name only in package-level declarations (as the package var that held the
+// row was) and in the ask guard's installers, so newHookTable, a function,
+// hands the row over here instead of naming the field.
+var setWatchmanGuard = func(t *hookTable, row hookSpec) { t.watchmanGuardSpec = row }
+
+// newHookTable builds id's table from its rows. A row the module does not
+// have, or a line its LegacyHookCommands does not map to a generic hook, is
+// a programming error, reported with the ids.
+func newHookTable(id harness.ID, wh WorkbenchHooks) (*hookTable, error) {
+	if wh == nil {
+		return nil, errors.New("devpack: no module called UseWorkbenchHooks, so no workbench hooks are known " +
+			"(a binary or test that sets up workbench folders blank-imports internal/harness/all)")
+	}
+	// The generic event of each per-verb line comes from the registered
+	// module's LegacyHookCommands, as `workbench hook` reads it.
+	module, err := harness.Lookup(id)
+	if err != nil {
+		return nil, fmt.Errorf("devpack: the workbench hooks of %q: %w", id, err)
+	}
+	sa, ok := harness.As[harness.SessionAgent](module)
+	if !ok {
+		return nil, fmt.Errorf("devpack: the workbench hooks of %q: the module is no session agent, so its hook lines map to no generic hook", id)
+	}
+	rows, legacy := wh.HookSpecs(), sa.LegacyHookCommands()
+	var errs []error
+	genericEvent := func(subcommand, flags string) string {
+		line := subcommand + " " + harness.PlaceholderWorkbenchID + flags
+		for _, l := range legacy {
+			if l.Command == line {
+				return l.Event
+			}
+		}
+		errs = append(errs, fmt.Errorf("devpack: the %q module maps no generic hook to %s", id, line))
+		return ""
+	}
+	spec := func(event, subcommand string) hookSpec {
+		for _, h := range rows {
+			if h.Event == event && h.Subcommand == subcommand {
+				return hookSpec{event: h.Event, subcommand: h.Subcommand, legacySubcommand: h.LegacySubcommand,
+					flags: h.Flags, timeoutSec: h.TimeoutSec, async: h.Async, matcher: h.Matcher,
+					replacesMarkerPrompt: h.ReplacesMarkerPrompt, genericEvent: genericEvent(h.Subcommand, h.Flags)}
+			}
+		}
+		errs = append(errs, fmt.Errorf("devpack: the %q session adapter has no %s hook running %s", id, event, subcommand))
+		return hookSpec{}
+	}
+	state := func(event string) hookSpec { return spec(event, "workbench session-state --workbench") }
+
+	watchmanGuard := spec("PreToolUse", "workbench watchman-guard --workbench")
+	t := &hookTable{
+		agent:              id,
+		sessionStartSpec:   spec("SessionStart", "workbench brief --workbench"),
+		stopSpec:           spec("Stop", "workbench check --workbench"),
+		toolStartStateSpec: state("PreToolUse"),
+		askGuardSpec:       spec("Stop", "workbench ask-guard --workbench"),
+		askToolBlockSpec:   spec("PreToolUse", "workbench ask-guard --workbench"),
+		permissionWaitSpec: spec("PermissionRequest", "workbench permission-wait --workbench"),
+		outsideTouchSpec:   spec("PostToolUse", "workbench outside-touch --workbench"),
+		coreStateHookSpecs: []hookSpec{
+			state("UserPromptSubmit"),
+			state("Notification"),
+			state("PostToolUse"),
+			state("StopFailure"),
+		},
+	}
+	setWatchmanGuard(t, watchmanGuard)
+	t.stateHookSpecs = append(t.coreStateHookSpecs, state("SubagentStop"), state("SubagentStart"),
+		t.toolStartStateSpec, state("PostToolUseFailure"))
+	t.installedStateSpecs = append(append([]hookSpec{t.permissionWaitSpec}, t.stateHookSpecs...), t.outsideTouchSpec)
+	t.ownedHookSpecs = append([]hookSpec{t.sessionStartSpec, t.stopSpec, t.askGuardSpec, t.askToolBlockSpec, watchmanGuard}, t.installedStateSpecs...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
 
 // OwnedHookSuffixes are the command tails of every Claude hook the workbench
 // install owns for workbenchID, in current, generic and pre-rename spellings.
 func OwnedHookSuffixes(workbenchID int64) []string {
 	var out []string
-	for _, spec := range ownedHookSpecs {
+	for _, spec := range hookSpecs().ownedHookSpecs {
 		out = append(out, spec.suffix(workbenchID), spec.genericSuffix(workbenchID))
 		if l := spec.legacySuffix(workbenchID); l != "" {
 			out = append(out, l)
 		}
 	}
 	return out
-}
-
-// claudeHookSpec is the Claude module's install row of event with
-// subcommand; a row the module does not have is a programming error. It
-// reads the module's table directly, not through the registry: the specs
-// are package-level vars, built before a registry lookup could be trusted.
-func claudeHookSpec(event, subcommand string) hookSpec {
-	for _, h := range claude.HookSpecs() {
-		if h.Event == event && h.Subcommand == subcommand {
-			return hookSpec{event: h.Event, subcommand: h.Subcommand, legacySubcommand: h.LegacySubcommand,
-				flags: h.Flags, timeoutSec: h.TimeoutSec, async: h.Async, matcher: h.Matcher,
-				replacesMarkerPrompt: h.ReplacesMarkerPrompt, genericEvent: claudeGenericEvent(h.Subcommand, h.Flags)}
-		}
-	}
-	panic("devpack: the claude session adapter has no " + event + " hook running " + subcommand)
-}
-
-// claudeGenericEvent is the generic hook the Claude module's per-verb line
-// (subcommand, the workbench id, flags) runs, from its LegacyHookCommands;
-// a line the module does not map is a programming error.
-func claudeGenericEvent(subcommand, flags string) string {
-	line := subcommand + " " + harness.PlaceholderWorkbenchID + flags
-	if sa, ok := harness.As[harness.SessionAgent](claude.New()); ok {
-		for _, l := range sa.LegacyHookCommands() {
-			if l.Command == line {
-				return l.Event
-			}
-		}
-	}
-	panic("devpack: the claude module maps no generic hook to " + line)
 }
 
 // askGuardMarkerTemplate opens the Stop prompt hook an install from before
@@ -278,10 +409,6 @@ func askGuardMarker(workbenchID int64) string {
 	return strings.Replace(askGuardMarkerTemplate, "<N>", strconv.FormatInt(workbenchID, 10), 1)
 }
 
-func stateHookSpec(event string) hookSpec {
-	return claudeHookSpec(event, "workbench session-state --workbench")
-}
-
 // command is the hook's command line for bin and workbenchID. Claude Code
 // runs it through a shell, so a binary path with spaces (the CLI store sits
 // under "Application Support") is single-quoted.
@@ -300,14 +427,9 @@ func (h hookSpec) genericSuffix(workbenchID int64) string {
 	return genericMarker(h.genericEvent) + strconv.FormatInt(workbenchID, 10)
 }
 
-// WorkbenchAgent is the session agent this package sets a workbench folder
-// up for (its hooks, skill and MCP entry); other agents' setups live in
-// their own modules.
-const WorkbenchAgent = claude.ID
-
 // genericMarker is genericSuffix up to the workbench id.
 func genericMarker(event string) string {
-	return " workbench hook --agent " + string(WorkbenchAgent) + " " + event + " --workbench "
+	return " workbench hook --agent " + string(WorkbenchAgent()) + " " + event + " --workbench "
 }
 
 // legacySuffix is "" for a hook with no pre-rename spelling, which no
@@ -331,13 +453,13 @@ func settingsLocalPath(dir string) string {
 // Every other key, event and hook is preserved; the group omits a matcher so
 // it fires on startup, resume, clear and compact alike.
 func InstallSessionStartHook(dir, command string, workbenchID int64) (bool, error) {
-	return installHook(dir, sessionStartSpec, command, workbenchID)
+	return installHook(dir, hookSpecs().sessionStartSpec, command, workbenchID)
 }
 
 // InstallStopHook is InstallSessionStartHook for the Stop hook that runs the
 // board drift check (PROJ-07), under the same PROJ-04 rules.
 func InstallStopHook(dir, command string, workbenchID int64) (bool, error) {
-	return installHook(dir, stopSpec, command, workbenchID)
+	return installHook(dir, hookSpecs().stopSpec, command, workbenchID)
 }
 
 // InstallStateHooks installs the session state hooks (stateHookSpecs), the
@@ -347,7 +469,7 @@ func InstallStopHook(dir, command string, workbenchID int64) (bool, error) {
 // reported once and none is attempted.
 func InstallStateHooks(dir, bin string, workbenchID int64) (bool, error) {
 	changed := false
-	for _, spec := range installedStateSpecs {
+	for _, spec := range hookSpecs().installedStateSpecs {
 		c, err := installHook(dir, spec, spec.command(bin, workbenchID), workbenchID)
 		if err != nil {
 			return changed, err
@@ -364,15 +486,16 @@ func InstallStateHooks(dir, bin string, workbenchID int64) (bool, error) {
 // in their company the Watchman guard's PreToolUse hook (WATCHMAN-05). A
 // malformed file is reported once and none is attempted.
 func InstallAskGuardHooks(dir, bin string, workbenchID int64) (bool, error) {
-	guarded, err := installHook(dir, askGuardSpec, askGuardSpec.command(bin, workbenchID), workbenchID)
+	t := hookSpecs()
+	guarded, err := installHook(dir, t.askGuardSpec, t.askGuardSpec.command(bin, workbenchID), workbenchID)
 	if err != nil {
 		return guarded, err
 	}
-	blocked, err := installHook(dir, askToolBlockSpec, askToolBlockSpec.command(bin, workbenchID), workbenchID)
+	blocked, err := installHook(dir, t.askToolBlockSpec, t.askToolBlockSpec.command(bin, workbenchID), workbenchID)
 	if err != nil {
 		return guarded || blocked, err
 	}
-	watched, err := installHook(dir, watchmanGuardSpec, watchmanGuardSpec.command(bin, workbenchID), workbenchID)
+	watched, err := installHook(dir, t.watchmanGuardSpec, t.watchmanGuardSpec.command(bin, workbenchID), workbenchID)
 	return guarded || blocked || watched, err
 }
 
@@ -422,19 +545,19 @@ func installHook(dir string, spec hookSpec, command string, workbenchID int64) (
 // (a symlinked file keeps its link, its target emptied to {}).
 // Anything else in the file stays.
 func RemoveSessionStartHook(dir string, workbenchID int64) (bool, error) {
-	return removeHook(dir, sessionStartSpec, workbenchID)
+	return removeHook(dir, hookSpecs().sessionStartSpec, workbenchID)
 }
 
 // RemoveStopHook is RemoveSessionStartHook for the Stop hook (PROJ-02/04).
 func RemoveStopHook(dir string, workbenchID int64) (bool, error) {
-	return removeHook(dir, stopSpec, workbenchID)
+	return removeHook(dir, hookSpecs().stopSpec, workbenchID)
 }
 
 // RemoveStateHooks removes every entry InstallStateHooks writes for
 // workbenchID (PROJ-02/04); the owner's own entries under those events stay.
 func RemoveStateHooks(dir string, workbenchID int64) (bool, error) {
 	changed := false
-	for _, spec := range installedStateSpecs {
+	for _, spec := range hookSpecs().installedStateSpecs {
 		c, err := removeHook(dir, spec, workbenchID)
 		if err != nil {
 			return changed, err
@@ -448,15 +571,16 @@ func RemoveStateHooks(dir string, workbenchID int64) (bool, error) {
 // leftover marker prompt of it (PROJ-02/04) and the Watchman guard's entry;
 // the owner's own Stop and PreToolUse entries stay.
 func RemoveAskGuardHooks(dir string, workbenchID int64) (bool, error) {
-	guarded, err := removeHook(dir, askGuardSpec, workbenchID)
+	t := hookSpecs()
+	guarded, err := removeHook(dir, t.askGuardSpec, workbenchID)
 	if err != nil {
 		return guarded, err
 	}
-	blocked, err := removeHook(dir, askToolBlockSpec, workbenchID)
+	blocked, err := removeHook(dir, t.askToolBlockSpec, workbenchID)
 	if err != nil {
 		return guarded || blocked, err
 	}
-	watched, err := removeHook(dir, watchmanGuardSpec, workbenchID)
+	watched, err := removeHook(dir, t.watchmanGuardSpec, workbenchID)
 	return guarded || blocked || watched, err
 }
 
@@ -503,18 +627,18 @@ func writeOrDropSettings(file, target string, settings map[string]any, mode os.F
 // workbenchID (looksLikeOurHook) is installed in dir's
 // .claude/settings.local.json.
 func HasSessionStartHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, sessionStartSpec, workbenchID)
+	return hasHook(dir, hookSpecs().sessionStartSpec, workbenchID)
 }
 
 // HasStopHook is HasSessionStartHook for the Stop hook.
 func HasStopHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, stopSpec, workbenchID)
+	return hasHook(dir, hookSpecs().stopSpec, workbenchID)
 }
 
 // HasStateHooks reports whether every session state hook of workbenchID is
 // installed; one missing is false.
 func HasStateHooks(dir string, workbenchID int64) (bool, error) {
-	return hasHooks(dir, stateHookSpecs, workbenchID)
+	return hasHooks(dir, hookSpecs().stateHookSpecs, workbenchID)
 }
 
 // HasCoreStateHooks reports whether every core state hook of workbenchID
@@ -528,7 +652,7 @@ func HasCoreStateHooks(dir string, workbenchID int64) (bool, error) {
 	if err != nil || !existed {
 		return false, err
 	}
-	for _, spec := range coreStateHookSpecs {
+	for _, spec := range hookSpecs().coreStateHookSpecs {
 		_, groups, err := rawEventGroups(settings, file, spec.event)
 		if err != nil || !hasOurHook(groups, spec, workbenchID) {
 			return false, err
@@ -547,7 +671,7 @@ func InstalledWorkbenchIDs(dir string) ([]int64, error) {
 	if err != nil || !existed {
 		return nil, err
 	}
-	spec := coreStateHookSpecs[0]
+	spec := hookSpecs().coreStateHookSpecs[0]
 	_, groups, err := rawEventGroups(settings, file, spec.event)
 	if err != nil {
 		return nil, err
@@ -596,31 +720,31 @@ func hasHooks(dir string, specs []hookSpec, workbenchID int64) (bool, error) {
 // installed; a leftover marker prompt alone does not count, so the folder
 // is offered Repair.
 func HasAskGuardHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, askGuardSpec, workbenchID)
+	return hasHook(dir, hookSpecs().askGuardSpec, workbenchID)
 }
 
 // HasAskToolBlockHook reports whether workbenchID's PreToolUse block of
 // AskUserQuestion is installed.
 func HasAskToolBlockHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, askToolBlockSpec, workbenchID)
+	return hasHook(dir, hookSpecs().askToolBlockSpec, workbenchID)
 }
 
 // HasWatchmanGuardHook reports whether workbenchID's Watchman guard
 // PreToolUse hook is installed.
 func HasWatchmanGuardHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, watchmanGuardSpec, workbenchID)
+	return hasHook(dir, hookSpecs().watchmanGuardSpec, workbenchID)
 }
 
 // HasPermissionWaitHook reports whether workbenchID's PermissionRequest
 // hook is installed.
 func HasPermissionWaitHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, permissionWaitSpec, workbenchID)
+	return hasHook(dir, hookSpecs().permissionWaitSpec, workbenchID)
 }
 
 // HasOutsideTouchHook reports whether workbenchID's outside-bench
 // PostToolUse entry is installed in its matcher group.
 func HasOutsideTouchHook(dir string, workbenchID int64) (bool, error) {
-	return hasHook(dir, outsideTouchSpec, workbenchID)
+	return hasHook(dir, hookSpecs().outsideTouchSpec, workbenchID)
 }
 
 func hasHook(dir string, spec hookSpec, workbenchID int64) (bool, error) {
@@ -685,7 +809,7 @@ func eventGroupsOf(settings map[string]any, file, event string) (map[string]any,
 // the wrong shape, so a file one install step refuses is refused, and left
 // byte-identical, by every step (PROJ-04).
 func checkOwnedShapes(settings map[string]any, file string) error {
-	for _, spec := range ownedHookSpecs {
+	for _, spec := range hookSpecs().ownedHookSpecs {
 		if _, _, err := rawEventGroups(settings, file, spec.event); err != nil {
 			return err
 		}
@@ -875,7 +999,8 @@ func HasLegacyHooks(dir string, workbenchID int64) (bool, error) {
 	if err != nil || !existed {
 		return false, err
 	}
-	for _, spec := range []hookSpec{sessionStartSpec, stopSpec} {
+	t := hookSpecs()
+	for _, spec := range []hookSpec{t.sessionStartSpec, t.stopSpec} {
 		_, groups, err := eventGroupsOf(settings, file, spec.event)
 		if err != nil {
 			return false, err

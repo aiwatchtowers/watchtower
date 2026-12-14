@@ -74,7 +74,7 @@ func ourCommands(t *testing.T, folder string) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}
 	hooks, _ := decodeSettings(t, folder)["hooks"].(map[string]any)
-	for _, spec := range ownedHookSpecs {
+	for _, spec := range hookSpecs().ownedHookSpecs {
 		groups, _ := hooks[spec.event].([]any)
 		for _, g := range groups {
 			_, hs, _ := GroupHooks(g)
@@ -139,13 +139,13 @@ func assertLegacyHooksReplaced(t *testing.T, folder string, rep WorkbenchInstall
 		"Stop":               {WorkbenchStopHookCommand(legacyBin, 7), WorkbenchAskGuardStopHookCommand(legacyBin, 7)},
 		"UserPromptSubmit":   {state},
 		"Notification":       {state},
-		"PostToolUse":        {state, outsideTouchSpec.command(legacyBin, 7)},
+		"PostToolUse":        {state, hookSpecs().outsideTouchSpec.command(legacyBin, 7)},
 		"StopFailure":        {state},
 		"SubagentStop":       {state},
 		"SubagentStart":      {state},
 		"PostToolUseFailure": {state},
-		"PreToolUse":         {WorkbenchAskGuardHookCommand(legacyBin, 7), watchmanGuardSpec.command(legacyBin, 7), state},
-		"PermissionRequest":  {permissionWaitSpec.command(legacyBin, 7)},
+		"PreToolUse":         {WorkbenchAskGuardHookCommand(legacyBin, 7), hookSpecs().watchmanGuardSpec.command(legacyBin, 7), state},
+		"PermissionRequest":  {hookSpecs().permissionWaitSpec.command(legacyBin, 7)},
 	}
 	if got := ourCommands(t, folder); !reflect.DeepEqual(got, want) {
 		t.Fatalf("our hooks = %q, want %q", got, want)
@@ -522,15 +522,15 @@ func TestLooksLikeOurHook_RecognisesBothVocabularies(t *testing.T) {
 		{"/x/watchtower project brief --workbench 7", false, false},
 		{"/x/not-watchtower project brief --project 7", false, false},
 	} {
-		if got := looksLikeOurHook(c.cmd, sessionStartSpec, 7); got != c.ours {
+		if got := looksLikeOurHook(c.cmd, hookSpecs().sessionStartSpec, 7); got != c.ours {
 			t.Errorf("looksLikeOurHook(%q) = %v", c.cmd, got)
 		}
-		if got := looksLikeLegacyHook(c.cmd, sessionStartSpec, 7); got != c.legacy {
+		if got := looksLikeLegacyHook(c.cmd, hookSpecs().sessionStartSpec, 7); got != c.legacy {
 			t.Errorf("looksLikeLegacyHook(%q) = %v", c.cmd, got)
 		}
 	}
-	if !looksLikeOurHook("/x/watchtower project check --project 7 --stop-hook", stopSpec, 7) ||
-		looksLikeOurHook("/x/watchtower project check --project 7", stopSpec, 7) {
+	if !looksLikeOurHook("/x/watchtower project check --project 7 --stop-hook", hookSpecs().stopSpec, 7) ||
+		looksLikeOurHook("/x/watchtower project check --project 7", hookSpecs().stopSpec, 7) {
 		t.Errorf("the Stop hook needs its --stop-hook flag in either vocabulary")
 	}
 }

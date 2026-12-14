@@ -131,7 +131,7 @@ func TestInstallWorkbenchInstallsTheStateHooks(t *testing.T) {
 	preToolUse := eventGroups(t, m, "PreToolUse")
 	assertToolStartEntry(t, preToolUse, cmd)
 	if len(preToolUse) != 3 || countCommand(preToolUse, WorkbenchAskGuardHookCommand(o.Bin, 7)) != 1 ||
-		countCommand(preToolUse, watchmanGuardSpec.command(o.Bin, 7)) != 1 {
+		countCommand(preToolUse, hookSpecs().watchmanGuardSpec.command(o.Bin, 7)) != 1 {
 		t.Fatalf("PreToolUse must hold the ask tool block and the state entry: %#v", preToolUse)
 	}
 	// Stop keeps its one synchronous drift entry, next to the ask guard's
@@ -236,7 +236,7 @@ func TestStatusWorkbench_StateHooksFalseWithOneMissing(t *testing.T) {
 	if _, err := InstallWorkbench(context.Background(), o); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	for _, spec := range stateHookSpecs {
+	for _, spec := range hookSpecs().stateHookSpecs {
 		t.Run(spec.event, func(t *testing.T) {
 			if changed, err := removeHook(folder, spec, 7); err != nil || !changed {
 				t.Fatalf("remove %s: changed=%v err=%v", spec.event, changed, err)
@@ -306,7 +306,7 @@ func TestHasStateHooksNeedsAllEightCoreNeedsFour(t *testing.T) {
 			if _, err := InstallStateHooks(dir, "watchtower", 7); err != nil {
 				t.Fatalf("install: %v", err)
 			}
-			for _, spec := range stateHookSpecs {
+			for _, spec := range hookSpecs().stateHookSpecs {
 				if slices.Contains(tc.drop, spec.event) {
 					if changed, err := removeHook(dir, spec, 7); err != nil || !changed {
 						t.Fatalf("remove %s: changed=%v err=%v", spec.event, changed, err)
@@ -328,7 +328,7 @@ func TestHasStateHooksNeedsAllEightCoreNeedsFour(t *testing.T) {
 // The state hooks have no pre-rename spelling: the empty legacy suffix must
 // match nothing — not " " + "" + " 7", not a bare binary.
 func TestLooksLikeOurHook_StateHookHasNoLegacyForm(t *testing.T) {
-	spec := stateHookSpecs[0]
+	spec := hookSpecs().stateHookSpecs[0]
 	for _, cmd := range []string{
 		"/usr/local/bin/watchtower  7",
 		"watchtower  7",
@@ -389,7 +389,7 @@ func TestInstallStateHooksRepairsASixHookFolder(t *testing.T) {
 	if _, err := InstallWorkbench(context.Background(), o); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	for _, spec := range stateHookSpecs {
+	for _, spec := range hookSpecs().stateHookSpecs {
 		if spec.event == "PreToolUse" || spec.event == "PostToolUseFailure" {
 			if changed, err := removeHook(folder, spec, 7); err != nil || !changed {
 				t.Fatalf("remove %s: changed=%v err=%v", spec.event, changed, err)
@@ -462,7 +462,7 @@ func TestStateHooksRecogniseTheGenericForm(t *testing.T) {
 	}
 	file := settingsFile(dir)
 	text := readTestFile(t, file)
-	for _, spec := range installedStateSpecs {
+	for _, spec := range hookSpecs().installedStateSpecs {
 		text = strings.ReplaceAll(text, `"watchtower`+spec.suffix(7)+`"`, `"watchtower`+spec.genericSuffix(7)+`"`)
 	}
 	if strings.Contains(text, " workbench session-state ") || !strings.Contains(text, " workbench hook --agent claude session-state --workbench 7") {
@@ -491,7 +491,7 @@ func TestStateHooksRecogniseTheGenericForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := decodeSettings(t, dir)
-	for _, spec := range installedStateSpecs {
+	for _, spec := range hookSpecs().installedStateSpecs {
 		var ours []string
 		for _, g := range eventGroups(t, m, spec.event) {
 			_, hs, _ := GroupHooks(g)
@@ -520,7 +520,7 @@ func TestStateHooksRecogniseTheGenericForm(t *testing.T) {
 // OwnedHookSuffixes lists it.
 func TestOwnedHookSuffixesListTheGenericForm(t *testing.T) {
 	got := OwnedHookSuffixes(3)
-	for _, spec := range ownedHookSpecs {
+	for _, spec := range hookSpecs().ownedHookSpecs {
 		if spec.genericEvent == "" {
 			t.Errorf("%s %s maps no generic event", spec.event, spec.subcommand)
 		}
@@ -538,7 +538,7 @@ func TestOwnedHookSuffixesListTheGenericForm(t *testing.T) {
 // around our command is the owner's (PROJ-04) — a repair adds ours beside
 // it and a removal leaves it.
 func TestHookRecognitionNeedsOneBinaryToken(t *testing.T) {
-	spec := coreStateHookSpecs[0]
+	spec := hookSpecs().coreStateHookSpecs[0]
 	for _, c := range []struct {
 		cmd  string
 		ours bool
@@ -608,7 +608,7 @@ func TestHookRecognitionTakesAHandQuotedBinary(t *testing.T) {
 	if _, err := InstallStateHooks(dir, "/usr/local/bin/watchtower", 7); err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range stateHookSpecs {
+	for _, spec := range hookSpecs().stateHookSpecs {
 		n := 0
 		for _, g := range eventGroups(t, decodeSettings(t, dir), spec.event) {
 			for _, h := range g.(map[string]any)["hooks"].([]any) {
