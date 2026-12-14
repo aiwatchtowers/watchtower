@@ -434,10 +434,8 @@ final class RelayChatClient: ChatClient {
         } else {
             []
         }
-        // A queued message's files restored beside newer pills can pass the cap: refused, the draft kept.
-        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
-            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
-        }
+        // A queued message's files restored beside newer pills can pass a cap: refused, the draft kept.
+        if let over = ComposerAttachment.overCap(files) { return over }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
@@ -454,6 +452,9 @@ final class RelayChatClient: ChatClient {
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
                 conversationID: request.conversationID == 0 ? conversation : nil
             )))
+        case .refused(.attachmentMissing, _):
+            center?.drafts.dropSent(files, conversation: request.conversationID, frozenKey: frozenKey)
+            return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
             return Self.refusal(reason, message)
         case .lost:
