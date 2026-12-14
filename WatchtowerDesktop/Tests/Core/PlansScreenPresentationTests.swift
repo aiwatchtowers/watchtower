@@ -29,7 +29,7 @@ final class PlansScreenPresentationTests: XCTestCase {
         XCTAssertEqual(PlansScreenCopy.history, "This week")
         XCTAssertEqual(PlansScreenCopy.periodTitle, "Limit window")
         XCTAssertEqual(PlansScreenCopy.otherLimits, "Additional limits")
-        XCTAssertEqual(PlansScreenCopy.breakdown, "Claude usage by surface")
+        XCTAssertEqual(PlansScreenCopy.breakdown(.claude), "Claude usage by surface")
         XCTAssertEqual(PlansScreenCopy.open, "Open Plans")
         XCTAssertEqual(PlansScreenCopy.unavailable, "Usage history is unavailable for this window.")
         XCTAssertEqual(PlansScreenCopy.windowTitle(.weekly), "Weekly usage")

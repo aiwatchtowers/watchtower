@@ -21,31 +21,6 @@ struct ChatMessage: Identifiable, Equatable {
     }
 }
 
-enum AIProvider: String, CaseIterable, Identifiable {
-    case claude
-    case codex
-    case ollama
-
-    var id: String { rawValue }
-
-    /// The chat provider for a config.yaml `ai.provider` value: any known
-    /// provider as is (ollama included), anything else — unset, unknown — Claude.
-    static func fromConfig(_ value: String?) -> Self {
-        value.flatMap(Self.init(rawValue:)) ?? .claude
-    }
-
-    /// The provider's name from the Go catalog (A7b).
-    @MainActor var displayName: String { AIModelCatalog.shared.displayName(rawValue) }
-
-    /// The providers the chat's menu offers: the catalog's, in its order
-    /// (`AIProviderRegistryTests` pins this enum to the catalog's ids); only
-    /// `current` before the first read, so no Swift list stands in for it.
-    @MainActor static func offered(by catalog: AIModelCatalog, current: Self) -> [Self] {
-        let listed = catalog.providerIDs.compactMap(Self.init(rawValue:))
-        return listed.isEmpty ? [current] : listed
-    }
-}
-
 /// The main AI Chat's window shell (unified chat spec §6.2): the chat itself runs in the daemon's engine and reaches
 /// the app over chat.sock (`SocketChatClient`); its feed, list, composer and turn operations are ChatUI's models
 /// (`ChatConversationModel`, `ChatComposerModel`, `ChatListModel`). What stays here is the window: which chat, the
@@ -164,7 +139,7 @@ final class ChatViewModel {
     init(
         client: any ChatClient,
         dbPool: DatabasePool,
-        provider: AIProvider = .claude,
+        provider: AIProvider = .primary,
         cliRunner: CLIRunnerProtocol? = nil,
         preferredProviderSource: (() -> AIProvider)? = nil,
         clock: any ChatUIClock = ContinuousChatUIClock(),

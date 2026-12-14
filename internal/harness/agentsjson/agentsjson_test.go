@@ -276,12 +276,30 @@ func TestSwiftFixtureNamesAvoidProductionMembers(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// The AIProvider and PlanUsageProvider constants are named as the session
+// kinds are: lower camel case, a production member's name renamed.
+func TestSwiftFixtureProviderNames(t *testing.T) {
+	out, err := swiftFixture(Doc{Harnesses: []Row{
+		{ID: "x-llm", Roles: Roles{Session: true, LLM: true}, PlanUsage: harness.PlanUsageCopy{HasUsage: true}},
+		{ID: "primary", Roles: Roles{LLM: true}, PlanUsage: harness.PlanUsageCopy{HasUsage: true}},
+	}})
+	require.NoError(t, err)
+	src := string(out)
+	assert.Contains(t, src, `package static let xLlm = AIProvider(registryID: "x-llm")`)
+	assert.Contains(t, src, `package static let primaryAgent = AIProvider(registryID: "primary")`)
+	assert.Contains(t, src, `package static let xLlm = PlanUsageProvider(registryID: "x-llm")`)
+	assert.Contains(t, src, `package static let primaryAgent = PlanUsageProvider(registryID: "primary")`)
+	assert.NotContains(t, src, "let x-llm")
+}
+
 // swiftReservedMembers holds every static member and enum case the types
 // the fixture extends declare in the Desktop's sources, read from them.
 func TestSwiftReservedMembersCoverTheExtendedTypes(t *testing.T) {
 	declared := swiftDeclaredMembers(t, filepath.Join("..", "..", "..", "WatchtowerDesktop", "Sources"))
 	require.NotEmpty(t, declared["AgentKind"], "AgentKind's declaration was found")
 	require.NotEmpty(t, declared["TerminalSession.Kind"], "TerminalSession.Kind's declaration was found")
+	require.NotEmpty(t, declared["AIProvider"], "AIProvider's declaration was found")
+	require.NotEmpty(t, declared["PlanUsageProvider"], "PlanUsageProvider's declaration was found")
 	for typ, names := range declared {
 		for _, name := range names {
 			assert.True(t, swiftReservedMembers[name], "%s.%s is not in swiftReservedMembers", typ, name)
@@ -289,13 +307,16 @@ func TestSwiftReservedMembersCoverTheExtendedTypes(t *testing.T) {
 	}
 }
 
-// swiftDeclaredMembers reads the static members and enum cases of AgentKind
-// and TerminalSession.Kind (their declarations and extensions) under root.
+// swiftDeclaredMembers reads the static members and enum cases of AgentKind,
+// TerminalSession.Kind, AIProvider and PlanUsageProvider (their declarations
+// and extensions) under root.
 func swiftDeclaredMembers(t *testing.T, root string) map[string][]string {
 	t.Helper()
 	opens := map[string]*regexp.Regexp{
 		"AgentKind":            regexp.MustCompile(`(?m)^\s*(?:package |public )?(?:struct|extension) AgentKind\b[^{]*\{`),
 		"TerminalSession.Kind": regexp.MustCompile(`(?m)^\s*(?:package |public )?(?:enum Kind\b|extension TerminalSession\.Kind\b)[^{]*\{`),
+		"AIProvider":           regexp.MustCompile(`(?m)^\s*(?:package |public )?(?:struct|extension) AIProvider\b[^{]*\{`),
+		"PlanUsageProvider":    regexp.MustCompile(`(?m)^\s*(?:package |public )?(?:struct|extension) PlanUsageProvider\b[^{]*\{`),
 	}
 	member := regexp.MustCompile(`(?m)^\s*(?:@\w+\s+)*(?:package |public |internal |private |fileprivate )?static (?:let|var|func) (\w+)`)
 	enumCase := regexp.MustCompile(`(?m)^\s*case (\w+)\s*(?:\(|,|$)`)

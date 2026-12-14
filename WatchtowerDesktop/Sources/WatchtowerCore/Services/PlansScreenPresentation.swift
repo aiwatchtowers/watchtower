@@ -70,12 +70,17 @@ package struct PlansScreenPresentation: Sendable {
     }
     package var statusDetail: String {
         if !enabled { return "Turn on plan limits in Features to refresh both subscriptions." }
-        if isLoading { return "Reading subscription allowances from Claude and Codex." }
+        if isLoading {
+            return "Reading subscription allowances from \(Self.listed(providers.map(\.id.title), "and"))."
+        }
         if isRefreshing { return "Keeping current values visible while providers update independently." }
         if !hasLimits, providers.contains(where: \.hasError) {
             return "Check each provider's message, then retry. Providers update independently."
         }
-        if !hasLimits { return "Sign in to Claude Code or Codex, then refresh to load your subscription limits." }
+        if !hasLimits {
+            let names = Self.listed(providers.map(\.id.displayName), "or")
+            return "Sign in to \(names), then refresh to load your subscription limits."
+        }
         if let only = soleAvailableProvider {
             let missing = providers.first { $0.id != only.id }?.id ?? only.id
             return "\(missing.title) limits aren't available yet. Refresh \(missing.title) to add them."
@@ -94,9 +99,16 @@ package struct PlansScreenPresentation: Sendable {
         return available.first
     }
 
+    /// "A and B", "A, B and C": the providers' names in a sentence.
+    private static func listed(_ names: [String], _ conjunction: String) -> String {
+        guard let last = names.last, names.count > 1 else { return names.joined() }
+        return names.dropLast().joined(separator: ", ") + " \(conjunction) " + last
+    }
+
+    /// One card per registry provider with plan usage, in the registry's
+    /// order; `statuses` holds the ones read so far.
     package init(
-        claude: PlanUsageStatus?,
-        codex: PlanUsageStatus?,
+        statuses: [PlanUsageProvider: PlanUsageStatus],
         errors: [PlanUsageProvider: PlansOperationError] = [:],
         refreshing: Set<PlanUsageProvider> = [],
         now: Date,
@@ -104,9 +116,8 @@ package struct PlansScreenPresentation: Sendable {
     ) {
         self.now = now
         self.enabled = enabled
-        let snapshots = [PlanUsageProvider.claude: claude, .codex: codex].compactMapValues { $0 }
         providers = PlanUsageProvider.allCases.map { provider in
-            let status = snapshots[provider]
+            let status = statuses[provider]
             let isRefreshing = enabled && refreshing.contains(provider)
             do {
                 let card = try PlansPresentation.card(provider: provider, status: status, error: errors[provider],
@@ -138,7 +149,8 @@ package enum PlansScreenCopy {
     package static let menu = "Show limits in the menu bar"
     package static let footer = "Subscription percentages are tracked separately. API costs live in Watchtower."
     package static let otherLimits = "Additional limits"
-    package static let breakdown = "Claude usage by surface"
+    /// The heading of a provider's usage-by-surface list.
+    package static func breakdown(_ provider: PlanUsageProvider) -> String { "\(provider.title) usage by surface" }
     package static let open = "Open Plans"
     package static let unavailable = "Usage history is unavailable for this window."
     package static let axes = ["100%", "50%", "0%"]

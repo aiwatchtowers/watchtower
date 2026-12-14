@@ -132,10 +132,10 @@ struct PlansContent: View {
                     }
                 }
             }
-            if let claude = model.providers.first(where: { $0.id.subscription.suppliesSurfaceBreakdown }),
-               let rows = claude.status?.breakdown, !rows.isEmpty, !claude.presentation.limits.isEmpty {
+            if let source = model.providers.first(where: { $0.id.subscription.suppliesSurfaceBreakdown }),
+               let rows = source.status?.breakdown, !rows.isEmpty, !source.presentation.limits.isEmpty {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    Text(PlansScreenCopy.breakdown).font(.headline)
+                    Text(PlansScreenCopy.breakdown(source.id)).font(.headline)
                     ForEach(rows) { row in
                         HStack { Text(row.label); Spacer(); Text(PlanUsagePresentation.percentText(row.percent)).monospacedDigit() }
                             .font(.caption)

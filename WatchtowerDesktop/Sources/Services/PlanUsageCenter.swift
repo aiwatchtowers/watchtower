@@ -10,7 +10,8 @@ protocol PlanUsageNotifying {
 
 extension NotificationService: PlanUsageNotifying {}
 
-/// The Claude plan limits as the app shows them. The daemon poller writes
+/// The plan limits of every registry row with plan usage, as the app shows
+/// them. The daemon poller writes
 /// `plan_usage_status` from another process, so GRDB observation never fires:
 /// a 30 s poll re-reads it (the `WorkbenchNotificationCenter` shape).
 @MainActor
@@ -21,9 +22,8 @@ final class PlanUsageCenter {
     static let menuBarKey = "planUsage.showInMenuBar"
     static let featureID = "claude-plan-limits"
 
-    private var snapshots: [PlanUsageProvider: PlanUsageStatus] = [:]
-    var status: PlanUsageStatus? { snapshots[.claude] }
-    var codexStatus: PlanUsageStatus? { snapshots[.codex] }
+    /// The last read status of each provider.
+    private(set) var snapshots: [PlanUsageProvider: PlanUsageStatus] = [:]
     private(set) var readErrors: [PlanUsageProvider: PlansOperationError] = [:]
     private(set) var refreshErrors: [PlanUsageProvider: PlansOperationError] = [:]
     private(set) var refreshingProviders: Set<PlanUsageProvider> = []
@@ -92,9 +92,11 @@ final class PlanUsageCenter {
         await reloadBackfillLine()
         guard !Task.isCancelled, epoch == generation else { return }
         presentationNow = now()
-        async let claude: Void = reload(.claude, expectedGeneration: epoch)
-        async let codex: Void = reload(.codex, expectedGeneration: epoch)
-        _ = await (claude, codex)
+        await withTaskGroup(of: Void.self) { group in
+            for provider in PlanUsageProvider.allCases {
+                group.addTask { await self.reload(provider, expectedGeneration: epoch) }
+            }
+        }
     }
 
     /// A successful Feature Manager load is current config evidence. Retained
@@ -186,9 +188,11 @@ final class PlanUsageCenter {
     /// Asks the daemon-side poller for a fresh read now. A nonzero exit has
     /// still written the error state, so the reload runs either way.
     func refresh() async {
-        async let claude = refresh(.claude)
-        async let codex = refresh(.codex)
-        _ = await (claude, codex)
+        await withTaskGroup(of: Void.self) { group in
+            for provider in PlanUsageProvider.allCases {
+                group.addTask { _ = await self.refresh(provider) }
+            }
+        }
     }
 
     @discardableResult
@@ -239,14 +243,10 @@ final class PlanUsageCenter {
         }
     }
 
-    func samples(key: String, since: Date) async -> [PlanUsageSample] {
-        status?.history[key, default: []].filter { $0.takenAt >= since } ?? []
-    }
-
     /// "⚠︎ 5h 92% · 7d 59%", the same without the mark, or nil.
     func menuBarLabel(showText: Bool) -> String? {
         guard featureEnabled else { return nil }
-        do { return try PlansPresentation.menuBar(claude: status, codex: codexStatus, show: showText, now: presentationNow) } catch {
+        do { return try PlansPresentation.menuBar(snapshots, show: showText, now: presentationNow) } catch {
             NSLog("PlanUsageCenter: menu snapshot is invalid")
             return nil
         }
@@ -255,7 +255,7 @@ final class PlanUsageCenter {
     /// The session and weekly rows of the tray.
     var trayLines: [String] {
         guard featureEnabled else { return [] }
-        return [status, codexStatus].compactMap { $0 }.flatMap { status in
+        return PlanUsageProvider.allCases.compactMap(providerStatus).flatMap { status in
             do { return try PlansPresentation.tray(status, now: presentationNow) } catch {
                 NSLog("PlanUsageCenter: tray snapshot is invalid")
                 return []

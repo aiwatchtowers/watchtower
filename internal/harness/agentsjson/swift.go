@@ -70,18 +70,50 @@ import WatchtowerCore
 		w("    package static let %s = TerminalSession.Kind.agent(.%s)\n", names[i], names[i])
 	}
 	w("}\n\n")
+	var llm, plans []Row
+	for _, r := range d.Harnesses {
+		if r.Roles.LLM {
+			llm = append(llm, r)
+		}
+		if r.PlanUsage.HasUsage {
+			plans = append(plans, r)
+		}
+	}
+	llmNames, err := swiftMemberNames(llm)
+	if err != nil {
+		return nil, err
+	}
+	planNames, err := swiftMemberNames(plans)
+	if err != nil {
+		return nil, err
+	}
+	w("extension AIProvider {\n")
+	for i, r := range llm {
+		w("    package static let %s = AIProvider(registryID: %s)\n", llmNames[i], swiftString(r.ID))
+	}
+	w("}\n\nextension PlanUsageProvider {\n")
+	for i, r := range plans {
+		w("    package static let %s = PlanUsageProvider(registryID: %s)\n", planNames[i], swiftString(r.ID))
+	}
+	w("}\n\n")
 
 	w(`/// What Go's harness registry says of each row, for the tests that compare
 /// the decoded registry with it.
 package enum AgentFixtures {
     package static let defaultAgent = %s
     package static let primaryAgent = %s
+    package static let primaryProvider = %s
     /// The session rows' ids, in the registry's order.
     package static let sessionKinds: [String] = [%s]
+    /// The LLM rows' ids (the chat's providers), in the registry's order.
+    package static let llmProviders: [String] = [%s]
+    /// The rows with plan usage, in the registry's order.
+    package static let planUsageProviders: [String] = [%s]
     /// Every stored tool name of the connector_call class.
     package static let connectorCallToolNames: Set<String> = [%s]
     package static let rows: [AgentFixtureRow] = [
-`, swiftString(d.DefaultAgent), swiftString(d.PrimaryAgent), swiftStrings(ids(session)), swiftStrings(connectorCallNames(d)))
+`, swiftString(d.DefaultAgent), swiftString(d.PrimaryAgent), swiftString(d.PrimaryProvider), swiftStrings(ids(session)),
+		swiftStrings(ids(llm)), swiftStrings(ids(plans)), swiftStrings(connectorCallNames(d)))
 	for _, r := range d.Harnesses {
 		writeFixtureRow(&b, r)
 	}
@@ -103,6 +135,7 @@ package struct AgentFixtureRow: Sendable {
     package let docsURL: String
     package let wireAgent: String
     package let session: Bool
+    package let llm: Bool
     package let launchViaCLI: Bool
     package let assistantConnectors: Bool
     /// The session capability row's boolean caps by their JSON key.
@@ -148,9 +181,9 @@ var swiftKeywords = map[string]bool{
 	"throws": true, "true": true, "try": true, "package": true, "any": true, "some": true,
 }
 
-// swiftReservedMembers are the static members and enum cases AgentKind and
-// TerminalSession.Kind declare in the Desktop's sources (the types the
-// fixture extends): a fixture constant with one of these names would not
+// swiftReservedMembers are the static members and enum cases AgentKind,
+// TerminalSession.Kind, AIProvider and PlanUsageProvider declare in the
+// Desktop's sources (the types the fixture extends): a fixture constant with one of these names would not
 // compile. TestSwiftReservedMembersCoverTheExtendedTypes reads them from the
 // sources and fails on one missing here.
 var swiftReservedMembers = map[string]bool{
@@ -159,6 +192,8 @@ var swiftReservedMembers = map[string]bool{
 	"unsupportedRefusal": true,
 	// TerminalSession.Kind
 	"agent": true, "shell": true, "unsupported": true, "unsupportedMessage": true,
+	// AIProvider, PlanUsageProvider
+	"fromConfig": true, "offered": true,
 }
 
 // swiftMemberNames is each row's id as a Swift member name: a Go id
@@ -211,6 +246,7 @@ func writeFixtureRow(b *strings.Builder, r Row) {
 	field("docsURL", swiftString(r.DocsURL))
 	field("wireAgent", swiftString(r.WireAgent))
 	field("session", fmt.Sprint(r.Roles.Session))
+	field("llm", fmt.Sprint(r.Roles.LLM))
 	field("launchViaCLI", fmt.Sprint(r.Caps.LaunchViaCLI))
 	field("assistantConnectors", fmt.Sprint(r.Caps.AssistantConnectors))
 	caps, failure := sessionCapFacts(r.Caps.Session)

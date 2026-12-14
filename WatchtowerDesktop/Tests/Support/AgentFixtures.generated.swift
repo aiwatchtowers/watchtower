@@ -15,13 +15,29 @@ extension TerminalSession.Kind {
     package static let codex = TerminalSession.Kind.agent(.codex)
 }
 
+extension AIProvider {
+    package static let claude = AIProvider(registryID: "claude")
+    package static let codex = AIProvider(registryID: "codex")
+    package static let ollama = AIProvider(registryID: "ollama")
+}
+
+extension PlanUsageProvider {
+    package static let claude = PlanUsageProvider(registryID: "claude")
+    package static let codex = PlanUsageProvider(registryID: "codex")
+}
+
 /// What Go's harness registry says of each row, for the tests that compare
 /// the decoded registry with it.
 package enum AgentFixtures {
     package static let defaultAgent = "claude"
     package static let primaryAgent = "claude"
+    package static let primaryProvider = "claude"
     /// The session rows' ids, in the registry's order.
     package static let sessionKinds: [String] = ["claude", "codex"]
+    /// The LLM rows' ids (the chat's providers), in the registry's order.
+    package static let llmProviders: [String] = ["claude", "codex", "ollama"]
+    /// The rows with plan usage, in the registry's order.
+    package static let planUsageProviders: [String] = ["claude", "codex"]
     /// Every stored tool name of the connector_call class.
     package static let connectorCallToolNames: Set<String> = ["claude_ai_connector_call"]
     package static let rows: [AgentFixtureRow] = [
@@ -35,6 +51,7 @@ package enum AgentFixtures {
             docsURL: "https://code.claude.com/docs/en/setup",
             wireAgent: "claude_code",
             session: true,
+            llm: true,
             launchViaCLI: false,
             assistantConnectors: true,
             sessionCaps: ["analytics": true, "analytics_context": true, "app_session_id": true, "background_tasks": true, "claude_session_files": true, "compressed_transcript": false, "elicitation": true, "idle_signal": true, "launch_hooks": false, "midturn_input": true, "permission_wait": true, "phone_input": true, "registry_probe": true, "subagent_feed": true],
@@ -73,6 +90,7 @@ package enum AgentFixtures {
             docsURL: "https://github.com/openai/codex",
             wireAgent: "codex_cli",
             session: true,
+            llm: true,
             launchViaCLI: true,
             assistantConnectors: false,
             sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": true, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": true, "subagent_feed": true],
@@ -111,6 +129,7 @@ package enum AgentFixtures {
             docsURL: "",
             wireAgent: "",
             session: false,
+            llm: true,
             launchViaCLI: false,
             assistantConnectors: false,
             sessionCaps: [:],
@@ -157,6 +176,7 @@ package struct AgentFixtureRow: Sendable {
     package let docsURL: String
     package let wireAgent: String
     package let session: Bool
+    package let llm: Bool
     package let launchViaCLI: Bool
     package let assistantConnectors: Bool
     /// The session capability row's boolean caps by their JSON key.

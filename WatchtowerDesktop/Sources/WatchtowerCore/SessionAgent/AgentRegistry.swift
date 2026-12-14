@@ -132,6 +132,13 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
         return snapshot.rows.first { $0.roles.llm }?.id ?? ""
     }
 
+    /// The rows with the LLM role (the chat's providers), in the registry's
+    /// order.
+    package var llmRows: [AgentRow] { rows.filter(\.roles.llm) }
+
+    /// The rows with plan usage, in the registry's order.
+    package var planUsageRows: [AgentRow] { rows.filter { $0.planUsage.hasUsage } }
+
     /// Posted on `NotificationCenter.default`, on the main thread, with the
     /// registry as its object, after a replace changed the snapshot: what a
     /// non-view reader that derives state from the rows observes (the
