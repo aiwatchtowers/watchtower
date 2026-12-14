@@ -41,6 +41,9 @@ func (module) Info() harness.Info {
 		DisplayName: "Codex",
 		ProductName: "Codex CLI",
 		DocsURL:     "https://github.com/openai/codex",
+		Tag:         "Codex",
+		Icon:        "terminal",
+		Tint:        "teal",
 		WireAgent:   adapter{}.WireAgent(),
 	}
 }

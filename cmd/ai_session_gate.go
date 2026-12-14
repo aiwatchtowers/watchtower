@@ -212,7 +212,7 @@ func (s *registrySink) holdLease(dir string) (release func()) {
 
 var _ chat.ActionSink = (*registrySink)(nil)
 
-// connectorCallRecord is a claude_ai_connector_call row's args.
+// connectorCallRecord is a connector-call row's args.
 type connectorCallRecord struct {
 	Server string          `json:"server"`
 	Tool   string          `json:"tool"`
@@ -230,7 +230,11 @@ func (s *registrySink) ProposeConnectorCall(ctx context.Context, c chat.Connecto
 	if err := enc.Encode(connectorCallRecord{Server: c.Server, Tool: c.Tool, Input: c.Input, Reason: c.Reason}); err != nil {
 		return 0, fmt.Errorf("encoding the connector call: %w", err)
 	}
-	return s.proposePending(ctx, tools.ClaudeAIConnectorCallTool, buf.Bytes(), c.TurnID, "connector call")
+	names := tools.ConnectorCallTools()
+	if len(names) == 0 {
+		return 0, errors.New("no harness module records connector calls")
+	}
+	return s.proposePending(ctx, names[0], buf.Bytes(), c.TurnID, "connector call")
 }
 
 // ProposeBuiltinCall records a built-in call as a pending session-applied

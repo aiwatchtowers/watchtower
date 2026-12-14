@@ -39,6 +39,9 @@ func (module) Info() harness.Info {
 		DisplayName: "Claude Code",
 		ProductName: "Claude Code",
 		DocsURL:     "https://code.claude.com/docs/en/setup",
+		Tag:         "Claude",
+		Icon:        "sparkle",
+		Tint:        "purple",
 		WireAgent:   adapter{}.WireAgent(),
 	}
 }

@@ -217,7 +217,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 	database := db.OpenTestDB(t)
 	reg := tools.New(database)
-	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
 	ctx := context.Background()
 	conv := &db.ChatConversation{ID: 3, ContextType: "track", ContextID: "12"}
 	sink := newRegistrySink(reg, database, conv, io.Discard)
@@ -232,7 +232,7 @@ func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 
 	row, err := database.GetAgentAction(id)
 	require.NoError(t, err)
-	assert.Equal(t, tools.ClaudeAIConnectorCallTool, row.Tool)
+	assert.Equal(t, "claude_ai_connector_call", row.Tool)
 	assert.Equal(t, "pending", row.Status)
 	assert.Equal(t, sink.token, row.SessionToken)
 	assert.Equal(t, "turn-7", row.TurnID)
@@ -301,7 +301,7 @@ func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 func TestAISession_RegistrySinkExpireOrphans(t *testing.T) {
 	database := db.OpenTestDB(t)
 	reg := tools.New(database)
-	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
 	ctx := context.Background()
 	propose := func(convID int64) int64 {
 		s := newRegistrySink(reg, database, &db.ChatConversation{ID: convID}, io.Discard)
@@ -546,11 +546,11 @@ func TestAISession_ClaudeAIGateEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { database.Close() })
 	reg := tools.New(database)
-	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewConnectorCall("claude_ai_connector_call")))
 	sessionRows := func() []db.AgentAction {
 		rows, err := database.ListAgentActions(db.AgentActionFilter{})
 		require.NoError(t, err)
-		return slices.DeleteFunc(rows, func(a db.AgentAction) bool { return a.Tool != tools.ClaudeAIConnectorCallTool })
+		return slices.DeleteFunc(rows, func(a db.AgentAction) bool { return a.Tool != "claude_ai_connector_call" })
 	}
 
 	// Turn 1: the read runs, the write waits for Approve, then runs once.

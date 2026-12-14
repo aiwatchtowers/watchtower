@@ -10,7 +10,6 @@
 # claude_path/codex_path, the agents.* legacy mapping, coach destinations,
 # integrate's codex{} block), and the agentkind/caps/providers tables that
 # are views over the registry until their moving task.
-cmd/actions_registry.go | ident NewClaudeAIConnectorCall | 1
 cmd/agents.go | ident ClaudeDir | 1
 cmd/agents.go | ident DefaultClaudeDir | 1
 cmd/agents.go | ident agentsClaudeDir | 2
@@ -31,7 +30,6 @@ cmd/ai_session.go | ident codexSlack | 1
 cmd/ai_session.go | import watchtower/internal/harness/claude | 1
 cmd/ai_session_gate.go | ident ClaudeAI | 3
 cmd/ai_session_gate.go | ident ClaudeAIAvailability | 1
-cmd/ai_session_gate.go | ident ClaudeAIConnectorCallTool | 1
 cmd/ai_session_gate.go | ident ClaudeAIMode | 2
 cmd/ai_session_gate.go | ident ClaudeAIPrompt | 6
 cmd/ai_session_gate.go | ident ClaudeAIPromptOn | 1
@@ -275,10 +273,8 @@ cmd/workbench_hook_row.go | ident codexHookRow | 2
 cmd/workbench_hook_row.go | ident noteForeignCodexSession | 1
 cmd/workbench_hook_row.go | ident readCodexHook | 1
 cmd/workbench_hook_row.go | ident resolveCodexHookRow | 2
-cmd/workbench_launch_args.go | ident CodexLaunchArgs | 1
-cmd/workbench_launch_args.go | ident ErrCodexNotFound | 1
-cmd/workbench_launch_args.go | ident codex | 2
-cmd/workbench_launch_args.go | ident codexFindBinary | 2
+cmd/workbench_launch_args.go | ident codex | 1
+cmd/workbench_launch_args.go | ident codexFindBinary | 1
 cmd/workbench_launch_args.go | import watchtower/internal/harness/codex | 1
 cmd/workbench_methodology.go | ident Claude | 1
 cmd/workbench_methodology.go | ident Codex | 1
@@ -985,8 +981,6 @@ internal/slacklive/usage.go | import watchtower/internal/harness/claude | 1
 internal/terminal/transcript.go | ident OpenClaudeTranscript | 1
 internal/terminal/transcript.go | ident claudeDir | 5
 internal/terminal/transcript.go | ident claudeTranscript | 3
-internal/tools/claude_ai_connector_call.go | ident ClaudeAIConnectorCallTool | 4
-internal/tools/claude_ai_connector_call.go | ident NewClaudeAIConnectorCall | 1
 internal/tools/workbench_docs.go | ident Claude | 1
 internal/tuning/tools_skills.go | ident Claude | 3
 internal/tuning/tools_skills.go | ident ClaudeSkillPath | 2

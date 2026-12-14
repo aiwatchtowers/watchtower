@@ -40,6 +40,9 @@ func (Module) Info() harness.Info {
 	return harness.Info{DisplayName: p.DisplayName, ProductName: p.ReportName}
 }
 
+// Presentation is Ollama's Swift-side row: no session, no plan usage.
+func (Module) Presentation() harness.Presentation { return harness.Presentation{} }
+
 // Caps implements harness.Harness: the transport row only. A local server
 // has no subscription, so no quota and no fallback peer.
 func (Module) Caps() harness.Caps {

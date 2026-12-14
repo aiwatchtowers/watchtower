@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"watchtower/internal/tools"
 	"watchtower/internal/tower/api"
 )
 
@@ -15,7 +16,6 @@ import (
 const (
 	toolSaveAutomation      = "save_automation"
 	toolSlackSend           = "send_slack_message"
-	toolConnectorCall       = "claude_ai_connector_call"
 	toolConfluenceEdit      = "edit_confluence_page"
 	toolBriefContext        = "brief_context"
 	toolInboxRoute          = "propose_inbox_route"
@@ -94,7 +94,11 @@ type ApprovalText struct {
 // projects table (WorkbenchQueries.summaries).
 func ApprovalTextOf(tool, argsJSON, resultJSON, status string, workbenchName func(int64) string) ApprovalText {
 	args := jsonObject(argsJSON)
-	switch tool {
+	kind := tool
+	if tools.ClassOf(tool) == tools.ToolClassConnectorCall {
+		kind = tools.ToolClassConnectorCall
+	}
+	switch kind {
 	case toolSaveAutomation:
 		if status != "pending" {
 			return saveAutomationCard(argsJSON, workbenchName)
@@ -102,7 +106,7 @@ func ApprovalTextOf(tool, argsJSON, resultJSON, status string, workbenchName fun
 		s := SummarizeSaveAutomation(argsJSON, workbenchName)
 		return ApprovalText{Title: s.Name, Summary: []string{"For: " + s.Scope, "When: " + s.When, "It may: " + s.May},
 			EditOnMac: true}
-	case toolConnectorCall:
+	case tools.ToolClassConnectorCall:
 		if c, ok := connectorCall(args, argsJSON); ok {
 			return ApprovalText{Title: ToolTitle(tool), Summary: []string{"Connector: " + c.server, "Tool: " + c.tool, c.input},
 				EditOnMac: true}
