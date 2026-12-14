@@ -63,14 +63,17 @@ final class AppSpawnsCarryNoAgentMarkersTests: XCTestCase {
         "WatchtowerCore/Services/TaskOutputFile.swift" // CLAUDE_CODE_TMPDIR
     ]
 
-    /// Files that start a `Process` without setting its environment: each
-    /// runs a system tool, never `watchtower` or a model CLI.
-    static let inheritingSpawnsAllowed: Set = [
-        "WatchtowerCore/Utilities/Constants.swift", // the login-shell probe
-        "WatchtowerCore/Utilities/MemoryVaultGit.swift", // git, xcode-select
-        "WatchtowerCore/Services/GitHubRemote.swift", // git
-        "Views/Settings/LogsSettings.swift", // tail, wc
-        "Services/UpdateService.swift" // ditto, the relaunch waiter's sh/open
+    /// How many `Process()` each file may start without setting an
+    /// environment in the same function, and why. Exact counts: a new launch
+    /// in one of these files fails the scan too.
+    static let inheritingSpawnsAllowed: [String: Int] = [
+        "WatchtowerCore/Utilities/MemoryVaultGit.swift": 3, // git, xcode-select
+        "WatchtowerCore/Services/GitHubRemote.swift": 1, // git
+        "Views/Settings/LogsSettings.swift": 2, // tail, wc
+        "Services/UpdateService.swift": 2, // ditto, the relaunch waiter's sh/open
+        // Factories whose callers set the environment:
+        "ViewModels/GoogleAccountsViewModel.swift": 3, // startSignIn sets the login environment
+        "WatchtowerCore/Services/ProcessCompactionCLI.swift": 1 // check()/compact() set the resolved one
     ]
 
     func testNoSpawnInheritsTheRawEnvironment() throws {
@@ -84,31 +87,39 @@ final class AppSpawnsCarryNoAgentMarkersTests: XCTestCase {
                 XCTFail("\(rel): uses ProcessInfo.processInfo.environment whole — take Constants.appEnvironment() "
                     + "(or a resolved environment) so no agent marker reaches a child")
             }
-            if try Self.startsAProcess(text), !text.contains(".environment = "),
-               !Self.inheritingSpawnsAllowed.contains(rel) {
-                XCTFail("\(rel): starts a Process without setting its environment — it would inherit the app's, "
-                    + "agent markers included; set Constants.appEnvironment() or a resolved environment")
+            let inheriting = try Self.inheritingLaunches(text)
+            if inheriting != Self.inheritingSpawnsAllowed[rel, default: 0] {
+                XCTFail("\(rel): \(inheriting) Process() with no environment set in the same function — it inherits "
+                    + "the app's, agent markers included; set Constants.appEnvironment() or a resolved environment")
             }
         }
         XCTAssertGreaterThan(scanned, 500, "the scan found too few files: wrong path?")
-        for rel in Self.rawReadersAllowed.union(Self.inheritingSpawnsAllowed) {
+        for rel in Self.rawReadersAllowed.union(Self.inheritingSpawnsAllowed.keys) {
             XCTAssertTrue(FileManager.default.fileExists(atPath: Self.sources.appendingPathComponent(rel).path),
                           "\(rel) is allowed but gone: drop it from the list")
         }
     }
 
-    private static func matches(_ pattern: String, _ text: String) throws -> Bool {
-        try NSRegularExpression(pattern: pattern).firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    private static func ranges(_ pattern: String, _ text: String) throws -> [Range<String.Index>] {
+        try NSRegularExpression(pattern: pattern)
+            .matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .compactMap { Range($0.range, in: text) }
     }
 
     /// True when the text uses the raw environment other than to look up one key.
     static func readsWholeRawEnvironment(_ text: String) throws -> Bool {
-        try matches(#"ProcessInfo\.processInfo\.environment(?!\[)"#, text)
+        try !ranges(#"ProcessInfo\.processInfo\.environment(?!\[)"#, text).isEmpty
     }
 
-    /// True when the text builds a `Process` (not a `makeProcess()` factory call).
-    static func startsAProcess(_ text: String) throws -> Bool {
-        try matches(#"(?<![A-Za-z0-9_])Process\(\)"#, text)
+    /// How many `Process()` (a `makeProcess()` factory call is not one) have no
+    /// `.environment = ` between them and the next `func`: the rest of their
+    /// own function, where the launch is configured.
+    static func inheritingLaunches(_ text: String) throws -> Int {
+        let funcs = try ranges(#"(?<![A-Za-z0-9_])func\s"#, text).map(\.lowerBound)
+        return try ranges(#"(?<![A-Za-z0-9_])Process\(\)"#, text).filter { launch in
+            let end = funcs.first { $0 > launch.upperBound } ?? text.endIndex
+            return !text[launch.upperBound..<end].contains(".environment = ")
+        }.count
     }
 
     func testTheScannerTellsAKeyLookupFromTheWholeDictionary() throws {
@@ -116,7 +127,14 @@ final class AppSpawnsCarryNoAgentMarkersTests: XCTestCase {
         XCTAssertTrue(try Self.readsWholeRawEnvironment("process.environment = ProcessInfo.processInfo.environment"))
         XCTAssertTrue(try Self.readsWholeRawEnvironment(
             #"_ = ProcessInfo.processInfo.environment["A"]; f(ProcessInfo.processInfo.environment)"#))
-        XCTAssertTrue(try Self.startsAProcess("let process = Process()"))
-        XCTAssertFalse(try Self.startsAProcess("processes[id] ?? makeProcess()"))
+        XCTAssertEqual(try Self.inheritingLaunches("let process = Process()"), 1)
+        XCTAssertEqual(try Self.inheritingLaunches("processes[id] ?? makeProcess()"), 0)
+        XCTAssertEqual(try Self.inheritingLaunches("func a() { let p = Process(); p.environment = env }"), 0)
+        // The pre-review DaemonManager: a factory with no environment, another function that sets one.
+        let factoryAndDaemon = """
+            func makeProcess() -> Process { let process = Process(); return process }
+            func detach() { let process = makeProcess(); process.environment = env }
+            """
+        XCTAssertEqual(try Self.inheritingLaunches(factoryAndDaemon), 1)
     }
 }

@@ -293,6 +293,7 @@ package enum Constants {
         let shell = env["SHELL"] ?? "/bin/zsh"
         let pathProc = Process()
         pathProc.executableURL = URL(fileURLWithPath: shell)
+        pathProc.environment = env // the login scripts see no agent marker either
         let configDir = NSString("~/.config/watchtower").expandingTildeInPath
         try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
         pathProc.currentDirectoryURL = URL(fileURLWithPath: configDir)

@@ -210,6 +210,7 @@ package final class DaemonManager {
         process.executableURL = URL(fileURLWithPath: path)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         process.arguments = arguments
+        process.environment = Constants.appEnvironment() // #3057: no agent marker reaches the CLI
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         return process
