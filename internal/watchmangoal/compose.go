@@ -133,13 +133,6 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, wit
 	return composeWorkbenchAt(ctx, d, conv, turnID, text, withTools, time.Now(), activity, live, logf)
 }
 
-// composeAt is Compose for tests: turn "t1", no session host.
-func composeAt(ctx context.Context, d *db.DB, conv int64, text string, withTools bool, now time.Time,
-	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, _, err = composeWorkbenchAt(ctx, d, conv, "t1", text, withTools, now, activity, nil, logf)
-	return system, prompt, err
-}
-
 func composeWorkbenchAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, withTools bool, now time.Time,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string, workbench int64, err error) {
 	data, rows, err := loadChat(ctx, d, conv, turnID, now)
