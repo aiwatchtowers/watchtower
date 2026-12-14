@@ -504,12 +504,12 @@ final class ChatsCenter {
     @discardableResult
     func attach(data: Data, fileName: String, conversation: Int64) -> String? {
         guard !filesClosed else { return ChatSendCoordinator.couldNotSend }
+        let held = drafts.draft(conversation).attachments
+        guard held.count < ComposerAttachment.fileLimit else { return ComposerAttachment.fileLimitNotice }
         switch ChatAttachmentPrep.prepare(data: data, fileName: fileName) {
         case let .failure(rejection):
             return rejection.message
         case let .success(prepared):
-            let held = drafts.draft(conversation).attachments
-            guard held.count < ComposerAttachment.fileLimit else { return ComposerAttachment.fileLimitNotice }
             let all = held.map { (mime: $0.mime, size: $0.size) } + [(mime: prepared.mime, size: Int64(prepared.data.count))]
             guard ChatAttachmentLimits.fitsMessage(all) else { return ChatAttachmentLimits.Rejection.overMessage.message }
             do {

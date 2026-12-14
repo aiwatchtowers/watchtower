@@ -325,7 +325,7 @@ final class TuneChatClient: ChatClient {
             guard case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
         case .refused(.attachmentMissing, _):
-            center?.drafts.dropSent(files, conversation: request.conversationID, frozenKey: frozenKey)
+            center?.drafts.dropSent(files, frozenKey: frozenKey)
             return .refused(code: "attachment_missing", message: Self.filesExpiredLine)
         case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()

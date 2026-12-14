@@ -158,15 +158,26 @@ final class ChatDraftStore {
     /// `attachment_missing`: a file of the turn is gone on the tower (swept or discarded elsewhere). The refusal names
     /// no ids, so every file the turn carried goes and the text stays: a queued message's frozen files (the field
     /// holds the next message's draft, whose pills stay), else the field's pills that went with the send (one added
-    /// while it was on its way stays).
-    func dropSent(_ sent: [ComposerAttachment], conversation: Int64, frozenKey: String?) {
+    /// while it was on its way stays), in whichever chat holds them now (a new chat's draft moved to its id).
+    func dropSent(_ sent: [ComposerAttachment], frozenKey: String?) {
         if let frozenKey {
             discardFrozenFiles(frozenKey)
             return
         }
         let ids = Set(sent.map(\.id))
-        draft(conversation).attachments.filter { ids.contains($0.id) }.forEach { ChatAttachmentPrep.discard($0.file) }
-        removeSent(sent, conversation: conversation)
+        for conversation in drafts.keys where drafts[conversation]?.attachments.contains(where: { ids.contains($0.id) }) == true {
+            draft(conversation).attachments.filter { ids.contains($0.id) }.forEach { ChatAttachmentPrep.discard($0.file) }
+            removeSent(sent, conversation: conversation)
+        }
+    }
+
+    /// A kept send from a previous run turned out applied: its files leave the draft the relaunch brought back (a pill
+    /// is one of them by its id, or by its plaintext when it came back under a fresh upload id); newer pills stay.
+    func removeDelivered(_ files: [ChatOutgoingSend.File], conversation: Int64) {
+        let ids = Set(files.map(\.id)), paths = Set(files.map(\.path))
+        let delivered = { (pill: ComposerAttachment) in ids.contains(pill.id) || paths.contains(pill.file.path) }
+        draft(conversation).attachments.filter(delivered).forEach { ChatAttachmentPrep.discard($0.file) }
+        update(conversation) { $0.attachments.removeAll(where: delivered) }
     }
 
     /// A new chat's draft becomes its conversation's.
@@ -555,6 +566,7 @@ final class ChatSendCoordinator {
     func receiveApplied(_ action: ActionRequestPayload) {
         if let index = recovered.firstIndex(where: { $0.turnActionID == action.id }) {
             let record = recovered.remove(at: index)
+            drafts.removeDelivered(record.files, conversation: record.conversationID)
             forget(record)
             pending[record.conversationID] = nil
             onPendingChange?()
@@ -614,10 +626,18 @@ final class ChatSendCoordinator {
             recovered.removeAll { $0.clientKey == record.clientKey }
             pending[record.conversationID] = nil
             if let turn = record.turnActionID, failures[turn] == nil {
+                drafts.removeDelivered(record.files, conversation: record.conversationID)
                 forget(record)
                 continue
             }
-            let message = record.turnActionID.flatMap { failures[$0]?.message }.flatMap { $0.isEmpty ? nil : $0 } ?? Self.couldNotSend
+            let failure = record.turnActionID.flatMap { failures[$0] }
+            if failure?.reason == .attachmentMissing {
+                // Its files are gone on the tower: the text comes back without them (they would be refused again).
+                drafts.removeDelivered(record.files, conversation: record.conversationID)
+                restore(record, message: TuneChatClient.filesExpiredLine, keepsFiles: false)
+                continue
+            }
+            let message = failure.map(\.message).flatMap { $0.isEmpty ? nil : $0 } ?? Self.couldNotSend
             restore(record, message: message)
         }
     }
@@ -797,13 +817,13 @@ final class ChatSendCoordinator {
     }
 
     /// A kept send from a previous run, back in its composer.
-    private func restore(_ record: ChatOutgoingSend, message: String) {
+    private func restore(_ record: ChatOutgoingSend, message: String, keepsFiles: Bool = true) {
         forget(record)
         guard record.mode != ChatTurnMode.regenerate.rawValue else {
             drafts.setNotice(message, conversation: record.conversationID)
             return
         }
-        let files = record.files.compactMap { file -> ComposerAttachment? in
+        let files = !keepsFiles ? [] : record.files.compactMap { file -> ComposerAttachment? in
             let url = URL(fileURLWithPath: file.path)
             if let id = file.attachmentID {
                 return ComposerAttachment(id: file.id, name: file.name, mime: file.mime, size: file.size, file: url, state: .uploaded(id))

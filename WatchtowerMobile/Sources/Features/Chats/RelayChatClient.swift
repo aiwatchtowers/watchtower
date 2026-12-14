@@ -453,7 +453,7 @@ final class RelayChatClient: ChatClient {
                 conversationID: request.conversationID == 0 ? conversation : nil
             )))
         case .refused(.attachmentMissing, _):
-            center?.drafts.dropSent(files, conversation: request.conversationID, frozenKey: frozenKey)
+            center?.drafts.dropSent(files, frozenKey: frozenKey)
             return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
             return Self.refusal(reason, message)

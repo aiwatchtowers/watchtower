@@ -127,6 +127,31 @@ final class ChatSendTests: XCTestCase {
         XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"])
     }
 
+    /// #3015: a new chat's first turn refused as `attachment_missing` drops the pills from the chat the draft moved to.
+    func testMissingFilesOnANewChatDropThePillsWhereTheDraftMoved() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let (_, composer) = screen(center, .new)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 0))
+        composer.draft = "Read this"
+        let send = Task { await composer.send() }
+        try await poll({ !((try? self.recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await poll({ uploaded.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(2): ChatActionFailure(reason: .attachmentMissing, message: "gone")]
+        center.apply(snapshot)
+        await send.value
+        XCTAssertEqual(composer.line, TuneChatClient.filesExpiredLine)
+        XCTAssertTrue(center.drafts.draft(88).attachments.isEmpty)
+        XCTAssertTrue(center.drafts.draft(0).attachments.isEmpty)
+    }
+
     /// #3015: a draft takes at most 32 files, the 33rd refused with the cap's line; a draft over the cap (a queued
     /// message's files back beside newer ones) is refused at Send, nothing uploaded.
     func testADraftHoldsAtMostThirtyTwoFiles() async throws {

@@ -528,6 +528,61 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertEqual(second.drafts.draft(7).attachments.first?.file, files[0].file)
     }
 
+    /// Chat 7 sent "Read this" with notes.md (uploaded as 501), its turn kept with an id, later.md added meanwhile; then
+    /// the app is killed before the applied echo.
+    private func killedAfterTheTurnLeft() async throws {
+        let first = center(uploads: recordingUploads)
+        let composer = composer(first, ChatRoute(id: 7), text: "Read this")
+        XCTAssertNil(first.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        _ = Task { await composer.send() }
+        try await poll({ self.uploads.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploads.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        first.sending.receiveUpload(echo)
+        try await poll({ (try? self.copy.outgoing().sends.first?.turnActionID) != nil }, "turn kept")
+        XCTAssertNil(first.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+    }
+
+    /// The turn was applied while the app was dead (gone from the outbox): the sent file does not come back as a pill
+    /// (the next send would carry a consumed id); the one added meanwhile stays.
+    func testATurnAppliedWhileDeadTakesItsFilesAlong() async throws {
+        try await killedAfterTheTurnLeft()
+        let second = center()
+        second.apply(ChatsSnapshot())
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["later.md"])
+        XCTAssertEqual(center().drafts.draft(7).attachments.map(\.name), ["later.md"], "and after another relaunch")
+    }
+
+    /// The turn is still in the outbox at the relaunch and its echo comes later: the same.
+    func testARecoveredTurnAppliedLaterTakesItsFilesAlong() async throws {
+        try await killedAfterTheTurnLeft()
+        let turn = try XCTUnwrap(try copy.outgoing().sends.first?.turnActionID)
+        let second = center()
+        var snapshot = ChatsSnapshot()
+        snapshot.queued = try queuedTurn(turn, conversation: 7, text: "Read this")
+        second.apply(snapshot)
+        var echo = ActionRequestPayload(id: turn, kind: .chatTurn, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        second.receiveApplied(echo)
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["later.md"])
+        XCTAssertEqual(center().drafts.draft(7).attachments.map(\.name), ["later.md"], "and after another relaunch")
+    }
+
+    /// The turn the app was killed after came back refused as `attachment_missing`: the text comes back with the expired
+    /// line, the sent file does not (it would be refused again); the one added meanwhile stays.
+    func testATurnRefusedForGoneFilesWhileDeadGivesTheTextBackWithoutThem() async throws {
+        try await killedAfterTheTurnLeft()
+        let turn = try XCTUnwrap(try copy.outgoing().sends.first?.turnActionID)
+        let second = center()
+        var snapshot = ChatsSnapshot()
+        snapshot.failures = [turn: ChatActionFailure(reason: .attachmentMissing, message: "An attached file is gone")]
+        second.apply(snapshot)
+        XCTAssertEqual(second.drafts.draft(7).text, "Read this")
+        XCTAssertEqual(second.drafts.draft(7).notice, TuneChatClient.filesExpiredLine)
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["later.md"])
+    }
+
     /// Killed mid-upload with a pill added during the send: the kept send and the kept pills come back once each, the
     /// later pill after the send's own.
     func testAKillMidUploadGivesEachPillBackOnce() async throws {
