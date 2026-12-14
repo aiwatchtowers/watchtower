@@ -19,6 +19,11 @@ ChatUI, WatchtowerKit, WatchtowerMobile), GRDB.
 **Spec:** `docs/superpowers/specs/2026-12-14-watchman-chat-parity-design.md` (approved, ask #2576). Section ids below
 (A1, B5, D4b, D-M2, F3 …) are the spec's.
 
+**Scope change (ask #2622, target #3058):** the owner removes the Watchman project console (tab, phone segment,
+project chat, Now, the `orchestrator` compose and commands). Tasks 6, 7 and 10–14 drop their `orchestrator`
+(console) parts and keep the `watchman_goal` parts. Console code that Tasks 1, 4, 5, 8 and 9 already landed stays
+until #3058 deletes it; the shared tree (`db.LinkChatRowTx`, `ChatPathTx`, migrations 00235–00237) stays.
+
 ## Global Constraints
 
 - CHAT-04: argv carries ids only (`--attachment <id>`, `--edit <id>`, `--regenerate <id>`), never content.
