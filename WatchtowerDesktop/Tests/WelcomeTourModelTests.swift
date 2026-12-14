@@ -30,11 +30,16 @@ final class WelcomeTourModelTests: XCTestCase {
     /// A cold WebKit start after a restart missed 3 s; the deadline is 10 s
     /// (ask #1269).
     func testNoReadyIn10SecondsFails() async {
+        XCTAssertEqual(WelcomeTourModel.readyDeadline, .seconds(10))
         let clock = TowerTestClock()
         let model = model(clock)
         model.start()
         await clock.waitForSleepers(1)
         clock.advance(by: .milliseconds(9900))
+        // The clock drops a sleeper as it wakes it, so one still asleep is a
+        // deadline that has not passed (the woken task would run later).
+        XCTAssertEqual(clock.sleeperCount, 1, "the deadline has not passed at 9.9 s")
+        await Task.yield()
         XCTAssertEqual(model.phase, .loading, "still loading at 9.9 s")
         clock.advance(by: .milliseconds(100))
         await settle(model)
@@ -47,6 +52,7 @@ final class WelcomeTourModelTests: XCTestCase {
         model.start()
         await clock.waitForSleepers(1)
         clock.advance(by: .milliseconds(9900))
+        XCTAssertEqual(clock.sleeperCount, 1, "the deadline has not passed at 9.9 s")
         model.handle(.ready)
         XCTAssertEqual(model.phase, .ready, "a ready at 9.9 s shows the map")
         await settle(model)
