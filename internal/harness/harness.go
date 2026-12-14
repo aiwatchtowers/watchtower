@@ -63,6 +63,11 @@ type Caps struct {
 	// Quota: the harness reports a subscription quota with its reset, so it
 	// may be a fallback peer.
 	Quota bool
+	// Unsupported names the conformance cells the module cannot pass, each
+	// with the reason (internal/harness/conformance): the suite fails on a
+	// cell that neither passes nor is named here, on a named cell that
+	// passes, and on a name it does not know.
+	Unsupported map[string]string
 }
 
 // Harness is one coding agent. Every module implements it; the optional

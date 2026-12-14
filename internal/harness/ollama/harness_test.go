@@ -34,7 +34,7 @@ func TestModule_RegisteredWithTodaysRows(t *testing.T) {
 	if row, _ := caps.For("ollama"); row != want {
 		t.Fatalf("caps.For(ollama) = %+v, want today's row %+v", row, want)
 	}
-	if got := h.Caps(); !reflect.DeepEqual(got, harness.Caps{LLM: want}) {
+	if got := h.Caps(); !reflect.DeepEqual(got, harness.Caps{LLM: want, Unsupported: unsupported}) {
 		t.Fatalf("Caps() = %+v, want only the transport row %+v", got, want)
 	}
 	if got := providers.ByID("ollama").Caps; got != want {

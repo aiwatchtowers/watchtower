@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -51,6 +52,7 @@ func (module) Caps() harness.Caps {
 		LLM:          llm,
 		LaunchViaCLI: true,
 		Quota:        llm.Quota,
+		Unsupported:  maps.Clone(unsupported),
 	}
 }
 

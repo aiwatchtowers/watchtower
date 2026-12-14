@@ -1,0 +1,153 @@
+# Conformance row of harness claude (internal/harness/conformance).
+# Regenerate with: go test ./internal/harness/conformance -update
+# The transport suite's matrix rows of this harness, byte for byte
+# (internal/transporttest/testdata/matrix.golden):
+claude/batch fail-auth pass
+claude/batch fail-model pass
+claude/batch fail-overload pass
+claude/batch fail-quota pass
+claude/batch fail-rate-limit pass
+claude/batch no-completion pass
+claude/batch oversized-line pass
+claude/batch plain-answer pass
+claude/batch timeout-kill pass
+claude/batch usage-cache pass
+claude/chat fail-auth pass
+claude/chat fail-model pass
+claude/chat fail-overload pass
+claude/chat fail-quota pass
+claude/chat fail-rate-limit pass
+claude/chat image pass
+claude/chat interrupt-text pass
+claude/chat interrupt-tool pass
+claude/chat multi-turn-replay pass
+claude/chat no-completion pass
+claude/chat oversized-line pass
+claude/chat pdf pass
+claude/chat plain-answer pass
+claude/chat quick-connection-tool pass
+claude/chat timeout-kill pass
+claude/chat tool-failed pass
+claude/chat tool-ok pass
+claude/chat two-messages pass
+claude/chat usage-cache pass
+claude/chat web-search pass
+claude/session session-analytics pass
+claude/session session-compressed-transcript unsupported
+claude/session session-failure pass
+claude/session session-foreign-id pass
+claude/session session-idle-notice pass
+claude/session session-interrupt pass
+claude/session session-midturn-line pass
+claude/session session-not-watched unsupported
+claude/session session-older-event pass
+claude/session session-permission pass
+claude/session session-phone-refusals pass
+claude/session session-prompt pass
+claude/session session-start-sources pass
+claude/session session-stop pass
+claude/session session-subagent-feed pass
+claude/session session-subagents pass
+claude/session session-tool pass
+claude/session session-transcript pass
+claude/session session-unreadable-rollout unsupported
+claude/stream fail-auth pass
+claude/stream fail-model pass
+claude/stream fail-overload pass
+claude/stream fail-quota pass
+claude/stream fail-rate-limit pass
+claude/stream no-completion pass
+claude/stream oversized-line pass
+claude/stream plain-answer pass
+claude/stream quick-connection-tool pass
+claude/stream read-folder pass
+claude/stream timeout-kill pass
+claude/stream tool-failed pass
+claude/stream tool-ok pass
+claude/stream turn-cap-parallel pass
+claude/stream turn-cap-sequential pass
+claude/stream turn-cap-text pass
+claude/stream two-messages pass
+claude/stream usage-cache pass
+# Cells: pass, or unsupported with the module's reason.
+failure/auth pass
+failure/overload pass
+failure/quota pass
+failure/rate-limit pass
+feed/format-version unsupported: the session feed checks no transcript format version; adding one changes the feed (out of D7)
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
+llm/batch/fail-auth pass
+llm/batch/fail-model pass
+llm/batch/fail-overload pass
+llm/batch/fail-quota pass
+llm/batch/fail-rate-limit pass
+llm/batch/no-completion pass
+llm/batch/oversized-line pass
+llm/batch/plain-answer pass
+llm/batch/timeout-kill pass
+llm/batch/usage-cache pass
+llm/chat/fail-auth pass
+llm/chat/fail-model pass
+llm/chat/fail-overload pass
+llm/chat/fail-quota pass
+llm/chat/fail-rate-limit pass
+llm/chat/image pass
+llm/chat/interrupt-text pass
+llm/chat/interrupt-tool pass
+llm/chat/multi-turn-replay pass
+llm/chat/no-completion pass
+llm/chat/oversized-line pass
+llm/chat/pdf pass
+llm/chat/plain-answer pass
+llm/chat/quick-connection-tool pass
+llm/chat/timeout-kill pass
+llm/chat/tool-failed pass
+llm/chat/tool-ok pass
+llm/chat/two-messages pass
+llm/chat/usage-cache pass
+llm/chat/web-search pass
+llm/stream/fail-auth pass
+llm/stream/fail-model pass
+llm/stream/fail-overload pass
+llm/stream/fail-quota pass
+llm/stream/fail-rate-limit pass
+llm/stream/no-completion pass
+llm/stream/oversized-line pass
+llm/stream/plain-answer pass
+llm/stream/quick-connection-tool pass
+llm/stream/read-folder pass
+llm/stream/timeout-kill pass
+llm/stream/tool-failed pass
+llm/stream/tool-ok pass
+llm/stream/turn-cap-parallel pass
+llm/stream/turn-cap-sequential pass
+llm/stream/turn-cap-text pass
+llm/stream/two-messages pass
+llm/stream/usage-cache pass
+session/session-analytics pass
+session/session-compressed-transcript unsupported: Claude Code never compresses its transcript (no compressed_transcript capability)
+session/session-failure pass
+session/session-foreign-id pass
+session/session-idle-notice pass
+session/session-interrupt pass
+session/session-midturn-line pass
+session/session-not-watched unsupported: Claude Code's session row is driven by its hooks alone: there is no transcript watch to give up (no transcript_watch capability)
+session/session-older-event pass
+session/session-permission pass
+session/session-phone-refusals pass
+session/session-prompt pass
+session/session-start-sources pass
+session/session-stop pass
+session/session-subagent-feed pass
+session/session-subagents pass
+session/session-tool pass
+session/session-transcript pass
+session/session-unreadable-rollout unsupported: Claude Code's session row is driven by its hooks alone: there is no transcript watch to give up (no transcript_watch capability)
+setup/auth/not-installed pass
+setup/auth/signed_in unsupported: Claude Code keeps its sign-in in the macOS keychain, which the module does not read: the state is always unknown
+setup/auth/signed_out unsupported: Claude Code keeps its sign-in in the macOS keychain, which the module does not read: the state is always unknown
+setup/auth/unknown pass
+setup/install-recipe pass
+setup/login pass
