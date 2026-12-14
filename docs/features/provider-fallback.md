@@ -82,11 +82,23 @@ is refused where it is applied (`applyProviderOverride`), never read as Claude.
 `agents.<id>.path` is the new spelling of `claude_path`/`codex_path`. Load
 folds them in memory: the new key wins when present, even when it is an
 explicit empty string, and the legacy key is read only when it is absent.
-Nothing writes the new key implicitly yet: the Desktop writes only the legacy
-keys, and `config set` writes exactly the key it is given.
-`config.MigrateAgentPaths` (copies legacy keys under the config writer lock,
-never removes them) exists and is tested, but is first called in Task 10,
-together with the Desktop writing the new key.
+Since Task 10 every writer of the path writes the new key: the Desktop's
+Settings and onboarding write `agents.<id>.path` (taken from the agent's id;
+a registry `path_key` naming a legacy key is read only as a fallback), and
+`config set claude_path|codex_path` stores `agents.<id>.path` and prints the
+key it stored. No writer changes or removes a legacy key (P3). The daemon runs
+`config.MigrateAgentPaths` once per start: under the config write lock it
+copies a legacy key into an absent `agents.<id>.path` and never overwrites an
+existing one, so an explicit write, before or after it, wins.
+
+A Settings save re-reads the file under the config write lock and writes only
+the fields edited since the load. An unedited preferred provider or reserve
+keeps the value on disk, even one another writer set after the load. The pair
+check runs on the pair as staged under the lock and only when the save edits
+it. A stale or invalid pair on disk is left as it is and never changed into
+another pair. A saved reserve that no longer pairs reads as off; Settings shows
+that as a warning row with **Clear**
+(`ConfigServiceStaleReserveTests`).
 
 ## Safe routing core (Task 4)
 
