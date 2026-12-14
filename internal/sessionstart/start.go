@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
@@ -80,7 +81,7 @@ type Deps struct {
 	// Shell is the owner's login shell ("" = $SHELL, else FallbackShell).
 	Shell string
 	// DefaultAgent is `workbench.default_agent` for a start that names no
-	// agent (nil = Claude).
+	// agent (nil or "" = Claude; an id no agent kind has refuses the start).
 	DefaultAgent func() agentkind.Kind
 	// CodexArgs is `workbench launch-args --agent codex` for the workbench;
 	// devpack.ErrCodexNotFound when there is no codex binary. nil = Codex
@@ -701,7 +702,13 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 		}
 		agent = k
 	} else if d.DefaultAgent != nil {
-		if k, ok := agentkind.Parse(string(d.DefaultAgent())); ok {
+		if def := string(d.DefaultAgent()); def != "" {
+			k, ok := agentkind.Parse(def)
+			if !ok {
+				// harness.Resolve's lookup error: an unknown configured
+				// default is refused, never run as Claude Code (spec P1).
+				return "", fmt.Errorf("%w: unknown agent %q", harness.ErrUnknown, def)
+			}
 			agent = k
 		}
 	}
