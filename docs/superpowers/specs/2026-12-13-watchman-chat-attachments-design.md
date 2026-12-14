@@ -136,6 +136,10 @@ orphans; it is not changed here (a sweep for it is noted in the #3001 comment).
 | phone turn | hub refuses otherwise or the tower is gone | text back, pills kept | `TuneChatClientAttachTests.testRefusedTurnKeepsDraftAndPills` |
 | turn | `ai query` killed after `BeginEmbedded` | the owner row and its links committed together; the reply ends `interrupted` as today; Retry re-reads the files by message id | `TestQueryPersist_RetryReReadsAttachments` |
 | claude | content blocks exceed the encoded cap | `BuildContentBlocks` refuses before the CLI starts; turn ends with the main chat's error text | `TestAIQuery_ClaudeAttachmentBlocksAndArgv` |
+| turn | a file the provider cannot take (a PDF for codex) | `precheckQueryFiles` reads the pending rows read-only and checks them with `planTurnFiles` (the rule `handTurnFiles` applies) before `beginQueryPersist`: error event `attachment_unsupported`, nothing written, the file still pending; the hub's `tune_turn` answers refused `attachment_unsupported` (pills kept) | `TestAIQuery_UnsupportedFileRefusedBeforeTheTurn`, `TestTuneTurn_UnsupportedFileIsRefused`, `TestTuneRunner_StartReadByEventsNotExitStatus` |
+| chat delete / goal cleared | a file saved while its chat was deleted, or a goal chat cleared with its target (`watchmangoal.ClearTx` cannot reach the files root) | the next Watchman turn, after its commit, removes every `conversations/<id>` folder with no chat row (numeric names up to the id sequence; never a link) | `TestEmbeddedTurn_RemovesGoneChatsFolders` |
+| save vs sweep | a save shares a pending file's path (sha256 dedup) while a turn's sweep deletes that file's last row | first commit under the write lock wins: the save's insert re-checks a row still points at the path, and writes a file of its own when none does | `TestSaveAttachment_SweptSharedFileGetsAFreshOne` |
+| knowledge | a Watchman chat image would become a `media_items` row | migration 00233: `chat_attachments_media` skips a `watchman_goal` chat | `TestMigration00233_WatchmanChatImagesAreNotMedia` |
 
 ## Writers of the same data and races
 
@@ -167,16 +171,19 @@ orphans; it is not changed here (a sweep for it is noted in the #3001 comment).
 | `TuneArgv` tests (`tune_runner_test.go`, `cmd/hub_tune_test.go`) | no — no ids → argv byte-identical | one case with ids added |
 | Desktop `testBuildArgs*` (AGENT-04) | no — attachment flags only when ids exist | unchanged |
 | Main chat composer (CHAT-01): `ChatComposerModelPickerTests.testHostGoneMidSendKeepsDraftQuotesAndChips`, `ChatComposerQueueTests`, `ChatSendTests`, `ChatConversationModelTests`, `ChatMacShellModelTests`, `ChatComposerFieldAttachmentTests` | no — the tray move keeps `ChatComposerModel`'s API (`attachments`, `attach`, `removeAttachment`, `attachUnreachableLine`) as forwarding members | unchanged; all run after M1 as the main chat's regression check (`make test-swift FILTER='ChatComposer|ChatSend|ChatConversationModel|ChatMacShell'` and the ChatUI package's tests) |
-| claude argv tests (`internal/ai`: `TestQuery_StreamJSON*`, builtin-tools args) | no — argv changes only when blocks exist | `TestQuery_UserBlocksGoAsOneStreamJSONLine` added, gated case included |
+| claude argv tests (`internal/ai`: `TestQuery_StreamJSON*`, builtin-tools args) | no — argv changes only when blocks exist | `TestQuery_UserBlocksGoAsOneStreamJSONLine` added, gated case `TestQuery_UserBlocksGatedRunKeepsOneInputFormat` |
+| `TestLIVE01_ReaderList` (`internal/db/live01_test.go`) | yes — new chat readers and the `isConsoleTx` → `contextTypeTx` rename | entries added with reasons (`ConversationAttachable`, `contextTypeTx`, `newestOwnerAttachmentsTx`, `removeOrphanConversationDirs`), the stale key dropped; no assertion changed |
 
 ## Tasks → tests
 
 1. G1 store + hub intake — `TestSaveAttachment_WatchmanGoalChat`, `TestChatAttachment_WatchmanChatUpload`.
 2. G2 `--attachment` + `BeginEmbedded` linking — `TestEmbeddedTurn_LinksPendingAttachments`,
    `TestEmbeddedTurn_AttachmentMissingWritesNothing`, `TestChat04_AIQueryAttachmentArgvCarriesIdsOnly`.
-3. G3 provider handoff — `TestQuery_UserBlocksGoAsOneStreamJSONLine` (plain and gated), `TestAIQuery_ClaudeAttachmentBlocksAndArgv`,
-   `TestAIQuery_CodexAttachmentImages`, `TestQueryPersist_RetryReReadsAttachments`.
-3a. S1 sweep — `TestEmbeddedTurn_SweepsStalePendingFiles`.
+3. G3 provider handoff — `TestQuery_UserBlocksGoAsOneStreamJSONLine`, `TestQuery_UserBlocksGatedRunKeepsOneInputFormat`, `TestAIQuery_ClaudeAttachmentBlocksAndArgv`,
+   `TestAIQuery_CodexAttachmentImages`, `TestQueryPersist_RetryReReadsAttachments`; refusal before the turn —
+   `TestAIQuery_UnsupportedFileRefusedBeforeTheTurn`, `TestTuneTurn_UnsupportedFileIsRefused`.
+3a. S1 sweep — `TestEmbeddedTurn_SweepsStalePendingFiles`, `TestEmbeddedTurn_RemovesGoneChatsFolders`,
+   `TestSaveAttachment_SweptSharedFileGetsAFreshOne`; images not knowledge — `TestMigration00233_WatchmanChatImagesAreNotMedia`.
 4. M1 Mac tray + composer — `ChatAttachmentTrayTests`, `EmbeddedChatEngineAttachmentTests` (send carries ids, tray
    clears only on `started`; a surface without `attachments` has no paperclip), the main chat composer guards above
    unchanged and green, desktop shot of the paperclip.
