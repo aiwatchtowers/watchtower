@@ -500,7 +500,7 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	}
 	var wbID, targetID, runID, folderID sql.NullInt64
 	var kind, claudeID, rowFolder string
-	err = d.DB.QueryRowContext(ctx, `SELECT project_id, kind, target_id, COALESCE(claude_session_id, ''), automation_run_id,
+	err = d.DB.QueryRowContext(ctx, `SELECT project_id, kind, target_id, COALESCE(agent_session_id, ''), automation_run_id,
 		workbench_folder_id, folder_path FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).
 		Scan(&wbID, &kind, &targetID, &claudeID, &runID, &folderID, &rowFolder)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -794,7 +794,7 @@ func (s *newStart) insert(ctx context.Context) error {
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
 		s.claudeID = NewSessionID()
-		n.ClaudeSessionID = s.claudeID
+		n.AgentSessionID = s.claudeID
 	}
 	if beforeInsert != nil {
 		beforeInsert()
@@ -1384,7 +1384,7 @@ type existingRow struct {
 // version's) counts too, so reopen refuses it rather than a new session
 // starting beside it (A7b).
 func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent string, hidden map[int64]bool) (existingRow, bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, kind, folder_path, COALESCE(claude_session_id, '')
+	rows, err := q.QueryContext(ctx, `SELECT id, kind, folder_path, COALESCE(agent_session_id, '')
 		FROM terminal_sessions WHERE target_id = ? AND project_id = ? AND kind <> 'shell'
 		  AND (? = '' OR kind = ?) AND `+db.NotDeletingSQL+`
 		ORDER BY last_active_at DESC, id DESC`, target, wb, agent, agent)

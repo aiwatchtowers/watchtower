@@ -3,7 +3,7 @@
     "name": "not learned: queued questions wait, a permission, a decided and a deciding item do not",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"},
       {"id": 2, "project_id": 1, "session_id": 10, "kind": "check", "title": "Check the export", "status": "open"},
@@ -26,7 +26,7 @@
     "name": "every waiting kind counts: handover, review_doc, review_code",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "open"},
       {"id": 2, "project_id": 1, "session_id": 10, "kind": "review", "title": "Review the spec", "doc_path": "docs/spec.md", "status": "open"}
@@ -45,7 +45,7 @@
     "name": "learned, relabel pending: still counted",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [{"scope": "session", "ref_id": 10, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"}],
     "watchman_workbenches": [{"workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z", "learned_through": "2026-11-20T08:30:00Z"}],
@@ -62,7 +62,7 @@
     "name": "learned, all flagged: 0",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [{"scope": "session", "ref_id": 10, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"}],
     "watchman_workbenches": [{"workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z", "learned_through": "2026-11-20T08:30:00Z"}],
@@ -79,7 +79,7 @@
     "name": "learned, unflagged rows only in sources the relabel pass never reads: 0",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [{"scope": "session", "ref_id": 10, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"}],
     "watchman_workbenches": [{"workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z", "learned_through": "2026-11-20T08:30:00Z"}],
@@ -96,7 +96,7 @@
     "name": "Watchman off for the workbench: 0",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [{"scope": "session", "ref_id": 10, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"}],
     "watchman_workbenches": [],
@@ -114,8 +114,8 @@
       {"id": 2, "name": "acme-two", "folder_path": "/tmp/acme-two"}
     ],
     "terminal_sessions": [
-      {"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"},
-      {"id": 20, "project_id": 2, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme-two"}
+      {"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"},
+      {"id": 20, "project_id": 2, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme-two"}
     ],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"},
@@ -142,7 +142,7 @@
     "name": "an ask the owner answered or withdrew no longer waits",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"},
       {"id": 2, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which cache?", "status": "answered", "answer": "{\"answers\":[]}"},
@@ -162,7 +162,7 @@
     "name": "a taken-back session's items no longer wait",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [],
     "watchman_workbenches": [{"workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z", "learned_through": null}],
@@ -179,8 +179,8 @@
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
     "targets": [{"id": 5, "project_id": 1, "text": "Ship the export", "level": "custom", "custom_label": "project", "period_start": "2026-11-20", "period_end": "2026-11-20", "source_type": "chat"}],
     "terminal_sessions": [
-      {"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme", "target_id": 5},
-      {"id": 11, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "Old session", "folder_path": "/tmp/acme", "finished_at": "2026-11-20T08:50:00Z"}
+      {"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme", "target_id": 5},
+      {"id": 11, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "Old session", "folder_path": "/tmp/acme", "finished_at": "2026-11-20T08:50:00Z"}
     ],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"},
@@ -204,7 +204,7 @@
     "name": "a handover beside the twin's own answer still waits; one beside the owner's answer does not",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "answered", "answer": "{\"answers\":[]}"},
       {"id": 2, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the PDF export", "status": "delivered", "answer": "{\"answers\":[]}"},
@@ -229,8 +229,8 @@
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
     "terminal_sessions": [
-      {"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"},
-      {"id": 11, "project_id": 1, "kind": "claude", "claude_session_id": "uuid-2", "title": "New session", "folder_path": "/tmp/acme"}
+      {"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"},
+      {"id": 11, "project_id": 1, "kind": "claude", "agent_session_id": "uuid-2", "title": "New session", "folder_path": "/tmp/acme"}
     ],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [
@@ -250,7 +250,7 @@
     "name": "a queued merge, relevance or drive item never waits for learning",
     "workbench_id": 1,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [{"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"}],
     "watchman_arming": [{"scope": "session", "ref_id": 10, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"}],
     "watchman_workbenches": [{"workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z", "learned_through": null}],
@@ -272,9 +272,9 @@
       {"id": 6, "project_id": 1, "parent_id": 5, "text": "Export: the CSV part", "level": "custom", "custom_label": "task", "period_start": "2026-11-20", "period_end": "2026-11-20", "source_type": "chat"}
     ],
     "terminal_sessions": [
-      {"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme", "target_id": 6},
-      {"id": 11, "project_id": 1, "kind": "claude", "claude_session_id": "uuid-2", "title": "Old session", "folder_path": "/tmp/acme", "target_id": 6, "finished_at": "2026-11-20T08:50:00Z"},
-      {"id": 12, "project_id": 1, "kind": "claude", "claude_session_id": "uuid-3", "title": "Unarmed session", "folder_path": "/tmp/acme"}
+      {"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme", "target_id": 6},
+      {"id": 11, "project_id": 1, "kind": "claude", "agent_session_id": "uuid-2", "title": "Old session", "folder_path": "/tmp/acme", "target_id": 6, "finished_at": "2026-11-20T08:50:00Z"},
+      {"id": 12, "project_id": 1, "kind": "claude", "agent_session_id": "uuid-3", "title": "Unarmed session", "folder_path": "/tmp/acme"}
     ],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"},
@@ -297,8 +297,8 @@
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
     "targets": [{"id": 5, "project_id": 1, "text": "Ship the export", "level": "custom", "custom_label": "project", "period_start": "2026-11-20", "period_end": "2026-11-20", "source_type": "chat"}],
     "terminal_sessions": [
-      {"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme", "target_id": 5, "delete_requested_at": "2026-11-20T08:55:00Z"},
-      {"id": 11, "project_id": 1, "kind": "claude", "claude_session_id": "uuid-2", "title": "Old session", "folder_path": "/tmp/acme", "target_id": 5, "finished_at": "2026-11-20T08:50:00Z", "delete_requested_at": "2026-11-20T08:55:00Z"}
+      {"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme", "target_id": 5, "delete_requested_at": "2026-11-20T08:55:00Z"},
+      {"id": 11, "project_id": 1, "kind": "claude", "agent_session_id": "uuid-2", "title": "Old session", "folder_path": "/tmp/acme", "target_id": 5, "finished_at": "2026-11-20T08:50:00Z", "delete_requested_at": "2026-11-20T08:55:00Z"}
     ],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"},

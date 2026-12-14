@@ -13,7 +13,7 @@ func seedReviewSession(t *testing.T, d *DB) (projectID, sessionID int64) {
 		t.Fatal(err)
 	}
 	var res sql.Result
-	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', '/tmp/wb-review', 'uuid')`, projectID)
 	if err != nil {
 		t.Fatal(err)

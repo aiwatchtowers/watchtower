@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the terminal_sessions kind validator (db.RegisterKindValidator)
 	"watchtower/internal/logcanary"
 	"watchtower/internal/proctest"
 )

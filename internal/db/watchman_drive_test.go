@@ -25,7 +25,7 @@ func driveFixture(t *testing.T) (d *DB, wb, root, leaf int64) {
 
 func driveSession(t *testing.T, d *DB, wb, target int64) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, target)
 	require.NoError(t, err)
 	id, _ := res.LastInsertId()

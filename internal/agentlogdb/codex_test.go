@@ -1,6 +1,7 @@
 package agentlogdb
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -40,6 +41,28 @@ func TestAgentlog04_CodexRowsAccepted(t *testing.T) {
 	assert.Zero(t, n, "the cascade from sessions to events survives the rebuild")
 }
 
+// migrationsUpTo is agentlog.db's migrations 00001 … version n: a file
+// opened with it stops at version n.
+func migrationsUpTo(t *testing.T, n int) fstest.MapFS {
+	t.Helper()
+	entries, err := migrationsFS.ReadDir("migrations")
+	require.NoError(t, err)
+	out := fstest.MapFS{}
+	for _, e := range entries {
+		var v int
+		_, err := fmt.Sscanf(e.Name(), "%05d_", &v)
+		require.NoError(t, err, e.Name())
+		if v > n {
+			continue
+		}
+		b, err := migrationsFS.ReadFile("migrations/" + e.Name())
+		require.NoError(t, err)
+		out[e.Name()] = &fstest.MapFile{Data: b}
+	}
+	require.Len(t, out, n, "migrations 00001 … %05d", n)
+	return out
+}
+
 // Migration 00003 on a populated version-2 file: every row and child row
 // stays with its fields, the index is recreated, codex is accepted and any
 // other agent refused, foreign keys check clean, the cascade and the totals
@@ -47,13 +70,7 @@ func TestAgentlog04_CodexRowsAccepted(t *testing.T) {
 // child tables reference agent_log_sessions by name, so the rebuild keeps them.)
 func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	v2 := fstest.MapFS{}
-	for _, name := range []string{"00001_init.sql", "00002_v2_facts.sql"} {
-		b, err := migrationsFS.ReadFile("migrations/" + name)
-		require.NoError(t, err)
-		v2[name] = &fstest.MapFile{Data: b}
-	}
-	raw, err := db.OpenSidecar(path, v2)
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 2))
 	require.NoError(t, err)
 	old := &DB{raw}
 	pid := int64(7)
@@ -70,8 +87,11 @@ func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, old.Close())
 
-	d, err := Open(path)
+	// Pinned at version 3 (owner, ask #2577): 00004 drops the CHECK this
+	// test proves, so the file is opened with 00001–00003 only.
+	raw3, err := db.OpenSidecar(path, migrationsUpTo(t, 3))
 	require.NoError(t, err)
+	d := &DB{raw3}
 	t.Cleanup(func() { _ = d.Close() })
 	count := func(table string) int {
 		t.Helper()

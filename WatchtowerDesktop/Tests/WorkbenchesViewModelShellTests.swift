@@ -115,7 +115,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let row = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "agent", folderPath: folderPath,
-                claudeSessionID: UUID().uuidString.lowercased(), workbenchFolderID: folderID
+                agentSessionID: UUID().uuidString.lowercased(), workbenchFolderID: folderID
             ))
         }
         await vm.loadSessions(projectID: projectID)
@@ -132,7 +132,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let shell = try XCTUnwrap(all.first)
         XCTAssertEqual(shell.kind, .shell)
         XCTAssertEqual(shell.projectID, projectID)
-        XCTAssertNil(shell.claudeSessionID)
+        XCTAssertNil(shell.agentSessionID)
         XCTAssertEqual(shell.title, "zsh — acme")
         XCTAssertEqual(shell.folderPath, acme)
         XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.session(shell.id)])
@@ -933,7 +933,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let shell = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .shell, title: "zsh — site", folderPath: sitePath,
-                claudeSessionID: nil, workbenchFolderID: site
+                agentSessionID: nil, workbenchFolderID: site
             ))
         }
         await vm.loadSessions(projectID: projectID)

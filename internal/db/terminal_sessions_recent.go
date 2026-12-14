@@ -21,7 +21,7 @@ type RecentWorkbenchSession struct {
 // ListWorkbenchTerminalSessionsSince lists the agent sessions (claude, codex)
 // bound to a workbench and active at or after since, oldest id first.
 func (db *DB) ListWorkbenchTerminalSessionsSince(since time.Time) ([]RecentWorkbenchSession, error) {
-	rows, err := db.Query(`SELECT id, project_id, kind, folder_path, claude_session_id, agent_transcript_path, last_active_at,
+	rows, err := db.Query(`SELECT id, project_id, kind, folder_path, agent_session_id, agent_transcript_path, last_active_at,
 			automation_run_id IS NOT NULL
 		FROM terminal_sessions
 		WHERE project_id IS NOT NULL AND kind IN `+agentkind.SQLKinds()+` AND last_active_at >= ? AND `+NotDeletingSQL+`

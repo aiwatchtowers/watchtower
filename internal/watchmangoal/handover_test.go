@@ -16,7 +16,7 @@ import (
 
 func newSession(t *testing.T, d *db.DB, wb int64, kind string, target int64) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, ?, 'New session', '/tmp/acme', CASE WHEN ?2 = 'claude' THEN 'uuid' END, NULLIF(?, 0))`, wb, kind, target)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

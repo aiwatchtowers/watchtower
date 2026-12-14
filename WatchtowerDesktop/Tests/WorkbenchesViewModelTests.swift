@@ -544,7 +544,7 @@ final class WorkbenchesViewModelTests: XCTestCase {
         await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
         XCTAssertEqual(rows.map(\.kind), [.codex])
-        XCTAssertEqual(rows.first?.claudeSessionID, nil, "Codex mints its own id")
+        XCTAssertEqual(rows.first?.agentSessionID, nil, "Codex mints its own id")
     }
 
     /// Repair runs each agent's part only when it needs it; a Codex failure
@@ -803,7 +803,7 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(row.kind, .claude)
         XCTAssertEqual(row.title, TerminalSessionNaming.setupTitle)
-        let uuid = try XCTUnwrap(row.claudeSessionID)
+        let uuid = try XCTUnwrap(row.agentSessionID)
         XCTAssertTrue(TerminalLaunch.isValidSessionID(uuid))
         XCTAssertEqual(appState.terminalCenter.states[row.id], .running)
         XCTAssertEqual(appState.terminalCenter.focusOrder, [row.id])

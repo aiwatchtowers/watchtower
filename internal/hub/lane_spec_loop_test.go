@@ -35,7 +35,7 @@ func TestSpecLoopWritesAloneMoveTheSessionState(t *testing.T) {
 		return res
 	}
 	exec(`INSERT INTO projects(id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
-	exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, claude_session_id, agent_state, agent_state_at)
+	exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
 VALUES (7, 1, 'claude', 't', '/tmp/acme', 'sid-7', 'waiting', '2026-10-31T10:00:00.000Z')`)
 	ask, _ := exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, payload, doc_path, status)
 VALUES (1, 7, 'review', 'Spec', '{}', 'docs/spec.md', 'open')`).LastInsertId()

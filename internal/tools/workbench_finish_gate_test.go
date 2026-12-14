@@ -504,7 +504,7 @@ func hubFolder(t *testing.T, d *db.DB, wb int64) (id int64, dir string, git func
 // folderID in dir, a sub-session of parent when parent is not 0.
 func folderSession(t *testing.T, d *db.DB, wb, folderID int64, dir string, parent int64) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
 		workbench_folder_id, parent_session_id) VALUES (?, 'claude', 'Hub work', ?, 'uuid-hub', ?, ?)`,
 		wb, dir, folderID, sql.NullInt64{Int64: parent, Valid: parent != 0})
 	require.NoError(t, err)

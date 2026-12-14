@@ -214,7 +214,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.armWatchman(db, "target", group)
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: task)
             return (group, task, session)
         }
@@ -244,7 +244,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.armWatchman(db, "target", target)
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             return (target, session)
         }
@@ -276,7 +276,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: goal)
             var ids: [Int64] = []
             for minute in 0...WatchmanJournalQueries.panelDecisions {
@@ -318,7 +318,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: goal)
             var ids: [Int64] = []
             for minute in 0...(WatchmanJournalQueries.panelDecisions + 1) {

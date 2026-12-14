@@ -99,7 +99,7 @@ func TestStatusFixtures(t *testing.T) {
 func TestLoadReadsRowAndOpenAsks(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id,agent_state,agent_state_at,agent_background,agent_background_at)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id,agent_state,agent_state_at,agent_background,agent_background_at)
 		VALUES (7,1,'claude','t','/tmp/wb','sid','waiting','2026-10-31T11:30:00.000Z',2,'2026-10-31T11:31:00.000Z')`)
 	for _, k := range []string{"question", "review", "check"} {
 		mustExec(t, d, `INSERT INTO owner_asks(project_id,session_id,kind,title,doc_path) VALUES (1,7,?, 'a', ?)`, k, map[bool]string{true: "x.md", false: ""}[k == "review"])
@@ -124,7 +124,7 @@ func TestLoadReadsRowAndOpenAsks(t *testing.T) {
 func TestLoadReadsSpecReviewRound(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id)
 		VALUES (7,1,'claude','t','/tmp/wb','sid')`)
 	for i, round := range []int{1, 3} {
 		mustExec(t, d, `INSERT INTO owner_asks(id,project_id,session_id,kind,title,doc_path) VALUES (?,1,7,'review','a','x.md')`, i+1)
@@ -158,7 +158,7 @@ func TestSpecReviewSessionTakesInput(t *testing.T) {
 func TestWorkbenchStatus_IgnoresDeletingRow(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id,agent_state,agent_state_at)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id,agent_state,agent_state_at)
 		VALUES (7,1,'claude','t','/tmp/wb','sid','working','2026-10-31T11:30:00.000Z')`)
 	if _, err := Load(context.Background(), d, 7); err != nil {
 		t.Fatalf("live row: %v", err)
@@ -226,9 +226,9 @@ func TestNoEscalationWhileChildrenAreLive(t *testing.T) {
 func TestCountLiveChildren(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id) VALUES (1,1,'claude','p','/tmp/wb','a')`)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id) VALUES (1,1,'claude','p','/tmp/wb','a')`)
 	for _, c := range []struct{ id, parent int64 }{{2, 1}, {3, 1}, {4, 1}, {5, 2}, {6, 1}} {
-		mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id,parent_session_id)
+		mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id,parent_session_id)
 			VALUES (?,1,'claude','c','/tmp/wb',?,?)`, c.id, "s"+strconv.FormatInt(c.id, 10), c.parent)
 	}
 	mustExec(t, d, `UPDATE terminal_sessions SET delete_requested_at = '2026-11-18T12:00:00Z' WHERE id = 6`)

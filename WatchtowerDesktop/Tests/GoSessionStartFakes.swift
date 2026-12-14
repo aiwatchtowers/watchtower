@@ -60,7 +60,7 @@ final class ScriptedSessionStartRunner: CLIRunnerProtocol, @unchecked Sendable {
             return try TerminalSessionQueries.create(db, .init(
                 projectID: workbench, kind: agent, title: value("--title") ?? "s",
                 targetID: value("--target").flatMap { Int64($0) }, folderPath: folder,
-                claudeSessionID: agent == .claude ? UUID().uuidString.lowercased() : nil,
+                agentSessionID: agent == .claude ? UUID().uuidString.lowercased() : nil,
                 automationRunID: value("--automation-run").flatMap { Int64($0) },
                 workbenchFolderID: value("--folder").flatMap { Int64($0) }
             ))

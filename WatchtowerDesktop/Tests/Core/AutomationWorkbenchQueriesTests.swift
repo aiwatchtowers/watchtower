@@ -16,7 +16,7 @@ final class AutomationWorkbenchQueriesTests: XCTestCase {
     private func session(_ db: Database, projectID: Int64, runID: Int64?) throws -> TerminalSession {
         try TerminalSessionQueries.create(db, .init(
             projectID: projectID, kind: .claude, title: "s", folderPath: "/tmp/acme",
-            claudeSessionID: UUID().uuidString.lowercased(), automationRunID: runID
+            agentSessionID: UUID().uuidString.lowercased(), automationRunID: runID
         ))
     }
 

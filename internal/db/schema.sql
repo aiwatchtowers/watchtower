@@ -2790,16 +2790,18 @@ CREATE INDEX IF NOT EXISTS idx_project_comments_target   ON project_comments(tar
 CREATE INDEX IF NOT EXISTS idx_project_comments_parent   ON project_comments(parent_id);
 
 -- Embedded terminal sessions; project_id NULL = a standalone terminal.
--- kind 'claude' and 'codex' are agent sessions (Claude Code, Codex CLI).
+-- kind 'shell' is a plain terminal; any other kind is the id of a harness
+-- module (internal/harness) running an agent session. Go validates the kind on
+-- insert (db.RegisterKindValidator); the table names no agent (00232).
 CREATE TABLE IF NOT EXISTS terminal_sessions (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id        INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-    kind              TEXT NOT NULL CHECK(kind IN ('claude','codex','shell')),
+    kind              TEXT NOT NULL CHECK(kind <> ''),
     title             TEXT NOT NULL,
     title_source      TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
     target_id         INTEGER REFERENCES targets(id) ON DELETE SET NULL,
     folder_path       TEXT NOT NULL,
-    claude_session_id TEXT, -- the agent's own session id (Claude Code or Codex); NULL on a shell row, and on a codex row until its first SessionStart
+    agent_session_id  TEXT, -- the agent's own session id (00232, was claude_session_id); NULL on a shell row, and on an agent row until the agent reports one
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_active_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     closed_at         TEXT, -- legacy, unused since 2026-10-01 (no Close action): not a "session open" flag
@@ -2832,8 +2834,8 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     delete_requested_at TEXT, -- the owner confirmed the delete and its background cleanup has not finished (Desktop only, 00192); NULL = not deleting
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
-    CHECK (title != '' AND folder_path != ''),
-    CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00232 (an adopted session host's watch); never read or written by current code (00232)
+    CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
@@ -2984,13 +2986,15 @@ CREATE TABLE IF NOT EXISTS spec_review_thread_findings (
 -- repository (repo_*) destinations, and origin/skill/conversation_id/
 -- written_branch/measure_from. 00218 (coach v2): signal/signal_arg,
 -- context_baseline/context_value and the not_measured verdict.
+-- 00235 (harness modules): destination is neutral, harness names the
+-- harness of an instructions/skill/allow destination (e.g. instructions_user
+-- + claude is the owner's ~/.claude/CLAUDE.md).
 CREATE TABLE IF NOT EXISTS coach_proposals (
     id            INTEGER PRIMARY KEY,
     fingerprint   TEXT NOT NULL UNIQUE,
     kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
-                  'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
-                  'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
+    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow',
+                  'instructions_user','instructions_repo','skill_user','skill_repo','settings_allow','rules_allow')),
     workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
     prompt_id     TEXT NOT NULL DEFAULT '',
     title         TEXT NOT NULL,
@@ -3019,7 +3023,9 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     signal           TEXT NOT NULL DEFAULT '', -- 00218: the per-session signal the edit targets ('' = before v2)
     signal_arg       TEXT NOT NULL DEFAULT '', -- 00218: the signal's argument (denied: a shell verb or tool name)
     context_baseline REAL,                     -- 00218: the workbench-wide metric at Accept (NULL = before v2)
-    context_value    REAL                      -- 00218: the workbench-wide metric at the verdict
+    context_value    REAL,                     -- 00218: the workbench-wide metric at the verdict
+    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- 00235: the harness (id) of a harness-specific destination, NULL otherwise
+    CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 );
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 
@@ -3090,8 +3096,8 @@ CREATE TABLE IF NOT EXISTS terminal_session_worktrees (
 CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
 
 -- Every agent session id a terminal tab has had (00127); the tab's own
--- claude_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
--- OF claude_session_id triggers on terminal_sessions; ids and times only.
+-- agent_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
+-- OF agent_session_id triggers on terminal_sessions; ids and times only.
 CREATE TABLE IF NOT EXISTS terminal_session_agent_sessions (
     terminal_session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     agent_session_id    TEXT NOT NULL,
@@ -3369,33 +3375,26 @@ SELECT o.id AS output_id,
 FROM automation_outputs o LEFT JOIN inbox_folder_routes r ON r.automation_id = o.automation_id
 WHERE o.kind = 'inbox';
 
--- Claude plan usage: one row per poll per limit (percent of the 5h/7d windows), pruned after 8 days.
+-- Plan usage samples, every provider (harness id; 00234): one row per poll per
+-- limit; scope is the 64-character identity scope, '' for a provider without
+-- one (Codex's is always set); a scoped or Codex sample's percent is 0..100.
+-- Pruned after 8 days by each provider's writer.
 CREATE TABLE IF NOT EXISTS plan_usage_samples (
-    taken_at   TEXT NOT NULL,
+    provider   TEXT NOT NULL CHECK (provider <> ''),
+    scope      TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
     limit_key  TEXT NOT NULL,
+    taken_at   TEXT NOT NULL,
     percent    REAL NOT NULL,
     resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (limit_key, taken_at)
+    PRIMARY KEY (provider, scope, limit_key, taken_at),
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+    CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 );
 
--- Claude plan usage: singleton status row (id = 1) the daemon writes; limits_json carries the projection.
+-- Plan usage status, one row per provider (harness id; 00234) its poller
+-- writes; limits_json carries the projection.
 CREATE TABLE IF NOT EXISTS plan_usage_status (
-    id             INTEGER PRIMARY KEY CHECK (id = 1),
-    state          TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason         TEXT NOT NULL DEFAULT '',
-    plan           TEXT NOT NULL DEFAULT '',
-    fetched_at     TEXT,
-    last_error     TEXT NOT NULL DEFAULT '',
-    last_error_at  TEXT,
-    limits_json    TEXT NOT NULL DEFAULT '[]',
-    breakdown_json TEXT NOT NULL DEFAULT '[]',
-    updated_at     TEXT NOT NULL,
-    plot_json      TEXT NOT NULL DEFAULT '{}',
-    publication_proof TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
-    id                     INTEGER PRIMARY KEY CHECK (id = 1),
+    provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
     state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
     reason                 TEXT NOT NULL DEFAULT '',
     plan                   TEXT NOT NULL DEFAULT '',
@@ -3411,15 +3410,6 @@ CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
     identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
     ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
     CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
-);
-
-CREATE TABLE IF NOT EXISTS codex_plan_usage_samples (
-    scope      TEXT NOT NULL CHECK (length(scope) = 64),
-    limit_key  TEXT NOT NULL,
-    taken_at   TEXT NOT NULL,
-    percent    REAL NOT NULL CHECK (percent >= 0 AND percent <= 100),
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (scope, limit_key, taken_at)
 );
 
 
@@ -3997,9 +3987,10 @@ BEGIN
 END;
 
 -- Slack Live probe verdict per workspace and provider (00188). team_id '' = workspace not identified.
+-- provider is the id of the harness whose Slack Live check wrote the row (00233).
 CREATE TABLE IF NOT EXISTS slack_live_status (
     team_id      TEXT NOT NULL,
-    provider     TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+    provider     TEXT NOT NULL CHECK (provider <> ''),
     status       TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
     error_class  TEXT NOT NULL DEFAULT '',
     connector_id TEXT NOT NULL DEFAULT '',                    -- the Codex Slack app id the probe saw; '' for Claude

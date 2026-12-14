@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -20,11 +21,30 @@ import (
 // full migration (~15 s under -race on CI). A test about migrating a fresh
 // file opens it with openMigratingFresh instead.
 func TestMain(m *testing.M) {
+	RegisterKindValidator(testKindValidator)
+	RegisterCoachDestinationCodec(testCoachCodec)
 	if err := InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// testKindValidator stands in for the harness registry's validator
+// (internal/harness/all), which this package cannot import: the kinds this
+// package's tests write, and claude — the one with the AppSessionID
+// capability among them — needs its session id.
+func testKindValidator(kind, agentSessionID string) error {
+	switch kind {
+	case "claude":
+		if agentSessionID == "" {
+			return errors.New("the agent's session id is the app's to choose")
+		}
+		return nil
+	case "codex", "ollama", "shell":
+		return nil
+	}
+	return errors.New("unknown kind")
 }
 
 // openMigratingFresh opens the new file dbPath through Open's real migration
@@ -54,4 +74,34 @@ func openTestDB(t *testing.T) *DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+// testLegacyCoachPairs stands in for the coach package's codec (built from
+// the harness modules' Coach facets): today's names and their 00235 pairs.
+var testLegacyCoachPairs = map[string][2]string{
+	"claude_settings_allow": {"settings_allow", "claude"},
+	"claude_md_user":        {"instructions_user", "claude"},
+	"claude_skill_user":     {"skill_user", "claude"},
+	"codex_skill_user":      {"skill_user", "codex"},
+	"codex_agents_md_user":  {"instructions_user", "codex"},
+	"codex_rules_allow":     {"rules_allow", "codex"},
+	"repo_claude_md":        {"instructions_repo", "claude"},
+	"repo_agents_md":        {"instructions_repo", "codex"},
+	"repo_claude_skill":     {"skill_repo", "claude"},
+	"repo_codex_skill":      {"skill_repo", "codex"},
+}
+
+var testCoachCodec = CoachDestinationCodec{
+	Encode: func(name string) (string, string, bool) {
+		p, ok := testLegacyCoachPairs[name]
+		return p[0], p[1], ok
+	},
+	Decode: func(dest, harness string) (string, bool) {
+		for name, p := range testLegacyCoachPairs {
+			if p == [2]string{dest, harness} {
+				return name, true
+			}
+		}
+		return "", false
+	},
 }

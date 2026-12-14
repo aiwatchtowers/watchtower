@@ -51,6 +51,7 @@ var lookupByID = map[string]allowedRead{
 	"cmd/workbench_session.go:runWorkbenchSessionFinish": {1, "the row's workbench for the caller check; sessionstart.Finish then refuses a deleting row"},
 	"cmd/workbench_session.go:runWorkbenchSessionStop":   {1, "the row's workbench for the caller check; stopping a deleting row's run stays allowed"},
 	"cmd/workbench_session.go:checkSessionCaller":        {1, "the caller's own row ($WATCHTOWER_TERMINAL_SESSION_ID)"},
+	"cmd/workbench_asks_cli.go:askSessionTitle":          {1, "the title of an ask's own session by id (was GetTerminalSession)"},
 	// internal/db: by-id reads and the history the cleanup and the report keep.
 	"internal/db/owner_asks.go:DB.InsertOwnerAsk":                              {1, "ownership check of the ask's own session"},
 	"internal/db/owner_asks.go:DB.AnsweredAsksForBrief":                        {1, "LEFT JOIN to each ask's own session (an owner_asks join, spec §4)"},

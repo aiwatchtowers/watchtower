@@ -78,7 +78,7 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 	insert(`UPDATE targets SET project_id = ? WHERE id = ?`, wb, goal)
 	task := insert(`INSERT INTO targets (text, period_start, period_end, project_id, parent_id, status)
 		VALUES ('Index the docs', '2026-12-10', '2026-12-10', ?, ?, 'in_progress')`, wb, goal)
-	const session = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state)
+	const session = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state)
 		VALUES (?, 'claude', 'T', ?, ?, ?, 'working')`
 	armSessionForGuard(t, e.d, insert(session, wb, folder, "conv-lead", goal))
 	agent := insert(session, wb, folder, "conv-task", task)

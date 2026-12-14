@@ -107,7 +107,7 @@ type Adapter interface {
 
 // Row is what an adapter reads of a terminal session.
 type Row struct {
-	// SessionID is the agent's own session id (claude_session_id).
+	// SessionID is the agent's own session id (agent_session_id).
 	SessionID string
 	// TranscriptPath is the path the agent's SessionStart hook reported
 	// (agent_transcript_path); "" when none.

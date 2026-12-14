@@ -692,7 +692,7 @@ func askGuardSchemaReady(database *db.DB) error {
 		table string
 		cols  []string
 	}{
-		{"terminal_sessions", []string{"chat_question", "chat_question_at"}},
+		{"terminal_sessions", []string{"chat_question", "chat_question_at", "agent_session_id"}},
 		{"owner_presence", []string{"session_id", "seen_at"}},
 	} {
 		has, err := database.HasColumns(need.table, need.cols...)
@@ -745,7 +745,7 @@ func (g *askGuardSession) resolve(now time.Time) (askGuardResolution, error) {
 		return askGuardResolution{}, err
 	}
 	if !row.WorkbenchID.Valid || row.WorkbenchID.Int64 != g.workbenchID || row.Kind != string(g.kind) ||
-		row.ClaudeSessionID.String != g.claudeID {
+		row.AgentSessionID.String != g.claudeID {
 		return askGuardResolution{}, nil
 	}
 	g.matched = true

@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 }
 
 // neverPublishedKeys are the raw columns no slice may carry (spec §4).
-var neverPublishedKeys = []string{"folder_path", "claude_session_id", "agent_turn_end", "agent_tool_run"}
+var neverPublishedKeys = []string{"folder_path", "agent_session_id", "agent_turn_end", "agent_tool_run"}
 
 // dbStamp is the database's UTC `YYYY-MM-DDTHH:MM:SSZ` datetime.
 func dbStamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
@@ -156,7 +156,7 @@ func insertSession(t *testing.T, d *db.DB, project int64, s sessionSeed) int64 {
 		sessionUUID++
 		claudeID = fmt.Sprintf("00000000-0000-4000-8000-%012d", sessionUUID)
 	}
-	return lastID(t, exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id,
+	return lastID(t, exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id,
     last_active_at, agent_turn_end, agent_tool_run)
 VALUES (?, ?, 'Session', ?, ?, ?, ?, 10, 1)`, project, s.kind, s.target, s.folder, claudeID, dbStamp(s.lastActive)))
 }

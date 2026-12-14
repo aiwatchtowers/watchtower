@@ -70,27 +70,23 @@ final class AgentSessionCapsTests: XCTestCase {
     func testSubscriptionCapabilitiesMatchPublishedContracts() {
         let legacy = ClaudeSessionAgent().subscriptionUsage
         XCTAssertEqual(legacy.title, "Claude")
-        XCTAssertEqual(legacy.statusTable, "plan_usage_status")
-        XCTAssertEqual(legacy.samplesTable, "plan_usage_samples")
         XCTAssertEqual(legacy.layout, .compact)
         XCTAssertFalse(legacy.scopedIdentity)
         XCTAssertTrue(legacy.retainsSavedLimits)
         XCTAssertTrue(legacy.legacyDurations)
         XCTAssertTrue(legacy.suppliesSurfaceBreakdown)
         XCTAssertTrue(legacy.sendsNotifications)
-        XCTAssertEqual(PlanUsageProvider.claude.subscription.statusTable, legacy.statusTable)
+        XCTAssertEqual(PlanUsageProvider.claude.subscription.title, legacy.title)
 
         let scoped = CodexSessionAgent().subscriptionUsage
         XCTAssertEqual(scoped.title, "Codex")
-        XCTAssertEqual(scoped.statusTable, "codex_plan_usage_status")
-        XCTAssertEqual(scoped.samplesTable, "codex_plan_usage_samples")
         XCTAssertEqual(scoped.layout, .grouped)
         XCTAssertTrue(scoped.scopedIdentity)
         XCTAssertFalse(scoped.retainsSavedLimits)
         XCTAssertFalse(scoped.legacyDurations)
         XCTAssertFalse(scoped.suppliesSurfaceBreakdown)
         XCTAssertFalse(scoped.sendsNotifications)
-        XCTAssertEqual(PlanUsageProvider.codex.subscription.statusTable, scoped.statusTable)
+        XCTAssertEqual(PlanUsageProvider.codex.subscription.title, scoped.title)
     }
 
 }

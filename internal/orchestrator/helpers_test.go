@@ -47,7 +47,7 @@ func newSession(t *testing.T, d *db.DB, wb int64, title string, target int64) in
 	if target > 0 {
 		tgt = target
 	}
-	return exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id, last_active_at)
+	return exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, last_active_at)
 		VALUES (?, 'claude', ?, ?, '/repo/acme-web', ?, ?)`, wb, title, tgt, fmt.Sprintf("cs-%d", sessionSeq),
 		stamp(time.Date(2026, 12, 1, 0, 0, sessionSeq, 0, time.UTC)))
 }

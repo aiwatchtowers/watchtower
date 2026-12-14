@@ -37,7 +37,7 @@ func seedTerminalSession(t *testing.T, titleSource, kind, transcript string) int
 	if kind == "claude" {
 		sid = terminalTestSessionUUID
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, agent_session_id)
 		VALUES (?, 'Session', ?, '/tmp/acme', ?)`, kind, titleSource, sid)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -261,7 +261,7 @@ func seedCodexTerminalSession(t *testing.T, rollout []byte, storePath bool) int6
 			stored = path
 		}
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, claude_session_id, agent_transcript_path)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, agent_session_id, agent_transcript_path)
 		VALUES ('codex', 'Session', 'auto', '/tmp/acme', ?, ?)`, terminalTestCodexUUID, stored)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

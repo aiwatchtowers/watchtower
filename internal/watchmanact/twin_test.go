@@ -112,7 +112,7 @@ func newTwinEnv(t *testing.T) *twinEnv {
 		VALUES ('Ship the export', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?)`, wb)
 	e.must(err)
 	e.target, _ = res.LastInsertId()
-	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at)
 		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?, 'waiting', ?)`, wb, e.target, db.AgentStateStamp(time.Now()))
 	e.must(err)
 	e.session, _ = res.LastInsertId()
@@ -413,7 +413,7 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
 		// A second session on the target that was never armed, with an item
 		// whose request reaches the queue.
-		res, err := m.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		res, err := m.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 			VALUES (?, 'claude', 'Never armed', '/tmp/acme', 'uuid3', ?)`, m.wb, m.target)
 		m.must(err)
 		never, _ := res.LastInsertId()

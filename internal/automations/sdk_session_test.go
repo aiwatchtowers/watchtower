@@ -94,7 +94,7 @@ func (s *sessFixture) startSession(t *testing.T, a db.Automation) (int64, db.Pen
 // then the CLI's wake.
 func (s *sessFixture) launch(t *testing.T, runID, stepID int64) int64 {
 	t.Helper()
-	res, err := s.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, automation_run_id)
+	res, err := s.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, automation_run_id)
 		VALUES (?, 'claude', 'PR review', ?, 'uuid', ?)`, s.wb, s.folder, runID)
 	if err != nil {
 		t.Fatal(err)

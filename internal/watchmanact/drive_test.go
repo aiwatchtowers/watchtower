@@ -95,7 +95,7 @@ func (e *driveEnv) finishSession(id int64) {
 // newSession makes a live agent session bound to target (not armed itself).
 func (e *driveEnv) newSession(target int64) int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at, created_at)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at, created_at)
 		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?, ?)`, e.wb, target, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	id, _ := res.LastInsertId()
@@ -386,7 +386,7 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 			later := e.now().UTC().Add(time.Hour).Format(time.RFC3339)
 			// A failed launch's leftover row (the agent never reported) is no
 			// replacement.
-			res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, created_at, finished_at)
+			res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, created_at, finished_at)
 				VALUES (?, 'claude', 'Failed', '/tmp/acme', 'uuid', ?, ?, ?)`, e.wb, e.target, later, later)
 			e.must(err)
 			leftover, _ := res.LastInsertId()
@@ -1184,7 +1184,7 @@ func (e *mergeEnv) peerCall(leaf int64, state string, armed bool) (session, item
 	_, err := e.db.Exec(`UPDATE targets SET status = 'done',
 		board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`, columnComplete, leaf)
 	e.must(err)
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at, created_at)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at, created_at)
 		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?, ?)`, e.wb, leaf, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	session, _ = res.LastInsertId()

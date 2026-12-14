@@ -42,7 +42,7 @@ func handOverFx(t *testing.T) (*orchestratorFx, *internalmcp.LocalSession, *conf
 	}
 	var folder string
 	require.NoError(t, fx.d.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, fx.wb).Scan(&folder))
-	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, last_active_at)
+	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, last_active_at)
 		VALUES (?, 'claude', 'billing', ?, 'cs-billing', '2026-12-01T00:00:00Z')`, fx.wb, folder)
 	require.NoError(t, err)
 	session, err := res.LastInsertId()

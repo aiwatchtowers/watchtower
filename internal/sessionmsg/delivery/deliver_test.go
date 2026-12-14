@@ -160,7 +160,7 @@ func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 	if parent != 0 {
 		par = parent
 	}
-	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
+	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
 		parent_session_id) VALUES (?, 'claude', ?, '/tmp/acme', 'c-'||abs(random()), ?)`, w.wb, title, par)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

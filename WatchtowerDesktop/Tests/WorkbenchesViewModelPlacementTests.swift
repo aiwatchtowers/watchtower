@@ -147,7 +147,7 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         let row = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: p, kind: .claude, title: "live", folderPath: folder,
-                claudeSessionID: UUID().uuidString.lowercased(), worktreeBranch: branch, worktreeBase: branch.map { _ in "abc" }
+                agentSessionID: UUID().uuidString.lowercased(), worktreeBranch: branch, worktreeBase: branch.map { _ in "abc" }
             ))
         }
         center.start(row, fresh: true)
@@ -353,7 +353,7 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         return try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: p, kind: .claude, title: "placed", folderPath: folder,
-                claudeSessionID: UUID().uuidString.lowercased(), worktreeBranch: "wt/session-2", worktreeBase: "abc"
+                agentSessionID: UUID().uuidString.lowercased(), worktreeBranch: "wt/session-2", worktreeBase: "abc"
             ))
         }
     }
@@ -804,10 +804,10 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         let project = try XCTUnwrap(fetched)
         let (earlier, later) = try await pool.write { db in
             let new = TerminalSessionQueries.NewSession(
-                projectID: p, kind: .claude, title: "s", folderPath: project.folderPath, claudeSessionID: UUID().uuidString.lowercased()
+                projectID: p, kind: .claude, title: "s", folderPath: project.folderPath, agentSessionID: UUID().uuidString.lowercased()
             )
             var other = new
-            other.claudeSessionID = UUID().uuidString.lowercased()
+            other.agentSessionID = UUID().uuidString.lowercased()
             return (try TerminalSessionQueries.create(db, new), try TerminalSessionQueries.create(db, other))
         }
         vm.startingRows = [earlier.id: earlier, later.id: later]

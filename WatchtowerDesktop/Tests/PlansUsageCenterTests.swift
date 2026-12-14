@@ -58,8 +58,8 @@ final class PlansUsageCenterTests: XCTestCase {
         defer { TestDatabase.cleanup(path: path) }
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id,state,updated_at) VALUES (1,'ok','2026-11-02T09:00:00Z');
-                DROP TABLE codex_plan_usage_status;
+                INSERT INTO plan_usage_status (provider,state,updated_at) VALUES ('claude','ok','2026-11-02T09:00:00Z');
+                INSERT INTO plan_usage_status (provider,state,updated_at) VALUES ('codex','ok','not a time');
                 """)
         }
         let center = PlanUsageCenter(dbPool: pool, runner: nil)
@@ -87,9 +87,12 @@ final class PlansUsageCenterTests: XCTestCase {
         }
         let pool = try DatabasePool(path: path, configuration: configuration)
         try await pool.write { db in
-            try db.execute(sql: "INSERT INTO plan_usage_status (id,state,updated_at) VALUES (1,'ok','2026-11-02T09:00:00Z')")
+            try db.execute(sql: "INSERT INTO plan_usage_status (provider,state,updated_at) VALUES ('claude','ok','2026-11-02T09:00:00Z')")
             try db.execute(sql: "ALTER TABLE plan_usage_status RENAME TO saved_plan_usage_status")
-            try db.execute(sql: "CREATE VIEW plan_usage_status AS SELECT * FROM saved_plan_usage_status WHERE hold_plan_read() = 1")
+            try db.execute(sql: """
+                CREATE VIEW plan_usage_status AS SELECT * FROM saved_plan_usage_status
+                WHERE CASE WHEN provider = 'claude' THEN hold_plan_read() ELSE 1 END = 1
+                """)
         }
         var clock = Date(timeIntervalSince1970: 1_793_610_000)
         let center = PlanUsageCenter(dbPool: pool, runner: nil) { clock }
@@ -122,8 +125,8 @@ final class PlansUsageCenterTests: XCTestCase {
         let pool = try DatabasePool(path: path, configuration: configuration)
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id,state,fetched_at,updated_at,limits_json)
-                VALUES (1,'ok','2026-11-02T09:59:00Z','2026-11-02T09:59:00Z',
+                INSERT INTO plan_usage_status (provider,state,fetched_at,updated_at,limits_json)
+                VALUES ('claude','ok','2026-11-02T09:59:00Z','2026-11-02T09:59:00Z',
                 '[{"key":"session","label":"5 hours","group":"session","percent":92,
                   "resets_at":"2026-11-02T12:00:00Z","projection":{"state":"hit","hit_at":null,"rate_per_hour":0}}]');
                 INSERT INTO history_backfill
@@ -167,8 +170,8 @@ final class PlansUsageCenterTests: XCTestCase {
               "resets_at":"2026-11-02T12:00:00Z","projection":{"state":"safe","hit_at":null,"rate_per_hour":0}}]
             """
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id,state,fetched_at,updated_at,limits_json)
-                VALUES (1,'ok','2026-11-02T09:59:00Z','2026-11-02T09:59:00Z',?);
+                INSERT INTO plan_usage_status (provider,state,fetched_at,updated_at,limits_json)
+                VALUES ('claude','ok','2026-11-02T09:59:00Z','2026-11-02T09:59:00Z',?);
                 """, arguments: [limits])
         }
         let config = FeatureRunner(state: "disabled")
@@ -209,8 +212,8 @@ final class PlansUsageCenterTests: XCTestCase {
         let at = try XCTUnwrap(PlanUsageDates.parse("2026-11-02T10:00:00Z"))
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id,state,fetched_at,updated_at,limits_json)
-                VALUES (1,'ok','2026-11-02T09:59:00Z','2026-11-02T09:59:00Z',
+                INSERT INTO plan_usage_status (provider,state,fetched_at,updated_at,limits_json)
+                VALUES ('claude','ok','2026-11-02T09:59:00Z','2026-11-02T09:59:00Z',
                 '[{"key":"session","label":"5 hours","group":"session","percent":4,
                   "resets_at":"2026-11-02T12:00:00Z","projection":{"state":"safe","hit_at":null,"rate_per_hour":0}}]');
                 """)
@@ -237,9 +240,9 @@ final class PlansUsageCenterTests: XCTestCase {
         defer { TestDatabase.cleanup(path: path) }
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO codex_plan_usage_status
-                (id,state,fetched_at,updated_at,scope,identity_known,limits_json)
-                VALUES (1,'ok','2026-11-02T09:00:00Z','2026-11-02T09:00:00Z',?,1,
+                INSERT INTO plan_usage_status
+                (provider,state,fetched_at,updated_at,scope,identity_known,limits_json)
+                VALUES ('codex','ok','2026-11-02T09:00:00Z','2026-11-02T09:00:00Z',?,1,
                 '[{"key":"quota","label":"5 hours","group":"session","percent":42,"window_duration_minutes":300,
                   "resets_at":"2026-11-02T11:00:00Z","projection":{"state":"collecting","hit_at":null,"rate_per_hour":0}}]');
                 """, arguments: [String(repeating: "a", count: 64)])

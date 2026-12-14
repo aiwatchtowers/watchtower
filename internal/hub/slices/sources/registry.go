@@ -182,7 +182,6 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"meeting_recaps":            {"meeting_transcript"},
 	"agent_actions":             {slices.KindChatList, slices.KindChatFeed, slices.KindTuneFeed},
 	"plan_usage_status":         {slices.KindUsage},
-	"codex_plan_usage_status":   {slices.KindUsage},
 	"llm_calls":                 {slices.KindUsage},
 }))
 

@@ -201,7 +201,7 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         return try await pool.write {
             try TerminalSessionQueries.create($0, .init(
                 projectID: projectID, kind: kind, title: title, targetID: targetID, folderPath: acme,
-                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
     }

@@ -450,8 +450,8 @@ func TestOpenAgentLog_MoveFailsKeepsHandle(t *testing.T) {
 	// A row agentlog.db's CHECK rejects aborts the move before its marker.
 	_, err = database.Exec(`PRAGMA ignore_check_constraints = ON`)
 	require.NoError(t, err)
-	_, err = database.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
-		VALUES ('/gone/x.jsonl', 'not_an_agent', 1, '2026-10-01T10:00:00Z', 1, 2, '2026-10-01T10:00:00Z')`)
+	_, err = database.Exec(`INSERT INTO agent_log_events (session_uuid, key, kind, ts, src_path, src_offset)
+		VALUES ('old1', 'old1:bad', 'not_a_kind', '2026-10-01T10:30:00Z', '/gone/old1.jsonl', 1)`)
 	require.NoError(t, err)
 	_, err = database.Exec(`PRAGMA ignore_check_constraints = OFF`)
 	require.NoError(t, err)

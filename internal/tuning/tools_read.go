@@ -192,7 +192,7 @@ func agentSessionUUID(ctx context.Context, d *db.DB, wb int64, session string) (
 		return session, nil //nolint:nilerr // not a number: the session is a uuid as given
 	}
 	var uuid sql.NullString
-	err := d.QueryRowContext(ctx, `SELECT claude_session_id FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, id, wb).Scan(&uuid)
+	err := d.QueryRowContext(ctx, `SELECT agent_session_id FROM terminal_sessions WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, id, wb).Scan(&uuid)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && uuid.String == "") {
 		return "", &tools.ValidationError{Msg: "session " + session + " not found"}
 	}

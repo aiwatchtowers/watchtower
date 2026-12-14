@@ -166,10 +166,10 @@ func probeSession(workbenchID, sessionID int64, now time.Time, logOut io.Writer)
 		if row.Background.Int64 <= 0 {
 			return res, nil
 		}
-		res.Ended, err = database.EndTerminalBackgroundAgents(row.ID, workbenchID, row.ClaudeSessionID.String,
+		res.Ended, err = database.EndTerminalBackgroundAgents(row.ID, workbenchID, row.AgentSessionID.String,
 			res.AgentBackgroundAt)
 	default:
-		res.Ended, err = database.EndTerminalBackground(row.ID, workbenchID, row.ClaudeSessionID.String,
+		res.Ended, err = database.EndTerminalBackground(row.ID, workbenchID, row.AgentSessionID.String,
 			res.AgentBackgroundAt)
 	}
 	if err != nil {
@@ -201,7 +201,7 @@ func probeSession(workbenchID, sessionID int64, now time.Time, logOut io.Writer)
 // not-watched mark; outcome is probeFailed or probeNotWatched when this
 // probe wrote, "" otherwise.
 func pullCodexTurn(database *db.DB, puller sessionagent.Puller, row *db.TerminalSession, now time.Time) (detail, outcome string, err error) {
-	sessionID := row.ClaudeSessionID.String
+	sessionID := row.AgentSessionID.String
 	if sessionID == "" {
 		return "", "", nil
 	}
@@ -265,7 +265,7 @@ func pullCodexTurn(database *db.DB, puller sessionagent.Puller, row *db.Terminal
 // stored row is still the one this probe read (db.SetAgentWatchIssue);
 // outcome is probeNotWatched only when this probe wrote it.
 func markCodexNotWatched(database *db.DB, row *db.TerminalSession, issue string, now time.Time) (detail, outcome string, err error) {
-	seen := db.CodexWatchRow{ID: row.ID, SessionID: row.ClaudeSessionID.String,
+	seen := db.CodexWatchRow{ID: row.ID, SessionID: row.AgentSessionID.String,
 		TranscriptPath: row.TranscriptPath.String, StateAt: row.AgentStateAt}
 	written, err := database.SetAgentWatchIssue(seen, issue, now, sessionagent.RolloutWatchKinds())
 	if err != nil || !written {
@@ -290,7 +290,7 @@ func sessionOutcome(row *db.TerminalSession, now time.Time) (outcome, rawStatus 
 	if !ok {
 		return probeUnknown, "", nil
 	}
-	r := sessionagent.Row{SessionID: row.ClaudeSessionID.String, TranscriptPath: row.TranscriptPath.String,
+	r := sessionagent.Row{SessionID: row.AgentSessionID.String, TranscriptPath: row.TranscriptPath.String,
 		Home: a.Home(agentSeamsEnv(nil))}
 	return a.Probe(r, probeProcs, now)
 }

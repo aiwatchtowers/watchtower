@@ -15,7 +15,7 @@ func TestSetTerminalSessionAITitle_NeverOverwritesUserOrAI(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	for _, src := range []string{"auto", "ai", "user"} {
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, title_source, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, title_source, folder_path, agent_session_id)
 			VALUES (?, 'claude', 'New session', ?, '/tmp/acme', 'uuid-'||?)`, pid, src, src)
 		if err != nil {
 			t.Fatal(err)
@@ -38,13 +38,13 @@ func TestGetTerminalSession_NotFound(t *testing.T) {
 	}
 }
 
-func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
+func TestSwitchTerminalAgentSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	other := newTestWorkbench(t, d)
 	insert := func(project any, kind string, uuid any) int64 {
 		t.Helper()
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 			VALUES (?, ?, 's', '/tmp/acme', ?)`, project, kind, uuid)
 		if err != nil {
 			t.Fatal(err)
@@ -69,7 +69,7 @@ func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 		{"a standalone row", standalone, pid, "new", false},
 		{"no such row", 999, pid, "new", false},
 	} {
-		written, err := d.SetTerminalClaudeSessionID(tc.id, tc.project, tc.uuid)
+		written, err := d.SwitchTerminalAgentSessionID(tc.id, tc.project, tc.uuid)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -81,10 +81,10 @@ func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.ClaudeSessionID.String != "new" {
-		t.Fatalf("claude_session_id = %q, want new", s.ClaudeSessionID.String)
+	if s.AgentSessionID.String != "new" {
+		t.Fatalf("agent_session_id = %q, want new", s.AgentSessionID.String)
 	}
-	if s, _ := d.GetTerminalSession(shell); s.ClaudeSessionID.Valid {
+	if s, _ := d.GetTerminalSession(shell); s.AgentSessionID.Valid {
 		t.Fatal("a shell row gained a claude session id")
 	}
 }
@@ -92,7 +92,7 @@ func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 // newAgentStateRow inserts a claude row of workbench pid running uuid.
 func newAgentStateRow(t *testing.T, d *DB, pid any, kind string, uuid any) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 's', '/tmp/acme', ?)`, pid, kind, uuid)
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestGetTerminalSession_UnreadableStampReadsAsNeverReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a bad stamp must not fail the row's other readers: %v", err)
 	}
-	if !s.AgentStateAt.IsZero() || s.AgentState.String != "waiting" || s.ClaudeSessionID.String != agentStateUUID {
+	if !s.AgentStateAt.IsZero() || s.AgentState.String != "waiting" || s.AgentSessionID.String != agentStateUUID {
 		t.Fatalf("row = %+v", s)
 	}
 	// The next write replaces it, though "yesterday" sorts after any real stamp.
@@ -564,7 +564,7 @@ func TestTerminalTurnOrder_ResetOnSwitchAndNewRun(t *testing.T) {
 		AgentOrder{ToolRun: true, SeenTurnEnd: sql.NullInt64{Int64: 100, Valid: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := d.SetTerminalClaudeSessionID(id, pid, otherUUID); err != nil || !ok {
+	if ok, err := d.SwitchTerminalAgentSessionID(id, pid, otherUUID); err != nil || !ok {
 		t.Fatalf("switch: ok=%v err=%v", ok, err)
 	}
 	s, err := d.GetTerminalSession(id)
@@ -1066,8 +1066,8 @@ func TestProj11_NewRunAndConversationSwitchClearTheCount(t *testing.T) {
 		{"ClearTerminalAgentState", func(id int64) (bool, error) {
 			return d.ClearTerminalAgentState(id, pid, agentStateUUID)
 		}},
-		{"SetTerminalClaudeSessionID", func(id int64) (bool, error) {
-			return d.SetTerminalClaudeSessionID(id, pid, otherUUID)
+		{"SwitchTerminalAgentSessionID", func(id int64) (bool, error) {
+			return d.SwitchTerminalAgentSessionID(id, pid, otherUUID)
 		}},
 	} {
 		id := newAgentStateRow(t, d, pid, "claude", agentStateUUID)
@@ -2113,7 +2113,7 @@ func TestConversationSwitchKeepsTheCwd(t *testing.T) {
 	if !w(d.SetTerminalAgentCwd(id, pid, agentStateUUID, "/tmp/wb", t0)) {
 		t.Fatal("the cwd did not write")
 	}
-	if !w(d.SetTerminalClaudeSessionID(id, pid, "new")) {
+	if !w(d.SwitchTerminalAgentSessionID(id, pid, "new")) {
 		t.Fatal("the switch did not write")
 	}
 	if s := storedCwd(t, d, id); s.Path != "/tmp/wb" || !s.At.Equal(t0) {
@@ -2215,7 +2215,7 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	target, _ := res.LastInsertId()
 	run := insertAutomationRunForTest(t, d)
 	const desktopInsert = `INSERT INTO terminal_sessions
-                    (project_id, kind, title, target_id, folder_path, claude_session_id,
+                    (project_id, kind, title, target_id, folder_path, agent_session_id,
                      worktree_branch, worktree_base, automation_run_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	for _, c := range []struct {
@@ -2225,7 +2225,7 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	}{
 		{"claude in a worktree", NewTerminalSession{
 			WorkbenchID: wb, Kind: "claude", Title: "Ship it", TargetID: target, FolderPath: "/repo/.claude/worktrees/a",
-			ClaudeSessionID: "uuid-a", WorktreeBranch: "wt/a", WorktreeBase: "abc", AutomationRunID: run,
+			AgentSessionID: "uuid-a", WorktreeBranch: "wt/a", WorktreeBase: "abc", AutomationRunID: run,
 		}, []any{wb, "claude", "Ship it", target, "/repo/.claude/worktrees/a", "uuid-a", "wt/a", "abc", run}},
 		{"codex in the folder", NewTerminalSession{
 			WorkbenchID: wb, Kind: "codex", Title: "New session · 09:30", FolderPath: "/repo",
@@ -2249,8 +2249,11 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	if err := d.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.CreateTerminalSession(t.Context(), NewTerminalSession{WorkbenchID: wb, Kind: "claude", Title: "x", FolderPath: "/repo"}); err == nil {
-		t.Fatal("a claude row without its id was inserted")
+	// The kind is the registered validator's to refuse (00232 dropped the
+	// CHECKs naming the agents); a claude row's id is its caller's to supply
+	// (sessionstart and the Desktop's create, by Caps.AppSessionID).
+	if _, err := d.CreateTerminalSession(t.Context(), NewTerminalSession{WorkbenchID: wb, Kind: "gemini", Title: "x", FolderPath: "/repo"}); err == nil {
+		t.Fatal("a row of an unknown kind was inserted")
 	}
 	var after int
 	if err := d.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&after); err != nil || after != before {

@@ -191,7 +191,6 @@ cmd/slack_live_chat_wire.go | ident codex | 2
 cmd/slack_live_chat_wire.go | ident codexSlackOverrides | 1
 cmd/slack_live_chat_wire.go | import watchtower/internal/harness/codex | 1
 cmd/terminal.go | ident Claude | 1
-cmd/terminal.go | ident ClaudeSessionID | 2
 cmd/terminal.go | ident Codex | 1
 cmd/terminal.go | ident claudeFindBinary | 1
 cmd/terminal.go | ident codexFindBinary | 1
@@ -238,20 +237,16 @@ cmd/transport_wiring.go | literal "codex" | 5
 cmd/transport_wiring.go | literal "ollama" | 1
 cmd/tuning_deps.go | ident CodexHome | 1
 cmd/tuning_deps.go | ident CodexHomeFromEnv | 1
-cmd/watchman_progress.go | ident ClaudeSessionID | 2
 cmd/workbench_askguard.go | ident claudeID | 8
 cmd/workbench_askguard.go | ident codexAskGuardTool | 2
 cmd/workbench_askguard.go | ident readCodexHook | 1
 cmd/workbench_askguard.go | ident runCodexAskGuardHook | 1
-cmd/workbench_askguard_stop.go | ident ClaudeSessionID | 1
 cmd/workbench_askguard_stop.go | ident claude | 2
 cmd/workbench_askguard_stop.go | ident claudeID | 9
 cmd/workbench_askguard_stop.go | import watchtower/internal/harness/claude | 1
 cmd/workbench_brief.go | ident codexHookRow | 1
 cmd/workbench_brief.go | ident recordCodexSessionStart | 1
 cmd/workbench_brief.go | ident runCodexBrief | 1
-cmd/workbench_brief_session.go | ident ClaudeSessionID | 7
-cmd/workbench_brief_session.go | ident SetTerminalClaudeSessionID | 2
 cmd/workbench_brief_session.go | ident applyCodexSessionStart | 2
 cmd/workbench_brief_session.go | ident codexPathToStore | 2
 cmd/workbench_brief_session.go | ident codexSessionSource | 4
@@ -259,9 +254,7 @@ cmd/workbench_brief_session.go | ident codexStartMarksRun | 2
 cmd/workbench_brief_session.go | ident noteForeignCodexSession | 1
 cmd/workbench_brief_session.go | ident planCodexSessionStart | 3
 cmd/workbench_brief_session.go | ident recordCodexSessionStart | 1
-cmd/workbench_brief_session.go | ident setTerminalClaudeSessionID | 2
 cmd/workbench_brief_session.go | ident writeCodexSessionID | 2
-cmd/workbench_check.go | ident ClaudeSessionID | 1
 cmd/workbench_check.go | ident codexBackgroundCount | 2
 cmd/workbench_check.go | ident codexCombinedStopBlocked | 1
 cmd/workbench_check.go | ident noteForeignCodexSession | 1
@@ -278,7 +271,6 @@ cmd/workbench_hook.go | ident runCodexAskGuardHook | 1
 cmd/workbench_hook.go | ident runCodexBrief | 1
 cmd/workbench_hook.go | ident runCodexSessionStateHook | 1
 cmd/workbench_hook.go | ident runCodexStopHook | 2
-cmd/workbench_hook_row.go | ident ClaudeSessionID | 2
 cmd/workbench_hook_row.go | ident codexHookRow | 2
 cmd/workbench_hook_row.go | ident noteForeignCodexSession | 1
 cmd/workbench_hook_row.go | ident readCodexHook | 1
@@ -315,7 +307,6 @@ cmd/workbench_session_feed.go | ident Codex | 2
 cmd/workbench_session_feed.go | ident agentsClaudeDir | 1
 cmd/workbench_session_feed.go | ident codex | 7
 cmd/workbench_session_feed.go | ident terminalCodexHome | 1
-cmd/workbench_session_probe.go | ident ClaudeSessionID | 5
 cmd/workbench_session_probe.go | ident CodexMissingGiveUp | 1
 cmd/workbench_session_probe.go | ident CodexUnreadableGiveUp | 1
 cmd/workbench_session_probe.go | ident CodexWatchRow | 2
@@ -323,7 +314,6 @@ cmd/workbench_session_probe.go | ident markCodexNotWatched | 5
 cmd/workbench_session_probe.go | ident pullCodexTurn | 2
 cmd/workbench_session_probe.go | ident recordCodexPull | 1
 cmd/workbench_session_probe.go | ident terminalCodexHome | 1
-cmd/workbench_session_state.go | ident ClaudeSessionID | 2
 cmd/workbench_session_state.go | ident CodexWatchRow | 1
 cmd/workbench_session_state.go | ident RestampCodexPromptTurn | 1
 cmd/workbench_session_state.go | ident codexBackgroundCount | 1
@@ -700,11 +690,9 @@ internal/db/codex_plan_usage.go | ident PublishCodexPlanUsageContext | 2
 internal/db/codex_plan_usage.go | ident UpsertCodexPlanUsageStatus | 1
 internal/db/codex_plan_usage.go | ident UpsertCodexPlanUsageStatusContext | 2
 internal/db/codex_plan_usage.go | ident upsertCodexStatus | 3
-internal/db/terminal_sessions.go | ident ClaudeSessionID | 4
 internal/db/terminal_sessions.go | ident Codex | 1
 internal/db/terminal_sessions.go | ident CodexWatchRow | 1
 internal/db/terminal_sessions.go | ident RestampCodexPromptTurn | 1
-internal/db/terminal_sessions.go | ident SetTerminalClaudeSessionID | 1
 internal/db/terminal_sessions.go | ident claudeSessionID | 4
 internal/db/terminal_watch_issue.go | ident CodexWatchRow | 4
 internal/db/terminal_watch_issue.go | ident GetCodexWatchRow | 1
@@ -953,7 +941,6 @@ internal/sessionhost/session.go | ident CodexPermissionPrompt | 1
 internal/sessionstart/launch.go | ident codex | 2
 internal/sessionstart/port.go | ident CodexPermissionPrompt | 2
 internal/sessionstart/start.go | ident Claude | 1
-internal/sessionstart/start.go | ident ClaudeSessionID | 1
 internal/sessionstart/start.go | ident CodexArgs | 3
 internal/sessionstart/start.go | ident ErrCodexNotFound | 1
 internal/sessionstart/start.go | ident claudeID | 8

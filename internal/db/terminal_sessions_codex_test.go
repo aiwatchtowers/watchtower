@@ -68,7 +68,7 @@ func writeTranscriptPath(d *DB, id, wb int64, sid string, _ time.Time) (bool, er
 func writeMoveID(d *DB, id, wb int64, sid string, _ time.Time) (bool, error) {
 	// The switch path moves the id: "another id" is its normal input, so
 	// here the reported id is the new one and the guard is the workbench.
-	return d.SetTerminalClaudeSessionID(id, wb, sid+"-moved")
+	return d.SwitchTerminalAgentSessionID(id, wb, sid+"-moved")
 }
 
 // seedCountedWaiting puts row id in a counted `waiting` stamped a minute ago
@@ -134,12 +134,12 @@ func TestAgentGuardsAcceptCodex(t *testing.T) {
 	for _, w := range append(guardedAgentWrites, struct {
 		name  string
 		write agentWrite
-	}{"SetTerminalClaudeSessionID", writeMoveID}) {
+	}{"SwitchTerminalAgentSessionID", writeMoveID}) {
 		id := newAgentStateRow(t, d, pid, "codex", codexTestUUID)
 		seedCountedWaiting(t, d, id, now)
 		before := terminalRowSnapshot(t, d, id)
 		requireRefused(t, d, w.name+" from another workbench", w.write, id, other, codexTestUUID, now, before)
-		if w.name != "SetTerminalClaudeSessionID" {
+		if w.name != "SwitchTerminalAgentSessionID" {
 			requireRefused(t, d, w.name+" of another id", w.write, id, pid, codexOtherUUID, now, before)
 		}
 		if written, err := w.write(d, id, pid, codexTestUUID, now); err != nil || !written {
@@ -215,16 +215,16 @@ func TestSetTerminalAgentSessionID_OnlyFromNull(t *testing.T) {
 			t.Fatalf("%s: written=%v err=%v", tc.name, written, err)
 		}
 	}
-	if s := storedSession(t, d, claude); s.ClaudeSessionID.String != agentStateUUID {
-		t.Fatalf("a claude row's id moved to %q", s.ClaudeSessionID.String)
+	if s := storedSession(t, d, claude); s.AgentSessionID.String != agentStateUUID {
+		t.Fatalf("a claude row's id moved to %q", s.AgentSessionID.String)
 	}
 
 	if written, err := d.SetTerminalAgentSessionID(codex, pid, codexTestUUID, path); err != nil || !written {
 		t.Fatalf("the first SessionStart: written=%v err=%v", written, err)
 	}
 	s := storedSession(t, d, codex)
-	if got := storedTranscriptPath(t, d, codex); s.ClaudeSessionID.String != codexTestUUID || got.String != path {
-		t.Fatalf("stored id %q path %q", s.ClaudeSessionID.String, got.String)
+	if got := storedTranscriptPath(t, d, codex); s.AgentSessionID.String != codexTestUUID || got.String != path {
+		t.Fatalf("stored id %q path %q", s.AgentSessionID.String, got.String)
 	}
 	if s.Background.Valid || s.ChatQuestionAt != "" || s.AgentState.String != "waiting" {
 		t.Fatalf("the id write keeps the state and clears the conversation's columns: %+v", s)
@@ -292,7 +292,7 @@ func TestSetTerminalTranscriptPath_WritesOnChangeOnly(t *testing.T) {
 // An id move (/clear, a switching resume) drops the old conversation's
 // transcript path on either agent kind; the switch's SessionStart stores
 // the new one.
-func TestSetTerminalClaudeSessionID_ClearsTheTranscriptPath(t *testing.T) {
+func TestSwitchTerminalAgentSessionID_ClearsTheTranscriptPath(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	for _, row := range []struct{ kind, uuid string }{{"codex", codexTestUUID}, {"claude", agentStateUUID}} {
@@ -300,12 +300,12 @@ func TestSetTerminalClaudeSessionID_ClearsTheTranscriptPath(t *testing.T) {
 		if _, err := d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = '/Users/example/old.jsonl' WHERE id = ?`, id); err != nil {
 			t.Fatal(err)
 		}
-		if written, err := d.SetTerminalClaudeSessionID(id, pid, codexOtherUUID); err != nil || !written {
+		if written, err := d.SwitchTerminalAgentSessionID(id, pid, codexOtherUUID); err != nil || !written {
 			t.Fatalf("%s: written=%v err=%v", row.kind, written, err)
 		}
 		var path sql.NullString
 		var sid string
-		if err := d.QueryRow(`SELECT agent_transcript_path, claude_session_id FROM terminal_sessions WHERE id = ?`, id).
+		if err := d.QueryRow(`SELECT agent_transcript_path, agent_session_id FROM terminal_sessions WHERE id = ?`, id).
 			Scan(&path, &sid); err != nil {
 			t.Fatal(err)
 		}

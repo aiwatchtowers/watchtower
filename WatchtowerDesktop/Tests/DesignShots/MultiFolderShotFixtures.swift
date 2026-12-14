@@ -107,7 +107,7 @@ private struct MockSessionRow: View {
             row: SessionSwitcherPresentation.Row(
                 session: TerminalSession(
                     id: Int64(abs(title.hashValue % 10_000)), projectID: 1, kind: .claude, title: title,
-                    titleSource: .auto, targetID: nil, folderPath: "/tmp/acme", claudeSessionID: "uuid",
+                    titleSource: .auto, targetID: nil, folderPath: "/tmp/acme", agentSessionID: "uuid",
                     createdAt: "2026-11-18T10:00:00Z", lastActiveAt: "2026-11-18T10:00:00Z"
                 ),
                 state: state, caption: SessionStatePresentation.caption(for: state), badge: nil, shortcut: nil,

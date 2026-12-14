@@ -5,12 +5,14 @@ package enum TerminalSessionQueryError: LocalizedError, Equatable {
     case emptyTitle
     case notFound(Int64)
     case missingSessionID
+    case unsupportedKind(String)
 
     package var errorDescription: String? {
         switch self {
         case .emptyTitle: "A session needs a name."
         case let .notFound(id): "Terminal session \(id) no longer exists."
         case .missingSessionID: "A Claude Code session needs a session id."
+        case let .unsupportedKind(raw): TerminalSession.Kind.unsupportedMessage(raw)
         }
     }
 }
@@ -44,7 +46,7 @@ package enum TerminalSessionQueries {
         /// The agent's own session id. Required (non-empty) when the app
         /// chooses it (`AgentSessionCaps.appSessionID`); nil for a shell, and
         /// for a new row of an agent that mints its own (Codex).
-        package var claudeSessionID: String?
+        package var agentSessionID: String?
         /// Set when Watchtower created the session's worktree (00114).
         package var worktreeBranch: String?
         package var worktreeBase: String?
@@ -61,7 +63,7 @@ package enum TerminalSessionQueries {
             title: String,
             targetID: Int64? = nil,
             folderPath: String,
-            claudeSessionID: String? = nil,
+            agentSessionID: String? = nil,
             worktreeBranch: String? = nil,
             worktreeBase: String? = nil,
             automationRunID: Int64? = nil,
@@ -72,7 +74,7 @@ package enum TerminalSessionQueries {
             self.title = title
             self.targetID = targetID
             self.folderPath = folderPath
-            self.claudeSessionID = claudeSessionID
+            self.agentSessionID = agentSessionID
             self.worktreeBranch = worktreeBranch
             self.worktreeBase = worktreeBase
             self.automationRunID = automationRunID
@@ -81,12 +83,17 @@ package enum TerminalSessionQueries {
     }
 
     /// Throws `missingSessionID` for a row of an agent whose id the app
-    /// chooses (`AgentSessionCaps.appSessionID`: Claude Code) without one
-    /// (the schema's CHECK would reject a NULL one; an empty one too, here).
+    /// chooses (`AgentSessionCaps.appSessionID`: Claude Code) without one,
+    /// NULL or empty, and `unsupportedKind` for a kind this build does not
+    /// know. Since 00232 the schema names no agent, so these two checks are
+    /// the Desktop writer's (Go's is `db.RegisterKindValidator`).
     /// A workbench row records its folder (00209): the given one, else the
     /// home folder; a standalone terminal none.
     package static func create(_ db: Database, _ new: NewSession) throws -> TerminalSession {
-        if new.kind.agent?.session.caps.appSessionID == true, new.claudeSessionID?.isEmpty ?? true {
+        if case let .unsupported(raw) = new.kind {
+            throw TerminalSessionQueryError.unsupportedKind(raw)
+        }
+        if new.kind.agent?.session.caps.appSessionID == true, new.agentSessionID?.isEmpty ?? true {
             throw TerminalSessionQueryError.missingSessionID
         }
         var folderID = new.workbenchFolderID
@@ -96,13 +103,13 @@ package enum TerminalSessionQueries {
         try db.execute(
             sql: """
                 INSERT INTO terminal_sessions
-                    (project_id, kind, title, target_id, folder_path, claude_session_id,
+                    (project_id, kind, title, target_id, folder_path, agent_session_id,
                      worktree_branch, worktree_base, automation_run_id, workbench_folder_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: [
                 new.projectID, new.kind.rawValue, new.title, new.targetID, new.folderPath,
-                new.claudeSessionID, new.worktreeBranch, new.worktreeBase, new.automationRunID, folderID
+                new.agentSessionID, new.worktreeBranch, new.worktreeBase, new.automationRunID, folderID
             ]
         )
         let id = db.lastInsertedRowID
@@ -391,7 +398,7 @@ package enum TerminalSessionQueries {
     }
 
     /// The per-conversation columns a conversation change clears, as Go's
-    /// `SetTerminalClaudeSessionID` and `SetTerminalAgentSessionID` clear
+    /// `SwitchTerminalAgentSessionID` and `SetTerminalAgentSessionID` clear
     /// them: the turn order, the background agent count, the agent turns and
     /// the chat question. The working directory (`agent_cwd`) stays. The
     /// background shell count (migration 00186, board #1712) goes too where
@@ -407,13 +414,13 @@ package enum TerminalSessionQueries {
 
     /// "Start fresh": a new Claude session id under the same named row. The
     /// old conversation's columns go with it, the same write as Go's
-    /// `SetTerminalClaudeSessionID` (the old transcript path included), so the
+    /// `SwitchTerminalAgentSessionID` (the old transcript path included), so the
     /// row never shows the previous conversation's counts until the next run
     /// mark overwrites them (board #552).
-    package static func replaceClaudeSessionID(_ db: Database, id: Int64, uuid: String) throws {
+    package static func replaceAgentSessionID(_ db: Database, id: Int64, uuid: String) throws {
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
+                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db))
                 WHERE id = ?
                 """,
@@ -425,14 +432,14 @@ package enum TerminalSessionQueries {
     /// "Start fresh" on a codex row: NULLs the stored session id and
     /// transcript path, so the next launch starts a new Codex session whose
     /// first SessionStart reports the new id, and clears the old
-    /// conversation's columns as `replaceClaudeSessionID` does (Go clears the
+    /// conversation's columns as `replaceAgentSessionID` does (Go clears the
     /// same ones when that first SessionStart stores the id). Any other kind is left
-    /// untouched (a claude row keeps its id: see `replaceClaudeSessionID`).
+    /// untouched (a claude row keeps its id: see `replaceAgentSessionID`).
     /// Throws `notFound` when the row is gone.
     package static func resetAgentSession(_ db: Database, id: Int64) throws {
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = NULL, agent_transcript_path = NULL,
+                UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db))
                 WHERE id = ? AND kind = 'codex'
                 """,

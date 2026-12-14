@@ -55,7 +55,7 @@ final class WorkbenchSessionStripTests: XCTestCase {
             let p = try TestDatabase.insertWorkbench(d, folder: dir)
             let claude = { (title: String) in
                 try TerminalSessionQueries.create(d, .init(projectID: p, kind: .claude, title: title, folderPath: dir,
-                                                           claudeSessionID: UUID().uuidString.lowercased()))
+                                                           agentSessionID: UUID().uuidString.lowercased()))
             }
             let first = try claude("one")
             let second = try claude("two")
@@ -509,7 +509,7 @@ final class WorkbenchSessionStripTests: XCTestCase {
             let kids = try ["kid", "gone"].map { title in
                 try TerminalSessionQueries.create(d, .init(projectID: s.project.id, kind: .claude, title: title,
                                                            folderPath: s.project.folderPath,
-                                                           claudeSessionID: UUID().uuidString.lowercased())).id
+                                                           agentSessionID: UUID().uuidString.lowercased())).id
             }
             for kid in kids {
                 try d.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, kid])
@@ -540,7 +540,7 @@ final class WorkbenchSessionStripTests: XCTestCase {
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: s.project.id, sessionID: parent, title: "Mine")
             let kid = try TerminalSessionQueries.create(d, .init(projectID: s.project.id, kind: .claude, title: "kid",
                                                                  folderPath: s.project.folderPath,
-                                                                 claudeSessionID: UUID().uuidString.lowercased())).id
+                                                                 agentSessionID: UUID().uuidString.lowercased())).id
             try d.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, kid])
             return (ask, kid)
         }
@@ -625,7 +625,7 @@ final class WorkbenchSessionStripTests: XCTestCase {
         let dir = folder.path
         let shell = try await pool.write { d in
             try TerminalSessionQueries.create(d, .init(projectID: project.id, kind: .shell, title: "zsh — acme",
-                                                       folderPath: dir, claudeSessionID: nil))
+                                                       folderPath: dir, agentSessionID: nil))
         }
         await vm.loadSessions(projectID: project.id)
         return shell

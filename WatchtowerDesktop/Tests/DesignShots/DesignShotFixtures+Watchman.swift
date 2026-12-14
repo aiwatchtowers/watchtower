@@ -418,7 +418,7 @@ enum WatchmanArmingShotFixture {
                 let id = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
                 let session = try TerminalSessionQueries.create(db, .init(
                     projectID: id, kind: .claude, title: Copy.stripSession, folderPath: "/tmp/acme-api",
-                    claudeSessionID: "00000000-0000-4000-8000-000000001826"))
+                    agentSessionID: "00000000-0000-4000-8000-000000001826"))
                 let project = try XCTUnwrap(try Workbench.fetchOne(db, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id]))
                 return (project, session)
             }

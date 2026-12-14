@@ -57,7 +57,7 @@ func (db *DB) SetAgentWatchIssue(seen CodexWatchRow, issue string, at time.Time,
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_watch_issue = ?, agent_watch_issue_at = ?
 		WHERE id = ? AND kind IN (?`+strings.Repeat(", ?", len(kinds)-1)+`) AND agent_state = 'working' AND finished_at IS NULL
 		  AND agent_failed_at IS NULL AND agent_watch_issue IS NOT ?
-		  AND claude_session_id IS ? AND agent_transcript_path IS ? AND agent_state_at IS ?`, args...)
+		  AND agent_session_id IS ? AND agent_transcript_path IS ? AND agent_state_at IS ?`, args...)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d watch issue: %w", id, err)
 	}
@@ -110,7 +110,7 @@ func (db *DB) GetCodexWatchRow(id int64) (CodexWatchRow, error) {
 		state, stateAt, sid, path, issue sql.NullString
 	)
 	err := db.QueryRow(`SELECT project_id, kind, agent_state, agent_state_at, finished_at IS NOT NULL,
-		agent_failed_at IS NOT NULL, claude_session_id, agent_transcript_path, agent_watch_issue,
+		agent_failed_at IS NOT NULL, agent_session_id, agent_transcript_path, agent_watch_issue,
 		COALESCE(`+approvalTurnExpr+`, '')
 		FROM terminal_sessions WHERE id = ?`, id).
 		Scan(&wb, &r.Kind, &state, &stateAt, &r.Finished, &r.Failed, &sid, &path, &issue, &r.ApprovalTurnID)

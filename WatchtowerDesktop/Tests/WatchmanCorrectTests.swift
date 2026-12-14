@@ -283,7 +283,7 @@ final class WatchmanCorrectTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, folder: "/tmp/acme")
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             var ids: [Int64] = []
             for (feedback, text) in [("corrected", "Global."), ("", "")] {
                 try db.execute(sql: """

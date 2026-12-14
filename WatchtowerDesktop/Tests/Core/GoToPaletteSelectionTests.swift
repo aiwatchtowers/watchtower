@@ -10,7 +10,7 @@ final class GoToPaletteSelectionTests: XCTestCase {
     private func session(_ id: Int64, _ workbench: Workbench) -> TerminalSession {
         TerminalSession(
             id: id, projectID: workbench.id, kind: .claude, title: "s\(id)", titleSource: .auto, targetID: nil,
-            folderPath: workbench.folderPath, claudeSessionID: "uuid",
+            folderPath: workbench.folderPath, agentSessionID: "uuid",
             createdAt: "2026-09-01T10:00:00Z", lastActiveAt: "2026-09-01T10:00:00Z"
         )
     }

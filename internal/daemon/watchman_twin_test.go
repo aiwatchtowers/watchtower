@@ -56,7 +56,7 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 		// An armed session's open ask that no writer queued.
 		wb, err := database.CreateWorkbench("acme", t.TempDir())
 		require.NoError(t, err)
-		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 			VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid')`, wb)
 		require.NoError(t, err)
 		session, _ := res.LastInsertId()
@@ -221,7 +221,7 @@ func TestLiveOnTarget(t *testing.T) {
 	leaf := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{Int64: target, Valid: true}, "task")
 	other := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "other")
 	session := func(on int64) int64 {
-		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 			VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, wb, on)
 		require.NoError(t, err)
 		id, _ := res.LastInsertId()

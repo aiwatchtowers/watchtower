@@ -215,7 +215,7 @@ final class SessionTargetBranchTests: XCTestCase {
             try db.write { db in
                 try TerminalSessionQueries.create(db, .init(
                     projectID: project, kind: .claude, title: "t", folderPath: "/repo",
-                    claudeSessionID: UUID().uuidString)).id
+                    agentSessionID: UUID().uuidString)).id
             }
         }
         let ctl = try add(projectID), idle = try add(projectID), foreign = try add(otherProject)
@@ -265,7 +265,7 @@ final class SessionTargetBranchTests: XCTestCase {
         let ctl = try db.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "t", folderPath: "/repo",
-                claudeSessionID: UUID().uuidString)).id
+                agentSessionID: UUID().uuidString)).id
         }
         let reused = "/repo/.claude/worktrees/reused", old = "/repo/.claude/worktrees/old"
         try db.write { db in

@@ -1242,7 +1242,7 @@ final class WatchmanArmingTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["met", "open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             try TestDatabase.armWatchman(db, viaTarget ? "target" : "session", viaTarget ? target : session)
             return (session, target)

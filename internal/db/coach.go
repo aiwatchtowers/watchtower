@@ -126,20 +126,22 @@ const coachCols = `id, fingerprint, kind, destination, COALESCE(workbench_id, 0)
 	before_text, after_text, evidence, sources, status, COALESCE(reverts_id, 0), created_at, decided_at,
 	baseline, baseline_n, verdict, verdict_value, verdict_at, origin, skill, conversation_id,
 	written_branch, COALESCE(measure_from, ''), pr_url, revert_pr_url,
-	signal, signal_arg, context_baseline, context_value`
+	signal, signal_arg, context_baseline, context_value, harness`
 
 func scanCoachProposal(row interface{ Scan(...any) error }) (CoachProposal, error) {
 	var p CoachProposal
 	var evidence, created, decided, verdictAt, measureFrom string
 	var baseline, verdictValue, contextBaseline, contextValue sql.NullFloat64
 	var conv sql.NullInt64
+	var harness sql.NullString
 	if err := row.Scan(&p.ID, &p.Fingerprint, &p.Kind, &p.Destination, &p.WorkbenchID, &p.PromptID, &p.Title,
 		&p.Why, &p.Metric, &p.BeforeText, &p.AfterText, &evidence, &p.Sources, &p.Status, &p.RevertsID,
 		&created, &decided, &baseline, &p.BaselineN, &p.Verdict, &verdictValue, &verdictAt,
 		&p.Origin, &p.Skill, &conv, &p.WrittenBranch, &measureFrom, &p.PRURL, &p.RevertPRURL,
-		&p.Signal, &p.SignalArg, &contextBaseline, &contextValue); err != nil {
+		&p.Signal, &p.SignalArg, &contextBaseline, &contextValue, &harness); err != nil {
 		return CoachProposal{}, fmt.Errorf("scanning coach proposal: %w", err)
 	}
+	p.Destination = CoachDestinationName(p.Destination, harness)
 	if err := json.Unmarshal([]byte(evidence), &p.Evidence); err != nil {
 		return CoachProposal{}, fmt.Errorf("decoding coach proposal evidence: %w", err)
 	}
@@ -194,12 +196,16 @@ func insertCoachProposal(x interface {
 	if origin == "" {
 		origin = "weekly"
 	}
-	res, err := x.Exec(`INSERT INTO coach_proposals (fingerprint, kind, destination, workbench_id, prompt_id,
+	dest, harness, err := encodeCoachDestination(p.Destination)
+	if err != nil {
+		return 0, fmt.Errorf("inserting coach proposal: %w", err)
+	}
+	res, err := x.Exec(`INSERT INTO coach_proposals (fingerprint, kind, destination, harness, workbench_id, prompt_id,
 		title, why, metric, before_text, after_text, evidence, sources, reverts_id, created_at,
 		origin, skill, conversation_id, signal, signal_arg)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(fingerprint) DO NOTHING`,
-		p.Fingerprint, p.Kind, p.Destination, workbench, p.PromptID, p.Title, p.Why, p.Metric,
+		p.Fingerprint, p.Kind, dest, harness, workbench, p.PromptID, p.Title, p.Why, p.Metric,
 		p.BeforeText, p.AfterText, string(evidence), p.Sources, reverts, coachStamp(now),
 		origin, p.Skill, conv, p.Signal, p.SignalArg)
 	if err != nil {
@@ -247,10 +253,14 @@ func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.T
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, fmt.Errorf("checking coach fingerprint: %w", err)
 	}
+	dest, harness, err := encodeCoachDestination(p.Destination)
+	if err != nil {
+		return 0, fmt.Errorf("inserting chat coach proposal: %w", err)
+	}
 	var open int64
-	err = tx.QueryRow(`SELECT id FROM coach_proposals WHERE status = 'open' AND destination = ?
+	err = tx.QueryRow(`SELECT id FROM coach_proposals WHERE status = 'open' AND destination = ? AND harness IS ?
 		AND COALESCE(workbench_id, 0) = ? AND prompt_id = ? AND skill = ? LIMIT 1`,
-		p.Destination, p.WorkbenchID, p.PromptID, p.Skill).Scan(&open)
+		dest, harness, p.WorkbenchID, p.PromptID, p.Skill).Scan(&open)
 	switch {
 	case err == nil:
 		return 0, fmt.Errorf("%w: #%d", ErrCoachTextBusy, open)
@@ -440,7 +450,7 @@ func (db *DB) SetCoachMeasureFrom(id int64, at time.Time) (bool, error) {
 // writes its measure_from.
 func (db *DB) ListRepoProposalsAwaitingCommit() ([]CoachProposal, error) {
 	return queryCoachProposals(db, `SELECT `+coachCols+` FROM coach_proposals
-		WHERE status = 'accepted' AND destination LIKE 'repo\_%' ESCAPE '\'
+		WHERE status = 'accepted' AND destination IN ('instructions_repo', 'skill_repo', 'repo_workflow')
 		AND pr_url = '' AND measure_from IS NULL AND verdict = '' ORDER BY id`)
 }
 

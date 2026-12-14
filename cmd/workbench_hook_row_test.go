@@ -23,7 +23,7 @@ func insertHookRow(t *testing.T, database *db.DB, pid int64, kind string) int64 
 	if kind == "claude" {
 		session = briefLaunchID
 	}
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 's', '/tmp/acme', ?)`, project, kind, session)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -53,7 +53,7 @@ func TestResolveCodexHookRow_CodexFromEnv(t *testing.T) {
 	assert.Equal(t, codex, row.ID)
 	assert.Equal(t, pid, row.WorkbenchID.Int64, "the row names the workbench")
 	assert.Equal(t, "codex", row.Kind)
-	assert.False(t, row.ClaudeSessionID.Valid, "no session id before the first SessionStart")
+	assert.False(t, row.AgentSessionID.Valid, "no session id before the first SessionStart")
 
 	row, ok, err = resolveCodexHookRow(database, rowEnv(codex), agentkind.Codex)
 	require.NoError(t, err)
@@ -186,7 +186,7 @@ func TestCodexHook_BriefIsTheRowsWorkbench(t *testing.T) {
 	assert.Contains(t, out, "watchtower-workbench", "the current vocabulary")
 	assert.Empty(t, errOut)
 	assert.NotEqual(t, before, rowSnapshot(t, database, codex), "the startup stores the session id")
-	assert.Equal(t, codexTUISession, storedClaudeSessionID(t, database, codex))
+	assert.Equal(t, codexTUISession, storedAgentSessionID(t, database, codex))
 }
 
 // Exactly one of --workbench N and --agent codex: a hook given both, or an

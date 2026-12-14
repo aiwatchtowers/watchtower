@@ -2,7 +2,7 @@
 // Plan 1b): each a capped projection of watchtower.db equal to the Swift
 // hub's slice of the same kind, encoded with wire.Marshal so the phone's Kit
 // decodes the same bytes. Never `SELECT *`: every column read is named, and
-// a raw column the phone must not see (folder_path, claude_session_id, the
+// a raw column the phone must not see (folder_path, agent_session_id, the
 // hook columns) is never put in a payload.
 package sources
 

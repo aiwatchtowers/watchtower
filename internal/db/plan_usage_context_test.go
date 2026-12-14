@@ -99,7 +99,7 @@ func TestPlanUsage_ContextCancellationRollsBackStartedPublication(t *testing.T) 
 			t.Cleanup(func() { _ = d.Close() })
 			// Use the real production tables, with a test-only SQLite trigger that
 			// cancels immediately after the status UPDATE has executed in the tx.
-			for _, migration := range []string{"00115_plan_usage.sql", "00176_codex_plan_usage.sql"} {
+			for _, migration := range []string{"00115_plan_usage.sql", "00176_codex_plan_usage.sql", "00234_plan_usage_by_provider.sql"} {
 				body, err := migrationsFS.ReadFile("migrations/" + migration)
 				require.NoError(t, err)
 				_, err = d.Exec(strings.Split(string(body), "-- +goose Down")[0])
@@ -112,11 +112,8 @@ func TestPlanUsage_ContextCancellationRollsBackStartedPublication(t *testing.T) 
 			require.NoError(t, err)
 			claudeBefore, err := d.GetPlanUsageStatus()
 			require.NoError(t, err)
-			table := "codex_plan_usage_status"
-			if provider == "claude" {
-				table = "plan_usage_status"
-			}
-			_, err = d.Exec("CREATE TRIGGER cancel_publication AFTER UPDATE ON " + table + " BEGIN SELECT cancel_plan_publication(); END;")
+			// Every provider's row lives in plan_usage_status (00234).
+			_, err = d.Exec("CREATE TRIGGER cancel_publication AFTER UPDATE ON plan_usage_status BEGIN SELECT cancel_plan_publication(); END;")
 			require.NoError(t, err)
 			later := now.Add(time.Minute)
 			switch provider {

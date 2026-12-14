@@ -26,7 +26,7 @@ const existingClaudeID = "00000000-0000-4000-8000-0000000000e1"
 // workbench folder.
 func (w *world) existingSession(tid int64) int64 {
 	w.t.Helper()
-	res, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, target_id, kind, title, folder_path, claude_session_id)
+	res, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, target_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'claude', 'T', ?, ?)`, w.wb, tid, w.folder, existingClaudeID)
 	require.NoError(w.t, err)
 	id, _ := res.LastInsertId()

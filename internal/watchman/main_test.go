@@ -7,6 +7,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gittest"
+	_ "watchtower/internal/harness/all" // the terminal_sessions kind validator (db.RegisterKindValidator)
 )
 
 // TestMain keeps git's background maintenance out of the test repositories

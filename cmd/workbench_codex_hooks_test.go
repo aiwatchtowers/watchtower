@@ -40,7 +40,7 @@ func codexRowIn(t *testing.T, database *db.DB, pid int64, sessionID string) int6
 	t.Helper()
 	row := insertHookRow(t, database, pid, "codex")
 	if sessionID != "" {
-		_, err := database.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`, sessionID, row)
+		_, err := database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, sessionID, row)
 		require.NoError(t, err)
 	}
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
@@ -108,7 +108,7 @@ func TestCodexSessionStart_StartupSetsNullID(t *testing.T) {
 	runCodexBriefHook(t, string(codexHookFixture(t, "session_start_startup")))
 
 	s := codexRow(t, database, row)
-	assert.Equal(t, codexTUISession, s.ClaudeSessionID.String)
+	assert.Equal(t, codexTUISession, s.AgentSessionID.String)
 	assert.Equal(t, codexTUIRollout, s.TranscriptPath.String, "the transcript path is stored")
 	assert.False(t, s.AgentState.Valid)
 	assert.False(t, s.AgentStateAt.IsZero(), "the run is marked")
@@ -136,7 +136,7 @@ func TestCodexSessionStart_ResumeMarksRun(t *testing.T) {
 		runCodexBriefHook(t, string(codexHookFixture(t, "session_start_resume")))
 
 		s := codexRow(t, database, row)
-		assert.Equal(t, codexTUISession, s.ClaudeSessionID.String)
+		assert.Equal(t, codexTUISession, s.AgentSessionID.String)
 		assert.False(t, s.AgentState.Valid, "the previous run's state goes")
 		assert.WithinDuration(t, time.Now(), s.AgentStateAt, time.Minute, "the run's mark")
 		assert.Equal(t, codexTUIRollout, s.TranscriptPath.String)
@@ -148,7 +148,7 @@ func TestCodexSessionStart_ResumeMarksRun(t *testing.T) {
 		runCodexBriefHook(t, string(codexHookFixture(t, "session_start_resume")))
 
 		s := codexRow(t, database, row)
-		assert.Equal(t, codexTUISession, s.ClaudeSessionID.String, "the resume moves the id")
+		assert.Equal(t, codexTUISession, s.AgentSessionID.String, "the resume moves the id")
 		assert.False(t, s.AgentState.Valid)
 		assert.WithinDuration(t, time.Now(), s.AgentStateAt, time.Minute, "and marks the run")
 		assert.Equal(t, codexTUIRollout, s.TranscriptPath.String)
@@ -170,7 +170,7 @@ func TestCodexSessionStart_ClearMovesIDAndClearsState(t *testing.T) {
 	runCodexBriefHook(t, string(codexHookFixture(t, "session_start_clear")))
 
 	s := codexRow(t, database, row)
-	assert.Equal(t, "01a10000-0000-7000-8000-000000000002", s.ClaudeSessionID.String)
+	assert.Equal(t, "01a10000-0000-7000-8000-000000000002", s.AgentSessionID.String)
 	assert.Contains(t, s.TranscriptPath.String, "000000000002.jsonl", "the new session's transcript")
 	assert.False(t, s.Background.Valid, "the old session's background count goes")
 	assert.Empty(t, s.ChatQuestionAt, "and its chat question")
@@ -199,7 +199,7 @@ func TestCodexSessionStart_UnknownSourceActsAsStartup(t *testing.T) {
 	for _, source := range []any{"something-new", "", nil} {
 		database, pid, row := codexRowFixture(t, "")
 		runCodexBriefHook(t, codexPayload(t, "session_start_startup", map[string]any{"source": source}))
-		assert.Equal(t, codexTUISession, codexRow(t, database, row).ClaudeSessionID.String, "%v sets a NULL id", source)
+		assert.Equal(t, codexTUISession, codexRow(t, database, row).AgentSessionID.String, "%v sets a NULL id", source)
 
 		other := codexRowIn(t, database, pid, briefClearedID)
 		before := rowSnapshot(t, database, other)
@@ -232,7 +232,7 @@ func TestCodexSessionStart_RelativeTranscriptPathNotStored(t *testing.T) {
 	runCodexBriefHook(t, codexPayload(t, "session_start_startup", map[string]any{"transcript_path": "sessions/x.jsonl"}))
 
 	s := codexRow(t, database, row)
-	assert.Equal(t, codexTUISession, s.ClaudeSessionID.String)
+	assert.Equal(t, codexTUISession, s.AgentSessionID.String)
 	assert.False(t, s.TranscriptPath.Valid)
 }
 
@@ -567,7 +567,7 @@ func TestSessionProbe_CodexFailureNeedsTheRowsOwnRollout(t *testing.T) {
 	assert.Equal(t, probeNotStale, runSessionProbe(t, pid, row)["outcome"])
 	assert.Equal(t, before, rowSnapshot(t, database, row))
 
-	_, err := database.Exec(`UPDATE terminal_sessions SET claude_session_id = NULL WHERE id = ?`, row)
+	_, err := database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, row)
 	require.NoError(t, err)
 	writeCodexRollout(t, home, codexTUISession, codexTurnLine(now, "task_complete", "other"))
 	before = rowSnapshot(t, database, row)

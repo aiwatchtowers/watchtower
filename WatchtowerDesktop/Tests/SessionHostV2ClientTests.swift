@@ -57,7 +57,7 @@ final class SessionHostV2ClientTests: XCTestCase {
             try d.execute(sql: "INSERT OR IGNORE INTO projects (id, name, folder_path) VALUES (1, 'acme', ?)", arguments: [folder.path])
             return try TerminalSessionQueries.create(d, .init(
                 projectID: 1, kind: kind, title: "s", folderPath: folder.path,
-                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
     }

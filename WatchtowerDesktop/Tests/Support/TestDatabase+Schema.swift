@@ -1360,37 +1360,6 @@ CREATE TABLE IF NOT EXISTS owner_presence (
     session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     seen_at    TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS "terminal_sessions" (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id        INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-    kind              TEXT NOT NULL CHECK(kind IN ('claude','codex','shell')),
-    title             TEXT NOT NULL,
-    title_source      TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
-    target_id         INTEGER REFERENCES targets(id) ON DELETE SET NULL,
-    folder_path       TEXT NOT NULL,
-    claude_session_id TEXT,
-    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    last_active_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    closed_at         TEXT,
-    agent_state       TEXT CHECK (agent_state IN ('working','waiting','approval')),
-    agent_state_at    TEXT,
-    finished_at       TEXT,
-    finish_summary    TEXT NOT NULL DEFAULT '',
-    agent_failed_at   TEXT,
-    agent_error       TEXT NOT NULL DEFAULT '',
-    agent_turn_end    INTEGER,
-    agent_tool_run    INTEGER NOT NULL DEFAULT 0,
-    agent_background  INTEGER CHECK (agent_background IS NULL OR agent_background >= 0),
-    agent_background_at TEXT,
-    chat_question     TEXT,
-    chat_question_at  TEXT,
-    agent_turns       TEXT,
-    agent_transcript_path TEXT, agent_cwd TEXT, agent_cwd_at TEXT, cleanup_result TEXT, cleanup_at TEXT, worktree_branch TEXT, worktree_base TEXT, automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, target_bound_at TEXT, agent_watch_issue TEXT
-    CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')), agent_watch_issue_at TEXT, start_notice TEXT, agent_background_shells INTEGER
-    CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), delete_requested_at TEXT, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
-    CHECK (title != '' AND folder_path != ''),
-    CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
-);
 CREATE TABLE IF NOT EXISTS terminal_session_worktrees (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     root       TEXT NOT NULL,
@@ -1448,25 +1417,6 @@ CREATE TABLE IF NOT EXISTS automation_outputs (
     read_at       TEXT,                                      -- Desktop-written
     dismissed_at  TEXT                                       -- Desktop-written
 , link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL);
-CREATE TABLE IF NOT EXISTS plan_usage_samples (
-    taken_at   TEXT NOT NULL,
-    limit_key  TEXT NOT NULL,
-    percent    REAL NOT NULL,
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (limit_key, taken_at)
-);
-CREATE TABLE IF NOT EXISTS plan_usage_status (
-    id             INTEGER PRIMARY KEY CHECK (id = 1),
-    state          TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason         TEXT NOT NULL DEFAULT '',
-    plan           TEXT NOT NULL DEFAULT '',
-    fetched_at     TEXT,
-    last_error     TEXT NOT NULL DEFAULT '',
-    last_error_at  TEXT,
-    limits_json    TEXT NOT NULL DEFAULT '[]',
-    breakdown_json TEXT NOT NULL DEFAULT '[]',
-    updated_at     TEXT NOT NULL
-, plot_json TEXT NOT NULL DEFAULT '{}', publication_proof TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS agent_log_files (
   path           TEXT PRIMARY KEY,
   agent          TEXT NOT NULL CHECK (agent IN ('claude')),
@@ -2317,32 +2267,6 @@ CREATE TABLE IF NOT EXISTS history_backfill_daily (
  digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
  PRIMARY KEY(account_id,chunk_from,chunk_to,day_from)
 );
-CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
-    id                     INTEGER PRIMARY KEY CHECK (id = 1),
-    state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason                 TEXT NOT NULL DEFAULT '',
-    plan                   TEXT NOT NULL DEFAULT '',
-    fetched_at             TEXT,
-    last_error             TEXT NOT NULL DEFAULT '',
-    last_error_at          TEXT,
-    limits_json            TEXT NOT NULL DEFAULT '[]',
-    breakdown_json         TEXT NOT NULL DEFAULT '[]',
-    updated_at             TEXT NOT NULL,
-    plot_json              TEXT NOT NULL DEFAULT '{}',
-    publication_proof      TEXT NOT NULL DEFAULT '',
-    scope                  TEXT NOT NULL DEFAULT '',
-    identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
-    ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
-    CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
-);
-CREATE TABLE IF NOT EXISTS codex_plan_usage_samples (
-    scope      TEXT NOT NULL CHECK (length(scope) = 64),
-    limit_key  TEXT NOT NULL,
-    taken_at   TEXT NOT NULL,
-    percent    REAL NOT NULL CHECK (percent >= 0 AND percent <= 100),
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (scope, limit_key, taken_at)
-);
 CREATE TABLE IF NOT EXISTS spec_review_questions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ask_id     INTEGER NOT NULL REFERENCES owner_asks(id) ON DELETE CASCADE,
@@ -2397,15 +2321,6 @@ CREATE TABLE IF NOT EXISTS skill_pack_overlays (
     text        TEXT NOT NULL,
     proposal_id INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL,
     created_at  TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS slack_live_status (
-  team_id TEXT NOT NULL,            -- '' = workspace not identified
-  provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
-  status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
-  error_class TEXT NOT NULL DEFAULT '',
-  connector_id TEXT NOT NULL DEFAULT '',
-  checked_at TEXT NOT NULL,
-  PRIMARY KEY (team_id, provider)
 );
 CREATE TABLE IF NOT EXISTS chat_turn_leases (
   conversation_id        INTEGER PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -2705,43 +2620,6 @@ CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
     line_id         INTEGER NULL,
     added_at        TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS "coach_proposals" (
-    id            INTEGER PRIMARY KEY,
-    fingerprint   TEXT NOT NULL UNIQUE,
-    kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
-                  'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
-                  'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
-    workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
-    prompt_id     TEXT NOT NULL DEFAULT '',
-    title         TEXT NOT NULL,
-    why           TEXT NOT NULL,
-    metric        TEXT NOT NULL CHECK (metric IN ('corrections','task_cost','owner_loop','review_findings')),
-    before_text   TEXT NOT NULL DEFAULT '', -- the whole destination text before
-    after_text    TEXT NOT NULL DEFAULT '', -- the whole destination text after
-    evidence      TEXT NOT NULL DEFAULT '[]', -- JSON [{kind,ref}]
-    sources       INTEGER NOT NULL,         -- distinct sources, recomputed in Go
-    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','declined','superseded','rolled_back')),
-    reverts_id    INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL, -- a cut of an earlier no-effect edit
-    created_at    TEXT NOT NULL,
-    decided_at    TEXT NOT NULL DEFAULT '',
-    baseline      REAL,
-    baseline_n    INTEGER NOT NULL DEFAULT 0,
-    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data','not_measured')),
-    verdict_value REAL,
-    verdict_at    TEXT NOT NULL DEFAULT '',
-    origin          TEXT NOT NULL DEFAULT 'weekly' CHECK (origin IN ('weekly','chat')),
-    skill           TEXT NOT NULL DEFAULT '',
-    conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE SET NULL,
-    written_branch  TEXT NOT NULL DEFAULT '',
-    measure_from    TEXT,
-    pr_url          TEXT NOT NULL DEFAULT '',
-    revert_pr_url   TEXT NOT NULL DEFAULT '',
-    signal           TEXT NOT NULL DEFAULT '', -- the per-signal measure the edit targets ('' = before v2)
-    signal_arg       TEXT NOT NULL DEFAULT '', -- the signal's argument (denied: a shell verb or tool name)
-    context_baseline REAL,                     -- the workbench-wide metric at Accept (NULL = before v2)
-    context_value    REAL                      -- the workbench-wide metric at the verdict
-);
 CREATE TABLE IF NOT EXISTS session_decisions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2882,6 +2760,126 @@ CREATE TABLE IF NOT EXISTS browser_audit (
 CREATE TABLE IF NOT EXISTS browser_sign_ins (
     ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS "terminal_sessions" (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id        INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+    kind              TEXT NOT NULL CHECK(kind <> ''),
+    title             TEXT NOT NULL,
+    title_source      TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
+    target_id         INTEGER REFERENCES targets(id) ON DELETE SET NULL,
+    folder_path       TEXT NOT NULL,
+    agent_session_id  TEXT,
+    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    last_active_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    closed_at         TEXT,
+    agent_state       TEXT CHECK (agent_state IN ('working','waiting','approval')),
+    agent_state_at    TEXT,
+    finished_at       TEXT,
+    finish_summary    TEXT NOT NULL DEFAULT '',
+    agent_failed_at   TEXT,
+    agent_error       TEXT NOT NULL DEFAULT '',
+    agent_turn_end    INTEGER,
+    agent_tool_run    INTEGER NOT NULL DEFAULT 0,
+    agent_background  INTEGER CHECK (agent_background IS NULL OR agent_background >= 0),
+    agent_background_at TEXT,
+    chat_question     TEXT,
+    chat_question_at  TEXT,
+    agent_turns       TEXT,
+    agent_transcript_path TEXT,
+    agent_cwd         TEXT,
+    agent_cwd_at      TEXT,
+    cleanup_result    TEXT,
+    cleanup_at        TEXT,
+    worktree_branch   TEXT,
+    worktree_base     TEXT,
+    automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
+    target_bound_at   TEXT,
+    agent_watch_issue TEXT CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')),
+    agent_watch_issue_at TEXT,
+    start_notice      TEXT,
+    agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0),
+    delete_requested_at TEXT,
+    workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+    parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
+    CHECK (title != '' AND folder_path != '')
+);
+CREATE TABLE IF NOT EXISTS "slack_live_status" (
+  team_id TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider <> ''),
+  status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
+  error_class TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  checked_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, provider)
+);
+CREATE TABLE IF NOT EXISTS "plan_usage_status" (
+    provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
+    state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
+    reason                 TEXT NOT NULL DEFAULT '',
+    plan                   TEXT NOT NULL DEFAULT '',
+    fetched_at             TEXT,
+    last_error             TEXT NOT NULL DEFAULT '',
+    last_error_at          TEXT,
+    limits_json            TEXT NOT NULL DEFAULT '[]',
+    breakdown_json         TEXT NOT NULL DEFAULT '[]',
+    updated_at             TEXT NOT NULL,
+    plot_json              TEXT NOT NULL DEFAULT '{}',
+    publication_proof      TEXT NOT NULL DEFAULT '',
+    scope                  TEXT NOT NULL DEFAULT '',
+    identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
+    ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
+    CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
+);
+CREATE TABLE IF NOT EXISTS "plan_usage_samples" (
+    provider   TEXT NOT NULL CHECK (provider <> ''),
+    scope      TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
+    limit_key  TEXT NOT NULL,
+    taken_at   TEXT NOT NULL,
+    percent    REAL NOT NULL,
+    resets_at  TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, scope, limit_key, taken_at),
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+    CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
+);
+CREATE TABLE IF NOT EXISTS "coach_proposals" (
+    id            INTEGER PRIMARY KEY,
+    fingerprint   TEXT NOT NULL UNIQUE,
+    kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
+    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow',
+                  'instructions_user','instructions_repo','skill_user','skill_repo','settings_allow','rules_allow')),
+    workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
+    prompt_id     TEXT NOT NULL DEFAULT '',
+    title         TEXT NOT NULL,
+    why           TEXT NOT NULL,
+    metric        TEXT NOT NULL CHECK (metric IN ('corrections','task_cost','owner_loop','review_findings')),
+    before_text   TEXT NOT NULL DEFAULT '', -- the whole destination text before
+    after_text    TEXT NOT NULL DEFAULT '', -- the whole destination text after
+    evidence      TEXT NOT NULL DEFAULT '[]', -- JSON [{kind,ref}]
+    sources       INTEGER NOT NULL,         -- distinct sources, recomputed in Go
+    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','declined','superseded','rolled_back')),
+    reverts_id    INTEGER REFERENCES coach_proposals(id) ON DELETE SET NULL, -- a cut of an earlier no-effect edit
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT NOT NULL DEFAULT '',
+    baseline      REAL,
+    baseline_n    INTEGER NOT NULL DEFAULT 0,
+    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data','not_measured')),
+    verdict_value REAL,
+    verdict_at    TEXT NOT NULL DEFAULT '',
+    origin          TEXT NOT NULL DEFAULT 'weekly' CHECK (origin IN ('weekly','chat')),
+    skill           TEXT NOT NULL DEFAULT '',
+    conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE SET NULL,
+    written_branch  TEXT NOT NULL DEFAULT '',
+    measure_from    TEXT,
+    pr_url          TEXT NOT NULL DEFAULT '',
+    revert_pr_url   TEXT NOT NULL DEFAULT '',
+    signal           TEXT NOT NULL DEFAULT '', -- the per-signal measure the edit targets ('' = before v2)
+    signal_arg       TEXT NOT NULL DEFAULT '', -- the signal's argument (denied: a shell verb or tool name)
+    context_baseline REAL,                     -- the workbench-wide metric at Accept (NULL = before v2)
+    context_value    REAL,                     -- the workbench-wide metric at the verdict
+    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- the harness of a harness-specific destination
+    CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -3132,8 +3130,6 @@ CREATE INDEX IF NOT EXISTS idx_project_comments_project ON project_comments(proj
 CREATE INDEX IF NOT EXISTS idx_project_comments_target  ON project_comments(target_id);
 CREATE INDEX IF NOT EXISTS idx_project_comments_parent  ON project_comments(parent_id);
 CREATE INDEX IF NOT EXISTS idx_terminal_session_targets_target ON terminal_session_targets(target_id);
-CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
-CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_kind ON automation_outputs(kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_automation ON automation_outputs(automation_id);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_run ON automation_outputs(run_id);
@@ -3248,7 +3244,6 @@ CREATE INDEX IF NOT EXISTS idx_watchman_precedents_wb ON watchman_precedents(wor
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_path ON workbench_folders(folder_path COLLATE NOCASE) WHERE removed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_name ON workbench_folders(workbench_id, name COLLATE NOCASE) WHERE removed_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_workbench_folders_bench ON workbench_folders(workbench_id, position);
-CREATE INDEX IF NOT EXISTS idx_terminal_sessions_parent ON terminal_sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_owner_asks_project ON owner_asks(project_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
@@ -3258,7 +3253,6 @@ CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
-CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
 CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
@@ -3269,6 +3263,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
+CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
+CREATE INDEX IF NOT EXISTS idx_terminal_sessions_parent ON terminal_sessions(parent_session_id);
+CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;
@@ -3298,18 +3296,6 @@ END;
 CREATE TRIGGER IF NOT EXISTS chat_conversations_fts_au AFTER UPDATE OF title ON chat_conversations BEGIN
     INSERT INTO chat_title_fts(chat_title_fts, rowid, title) VALUES ('delete', OLD.id, OLD.title);
     INSERT INTO chat_title_fts(rowid, title) VALUES (NEW.id, NEW.title);
-END;
-CREATE TRIGGER IF NOT EXISTS terminal_session_agent_sessions_ai AFTER INSERT ON terminal_sessions
-WHEN NEW.claude_session_id IS NOT NULL
-BEGIN
-    INSERT OR IGNORE INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
-    VALUES (NEW.id, NEW.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
-END;
-CREATE TRIGGER IF NOT EXISTS terminal_session_agent_sessions_au AFTER UPDATE OF claude_session_id ON terminal_sessions
-WHEN NEW.claude_session_id IS NOT NULL
-BEGIN
-    INSERT OR IGNORE INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
-    VALUES (NEW.id, NEW.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
 END;
 CREATE TRIGGER IF NOT EXISTS messages_kb_dirty AFTER UPDATE OF text, is_deleted ON messages
 WHEN OLD.text != NEW.text OR OLD.is_deleted != NEW.is_deleted
@@ -3669,15 +3655,6 @@ CREATE TRIGGER IF NOT EXISTS history_backfill_daily_reset AFTER DELETE ON histor
 BEGIN
  DELETE FROM history_backfill_daily WHERE OLD.source_kind='slack' AND account_id=OLD.account_id AND chunk_from >= OLD.floor_ts AND chunk_to <= OLD.upper_ts;
 END;
-CREATE TRIGGER IF NOT EXISTS agent_session_tombstones_bd BEFORE DELETE ON terminal_sessions
-BEGIN
-    INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
-    SELECT agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
-    FROM terminal_session_agent_sessions WHERE terminal_session_id = OLD.id;
-    INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
-    SELECT OLD.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
-    WHERE OLD.claude_session_id IS NOT NULL;
-END;
 CREATE TRIGGER IF NOT EXISTS watchman_precedents_ai AFTER INSERT ON watchman_precedents BEGIN
     INSERT INTO watchman_fts(rowid, situation, choice, owner_words) VALUES (NEW.id, NEW.situation, NEW.choice, NEW.owner_words);
 END;
@@ -3697,6 +3674,27 @@ BEGIN
     DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
     DELETE FROM chat_queued_drafts
     WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
+CREATE TRIGGER IF NOT EXISTS terminal_session_agent_sessions_ai AFTER INSERT ON terminal_sessions
+WHEN NEW.agent_session_id IS NOT NULL
+BEGIN
+    INSERT OR IGNORE INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
+    VALUES (NEW.id, NEW.agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS terminal_session_agent_sessions_au AFTER UPDATE OF agent_session_id ON terminal_sessions
+WHEN NEW.agent_session_id IS NOT NULL
+BEGIN
+    INSERT OR IGNORE INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
+    VALUES (NEW.id, NEW.agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS agent_session_tombstones_bd BEFORE DELETE ON terminal_sessions
+BEGIN
+    INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
+    SELECT agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
+    FROM terminal_session_agent_sessions WHERE terminal_session_id = OLD.id;
+    INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
+    SELECT OLD.agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
+    WHERE OLD.agent_session_id IS NOT NULL;
 END;
 """#
 }

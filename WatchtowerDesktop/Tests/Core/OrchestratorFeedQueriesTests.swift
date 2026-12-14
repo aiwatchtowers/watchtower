@@ -199,7 +199,7 @@ final class OrchestratorFeedQueriesTests: XCTestCase {
         let pool = try seeded([
             "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme-web', '/repo/acme-web')",
             """
-            INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, created_at, finished_at)
+            INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id, created_at, finished_at)
             VALUES (62, 1, 'claude', 'Build billing', '/repo/acme-web', 'cs-62', '2026-12-10T09:00:00Z', '2026-12-10T10:00:00Z')
             """,
             """

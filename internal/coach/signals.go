@@ -37,7 +37,9 @@ const (
 	KindHint       = "hint"
 )
 
-// Text destinations of CurrentText (the coach_proposals.destination values).
+// Text destinations of CurrentText: the names the coach's tools, prompt and
+// CLI use. coach_proposals stores each as its neutral pair (destination.go,
+// migration 00235).
 const (
 	DestSession       = "session"
 	DestProcedure     = "procedure"

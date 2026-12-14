@@ -260,7 +260,7 @@ func TestStatus_Fixture(t *testing.T) {
 	armed := addSession(t, d, on, "agent-armed")
 	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: armed, ArmedAt: learnT0.Add(3 * time.Hour), ArmedBy: "cli"}))
 	covered, err := d.CreateTerminalSession(context.Background(), db.NewTerminalSession{
-		WorkbenchID: on, Kind: "claude", Title: "s", FolderPath: t.TempDir(), ClaudeSessionID: "agent-covered", TargetID: 5,
+		WorkbenchID: on, Kind: "claude", Title: "s", FolderPath: t.TempDir(), AgentSessionID: "agent-covered", TargetID: 5,
 	})
 	require.NoError(t, err)
 

@@ -53,7 +53,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
     private func session(_ db: Database, workbench: Int64, target: Int64? = nil) throws -> Int64 {
         let id = try TerminalSessionQueries.create(db, .init(
             projectID: workbench, kind: .claude, title: "one", folderPath: "/tmp/acme",
-            claudeSessionID: UUID().uuidString.lowercased())).id
+            agentSessionID: UUID().uuidString.lowercased())).id
         try TestDatabase.setSessionTarget(db, session: id, target: target)
         return id
     }
@@ -390,7 +390,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         let stall = try queue.write { db -> Int64 in
             let wb = try TestDatabase.insertWorkbench(db, name: "acme-api")
             try db.execute(sql: """
-                INSERT INTO terminal_sessions (id, project_id, kind, claude_session_id, title, folder_path)
+                INSERT INTO terminal_sessions (id, project_id, kind, agent_session_id, title, folder_path)
                 VALUES (41, ?, 'claude', 'uuid-41', 'Ship task 3 of the billing plan', '/tmp/acme')
                 """, arguments: [wb])
             try item(db, workbench: wb, created: "2026-11-16T01:00:00Z")
@@ -447,7 +447,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         try queue.write { db in
             let wb = try TestDatabase.insertWorkbench(db, name: "acme-api")
             try db.execute(sql: """
-                INSERT INTO terminal_sessions (id, project_id, kind, claude_session_id, title, folder_path,
+                INSERT INTO terminal_sessions (id, project_id, kind, agent_session_id, title, folder_path,
                     delete_requested_at)
                 VALUES (41, ?, 'claude', 'uuid-41', 'Ship task 3 of the billing plan', '/tmp/acme',
                         '2026-11-16T02:00:00Z')

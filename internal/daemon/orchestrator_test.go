@@ -69,7 +69,7 @@ func orchestratorWorkbench(t *testing.T, database *db.DB) int64 {
 	t.Helper()
 	wb, err := database.CreateWorkbench("acme-web", t.TempDir())
 	require.NoError(t, err)
-	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at)
+	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'billing', '/repo/acme-web', 'cs-1', ?)`, wb, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
 	require.NoError(t, err)
 	return wb

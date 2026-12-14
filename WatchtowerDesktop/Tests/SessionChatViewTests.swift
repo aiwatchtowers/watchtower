@@ -12,7 +12,7 @@ import WatchtowerTestSupport
 final class SessionChatViewTests: XCTestCase {
     private func session(_ kind: TerminalSession.Kind = .codex) -> TerminalSession {
         TerminalSession(id: 1, projectID: 1, kind: kind, title: "", titleSource: .auto, targetID: nil,
-                        folderPath: "/tmp", claudeSessionID: nil, createdAt: "", lastActiveAt: "")
+                        folderPath: "/tmp", agentSessionID: nil, createdAt: "", lastActiveAt: "")
     }
 
     private func status(_ kind: SessionSwitcherPresentation.State.Kind, marked: Bool = false, at: String? = nil)
@@ -34,7 +34,7 @@ final class SessionChatViewTests: XCTestCase {
 
         XCTAssertEqual(location(nil), .inWorkchat, "a fresh session can start before its first poll or hook")
         XCTAssertEqual(location(marked, shown: true, draft: true), .inWorkchat, "SessionStart can arrive mid-word")
-        row.claudeSessionID = "known"
+        row.agentSessionID = "known"
         XCTAssertEqual(location(nil, shown: true, draft: true), .inWorkchat, "the session row can arrive first")
         XCTAssertEqual(location(working, shown: true, draft: true), .inWorkchat, "preserve a partially typed message")
         XCTAssertNil(location(working, shown: true), "Return or clearing the draft releases the terminal")

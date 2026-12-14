@@ -7,6 +7,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gittest"
+	_ "watchtower/internal/harness/all" // the coach destination codec (db.RegisterCoachDestinationCodec)
 )
 
 // TestMain installs the db schema template cache: every test opens a fresh

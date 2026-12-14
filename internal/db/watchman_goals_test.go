@@ -176,7 +176,7 @@ func TestWatchmanGoalSessionsTx(t *testing.T) {
 	_, err := d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, child)
 	require.NoError(t, err)
 	session := func(target int64, finished bool) int64 {
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, finished_at)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, finished_at)
 			VALUES (?, 'claude', 'work', '/tmp/acme', 'uuid', ?, CASE WHEN ? THEN '2026-12-10T09:00:00Z' END)`, wb, target, finished)
 		require.NoError(t, err)
 		id, err := res.LastInsertId()

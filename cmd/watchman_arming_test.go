@@ -44,7 +44,7 @@ func armSession(t *testing.T, wb int64, kind string, target any, finished bool) 
 	if kind == "claude" {
 		sid = "sid-" + filepath.Base(folder)
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, finished_at, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, finished_at, agent_session_id)
 		VALUES (?, ?, 'acme', ?, ?, ?, ?)`, wb, kind, target, folder, fin, sid)
 	require.NoError(t, err)
 	id, err = res.LastInsertId()

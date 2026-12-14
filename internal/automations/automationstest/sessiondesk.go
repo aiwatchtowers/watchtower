@@ -94,7 +94,7 @@ func (d *FakeSessionDesk) launch(p db.PendingSessionStep) error {
 	if err != nil {
 		return fmt.Errorf("workbench %d: %w", p.WorkbenchID, err)
 	}
-	res, err := d.DB.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, automation_run_id)
+	res, err := d.DB.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, automation_run_id)
 		VALUES (?, ?, ?, ?, 'fake-session', ?)`, p.WorkbenchID, args.Agent, args.Title, wb.FolderPath, p.RunID)
 	if err != nil {
 		return fmt.Errorf("inserting the session of step %d: %w", p.StepID, err)

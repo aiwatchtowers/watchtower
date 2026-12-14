@@ -104,7 +104,7 @@ struct WorkbenchSessionReportView: View {
     /// this workbench; none when the overview has no row for it.
     private func analyticsLine(_ session: TerminalSession) -> SessionReportAnalyticsLine? {
         let overview = vm.agentAnalytics?.overviews[project.id]?.value
-        guard let row = SessionReportAnalyticsLine.row(in: overview, claudeSessionID: session.claudeSessionID) else {
+        guard let row = SessionReportAnalyticsLine.row(in: overview, agentSessionID: session.agentSessionID) else {
             return nil
         }
         return SessionReportAnalyticsLine(row: row) { vm.showSessionAnalytics(row.uuid, projectID: project.id) }
@@ -119,9 +119,9 @@ struct SessionReportAnalyticsLine: View {
 
     /// The overview's row for the terminal session's current `claude`
     /// conversation; an older-format row has no time to show.
-    static func row(in overview: AgentReportOverview?, claudeSessionID: String?) -> AgentSessionRow? {
-        guard let overview, let claudeSessionID, !claudeSessionID.isEmpty else { return nil }
-        return overview.sessions.first { $0.uuid == claudeSessionID && !$0.oldFormat }
+    static func row(in overview: AgentReportOverview?, agentSessionID: String?) -> AgentSessionRow? {
+        guard let overview, let agentSessionID, !agentSessionID.isEmpty else { return nil }
+        return overview.sessions.first { $0.uuid == agentSessionID && !$0.oldFormat }
     }
 
     var body: some View {

@@ -1,0 +1,1053 @@
+{
+  "get_agent_instructions": {
+    "list": [
+      {
+        "destination": "claude_md_user",
+        "path": "~/.claude/CLAUDE.md",
+        "exists": true,
+        "text": "Alpha line.\nBeta.\nBeta.\n",
+        "budget_runes": 424
+      },
+      {
+        "destination": "codex_agents_md_user",
+        "path": "~/.codex/AGENTS.md",
+        "exists": false,
+        "text": "",
+        "budget_runes": 400
+      },
+      {
+        "destination": "claude_settings_allow",
+        "path": "~/.claude/settings.json",
+        "exists": false,
+        "text": "",
+        "budget_runes": 0
+      },
+      {
+        "destination": "codex_rules_allow",
+        "path": "~/.codex/rules/default.rules",
+        "exists": true,
+        "text": "",
+        "budget_runes": 0
+      },
+      {
+        "destination": "repo_claude_md",
+        "path": "CLAUDE.md",
+        "exists": false,
+        "text": "",
+        "budget_runes": 2000,
+        "git": "not_git"
+      },
+      {
+        "destination": "repo_agents_md",
+        "path": "AGENTS.md",
+        "exists": false,
+        "text": "",
+        "budget_runes": 2000,
+        "git": "not_git"
+      },
+      {
+        "destination": "repo_workflow",
+        "path": ".watchtower/workflow.md",
+        "exists": false,
+        "text": "",
+        "budget_runes": 2000,
+        "git": "not_git"
+      }
+    ]
+  },
+  "list_all": {
+    "list": [
+      {
+        "id": 16,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "repo_workflow",
+        "title": "t repo_workflow",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 15,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "repo_codex_skill",
+        "skill": "s14",
+        "title": "t repo_codex_skill",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 14,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "repo_claude_skill",
+        "skill": "s13",
+        "title": "t repo_claude_skill",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 13,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "repo_agents_md",
+        "title": "t repo_agents_md",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 12,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "repo_claude_md",
+        "title": "t repo_claude_md",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 11,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "codex_rules_allow",
+        "title": "t codex_rules_allow",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 10,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "codex_agents_md_user",
+        "title": "t codex_agents_md_user",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 9,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "pack_overlay",
+        "skill": "s8",
+        "title": "t pack_overlay",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 8,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "codex_skill_user",
+        "skill": "s7",
+        "title": "t codex_skill_user",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 7,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "claude_skill_user",
+        "skill": "s6",
+        "title": "t claude_skill_user",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 6,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "claude_md_user",
+        "title": "t claude_md_user",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 5,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "claude_settings_allow",
+        "title": "t claude_settings_allow",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 4,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "prompt_addition",
+        "prompt_id": "digest.channel",
+        "title": "t prompt_addition",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 3,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "chat",
+        "title": "t chat",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 2,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "procedure",
+        "title": "t procedure",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 1,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "session",
+        "title": "t session",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      }
+    ]
+  },
+  "list_by_destination": {
+    "chat": {
+      "list": [
+        {
+          "id": 3,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "chat",
+          "title": "t chat",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "claude_md_user": {
+      "list": [
+        {
+          "id": 6,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "claude_md_user",
+          "title": "t claude_md_user",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "claude_settings_allow": {
+      "list": [
+        {
+          "id": 5,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "claude_settings_allow",
+          "title": "t claude_settings_allow",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "claude_skill_user": {
+      "list": [
+        {
+          "id": 7,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "claude_skill_user",
+          "skill": "s6",
+          "title": "t claude_skill_user",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "codex_agents_md_user": {
+      "list": [
+        {
+          "id": 10,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "codex_agents_md_user",
+          "title": "t codex_agents_md_user",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "codex_rules_allow": {
+      "list": [
+        {
+          "id": 11,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "codex_rules_allow",
+          "title": "t codex_rules_allow",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "codex_skill_user": {
+      "list": [
+        {
+          "id": 8,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "codex_skill_user",
+          "skill": "s7",
+          "title": "t codex_skill_user",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "pack_overlay": {
+      "list": [
+        {
+          "id": 9,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "pack_overlay",
+          "skill": "s8",
+          "title": "t pack_overlay",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "procedure": {
+      "list": [
+        {
+          "id": 2,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "procedure",
+          "title": "t procedure",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "prompt_addition": {
+      "list": [
+        {
+          "id": 4,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "prompt_addition",
+          "prompt_id": "digest.channel",
+          "title": "t prompt_addition",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "repo_agents_md": {
+      "list": [
+        {
+          "id": 13,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "repo_agents_md",
+          "title": "t repo_agents_md",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "repo_claude_md": {
+      "list": [
+        {
+          "id": 12,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "repo_claude_md",
+          "title": "t repo_claude_md",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "repo_claude_skill": {
+      "list": [
+        {
+          "id": 14,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "repo_claude_skill",
+          "skill": "s13",
+          "title": "t repo_claude_skill",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "repo_codex_skill": {
+      "list": [
+        {
+          "id": 15,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "repo_codex_skill",
+          "skill": "s14",
+          "title": "t repo_codex_skill",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "repo_workflow": {
+      "list": [
+        {
+          "id": 16,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "repo_workflow",
+          "title": "t repo_workflow",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    },
+    "session": {
+      "list": [
+        {
+          "id": 1,
+          "status": "open",
+          "origin": "weekly",
+          "destination": "session",
+          "title": "t session",
+          "why": "w",
+          "metric": "corrections",
+          "verdict": "",
+          "signal": "",
+          "signal_arg": "",
+          "signal_label": "",
+          "context_baseline": null,
+          "context_value": null
+        }
+      ]
+    }
+  },
+  "list_one": {
+    "list": [
+      {
+        "id": 5,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "claude_settings_allow",
+        "title": "t claude_settings_allow",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null,
+        "before_text": "b",
+        "after_text": "a"
+      }
+    ]
+  },
+  "list_skills": {
+    "list": [
+      {
+        "agent": "claude",
+        "scope": "home",
+        "name": "a",
+        "path": "~/.claude/skills/a/SKILL.md",
+        "destination": "claude_skill_user"
+      },
+      {
+        "agent": "claude",
+        "scope": "home",
+        "name": "crlf",
+        "path": "~/.claude/skills/crlf/SKILL.md",
+        "destination": "claude_skill_user"
+      },
+      {
+        "agent": "watchtower",
+        "scope": "pack",
+        "name": "watchtower-flow",
+        "path": "",
+        "destination": "pack_overlay"
+      },
+      {
+        "agent": "watchtower",
+        "scope": "pack",
+        "name": "watchtower-task-context",
+        "path": "",
+        "destination": "pack_overlay"
+      },
+      {
+        "agent": "watchtower",
+        "scope": "pack",
+        "name": "watchtower-who-to-ask",
+        "path": "",
+        "destination": "pack_overlay"
+      },
+      {
+        "agent": "watchtower",
+        "scope": "pack",
+        "name": "watchtower-why-decision",
+        "path": "",
+        "destination": "pack_overlay"
+      },
+      {
+        "agent": "watchtower",
+        "scope": "pack",
+        "name": "watchtower-workbench",
+        "path": "",
+        "destination": "pack_overlay"
+      }
+    ]
+  },
+  "proposed": {
+    "list": [
+      {
+        "id": 17,
+        "status": "open",
+        "origin": "chat",
+        "destination": "claude_skill_user",
+        "skill": "a",
+        "title": "Check the board first",
+        "why": "The owner asked twice.",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "none",
+        "signal_arg": "",
+        "signal_label": "not counted",
+        "context_baseline": null,
+        "context_value": null
+      },
+      {
+        "id": 7,
+        "status": "open",
+        "origin": "weekly",
+        "destination": "claude_skill_user",
+        "skill": "s6",
+        "title": "t claude_skill_user",
+        "why": "w",
+        "metric": "corrections",
+        "verdict": "",
+        "signal": "",
+        "signal_arg": "",
+        "signal_label": "",
+        "context_baseline": null,
+        "context_value": null
+      }
+    ]
+  },
+  "tools": [
+    {
+      "description": "Read the agent analytics report of one workbench (agents report JSON): totals, time, subagents, models, commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. days 0 = the whole retention, at most 90; agent claude or codex narrows it to one agent. sections picks the sections to return (all when omitted); limit cuts every list section to that many rows (default 50, at most 200; the rest is counted in \u003csection\u003e_more). A result too big for one read is refused with each section's size: ask again for fewer sections.",
+      "name": "get_agent_report",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "workbench_id": {
+            "type": "integer",
+            "description": "the workbench; omit for this workbench"
+          },
+          "days": {
+            "type": "integer",
+            "description": "the period in days back from now; 0 = the whole retention, at most 90"
+          },
+          "agent": {
+            "type": "string",
+            "description": "claude or codex; omit for both agents"
+          },
+          "sections": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "the report sections to return, e.g. [\"time\",\"skills\"]; omit for all"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "rows kept in every list section; default 50, at most 200"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "List one workbench's agent sessions in a period with their cost, time and PRs (the sessions section of get_agent_report, newest first), limit rows (default 50, at most 200; the rest counted in sessions_more). Open one with get_agent_session.",
+      "name": "list_agent_sessions",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "workbench_id": {
+            "type": "integer",
+            "description": "the workbench; omit for this workbench"
+          },
+          "days": {
+            "type": "integer",
+            "description": "the period in days back from now; 0 = the whole retention, at most 90"
+          },
+          "agent": {
+            "type": "string",
+            "description": "claude or codex; omit for both agents"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "sessions to return, newest first; default 50, at most 200"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "Read one agent session's report: session, time split, subagents, hints, lanes (each agent's timeline as totals per category and tool class) and commands. sections and limit work as in get_agent_report.",
+      "name": "get_agent_session",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "workbench_id": {
+            "type": "integer",
+            "description": "the workbench; omit for this workbench"
+          },
+          "session": {
+            "type": "string",
+            "description": "the session's uuid from list_agent_sessions, or its id from list_sessions"
+          },
+          "sections": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "the sections to return, e.g. [\"time\",\"lanes\"]; omit for all"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "rows kept in every list section; default 50, at most 200"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "Read what Watchtower spent on AI in a period (usage llm JSON): sections and per-purpose rows.",
+      "name": "get_llm_usage",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "period": {
+            "type": "string",
+            "description": "today, 7d or 30d"
+          }
+        },
+        "required": [
+          "period"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "List Watchtower's prompts: id, description, whether owner additions reach it, version, additions and the spend of its purpose over the last 30 days. Open one with get_prompt.",
+      "name": "list_prompts",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "Read one Watchtower prompt: its template without the additions, its additions and its version history.",
+      "name": "get_prompt",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string",
+            "description": "the prompt's id, from list_prompts"
+          }
+        },
+        "required": [
+          "prompt_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "List the owner's skills: global Claude Code skills (~/.claude/skills), global Codex skills (~/.agents/skills and the Codex home's skills), Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills and .agents/skills. destination is what propose_tuning_edit takes for that skill; a row without one cannot be proposed (its note says why). Open one with get_skill.",
+      "name": "list_skills",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "workbench_id": {
+            "type": "integer",
+            "description": "the workbench whose folder is read; omit for this workbench"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "Read one skill's text and the most runes an edit may leave in it. agent claude, codex or watchtower (a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench (the workbench folder's copy).",
+      "name": "get_skill",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "claude, codex or watchtower"
+          },
+          "name": {
+            "type": "string",
+            "description": "the skill's folder name, from list_skills"
+          },
+          "scope": {
+            "type": "string",
+            "description": "home (default) or workbench; a pack skill takes none"
+          },
+          "workbench_id": {
+            "type": "integer",
+            "description": "with scope workbench: the workbench; omit for this workbench"
+          }
+        },
+        "required": [
+          "agent",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md and .watchtower/workflow.md with their git state (clean, changed or not_git).",
+      "name": "get_agent_instructions",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "workbench_id": {
+            "type": "integer",
+            "description": "the workbench whose folder is read; omit for this workbench"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "List the coach's proposals — open, accepted, declined, rolled back — newest first, without their texts, so you never propose an edit that is already open, accepted or declined. Narrow with destination and skill; limit defaults to 50 (at most 100). Pass id for one proposal with its before and after texts. Each row carries the 14-day measure: metric, baseline, verdict (works, no_effect, too_little_data, not_measured (the coach cannot count that edit), or empty while measuring), verdict_value, decided_at, measure_from (a repo_* edit is measured from the owner's commit; empty = not committed yet) and reverts_id (a cut of that proposal). In Analytics → Accepted edits the dot is grey for a rolled_back proposal whatever its verdict; otherwise green for verdict works, grey for no_effect, a hollow ring for not_measured, and yellow for the rest: still measuring, waiting for the owner's commit, or too_little_data. Each row also names the signal the edit is judged on: signal, signal_arg, signal_label (empty on a row filed before coach v2), and the context_baseline and context_value of its context metric.",
+      "name": "list_coach_proposals",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "one proposal, with its before and after texts"
+          },
+          "destination": {
+            "type": "string",
+            "description": "only proposals for this destination"
+          },
+          "skill": {
+            "type": "string",
+            "description": "only proposals for this skill"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "most rows to return; default 50, at most 100"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "description": "Propose one edit of the owner's LLM setup — a prompt addition, a skill, an instruction file, an allow rule, a pack overlay or a workbench repository file. It files a proposal card the owner accepts or declines; nothing changes until then. find must match whole lines exactly once; replace swaps them, after inserts lines after them (or appends when find is empty). Read the destination's text and list_coach_proposals first; a refusal says what to fix.",
+      "name": "propose_tuning_edit",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"
+          },
+          "workbench_id": {
+            "type": "integer",
+            "description": "the workbench of a per-workbench destination; a repo_* destination defaults to this workbench"
+          },
+          "prompt_id": {
+            "type": "string",
+            "description": "the prompt of a prompt_addition, from list_prompts"
+          },
+          "skill": {
+            "type": "string",
+            "description": "the skill of a skill or pack_overlay destination, from list_skills"
+          },
+          "kind": {
+            "type": "string",
+            "description": "add, cut or replace"
+          },
+          "find": {
+            "type": "string",
+            "description": "whole lines of the current text, matching exactly once; empty = append"
+          },
+          "replace": {
+            "type": "string",
+            "description": "the text that takes find's place (or is appended when find is empty)"
+          },
+          "after": {
+            "type": "string",
+            "description": "lines to insert after find (or append when find is empty); use replace or after, not both"
+          },
+          "title": {
+            "type": "string",
+            "description": "one line naming the change, shown on the card"
+          },
+          "why": {
+            "type": "string",
+            "description": "why the owner's setup needs it, shown on the card"
+          },
+          "metric": {
+            "type": "string",
+            "description": "the workbench-wide metric shown next to the signal as context: corrections, task_cost, owner_loop or review_findings"
+          },
+          "signal": {
+            "type": "string",
+            "description": "the counter the edit should lower; a hint's Signal names it; none only when no counter can move with the edit",
+            "enum": [
+              "repeat_runs",
+              "fail_streaks",
+              "serial_subagents",
+              "owner_wait",
+              "compactions",
+              "repeat_reads",
+              "denied",
+              "interrupts",
+              "spec_findings",
+              "none"
+            ]
+          },
+          "signal_arg": {
+            "type": "string",
+            "description": "denied only: the shell verb or tool name whose denials the edit should lower (for example git); empty for every other signal"
+          },
+          "refs": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "evidence you cite: session refs s\u003cid\u003e, ask:\u003cid\u003e, round:\u003cid\u003e, hint:\u003cid\u003e@wb\u003cid\u003e; this terminal session is cited already"
+          }
+        },
+        "required": [
+          "destination",
+          "kind",
+          "title",
+          "why",
+          "metric",
+          "signal"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

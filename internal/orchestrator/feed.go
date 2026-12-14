@@ -444,7 +444,7 @@ func feedMerges(ctx context.Context, d *db.DB, wb int64) ([]Entry, error) {
 }
 
 func feedCoach(ctx context.Context, d *db.DB, wb int64) ([]Entry, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id, title, why, kind, destination, created_at FROM coach_proposals
+	rows, err := d.QueryContext(ctx, `SELECT id, title, why, kind, destination, harness, created_at FROM coach_proposals
 		WHERE workbench_id = ? AND status = 'open'`, wb)
 	if err != nil {
 		return nil, fmt.Errorf("listing coach proposals of workbench %d: %w", wb, err)
@@ -454,9 +454,11 @@ func feedCoach(ctx context.Context, d *db.DB, wb int64) ([]Entry, error) {
 	for rows.Next() {
 		var c CoachEntry
 		var created string
-		if err := rows.Scan(&c.ProposalID, &c.Title, &c.Why, &c.Kind, &c.Destination, &created); err != nil {
+		var harness sql.NullString
+		if err := rows.Scan(&c.ProposalID, &c.Title, &c.Why, &c.Kind, &c.Destination, &harness, &created); err != nil {
 			return nil, fmt.Errorf("reading a coach proposal of workbench %d: %w", wb, err)
 		}
+		c.Destination = db.CoachDestinationName(c.Destination, harness)
 		at, err := parseStamp(created)
 		if err != nil {
 			return nil, err

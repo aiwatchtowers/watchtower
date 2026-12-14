@@ -34,7 +34,7 @@ func sessionCLIStep(t *testing.T, c *autoCLI) (runID, stepID, sessionID int64) {
 	stepID, err = c.d.AppendAutomationRunStep(db.AutomationRunStep{RunID: runID, Kind: "session", Name: "claude",
 		ArgsJSON: `{"prompt":"x","agent":"claude","title":"t"}`, Status: "waiting", StartedAt: time.Now()})
 	require.NoError(t, err)
-	res, err := c.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, automation_run_id)
+	res, err := c.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, automation_run_id)
 		VALUES (?, 'claude', 't', ?, 'uuid', ?)`, wb, folder, runID)
 	require.NoError(t, err)
 	sessionID, err = res.LastInsertId()

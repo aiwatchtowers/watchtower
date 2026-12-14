@@ -487,7 +487,7 @@ enum CleanupShotFixtures {
             let session = try pool.write { db in
                 try TerminalSessionQueries.create(db, .init(
                     projectID: projectID, kind: .claude, title: title,
-                    folderPath: "/tmp/acme-app", claudeSessionID: UUID().uuidString.lowercased()
+                    folderPath: "/tmp/acme-app", agentSessionID: UUID().uuidString.lowercased()
                 ))
             }
             final class Flag { var done = false }

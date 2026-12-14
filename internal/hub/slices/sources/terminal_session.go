@@ -96,7 +96,7 @@ func (o ShownOver) holds(run time.Time, live bool, reportedAt *string) bool {
 // plus the newest 50 by last_active_at per workbench. Shell sessions are not
 // published. The state fields are the Mac's presentation of the state
 // sessionstate.Resolve gives (SessionStatePresentation); the caption carries
-// no age, so a record does not change every minute. claude_session_id,
+// no age, so a record does not change every minute. agent_session_id,
 // folder_path and the raw hook columns are never published. Wire shape: the
 // Kit mirror WatchtowerKit.TerminalSessionState. A session in the Desktop's
 // Undo batch is left out (before the window, as the Swift slice), and a

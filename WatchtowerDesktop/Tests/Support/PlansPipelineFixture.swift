@@ -27,10 +27,10 @@ package struct PlansPipelineFixture {
         let limits = try text(row, "limits_json")
         let plot = try text(row, "plot_json_raw")
         try db.execute(sql: """
-            INSERT INTO codex_plan_usage_status
-              (id,state,reason,plan,fetched_at,updated_at,last_error,limits_json,breakdown_json,
+            INSERT INTO plan_usage_status
+              (provider,state,reason,plan,fetched_at,updated_at,last_error,limits_json,breakdown_json,
                plot_json,scope,identity_known,ordinary_usage_allowed,publication_proof)
-            VALUES (1,?,?,?,?,?,?,?,'[]',?,?,?,?,?)
+            VALUES ('codex',?,?,?,?,?,?,?,'[]',?,?,?,?,?)
             """, arguments: [
                 try text(row, "state"),
                 try text(row, "reason"),
@@ -48,7 +48,7 @@ package struct PlansPipelineFixture {
         for sample in samples {
             guard let percent = sample["percent"] as? Double else { throw FixtureError.invalidBundle }
             try db.execute(sql: """
-                INSERT INTO codex_plan_usage_samples (scope,limit_key,taken_at,percent,resets_at) VALUES (?,?,?,?,?)
+                INSERT INTO plan_usage_samples (provider,scope,limit_key,taken_at,percent,resets_at) VALUES ('codex',?,?,?,?,?)
                 """, arguments: [
                     try text(sample, "scope"),
                     try text(sample, "limit_key"),

@@ -77,7 +77,7 @@ final class WorkbenchesViewModelPanelSectionsTests: XCTestCase {
         return try await pool.write {
             try TerminalSessionQueries.create($0, .init(
                 projectID: projectID, kind: .claude, title: title, folderPath: folderPath,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }

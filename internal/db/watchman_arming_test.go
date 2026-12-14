@@ -15,7 +15,7 @@ func wmSession(t *testing.T, d *DB, id, projectID int64, kind string, target any
 	if finished {
 		fin = "2026-11-01T10:00:00.000Z"
 	}
-	_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, finished_at, claude_session_id)
+	_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, finished_at, agent_session_id)
 		VALUES (?, ?, ?, 'acme', ?, '/tmp/acme-s', ?, ?)`, id, projectID, kind, target, fin, csid)
 	require.NoError(t, err)
 }

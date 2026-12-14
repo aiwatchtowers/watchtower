@@ -33,7 +33,7 @@ func newAsksFixture(t *testing.T) asksFixture {
 	require.NoError(t, err)
 	f.other, err = f.database.CreateWorkbench("other", t.TempDir())
 	require.NoError(t, err)
-	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'Fix the parser', '/tmp/acme', ?)`, f.acme, briefLaunchID)
 	require.NoError(t, err)
 	f.session, err = res.LastInsertId()
@@ -234,6 +234,51 @@ func TestAsksJSONRefusesAnOlderSchema(t *testing.T) {
 	assert.Equal(t, false, got["ok"])
 	assert.Contains(t, got["error"], "00107")
 	has, err := database.HasColumns("owner_asks", "level")
+	require.NoError(t, err)
+	assert.False(t, has, "the verb migrated the database")
+}
+
+// A database from before 00160 passes the 00107 check yet lacks
+// spec_reviews.loop, which the list filters on: it answers ok: false naming
+// the migration, never a raw SQL error, and is not migrated.
+func TestAsksJSONRefusesAPre00160Database(t *testing.T) {
+	database := writeActionsConfig(t)
+	for _, q := range []string{
+		`DROP TABLE spec_reviews`,
+		`CREATE TABLE spec_reviews (id INTEGER PRIMARY KEY, ask_id INTEGER NOT NULL)`,
+	} {
+		_, err := database.Exec(q)
+		require.NoError(t, err, q)
+	}
+
+	got := runAsksJSON(t)
+
+	assert.Equal(t, false, got["ok"])
+	assert.Contains(t, got["error"], "00160")
+	assert.Contains(t, got["error"], "open the Watchtower app to upgrade it")
+	has, err := database.HasColumns("spec_reviews", "loop")
+	require.NoError(t, err)
+	assert.False(t, has, "the verb migrated the database")
+}
+
+// A database from before 00232 (the session id still claude_session_id) is
+// listed as usual: the verb never migrates and reads only the title of an
+// ask's session, which every accepted schema has.
+func TestAsksJSONReadsAPre00232Database(t *testing.T) {
+	f := newAsksFixture(t)
+	for _, q := range []string{
+		`ALTER TABLE terminal_sessions DROP COLUMN claude_session_id`,
+		`ALTER TABLE terminal_sessions RENAME COLUMN agent_session_id TO claude_session_id`,
+	} {
+		_, err := f.database.Exec(q)
+		require.NoError(t, err, q)
+	}
+
+	byID := asksByID(t, runAsksJSON(t))
+
+	require.Contains(t, byID, f.quick)
+	assert.Equal(t, "Fix the parser", byID[f.quick]["session_title"])
+	has, err := f.database.HasColumns("terminal_sessions", "agent_session_id")
 	require.NoError(t, err)
 	assert.False(t, has, "the verb migrated the database")
 }

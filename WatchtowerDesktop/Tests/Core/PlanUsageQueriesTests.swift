@@ -8,16 +8,16 @@ final class PlanUsageQueriesTests: XCTestCase {
         let db = try TestDatabase.create()
         try db.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, reason, plan, fetched_at, last_error, limits_json, breakdown_json, updated_at)
-                VALUES (1, 'ok', '', 'max', '2026-10-15T08:00:00.123456789Z', '',
+                INSERT INTO plan_usage_status (provider, state, reason, plan, fetched_at, last_error, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', 'ok', '', 'max', '2026-10-15T08:00:00.123456789Z', '',
                  '[{"key":"session","label":"5-hour","group":"session","percent":4,
                     "resets_at":"2026-10-15T10:59:59Z","severity":"normal",
                     "projection":{"state":"will_hit","hit_at":"2026-10-15T09:30:00.987654321Z","rate_per_hour":12.5}}]',
                  '[{"key":"chat","label":"Chats","percent":10}]', '2026-10-15T08:00:00Z')
                 """)
             try db.execute(sql: """
-                INSERT INTO plan_usage_samples VALUES
-                ('2026-10-15T08:00:00Z','session',4,'2026-10-15T10:59:59Z'), ('2026-10-15T07:00:00Z','session',2,'')
+                INSERT INTO plan_usage_samples (provider, taken_at, limit_key, percent, resets_at) VALUES
+                ('claude','2026-10-15T08:00:00Z','session',4,'2026-10-15T10:59:59Z'), ('claude','2026-10-15T07:00:00Z','session',2,'')
                 """)
         }
         let s = try db.read { try PlanUsageQueries.status($0) }
@@ -41,8 +41,8 @@ final class PlanUsageQueriesTests: XCTestCase {
         let db = try TestDatabase.create()
         try db.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, reason, plan, fetched_at, last_error, limits_json, breakdown_json, updated_at)
-                VALUES (1, 'error', 'parse', 'max', NULL, 'x', '{"not":"a list"}', '[{"key":1}]', '2026-10-15T08:00:00Z')
+                INSERT INTO plan_usage_status (provider, state, reason, plan, fetched_at, last_error, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', 'error', 'parse', 'max', NULL, 'x', '{"not":"a list"}', '[{"key":1}]', '2026-10-15T08:00:00Z')
                 """)
         }
         XCTAssertThrowsError(try db.read { try PlanUsageQueries.status($0) })

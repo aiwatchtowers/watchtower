@@ -136,12 +136,12 @@ package enum OrchestratorFeedQueries {
         let newest = try String.fetchOne(db, sql: """
             SELECT at FROM (
                 SELECT created_at AS at FROM terminal_sessions
-                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND delete_requested_at IS NULL
+                    WHERE project_id = :wb AND kind IN \(AgentKind.sqlKinds) AND delete_requested_at IS NULL
                 UNION ALL SELECT finished_at FROM terminal_sessions
-                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND finished_at IS NOT NULL
+                    WHERE project_id = :wb AND kind IN \(AgentKind.sqlKinds) AND finished_at IS NOT NULL
                         AND delete_requested_at IS NULL
                 UNION ALL SELECT agent_failed_at FROM terminal_sessions
-                    WHERE project_id = :wb AND kind IN ('claude', 'codex') AND agent_failed_at IS NOT NULL
+                    WHERE project_id = :wb AND kind IN \(AgentKind.sqlKinds) AND agent_failed_at IS NOT NULL
                         AND delete_requested_at IS NULL
                 UNION ALL SELECT created_at FROM owner_asks WHERE project_id = :wb
                 UNION ALL SELECT answered_at FROM owner_asks WHERE project_id = :wb AND answered_at != ''
@@ -358,7 +358,7 @@ package enum OrchestratorFeedQueries {
 
     private static func coach(_ db: Database, workbenchID wb: Int64) throws -> [Keyed] {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT id, title, why, kind, destination, created_at FROM coach_proposals
+            SELECT id, title, why, kind, destination, harness, created_at FROM coach_proposals
             WHERE workbench_id = ? AND status = 'open'
             """, arguments: [wb])
         return try rows.map { row in
@@ -366,7 +366,9 @@ package enum OrchestratorFeedQueries {
             let created: String = row["created_at"]
             guard let at = FeedStamp.parse(created) else { throw FeedError.badStamp(created) }
             let coach = OrchestratorCoachEntry(proposalID: id, title: row["title"], why: row["why"],
-                                               kind: row["kind"], destination: row["destination"])
+                                               kind: row["kind"],
+                                               destination: CoachProposal.destinationName(
+                                                   row["destination"], harness: row["harness"]))
             return Keyed(id: "coach-\(id)", kind: .coach, at: at, row: id) { $0.coach = coach }
         }
     }

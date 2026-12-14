@@ -25,7 +25,7 @@ final class GoToRankingTests: XCTestCase {
         nextID += 1
         return TerminalSession(
             id: nextID, projectID: project, kind: .claude, title: title, titleSource: .auto, targetID: target,
-            folderPath: "/tmp/\(project)", claudeSessionID: "uuid", createdAt: iso(secondsAgo), lastActiveAt: iso(secondsAgo)
+            folderPath: "/tmp/\(project)", agentSessionID: "uuid", createdAt: iso(secondsAgo), lastActiveAt: iso(secondsAgo)
         )
     }
 

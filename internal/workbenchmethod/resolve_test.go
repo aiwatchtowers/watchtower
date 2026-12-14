@@ -180,7 +180,7 @@ func TestResolveSession_ReadsTheSessionsFolder(t *testing.T) {
 	require.NoError(t, err)
 	writeWorkflow(t, main, "---\npreset: watchtower-flow\n---\n")
 	writeWorkflow(t, worktree, "---\npreset: none\n---\n")
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 's', ?, 'sid-1')`, id, worktree)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 's', ?, 'sid-1')`, id, worktree)
 	require.NoError(t, err)
 	row, err := res.LastInsertId()
 	require.NoError(t, err)

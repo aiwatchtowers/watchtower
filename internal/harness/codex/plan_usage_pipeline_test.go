@@ -66,7 +66,7 @@ func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
 		{snapshot.Scope, weekly.Key, now.Add(time.Minute).Format(time.RFC3339), 90, weekly.ResetsAt.Format(time.RFC3339)},
 		{snapshot.Scope, weekly.Key, start.Add(10 * time.Minute).Format(time.RFC3339), 99, weekly.ResetsAt.Add(61 * time.Second).Format(time.RFC3339)},
 	} {
-		_, err := database.Exec(`INSERT INTO codex_plan_usage_samples (scope, limit_key, taken_at, percent, resets_at) VALUES (?, ?, ?, ?, ?)`,
+		_, err := database.Exec(`INSERT INTO plan_usage_samples (provider, scope, limit_key, taken_at, percent, resets_at) VALUES ('codex', ?, ?, ?, ?, ?)`,
 			sample.Scope, sample.Key, sample.TakenAt, sample.Percent, sample.ResetsAt)
 		require.NoError(t, err)
 	}
@@ -88,7 +88,7 @@ func TestCodexPipeline_RawRPCToSharedDesktopFixture(t *testing.T) {
 	}, nil)
 	assert.Equal(t, 0, planusage.ExitCode(envelope, 0))
 	var samples []pipelineSample
-	rows, err := database.Query(`SELECT scope, limit_key, taken_at, percent, resets_at FROM codex_plan_usage_samples ORDER BY scope, limit_key, taken_at`)
+	rows, err := database.Query(`SELECT scope, limit_key, taken_at, percent, resets_at FROM plan_usage_samples WHERE provider = 'codex' ORDER BY scope, limit_key, taken_at`)
 	require.NoError(t, err)
 	defer rows.Close()
 	for rows.Next() {

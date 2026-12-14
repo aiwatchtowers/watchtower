@@ -126,7 +126,7 @@ final class AgentKindRegistryTests: XCTestCase {
     func testTheRowSaysNotSupportedAndOffersNoStart() {
         let session = TerminalSession(
             id: 7, projectID: 1, kind: .unsupported("gemini"), title: "Newer", titleSource: .auto, targetID: nil,
-            folderPath: "/tmp/acme", claudeSessionID: nil,
+            folderPath: "/tmp/acme", agentSessionID: nil,
             createdAt: "2026-11-08T10:00:00Z", lastActiveAt: "2026-11-08T10:00:00Z"
         )
         let row = SessionSwitcherPresentation.rows([session], liveIDs: [], statuses: [:], now: Date())[0]

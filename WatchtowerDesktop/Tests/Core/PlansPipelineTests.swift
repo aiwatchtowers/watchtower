@@ -36,12 +36,12 @@ final class PlansPipelineTests: XCTestCase {
         let fixture = try queue.write { try PlansPipelineFixture.load($0) }
         let safe = try XCTUnwrap(fixture.status.limits.first { $0.projection.state == "safe" })
         try queue.write { db in
-            let raw = try XCTUnwrap(String.fetchOne(db, sql: "SELECT plot_json FROM codex_plan_usage_status"))
+            let raw = try XCTUnwrap(String.fetchOne(db, sql: "SELECT plot_json FROM plan_usage_status WHERE provider = 'codex'"))
             var plot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
             var lines = try XCTUnwrap(plot["limits"] as? [String: [String: Any]])
             var candidate = try XCTUnwrap(lines[safe.key])
             let reset = fixture.now.addingTimeInterval(7200)
-            let rawLimits = try XCTUnwrap(String.fetchOne(db, sql: "SELECT limits_json FROM codex_plan_usage_status"))
+            let rawLimits = try XCTUnwrap(String.fetchOne(db, sql: "SELECT limits_json FROM plan_usage_status WHERE provider = 'codex'"))
             var limits = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(rawLimits.utf8)) as? [[String: Any]])
             let index = try XCTUnwrap(limits.firstIndex { $0["key"] as? String == safe.key })
             limits[index]["percent"] = 40
@@ -54,14 +54,14 @@ final class PlansPipelineTests: XCTestCase {
             candidate["end_at"] = PlanUsageDates.format(reset)
             candidate["end_percent"] = 61
             let encodedLimits = try JSONSerialization.data(withJSONObject: limits, options: [.sortedKeys])
-            try db.execute(sql: "UPDATE codex_plan_usage_status SET limits_json = ?",
+            try db.execute(sql: "UPDATE plan_usage_status SET limits_json = ? WHERE provider = 'codex'",
                            arguments: [try XCTUnwrap(String(data: encodedLimits, encoding: .utf8))])
-            try db.execute(sql: "UPDATE codex_plan_usage_samples SET resets_at = ? WHERE limit_key = ?",
+            try db.execute(sql: "UPDATE plan_usage_samples SET resets_at = ? WHERE provider = 'codex' AND limit_key = ?",
                            arguments: [PlanUsageDates.format(reset), safe.key])
             lines[safe.key] = candidate
             plot["limits"] = lines
             let changed = try JSONSerialization.data(withJSONObject: plot, options: [.sortedKeys])
-            try db.execute(sql: "UPDATE codex_plan_usage_status SET plot_json = ?",
+            try db.execute(sql: "UPDATE plan_usage_status SET plot_json = ? WHERE provider = 'codex'",
                            arguments: [try XCTUnwrap(String(data: changed, encoding: .utf8))])
         }
         let changed = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0, provider: .codex) })
@@ -75,19 +75,19 @@ final class PlansPipelineTests: XCTestCase {
         let queue = try TestDatabase.create()
         let fixture = try queue.write { try PlansPipelineFixture.load($0) }
         let safe = try XCTUnwrap(fixture.status.limits.first { $0.projection.state == "safe" })
-        let originalScope = try XCTUnwrap(queue.read { try String.fetchOne($0, sql: "SELECT scope FROM codex_plan_usage_status") })
+        let originalScope = try XCTUnwrap(queue.read { try String.fetchOne($0, sql: "SELECT scope FROM plan_usage_status WHERE provider = 'codex'") })
         XCTAssertEqual(fixture.status.publicationIntegrity, .verified)
-        try queue.write { try $0.execute(sql: "UPDATE codex_plan_usage_status SET publication_proof = ''") }
+        try queue.write { try $0.execute(sql: "UPDATE plan_usage_status SET publication_proof = '' WHERE provider = 'codex'") }
         let missing = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0, provider: .codex) })
         XCTAssertEqual(missing.publicationIntegrity, .unverified)
         XCTAssertEqual(try missing.forecast(for: safe, now: fixture.now).unavailableReason, "invalid_projection")
         XCTAssertEqual(try missing.forecast(for: safe, now: fixture.now, enabled: false).unavailableReason, "disabled")
         XCTAssertEqual(try missing.forecast(for: safe, now: fixture.now.addingTimeInterval(901)).unavailableReason, "stale")
-        try queue.write { try $0.execute(sql: "UPDATE codex_plan_usage_status SET identity_known = 0, scope = ''") }
+        try queue.write { try $0.execute(sql: "UPDATE plan_usage_status SET identity_known = 0, scope = '' WHERE provider = 'codex'") }
         let unknown = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0, provider: .codex) })
         XCTAssertEqual(try unknown.forecast(for: safe, now: fixture.now).unavailableReason, "identity_unknown")
         try queue.write { db in
-            try db.execute(sql: "UPDATE codex_plan_usage_status SET identity_known = 1, scope = ?, plot_json = '{}'",
+            try db.execute(sql: "UPDATE plan_usage_status SET identity_known = 1, scope = ?, plot_json = '{}' WHERE provider = 'codex'",
                            arguments: [originalScope])
         }
         let legacy = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0, provider: .codex) })

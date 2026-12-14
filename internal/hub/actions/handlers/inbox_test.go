@@ -509,7 +509,7 @@ func newWatchmanCards(t *testing.T) *watchmanCards {
 	w.exec(`INSERT INTO projects (id, name, folder_path) VALUES (71, 'acme', '/tmp/acme')`)
 	for _, base := range []int{70, 80} {
 		w.exec(`INSERT INTO targets (id, text, level, period_start, period_end, project_id) VALUES (?, 'Ship', 'day', '2026-12-10', '2026-12-10', 71)`, base+2)
-		w.exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id, target_id)
+		w.exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id, target_id)
 			VALUES (?, 71, 'claude', 'New session', '/tmp/acme', ?, ?)`, base+3, fmt.Sprintf("uuid-%d", base), base+2)
 		w.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-10T09:00:00Z', 'cli')`, base+3)
 		w.exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (?, 'c', ?, ?, 1, 1)`,

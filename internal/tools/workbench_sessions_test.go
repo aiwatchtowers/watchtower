@@ -289,7 +289,7 @@ func TestListSessionsShowsOnlyLiveOnesOfTheBench(t *testing.T) {
 	starting := seedTerminalSession(t, fx.d, fx.a)
 	stopped := childOf(t, fx.d, fx.a, 0)
 	shell := childOf(t, fx.d, fx.a, 0)
-	_, err = fx.d.Exec(`UPDATE terminal_sessions SET kind = 'shell', claude_session_id = NULL WHERE id = ?`, shell)
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET kind = 'shell', agent_session_id = NULL WHERE id = ?`, shell)
 	require.NoError(t, err)
 	deleting := childOf(t, fx.d, fx.a, 0)
 	_, err = fx.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-18T00:00:00Z' WHERE id = ?`, deleting)

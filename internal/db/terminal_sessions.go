@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -45,23 +46,23 @@ const agentStateAtGlob = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:
 // Desktop owns every other column but the agent state, which only the
 // workbench hooks write.
 type TerminalSession struct {
-	ID              int64
-	WorkbenchID     sql.NullInt64
-	Kind            string
-	Title           string
-	TitleSource     string
-	FolderPath      string
-	ClaudeSessionID sql.NullString // the agent's own session id (Claude Code or Codex); NULL on a codex row until its first SessionStart
-	TranscriptPath  sql.NullString // agent_transcript_path; GetTerminalSession leaves it unread (sessionagent.LoadSession, TerminalTranscriptPath)
-	WorktreeBranch  sql.NullString // worktree_branch: the wt/<slug> branch of the worktree Watchtower created for this row; NULL = none
-	AgentState      sql.NullString
-	AgentStateAt    time.Time     // zero when never reported
-	AgentFailure    *AgentFailure // nil when the stored state is no StopFailure
-	Finished        bool          // finished_at is set (finish_session)
-	TurnEnd         sql.NullInt64 // agent_turn_end: the transcript's size at the run's last Stop hook
-	ToolRun         bool          // agent_tool_run: a main-thread PostToolUse wrote the stored state
-	Background      sql.NullInt64 // agent_background: in-flight background subagents; NULL = none / unknown
-	BackgroundAt    time.Time     // agent_background_at; zero when NULL or unreadable
+	ID             int64
+	WorkbenchID    sql.NullInt64
+	Kind           string
+	Title          string
+	TitleSource    string
+	FolderPath     string
+	AgentSessionID sql.NullString // the agent's own session id (Claude Code or Codex); NULL on a codex row until its first SessionStart
+	TranscriptPath sql.NullString // agent_transcript_path; GetTerminalSession leaves it unread (sessionagent.LoadSession, TerminalTranscriptPath)
+	WorktreeBranch sql.NullString // worktree_branch: the wt/<slug> branch of the worktree Watchtower created for this row; NULL = none
+	AgentState     sql.NullString
+	AgentStateAt   time.Time     // zero when never reported
+	AgentFailure   *AgentFailure // nil when the stored state is no StopFailure
+	Finished       bool          // finished_at is set (finish_session)
+	TurnEnd        sql.NullInt64 // agent_turn_end: the transcript's size at the run's last Stop hook
+	ToolRun        bool          // agent_tool_run: a main-thread PostToolUse wrote the stored state
+	Background     sql.NullInt64 // agent_background: in-flight background subagents; NULL = none / unknown
+	BackgroundAt   time.Time     // agent_background_at; zero when NULL or unreadable
 	// BackgroundShells is agent_background_shells: in-flight background
 	// shells the Stop counted beside Background (board #1712); NULL = none /
 	// unknown.
@@ -126,13 +127,13 @@ func (db *DB) GetTerminalSession(id int64) (*TerminalSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = db.QueryRow(`SELECT id, project_id, kind, title, title_source, folder_path, claude_session_id,
+	err = db.QueryRow(`SELECT id, project_id, kind, title, title_source, folder_path, agent_session_id,
 		agent_state, agent_state_at, agent_failed_at, agent_error, finished_at IS NOT NULL,
 		agent_turn_end, agent_tool_run, agent_background, agent_background_at, worktree_branch,
 		CASE WHEN chat_question IS NULL THEN '' ELSE COALESCE(chat_question_at, '') END,
 		automation_run_id, `+links+`
 		FROM terminal_sessions WHERE id = ?`, id).
-		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.FolderPath, &s.ClaudeSessionID,
+		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.FolderPath, &s.AgentSessionID,
 			&s.AgentState, &stateAt, &failedAt, &agentError, &s.Finished, &s.TurnEnd, &s.ToolRun,
 			&s.Background, &backgroundAt, &s.WorktreeBranch, &s.ChatQuestionAt, &s.AutomationRunID,
 			&s.WorkbenchFolderID, &s.ParentSessionID)
@@ -356,11 +357,11 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 	return n > 0, nil
 }
 
-// SetTerminalClaudeSessionID points workbench workbenchID's agent row id at the
+// SwitchTerminalAgentSessionID points workbench workbenchID's agent row id at the
 // conversation (Claude Code or Codex) it now runs — the SessionStart hook
 // after /clear or a resume that switched conversations, so the Desktop's next relaunch
 // resumes it. The same column write as the Desktop's
-// `TerminalSessionQueries.replaceClaudeSessionID`; false when the row is not
+// `TerminalSessionQueries.replaceAgentSessionID`; false when the row is not
 // that project's agent row or already holds sessionID. The new conversation
 // has its own transcript, so the turn order measured in the old one goes,
 // and so do the background agent count (agent_background and
@@ -369,13 +370,13 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // path (agent_transcript_path; the switch's SessionStart stores the new one).
 // The working directory (agent_cwd, agent_cwd_at) stays: the same process
 // switched conversations, it did not move.
-func (db *DB) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string) (bool, error) {
-	res, err := db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
+func (db *DB) SwitchTerminalAgentSessionID(id, workbenchID int64, sessionID string) (bool, error) {
+	res, err := db.Exec(`UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULL,
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
 		agent_turns = NULL
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id IS NOT ?`,
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id IS NOT ?`,
 		sessionID, id, workbenchID, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d claude session id: %w", id, err)
@@ -390,21 +391,21 @@ func (db *DB) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string
 // SetTerminalAgentSessionID stores the session id a codex row's first
 // SessionStart reported (Codex mints its own id, spec 2026-10-12 §5): it
 // writes only over a NULL id on workbench workbenchID's codex row id, never
-// moves an id once set (that is SetTerminalClaudeSessionID's switch path),
+// moves an id once set (that is SwitchTerminalAgentSessionID's switch path),
 // and never touches a claude row. transcriptPath goes to
-// agent_transcript_path ("" stores NULL). Like SetTerminalClaudeSessionID it
+// agent_transcript_path ("" stores NULL). Like SwitchTerminalAgentSessionID it
 // clears the turn order, the background agent count, the agent turns and
 // the chat question. false when a guard held it back or sessionID is "".
 func (db *DB) SetTerminalAgentSessionID(id, workbenchID int64, sessionID, transcriptPath string) (bool, error) {
 	if sessionID == "" {
 		return false, nil
 	}
-	res, err := db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULLIF(?, ''),
+	res, err := db.Exec(`UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULLIF(?, ''),
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
 		agent_turns = NULL
-		WHERE id = ? AND project_id = ? AND kind = 'codex' AND claude_session_id IS NULL`,
+		WHERE id = ? AND project_id = ? AND kind = 'codex' AND agent_session_id IS NULL`,
 		sessionID, transcriptPath, id, workbenchID)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent session id: %w", id, err)
@@ -426,7 +427,7 @@ func (db *DB) SetTerminalTranscriptPath(id, workbenchID int64, sessionID, path s
 		return false, nil
 	}
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_transcript_path = ?
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_transcript_path IS NOT ?`,
 		path, id, workbenchID, sessionID, path)
 	if err != nil {
@@ -468,7 +469,7 @@ func (db *DB) MarkTerminalAgentRun(id, workbenchID int64, sessionID string, at t
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
 		agent_turns = json_object('since', ?), agent_cwd = ?, agent_cwd_at = ?
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`')`,
 		stamp, stamp, cwdValue, cwdAt, id, workbenchID, sessionID, stamp)
 	if err != nil {
@@ -502,7 +503,7 @@ func (db *DB) ClearTerminalAgentState(id, workbenchID int64, sessionID string) (
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
 		agent_turns = NULL, agent_cwd = NULL, agent_cwd_at = NULL
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND (agent_state IS NOT NULL OR agent_state_at IS NOT NULL OR agent_turn_end IS NOT NULL OR agent_tool_run != 0
 		       OR chat_question IS NOT NULL OR agent_turns IS NOT NULL OR agent_cwd IS NOT NULL OR agent_cwd_at IS NOT NULL)`,
 		id, workbenchID, sessionID)
@@ -696,7 +697,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		                   THEN NULL ELSE finished_at END,
 		agent_cwd = CASE WHEN `+cwdNewerClause+` THEN ? ELSE agent_cwd END,
 		agent_cwd_at = CASE WHEN `+cwdNewerClause+` THEN ? ELSE agent_cwd_at END
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND (agent_state IS NOT ? OR (? = 1 AND (agent_failed_at IS NULL OR agent_error IS NOT ?))
 		       OR (? = 'working' AND ? = 1 AND finished_at IS NOT NULL)
 		       OR (? = 'waiting' AND CASE WHEN ? = 1 AND agent_background_shells > 0 THEN agent_background IS NOT 0
@@ -749,7 +750,7 @@ func countOf(n sql.NullInt64) int64 {
 func (db *DB) RestampCodexPromptTurn(id, workbenchID int64, sessionID string, at time.Time) (bool, error) {
 	stamp := AgentStateStamp(at)
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_state_at = ?
-		WHERE id = ? AND project_id = ? AND kind = ? AND claude_session_id = ? AND agent_state = 'working'
+		WHERE id = ? AND project_id = ? AND kind = ? AND agent_session_id = ? AND agent_state = 'working'
 		  AND finished_at IS NULL
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`')`,
 		stamp, id, workbenchID, string(agentkind.Codex), sessionID, stamp)
@@ -786,7 +787,7 @@ func (db *DB) SetTerminalAgentCwd(id, workbenchID int64, sessionID, cwd string, 
 	}
 	stamp := AgentStateStamp(at)
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ?
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_cwd IS NOT ? AND `+cwdNewerClause,
 		cwd, stamp, id, workbenchID, sessionID, cwd, cwd, stamp, stamp)
 	if err != nil {
@@ -824,7 +825,7 @@ func (db *DB) LowerTerminalBackground(id, workbenchID int64, sessionID string, a
 		agent_background = CASE WHEN ? IS NULL THEN agent_background ELSE MIN(agent_background, ?) END,
 		agent_background_shells = CASE WHEN ? IS NULL OR agent_background_shells IS NULL THEN agent_background_shells
 		                               ELSE MIN(agent_background_shells, ?) END
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_state = 'waiting' AND (agent_background > 0 OR agent_background_shells > 0)
 		  AND (agent_background_at IS NULL OR agent_background_at < ? OR agent_background_at NOT GLOB '`+agentStateAtGlob+`')`,
 		stamp, lower, lower, lowerShells, lowerShells, id, workbenchID, sessionID, stamp)
@@ -850,7 +851,7 @@ func (db *DB) RaiseTerminalBackground(id, workbenchID int64, sessionID string, a
 	stamp := at.UTC().Format(agentStateAtLayout)
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_background_at = ?,
 		agent_background = MAX(agent_background, ?)
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_state = 'waiting' AND agent_background IS NOT NULL
 		  AND (agent_background_at IS NULL OR agent_background_at < ? OR agent_background_at NOT GLOB '`+agentStateAtGlob+`')`,
 		stamp, count, id, workbenchID, sessionID, stamp)
@@ -875,7 +876,7 @@ func (db *DB) RaiseTerminalBackground(id, workbenchID int64, sessionID string, a
 func (db *DB) EndTerminalBackground(id, workbenchID int64, sessionID, seenAt string) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_background = NULL, agent_background_at = NULL,
 		agent_background_shells = NULL
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_state = 'waiting' AND agent_background IS NOT NULL AND agent_background_at = ?`,
 		id, workbenchID, sessionID, seenAt)
 	if err != nil {
@@ -897,7 +898,7 @@ func (db *DB) EndTerminalBackground(id, workbenchID int64, sessionID, seenAt str
 // count of each kind. false when a guard held it back.
 func (db *DB) EndTerminalBackgroundAgents(id, workbenchID int64, sessionID, seenAt string) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_background = 0
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_state = 'waiting' AND agent_background > 0 AND agent_background_shells > 0
 		  AND agent_background_at = ?`,
 		id, workbenchID, sessionID, seenAt)
@@ -920,7 +921,7 @@ func (db *DB) EndTerminalBackgroundAgents(id, workbenchID int64, sessionID, seen
 // `waiting`). false when nothing changed or a guard held it back.
 func (db *DB) SetTerminalTurnEnd(id, workbenchID int64, sessionID string, end int64) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_turn_end = ?
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND agent_turn_end IS NOT ?`,
 		end, id, workbenchID, sessionID, end)
 	if err != nil {
@@ -992,7 +993,7 @@ func (db *DB) SetChatQuestion(id, workbenchID int64, claudeSessionID string, q C
 	}
 	stamp := AgentStateStamp(at)
 	res, err := db.Exec(`UPDATE terminal_sessions SET chat_question = ?, chat_question_at = ?
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND (chat_question_at IS NULL OR chat_question_at < ? OR chat_question_at NOT GLOB '`+agentStateAtGlob+`')
 		  AND (agent_state IN ('waiting', 'approval') OR (agent_state = 'working' AND agent_tool_run = 1)
 		       OR agent_state_at IS NULL OR agent_state_at <= ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`')`,
@@ -1019,7 +1020,7 @@ func (db *DB) SetChatQuestion(id, workbenchID int64, claudeSessionID string, q C
 func (db *DB) ClearChatQuestionBefore(id, workbenchID int64, claudeSessionID string, eventAt time.Time) error {
 	stamp := AgentStateStamp(eventAt)
 	if _, err := db.Exec(`UPDATE terminal_sessions SET chat_question = NULL, chat_question_at = NULL
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ? AND chat_question_at IS NOT NULL
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ? AND chat_question_at IS NOT NULL
 		  AND (chat_question_at < ? OR chat_question_at NOT GLOB '`+agentStateAtGlob+`')`,
 		id, workbenchID, claudeSessionID, stamp); err != nil {
 		return fmt.Errorf("clearing terminal session %d chat question: %w", id, err)
@@ -1086,7 +1087,7 @@ func (db *DB) TakeChatQuestion(tx *sql.Tx, id, workbenchID int64, at string) (*C
 
 // NewTerminalSession is a row CreateTerminalSession inserts, the twin of the
 // Desktop's TerminalSessionQueries.NewSession: WorkbenchID and TargetID 0 are
-// NULL, as are an empty ClaudeSessionID, WorktreeBranch, WorktreeBase and an
+// NULL, as are an empty AgentSessionID, WorktreeBranch, WorktreeBase and an
 // AutomationRunID, WorkbenchFolderID or ParentSessionID of 0.
 type NewTerminalSession struct {
 	WorkbenchID     int64
@@ -1094,7 +1095,7 @@ type NewTerminalSession struct {
 	Title           string
 	TargetID        int64
 	FolderPath      string
-	ClaudeSessionID string
+	AgentSessionID  string
 	WorktreeBranch  string
 	WorktreeBase    string
 	AutomationRunID int64
@@ -1106,10 +1107,12 @@ type NewTerminalSession struct {
 
 // CreateTerminalSession inserts a new session row with the same columns as
 // TerminalSessionQueries.create (every other column keeps its default) and
-// returns its id. A row of an agent whose session id the app chooses needs
-// it: the schema's CHECK refuses a `claude` row without one (an empty id is
-// stored as NULL, so it is refused too); the caller decides by the agent's
-// capability (sessionagent.Caps.AppSessionID), never this layer by name
+// returns its id. The kind and the session id must pass the registered kind
+// validator (RegisterKindValidator): with none registered the write is
+// refused with ErrKindValidatorMissing, never let through unchecked. A row
+// of an agent whose session id the app chooses needs it (an empty id is
+// stored as NULL); the validator refuses one without it by the agent's
+// capability (harness SessionCaps.AppSessionID), never this layer by name
 // (LLMTRANSPORT-01).
 func (db *DB) CreateTerminalSession(ctx context.Context, n NewTerminalSession) (int64, error) {
 	return createTerminalSession(ctx, db, n)
@@ -1125,12 +1128,53 @@ type contextExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
+// ErrKindValidatorMissing refuses a terminal session write made before any
+// kind validator was registered: a process that never imported the harness
+// registry (internal/harness/all) cannot tell an agent kind from a typo.
+var ErrKindValidatorMissing = errors.New("terminal session kind validator not registered")
+
+// kindValidator is the registered kind check; nil until RegisterKindValidator.
+var kindValidator atomic.Pointer[func(kind, agentSessionID string) error]
+
+// RegisterKindValidator installs the check every terminal session insert
+// runs on its kind and its agent session id ("" = none yet) (spec
+// 2026-12-13-harness-modules-design §5: the table names no agent, Go does;
+// it also replaces 00231's CHECK that a claude row carries its id).
+// internal/harness/all registers one backed by the harness registry plus
+// "shell"; a test main of this package registers its own. The last
+// registration wins; nil unregisters.
+func RegisterKindValidator(v func(kind, agentSessionID string) error) {
+	if v == nil {
+		kindValidator.Store(nil)
+		return
+	}
+	kindValidator.Store(&v)
+}
+
+// ValidateKind runs the registered kind validator on kind and
+// agentSessionID: the check every terminal session insert makes
+// (ErrKindValidatorMissing with none registered). LLMTRANSPORT-01's
+// harness completeness guard asks it for every registered agent kind.
+func ValidateKind(kind, agentSessionID string) error {
+	v := kindValidator.Load()
+	if v == nil {
+		return ErrKindValidatorMissing
+	}
+	if err := (*v)(kind, agentSessionID); err != nil {
+		return fmt.Errorf("terminal session kind %q: %w", kind, err)
+	}
+	return nil
+}
+
 func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSession) (int64, error) {
+	if err := ValidateKind(n.Kind, n.AgentSessionID); err != nil {
+		return 0, fmt.Errorf("creating terminal session: %w", err)
+	}
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
-		(project_id, kind, title, target_id, folder_path, claude_session_id,
+		(project_id, kind, title, target_id, folder_path, agent_session_id,
 		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.ClaudeSessionID),
+		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.AgentSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
 		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID))
 	if err != nil {

@@ -15,7 +15,7 @@ final class OwnerPresenceQueriesTests: XCTestCase {
     private func session(_ db: Database, _ project: Int64, _ title: String) throws -> Int64 {
         try TerminalSessionQueries.create(db, .init(
             projectID: project, kind: .claude, title: title, folderPath: "/tmp/acme",
-            claudeSessionID: UUID().uuidString
+            agentSessionID: UUID().uuidString
         )).id
     }
 

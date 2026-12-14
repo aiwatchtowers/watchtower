@@ -109,32 +109,43 @@ func seedPre109Sessions(t *testing.T, raw *sql.DB) {
 	}
 }
 
+// The CHECKs 00109 wrote hold until 00232 drops them (the kind became the Go
+// validator's, TestCreateTerminalSessionRejectsUnknownKind), so these run on
+// a file at 231: a codex row may hold no id, an unknown kind is refused.
 func TestMigrationCodex_KindCheckAcceptsCodexWithNullID(t *testing.T) {
-	d := openTestDB(t)
-	pid := newTestWorkbench(t, d)
-	id := newAgentStateRow(t, d, pid, "codex", nil)
-	s := storedSession(t, d, id)
-	assert.Equal(t, "codex", s.Kind)
-	assert.False(t, s.ClaudeSessionID.Valid)
-	assert.False(t, storedTranscriptPath(t, d, id).Valid)
-	// A codex row may also hold an id, and an unknown kind is still refused.
-	newAgentStateRow(t, d, pid, "codex", codexTestUUID)
-	_, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
-		VALUES (?, 'gemini', 's', '/tmp/acme', ?)`, pid, codexTestUUID)
+	t.Parallel()
+	raw := openRawDBAtVersion(t, neutralSessionsPrev)
+	tcExec(t, raw, `INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
+	tcExec(t, raw, `INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (1, 'codex', 's', '/tmp/acme')`)
+	var kind string
+	var sid, path sql.NullString
+	require.NoError(t, raw.QueryRow(`SELECT kind, claude_session_id, agent_transcript_path FROM terminal_sessions`).Scan(&kind, &sid, &path))
+	assert.Equal(t, "codex", kind)
+	assert.False(t, sid.Valid)
+	assert.False(t, path.Valid)
+	// A codex row may also hold an id, and an unknown kind is refused.
+	_, err := raw.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		VALUES (1, 'codex', 's', '/tmp/acme', ?)`, codexTestUUID)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		VALUES (1, 'gemini', 's', '/tmp/acme', ?)`, codexTestUUID)
 	assert.Error(t, err, "the kind CHECK accepted an unknown kind")
 }
 
+// Until 00232 a claude row needs its id in the schema; from 00232 its writers
+// supply it by Caps.AppSessionID (TestCreateTerminalSessionMatchesDesktopColumns).
 func TestMigrationCodex_ClaudeStillNeedsAnID(t *testing.T) {
-	d := openTestDB(t)
-	pid := newTestWorkbench(t, d)
-	_, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path)
-		VALUES (?, 'claude', 's', '/tmp/acme')`, pid)
+	t.Parallel()
+	raw := openRawDBAtVersion(t, neutralSessionsPrev)
+	tcExec(t, raw, `INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
+	_, err := raw.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (1, 'claude', 's', '/tmp/acme')`)
 	require.Error(t, err, "a claude row with a NULL id passed the CHECK")
 	assert.Contains(t, err.Error(), "CHECK")
-	id := newAgentStateRow(t, d, pid, "claude", agentStateUUID)
-	_, err = d.Exec(`UPDATE terminal_sessions SET claude_session_id = NULL WHERE id = ?`, id)
+	tcExec(t, raw, `INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id)
+		VALUES (5, 1, 'claude', 's', '/tmp/acme', ?)`, agentStateUUID)
+	_, err = raw.Exec(`UPDATE terminal_sessions SET claude_session_id = NULL WHERE id = 5`)
 	assert.Error(t, err, "an update NULLed a claude row's id")
-	newAgentStateRow(t, d, pid, "shell", nil)
+	tcExec(t, raw, `INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (1, 'shell', 's', '/tmp/acme')`)
 }
 
 func TestMigrationCodex_RebuildKeepsRowsAndChildren(t *testing.T) {

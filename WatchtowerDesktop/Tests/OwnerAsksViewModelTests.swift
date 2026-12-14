@@ -1357,7 +1357,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
         let (p, s, askID) = try await pool.write { d in
             let p = try TestDatabase.insertWorkbench(d, folder: acme)
             let s = try TerminalSessionQueries.create(d, .init(
-                projectID: p, kind: .claude, title: "claude", folderPath: acme, claudeSessionID: UUID().uuidString.lowercased()
+                projectID: p, kind: .claude, title: "claude", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
             ))
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: p, sessionID: s.id, kind: askKind, payload: payload)
             return (p, s, ask)

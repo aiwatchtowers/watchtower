@@ -16,9 +16,9 @@ final class TerminalTitleServiceTests: XCTestCase {
             let automation = try TestDatabase.insertAutomation(db)
             let run = try TestDatabase.insertAutomationRun(db, automationID: automation, trigger: trigger)
             let owner = try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .claude, title: "a", folderPath: "/tmp/acme", claudeSessionID: "s-1"))
+                projectID: project, kind: .claude, title: "a", folderPath: "/tmp/acme", agentSessionID: "s-1"))
             let started = try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .claude, title: "b", folderPath: "/tmp/acme", claudeSessionID: "s-2",
+                projectID: project, kind: .claude, title: "b", folderPath: "/tmp/acme", agentSessionID: "s-2",
                 automationRunID: run))
             return (owner, started)
         }
@@ -117,7 +117,7 @@ final class TerminalTitleServiceTests: XCTestCase {
                 )
                 let row = try TerminalSessionQueries.create(db, .init(
                     projectID: project, kind: .claude, title: "s", folderPath: "/tmp/acme-\(i)",
-                    claudeSessionID: "s-\(i)", automationRunID: run))
+                    agentSessionID: "s-\(i)", automationRunID: run))
                 return (row, run)
             }
             let want: [String] = switch c.want {

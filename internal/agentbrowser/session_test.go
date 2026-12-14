@@ -45,7 +45,7 @@ func newTestServer(t *testing.T, knobs map[string]string) *testServer {
 	wb, err := d.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
 	ts, err := d.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: wb, Kind: "claude",
-		Title: "acme", FolderPath: folder, ClaudeSessionID: "c-1"})
+		Title: "acme", FolderPath: folder, AgentSessionID: "c-1"})
 	require.NoError(t, err)
 	out := &testServer{d: d, dbPath: path, st: st, wb: wb, ts: ts, sink: &logcanary.Sink{}}
 	out.Server = out.newServer(t, d)

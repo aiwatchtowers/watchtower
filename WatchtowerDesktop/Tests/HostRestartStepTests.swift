@@ -147,7 +147,7 @@ final class HostRestartStepTests: XCTestCase {
                 ?? TestDatabase.insertWorkbench(db, name: "acme", folder: path)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: kind, title: "s", folderPath: path,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }
@@ -214,7 +214,7 @@ final class HostRestartStepTests: XCTestCase {
 
         let atStop = try XCTUnwrap(listedAtFirstStop, "the list was on disk at the first signal")
         XCTAssertEqual(atStop.rows, [.init(scope: scope, rowID: row.id, agent: "claude",
-                                           resumeID: row.claudeSessionID ?? "")])
+                                           resumeID: row.agentSessionID ?? "")])
         XCTAssertEqual(step.phase, .finished)
     }
 
@@ -261,7 +261,7 @@ final class HostRestartStepTests: XCTestCase {
         XCTAssertTrue(client.speaksV2, "a v2 host serves the socket now")
         XCTAssertEqual(factoryCalls, 1, "one relaunch")
         XCTAssertEqual(center.states[row.id], .running)
-        let uuid = try XCTUnwrap(row.claudeSessionID)
+        let uuid = try XCTUnwrap(row.agentSessionID)
         let args = try XCTUnwrap(launched.first?.launches.first?.args.last)
         XCTAssertTrue(args.contains("claude --resume \(uuid)"), args)
         XCTAssertNotNil(vm.resumeStarts[row.id], "a resume: today's resume-failure check watches it")
@@ -663,7 +663,7 @@ final class HostRestartStepTests: XCTestCase {
             let projectID = try TestDatabase.insertWorkbench(db, name: "acme-labs", folder: path)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "o", folderPath: path,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         await launch(listing: [run(row.id, pid: 5150), run(otherRow.id, pid: 6000, scope: otherScope)])
@@ -693,7 +693,7 @@ final class HostRestartStepTests: XCTestCase {
 
         XCTAssertEqual(otherStep.phase, .finished)
         XCTAssertEqual(otherCenter.states[otherRow.id], .running)
-        let uuid = try XCTUnwrap(otherRow.claudeSessionID)
+        let uuid = try XCTUnwrap(otherRow.agentSessionID)
         let args = try XCTUnwrap(otherLaunched.first?.launches.first?.args.last)
         XCTAssertTrue(args.contains("claude --resume \(uuid)"), "the id comes from that workspace's row: \(args)")
         XCTAssertNil(try list())

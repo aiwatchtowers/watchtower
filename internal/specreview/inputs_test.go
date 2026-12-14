@@ -39,7 +39,7 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	wb, err := d.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', ?, 'uuid')`, wb, folder)
 	require.NoError(t, err)
 	session, err := res.LastInsertId()

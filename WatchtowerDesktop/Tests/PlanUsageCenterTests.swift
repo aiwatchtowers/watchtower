@@ -46,8 +46,8 @@ final class PlanUsageCenterTests: XCTestCase {
         """
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
-                VALUES (1, 'ok', 'max', '2026-10-15T09:59:00Z',
+                INSERT INTO plan_usage_status (provider, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', 'ok', 'max', '2026-10-15T09:59:00Z',
                 ?, '[]', '2026-10-15T09:59:00Z')
                 """, arguments: [limitsJSON])
         }
@@ -84,8 +84,8 @@ final class PlanUsageCenterTests: XCTestCase {
         """
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
-                VALUES (1, ?, 'max', ?, ?, '[]', ?)
+                INSERT INTO plan_usage_status (provider, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', ?, 'max', ?, ?, '[]', ?)
                 """, arguments: [state, fetchedAt, limits, fetchedAt])
         }
     }
@@ -126,8 +126,8 @@ final class PlanUsageCenterTests: XCTestCase {
     func testNonOkStateWithoutLimitsShowsNoLabel() async throws {
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, reason, fetched_at, limits_json, breakdown_json, updated_at)
-                VALUES (1, 'unavailable', 'no_credentials', NULL, '[]', '[]', '2026-10-15T09:59:00Z')
+                INSERT INTO plan_usage_status (provider, state, reason, fetched_at, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', 'unavailable', 'no_credentials', NULL, '[]', '[]', '2026-10-15T09:59:00Z')
                 """)
         }
         let center = PlanUsageCenter(dbPool: pool, runner: nil, defaults: defaults)

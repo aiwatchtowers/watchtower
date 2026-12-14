@@ -61,8 +61,10 @@ change beyond its capability row.
    hashes read the exact lines).
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
-6. **Schema**: the kind in `terminal_sessions.kind`'s CHECK (a migration
-   rebuilds the table; follow the `add-migration` skill).
+6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
+   names no agent; the kind validator that `internal/harness/all` installs
+   (`db.ValidateKind`) admits every registered module with a session and
+   refuses the rest, so no migration is written for a new harness.
 7. **Provider**: an LLM provider of the same id (policy and
    `workbench.default_agent` treat agent kinds as providers).
 8. **Contract suite**: a session row in `internal/transporttest` (`adapters`

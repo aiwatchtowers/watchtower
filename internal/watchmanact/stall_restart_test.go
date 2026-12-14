@@ -109,7 +109,7 @@ func (e *restartEnv) wire() {
 		if p.FolderID != 0 {
 			folder = p.FolderID
 		}
-		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, workbench_folder_id)
+		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, workbench_folder_id)
 			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?)`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder)
 		e.must(err)
 		id, _ := res.LastInsertId()
@@ -558,7 +558,7 @@ func TestStall_CannotStartParksWithoutStop(t *testing.T) {
 }
 
 func (e *restartEnv) addSession() int64 {
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'Other', '/tmp/acme', 'uuid3', ?)`, e.wb, e.target)
 	e.must(err)
 	id, _ := res.LastInsertId()
@@ -572,7 +572,7 @@ func TestStall_OtherTargetsSessionDoesNotBlock(t *testing.T) {
 		VALUES ('Another', 'custom', 'project', '2026-11-21', '2026-11-21', 'chat', ?)`, e.wb)
 	e.must(err)
 	otherTarget, _ := res.LastInsertId()
-	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'Other', '/tmp/acme', 'uuid4', ?)`, e.wb, otherTarget)
 	e.must(err)
 	other, _ := res.LastInsertId()

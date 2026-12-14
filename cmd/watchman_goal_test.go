@@ -522,11 +522,11 @@ func TestWatchmanGoalDraft_JSON(t *testing.T) {
 
 // draftFeedSession is a session without a target, titled "Fix redirect", whose
 // transcript is read through the session's ledger (a trigger fills it from
-// claude_session_id): the real feed seam.
+// agent_session_id): the real feed seam.
 func draftFeedSession(t *testing.T, wb int64, kind string) (id int64, folder string) {
 	t.Helper()
 	id, folder = armSession(t, wb, kind, nil, false)
-	_, err := openAgentsTestMain(t, new(string)).Exec(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, id)
+	_, err := openAgentsTestMain(t, new(string)).Exec(`UPDATE terminal_sessions SET title = 'Fix redirect', agent_session_id = ? WHERE id = ?`, terminalTestSessionUUID, id)
 	require.NoError(t, err)
 	return id, folder
 }

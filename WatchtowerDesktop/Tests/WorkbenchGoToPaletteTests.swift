@@ -58,7 +58,7 @@ final class WorkbenchGoToPaletteTests: XCTestCase {
             let dir = try XCTUnwrap(WorkbenchQueries.fetch(db, id: projectID)).folderPath
             let row = try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: title, folderPath: dir,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
             try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?",
                            arguments: [lastActiveAt, row.id])

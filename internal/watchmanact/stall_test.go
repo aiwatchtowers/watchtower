@@ -104,7 +104,7 @@ func newStallEnv(t *testing.T) *stallEnv {
 		VALUES ('Ship the export', 'custom', 'project', '2026-11-21', '2026-11-21', 'chat', ?)`, wb)
 	e.must(err)
 	e.target, _ = res.LastInsertId()
-	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, wb, e.target)
 	e.must(err)
 	e.session, _ = res.LastInsertId()
@@ -665,7 +665,7 @@ func TestStall_HeldTicksNeverExceedThreePings(t *testing.T) {
 // it was last seen running.
 func TestStall_LiveSubSessionNotPinged(t *testing.T) {
 	e := newStallEnv(t)
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id)
 		VALUES (?, 'claude', 'Sub', '/tmp/acme', 'uuid-child', ?)`, e.wb, e.session)
 	e.must(err)
 	child, _ := res.LastInsertId()

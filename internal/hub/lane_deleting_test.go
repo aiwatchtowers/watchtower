@@ -18,8 +18,8 @@ func TestSessionFacts_LeaveOutDeletingRow(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO projects(id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
-	exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, claude_session_id) VALUES (7, 1, 'claude', 't', '/tmp/acme', 'sid-7')`)
-	exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, claude_session_id) VALUES (8, 1, 'claude', 't', '/tmp/acme', 'sid-8')`)
+	exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, agent_session_id) VALUES (7, 1, 'claude', 't', '/tmp/acme', 'sid-7')`)
+	exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, agent_session_id) VALUES (8, 1, 'claude', 't', '/tmp/acme', 'sid-8')`)
 	exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-10T12:00:00Z' WHERE id = 8`)
 	facts, err := readSessionFacts(context.Background(), d.DB)
 	if err != nil {

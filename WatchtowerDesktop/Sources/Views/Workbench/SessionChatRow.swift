@@ -43,7 +43,7 @@ struct WorkchatFeed {
 
     /// Whose output a row's Open output reads: the row's own conversation (after /clear or a resume, an older task's
     /// output is in its own session's temp dir), else the parent's, and the project the feed read it from.
-    func outputSource(_ entry: SessionFeedEntry) -> (claudeSessionID: String?, projectDir: String?) {
+    func outputSource(_ entry: SessionFeedEntry) -> (agentSessionID: String?, projectDir: String?) {
         let session = entry.conversation.isEmpty ? parentConversation : entry.conversation
         return (session, session.flatMap { transcriptDirs[$0] })
     }
@@ -99,10 +99,10 @@ struct WorkchatFeed {
             let source = feed.outputSource(entry)
             return AnyView(
                 SessionChatRow(entry: entry, blocks: markdown.blocks(for: entry), expanded: expanded.contains(entry.id),
-                               outputSession: source.claudeSessionID, outputProjectDir: source.projectDir,
+                               outputSession: source.agentSessionID, outputProjectDir: source.projectDir,
                                onToggle: { toggle(entry.id) },
                                onOpenOutput: { path in
-                                   AgentFinishedRow.openOutput(path, claudeSessionID: source.claudeSessionID,
+                                   AgentFinishedRow.openOutput(path, agentSessionID: source.agentSessionID,
                                                                projectDir: source.projectDir, openArtifact: openArtifact)
                                })
                 .equatable()

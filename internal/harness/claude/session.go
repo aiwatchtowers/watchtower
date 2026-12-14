@@ -270,7 +270,7 @@ func (adapter) SessionModel(ctx context.Context, database *db.DB, session *db.Te
 // Locate only this session's main transcript; discovery errors must fail the
 // review rather than silently selecting the default model.
 func claudeMainTranscript(ctx context.Context, database *db.DB, session *db.TerminalSession, home string) (string, error) {
-	id := session.ClaudeSessionID.String
+	id := session.AgentSessionID.String
 	if id == "" {
 		ledger, err := database.ListTerminalAgentSessions(session.ID)
 		if err != nil {
