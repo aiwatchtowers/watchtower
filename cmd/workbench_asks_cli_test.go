@@ -237,3 +237,25 @@ func TestAsksJSONRefusesAnOlderSchema(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, has, "the verb migrated the database")
 }
+
+// A database from before 00232 (the session id still claude_session_id) is
+// listed as usual: the verb never migrates and reads only the title of an
+// ask's session, which every accepted schema has.
+func TestAsksJSONReadsAPre00232Database(t *testing.T) {
+	f := newAsksFixture(t)
+	for _, q := range []string{
+		`ALTER TABLE terminal_sessions DROP COLUMN claude_session_id`,
+		`ALTER TABLE terminal_sessions RENAME COLUMN agent_session_id TO claude_session_id`,
+	} {
+		_, err := f.database.Exec(q)
+		require.NoError(t, err, q)
+	}
+
+	byID := asksByID(t, runAsksJSON(t))
+
+	require.Contains(t, byID, f.quick)
+	assert.Equal(t, "Fix the parser", byID[f.quick]["session_title"])
+	has, err := f.database.HasColumns("terminal_sessions", "agent_session_id")
+	require.NoError(t, err)
+	assert.False(t, has, "the verb migrated the database")
+}

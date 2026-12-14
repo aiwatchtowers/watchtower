@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,12 +173,6 @@ func openAsksDB() (*db.DB, error) {
 	if err == nil && !ok {
 		err = errors.New("the database predates the ask levels (migration 00107): open the Watchtower app to upgrade it")
 	}
-	if err == nil {
-		ok, err = database.HasColumns("terminal_sessions", "agent_session_id")
-		if err == nil && !ok {
-			err = errors.New("the database predates the agent-neutral sessions (migration 00232): open the Watchtower app to upgrade it")
-		}
-	}
 	if err != nil {
 		database.Close()
 		return nil, err
@@ -186,7 +181,10 @@ func openAsksDB() (*db.DB, error) {
 }
 
 // askSessionTitle is the title of a's terminal session, "" when it has none
-// or the row is gone; titles caches the lookups by session id.
+// or the row is gone; titles caches the lookups by session id. It reads the
+// title alone, a column every schema the verb accepts has, so a database
+// this verb never migrates stays readable whatever later migrations did to
+// the rest of the row.
 func askSessionTitle(database *db.DB, a db.OwnerAsk, titles map[int64]string) (string, error) {
 	if !a.SessionID.Valid {
 		return "", nil
@@ -195,14 +193,15 @@ func askSessionTitle(database *db.DB, a db.OwnerAsk, titles map[int64]string) (s
 	if t, ok := titles[id]; ok {
 		return t, nil
 	}
-	s, err := database.GetTerminalSession(id)
+	var title string
+	err := database.QueryRow(`SELECT title FROM terminal_sessions WHERE id = ?`, id).Scan(&title)
 	switch {
-	case errors.Is(err, db.ErrTerminalSessionNotFound):
+	case errors.Is(err, sql.ErrNoRows):
 		titles[id] = ""
 	case err != nil:
-		return "", err
+		return "", fmt.Errorf("reading terminal session %d title: %w", id, err)
 	default:
-		titles[id] = s.Title
+		titles[id] = title
 	}
 	return titles[id], nil
 }
