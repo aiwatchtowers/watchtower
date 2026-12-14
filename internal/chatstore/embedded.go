@@ -346,6 +346,28 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 		return nil, err
 	}
+	// The reply it reruns: a regenerate's, a Retry's expected one. The
+	// check-in it reruns is that reply's owner, not the owner resolved
+	// here: an ordinary send that committed since the Retry's compose
+	// makes the newest reply's owner that send's message (#3048 §3).
+	reply, trigger := form.RegenerateOf, owner
+	if reply == 0 {
+		reply = s.expectReply
+		if reply != 0 && goal {
+			if trigger, err = replyOwnerQ(ctx, tx, conv, reply); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if trigger != owner {
+		named, err := checkinKeyOfQ(ctx, tx, conv, trigger)
+		if err != nil {
+			return nil, err
+		}
+		if named != "" {
+			return nil, ErrCheckinStale
+		}
+	}
 	key, err := checkinKeyOfQ(ctx, tx, conv, owner)
 	if err != nil {
 		return nil, err
@@ -353,11 +375,6 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if key != "" {
 		// An owner's rerun of a check-in's reply never hides a newer row
 		// (#3048 §3); the compose checked it too, under the turn lock.
-		// The reply it reruns: a regenerate's, a Retry's expected one.
-		reply := form.RegenerateOf
-		if reply == 0 {
-			reply = s.expectReply
-		}
 		if err := checkinRerunStaleQ(ctx, tx, conv, owner, reply); err != nil {
 			return nil, err
 		}
@@ -771,7 +788,11 @@ func ReplyOwner(ctx context.Context, d *db.DB, conv, reply int64) (int64, error)
 		return 0, fmt.Errorf("reading a reply's owner: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := pathRowsTx(ctx, tx, conv, reply, reply)
+	return replyOwnerQ(ctx, tx, conv, reply)
+}
+
+func replyOwnerQ(ctx context.Context, q db.Querier, conv, reply int64) (int64, error) {
+	rows, err := pathRowsTx(ctx, q, conv, reply, reply)
 	if err != nil || len(rows) == 0 || rows[0].id != reply {
 		return 0, err
 	}

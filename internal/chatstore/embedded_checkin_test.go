@@ -370,3 +370,36 @@ func TestEmbeddedTurn_CheckinRetryChecksItsReplyAtStart(t *testing.T) {
 	require.NoError(t, err, "the leaf's own Retry goes")
 	assert.Equal(t, run.OwnerID, parentIDOf(t, d, again.MessageID).Int64)
 }
+
+// TestEmbeddedTurn_CheckinRetryRaceWithAnOwnerSend: a check-in Retry's
+// compose saw the trigger's reply as the leaf; an ordinary owner send and
+// its reply commit before the Retry's start. The start then resolves the
+// newest reply's owner to that ordinary message, but the Retry named the
+// check-in's reply (WithExpectReply): it is refused (ErrCheckinStale),
+// writes nothing and leaves the leaf (#3048 §3).
+func TestEmbeddedTurn_CheckinRetryRaceWithAnOwnerSend(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	key := db.CheckinTriggerKey(7, checkinSlot)
+	run, err := New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginEmbedded(ctx, conv, nil, "c1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+	require.NoError(t, CheckinRerunStale(ctx, d, conv, run.OwnerID, run.MessageID), "the compose saw the reply as the leaf")
+
+	text := "meanwhile"
+	owner, err := New(d, db.ChatLeaseDesktop, "").BeginEmbedded(ctx, conv, &text, "o1", "claude")
+	require.NoError(t, err)
+	require.NoError(t, owner.Finalize("complete", nil))
+	before, leaf := chatRows(t, d, conv), leafIDOf(t, d, conv).Int64
+
+	_, err = New(d, db.ChatLeaseDesktop, "", WithExpectReply(run.MessageID)).BeginEmbedded(ctx, conv, nil, "r1", "claude")
+	require.ErrorIs(t, err, ErrCheckinStale)
+	assert.Equal(t, before, chatRows(t, d, conv), "nothing written")
+	assert.Equal(t, leaf, leafIDOf(t, d, conv).Int64, "the leaf stays the owner's reply")
+
+	// An ordinary Retry naming the ordinary reply still goes.
+	again, err := New(d, db.ChatLeaseDesktop, "", WithExpectReply(owner.MessageID)).BeginEmbedded(ctx, conv, nil, "r2", "claude")
+	require.NoError(t, err)
+	assert.Equal(t, owner.OwnerID, parentIDOf(t, d, again.MessageID).Int64)
+}
