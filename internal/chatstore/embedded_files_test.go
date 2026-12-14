@@ -74,6 +74,44 @@ func TestEmbeddedTurn_AttachmentMissingWritesNothing(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotAttachable)
 }
 
+// TestOrchestratorTurnWithFiles_KeysAndLinks: a keyed Watchman goal chat
+// turn with files records its turn key and links its pending files to the
+// owner row in one transaction; a Retry refuses new files (ErrInvalid) as
+// BeginEmbeddedWithFiles does, and a project console turn with files gets
+// ErrNotAttachable, nothing written either way.
+func TestOrchestratorTurnWithFiles_KeysAndLinks(t *testing.T) {
+	d, s, _ := newStore(t)
+	ctx := context.Background()
+	conv, file := goalChatWithFile(t, d)
+	access := db.OrchestratorTurnAccess{Origin: "mac", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
+	text := "look at this"
+	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, &text, "k1", "claude", access, 0, []int64{file})
+	require.NoError(t, err)
+	require.Len(t, et.Attachments, 1)
+	rec, found, err := db.OrchestratorTurn(d, conv, "k1")
+	require.NoError(t, err)
+	require.True(t, found, "the keyed turn records its key")
+	assert.Equal(t, db.OrchestratorTurnRecord{OwnerMessageID: et.OwnerID, Access: access}, rec)
+	var linked int64
+	require.NoError(t, d.QueryRow(`SELECT message_id FROM chat_attachments WHERE id = ?`, file).Scan(&linked))
+	assert.Equal(t, et.OwnerID, linked)
+	require.NoError(t, et.Finalize("complete", nil))
+
+	_, more := goalChatWithFile(t, d)
+	_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "k2", "claude", access, et.MessageID, []int64{more})
+	require.ErrorIs(t, err, ErrInvalid)
+	_, found, err = db.OrchestratorTurn(d, conv, "k2")
+	require.NoError(t, err)
+	assert.False(t, found, "a refused Retry records no key")
+
+	console := newConsole(t, d)
+	_, err = s.BeginOrchestratorTurnWithFiles(ctx, console, &text, "k3", "", access, 0, []int64{more})
+	require.ErrorIs(t, err, ErrNotAttachable)
+	assert.Equal(t, [][]any{{0.0, 0.0}}, rowsOf(t, d, fmt.Sprintf(
+		`SELECT (SELECT COUNT(*) FROM chat_messages WHERE conversation_id = %d), (SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = %d)`,
+		console, console)))
+}
+
 // TestEmbeddedTurn_SweepsStalePendingFiles: a Watchman turn deletes the
 // chat's pending files attached more than seven days ago, and their files
 // once no row points at them; a fresh pending file, the file the turn binds
