@@ -42,6 +42,15 @@ final class AgentChoicePresentationTests: XCTestCase {
         XCTAssertEqual(AgentChoicePresentation.newSessionAgentChoices(policy: .none) { _ in true }.count, 2)
     }
 
+    /// The not-found copy names the key every writer writes
+    /// (`agents.<id>.path`), whatever key an older CLI's row names.
+    func testNotInstalledHintNamesTheAgentsPathKey() {
+        for agent in [AgentKind.claude, .codex] {
+            let hint = AgentChoicePresentation.notInstalledHint(agent)
+            XCTAssertTrue(hint.contains(AgentPathConfig.key(for: agent.rawValue)), hint)
+        }
+    }
+
     /// Strings per agent: nothing on a Codex path names Claude Code, and the
     /// Claude Code wording is what it always was.
     func testNoClaudeCodeStringOnCodexPaths() {

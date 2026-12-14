@@ -44,10 +44,14 @@ package enum AgentChoicePresentation {
         return "Start a \(defaultAgent.displayName) session for this target"
     }
 
-    /// Why an agent's entry is disabled: its row's config path key names
-    /// where to point Watchtower at it.
+    /// Why an agent's entry is disabled: `agents.<id>.path`, the key every
+    /// writer writes (`AgentPathConfig.key(for:)`), names where to point
+    /// Watchtower at it — not the row's `path_key`, which an older CLI may
+    /// spell as a legacy key. An agent whose row has no path setting gets no
+    /// key.
     package static func notInstalledHint(_ agent: AgentKind) -> String {
-        guard let key = agent.row?.setup.pathKey, !key.isEmpty else { return "\(agent.displayName) was not found." }
+        guard agent.row?.setup.pathKey.isEmpty == false else { return "\(agent.displayName) was not found." }
+        let key = AgentPathConfig.key(for: agent.rawValue)
         return "\(agent.displayName) was not found. Install it, or set \(key) in Watchtower's config."
     }
 
