@@ -123,6 +123,7 @@ var reasonPhrases = map[string]string{
 	ReasonGitRefused:           "git refused",
 	ReasonMoved:                "moved since the check",
 	ReasonNotSelected:          "not selected",
+	ReasonCleanupSetting:       "kept by this workbench's cleanup setting",
 	ReasonNotInPlan:            "not in the plan",
 	ReasonNotAttempted:         "not attempted after a failure",
 	ReasonBundleUnreadable:     "its bundle could not be checked",
