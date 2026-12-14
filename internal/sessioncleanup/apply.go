@@ -757,6 +757,13 @@ func (a *applier) recheckWorktree(ctx context.Context, it *Item, root string, wa
 			return nil, false
 		}
 		ev := b.evaluateWorktree(ctx, w)
+		if ev.Reason == ReasonCleanupSetting {
+			// The mode no longer lets an automatic apply remove (spec
+			// §3.1): this step and the rest stop; the next pass runs
+			// under the new setting.
+			a.fail(it, errSettingChanged)
+			return nil, false
+		}
 		if ev.Action != ActionRemove {
 			keepItem(it, ev.Reason, ev.Detail)
 			return nil, false
@@ -1076,7 +1083,19 @@ func (a *applier) recheckBranch(ctx context.Context, it *Item) (string, bool) {
 			b.checkedOutIn[w.Branch], b.checkedOutStaying[w.Branch] = w.Root, w.Root
 		}
 	}
+	// A branch whose worktree this apply removed follows that worktree's
+	// mode, as it did in the plan (branchMode).
+	b.removedRoots = map[string]string{}
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Branch != "" {
+			b.removedRoots[w.Branch] = strings.TrimPrefix(w.Key, "worktree:")
+		}
+	}
 	ev := b.evaluateBranch(ctx, branchRef{Name: it.Name, Sha: tip})
+	if ev.Reason == ReasonCleanupSetting {
+		a.fail(it, errSettingChanged) // as recheckWorktree
+		return "", false
+	}
 	if ev.Action != ActionRemove {
 		keepItem(it, ev.Reason, ev.Detail)
 		return "", false

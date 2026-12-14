@@ -241,9 +241,16 @@ type fakeStore struct {
 	cleanupErr    error
 	cleanupReads  int
 	onCleanupRead func(n int, s *fakeStore)
+	// cleanupModes and cleanupRowsOf are per-workbench modes and rows
+	// (#2987); a workbench absent from cleanupModes has the default mode,
+	// one absent from cleanupRowsOf cleanupRows. goneWorkbenches read as
+	// db.ErrWorkbenchNotFound.
+	cleanupModes    map[int64]db.WorktreeCleanupMode
+	cleanupRowsOf   map[int64][]db.CacheFolderRow
+	goneWorkbenches map[int64]bool
 }
 
-func (s *fakeStore) WorktreeCleanup(context.Context, int64) (db.WorktreeCleanupSettings, error) {
+func (s *fakeStore) WorktreeCleanup(_ context.Context, id int64) (db.WorktreeCleanupSettings, error) {
 	s.cleanupReads++
 	if s.onCleanupRead != nil {
 		s.onCleanupRead(s.cleanupReads, s)
@@ -251,8 +258,18 @@ func (s *fakeStore) WorktreeCleanup(context.Context, int64) (db.WorktreeCleanupS
 	if s.cleanupErr != nil {
 		return db.WorktreeCleanupSettings{}, s.cleanupErr
 	}
-	return db.WorktreeCleanupSettings{Mode: db.CleanupRemoveMerged, ModeIsDefault: true,
-		Rows: slices.Clone(s.cleanupRows)}, nil
+	if s.goneWorkbenches[id] {
+		return db.WorktreeCleanupSettings{}, db.ErrWorkbenchNotFound
+	}
+	rows, ok := s.cleanupRowsOf[id]
+	if !ok {
+		rows = s.cleanupRows
+	}
+	mode, set := s.cleanupModes[id]
+	if !set {
+		mode = db.CleanupRemoveMerged
+	}
+	return db.WorktreeCleanupSettings{Mode: mode, ModeIsDefault: !set, Rows: slices.Clone(rows)}, nil
 }
 
 func (s *fakeStore) CleanupSession(_ context.Context, id int64) (SessionInfo, error) {
