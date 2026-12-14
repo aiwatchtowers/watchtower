@@ -430,3 +430,40 @@ func TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent(t *testing.T) {
 	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
 	assert.Equal(t, keys, turnKeys(t, d, conv), "no turn key")
 }
+
+// TestEmbeddedTurn_EditSendsItsFilesInThePrecheckOrder: an edit that adds a
+// file sends the edited message's files first, then the new ones, the order
+// the precheck checked (text files are inlined in that order), though the
+// new file's pending row is older than the edit's copied rows (#3014 D4b,
+// codex re-review 1).
+func TestEmbeddedTurn_EditSendsItsFilesInThePrecheckOrder(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range formChats(ctx) {
+		t.Run(name, func(t *testing.T) {
+			d, s, _ := newStore(t)
+			conv, _ := c.chat(t, d)
+			dir := t.TempDir()
+			text := AttachmentKind{"text", "text/plain"}
+			old, err := SaveAttachment(ctx, d, dir, conv, "old.txt", text, []byte("old"), 1)
+			require.NoError(t, err)
+			first := "first"
+			one, err := c.begin(s, conv, &first, "t1", []int64{old})
+			require.NoError(t, err)
+			require.NoError(t, one.Finalize("complete", nil))
+
+			added, err := SaveAttachment(ctx, d, dir, conv, "new.txt", text, []byte("new"), 2)
+			require.NoError(t, err)
+			form := TurnForm{EditOf: one.OwnerID}
+			from, anchor, err := FormStart(ctx, d, conv, form, ptrTo("first, better"), 1)
+			require.NoError(t, err)
+			edit, err := c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor)),
+				conv, ptrTo("first, better"), "t2", []int64{added})
+			require.NoError(t, err)
+			var names []string
+			for _, a := range edit.Attachments {
+				names = append(names, a.Name)
+			}
+			assert.Equal(t, []string{"old.txt", "new.txt"}, names)
+		})
+	}
+}

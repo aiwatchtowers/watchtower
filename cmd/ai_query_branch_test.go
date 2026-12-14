@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -347,4 +348,36 @@ func TestQueryCompose_EditWithNothingToSendWritesNothing(t *testing.T) {
 	var leaf int64
 	require.NoError(t, e.d.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
 	assert.Equal(t, int64(55), leaf)
+}
+
+// TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound: the chat is deleted
+// (its files go with it) between the precheck's read of an edit's resent
+// files and their check, with no new --attachment: the refusal is
+// not_found, as the start would answer, not attachment_unsupported. While
+// the chat stays, the same file is attachment_unsupported (#3014 D4b, codex
+// re-review 1).
+func TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	branchedGoalChat(t, e)
+	img, _ := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	_, err := e.d.Exec(`UPDATE chat_attachments SET message_id = 54 WHERE id = ?`, img)
+	require.NoError(t, err)
+	saved, savedFiles, savedEdit, read := aiFlagConversation, aiFlagAttachments, aiFlagEdit, editedQueryFiles
+	t.Cleanup(func() {
+		aiFlagConversation, aiFlagAttachments, aiFlagEdit, editedQueryFiles = saved, savedFiles, savedEdit, read
+	})
+	aiFlagConversation, aiFlagAttachments, aiFlagEdit = e.conv, nil, 54
+
+	var refusal *composeRefusal
+	require.ErrorAs(t, precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{}), &refusal)
+	assert.Equal(t, chat.ReasonAttachmentUnsupported, refusal.event.Reason)
+
+	editedQueryFiles = func(ctx context.Context, d *db.DB, conv, id int64) ([]chat.Attachment, error) {
+		files, err := read(ctx, d, conv, id)
+		_, delErr := e.d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
+		require.NoError(t, delErr)
+		return files, err
+	}
+	require.ErrorAs(t, precheckQueryFiles(context.Background(), e.dbPath, noFilesProvider{}), &refusal)
+	assert.Equal(t, chat.ReasonNotFound, refusal.event.Reason)
 }

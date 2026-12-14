@@ -226,7 +226,9 @@ tail and the next link or sweep chains them.
 - `--edit <owner message id>` with the new text on stdin (`owner_text`, may be empty when the edited message has
   files): a new owner row as a sibling of that message, its files sent again, then the reply. The new owner row gets
   `chat_attachments` rows of its own naming the same stored files (path, sha256; the originals stay linked to the
-  edited message), so its replay, a Retry with no text and a regenerate of its reply send them too; a file is removed
+  edited message), so its replay, a Retry with no text and a regenerate of its reply send them too. The edit's own send
+  keeps the precheck's order (the edited message's files, then the new ones in request order); a later replay reads
+  the rows by id, so the new files come first there; a file is removed
   only when no row names its path (`sweepStalePendingTx`, the console Clear count every row). Console: a new `orchestrator_turns` row for the new
   owner with this turn's access (`orchestratorTurnAccess()`), as a send.
 - `--regenerate <reply id>` with no `owner_text`: a new reply as a sibling of that reply, under the replaced reply's own
@@ -250,7 +252,10 @@ tail and the next link or sweep chains them.
   that drops its text of a message with no files, with no new files, is `ErrEditEmpty`, refused at the compose
   (`FormStart`) with its own sentence ("An edit needs text or a file to send."), nothing written; the start checks
   it again. The file precheck (`precheckQueryFiles`) checks the edited message's files with the new `--attachment`
-  ones against the provider before anything is written (`attachment_unsupported`).
+  ones against the provider before anything is written (`attachment_unsupported`); a chat deleted between that read
+  and the check is `not_found`, as the start would answer. Known gap: an older ancestor swept by console retention
+  between compose and start is not detected (only the edited message's parent is compared); moot once the console
+  goes (ask #2622).
 - The goal chat's Retry owner is the owner the newest reply answers (the nearest owner row above it on its path; 0
   when none is above it, so the Retry's reply hangs under the leaf), not the newest owner row, so a Retry of a regenerated reply stays under its own owner when another branch holds a
   newer owner row. Writers of the same rows: another device's send, edit, regenerate or Retry (the conversation's
@@ -385,6 +390,9 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D4b | wrong role, a Watchman note, an unknown id, both forms, a form in a chat with no tree | `stale_retry` (ErrNotOnBranch) or refused as invalid; nothing written | `TestEmbeddedTurn_FormOffThePathWritesNothing`, `TestQueryCompose_EditRegenerateExpectReplyExclusive` |
 | D4b | retention deletes the edited message's parent between the compose and the start | `branch_moved`, nothing written | `TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent` |
 | D4b | an edit resends a file the provider cannot take (a PDF under codex) | `attachment_unsupported` at the precheck, nothing written, the leaf stays | `TestQueryCompose_EditFilesPrecheckedBeforeTheTurn` |
+| D4b | an edit adds a file to a message with files | sent in the precheck's order: the edited message's files, then the new ones | `TestEmbeddedTurn_EditSendsItsFilesInThePrecheckOrder` |
+| D4b | the chat is deleted between the precheck's read of an edit's resent files and their check | `not_found`, nothing written | `TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound` |
+| D4b | console retention sweeps an older ancestor (not the edited message's parent) between compose and start | not detected; moot once the console goes (ask #2622) | — |
 | D4b | an edit blanks the text of a message with no files | refused at the compose ("An edit needs text or a file to send."), nothing written | `TestQueryCompose_EditWithNothingToSendWritesNothing`, `TestEmbeddedTurn_FormOffThePathWritesNothing` |
 | D4b | a file-only edit fails, then Retry with no text | the Retry resends the edit's files (rows of its own) | `TestEmbeddedTurn_FileOnlyEditKeepsItsFiles` |
 | D4b | a regenerate of a Retry reply in a chat an older binary wrote (chained under the first reply) | a sibling of the replaced reply | `TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling` |

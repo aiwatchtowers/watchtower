@@ -208,13 +208,19 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			// The edited message's files are sent again: the new owner row
 			// gets rows of its own naming the same stored files (the
 			// originals stay linked to the edited message), so its replay,
-			// a Retry and a regenerate send them too.
+			// a Retry and a regenerate send them too. This send keeps the
+			// precheck's order (precheckQueryFiles): the edited message's
+			// files, then the new ones in request order. A later replay
+			// reads the rows by id, the new files first (their pending
+			// rows are older than the copies).
+			resent, err := messageAttachmentsTx(tx, form.EditOf)
+			if err != nil {
+				return nil, err
+			}
 			if err := inheritAttachmentsTx(tx, conv, form.EditOf, et.OwnerID, now); err != nil {
 				return nil, err
 			}
-			if et.Attachments, err = messageAttachmentsTx(tx, et.OwnerID); err != nil {
-				return nil, err
-			}
+			et.Attachments = append(resent, files...)
 			if strings.TrimSpace(*ownerText) == "" && len(et.Attachments) == 0 {
 				return nil, ErrEditEmpty
 			}

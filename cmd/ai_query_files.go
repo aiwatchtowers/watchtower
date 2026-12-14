@@ -79,6 +79,10 @@ func checkTurnFiles(q ai.Provider, files []chat.Attachment) error {
 // discards a file right after it.
 var pendingQueryFiles = chatstore.PendingAttachments
 
+// editedQueryFiles reads the files an edit sends again (a var so a test can
+// run a delete between this read and the check).
+var editedQueryFiles = chatstore.MessageAttachments
+
 // precheckQueryFiles reads the --attachment ids' pending rows read-only and
 // checks them against q, before the turn is written: a file that is no
 // pending file of the chat is the attachment_missing refusal, a file q
@@ -101,7 +105,7 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		}
 	}
 	if aiFlagEdit != 0 {
-		resent, err := chatstore.MessageAttachments(ctx, database, aiFlagConversation, aiFlagEdit)
+		resent, err := editedQueryFiles(ctx, database, aiFlagConversation, aiFlagEdit)
 		if err != nil {
 			return fmt.Errorf("--edit: %w", err)
 		}
@@ -109,7 +113,12 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 	}
 	if err := checkTurnFiles(q, files); err != nil {
 		// A discard between the read and the check removes the row and its
-		// file: the file is then gone, not unsupported.
+		// file: the file is then gone, not unsupported. So does a delete of
+		// the chat (its files go with it): not_found, as the start would
+		// answer.
+		if ok, gone := chatstore.New(database, db.ChatLeaseDesktop, "").ConversationAttachable(ctx, aiFlagConversation); gone == nil && !ok {
+			return composeNotFound(chatstore.ErrConversationGone)
+		}
 		if len(aiFlagAttachments) > 0 {
 			if _, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments); errors.Is(again, chatstore.ErrAttachmentMissing) {
 				return composeNotFound(again)
