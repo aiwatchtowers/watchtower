@@ -299,7 +299,7 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		if len(args) != 1 {
 			return "", "", errors.New("a prompt is required: pass it as the argument or use --prompt-stdin")
 		}
-		aiQueryRetryWithoutText = false
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
 		systemPrompt, err = querySystemPrompt(stdin)
 		return args[0], systemPrompt, err
 	}

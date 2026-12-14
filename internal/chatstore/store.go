@@ -38,6 +38,9 @@ var (
 	// ErrNothingToResend: a Retry with no text reruns an owner message that
 	// has no files either (WithRetryWithoutText).
 	ErrNothingToResend = fmt.Errorf("%w: the message has no text and no files to send again", ErrInvalid)
+	// ErrRetryTextMissing: a Retry with no text reruns an owner message that
+	// has text, so its words did not arrive (WithRetryWithoutText).
+	ErrRetryTextMissing = fmt.Errorf("%w: the Retry carries no text for a message with text", ErrInvalid)
 	// ErrDuplicateClientKey: the request's client key is already on a row of
 	// the conversation (the unique index refused the insert); nothing was
 	// written, and the caller answers with the existing turn.
@@ -113,8 +116,9 @@ func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferre
 
 // WithRetryWithoutText marks a Retry that sends no text (`ai query` with an
 // empty prompt): it reruns a Watchman message of files only, so the owner
-// message it reruns must have files; one with none is refused with
-// ErrNothingToResend and nothing is written (#3014 A1, B2).
+// message it reruns must have no text and some files. One with text is
+// refused with ErrRetryTextMissing, one with neither with ErrNothingToResend,
+// and nothing is written (#3014 A1, B2).
 func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
 
 // New returns the store of one lease owner (the hub and its id).

@@ -400,22 +400,41 @@ func TestQueryCompose_RetryOfAFileOnlyTurnResendsTheFiles(t *testing.T) {
 			require.NotEmpty(t, content)
 			assert.Equal(t, "image", content[0]["type"], "the file is sent again")
 
+			// refusedRetry: a Retry with no text of the newest turn is refused
+			// with want, writes nothing and copies no console turn row.
+			refusedRetry := func(key string, reply int64, want string) {
+				t.Helper()
+				rows := rowCount(t, e.d, e.conv)
+				var turns int
+				require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns`).Scan(&turns))
+				evs := runQuery(t, query(t, "", nil, ""), args(key, "--expect-reply", fmt.Sprint(reply))...)
+				assert.NotContains(t, eventTypes(evs), chat.EventStarted, key)
+				errEv, ok := firstOf(evs, chat.EventError)
+				require.True(t, ok, "%+v", evs)
+				assert.Equal(t, want, errEv.Message, key)
+				assert.False(t, errEv.Retryable, key)
+				assert.Equal(t, rows, rowCount(t, e.d, e.conv), "%s: nothing is written", key)
+				var after int
+				require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns`).Scan(&after))
+				assert.Equal(t, turns, after, "%s: no turn row is copied", key)
+			}
+
 			// The message's file is gone: nothing is left to send again.
 			_, err := e.d.Exec(`UPDATE chat_attachments SET message_id = NULL WHERE id = ?`, img)
 			require.NoError(t, err)
-			rows := rowCount(t, e.d, e.conv)
-			var turns int
-			require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns`).Scan(&turns))
-			evs = runQuery(t, query(t, "", nil, ""), args("k3", "--expect-reply", fmt.Sprint(retry.AssistantMessageID))...)
-			assert.NotContains(t, eventTypes(evs), chat.EventStarted)
-			errEv, ok := firstOf(evs, chat.EventError)
-			require.True(t, ok, "%+v", evs)
-			assert.Equal(t, nothingToResendMessage, errEv.Message)
-			assert.False(t, errEv.Retryable)
-			assert.Equal(t, rows, rowCount(t, e.d, e.conv), "nothing is written")
-			var after int
-			require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns`).Scan(&after))
-			assert.Equal(t, turns, after, "no turn row is copied")
+			refusedRetry("k3", retry.AssistantMessageID, nothingToResendMessage)
+
+			// A message with text and files: a Retry with no text would send
+			// the files without the owner's words.
+			img2, _ := e.pendingFile(t, "two.png", png, onePixelPNG)
+			worded, ok := firstOf(runQuery(t, query(t, "look", ptr("look"), ""), args("k4", "--attachment", fmt.Sprint(img2))...), chat.EventStarted)
+			require.True(t, ok)
+			refusedRetry("k5", worded.AssistantMessageID, retryTextMissingMessage)
+
+			// A message of text only: the same.
+			textOnly, ok := firstOf(runQuery(t, query(t, "hi", ptr("hi"), ""), args("k6")...), chat.EventStarted)
+			require.True(t, ok)
+			refusedRetry("k7", textOnly.AssistantMessageID, retryTextMissingMessage)
 		})
 	}
 }

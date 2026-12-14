@@ -166,28 +166,28 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 				return nil, err
 			}
 		}
-	} else if goal {
-		// A Retry resends the newest owner message's files.
-		owner, err := newestOwnerTx(tx, conv)
+	} else if goal || console {
+		// A Retry resends the files of the owner message it reruns: the
+		// goal chat's newest, the console turn's own.
+		var owner int64
+		if goal {
+			owner, err = newestOwnerTx(tx, conv)
+		} else {
+			owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
+		}
 		if err != nil {
 			return nil, err
 		}
 		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
 			return nil, err
 		}
-	} else if console {
-		// A Retry resends the files of the owner message whose turn it reruns.
-		owner, err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
-		if err != nil {
-			return nil, err
+		if s.retryWithoutText {
+			// Refused before the commit, so the copied console turn row
+			// rolls back.
+			if err := retryWithoutTextTx(tx, owner, len(et.Attachments)); err != nil {
+				return nil, err
+			}
 		}
-		if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
-			return nil, err
-		}
-	}
-	if ownerText == nil && s.retryWithoutText && len(et.Attachments) == 0 {
-		// Before the commit: the copied console turn row rolls back.
-		return nil, ErrNothingToResend
 	}
 	var swept []string
 	if takesFiles {
@@ -326,6 +326,28 @@ func contextTypeTx(tx *sql.Tx, conv int64) (string, error) {
 		return "", fmt.Errorf("reading chat conversation %d: %w", conv, err)
 	}
 	return contextType.String, nil
+}
+
+// retryWithoutTextTx checks a Retry that sends no text (WithRetryWithoutText)
+// against the owner message it reruns: only a message of files only may be
+// rerun so. A message with text would lose its words (ErrRetryTextMissing);
+// one with neither text nor files has nothing to send (ErrNothingToResend).
+// It asks only whether the text is blank, never reads it.
+func retryWithoutTextTx(tx *sql.Tx, owner int64, files int) error {
+	blank := true
+	if owner != 0 {
+		err := tx.QueryRow(`SELECT TRIM(text, ' '||char(9, 10, 13)) = '' FROM chat_messages WHERE id = ?`, owner).Scan(&blank)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("reading the rerun owner message: %w", err)
+		}
+	}
+	switch {
+	case !blank:
+		return ErrRetryTextMissing
+	case files == 0:
+		return ErrNothingToResend
+	}
+	return nil
 }
 
 // newestOwnerTx is conv's newest owner message id (0 when it has none).
