@@ -7,7 +7,11 @@
 -- (a 64-character identity scope, '' for a provider without one) and takes
 -- codex_plan_usage_samples' rows. The Codex pair is dropped. The per-row
 -- rules of the Codex tables stay: the identity/scope pairing on the status
--- row, and a scoped sample's percent in 0..100.
+-- row, and a Codex sample's 64-character scope and percent in 0..100, as
+-- strong as in codex_plan_usage_samples; any scoped sample keeps the percent
+-- range too. Claude's samples never had a range (legacy rows past 100 exist)
+-- and keep none. The provider literal is the Codex table's own rule carried
+-- over, as the copies below name both providers.
 --
 -- One transaction: a failure part-way leaves all four old tables as they
 -- were, and the next open runs it again. No foreign key or trigger touches
@@ -17,7 +21,7 @@ PRAGMA foreign_keys = OFF;
 BEGIN IMMEDIATE;
 
 CREATE TABLE plan_usage_status_new (
-    provider               TEXT PRIMARY KEY CHECK (provider <> ''),
+    provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
     state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
     reason                 TEXT NOT NULL DEFAULT '',
     plan                   TEXT NOT NULL DEFAULT '',
@@ -52,7 +56,8 @@ CREATE TABLE plan_usage_samples_new (
     percent    REAL NOT NULL,
     resets_at  TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (provider, scope, limit_key, taken_at),
-    CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+    CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 );
 INSERT INTO plan_usage_samples_new (provider, scope, limit_key, taken_at, percent, resets_at)
   SELECT 'claude', '', limit_key, taken_at, percent, resets_at FROM plan_usage_samples;

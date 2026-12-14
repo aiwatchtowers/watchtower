@@ -77,6 +77,20 @@ func TestMigration00234_PlanUsageByProvider(t *testing.T) {
 	assert.Error(t, err, "one status row per provider")
 	_, err = raw.Exec(`INSERT INTO plan_usage_samples (provider, scope, limit_key, taken_at, percent) VALUES ('codex', ?, 'q', 'x', 101)`, planUsageScope)
 	assert.Error(t, err, "a scoped sample keeps the percent CHECK")
+	// The Codex table's rules hold for every Codex sample: a scope of 64
+	// characters, a percent in 0..100.
+	_, err = raw.Exec(`INSERT INTO plan_usage_samples (provider, scope, limit_key, taken_at, percent) VALUES ('codex', '', 'q', 'x', 1)`)
+	assert.Error(t, err, "a codex sample needs its scope")
+	_, err = raw.Exec(`INSERT INTO plan_usage_samples (provider, limit_key, taken_at, percent) VALUES ('codex', 'q', 'x', 1)`)
+	assert.Error(t, err, "a codex sample with the scope omitted is refused")
+	_, err = raw.Exec(`INSERT INTO plan_usage_samples (provider, scope, limit_key, taken_at, percent) VALUES ('codex', 'short', 'q', 'x', 1)`)
+	assert.Error(t, err, "a codex scope is 64 characters")
+	// A status row always names its provider: NULL or omitted is refused,
+	// never stored as a NULL key.
+	_, err = raw.Exec(`INSERT INTO plan_usage_status (provider, state, updated_at) VALUES (NULL, 'ok', 'x')`)
+	assert.Error(t, err, "a NULL provider is refused")
+	_, err = raw.Exec(`INSERT INTO plan_usage_status (state, updated_at) VALUES ('ok', 'x')`)
+	assert.Error(t, err, "an omitted provider is refused")
 	_, err = raw.Exec(`INSERT INTO plan_usage_status (provider, state, updated_at, identity_known, scope) VALUES ('x', 'ok', 'x', 1, '')`)
 	assert.Error(t, err, "the identity CHECK stays")
 

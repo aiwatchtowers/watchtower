@@ -2900,12 +2900,13 @@ taken_at TEXT NOT NULL,
 percent REAL NOT NULL,
 resets_at TEXT NOT NULL DEFAULT '',
 PRIMARY KEY (provider, scope, limit_key, taken_at),
-CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
+CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 )
 
 table	plan_usage_status
 CREATE TABLE "plan_usage_status" (
-provider TEXT PRIMARY KEY CHECK (provider <> ''),
+provider TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
 state TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
 reason TEXT NOT NULL DEFAULT '',
 plan TEXT NOT NULL DEFAULT '',
@@ -6772,7 +6773,7 @@ GROUP BY up.ancestor
 5	resets_at	TEXT	notnull=1	dflt=''	pk=0
 
 ## plan_usage_status
-0	provider	TEXT	notnull=0	dflt=NULL	pk=1
+0	provider	TEXT	notnull=1	dflt=NULL	pk=1
 1	state	TEXT	notnull=1	dflt=NULL	pk=0
 2	reason	TEXT	notnull=1	dflt=''	pk=0
 3	plan	TEXT	notnull=1	dflt=''	pk=0

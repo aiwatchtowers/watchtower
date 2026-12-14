@@ -2815,7 +2815,7 @@ CREATE TABLE IF NOT EXISTS "slack_live_status" (
   PRIMARY KEY (team_id, provider)
 );
 CREATE TABLE IF NOT EXISTS "plan_usage_status" (
-    provider               TEXT PRIMARY KEY CHECK (provider <> ''),
+    provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
     state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
     reason                 TEXT NOT NULL DEFAULT '',
     plan                   TEXT NOT NULL DEFAULT '',
@@ -2840,7 +2840,8 @@ CREATE TABLE IF NOT EXISTS "plan_usage_samples" (
     percent    REAL NOT NULL,
     resets_at  TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (provider, scope, limit_key, taken_at),
-    CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+    CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 );
 CREATE TABLE IF NOT EXISTS "coach_proposals" (
     id            INTEGER PRIMARY KEY,

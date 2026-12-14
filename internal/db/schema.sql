@@ -3377,7 +3377,8 @@ WHERE o.kind = 'inbox';
 
 -- Plan usage samples, every provider (harness id; 00234): one row per poll per
 -- limit; scope is the 64-character identity scope, '' for a provider without
--- one. Pruned after 8 days by each provider's writer.
+-- one (Codex's is always set); a scoped or Codex sample's percent is 0..100.
+-- Pruned after 8 days by each provider's writer.
 CREATE TABLE IF NOT EXISTS plan_usage_samples (
     provider   TEXT NOT NULL CHECK (provider <> ''),
     scope      TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
@@ -3386,13 +3387,14 @@ CREATE TABLE IF NOT EXISTS plan_usage_samples (
     percent    REAL NOT NULL,
     resets_at  TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (provider, scope, limit_key, taken_at),
-    CHECK (scope = '' OR (percent >= 0 AND percent <= 100))
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+    CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 );
 
 -- Plan usage status, one row per provider (harness id; 00234) its poller
 -- writes; limits_json carries the projection.
 CREATE TABLE IF NOT EXISTS plan_usage_status (
-    provider               TEXT PRIMARY KEY CHECK (provider <> ''),
+    provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
     state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
     reason                 TEXT NOT NULL DEFAULT '',
     plan                   TEXT NOT NULL DEFAULT '',
