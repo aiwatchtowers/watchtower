@@ -53,6 +53,7 @@ enum WatchmanChatSurface {
             emptyHint: emptyHint,
             starterPrompts: [],
             isNote: isNote,
+            retryNeedsLeaf: WatchmanChatMark.isCheckinTrigger,
             attachments: true,
             filesNeedText: false,
             quotes: true
@@ -136,6 +137,11 @@ final class WatchmanChat {
     /// The decision line of journal item `item` in this chat, if Watchman wrote one.
     func message(ofItem item: Int64) -> Int64? {
         marks.first { $0.value == .decision(item: item) }?.key
+    }
+
+    /// The check-in trigger rows, known from each row's own key: hidden from the first render, before any notes read.
+    var checkinTriggers: Set<Int64> {
+        Set(engine.messages.filter { WatchmanChatMark.isCheckinTrigger($0.message) }.map(\.id))
     }
 
     /// The newest goal-reached report: only that one draws as the report card.

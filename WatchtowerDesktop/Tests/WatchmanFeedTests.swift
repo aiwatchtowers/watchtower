@@ -30,4 +30,31 @@ final class WatchmanFeedTests: XCTestCase {
         let reply = ChatFeed.Message(id: 4, role: "assistant", text: "Report", createdAt: now)
         XCTAssertEqual(WatchmanFeed.messages([reply], marks: [4: .checkin], reached: nil).map(\.id), [4])
     }
+
+    /// The trigger is known from its own key, so it never shows before the notes are read or when that read fails.
+    func testCheckinTriggerHiddenWithoutItsMark() {
+        let messages = [
+            ChatFeed.Message(id: 1, role: "user", text: "Плановая проверка", createdAt: Date()),
+            ChatFeed.Message(id: 2, role: "assistant", text: "Report", createdAt: Date())
+        ]
+        let shown = WatchmanFeed.messages(messages, marks: [:], reached: nil, checkinTriggers: [1])
+        XCTAssertEqual(shown.map(\.id), [2])
+    }
+
+    func testCheckinTriggerFromItsRow() {
+        let row = { (role: String, key: String?) in
+            ChatMessageRecord(id: 1, conversationID: 1, role: role, text: "", createdAt: 0, clientKey: key)
+        }
+        XCTAssertTrue(WatchmanChatMark.isCheckinTrigger(row("user", "watchman:checkin:4:2026-12-14T10:00:00Z")))
+        XCTAssertFalse(WatchmanChatMark.isCheckinTrigger(row("assistant", "watchman:checkin:4:2026-12-14T10:00:00Z")))
+        XCTAssertFalse(WatchmanChatMark.isCheckinTrigger(row("user", "watchman:item:7")))
+        XCTAssertFalse(WatchmanChatMark.isCheckinTrigger(row("user", nil)))
+    }
+
+    /// The CLI's refusal of a stale check-in Retry is handled as a stale Retry: dropped, the chat read again.
+    func testCheckinStaleIsAStaleRetry() {
+        let error = ChatSessionError(turnID: nil, code: .internalError, message: "stale", retryable: false,
+                                     reason: "checkin_stale")
+        XCTAssertTrue(EmbeddedChatErrorClassifier.isStaleRetry(error))
+    }
 }

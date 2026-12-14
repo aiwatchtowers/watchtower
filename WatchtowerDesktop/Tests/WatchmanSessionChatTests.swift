@@ -188,4 +188,34 @@ final class WatchmanSessionChatTests: XCTestCase {
         XCTAssertEqual(chat.engine.newestReply?.id, failed, "the note is no reply")
         XCTAssertTrue(chat.engine.canRetry, "the failed turn keeps its Retry behind the note")
     }
+
+    /// A check-in's failed reply is retried only while it is the chat's last row: the CLI refuses the rerun once
+    /// anything follows it, a Watchman note too (`checkin_stale`, #3048). The trigger is known from its own key.
+    func testCheckinRetryOnlyAtTheLeaf() async throws {
+        let chat = try chat()
+        let (trigger, failed) = try await pool.write { db -> (Int64, Int64) in
+            try db.execute(sql: """
+                INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+                VALUES (1, 'user', 'Плановая проверка', 100, 'c1', 'watchman:checkin:4:2026-12-14T10:00:00Z')
+                """)
+            let trigger = db.lastInsertedRowID
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: 1, role: "assistant", text: "",
+                                                           status: "error", turnID: "c1", createdAt: 101)
+            try db.execute(sql: "UPDATE chat_messages SET error_code = 'rate_limit' WHERE id = ?", arguments: [reply])
+            return (trigger, reply)
+        }
+        await chat.follow()
+        XCTAssertEqual(chat.checkinTriggers, [trigger])
+        XCTAssertEqual(chat.engine.newestReply?.id, failed)
+        XCTAssertTrue(chat.engine.canRetry, "the failed check-in reply is the last row")
+
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+                VALUES (1, 'assistant', 'Parked: needs you', 102, '', 'watchman:item:8')
+                """)
+        }
+        await chat.follow()
+        XCTAssertFalse(chat.engine.canRetry, "a note after it: the CLI would refuse the rerun")
+    }
 }

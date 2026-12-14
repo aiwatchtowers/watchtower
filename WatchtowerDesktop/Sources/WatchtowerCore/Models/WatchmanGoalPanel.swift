@@ -186,6 +186,13 @@ package enum WatchmanChatMark: Equatable, Sendable {
     case note
 
     package static let prefix = "watchman:"
+    /// Go's `CheckinTriggerKeyPrefix`.
+    package static let checkinPrefix = "watchman:checkin:"
+
+    /// The owner-role row that starts a progress report, known from the row itself (no notes read needed).
+    package static func isCheckinTrigger(_ message: ChatMessageRecord) -> Bool {
+        message.isUser && (message.clientKey?.hasPrefix(checkinPrefix) ?? false)
+    }
 
     package init?(clientKey: String) {
         guard clientKey.hasPrefix(Self.prefix) else { return nil }
