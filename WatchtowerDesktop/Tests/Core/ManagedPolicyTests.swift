@@ -131,6 +131,20 @@ struct ManagedPolicyTests {
         #expect(ManagedPolicy.Key.allCases.allSatisfy { !p.isLocked($0) })
     }
 
+    /// POLICY-03, fail closed: an id the policy does not know (a session
+    /// agent a newer registry added) is never read as Claude; a restricting
+    /// policy refuses it, no policy allows it, "" is still Claude.
+    @Test("an unknown provider id is refused by a restricting policy")
+    func unknownProviderFailsClosed() {
+        let claudeOnly = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        #expect(!claudeOnly.providerAllowed("sample-agent"))
+        #expect(!claudeOnly.providerAllowed("Claude"), "byte-exact, never case-folded")
+        #expect(claudeOnly.providerAllowed("claude"))
+        #expect(claudeOnly.providerAllowed(""), "empty reads Claude, as Go's providers.Allowed")
+        #expect(!ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]).providerAllowed(""))
+        #expect(ManagedPolicy.none.providerAllowed("sample-agent"), "no profile restricts nothing")
+    }
+
     @Test("closed sets compare bytes, never canonical equivalence")
     func closedSetsCompareBytes() {
         // U+212A KELVIN SIGN is canonically equivalent to "K"; "slac\u{212A}" must not read as a known source.

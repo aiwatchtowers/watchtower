@@ -303,10 +303,14 @@ package struct ManagedPolicy: Equatable, Sendable {
 
     package var shellAllowed: Bool { allowAutomationShell ?? true }
 
-    /// "" and an unknown id read as claude, as Go's `providers.Allowed`.
+    /// "" reads as claude, as Go's `providers.Allowed`. Fails closed: an id
+    /// outside `knownProviders` (a session agent a newer registry added) is
+    /// never read as Claude, and a policy that restricts providers refuses
+    /// it, as Go refuses an unknown provider (POLICY-03, #2850).
     package func providerAllowed(_ id: String) -> Bool {
-        let resolved = Self.byteIn(id, Self.knownProviders) ? id : "claude"
-        return allowedAIProviders.map { Self.byteIn(resolved, $0) } ?? true
+        guard let allowedAIProviders else { return true }
+        let resolved = id.isEmpty ? "claude" : id
+        return Self.byteIn(resolved, Self.knownProviders) && Self.byteIn(resolved, allowedAIProviders)
     }
 
     package var claudeAIToolsAllowed: Bool { allowClaudeAITools ?? true }

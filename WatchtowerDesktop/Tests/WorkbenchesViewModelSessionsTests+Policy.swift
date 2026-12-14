@@ -1,0 +1,32 @@
+import XCTest
+import GRDB
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+extension WorkbenchesViewModelSessionsTests {
+    /// POLICY-03 fails closed for a session agent the policy does not know
+    /// (a registry row added after the policy's list): a Claude-only policy
+    /// refuses to start or resume it, never reading it as Claude.
+    func testAClaudeOnlyPolicyRefusesAThirdSessionAgent() async throws {
+        let saved = AgentRegistry.shared.snapshot
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample"))
+        defer { AgentRegistry.shared.replace(saved) }
+        let sample = try XCTUnwrap(AgentKind(rawValue: "sample-agent"))
+        let p = try await workbenchWithFolder()
+        let row = try await insertSession(.init(projectID: p, kind: .agent(sample), title: "s", folderPath: acme, agentSessionID: nil))
+        let vm = makeVM()
+        vm.managedPolicy = { ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]]) }
+        let refusal = "policy: AI provider sample-agent is not allowed by your organization (allowed: claude)"
+
+        await vm.open(row)
+        XCTAssertEqual(vm.sessionErrors[p], "Could not open the session: " + refusal)
+        await vm.startFresh(row)
+        XCTAssertEqual(vm.sessionErrors[p], "Could not start the session: " + refusal)
+        await vm.newSession(projectID: p, agent: sample)
+        XCTAssertEqual(vm.sessionErrors[p], refusal)
+        XCTAssertTrue(launches.isEmpty)
+        let count = try await pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM terminal_sessions") }
+        XCTAssertEqual(count, 1, "no new row for the refused start")
+    }
+}
