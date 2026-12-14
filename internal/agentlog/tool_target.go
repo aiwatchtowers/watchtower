@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"watchtower/internal/agentlogdb"
 )
 
 // subcommandPrograms keep their first argument in the target ("git commit")
@@ -15,110 +13,6 @@ import (
 var subcommandPrograms = map[string]bool{"git": true, "gh": true, "go": true, "make": true, "npm": true, "swift": true}
 
 var fileTools = map[string]bool{"Read": true, "Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true}
-
-func (p *claudeParser) toolUses(rec claudeRecord, off int64) {
-	var blocks []struct {
-		Type  string          `json:"type"`
-		ID    string          `json:"id"`
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input"`
-	}
-	if json.Unmarshal(rec.Message.Content, &blocks) != nil {
-		return
-	}
-	for _, b := range blocks {
-		if b.Type != "tool_use" || b.ID == "" {
-			continue
-		}
-		if _, seen := p.toolIdx[b.ID]; seen {
-			continue
-		}
-		p.toolIdx[b.ID] = p.add(rec, off, agentlogdb.AgentLogEvent{Key: "tool:" + b.ID, Kind: "tool", Name: b.Name,
-			Target: ToolTarget(b.Name, b.Input, p.o.Folder), Outcome: "pending", Skill: rec.AttributionSkill,
-			Background: isAgentTool(b.Name) && runInBackground(b.Input)})
-		switch {
-		case b.Name == "Skill":
-			var in struct {
-				Skill string `json:"skill"`
-			}
-			if json.Unmarshal(b.Input, &in) == nil && in.Skill != "" {
-				p.add(rec, off, agentlogdb.AgentLogEvent{Key: "skill:" + b.ID, Kind: "skill", Name: in.Skill, Trigger: "proactive"})
-			}
-		case b.Name == "Read":
-			var in struct {
-				FilePath string `json:"file_path"`
-			}
-			if json.Unmarshal(b.Input, &in) == nil && filepath.Base(in.FilePath) == "SKILL.md" {
-				p.add(rec, off, agentlogdb.AgentLogEvent{Key: "skill:" + b.ID, Kind: "skill",
-					Name: filepath.Base(filepath.Dir(in.FilePath)), Trigger: "read"})
-			}
-		}
-	}
-}
-
-var commandNameRe = regexp.MustCompile(`<command-name>/?([^<\s]+)</command-name>`)
-
-func (p *claudeParser) slashSkill(rec claudeRecord, off int64, text string) {
-	m := commandNameRe.FindStringSubmatch(text)
-	if m == nil || !p.knowsSkill(m[1]) {
-		return
-	}
-	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("skill", rec, off) + ":0", Kind: "skill", Name: m[1], Trigger: "slash"})
-}
-
-func (p *claudeParser) toolResults(rec claudeRecord) {
-	var blocks []struct {
-		Type      string          `json:"type"`
-		ToolUseID string          `json:"tool_use_id"`
-		Content   json.RawMessage `json:"content"`
-		IsError   bool            `json:"is_error"`
-	}
-	if json.Unmarshal(rec.Message.Content, &blocks) != nil {
-		return
-	}
-	var tur struct {
-		Interrupted         bool   `json:"interrupted"`
-		PersistedOutputSize *int64 `json:"persistedOutputSize"`
-		IsAsync             bool   `json:"isAsync"`
-		Status              string `json:"status"`
-		AgentID             string `json:"agentId"`
-		StructuredPatch     []struct {
-			Lines []string `json:"lines"`
-		} `json:"structuredPatch"`
-	}
-	_ = json.Unmarshal(rec.ToolUseResult, &tur) // a string toolUseResult is fine: zero value
-	for _, b := range blocks {
-		if b.Type != "tool_result" || b.ToolUseID == "" {
-			continue
-		}
-		text := ResultText(b.Content)
-		size := ResultSize(b.Content)
-		if tur.PersistedOutputSize != nil { // the output spilled to disk; the content is a preview
-			size = tur.PersistedOutputSize
-		}
-		r := agentlogdb.AgentToolResult{ToolUseID: b.ToolUseID, TS: rec.Timestamp, Outcome: "ok",
-			SpawnedAgentID: tur.AgentID, Background: tur.IsAsync || tur.Status == "async_launched", ResultBytes: size}
-		switch {
-		case tur.Interrupted || strings.HasPrefix(text, "[Request interrupted by user"):
-			r.Outcome = "interrupted"
-		case rec.ToolDenialKind != "" || rejected(rec.PermissionDecision) || strings.Contains(text, "doesn't want to proceed with this tool use"):
-			r.Outcome, r.ErrorClass = "denied", denialClass(rec.ToolDenialKind)
-		case b.IsError:
-			r.Outcome, r.ErrorClass = "error", errorClass(text)
-		}
-		for _, h := range tur.StructuredPatch {
-			for _, l := range h.Lines {
-				switch {
-				case strings.HasPrefix(l, "+"):
-					r.LinesAdded++
-				case strings.HasPrefix(l, "-"):
-					r.LinesRemoved++
-				}
-			}
-		}
-		p.res.ToolResults = append(p.res.ToolResults, r)
-	}
-}
 
 // ResultText reads a tool_result content (a string or a list of text
 // blocks) for classification only; it is never stored.
@@ -135,25 +29,6 @@ func ResultText(raw json.RawMessage) string {
 	}
 	return ""
 }
-
-// Error classes of a failed tool result (agent_log_events.error_class),
-// derived from the result text in memory; the text itself is never stored.
-const (
-	ClassExitCode       = "exit_code"
-	ClassNotFound       = "not_found"
-	ClassTimeout        = "timeout"
-	ClassEditNoMatch    = "edit_no_match"
-	ClassEditMultiMatch = "edit_multi_match"
-	ClassStaleRead      = "stale_read"
-	ClassTooLarge       = "too_large"
-	ClassInputInvalid   = "input_invalid"
-	ClassNoSuchTool     = "no_such_tool"
-	ClassUnknownAgent   = "unknown_agent"
-	ClassIsolation      = "isolation_block"
-	ClassSleepBlocked   = "sleep_blocked"
-	ClassAgentLimit     = "agent_limit"
-	ClassOther          = "other"
-)
 
 // ResultSize is the byte length of a tool_result content: a string, or the
 // sum of its text blocks; nil (not measured) when it has no text at all
@@ -184,80 +59,8 @@ func ResultSize(raw json.RawMessage) *int64 {
 	return &n
 }
 
-// errorClass classifies a failed tool result's text. A Bash failure
-// ("Exit code N" followed by the command's output) is exit_code first, so
-// words inside that output never pick a tool-level class; for every other
-// text the specific classes are checked before the generic exit_code /
-// not_found / timeout ones.
-func errorClass(text string) string {
-	t := strings.ToLower(text)
-	if strings.HasPrefix(strings.TrimSpace(t), "exit code") {
-		return ClassExitCode
-	}
-	has := func(subs ...string) bool {
-		for _, s := range subs {
-			if !strings.Contains(t, s) {
-				return false
-			}
-		}
-		return true
-	}
-	switch {
-	case has("is isolated"):
-		return ClassIsolation
-	case has("inputvalidationerror"):
-		return ClassInputInvalid
-	case has("no such tool"):
-		return ClassNoSuchTool
-	case has("agent type", "not found"):
-		return ClassUnknownAgent
-	case has("exceeds maximum allowed"), has("file content (", "exceeds"), has("too large"):
-		return ClassTooLarge
-	case has("string to replace not found"):
-		return ClassEditNoMatch
-	case has("matches of the string to replace"):
-		return ClassEditMultiMatch
-	case has("modified since read"):
-		return ClassStaleRead
-	case has("sleep", "blocked"):
-		return ClassSleepBlocked
-	case has("concurrent", "limit"):
-		return ClassAgentLimit
-	case has("exit code"):
-		return ClassExitCode
-	case has("does not exist"), has("no such file"), has("not found"):
-		return ClassNotFound
-	case has("timed out"), has("timeout"):
-		return ClassTimeout
-	default:
-		return ClassOther
-	}
-}
-
-// denialKinds are the toolDenialKind values Claude Code writes; any other
-// value is stored as "other", never as given.
-var denialKinds = map[string]bool{"automode-blocked": true, "automode-unavailable": true, "permission-rule": true, "user-rejected": true}
-
-// denialClass is the error_class of a denied tool call: its denial kind, or
-// user-rejected when the record has none (a reject decision or the reject text).
-func denialClass(kind string) string {
-	switch {
-	case kind == "":
-		return "user-rejected"
-	case denialKinds[kind]:
-		return kind
-	}
-	return ClassOther
-}
-
-func isAgentTool(name string) bool { return name == "Agent" || name == "Task" }
-
-func runInBackground(input json.RawMessage) bool {
-	var in struct {
-		Background bool `json:"run_in_background"`
-	}
-	return json.Unmarshal(input, &in) == nil && in.Background
-}
+// IsAgentTool reports a sub-agent launch tool (Claude's Agent, older Task).
+func IsAgentTool(name string) bool { return name == "Agent" || name == "Task" }
 
 // workbenchTargetTools take a board target id; the MCP server name is spelled
 // with a hyphen (Claude) or an underscore (Codex).
@@ -309,7 +112,7 @@ func ToolTarget(name string, input json.RawMessage, folder string) string {
 	if t, ok := workbenchTool(name); ok {
 		return workbenchTarget(t, input)
 	}
-	if isAgentTool(name) {
+	if IsAgentTool(name) {
 		var in struct {
 			SubagentType string `json:"subagent_type"`
 		}
@@ -460,11 +263,37 @@ func ShellTarget(cmd string) string {
 	return ""
 }
 
-// rejected reports an owner "reject" permission decision (an object on real
-// records; anything else is treated as no decision).
-func rejected(raw json.RawMessage) bool {
-	var d struct {
-		Decision string `json:"decision"`
+// TurnTrigger tells the owner's own turn from a system-injected one: a task or
+// sub-agent notification, or a hook / reminder block. Leading whitespace is
+// ignored.
+func TurnTrigger(text string) string {
+	text = strings.TrimLeft(text, " \t\r\n")
+	switch {
+	case strings.HasPrefix(text, "[Request interrupted by user"):
+		return "interrupt"
+	case strings.HasPrefix(text, "<task-notification>"), strings.HasPrefix(text, "<agent-message"):
+		return "notification"
+	case strings.HasPrefix(text, "<system-reminder>"), strings.HasPrefix(text, "Stop hook feedback:"):
+		return "hook"
 	}
-	return json.Unmarshal(raw, &d) == nil && d.Decision == "reject"
+	return "owner"
 }
+
+// Error classes of a failed tool result (agent_log_events.error_class),
+// derived from the result text in memory; the text itself is never stored.
+const (
+	ClassExitCode       = "exit_code"
+	ClassNotFound       = "not_found"
+	ClassTimeout        = "timeout"
+	ClassEditNoMatch    = "edit_no_match"
+	ClassEditMultiMatch = "edit_multi_match"
+	ClassStaleRead      = "stale_read"
+	ClassTooLarge       = "too_large"
+	ClassInputInvalid   = "input_invalid"
+	ClassNoSuchTool     = "no_such_tool"
+	ClassUnknownAgent   = "unknown_agent"
+	ClassIsolation      = "isolation_block"
+	ClassSleepBlocked   = "sleep_blocked"
+	ClassAgentLimit     = "agent_limit"
+	ClassOther          = "other"
+)

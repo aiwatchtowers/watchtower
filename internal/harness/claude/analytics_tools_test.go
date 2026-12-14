@@ -1,4 +1,4 @@
-package agentlog
+package claude
 
 import (
 	"encoding/json"
@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlog"
 )
 
 func toolUse(id, name string, input map[string]any) map[string]any {
@@ -32,7 +34,7 @@ func TestParseClaude_ToolPairingOutcomesAndTargets(t *testing.T) {
 			"structuredPatch": []map[string]any{{"lines": []string{"+a", "+b", "-c", " d"}}}}}) +
 		toolResultLine(t, "s1", "r3", "t4", "The user doesn't want to proceed with this tool use.", true, nil) +
 		toolResultLine(t, "s1", "r4", "t5", "[Request interrupted by user]", true, map[string]any{"toolUseResult": map[string]any{"interrupted": true}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	targets := map[string]string{}
 	for _, e := range r.Events {
 		if e.Kind == "tool" {
@@ -58,7 +60,7 @@ func TestParseClaude_ToolPairingOutcomesAndTargets(t *testing.T) {
 func TestParseClaude_DenialKindMarksDenied(t *testing.T) {
 	s := line(t, assistant("s1", "u1", "m1", "r1", 5, toolUse("t1", "Bash", map[string]any{"command": "make deploy"}))) +
 		toolResultLine(t, "s1", "r1", "t1", "denied", true, map[string]any{"toolDenialKind": "automode-unavailable"})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	assert.Equal(t, "denied", r.ToolResults[0].Outcome)
 }
 
@@ -71,7 +73,7 @@ func TestParseClaude_SkillActivations(t *testing.T) {
 		line(t, assistant("s1", "u1", "m1", "r1", 5,
 			toolUse("t1", "Skill", map[string]any{"skill": "superpowers:brainstorming", "args": "SENTINEL"}),
 			toolUse("t2", "Read", map[string]any{"file_path": "/h/.claude/skills/pdf/SKILL.md"})))
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	var got []string
 	for _, e := range r.Events {
 		if e.Kind == "skill" {
@@ -88,48 +90,11 @@ func TestErrorClass(t *testing.T) {
 	assert.Equal(t, "other", errorClass("boom"))
 }
 
-func TestShellTarget_FirstRealCommand(t *testing.T) {
-	cases := map[string]string{
-		"cd /x/y && make test":                        "make test",
-		"cd /x && FOO=1 go test ./internal/db":        "go test",
-		"S=/tmp/a; timeout 300 swift test --filter X": "swift test",
-		"export A=1; pushd d && git status":           "git status",
-		"time nice -n 5 go build ./...":               "go build",
-		"go test ./... | tail -5":                     "go test",
-		"bash scripts/dev-health.sh --quiet":          "bash dev-health.sh",
-		"sh ./run.sh":                                 "sh run.sh",
-		"bash -c 'echo hi'":                           "bash",
-		"cd /only/cd":                                 "",
-		"env X=1 gh pr create --title secret":         "gh pr",
-	}
-	for in, want := range cases {
-		assert.Equal(t, want, ShellTarget(in), in)
-	}
-}
-
-func TestShellTarget_ContentSafe(t *testing.T) {
-	cases := map[string]string{
-		`TOKEN="abc def" git status`: "git status",
-		`A='x y' B=2 make test`:      "make test",
-		`/usr/bin/git push`:          "git push",
-		`git -C d commit`:            "git",
-		`"$(evil)" x`:                "",
-		`echo SECRET | tee f`:        "echo",
-	}
-	for in, want := range cases {
-		got := ShellTarget(in)
-		assert.Equal(t, want, got, in)
-		for _, bad := range []string{"abc", "def", "SECRET", "x y"} {
-			assert.NotContains(t, got, bad)
-		}
-	}
-}
-
 func TestParseClaude_RejectDecisionMarksDenied(t *testing.T) {
 	s := line(t, assistant("s1", "u1", "m1", "r1", 5, toolUse("t1", "Bash", map[string]any{"command": "make deploy"}))) +
 		toolResultLine(t, "s1", "r1", "t1", "nope", true, map[string]any{"permissionDecision": map[string]any{"decision": "reject"}}) +
 		toolResultLine(t, "s1", "r2", "t1", "fine", false, map[string]any{"permissionDecision": map[string]any{"decision": "accept"}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	assert.Equal(t, "denied", r.ToolResults[0].Outcome)
 	assert.Equal(t, "ok", r.ToolResults[1].Outcome)
 }
@@ -141,7 +106,7 @@ func TestParseClaude_KnownSkillsSeedAndLaterListingsUnion(t *testing.T) {
 	}
 	s := line(t, map[string]any{"type": "attachment", "sessionId": "s1", "attachment": map[string]any{"type": "skill_listing", "names": []string{"other"}}}) +
 		slash("o1", "review") + slash("o2", "other") + slash("o3", "clear")
-	r := parse(t, s, ParseOptions{KnownSkills: []string{"review"}})
+	r := parse(t, s, agentlog.ParseOptions{KnownSkills: []string{"review"}})
 	var got []string
 	for _, e := range r.Events {
 		if e.Kind == "skill" {
@@ -155,7 +120,7 @@ func TestToolUses_AgentCallTargetAndBackground(t *testing.T) {
 	s := line(t, assistant("s1", "u1", "m1", "r1", 5,
 		toolUse("t1", "Agent", map[string]any{"subagent_type": "Explore", "run_in_background": true, "prompt": "SENTINEL"}),
 		toolUse("t2", "Task", map[string]any{"description": "SENTINEL", "prompt": "SENTINEL"})))
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	got := map[string]string{}
 	bg := map[string]bool{}
 	for _, e := range r.Events {
@@ -174,7 +139,7 @@ func TestToolResults_AgentIDAndAsync(t *testing.T) {
 		"isAsync": true, "status": "async_launched", "agentId": "a1", "prompt": "SENTINEL"}}) +
 		toolResultLine(t, "s1", "r2", "t2", "done", false, map[string]any{"toolUseResult": map[string]any{"agentId": "a2"}}) +
 		toolResultLine(t, "s1", "r3", "t3", "launched", false, map[string]any{"toolUseResult": map[string]any{"status": "async_launched"}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	require.Len(t, r.ToolResults, 3)
 	assert.Equal(t, "a1", r.ToolResults[0].SpawnedAgentID)
 	assert.True(t, r.ToolResults[0].Background)
@@ -185,31 +150,20 @@ func TestToolResults_AgentIDAndAsync(t *testing.T) {
 	assert.NotContains(t, string(b), "SENTINEL")
 }
 
-func TestToolTarget_WorkbenchTargetID(t *testing.T) {
-	tt := func(name, in string) string { return ToolTarget(name, json.RawMessage(in), "/w") }
-	assert.Equal(t, "#298", tt("mcp__watchtower-workbench__update_target", `{"target_id":298,"reason":"SENTINEL"}`))
-	assert.Equal(t, "#298", tt("mcp__watchtower_workbench__add_comment", `{"target_id":298,"text":"SENTINEL"}`))
-	assert.Equal(t, "#296", tt("mcp__watchtower-workbench__create_targets", `{"items":[{"text":"x"},{"text":"SENTINEL","parent_id":296},{"parent_id":5}]}`))
-	assert.Equal(t, "", tt("mcp__watchtower-workbench__create_targets", `{"items":[{"text":"x"}]}`))
-	assert.Equal(t, "", tt("mcp__watchtower-workbench__ask_owner", `{"question":"SENTINEL"}`))
-	assert.Equal(t, "", tt("mcp__watchtower-workbench__list_targets", `{"target_id":3}`))
-	assert.Equal(t, "", tt("mcp__other__update_target", `{"target_id":3}`))
-}
-
 // #571: the listings before an incremental read's offset are loaded only
 // when a slash command needs them, never on a plain scan.
 func TestParseClaude_PriorSkillsLoadedOnlyForUnknownSlashCommand(t *testing.T) {
 	loads := 0
 	prior := func() ([]string, error) { loads++; return []string{"review"}, nil }
 	plain := line(t, assistant("s1", "u1", "m1", "r1", 5))
-	parse(t, plain, ParseOptions{PriorSkills: prior})
+	parse(t, plain, agentlog.ParseOptions{PriorSkills: prior})
 	assert.Zero(t, loads)
 
 	slash := func(uuid, name string) string {
 		return line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": uuid,
 			"message": map[string]any{"role": "user", "content": "<command-name>/" + name + "</command-name>"}})
 	}
-	r := parse(t, slash("o1", "review")+slash("o2", "nope")+slash("o3", "nope"), ParseOptions{PriorSkills: prior})
+	r := parse(t, slash("o1", "review")+slash("o2", "nope")+slash("o3", "nope"), agentlog.ParseOptions{PriorSkills: prior})
 	assert.Equal(t, 1, loads)
 	var skills []string
 	for _, e := range r.Events {
@@ -223,27 +177,27 @@ func TestParseClaude_PriorSkillsLoadedOnlyForUnknownSlashCommand(t *testing.T) {
 
 func TestErrorClass_V3Classes(t *testing.T) {
 	cases := map[string]string{
-		"Command failed with exit code 1":                                       ClassExitCode,
-		"File does not exist.":                                                  ClassNotFound,
-		"Command timed out after 2m":                                            ClassTimeout,
-		"String to replace not found in file.\nString: x":                       ClassEditNoMatch,
-		"Found 3 matches of the string to replace, but replace_all is false.":   ClassEditMultiMatch,
-		"File has been modified since read, either by the user or by a linter.": ClassStaleRead,
-		"File content (300KB) exceeds maximum allowed size (256KB).":            ClassTooLarge,
-		"File content (40000 tokens) exceeds maximum allowed tokens (25000).":   ClassTooLarge,
-		"InputValidationError: Edit failed due to the following issue":          ClassInputInvalid,
-		"<tool_use_error>Error: No such tool available: Foo</tool_use_error>":   ClassNoSuchTool,
-		"Agent type 'nope' not found. Available agents: a, b":                   ClassUnknownAgent,
-		"This session is isolated to its worktree; the path is outside it":      ClassIsolation,
-		"Blocked: sleep 100 is not allowed; use run_in_background":              ClassSleepBlocked,
-		"Too many concurrent agents: the limit is 10":                           ClassAgentLimit,
-		"boom": ClassOther,
+		"Command failed with exit code 1":                                       agentlog.ClassExitCode,
+		"File does not exist.":                                                  agentlog.ClassNotFound,
+		"Command timed out after 2m":                                            agentlog.ClassTimeout,
+		"String to replace not found in file.\nString: x":                       agentlog.ClassEditNoMatch,
+		"Found 3 matches of the string to replace, but replace_all is false.":   agentlog.ClassEditMultiMatch,
+		"File has been modified since read, either by the user or by a linter.": agentlog.ClassStaleRead,
+		"File content (300KB) exceeds maximum allowed size (256KB).":            agentlog.ClassTooLarge,
+		"File content (40000 tokens) exceeds maximum allowed tokens (25000).":   agentlog.ClassTooLarge,
+		"InputValidationError: Edit failed due to the following issue":          agentlog.ClassInputInvalid,
+		"<tool_use_error>Error: No such tool available: Foo</tool_use_error>":   agentlog.ClassNoSuchTool,
+		"Agent type 'nope' not found. Available agents: a, b":                   agentlog.ClassUnknownAgent,
+		"This session is isolated to its worktree; the path is outside it":      agentlog.ClassIsolation,
+		"Blocked: sleep 100 is not allowed; use run_in_background":              agentlog.ClassSleepBlocked,
+		"Too many concurrent agents: the limit is 10":                           agentlog.ClassAgentLimit,
+		"boom": agentlog.ClassOther,
 		// A Bash failure is exit_code whatever its output says.
-		"Exit code 1\n--- FAIL: TestRead (0.00s)\n    file too large":                 ClassExitCode,
-		"Exit code 2\nBlocked: sleep 100 is not allowed; use run_in_background":       ClassExitCode,
-		"Exit code 1\nToo many concurrent agents: the limit is 10":                    ClassExitCode,
-		"Exit code 1\nAgent type 'nope' not found. Available agents: a, b":            ClassExitCode,
-		"Exit code 127\nInputValidationError: no such tool; this session is isolated": ClassExitCode,
+		"Exit code 1\n--- FAIL: TestRead (0.00s)\n    file too large":                 agentlog.ClassExitCode,
+		"Exit code 2\nBlocked: sleep 100 is not allowed; use run_in_background":       agentlog.ClassExitCode,
+		"Exit code 1\nToo many concurrent agents: the limit is 10":                    agentlog.ClassExitCode,
+		"Exit code 1\nAgent type 'nope' not found. Available agents: a, b":            agentlog.ClassExitCode,
+		"Exit code 127\nInputValidationError: no such tool; this session is isolated": agentlog.ClassExitCode,
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, errorClass(in), in)
@@ -263,7 +217,7 @@ func TestParseClaude_ResultBytesAndThinking(t *testing.T) {
 		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "r4", "message": map[string]any{"role": "user",
 			"content": []map[string]any{{"type": "tool_result", "tool_use_id": "t4", "content": []map[string]any{
 				{"type": "image", "source": map[string]any{"data": "AAAA"}}}}}}})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	for _, e := range r.Events {
 		if e.Kind == "api_call" {
 			assert.Equal(t, int64(77), e.ThinkingTokens)
@@ -286,7 +240,7 @@ func TestParseClaude_DenialKind(t *testing.T) {
 		toolResultLine(t, "s1", "r3", "t3", "nope", true, map[string]any{"permissionDecision": map[string]any{"decision": "reject"}}) +
 		toolResultLine(t, "s1", "r4", "t4", "The user doesn't want to proceed with this tool use.", true, nil) +
 		toolResultLine(t, "s1", "r5", "t5", "denied", true, map[string]any{"toolDenialKind": "SENTINEL free text"})
-	r := parse(t, s, ParseOptions{})
+	r := parse(t, s, agentlog.ParseOptions{})
 	got := map[string]string{}
 	for _, tr := range r.ToolResults {
 		got[tr.ToolUseID] = tr.Outcome + "/" + tr.ErrorClass
