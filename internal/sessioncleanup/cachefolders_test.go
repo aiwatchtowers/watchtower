@@ -424,3 +424,25 @@ func TestCacheFolderPath_KindNamesFoldASCIICase(t *testing.T) {
 		}
 	}
 }
+
+// Fix round 2: only settings paths fold. A folder on disk is its kind by
+// its exact name, as the owner's on/off choices are keyed, so a
+// "Node_Modules" folder beside a package.json is no kind (and is never
+// pruned under node_modules' switch).
+func TestCacheKindProven_OnDiskNameIsExact(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "Node_Modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "package.json"), "{}\n")
+	if k, ok := cacheKindProven(dir, "Node_Modules"); ok {
+		t.Fatalf("Node_Modules on disk was proven as %+v", k)
+	}
+	if _, ok := cacheKindNamed("Node_Modules"); ok {
+		t.Fatal("cacheKindNamed folded the case of an on-disk name")
+	}
+	if !IsCacheKind("Node_Modules") {
+		t.Fatal("the settings path Node_Modules must still be the kind")
+	}
+}

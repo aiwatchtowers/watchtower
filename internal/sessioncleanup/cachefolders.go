@@ -73,22 +73,22 @@ func CacheKinds() []CacheKind {
 	return out
 }
 
-// cacheKindNamed is the kind called name, in any ASCII case: the cache
-// folder rows compare their path COLLATE NOCASE (ASCII only), so a
-// "Node_Modules" row would shadow the owner's node_modules switch.
+// cacheKindNamed is the kind called name.
 func cacheKindNamed(name string) (CacheKind, bool) {
-	i := slices.IndexFunc(cacheKinds, func(k CacheKind) bool { return SameCacheFolderPath(k.Name, name) })
+	i := slices.IndexFunc(cacheKinds, func(k CacheKind) bool { return k.Name == name })
 	if i < 0 {
 		return CacheKind{}, false
 	}
 	return cacheKinds[i], true
 }
 
-// IsCacheKind reports whether name is a detected kind's name, in any ASCII
-// case.
+// IsCacheKind reports whether the settings path name is a detected kind's
+// name in any ASCII case: the cache folder rows compare their path COLLATE
+// NOCASE, so a "Node_Modules" row would shadow the owner's node_modules
+// switch. Only settings paths fold; a folder on disk is its kind by its
+// exact name (cacheKindNamed), as the owner's on/off map is keyed.
 func IsCacheKind(name string) bool {
-	_, ok := cacheKindNamed(name)
-	return ok
+	return slices.ContainsFunc(cacheKinds, func(k CacheKind) bool { return SameCacheFolderPath(k.Name, name) })
 }
 
 // SameCacheFolderPath compares two cache folder paths as the rows' COLLATE
@@ -225,7 +225,7 @@ func CleanCacheFolderPath(raw string) (string, *CacheFolderRefusal) {
 			return "", refuse(RefusalProtected, fmt.Sprintf(textProtected, el))
 		}
 	}
-	if _, ok := cacheKindNamed(p); ok {
+	if IsCacheKind(p) {
 		return "", refuse(RefusalAlreadyDetected, fmt.Sprintf(textAlreadyDetected, p))
 	}
 	return p, nil
