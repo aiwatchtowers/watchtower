@@ -112,6 +112,25 @@ func IsAgentPathKey(key string) bool {
 	return len(parts) == 3 && parts[0] == "agents" && parts[1] != "" && parts[2] == "path"
 }
 
+// AgentPathParentError is why key (an agents.<id>.path key) cannot be set
+// in the file v read: agents or agents.<id> is there and neither a mapping
+// nor null, so a write would replace the owner's node (the migration skips
+// such a file for the same reason). Nil for any other key.
+func AgentPathParentError(v *viper.Viper, key string) error {
+	if !IsAgentPathKey(key) {
+		return nil
+	}
+	parts := strings.Split(strings.ToLower(key), ".")
+	for _, parent := range []string{parts[0], parts[0] + "." + parts[1]} {
+		if a := v.Get(parent); a != nil {
+			if _, ok := a.(map[string]any); !ok {
+				return fmt.Errorf("config key %s: %s is not a mapping; nothing was written", key, parent)
+			}
+		}
+	}
+	return nil
+}
+
 // pendingAgentPaths is the migration's read half over a viper that read the
 // file: agents.<id>.path → the legacy value, for every id whose legacy key
 // is set in the file and whose new key is absent (an explicit "" is

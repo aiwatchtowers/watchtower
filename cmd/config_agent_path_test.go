@@ -174,3 +174,30 @@ func TestConfigSetFallbackPairJudgedOnStagedFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(broken), 0o600))
 	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.models.light", "light-model"}))
 }
+
+// config set claude_path|codex_path (or agents.<id>.path) refuses, under the
+// write lock, a file whose agents or agents.<id> is there and no mapping:
+// writing would replace the owner's node. A null one is an absent mapping.
+func TestConfigSet_AgentPathRefusesANonMappingParent(t *testing.T) {
+	for _, body := range []string{"agents: oops\n", "agents:\n  claude: /opt/claude\n", "agents:\n  - claude\n"} {
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		before := "active_workspace: test\n" + body
+		require.NoError(t, os.WriteFile(configPath, []byte(before), 0o600))
+		old := flagConfig
+		flagConfig = configPath
+		for _, key := range []string{"claude_path", "agents.claude.path"} {
+			err := configSetCmd.RunE(configSetCmd, []string{key, "/opt/new"})
+			require.Error(t, err, "%s over %q", key, body)
+			assert.Contains(t, err.Error(), "not a mapping")
+			got, readErr := os.ReadFile(configPath)
+			require.NoError(t, readErr)
+			assert.Equal(t, before, string(got), "nothing was written")
+		}
+		flagConfig = old
+	}
+
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("active_workspace: test\nagents:\n  claude:\n"), 0o600))
+	v, _ := configSetIn(t, configPath, "claude_path", "/opt/new")
+	assert.Equal(t, "/opt/new", v.GetString("agents.claude.path"), "a null agents.claude is an absent mapping")
+}
