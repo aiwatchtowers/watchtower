@@ -9,7 +9,7 @@ package sessionhost
 import "C"
 
 import (
-	"errors"
+	"fmt"
 	"unsafe"
 )
 
@@ -17,14 +17,14 @@ import (
 // /var/folders/…/T/): what launchd puts in TMPDIR and what
 // NSTemporaryDirectory() falls back to when TMPDIR is unset.
 func userTempDir() (string, error) {
-	n := C.confstr(C._CS_DARWIN_USER_TEMP_DIR, nil, 0)
+	n, err := C.confstr(C._CS_DARWIN_USER_TEMP_DIR, nil, 0)
 	if n == 0 {
-		return "", errors.New("confstr(_CS_DARWIN_USER_TEMP_DIR) has no value")
+		return "", fmt.Errorf("confstr(_CS_DARWIN_USER_TEMP_DIR): %v", err)
 	}
 	buf := (*C.char)(C.malloc(n))
 	defer C.free(unsafe.Pointer(buf))
-	if C.confstr(C._CS_DARWIN_USER_TEMP_DIR, buf, n) == 0 {
-		return "", errors.New("confstr(_CS_DARWIN_USER_TEMP_DIR) has no value")
+	if got, err := C.confstr(C._CS_DARWIN_USER_TEMP_DIR, buf, n); got == 0 {
+		return "", fmt.Errorf("confstr(_CS_DARWIN_USER_TEMP_DIR): %v", err)
 	}
 	return C.GoString(buf), nil
 }
