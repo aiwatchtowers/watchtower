@@ -91,6 +91,9 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if aiQueryRetryWithoutText {
 		opts = append(opts, chatstore.WithRetryWithoutText())
 	}
+	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
+		opts = append(opts, chatstore.WithTurnForm(form, composedFormFrom))
+	}
 	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn
 	if aiFlagCompose == db.OrchestratorContextType {

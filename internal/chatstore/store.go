@@ -45,6 +45,14 @@ var (
 	// compose walked (another branch picked, the chat cleared) between the
 	// compose and the start (WithTreeAnchor); nothing was written.
 	ErrBranchMoved = errors.New("chatstore: the chat moved to another branch since the turn was composed")
+	// ErrNotOnBranch: a Watchman chat's edit or regenerate names a message
+	// that is not on the chat's active path, is not of the role the form
+	// replaces (an owner message for an edit, a reply for a regenerate) or
+	// is a Watchman note; nothing was written (stale_retry, #3014 D4b).
+	ErrNotOnBranch = errors.New("chatstore: the message is not on the chat's branch")
+	// ErrEditEmpty: an edit with no text of a message with no files, and no
+	// new files: nothing to send (#3014 D4b); nothing is written.
+	ErrEditEmpty = errors.New("chatstore: an edit needs text or files")
 	// ErrDuplicateClientKey: the request's client key is already on a row of
 	// the conversation (the unique index refused the insert); nothing was
 	// written, and the caller answers with the existing turn.
@@ -86,6 +94,9 @@ type Store struct {
 	retryWithoutText bool
 	// anchor: what a Watchman turn's compose read (WithTreeAnchor).
 	anchor db.ChatAnchor
+	// form: a Watchman turn's edit or regenerate (WithTurnForm).
+	form     TurnForm
+	formFrom int64
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -133,6 +144,16 @@ func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText 
 // with ErrBranchMoved, writing nothing, when the chat no longer reads that
 // way (db.ChatLeafUnderTx). A zero Row checks nothing.
 func WithTreeAnchor(anchor db.ChatAnchor) Option { return func(s *Store) { s.anchor = anchor } }
+
+// WithTurnForm makes a Watchman chat turn an edit or a regenerate (#3014
+// D4b): beginEmbedded links its new row as a sibling of the message it
+// replaces. The zero form is a send or a Retry. from is the row the
+// compose's replay walked from (FormStart): the start refuses
+// (ErrBranchMoved) when it changed meanwhile; 0 checks nothing (no compose
+// read).
+func WithTurnForm(form TurnForm, from int64) Option {
+	return func(s *Store) { s.form, s.formFrom = form, from }
+}
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

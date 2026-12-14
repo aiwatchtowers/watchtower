@@ -217,6 +217,8 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:setTitleIfEmptyTx":            "the end of a composed turn (Inbox Tune, Watchman) reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
 	"chatstore/embedded.go:EmbeddedTurnExists":           "an existence probe of a turn id in the conversation (turn_exists); no text",
 	"chatstore/embedded.go:newestOwnerTx":                "a Watchman Retry reads the id of its chat's newest owner row (role 'user') to resend that message's files; ids only, no text",
+	"chatstore/embedded.go:goalRetryOwnerTx":             "a Watchman goal chat's Retry reads its newest reply's id to find the owner row that reply answers (#3014 D4b); ids only, no text",
+	"chatstore/embedded.go:pathRowsTx":                   "an edit's, regenerate's or Retry's check reads the ids, roles and Watchman-note marks of the chat's path rows (#3014 D4b); no text",
 	"chatstore/embedded.go:retryWithoutTextTx":           "a Watchman Retry with no text asks whether the owner row it reruns has blank text (a yes/no, #3014 A1); no text is read",
 	"chatstore/embedded.go:removeOrphanConversationDirs": "after a Watchman turn: an existence probe per chat files folder's id (gone chat → its folder removed); no text",
 	"inboxtune/compose.go:tuneHistory":                   "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
