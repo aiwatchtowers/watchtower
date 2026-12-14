@@ -363,6 +363,51 @@ final class AlertSubscriptionTests: XCTestCase {
         XCTAssertEqual(after.last?.updatedAt, before.last?.updatedAt)
     }
 
+    /// `.live` sessions keep the phone-wide permission in the shared app-group suite: a test that takes a reading
+    /// clears it after itself, so the next one starts unknown.
+    private func clearsSharedPermission() {
+        addTeardownBlock { UserDefaults(suiteName: AppEnvironment.appGroupID)?.removeObject(forKey: "notifications.off") }
+    }
+
+    /// A link starts the hub's notifications_off at false and the hello carries none: a phone whose notifications are
+    /// already denied says so at once, with its alerts switch on.
+    func testALinkWithNotificationsOffWritesTheFlag() async throws {
+        clearsSharedPermission()
+        let bed = try await alertsBed()
+        let session = try XCTUnwrap(bed.root.env.session(bed.hubID))
+        let device = try XCTUnwrap(session.linkedDevice)
+        let record = try XCTUnwrap(bed.root.linkedHubs().first { $0.hubID == bed.hubID }?.link)
+        // A link being made: the reading is only kept.
+        await session.setLinkedDevice(nil)
+        await bed.root.env.noteNotificationPermission(.denied)
+        let before = try await deviceRecords(bed)
+        XCTAssertNotEqual(before.last?.notificationsOff, true, "nothing written while unlinked")
+
+        try await bed.root.linked(record, device: device)
+
+        let written = try await deviceRecords(bed)
+        XCTAssertEqual(written.last?.notificationsOff, true)
+        XCTAssertEqual(written.last?.workAlertsOff, false)
+    }
+
+    /// A link to a Mac this phone already sent "denied" (a link again) still writes it: the link reset the hub's row.
+    func testALinkAgainWritesTheFlagTheMacWasSentBefore() async throws {
+        clearsSharedPermission()
+        let bed = try await alertsBed()
+        let session = try XCTUnwrap(bed.root.env.session(bed.hubID))
+        let device = try XCTUnwrap(session.linkedDevice)
+        let record = try XCTUnwrap(bed.root.linkedHubs().first { $0.hubID == bed.hubID }?.link)
+        await bed.root.env.noteNotificationPermission(.denied)
+        let sent = try await deviceRecords(bed)
+        XCTAssertEqual(sent.last?.notificationsOff, true, "sent while linked")
+
+        try await bed.root.linked(record, device: device)
+
+        let written = try await deviceRecords(bed)
+        XCTAssertEqual(written.last?.notificationsOff, true)
+        XCTAssertNotEqual(written.last?.updatedAt, sent.last?.updatedAt, "written again")
+    }
+
     /// The dark ship: with an empty origin the switch writes no record and the record is today's, byte for byte.
     func testAnEmptyOriginWritesNoWorkAlertsOff() async throws {
         let bed = try await alertsBed(relayOff: true)

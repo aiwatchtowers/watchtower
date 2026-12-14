@@ -1102,15 +1102,21 @@ extension AppRoot: LinkHost {
         // The new link supersedes an old unlink this hub never heard.
         dropFarewell(record.hubID)
         env.nameHubs(linkedHubs())
-        session.deviceSettings.adoptUnlinkedChoices()
+        let settings = session.deviceSettings
+        settings.adoptUnlinkedChoices()
+        settings.linkResetTheHubsCopy()
         // The held recordings of this hub are in its replica before the
         // device goes on: the upload of the waiting ones starts at once.
         _ = await session.adoption?.value
         await session.setLinkedDevice(device, writesAllowed: true)
         env.activate(record.hubID)
-        // The hub's switch starts on with every link, and the hello carries none it keeps. The link screen waits on
-        // this function, so only the save is awaited: a dead network holds the send, not the screen.
-        if !session.deviceSettings.workAlerts, await session.deviceSettings.sendWorkAlertsChange() {
+        // The hub's switch starts on and its notifications_off false with every link, and the hello carries neither.
+        // A switch that is off, or notifications already denied, is written now. The link screen waits on this
+        // function, so only the saves are awaited: a dead network holds the send, not the screen.
+        let wroteAlerts = settings.workAlerts ? false : await settings.sendWorkAlertsChange()
+        // Skipped when the alerts write carried the permission.
+        let wrotePermission = await settings.saveNotificationChange()
+        if wroteAlerts || wrotePermission {
             Task { [sendLinkedQueue] in await sendLinkedQueue(session) }
         }
     }

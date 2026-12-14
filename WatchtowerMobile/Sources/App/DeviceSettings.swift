@@ -321,8 +321,20 @@ final class DeviceSettings {
     /// Writes the `device` record the reading owes, then sends a relay route's queue. The record carries the value
     /// current when the write runs, so a reading that landed meanwhile is the one sent.
     func sendNotificationChange() async {
-        guard await queueOwedWrite("notification permission", onlyIfOwed: true) else { return }
+        guard await saveNotificationChange() else { return }
         await sendAfterWrite?()
+    }
+
+    /// `sendNotificationChange` without the send: the write the reading owes, queued behind the others and awaited.
+    /// Returns whether it ran (skipped when, its turn come, the Mac already holds the current permission).
+    func saveNotificationChange() async -> Bool {
+        await queueOwedWrite("notification permission", onlyIfOwed: true)
+    }
+
+    /// A link (a first one or again) writes the hub's `devices` row anew, its `notifications_off` false
+    /// (`state.LinkDevice`): that is what this Mac holds now, whatever it was sent before.
+    func linkResetTheHubsCopy() {
+        defaults.set(false, forKey: keys.lastSentNotificationsOff)
     }
 
     /// Queues a `device` record write behind the others, for a choice that is the phone's own, and waits for it:
