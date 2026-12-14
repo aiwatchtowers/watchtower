@@ -103,6 +103,14 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 	if err := db.ValidateKind(unregisteredKind, "s-1"); err == nil {
 		p.add(unregisteredKind, "the terminal_sessions kind validator (db.ValidateKind) accepts a kind no harness module owns")
 	}
+	for _, h := range harness.All() {
+		if _, ok := harness.As[harness.SessionAgent](h); ok {
+			continue
+		}
+		if err := db.ValidateKind(string(h.ID()), "s-1"); err == nil {
+			p.add(string(h.ID()), "the terminal_sessions kind validator (db.ValidateKind) accepts a harness module that runs no session")
+		}
+	}
 
 	for _, d := range agentkind.Registry() {
 		k := string(d.Kind)
@@ -148,7 +156,6 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 	}{
 		{capsFixture, keys(caps)},
 		{phoneCapsFixture, keys(phone)},
-		{"internal/harness/all (a session harness module, which the kind validator admits)", sessionModules()},
 	} {
 		for _, name := range rows.names {
 			if !slices.Contains(registered, name) {
@@ -162,17 +169,6 @@ func TestLLMTRANSPORT01_SessionHarnessComplete(t *testing.T) {
 // unregisteredKind is a terminal_sessions kind no harness module owns: the
 // kind validator must refuse it.
 const unregisteredKind = "no-such-agent"
-
-// sessionModules is the id of every registered harness module that runs a
-// session: the kinds the terminal_sessions kind validator admits besides
-// shell.
-func sessionModules() []string {
-	var out []string
-	for _, h := range harness.With[harness.SessionAgent]() {
-		out = append(out, string(h.ID()))
-	}
-	return out
-}
 
 func keys(m map[string]json.RawMessage) []string {
 	out := make([]string, 0, len(m))

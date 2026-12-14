@@ -79,13 +79,23 @@ COMMIT;
 PRAGMA foreign_keys = ON;
 
 -- +goose Down
--- Rows of an agent the old CHECK refuses are dropped (with their child rows
--- through the cascade, foreign keys on) before the rebuild back.
-DELETE FROM agent_log_sessions WHERE agent NOT IN ('claude','codex');
-DELETE FROM agent_log_files WHERE agent NOT IN ('claude','codex');
+-- Rows of an agent the old CHECK refuses are dropped, child rows first
+-- (foreign keys are off, so no cascade fires), inside the rebuild's
+-- transaction: a Down that fails part-way loses no row.
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
+
+DELETE FROM agent_log_events WHERE session_uuid IN
+  (SELECT session_uuid FROM agent_log_sessions WHERE agent NOT IN ('claude','codex'));
+DELETE FROM agent_log_context_parts WHERE session_uuid IN
+  (SELECT session_uuid FROM agent_log_sessions WHERE agent NOT IN ('claude','codex'));
+DELETE FROM agent_log_skill_listing WHERE session_uuid IN
+  (SELECT session_uuid FROM agent_log_sessions WHERE agent NOT IN ('claude','codex'));
+DELETE FROM agent_log_subagents WHERE session_uuid IN
+  (SELECT session_uuid FROM agent_log_sessions WHERE agent NOT IN ('claude','codex'));
+DELETE FROM agent_log_sessions WHERE agent NOT IN ('claude','codex');
+DELETE FROM agent_log_files WHERE agent NOT IN ('claude','codex');
 
 DROP VIEW agent_log_session_totals;
 

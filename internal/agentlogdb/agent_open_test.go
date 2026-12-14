@@ -144,6 +144,9 @@ func TestMigration00004_Down(t *testing.T) {
 				SourcePath: "/t/" + agent, StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z"}},
 			Events: []AgentLogEvent{{SessionUUID: agent, Key: "k:" + agent, Kind: "api_call", TS: "2026-11-01T10:00:30Z",
 				SrcPath: "/t/" + agent}},
+			ContextParts: []AgentContextPart{{SessionUUID: agent, Part: "system", Bytes: 100}},
+			SkillListing: []AgentSkillListed{{SessionUUID: agent, Skill: "x", Bytes: 10}},
+			Subagents:    []AgentSubagent{{SessionUUID: agent, AgentID: "a1", AgentType: "general-purpose", Depth: 1}},
 		})
 		require.NoError(t, err)
 	}
@@ -168,10 +171,58 @@ func TestMigration00004_Down(t *testing.T) {
 	}
 	assert.Equal(t, []string{"claude", "codex"}, agents("agent_log_files"))
 	assert.Equal(t, []string{"claude", "codex"}, agents("agent_log_sessions"))
+	for _, table := range []string{"agent_log_events", "agent_log_context_parts", "agent_log_skill_listing", "agent_log_subagents"} {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM `+table).Scan(&n))
+		assert.Equal(t, 2, n, "%s: the dropped session's rows go with it", table)
+	}
+	var dangling int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&dangling))
+	assert.Zero(t, dangling, "no dangling child row")
+	var idx, views int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_log_sessions_project'`).Scan(&idx))
+	assert.Equal(t, 1, idx, "the sessions index is recreated")
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_log_session_totals`).Scan(&views))
+	assert.Equal(t, 2, views, "the totals view is recreated")
+	_, err = d.Exec(`DELETE FROM agent_log_sessions WHERE session_uuid = 'claude'`)
+	require.NoError(t, err)
 	var events int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_log_events`).Scan(&events))
-	assert.Equal(t, 2, events, "the dropped session's events go with it")
+	assert.Equal(t, 1, events, "the cascade from the rebuilt sessions table fires")
 	_, err = d.Exec(`INSERT INTO agent_log_files (path, agent) VALUES ('/t/g', 'another-harness')`)
 	require.ErrorContains(t, err, "CHECK constraint failed")
 	require.NoError(t, d.Close())
+}
+
+// A Down that fails part-way (a planted agent_log_sessions_old table makes
+// the rebuild's CREATE fail) loses no row: the deletes ran in the same
+// transaction and roll back with it.
+func TestMigration00004_DownFailsWhole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentlog.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	_, err = d.ApplyAgentLogBatch(AgentLogBatch{
+		File: AgentLogFile{Path: "/t/g", Agent: "another-harness", ReadOffset: 1, ParserVersion: 1}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{{SessionUUID: "g1", Agent: "another-harness", FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: "/t/g", StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z"}},
+		Events: []AgentLogEvent{{SessionUUID: "g1", Key: "k:g1", Kind: "api_call", TS: "2026-11-01T10:00:30Z", SrcPath: "/t/g"}},
+	})
+	require.NoError(t, err)
+	_, err = d.Exec(`CREATE TABLE agent_log_sessions_old (x INTEGER)`)
+	require.NoError(t, err)
+
+	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 4), goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = p.DownTo(context.Background(), 3)
+	require.Error(t, err)
+
+	for _, table := range []string{"agent_log_files", "agent_log_sessions", "agent_log_events"} {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM `+table).Scan(&n))
+		assert.Equal(t, 1, n, "%s keeps its row", table)
+	}
+	var version int64
+	require.NoError(t, d.QueryRow(`SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&version))
+	assert.Equal(t, int64(4), version)
 }
