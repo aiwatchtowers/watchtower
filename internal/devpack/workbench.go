@@ -161,7 +161,7 @@ type WorkbenchStatus struct {
 	// `watchtower workbench cleanup` (PROJ-04, session cleanup §10).
 	CleanupPermission bool
 	MCP               bool // CurrentMCP || LegacyMCP
-	ClaudeFound       bool
+	CLIFound       bool
 
 	Legacy      bool
 	LegacySkill SkillStatus
@@ -430,7 +430,7 @@ func removeWorkbenchSkills(o WorkbenchInstallOptions) error {
 }
 
 // StatusWorkbench reports skill, hook and MCP state, writing nothing. A
-// missing claude CLI is reported through ClaudeFound, not as an error.
+// missing claude CLI is reported through CLIFound, not as an error.
 func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchStatus, error) {
 	if err := o.validate(); err != nil {
 		return WorkbenchStatus{}, err
@@ -438,7 +438,7 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 	if !IsDir(o.Folder) {
 		return WorkbenchStatus{}, folderGone(o)
 	}
-	ps := WorkbenchStatus{ClaudeFound: true}
+	ps := WorkbenchStatus{CLIFound: true}
 	var errs []error
 	var err error
 	if ps.Skill, err = StatusSkill(o.skillsDir(), o.CoreSkill()); err != nil {
@@ -456,7 +456,7 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 	}
 	switch {
 	case errors.Is(err, ErrClaudeNotFound):
-		ps.ClaudeFound = false
+		ps.CLIFound = false
 	case err != nil:
 		errs = append(errs, err)
 	}

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,6 +17,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/workbenchmethod"
@@ -541,7 +543,7 @@ func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 		fmt.Fprintf(w, "  still registered: %s\n", devpack.LegacyMCPServerName)
 		left = true
 	}
-	if !st.ClaudeFound {
+	if !st.CLIFound {
 		fmt.Fprintln(w, "  MCP registrations: unknown (claude CLI not found)")
 		left = true
 	}
@@ -609,6 +611,35 @@ type workbenchStatusJSON struct {
 	// could not be asked (not found, no answer, an unknown protocol);
 	// trust_error says why the trust could not be confirmed.
 	Codex codexStatusJSON `json:"codex"`
+	// Agents is every agent's part in one uniform shape (spec "Data to
+	// Swift"), each built by the agent's own workbench setup; the fields
+	// above stay for readers that predate it (P3).
+	Agents []harness.WorkbenchPart `json:"agents"`
+}
+
+// integrateRepairArgv is the argv repairing agent id's part of workbench
+// wb: the integrate subcommand named by the module's id or label.
+func integrateRepairArgv(id harness.ID, wb int64) []string {
+	h, err := harness.Lookup(id)
+	if err != nil {
+		return nil
+	}
+	for _, c := range integrateCmd.Commands() {
+		if n := c.Name(); n == string(h.ID()) || n == h.Info().Label {
+			return []string{"integrate", n, "--workbench", strconv.FormatInt(wb, 10)}
+		}
+	}
+	return nil
+}
+
+// legacyNotice is the warning for a folder set up under the old Projects
+// name; "" for any other.
+func legacyNotice(legacy bool, wb int64) string {
+	if !legacy {
+		return ""
+	}
+	return fmt.Sprintf("set up under the old Projects name — its hooks and MCP server no longer run with this Watchtower; "+
+		"run 'watchtower workbench resync %d' (the Desktop's Re-run Setup) or Repair install", wb)
 }
 
 // codexStatusJSON: skill is the copy being there; skill_state says whether
@@ -651,13 +682,18 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
+	parts := []harness.WorkbenchPart{st.Part(legacyNotice(st.Legacy, p.ID)), cs.Part()}
+	for i := range parts {
+		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
+	}
 	if asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(workbenchStatusJSON{
+			Agents:      parts,
 			WorkbenchID: p.ID, Folder: p.FolderPath,
 			Skill: string(st.Skill.State), SkillPath: st.Skill.Path,
-			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.ClaudeFound,
+			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.CLIFound,
 			Legacy: st.Legacy, LegacySkill: legacySkillState(st.LegacySkill),
 			CurrentMCP: st.CurrentMCP, StateHooks: st.StateHooks,
 			AskGuard: st.AskGuard, AskToolBlock: st.AskToolBlock,
@@ -682,14 +718,13 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	fmt.Fprintf(w, "  watchman guard %v\n", st.WatchmanGuard)
 	fmt.Fprintf(w, "  cleanup  allowed %v\n", st.CleanupPermission)
 	switch {
-	case !st.ClaudeFound:
+	case !st.CLIFound:
 		fmt.Fprintln(w, "  mcp      unknown — claude CLI not found")
 	default:
 		fmt.Fprintf(w, "  mcp      %v\n", st.MCP)
 	}
 	if st.Legacy {
-		fmt.Fprintf(w, "  legacy   set up under the old Projects name — its hooks and MCP server no longer run with this Watchtower; "+
-			"run 'watchtower workbench resync %d' (the Desktop's Re-run Setup) or Repair install\n", p.ID)
+		fmt.Fprintf(w, "  legacy   %s\n", legacyNotice(true, p.ID))
 	}
 	if s := legacySkillState(st.LegacySkill); s != "" {
 		fmt.Fprintf(w, "  old skill %s %s%s (%s)\n", devpack.LegacySkillName, s, skillStateNote(st.LegacySkill.State), st.LegacySkill.Path)

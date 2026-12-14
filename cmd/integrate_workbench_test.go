@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
 )
 
@@ -372,6 +373,11 @@ func TestIntegrateStatusJSON_HasCodexObjectAndKeepsClaudeKeys(t *testing.T) {
 	}
 	got := strings.ReplaceAll(out.String(), p.FolderPath, "/Users/example/acme")
 	golden := filepath.Join("testdata", "integrate_status_codex.golden.json")
+	if *updateSessionReportGolden {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	want, err := os.ReadFile(golden)
 	if err != nil {
 		t.Fatal(err)
@@ -720,4 +726,95 @@ func TestIntegrateWorkbenchStatusJSON_PermissionWaitKey(t *testing.T) {
 	if !strings.Contains(out.String(), `"permission_wait": false`) {
 		t.Fatalf("a missing PermissionRequest entry reports false:\n%s", out.String())
 	}
+}
+
+// TestIntegrateStatusCompat: `integrate status --json` keeps every field an
+// older reader decodes (the Claude top level and codex{}) byte for byte —
+// testdata/integrate_status_compat.json is the shape before agents[] (P3,
+// no removal date) — and agents[] agrees with them, one part per agent.
+func TestIntegrateStatusCompat(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	p := testWorkbench(t)
+	var out bytes.Buffer
+	if err := runWorkbenchInstall(context.Background(), &out, p); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	out.Reset()
+	if err := runWorkbenchStatus(context.Background(), &out, p, true); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	var full map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	var parts []harness.WorkbenchPart
+	if err := json.Unmarshal(full["agents"], &parts); err != nil {
+		t.Fatal(err)
+	}
+	var old workbenchStatusJSON
+	if err := json.Unmarshal(out.Bytes(), &old); err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent) || parts[1].ID != "codex" {
+		t.Fatalf("agents[] = %+v", parts)
+	}
+	if parts[0].Found != old.ClaudeFound || parts[0].Skill != (old.Skill != "missing") || parts[0].GroupPrompt != old.GroupPrompt ||
+		parts[0].MCP == nil || *parts[0].MCP != old.MCP || parts[0].State != harness.PartReady {
+		t.Fatalf("first part %+v disagrees with the top level %+v", parts[0], old)
+	}
+	if parts[1].Found != old.Codex.Found || parts[1].Skill != old.Codex.Skill || parts[1].State != harness.PartNotSetUp ||
+		parts[1].MCP != nil {
+		t.Fatalf("codex part %+v disagrees with codex{} %+v", parts[1], old.Codex)
+	}
+	for _, part := range parts {
+		if len(part.RepairArgv) != 4 || part.RepairArgv[0] != "integrate" || part.Summary == "" {
+			t.Fatalf("part %s: repair %v summary %q", part.ID, part.RepairArgv, part.Summary)
+		}
+	}
+
+	// The same run with codex set up, minus agents[], is the old shape.
+	if err := runCodexInstall(context.Background(), &out, p); err != nil {
+		t.Fatalf("codex install: %v", err)
+	}
+	out.Reset()
+	if err := runWorkbenchStatus(context.Background(), &out, p, true); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	got := withoutKey(t, out.Bytes(), "agents")
+	got = strings.ReplaceAll(got, p.FolderPath, "/Users/example/acme")
+	want, err := os.ReadFile(filepath.Join("testdata", "integrate_status_compat.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("the pre-agents[] shape drifted:\n%s", got)
+	}
+}
+
+// withoutKey re-encodes a status document as runWorkbenchStatus does,
+// minus one top-level key, keeping the struct's field order.
+func withoutKey(t *testing.T, doc []byte, key string) string {
+	t.Helper()
+	var st workbenchStatusJSON
+	if err := json.Unmarshal(doc, &st); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m[key]; !ok {
+		t.Fatalf("no %q key", key)
+	}
+	// Cut the key's line(s): agents is the struct's last field.
+	i := strings.Index(string(b), ",\n  \""+key+"\"")
+	if i < 0 {
+		t.Fatalf("%q is not the last field", key)
+	}
+	return string(b[:i]) + "\n}\n"
 }

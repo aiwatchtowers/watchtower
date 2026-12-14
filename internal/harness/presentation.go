@@ -145,3 +145,30 @@ func toolNames(r *registry, class string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// Workbench part states (WorkbenchPart.State).
+const (
+	PartAbsent   = "absent"     // the agent's CLI is not there
+	PartNotSetUp = "not_set_up" // the CLI is there, the folder was never set up for it
+	PartReady    = "ready"
+	PartBroken   = "broken" // set up, and something broke since: Repair
+)
+
+// WorkbenchPart is one agent's part of a workbench folder's install, the
+// uniform row of `integrate status --json`'s agents[] (spec "Data to
+// Swift"). Each module's workbench setup builds its own.
+type WorkbenchPart struct {
+	ID          string `json:"id"`
+	Found       bool   `json:"found"`
+	Skill       bool   `json:"skill"`
+	MCP         *bool  `json:"mcp"` // nil: the agent has no MCP check, or it could not run
+	GroupPrompt bool   `json:"group_prompt"`
+	State       string `json:"state"`
+	TrustError  string `json:"trust_error,omitempty"`
+	// Summary is the install tooltip's line; Notice a longer warning ("" for
+	// none).
+	Summary string `json:"summary"`
+	Notice  string `json:"notice,omitempty"`
+	// RepairArgv is the watchtower argv (no binary) that repairs the part.
+	RepairArgv []string `json:"repair_argv"`
+}

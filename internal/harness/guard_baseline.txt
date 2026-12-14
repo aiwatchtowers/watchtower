@@ -102,7 +102,7 @@ cmd/integrate.go | ident runIntegrateClaudeCode | 2
 cmd/integrate.go | ident runIntegrateCodex | 2
 cmd/integrate.go | import watchtower/internal/harness/claude | 1
 cmd/integrate.go | literal "claude-code" | 1
-cmd/integrate_workbench.go | ident ClaudeFound | 5
+cmd/integrate_workbench.go | ident ClaudeFound | 2
 cmd/integrate_workbench.go | ident Codex | 2
 cmd/integrate_workbench.go | ident CodexAppServer | 1
 cmd/integrate_workbench.go | ident CodexStatus | 3
@@ -706,7 +706,6 @@ internal/devpack/methodology.go | ident Claude | 2
 internal/devpack/methodology.go | ident Codex | 2
 internal/devpack/methodology.go | ident CodexFlowExcludeLine | 2
 internal/devpack/methodology.go | ident CodexSkillsDir | 1
-internal/devpack/workbench.go | ident ClaudeFound | 3
 internal/devpack/workbench.go | ident CodexSkillsDir | 1
 internal/devpack/workbench.go | ident ErrClaudeNotFound | 5
 internal/devpack/workbench.go | ident ErrCodexNotFound | 1

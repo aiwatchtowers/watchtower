@@ -25,5 +25,37 @@
     "hooks_trusted": true,
     "imported_duplicates": false,
     "group_prompt": true
-  }
+  },
+  "agents": [
+    {
+      "id": "claude",
+      "found": true,
+      "skill": true,
+      "mcp": true,
+      "group_prompt": true,
+      "state": "ready",
+      "summary": "Claude Code: skill unchanged · hooks on · mcp on",
+      "repair_argv": [
+        "integrate",
+        "claude-code",
+        "--workbench",
+        "7"
+      ]
+    },
+    {
+      "id": "codex",
+      "found": true,
+      "skill": true,
+      "mcp": null,
+      "group_prompt": true,
+      "state": "ready",
+      "summary": "Codex: skill on · hooks trusted",
+      "repair_argv": [
+        "integrate",
+        "codex",
+        "--workbench",
+        "7"
+      ]
+    }
+  ]
 }
