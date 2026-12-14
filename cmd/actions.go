@@ -151,7 +151,7 @@ func init() {
 	actionsListCmd.Flags().Int64Var(&actionsFlagConversation, "conversation", 0, "filter by chat conversation id")
 	actionsToolsCmd.Flags().StringVar(&actionsFlagSurface, "surface", "", "filter by surface (main|target|automation_editor|inbox_tuning|watchman|reaction|project|automation)")
 	actionsTrustCmd.Flags().StringVar(&actionsFlagSurface, "surface", "",
-		"set the trust on this surface only: main|target|reaction|automation (default: every surface the tool is on but automation)")
+		"set the trust on this surface only: main|target|reaction|automation|orchestrator|watchman (default: every surface the tool is on but automation)")
 }
 
 // actionJSON is the wire shape of one row. Field names are load-bearing:
