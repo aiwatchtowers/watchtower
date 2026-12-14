@@ -10,6 +10,20 @@ package enum WatchmanMergeChoice: String, CaseIterable, Hashable, Sendable {
     case all
 }
 
+/// How often Watchman reports on a handed-over goal in its chat
+/// (`checkin_every`), in the menu's order.
+package enum WatchmanCheckinEvery: String, CaseIterable, Hashable, Sendable {
+    case off
+    case every1h = "1h"
+    case every2h = "2h"
+    case every3h = "3h"
+    case every4h = "4h"
+    case every6h = "6h"
+
+    /// A stored value: an unlisted one is off, as in Go.
+    package init(stored: String) { self = Self(rawValue: stored) ?? .off }
+}
+
 /// Who approves a document of a project's sessions (`review_<doc>`).
 package enum WatchmanReviewer: String, CaseIterable, Hashable, Sendable {
     case me
@@ -74,12 +88,14 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
         package let reviewDesign: String?
         package let reviewSpec: String?
         package let reviewPlan: String?
+        package let checkinEvery: String?
 
         enum CodingKeys: String, CodingKey {
             case autoMerge = "auto_merge"
             case reviewDesign = "review_design"
             case reviewSpec = "review_spec"
             case reviewPlan = "review_plan"
+            case checkinEvery = "checkin_every"
         }
 
         package subscript(doc: WatchmanReviewDoc) -> String? {
@@ -101,10 +117,13 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
     /// The values in force; nil from a CLI that does not print them.
     package let reviews: Reviews?
     package let reviewPreFill: ReviewPreFill?
+    /// The report interval in force; nil from a CLI that does not print it.
+    package let checkinEvery: String?
 
     enum CodingKeys: String, CodingKey {
         case sources
         case autoMerge = "auto_merge"
+        case checkinEvery = "checkin_every"
         case preFill = "pre_fill"
         case learningLine = "learning_line"
         case reviews
@@ -155,16 +174,19 @@ package struct WatchmanProjectRows: Equatable, Sendable {
     package var limits: [WatchmanProjectLimit]
     /// The approvals the project stored (`review_<doc>` rows).
     package var reviews: [WatchmanReviewDoc: WatchmanReviewer]
+    /// The project's own report interval (`checkin_every`); nil on the default.
+    package var checkinEvery: String?
 
     package init(
         name: String,
         autoMerge: String?,
         goal: String,
         limits: [WatchmanProjectLimit],
-        reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:]
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:],
+        checkinEvery: String? = nil
     ) {
         (self.name, self.autoMerge, self.goal, self.limits) = (name, autoMerge, goal, limits)
-        self.reviews = reviews
+        (self.reviews, self.checkinEvery) = (reviews, checkinEvery)
     }
 }
 

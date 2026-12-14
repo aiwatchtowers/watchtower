@@ -31,9 +31,13 @@ package enum EmbeddedChatErrorClassifier {
     package static let staleRetryReason = "stale_retry"
     package static let staleRetrySentence = "A newer reply is in this chat, so this Retry no longer applies."
 
+    /// The same refusal for a Retry of a Watchman check-in's reply once a row follows it (#3048): handled alike.
+    package static let checkinStaleReason = "checkin_stale"
+
     package static func isStaleRetry(_ error: Error) -> Bool {
         guard let failure = error as? ChatSessionError else { return false }
-        return failure.code == .internalError && failure.reason == staleRetryReason
+        return failure.code == .internalError
+            && (failure.reason == staleRetryReason || failure.reason == checkinStaleReason)
     }
 
     /// A turn refused because a file of its draft is no longer attached
