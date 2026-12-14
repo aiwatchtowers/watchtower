@@ -673,7 +673,11 @@ func TestServer_SecondLiveRunOfARowRefused(t *testing.T) {
 	t.Cleanup(func() { _ = cl.Close() })
 	second := LaunchReq{Row: 1, Run: "r2", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
 		Cwd: os.TempDir(), Cols: 80, Rows: 24}
-	_, err = cl.Launch(context.Background(), second)
+	refused, err := cl.Launch(context.Background(), second)
+	if err == nil {
+		// A regression launched it: reap it before the assertion fails.
+		t.Cleanup(func() { reap(t, path, refused) })
+	}
 	var he *HostError
 	if !errors.Is(err, ErrRowRunning) || !errors.As(err, &he) || he.Run != "r1" {
 		t.Fatalf("second launch = %v, want row_running naming r1", err)

@@ -41,6 +41,13 @@ const ReasonUnknownAfterRestart = "unknown_after_restart"
 // still open (its settle was never written): it is settled, not relaunched.
 const ReasonStaleOpenWake = "stale_open_wake"
 
+// ReasonNotStarted is Wakeable's reason for a session that never had a
+// run: its own first launch brings it up. A Claude row stores its
+// conversation id before that launch (the table's CHECK), so "ran" is a
+// report of a run's hooks: a transcript path (SessionStart), an agent
+// state, or a finish.
+const ReasonNotStarted = "not_started"
+
 // stampLayout is the session_wakes timestamps' format (the column default's).
 const stampLayout = "2006-01-02T15:04:05Z"
 
@@ -65,7 +72,7 @@ type receiverRow struct {
 	workbench, parent, target sql.NullInt64
 	kind                      string
 	agentCwd, folder          string
-	finished                  bool
+	ran, finished             bool
 }
 
 // Wakeable says whether a queued message from sender to the stopped session
@@ -74,7 +81,8 @@ type receiverRow struct {
 // disk (agent_cwd and the launch folder, else FolderGone); a finished one
 // only for its parent; not being deleted; its target not closed; no other
 // session of its armed Watchman subtree in live; within the limits and the
-// cooldown after a failed wake. live is the sessions with a run.
+// cooldown after a failed wake; it has run before (ReasonNotStarted). live
+// is the sessions with a run.
 func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
 	r, ok, err := loadReceiver(ctx, q, receiver)
 	if err != nil {
@@ -98,6 +106,12 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 	}
 	if r.kind != string(agentkind.Claude) {
 		return wait(notWakeableKind(r.kind)), nil
+	}
+	if !r.ran && !r.finished {
+		// No run ever reported (a new session whose first launch, Finish,
+		// has not happened yet): resuming it would launch it without its
+		// brief, and race that launch, so the message waits for it.
+		return wait(ReasonNotStarted), nil
 	}
 	if r.finished && (!r.parent.Valid || r.parent.Int64 != sender) {
 		return wait("it finished; only its parent may wake it"), nil
@@ -125,9 +139,9 @@ func loadReceiver(ctx context.Context, q db.Querier, id int64) (receiverRow, boo
 	var finished sql.NullString
 	// A row being deleted (#1716) reads as gone: it is never woken.
 	err := q.QueryRowContext(ctx, `SELECT project_id, parent_session_id, target_id, kind,
-			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), finished_at
+			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), agent_transcript_path IS NOT NULL OR agent_state IS NOT NULL, finished_at
 		FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).Scan(&r.workbench, &r.parent, &r.target, &r.kind,
-		&r.agentCwd, &r.folder, &finished)
+		&r.agentCwd, &r.folder, &r.ran, &finished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
 	}
@@ -239,6 +253,17 @@ func FinishWake(ctx context.Context, d *db.DB, id int64, state, reason string, n
 	if _, err := d.ExecContext(ctx, `UPDATE session_wakes SET state = ?, reason = NULLIF(?, ''), finished_at = ?
 		WHERE id = ? AND state = 'waking'`, state, reason, stamp(now), id); err != nil {
 		return fmt.Errorf("finishing wake %d: %w", id, err)
+	}
+	return nil
+}
+
+// DropWake removes open wake id: the wake lost its row to another launch
+// (the session runs, the wake did not bring it up), so it is no wake — no
+// limit counts it and no woke line names it. A wake already settled is
+// left as it is.
+func DropWake(ctx context.Context, d *db.DB, id int64) error {
+	if _, err := d.ExecContext(ctx, `DELETE FROM session_wakes WHERE id = ? AND state = 'waking'`, id); err != nil {
+		return fmt.Errorf("dropping wake %d: %w", id, err)
 	}
 	return nil
 }

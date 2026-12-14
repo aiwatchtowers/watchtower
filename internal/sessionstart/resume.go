@@ -36,9 +36,26 @@ func (p *Port) Resume(ctx context.Context, sessionID int64) error {
 var ErrReopenBusy = errors.New("another open of the session holds its reopen lock")
 
 // ErrWakeSkipped is Wake's answer when, under the row's reopen lock, the
-// wake no longer holds: the host lists a live run of the row, or Admit said
-// no. Nothing was launched.
+// wake no longer holds: the host lists a live run of the row (ErrWakeLive,
+// which wraps it), or Admit said no. Nothing was launched.
 var ErrWakeSkipped = errors.New("the wake no longer holds")
+
+// ErrWakeLive is Wake's ErrWakeSkipped when the host lists a live run of
+// the row: the session runs, so the caller counts it live.
+var ErrWakeLive = fmt.Errorf("%w: the session has a live run", ErrWakeSkipped)
+
+// ErrWakeRaced is Wake's answer when Admit said yes but the host refused
+// the launch as row_running: a launch outside the reopen lock (the
+// Desktop's click or Restart, a new session's first launch) won the row
+// between the list and the launch. The session runs; the wake did not
+// bring it up.
+var ErrWakeRaced = errors.New("another launch of the session won the row")
+
+// ErrNoRowGuard is Wake's answer when the session host does not advertise
+// sessionhost.FeatureRowGuard (an older host alive across an update): it
+// would launch a second run beside a racing open, so the wake does not
+// run. Nothing was admitted or launched; Desktop opens are unchanged.
+var ErrNoRowGuard = errors.New("the session host does not refuse a second run of a row (an older host)")
 
 // WakeGuard narrows Resume to the deliverer's wake.
 type WakeGuard struct {

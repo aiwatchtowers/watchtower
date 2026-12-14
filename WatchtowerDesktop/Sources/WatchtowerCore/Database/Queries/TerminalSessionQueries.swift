@@ -443,6 +443,25 @@ package enum TerminalSessionQueries {
         }
     }
 
+    /// Undoes a Start fresh that never launched (#2965): the replaced
+    /// conversation id and transcript path come back, only while the row
+    /// still holds the id Start fresh wrote (`replaced`; nil for Codex). A
+    /// run's hook that stored an id meanwhile wins: the row is left as it
+    /// is. Returns whether the row was restored.
+    @discardableResult
+    package static func restoreConversation(
+        _ db: Database, id: Int64, replaced: String?, sessionID: String?, transcriptPath: String?
+    ) throws -> Bool {
+        try db.execute(
+            sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?
+                WHERE id = ? AND claude_session_id IS ?
+                """,
+            arguments: [sessionID, transcriptPath, id, replaced]
+        )
+        return db.changesCount > 0
+    }
+
     /// Moves a new row, inserted in the workbench folder before its first
     /// launch, into the worktree its start made. `created_at` becomes now:
     /// a placed row owns its worktree and branch by record only when both

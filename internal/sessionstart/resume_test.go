@@ -180,6 +180,7 @@ func TestWake_GuardBusySkipped(t *testing.T) {
 			Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
 		})
 		require.ErrorIs(t, err, ErrWakeSkipped)
+		require.ErrorIs(t, err, ErrWakeLive, "a live run is told apart: the deliverer counts it live")
 		assert.False(t, admitted)
 		run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 		require.True(t, ok)
@@ -214,6 +215,59 @@ func TestWake_RacingADesktopLaunchAnswersRunning(t *testing.T) {
 	var agentErr string
 	require.NoError(t, w.db.QueryRow(`SELECT COALESCE(agent_error, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&agentErr))
 	assert.Empty(t, agentErr, "the refusal is no launch failure")
+}
+
+// The same race on the deliverer's wake: Admit said yes, then the Desktop's
+// launch won the row and the host refused the wake's. The wake answers
+// ErrWakeRaced (it did not bring the run up), one launch stands, and the
+// refusal is no launch failure on the row.
+func TestWake_RacingADesktopLaunchIsRaced(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	var desktop sessionhost.SessionInfo
+	beforeReopenLaunch = func(id int64) {
+		info, err := w.client().Launch(context.Background(), sessionhost.LaunchReq{
+			Row: id, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+		})
+		assert.NoError(t, err)
+		desktop = info
+	}
+	t.Cleanup(func() { beforeReopenLaunch = nil })
+
+	admitted := false
+	err := w.resumePort(time.Hour).Wake(context.Background(), row, WakeGuard{
+		Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
+	})
+	require.ErrorIs(t, err, ErrWakeRaced)
+	assert.True(t, admitted, "the race comes after Admit")
+	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	require.True(t, ok)
+	assert.Equal(t, desktop.Launch, run.Launch, "one launch: the Desktop's")
+	var agentErr string
+	require.NoError(t, w.db.QueryRow(`SELECT COALESCE(agent_error, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&agentErr))
+	assert.Empty(t, agentErr)
+}
+
+// A host without FeatureRowGuard (an older one alive across an update)
+// would launch a wake beside a racing open: the wake is refused before
+// Admit (no wake row) and nothing launches. Resume (the open) is unchanged.
+func TestWake_HostWithoutTheRowGuardIsNotWoken(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	p := w.resumePort(time.Hour)
+	launched := false
+	p.control.dial = fakeHost{features: []string{sessionhost.FeaturePromptState}}.dialer()
+	beforeReopenLaunch = func(int64) { launched = true }
+	t.Cleanup(func() { beforeReopenLaunch = nil })
+
+	admitted := false
+	err := p.Wake(context.Background(), row, WakeGuard{
+		Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
+	})
+	require.ErrorIs(t, err, ErrNoRowGuard)
+	assert.False(t, admitted, "no wake row on an older host")
+	assert.False(t, launched)
 }
 
 // A run that ends within the launch watch (the agent refused to resume: its

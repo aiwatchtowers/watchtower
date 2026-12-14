@@ -49,8 +49,10 @@ func (b *bench) session(t *testing.T, wb int64, kind, title string, parent int64
 	if parent != 0 {
 		par = parent
 	}
+	// A session that has run before (its SessionStart reported a
+	// transcript): a stopped one is wakeable, not agentbus's not_started.
 	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
-		workbench_folder_id, parent_session_id) VALUES (?, ?, ?, ?, 'c-'||abs(random()), ?, ?)`,
+		workbench_folder_id, parent_session_id, agent_transcript_path) VALUES (?, ?, ?, ?, 'c-'||abs(random()), ?, ?, 'conversation.jsonl')`,
 		project, kind, title, b.dir, folder, par)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

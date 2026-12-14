@@ -88,7 +88,8 @@ type HelloMsg struct {
 	Version int `json:"version"`
 	Pid     int `json:"pid,omitempty"`
 	// Features names the optional requests the host answers
-	// (FeaturePromptState); absent from an older host's HelloOK.
+	// (FeaturePromptState) and the guards it keeps (FeatureRowGuard);
+	// absent from an older host's HelloOK.
 	Features []string `json:"features,omitempty"`
 }
 
@@ -108,6 +109,11 @@ type ErrorMsg struct {
 // live run per session row, whatever client asked (the Desktop's click or
 // Restart, the daemon's wake, a new session's first launch).
 const ErrorRowRunning = "row_running"
+
+// FeatureRowGuard is the HelloOK feature of a host that refuses a second
+// live run of a row (ErrorRowRunning). An older host, alive across an app
+// update, launches it: the deliverer's wake does not run against one.
+const FeatureRowGuard = "row_guard"
 
 // LaunchReq starts a session for a terminal row.
 type LaunchReq struct {

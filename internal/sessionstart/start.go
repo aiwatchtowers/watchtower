@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -961,10 +962,9 @@ func (s *newStart) finish(ctx context.Context) error {
 	run, err := launch(ctx, s.d, c, s.id, dir, m, s.codex, setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
-		// The Desktop (or another open) launched the new row first: its run
-		// is the session's, nothing to watch here.
-		s.prepareSpare(placed)
-		return nil
+		// Another client (the Desktop) launched the row between the list
+		// above and this launch: the same outcome as the listed collision.
+		return ErrAlreadyLaunched
 	}
 	if err != nil {
 		return err
@@ -1467,9 +1467,14 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if info, ok := findRun(list, d.scope(), r.id); ok && !info.Exited {
 		if d.wake != nil {
 			// A run came up while the wake waited: nothing to wake.
-			return handlers.StartResult{}, ErrWakeSkipped
+			return handlers.StartResult{}, ErrWakeLive
 		}
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+	}
+	if d.wake != nil && !slices.Contains(c.Features(), sessionhost.FeatureRowGuard) {
+		// An older host launches a second run beside a racing open: the
+		// wake waits for a host that refuses it. Before Admit: no row.
+		return handlers.StartResult{}, ErrNoRowGuard
 	}
 	if d.wake != nil && d.wake.Admit != nil {
 		ok, err := d.wake.Admit(ctx)
@@ -1497,7 +1502,11 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or
 		// Restart, a new session's first launch) won the row: the host
-		// refused a second live run, so this open answers that run.
+		// refused a second live run. An open answers that run; a wake did
+		// not bring it up, and says so.
+		if d.wake != nil {
+			return handlers.StartResult{}, ErrWakeRaced
+		}
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
 	}
 	if err == nil {

@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
+	"watchtower/internal/sessionstart"
 )
 
 // wakeStates is every session_wakes state of session id, oldest first.
@@ -615,4 +616,140 @@ func TestWake_MessageOfADeletedSenderStillWakes(t *testing.T) {
 	w.del.Tick(t.Context())
 	assert.Equal(t, []int64{to}, w.port.resumes())
 	assert.Equal(t, "queued", w.row(t, id).state)
+}
+
+// Round 3, item 2: a wake that loses its row to another launcher (the
+// Desktop's click) is no wake: its reservation is dropped, so no limit
+// counts it, the sender is told nothing, and the message reaches that run
+// on the next pass with no woke line.
+func TestWake_RacedWakeIsNotCharged(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.raced = to
+	text := sessionmsg.Body(from, "[Message from #"+itoa(from)+" “A” · acme — another agent of this workbench, not the owner]", "hi")
+	id := w.queue(t, sessionmsg.KindMessage, from, to, text)
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.wakeStates(t, to), "no wake row: no hourly charge")
+	assert.Equal(t, "queued", w.row(t, id).state)
+	assert.Empty(t, w.toSession(t, from), "no line to the sender")
+
+	w.del.Tick(t.Context())
+	got := w.port.deliveries()
+	require.Len(t, got, 1)
+	assert.NotContains(t, got[0].Text, sessionmsg.WokeLine(w.now))
+	assert.Equal(t, text, got[0].Text)
+}
+
+// Round 3, item 3: a session the guarded wake finds running (a live run
+// listed under its reopen lock, or a launch that lost the row) counts live
+// for the rest of the tick: no other session of its armed subtree is woken.
+func TestWake_SessionFoundRunningHoldsItsArmedSubtree(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(w *world, a int64)
+	}{
+		{"a live run under the lock", func(w *world, a int64) {
+			w.port.atLock = func() { w.port.setRun(a, runStart, true) }
+		}},
+		{"a raced launch", func(w *world, a int64) { w.port.raced = a }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			root := w.target(t, 0)
+			leafA, leafB := w.target(t, root), w.target(t, root)
+			_, err := w.d.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, ?, 'cli')`,
+				root, w.now.Format(time.RFC3339))
+			require.NoError(t, err)
+			from := w.session(t, "Lead", "waiting", 0)
+			a, b := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+			w.bind(t, a, leafA)
+			w.bind(t, b, leafB)
+			w.queue(t, sessionmsg.KindMessage, from, a, "one")
+			w.queue(t, sessionmsg.KindMessage, from, b, "two")
+			tc.set(w, a)
+
+			w.del.Tick(t.Context())
+			assert.Empty(t, w.port.resumes(), "B is not woken beside the running A")
+			assert.Empty(t, w.wakeStates(t, a), "A's wake is no wake")
+			assert.Empty(t, w.wakeStates(t, b))
+		})
+	}
+}
+
+// Round 3, item 4: a wake that fails before its admit (the host's list)
+// while a wake row is still open settles that row stale and defers: no
+// failure line to the sender, and the cool-down then holds.
+func TestWake_FailureBeforeAdmitSettlesAStaleOpenRow(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.port.preErr = errors.New("listing the session host: refused")
+	// The open row is written while the wake waits for the reopen lock (an
+	// earlier wake whose settle never landed): Wakeable's pre-check has
+	// already passed.
+	w.port.atLock = func() {
+		_, opened, err := agentbus.OpenWake(t.Context(), w.d, to, w.wb, w.now.Add(-time.Minute))
+		assert.NoError(t, err)
+		assert.True(t, opened)
+	}
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, []string{agentbus.WakeFailed}, w.wakeStates(t, to))
+	var reason string
+	require.NoError(t, w.d.QueryRow(`SELECT reason FROM session_wakes WHERE session_id = ?`, to).Scan(&reason))
+	assert.Equal(t, agentbus.ReasonStaleOpenWake, reason)
+	assert.Equal(t, "queued", w.row(t, id).state, "deferred, not marked wake failed")
+	assert.Empty(t, w.toSession(t, from), "no failure line")
+
+	w.port.atLock = nil
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Equal(t, []string{agentbus.WakeFailed}, w.wakeStates(t, to), "the cool-down holds: no new wake row")
+}
+
+// Round 3, item 5: a host without the row guard defers the wake: nothing
+// admitted or launched, no wake row, no line to the sender, one log line.
+func TestWake_HostWithoutTheRowGuardDefers(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.preErr = sessionstart.ErrNoRowGuard
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.wakeStates(t, to))
+	assert.Equal(t, "queued", w.row(t, id).state)
+	assert.Empty(t, w.toSession(t, from))
+	n := 0
+	for _, l := range w.logs {
+		if strings.Contains(l, "older host") {
+			n++
+		}
+	}
+	assert.Equal(t, 1, n, "one log line")
+}
+
+// Round 3, item 1: a session that never ran is not woken; its message
+// waits (the sender told why once) and reaches the run its own first
+// launch brings up.
+func TestWake_NeverRunSessionWaitsForItsFirstLaunch(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "", 0)
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = NULL WHERE id = ?`, to)
+	require.NoError(t, err)
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.wakeStates(t, to))
+	r := w.row(t, id)
+	assert.Contains(t, r.reason, agentbus.ReasonNotStarted)
+	require.Len(t, w.toSession(t, from), 1, "the sender is told why, once")
+
+	w.port.setRun(to, runStart, true) // its Finish launched it
+	w.setState(t, to, "waiting", runStart.Add(time.Minute), false)
+	w.del.Tick(t.Context())
+	require.Len(t, w.port.deliveries(), 1)
+	assert.Empty(t, w.port.resumes())
 }

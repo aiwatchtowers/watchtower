@@ -32,7 +32,8 @@ func newBench(t *testing.T) *bench {
 	return &bench{t: t, d: d, wb: wb, folder: folder, now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
 }
 
-// session inserts a stopped Claude session in the bench folder.
+// session inserts a stopped session in the bench folder that has run
+// before (its SessionStart reported a transcript).
 func (b *bench) session(kind string, parent int64, target int64) int64 {
 	b.t.Helper()
 	var p, tg any
@@ -42,8 +43,8 @@ func (b *bench) session(kind string, parent int64, target int64) int64 {
 	if target > 0 {
 		tg = target
 	}
-	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id, target_id)
-		VALUES (?, ?, 's', ?, ?, ?, ?)`, b.wb, kind, b.folder, conv, p, tg)
+	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id, target_id,
+		agent_transcript_path) VALUES (?, ?, 's', ?, ?, ?, ?, 'conversation.jsonl')`, b.wb, kind, b.folder, conv, p, tg)
 	require.NoError(b.t, err)
 	id, _ := res.LastInsertId()
 	return id
@@ -308,4 +309,26 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 	assert.Equal(t, WakeFailed, state)
 	require.NotNil(t, reason)
 	assert.Equal(t, ReasonUnknownAfterRestart, *reason)
+}
+
+// A session that never ran (no hook ever reported a run: no transcript, no
+// state, no finish) is not woken: its own first launch brings it up with its
+// brief. Any report of a run makes it wakeable again.
+func TestWake_NeverRunSessionWaits(t *testing.T) {
+	b := newBench(t)
+	id := b.session("claude", 0, 0)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = NULL WHERE id = ?`, id)
+	require.NoError(t, err)
+	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil))
+
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, id)
+	require.NoError(t, err)
+	assert.True(t, b.decide(id, 0, nil).OK, "a state report is a run")
+
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, finished_at = ? WHERE id = ?`, stamp(b.now), id)
+	require.NoError(t, err)
+	parent := b.session("claude", 0, 0)
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id)
+	require.NoError(t, err)
+	assert.True(t, b.decide(id, parent, nil).OK, "a finish is a run")
 }

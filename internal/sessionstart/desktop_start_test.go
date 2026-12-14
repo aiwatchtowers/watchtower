@@ -15,9 +15,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/sessionhost"
 )
 
 // The Desktop's starts through Go (Go hub 3 Task 8): the lock path and the
@@ -231,6 +233,31 @@ func TestFinishCancelledBeforeTheLaunchFailsTheRow(t *testing.T) {
 	assert.Equal(t, "wt/session-1", r.branch, "moved into the worktree it got")
 }
 
+// The Desktop launches the new row between the finish's host list and its
+// launch: the host refuses the second run (row_running) and the finish
+// answers ErrAlreadyLaunched, as for a run it had listed — never success,
+// never a failure on the row.
+func TestAFirstLaunchRefusedAsRowRunningIsAlreadyLaunched(t *testing.T) {
+	w := newWorld(t)
+	id := w.begin(handlers.StartRequest{Workbench: w.wb})
+	beforeLaunch = func(sid int64) {
+		_, err := w.client().Launch(context.Background(), sessionhost.LaunchReq{
+			Row: sid, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+		})
+		assert.NoError(t, err)
+	}
+	t.Cleanup(func() { beforeLaunch = nil })
+	err := Finish(context.Background(), w.deps(), id, "folder", "", false)
+	require.ErrorIs(t, err, ErrAlreadyLaunched)
+	run, ok := findRun(w.list(), w.deps().scope(), id)
+	require.True(t, ok)
+	assert.Equal(t, "desktop-run", run.Run)
+	var agentErr string
+	require.NoError(t, w.db.QueryRow(`SELECT COALESCE(agent_error, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&agentErr))
+	assert.Empty(t, agentErr)
+}
+
 // The owner's delete lands between the finish's row check and its launch:
 // the run that started for the gone row is stopped at once.
 func TestADeleteBetweenTheCheckAndTheLaunchStopsTheRun(t *testing.T) {
@@ -247,4 +274,26 @@ func TestADeleteBetweenTheCheckAndTheLaunchStopsTheRun(t *testing.T) {
 		info, ok := findRun(w.list(), w.deps().scope(), id)
 		return !ok || info.Exited
 	})
+}
+
+// A message to a sub-session whose Finish has not launched it yet does not
+// wake it (agentbus: not_started): a wake would resume a conversation that
+// never ran, and race the first launch out of its brief. The child then
+// launches through its own Finish, with its prompt.
+func TestANewChildIsNotWokenBeforeItsFirstLaunch(t *testing.T) {
+	w := newWorld(t)
+	w.installHome()
+	ctx := context.Background()
+	now := time.Now()
+	require.NoError(t, agentbus.SetWakes(ctx, w.db, w.wb, true, now))
+	parent := w.begin(handlers.StartRequest{Workbench: w.wb})
+	child := w.begin(handlers.StartRequest{Workbench: w.wb, ParentSessionID: parent})
+
+	dec, err := agentbus.Wakeable(ctx, w.db, child, parent, nil, now)
+	require.NoError(t, err)
+	assert.Equal(t, agentbus.WakeDecision{Reason: agentbus.ReasonNotStarted}, dec)
+
+	require.NoError(t, Finish(ctx, w.deps(), child, "folder", "sweep the board", false))
+	w.launched(child)
+	assert.Contains(t, w.stubFile("argv", child), "sweep the board")
 }

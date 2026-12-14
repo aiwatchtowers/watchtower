@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -42,6 +43,12 @@ type wakes map[int64]error
 // changed under the lock, or a stale open wake was settled instead. Its
 // rows wait for a later tick; no one is told.
 var errWakeDeferred = errors.New("wake deferred")
+
+// errWakeLive is a deferred wake whose session turned out to run (the host
+// listed a live run under its reopen lock, or another launch won the row):
+// liveSet counts it live for the rest of the tick, and its rows are
+// delivered to that run on a later pass.
+var errWakeLive = fmt.Errorf("%w: the session runs", errWakeDeferred)
 
 // FolderLock takes the workbench folders lock without waiting (the one
 // `workbench merge` and every folder change hold, workbenchfolders.LockPath):
@@ -101,15 +108,16 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 }
 
 // liveSet is the sessions with a run: the host's list, plus every session
-// this tick woke (the list was read before the wake), so a second session
-// of the same armed Watchman subtree is not woken in the same tick.
+// this tick woke or found running (errWakeLive; the list was read before
+// the wake), so a second session of the same armed Watchman subtree is not
+// woken in the same tick.
 func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 	live := make(map[int64]bool, len(runs)+len(tried))
 	for id := range runs {
 		live[id] = true
 	}
 	for id, err := range tried {
-		if err == nil {
+		if err == nil || errors.Is(err, errWakeLive) {
 			live[id] = true
 		}
 	}
@@ -130,9 +138,15 @@ const DefaultSessionLockWait = 2 * time.Second
 // or a session deleted while the wake waited) and opens the wake row. A
 // wake that no longer holds is skipped: no row, no launch, no line. A wake
 // row found already open (its settle was never written) is settled stale
-// and nothing launches. A failure before the row was opened gets a failed
-// row of its own, so the limits count it. A crash between the open and the
-// settle leaves the row waking; the next Start resolves it.
+// and nothing launches. A session found running (a live run listed, or a
+// launch that lost the row to another launcher: the reservation dropped,
+// no charge, no woke line) is errWakeLive. A host without the row guard
+// defers the wake before anything is read. A failure before the row was
+// opened gets a failed row of its own, so the limits count it; if a wake
+// row is found already open there, it is settled stale instead and the
+// wake deferred (the cool-down holds, no one is told each tick). A crash
+// between the open and the settle leaves the row waking; the next Start
+// resolves it.
 func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[int64]bool) error {
 	if d.FolderLock != nil {
 		unlock, ok, err := d.FolderLock()
@@ -181,20 +195,42 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 	}
 	err = d.Port.Wake(ctx, id, sessionstart.WakeGuard{LockWait: d.sessionLockWait(), Admit: admit})
 	if !admitted {
-		if err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped) {
+		switch {
+		case errors.Is(err, sessionstart.ErrWakeLive):
+			return errWakeLive
+		case errors.Is(err, sessionstart.ErrNoRowGuard):
+			d.logf("waking session %d: %v; it waits for a newer host", id, err)
+			return errWakeDeferred
+		case err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped):
 			return errWakeDeferred // a later tick reads the rule again
 		}
 		// Failed before the row was opened (the host, the agent's policy):
 		// a failed row of its own, so the limits and the cool-down hold.
 		var opened bool
 		var oerr error
-		if wake, opened, oerr = agentbus.OpenWake(context.WithoutCancel(ctx), d.DB, id, dec.Workbench, d.now()); oerr != nil || !opened {
-			if oerr != nil {
-				d.logf("%v", oerr)
-			}
+		wctx := context.WithoutCancel(ctx)
+		if wake, opened, oerr = agentbus.OpenWake(wctx, d.DB, id, dec.Workbench, d.now()); oerr != nil {
+			d.logf("%v", oerr)
 			d.logf("waking session %d: %v", id, err)
 			return err
 		}
+		if !opened {
+			// A wake row left open (its settle was never written) holds the
+			// session's slot: settle it stale (a failed row, so the
+			// cool-down holds) and defer — no failure line each tick.
+			d.logf("waking session %d: %v; wake %d was left open, settled", id, err, wake)
+			if ferr := agentbus.FinishWake(wctx, d.DB, wake, agentbus.WakeFailed, agentbus.ReasonStaleOpenWake, d.now()); ferr != nil {
+				d.logf("%v", ferr)
+			}
+			return errWakeDeferred
+		}
+	}
+	if errors.Is(err, sessionstart.ErrWakeRaced) {
+		// Another launch won the row: no wake, no charge, no woke line.
+		if derr := agentbus.DropWake(context.WithoutCancel(ctx), d.DB, wake); derr != nil {
+			d.logf("%v", derr)
+		}
+		return errWakeLive
 	}
 	state, reason := agentbus.WakeResumed, ""
 	if err != nil {

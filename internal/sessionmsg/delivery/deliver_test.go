@@ -50,6 +50,9 @@ type fakePort struct {
 	lockBusy bool
 	preErr   error
 	lockWait time.Duration // the guard's LockWait, last Wake
+	// raced: the session whose launch, after admit, another launcher wins
+	// (the host refuses it row_running and that launcher's run is up).
+	raced int64
 
 	delivered   []handlers.DeliverRequest
 	liveCalls   []int64
@@ -113,7 +116,7 @@ func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard)
 	_, live := p.runs[id]
 	p.mu.Unlock()
 	if live {
-		return sessionstart.ErrWakeSkipped
+		return sessionstart.ErrWakeLive
 	}
 	if preErr != nil {
 		return preErr
@@ -129,6 +132,10 @@ func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.raced == id {
+		p.runs[id] = runStart // the other launcher's run
+		return sessionstart.ErrWakeRaced
+	}
 	p.resumed = append(p.resumed, id)
 	if p.resumeErr != nil {
 		return p.resumeErr
@@ -234,7 +241,7 @@ func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 		par = parent
 	}
 	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
-		parent_session_id) VALUES (?, 'claude', ?, ?, 'c-'||abs(random()), ?)`, w.wb, title, w.folder, par)
+		parent_session_id, agent_transcript_path) VALUES (?, 'claude', ?, ?, 'c-'||abs(random()), ?, 'conversation.jsonl')`, w.wb, title, w.folder, par)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)

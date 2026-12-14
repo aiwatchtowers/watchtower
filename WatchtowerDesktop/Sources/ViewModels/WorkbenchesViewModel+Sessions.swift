@@ -866,22 +866,23 @@ extension WorkbenchesViewModel {
         }
         let uuid = Self.newSessionID(for: agent)
         let row: TerminalSession?
+        let replaced: TerminalSession?
         do {
-            row = try await dbPool.write { db in
+            (row, replaced) = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 // A marked row never starts fresh (the guard above); one the
                 // phone marked since the list read it is refused here, in the
                 // write that would reset it (codex P2-5), as reopen does.
-                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil) }
                 if let uuid {
                     try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
                 } else {
                     try TerminalSessionQueries.resetAgentSession(db, id: session.id)
                 }
                 try TerminalSessionQueries.touch(db, id: session.id)
-                return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
+                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current)
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
@@ -892,7 +893,25 @@ extension WorkbenchesViewModel {
             return
         }
         resumeFailed.remove(row.id)
+        // Another run won the row (a wake, #2965): the launch stops it and
+        // goes once more; refused again, the replaced conversation returns.
+        if let replaced {
+            terminalCenter?.freshStartUndo[row.id] = { [dbPool] in
+                do {
+                    try await dbPool.write { db in
+                        try TerminalSessionQueries.restoreConversation(
+                            db, id: replaced.id, replaced: uuid,
+                            sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath
+                        )
+                    }
+                } catch {
+                    NSLog("WorkbenchesViewModel: could not restore session %lld's conversation: %@",
+                          replaced.id, error.localizedDescription)
+                }
+            }
+        }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
+        terminalCenter?.freshStartUndo[row.id] = nil
     }
 
     /// An empty name is refused (the title stays as it was).

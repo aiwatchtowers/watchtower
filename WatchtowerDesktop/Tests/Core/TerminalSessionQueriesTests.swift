@@ -359,6 +359,31 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// Start fresh's undo (#2965) puts the replaced id and transcript back
+    /// only while the row holds the id Start fresh wrote: a hook's id
+    /// stored meanwhile wins.
+    func testRestoreConversationOnlyOverTheIdStartFreshWrote() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let row = try TerminalSessionQueries.create(db, claude(nil))
+            let old = try XCTUnwrap(row.claudeSessionID)
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
+                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: "/tmp/acme/old.jsonl"
+            ))
+            let restored = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
+            XCTAssertEqual(restored.claudeSessionID, old)
+            XCTAssertEqual(restored.transcriptPath, "/tmp/acme/old.jsonl")
+
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
+            XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
+                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: nil
+            ))
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "hook-id")
+        }
+    }
+
     /// The move into a new worktree re-dates the row: PROJ-18 owns a
     /// worktree and branch by record only when born no later than the row.
     func testPlaceMovesTheRowAndReDatesIt() throws {

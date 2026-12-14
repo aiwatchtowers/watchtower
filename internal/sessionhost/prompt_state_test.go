@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +52,9 @@ func TestPromptStateAdvertisedInHello(t *testing.T) {
 	t.Cleanup(func() { _ = cl.Close() })
 	if !slices.Contains(cl.Features(), FeaturePromptState) {
 		t.Fatalf("features = %v, want %q", cl.Features(), FeaturePromptState)
+	}
+	if !slices.Contains(cl.Features(), FeatureRowGuard) {
+		t.Fatalf("features = %v, want %q", cl.Features(), FeatureRowGuard)
 	}
 
 	var h HelloMsg
@@ -290,20 +294,26 @@ func TestPromptState_ReleaseRetriesHeld(t *testing.T) {
 // Spec "Restart": a new run of the row starts with an empty, exact prompt,
 // whatever the run before held.
 func TestPromptState_NewRunEmpty(t *testing.T) {
-	path, srv := startHost(t, Options{})
+	onExit, exited := exitsRecorded()
+	path, srv := startHost(t, Options{exitRecorded: onExit})
+	goFile := filepath.Join(t.TempDir(), "go")
 	a := dial(t, path)
-	a.launchAgent(1, "claude", `exec cat`)
+	a.launchAgent(1, "claude", `while [ ! -e '`+goFile+`' ]; do /bin/sleep 0.01; done; exit 0`)
 	a.typeChunks([]byte("half"), []byte("\x1b[D"))
 	if !hostSession(t, srv, 1).promptHoldsText() {
 		t.Fatal("no draft in the first run")
 	}
 
-	// Another scope's row 1: the host holds one live run per row and scope,
-	// so the second run beside a live first one is another workspace's.
+	// A Restart: the first run exits, then the row launches again in the
+	// same scope (one live run per row and scope).
+	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
 	b := dial(t, path)
 	b.send(Launch, LaunchReq{
 		Row: 1, Run: "r2", Executable: "/bin/sh", Args: []string{"-c", `exec cat`},
-		Cwd: os.TempDir(), Cols: 80, Rows: 24, Agent: "claude", Scope: "other",
+		Cwd: os.TempDir(), Cols: 80, Rows: 24, Agent: "claude",
 	})
 	var info SessionInfo
 	if err := json.Unmarshal(b.expect(Launched), &info); err != nil {

@@ -294,6 +294,12 @@ final class TerminalCenter {
     /// `watchtower workbench launch-args` for a Codex session of a workbench
     /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
     @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
+    /// Start fresh's undo per row (#2965), taken by the row's next hosted
+    /// launch: refused because another run holds the row, that launch stops
+    /// the run and goes once more, and a second refusal runs the undo
+    /// (`HostedTerminalSession.FreshStart`). The caller drops an entry no
+    /// launch took.
+    @ObservationIgnored var freshStartUndo: [Int64: @MainActor () async -> Void] = [:]
     /// Codex launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
@@ -917,6 +923,10 @@ final class TerminalCenter {
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
+        if let undo = freshStartUndo.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
+            let id = session.id
+            hosted.freshStart = .init(stopLive: { [weak self] in _ = await self?.stopLiveHostRuns(of: id) }, undo: undo)
+        }
         let runMarked = !droppedRunMarkers.contains(session.id)
         process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
                             automationRunID: runMarked ? session.automationRunID : nil,

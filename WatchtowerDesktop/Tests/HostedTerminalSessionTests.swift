@@ -858,6 +858,102 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(signals.map(\.1), [SIGHUP])
     }
 
+    /// Closed before a row_running refusal: the pane attaches the live run
+    /// and hangs it up once its pid arrives, as a closed launch would be.
+    func testDetachBeforeARowRunningRefusalHangsUpTheAttachedRun() async throws {
+        let (session, transport) = try await startedSession()
+        session.detach()
+        transport.push(rowRunning("wake-run"))
+        await session.connecting?.value
+        let live = try XCTUnwrap(transports.last)
+        XCTAssertEqual(live.sent.map(\.type), [.hello, .attach])
+        live.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        XCTAssertEqual(signals.map(\.0), [4242])
+        XCTAssertEqual(signals.map(\.1), [SIGHUP])
+    }
+
+    private func rowRunning(_ run: String) -> SessionHostFrame {
+        .json(.error, SessionHostErrorMessage(
+            message: "launch: session row 7 already running run \"\(run)\"", code: SessionHostErrorMessage.rowRunning, run: run
+        ))
+    }
+
+    /// A Start fresh session; `stops` and `undos` count its hooks.
+    private func freshSession() async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
+        let calls = FreshCalls()
+        let session = HostedTerminalSession(client: await connectedClient())
+        clock.drive(session)
+        session.freshStart = .init(stopLive: { calls.stops += 1 }, undo: { calls.undos += 1 })
+        session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                                     environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
+        await session.connecting?.value
+        return (session, try XCTUnwrap(transports.last), calls)
+    }
+
+    private func paneText(_ session: HostedTerminalSession) throws -> String {
+        let terminal = try terminalView(session).getTerminal()
+        return (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+    }
+
+    /// Start fresh refused because a wake won the row (#2965): the old
+    /// conversation is not attached; the winning run is stopped and the
+    /// fresh launch goes once more, under a new run token.
+    func testAStartFreshRefusedAsRowRunningStopsTheWinnerAndLaunchesAgain() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        let firstKey = try XCTUnwrap(session.key)
+        first.push(rowRunning("wake-run"))
+        XCTAssertTrue(first.closed)
+        await waitUntil { transports.count == 3 }
+        await session.connecting?.value
+        XCTAssertEqual(calls.stops, 1)
+        let retry = try XCTUnwrap(transports.last)
+        XCTAssertEqual(retry.sent.map(\.type), [.hello, .launch], "launched again, never attached")
+        XCTAssertNotEqual(session.key, firstKey)
+        try launched(retry, session: session, pid: 5151)
+        XCTAssertEqual(session.pid, 5151)
+        XCTAssertTrue(exits.isEmpty)
+        XCTAssertEqual(calls.undos, 0)
+        XCTAssertFalse(try paneText(session).contains("[Watchtower]"))
+        session.detachFromHost()
+    }
+
+    /// Refused again after the stop: one line in the pane, the replaced
+    /// conversation comes back (`undo`), the run ends, nothing attaches.
+    func testAStartFreshRefusedTwiceUndoesAndEndsWithOneLine() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitUntil { transports.count == 3 }
+        await session.connecting?.value
+        let retry = try XCTUnwrap(transports.last)
+        retry.push(rowRunning("wake-run-2"))
+        await waitUntil { calls.undos == 1 }
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertEqual(transports.count, 3, "no attach")
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+    }
+
+    /// The pane closed while the winning run stops: nothing launches.
+    func testAStartFreshClosedWhileTheWinnerStopsLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        session.detach()
+        await waitUntil { !exits.isEmpty }
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 0)
+    }
+
     // MARK: SessionHostClient
 
     func testEnsureRunningConnectsWithoutStartingAHost() async {
@@ -922,4 +1018,10 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(transports.count, 2)
         XCTAssertEqual(transports[1].sent.map(\.type), [.hello, .list])
     }
+}
+
+@MainActor
+private final class FreshCalls {
+    var stops = 0
+    var undos = 0
 }
