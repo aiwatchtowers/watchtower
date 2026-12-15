@@ -258,8 +258,8 @@ struct ActionStripActionsView: View {
     var onReadWatchmanStatus: () async -> Void = {}
     /// The Watchman entry's journal (spec 2026-11-16 §10); nil before the database opens.
     var watchmanJournal: WatchmanJournalViewModel?
-    /// The Watchman entry's link to the journal's new home, the project
-    /// console (spec 2026-12-09 §4.4).
+    /// The Watchman entry's Open the journal (`AppState.openWatchmanConsole`;
+    /// the project console it opened is gone, #3058).
     var onOpenWatchmanConsole: () -> Void = {}
     /// `watchman status`'s `daemon_running`.
     var watchmanDaemon: WatchmanDaemonState = .unknown

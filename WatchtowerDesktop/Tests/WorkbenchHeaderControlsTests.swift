@@ -6,7 +6,7 @@ import ViewInspector
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The workbench row's `[Session | Board | Watchman] … ⚡ ▥ ◫ ⋯` (spec
+/// The workbench row's `[Session | Board] … ⚡ ▥ ◫ ⋯` (spec
 /// 2026-10-20-workbench-header §1, calls 2 and 7): the tabs, the Session
 /// tab's lit rule, Analytics and split as icons, the ⚡ menu's New
 /// Automation… and the ⋯ menu's actions.
@@ -102,17 +102,16 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
     // MARK: - View tabs
 
-    /// The tab capsule holds exactly Session | Board | Watchman (spec
-    /// 2026-10-20 §1, #2731 §4.1): Terminal, Workchat, Report and Changes
-    /// moved to the session strip, Analytics is an icon, Watchman took the
-    /// Files button's place. The ⋯ menu's archive choices are plain-titled
-    /// toggles, not tabs.
-    func testTheViewTabsReadSessionBoardWatchman() async throws {
+    /// The tab capsule holds exactly Session | Board (spec 2026-10-20 §1;
+    /// the project's Watchman tab is gone, #3058): Terminal, Workchat,
+    /// Report and Changes moved to the session strip, Analytics is an icon.
+    /// The ⋯ menu's archive choices are plain-titled toggles, not tabs.
+    func testTheViewTabsReadSessionBoard() async throws {
         let s = try await seed()
         let sut = controls(makeVM(), s.project)
 
         let titles = try sut.inspect().findAll(ViewType.Toggle.self).compactMap { try? Self.title($0) }
-        XCTAssertEqual(titles, ["Session", "Board", "Watchman"])
+        XCTAssertEqual(titles, ["Session", "Board"])
         XCTAssertThrowsError(try sut.inspect().find(WorkbenchSessionsMenu.self), "the sessions menu is the strip's")
     }
 
@@ -127,7 +126,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         vm.setLayout(Self.split(.session(s.first.id), .changes(s.first.id)), projectID: s.project.id)
 
         let titles = try controls(vm, s.project).inspect().findAll(ViewType.Toggle.self).compactMap { try? Self.title($0) }
-        XCTAssertEqual(titles, ["Session", "Board", "Watchman"])
+        XCTAssertEqual(titles, ["Session", "Board"])
     }
 
     // MARK: - Branch crumb
@@ -275,20 +274,18 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertEqual(rows.count, 1, "Terminal's path with none: the most recent session, here a new one")
     }
 
-    /// Board and Watchman toggle their views: on puts the view beside the
-    /// session in a split, off closes that pane.
-    func testBoardAndWatchmanToggleTheirViews() async throws {
+    /// Board toggles its view: on puts it beside the session in a split, in
+    /// place of another project-wide pane; off closes that pane.
+    func testBoardTogglesItsView() async throws {
         let s = try await seed()
         let vm = makeVM()
         vm.selectedWorkbenchID = s.project.id
         await vm.loadSessions(projectID: s.project.id)
         let p = s.project.id
         let terminal = WorkspacePane.session(s.first.id)
-        vm.setLayout(Self.split(terminal, .board), projectID: p)
+        vm.setLayout(Self.split(terminal, .analytics), projectID: p)
         let panes = { vm.layout(projectID: p).visiblePanes }
 
-        try toggle("Watchman", controls(vm, s.project)).tap()
-        await untilObserved { panes() == [terminal, .console] }
         XCTAssertFalse(try toggle("Board", controls(vm, s.project)).isOn())
         try toggle("Board", controls(vm, s.project)).tap()
         await untilObserved { panes() == [terminal, .board] }
@@ -634,9 +631,10 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
     }
 
     /// The ⋯ menu's Project Setup… (#2731 §4.3, was Agent Settings…) opens
-    /// the screen with the Watchman tab lit and no crumb beside the tabs;
-    /// Edit Columns on the Kanban is gone — the columns are the screen's.
-    func testProjectSetupOpensTheScreenUnderTheWatchmanTab() async throws {
+    /// the screen with no tab lit (the Watchman tab it sat under is gone,
+    /// #3058) and no crumb beside the tabs; Edit Columns on the Kanban is
+    /// gone — the columns are the screen's.
+    func testProjectSetupOpensTheScreenWithNoTabLit() async throws {
         let s = try await seed()
         let vm = makeVM()
         vm.setLayout(Self.split(.session(s.first.id), .board), projectID: s.project.id)
@@ -646,13 +644,13 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         try controls(vm, s.project).inspect().find(button: "Project Setup…").tap()
         XCTAssertEqual(vm.pageScreen(projectID: s.project.id), .projectSetup)
         let sut = controls(vm, s.project)
-        XCTAssertTrue(try toggle("Watchman", sut).isOn())
         XCTAssertFalse(try toggle("Session", sut).isOn())
+        XCTAssertFalse(try toggle("Board", sut).isOn())
         XCTAssertThrowsError(try toggle("Project setup ✕", sut), "the screen's own strip closes it")
 
-        try toggle("Watchman", sut).tap()
-        XCTAssertNil(vm.pageScreen(projectID: s.project.id), "the lit tab goes back to the feed")
-        XCTAssertTrue(vm.layout(projectID: s.project.id).isShowing(.console))
+        try toggle("Board", sut).tap()
+        XCTAssertNil(vm.pageScreen(projectID: s.project.id), "a tab closes the screen")
+        XCTAssertTrue(vm.layout(projectID: s.project.id).isShowing(.board))
     }
 
     /// The file tab (#2731 §4.1): there only while a file is open, titled
@@ -670,7 +668,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         let root = vm.activeCodeRoot(project: s.project)
         vm.codeFiles.open("docs/README.md", root: root, preview: false)
         let titles = try controls(vm, s.project).inspect().findAll(ViewType.Toggle.self).compactMap { try? Self.title($0) }
-        XCTAssertEqual(titles, ["Session", "Board", "Watchman", "README.md"])
+        XCTAssertEqual(titles, ["Session", "Board", "README.md"])
         try toggle("README.md", controls(vm, s.project)).tap()
         await untilObserved { vm.layout(projectID: p).isShowing(.files) }
 
@@ -843,7 +841,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         await vm.loadSessions(projectID: s.project.id)
         let p = s.project.id
         var layout = WorkspaceLayout.default
-        layout.show(.console)
+        layout.show(.analytics)
         vm.setLayout(layout, projectID: p)
         let root = vm.activeCodeRoot(project: s.project)
         vm.codeFiles.open("docs/README.md", root: root, preview: false)
@@ -860,11 +858,11 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
         await vm.closeOpenFiles(project: s.project)
 
-        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.console])
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.analytics])
     }
 
-    /// Files gives its place back to the pane it replaced — the Watchman
-    /// tab here — when its last file closes.
+    /// Files gives its place back to the pane it replaced — Analytics
+    /// here — when its last file closes.
     func testClosingTheLastFileReturnsToThePaneFilesReplaced() async throws {
         let s = try await seed()
         let vm = makeVM()
@@ -872,7 +870,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         await vm.loadSessions(projectID: s.project.id)
         let p = s.project.id
         var layout = WorkspaceLayout.default
-        layout.show(.console)
+        layout.show(.analytics)
         vm.setLayout(layout, projectID: p)
         let root = vm.activeCodeRoot(project: s.project)
         vm.codeFiles.open("docs/README.md", root: root, preview: false)
@@ -881,7 +879,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
         await vm.closeOpenFiles(project: s.project)
 
-        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.console])
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.analytics])
         XCTAssertNil(vm.fileCloseRefusals[p])
     }
 
@@ -894,8 +892,8 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertLessThanOrEqual(long.count, WorkbenchHeaderControls.fileTabMaxLength)
     }
 
-    /// #2732's session Watchman view is still the Session tab's: a session
-    /// Watchman has shows under Session, not under the project's Watchman tab.
+    /// #2732's session Watchman view is the Session tab's: a session
+    /// Watchman has shows under Session (no project Watchman tab, #3058).
     func testTheSessionWatchmanViewStaysUnderSession() async throws {
         let s = try await seed()
         let vm = makeVM()
@@ -909,7 +907,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
         let sut = controls(vm, s.project)
         XCTAssertTrue(try toggle("Session", sut).isOn())
-        XCTAssertFalse(try toggle("Watchman", sut).isOn())
+        XCTAssertThrowsError(try toggle("Watchman", sut), "no project Watchman tab")
         withExtendedLifetime(center) {}
     }
 

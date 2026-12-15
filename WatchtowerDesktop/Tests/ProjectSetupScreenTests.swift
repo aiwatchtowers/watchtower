@@ -113,28 +113,29 @@ final class ProjectSetupScreenTests: XCTestCase {
     }
 
     /// Unsaved instruction text is kept as Agent Settings kept it: leaving
-    /// the screen (Back to the feed) and coming back shows it again.
+    /// the screen (its ✕ Close) and coming back shows it again.
     func testUnsavedTextSurvivesLeaving() async throws {
         let (vm, project) = try await loaded()
         let p = project.id
         vm.openProjectSetup(projectID: p)
         vm.agentSettingsDrafts[p, default: [:]][.session] = "Use make"
-        vm.backToTheFeed(projectID: p)
+        vm.closePageScreen(projectID: p)
         XCTAssertNil(vm.pageScreen(projectID: p))
-        XCTAssertTrue(vm.layout(projectID: p).isShowing(.console))
         vm.openProjectSetup(projectID: p)
         XCTAssertEqual(vm.agentSettingsDrafts[p]?[.session], "Use make")
     }
 
-    /// The screen's strip: its title and ✕ Back to the feed.
-    func testTheStripLeadsBackToTheFeed() async throws {
+    /// The screen's strip: its title and ✕ Close, which shows the
+    /// workspace again (the project console it led back to is gone, #3058).
+    func testTheStripClosesTheScreen() async throws {
         let (vm, project) = try await loaded()
         vm.openProjectSetup(projectID: project.id)
+        let before = vm.layout(projectID: project.id)
         let sut = try screen(vm, project).inspect()
         XCTAssertNoThrow(try sut.find(text: "Project setup"))
-        try sut.find(button: "Back to the feed").tap()
+        try sut.find(button: "Close").tap()
         XCTAssertNil(vm.pageScreen(projectID: project.id))
-        XCTAssertTrue(vm.layout(projectID: project.id).isShowing(.console))
+        XCTAssertEqual(vm.layout(projectID: project.id), before, "the workspace as it was")
     }
 
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
