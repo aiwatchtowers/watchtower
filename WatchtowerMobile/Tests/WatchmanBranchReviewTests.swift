@@ -836,14 +836,14 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
     }
 
     /// A record holding only its newest messages (`more`, Ruling F-485-2): the feed says so, and the top of the goal
-    /// chat reads "Earlier messages are on your Mac" instead of a Load button the phone could not answer; a whole
+    /// chat reads "Earlier messages are on your tower" instead of a Load button the phone could not answer; a whole
     /// record draws no line.
     func testARecordWithEarlierMessagesSaysTheyAreOnTheMac() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let made = try await openedWatchman(center, Self.record(more: true))
         XCTAssertEqual(made.conversation.feed?.hasMore, true)
         var context = made.feedContext(openURL: { _ in }, copy: { _ in })
-        XCTAssertEqual(context.earlierLine, "Earlier messages are on your Mac")
+        XCTAssertEqual(context.earlierLine, "Earlier messages are on your tower")
         XCTAssertFalse(context.hasEarlier, "no Load button")
         publish(center, Self.record(messages: Self.messages(replyStatus: "error", errorCode: "internal")))
         try await pollBounded({ made.conversation.feed?.hasMore == false }, "the whole record")

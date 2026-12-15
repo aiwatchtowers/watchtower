@@ -15,7 +15,7 @@ enum TuneText {
     static let close = "Close"
     static let placeholder = "Tell me what to change…"
     /// The quiet line at the top of a chat whose record holds only its newest messages (`TuneFeed.more`).
-    static let earlierOnMac = "Earlier messages are on your Mac"
+    static let earlierOnTower = "Earlier messages are on your tower"
 
     /// A proposal's kind, as its status line names it.
     static func tool(_ tool: String) -> String {
