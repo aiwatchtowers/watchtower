@@ -227,7 +227,9 @@ final class DesignShotsTests: XCTestCase {
 
     /// Settings → System → Database and the Prepare to move sheet (Task 15).
     func testDatabaseSettingsShotsRender() throws {
-        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("settings-database-") })
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("settings-database-") || $0.name == "prepare-sheet-cli-error"
+        })
     }
 
     /// Home's one-time recovery phrase card (Task 15b).

@@ -11,6 +11,9 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
     package let recoveryLine: String?
     /// "Restored on this Mac on <date>" after an unlock; `mac` only.
     package let restoredLine: String?
+    /// A `mac` key that does not load: the key screen's title for its
+    /// failure, a third line (O16, m8).
+    package let keyProblemLine: String?
     /// Prepare to move to a new Mac…: a `mac` key that loads on this Mac.
     package let showsPrepare: Bool
     /// Forget Recovery Phrase…: a `mac` key and a recovery file present
@@ -36,12 +39,14 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
             case .absent: DatabaseKeyCopy.recoveryNotSetUp
             case .ready(let createdAt): DatabaseKeyCopy.recoverySetUp(on: date(createdAt))
             case .corrupt: DatabaseKeyCopy.recoveryDamaged
+            case .unreadable: DatabaseKeyCopy.recoveryUnreadable
             case .otherKey: DatabaseKeyCopy.recoveryOtherDatabase
             }
             self.init(
                 statusLine: DatabaseKeyCopy.statusMac,
                 recoveryLine: recoveryLine,
                 restoredLine: status.restoredAt.map { DatabaseKeyCopy.restoredOn(date($0)) },
+                keyProblemLine: status.failure.map { DatabaseKeyScreenModel(failure: $0).title },
                 showsPrepare: status.failure == nil,
                 showsForget: recovery != .absent
             )
@@ -52,12 +57,14 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
         statusLine: String,
         recoveryLine: String? = nil,
         restoredLine: String? = nil,
+        keyProblemLine: String? = nil,
         showsPrepare: Bool = false,
         showsForget: Bool = false
     ) {
         self.statusLine = statusLine
         self.recoveryLine = recoveryLine
         self.restoredLine = restoredLine
+        self.keyProblemLine = keyProblemLine
         self.showsPrepare = showsPrepare
         self.showsForget = showsForget
     }

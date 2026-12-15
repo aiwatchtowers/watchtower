@@ -88,6 +88,8 @@ package enum DatabaseKeyCopy {
     }
     package static let recoveryDamaged = "Recovery phrase: damaged — make a new one"
     package static let recoveryOtherDatabase = "Recovery phrase: belongs to another database — make a new one"
+    /// A recovery file that exists but cannot be read (O16, m10).
+    package static let recoveryUnreadable = "Recovery phrase: couldn't read the recovery file"
     package static func restoredOn(_ date: String) -> String {
         "Restored on this Mac on \(date)"
     }
@@ -130,6 +132,14 @@ package enum DatabaseKeyCopy {
     /// `watchtower` binary is found (not in §8.1: a launch failure, shown
     /// like the CLI's own sentences).
     package static let recoveryCLINotFound = "Watchtower couldn't run its watchtower command: it was not found."
+    /// The Prepare sheet's and the Forget confirm's sentence when the
+    /// recovery command cannot run (O16, m9): the system's reason, its own
+    /// closing period dropped, in one sentence.
+    package static func recoveryCLIFailed(reason: String) -> String {
+        var reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        if reason.hasSuffix(".") { reason.removeLast() }
+        return "Watchtower couldn't run its watchtower command: \(reason)."
+    }
 
     // MARK: - Home card
 

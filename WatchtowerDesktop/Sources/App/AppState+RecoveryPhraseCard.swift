@@ -22,13 +22,23 @@ extension AppState {
         openSettingsWindow?()
     }
 
-    /// Onboarding finished: a `mac` key it minted becomes the card's key (a
-    /// new key also clears an earlier Not Now; the same key changes
-    /// nothing), then the card is read again.
+    /// A re-run of onboarding starts: the key it starts on (nil with no
+    /// sidecar), so its finish on the same key records nothing (spec §8.1
+    /// "Home card", Stage 3 note). A first run and the onboarding after
+    /// Start fresh start with no key.
+    func rememberOnboardingStartKey() {
+        onboardingStartKeyID = databaseKeyRecovery.readSidecar()?.keyID
+    }
+
+    /// Onboarding finished: a `mac` key it minted (not the one it started
+    /// with) becomes the card's key (a new key also clears an earlier Not
+    /// Now; the same key changes nothing), then the card is read again.
     func recordRecoveryPhraseCardKey() {
+        let startKeyID = onboardingStartKeyID
+        onboardingStartKeyID = nil
         let store = recoveryCardStore
         var memory = store.memory
-        memory.record(databaseKeyRecovery.readSidecar())
+        memory.record(databaseKeyRecovery.readSidecar(), startedWith: startKeyID)
         // Written only when it changed: most finishes record nothing.
         if memory != store.memory { store.memory = memory }
         refreshRecoveryPhraseCard()

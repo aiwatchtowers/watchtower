@@ -8,8 +8,12 @@ package enum RecoveryFileState: Equatable, Sendable {
     /// A file whose header passes every rule and matches the sidecar's key
     /// id; `createdAt` is its RFC 3339 `created_at`.
     case ready(createdAt: String)
-    /// A file that cannot be read, or breaks a header rule.
+    /// A file that breaks a header rule.
     case corrupt
+    /// A file that exists but cannot be read (permissions, an I/O error):
+    /// not "damaged" (spec §8.1 Stage 3 additions, O16 m10). The key screen
+    /// shows it as the damaged variant.
+    case unreadable
     /// A well-formed file made for another key id.
     case otherKey
 }
@@ -34,7 +38,7 @@ package enum DatabaseRecoveryFile {
     /// The state of `directory/dbkey.recovery`. `sidecarKeyID` is the
     /// sidecar's key id; with none (no `dbkey.json`) the id is not compared,
     /// as Go's `Status` does. A file that exists but cannot be read is
-    /// `.corrupt`, never `.absent`.
+    /// `.unreadable`, never `.absent` or `.corrupt`.
     package static func inspect(directory: URL, sidecarKeyID: String?) -> RecoveryFileState {
         let url = directory.appendingPathComponent(fileName)
         let data: Data
@@ -43,7 +47,7 @@ package enum DatabaseRecoveryFile {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return .absent
         } catch {
-            return .corrupt
+            return .unreadable
         }
         guard let header = try? JSONDecoder().decode(Header.self, from: data), header.isValid else {
             return .corrupt

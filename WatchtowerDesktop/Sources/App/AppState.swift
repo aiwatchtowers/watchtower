@@ -517,6 +517,10 @@ final class AppState {
     /// running action, Start fresh's refusal, the recovery file and sheet (and Settings → System → Database's center); the CLI and Sync Now are seams.
     var databaseKeyFailure: DatabaseKeyFailure?
     var databaseKeyRecovery = DatabaseKeyRecovery()
+    /// The sidecar's key id when a re-run of onboarding started (nil with no
+    /// sidecar, and for a first run): its finish records only another key
+    /// (AppState+RecoveryPhraseCard.swift).
+    @ObservationIgnored var onboardingStartKeyID: String?
     @ObservationIgnored var databaseKeyFailureSource = DatabaseKeyFailureSource.launch
     var isDatabaseKeyActionRunning = false
     var startFreshError: String?
@@ -1402,6 +1406,7 @@ final class AppState {
         onboardingStepError = nil
         isOnboardingRerun = true
         rerunAccountsAtStart = accountFingerprint
+        rememberOnboardingStartKey()
         needsOnboarding = true
         profileComplete = false
     }
@@ -1415,6 +1420,7 @@ final class AppState {
             bringUpDaemonInBackground(startOnly: false)
         }
         isOnboardingRerun = false
+        onboardingStartKeyID = nil
         onboarding.goTo(.complete)
         onboardingStepError = nil
         needsOnboarding = false

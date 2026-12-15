@@ -15,17 +15,22 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         var createAnswer: Result<RecoveryCreateAnswer, RecoveryCLIError> = .success(RecoveryCreateAnswer(
             ok: true, phrase: DatabaseRecoveryCenterTests.phrase, createdAt: "2026-12-14T10:00:00Z", replaced: false))
         var forgetAnswer: Result<RecoveryForgetAnswer, RecoveryCLIError> = .success(RecoveryForgetAnswer(ok: true, removed: true))
+        /// An error that is not a `RecoveryCLIError` (the system's), thrown
+        /// by create and forget in place of their answers.
+        var systemError: (any Error)?
         private(set) var creates = 0
         private(set) var forgets = 0
         private(set) var unlocks = 0
 
         func create() async throws -> RecoveryCreateAnswer {
             creates += 1
+            if let systemError { throw systemError }
             return try createAnswer.get()
         }
 
         func forget() async throws -> RecoveryForgetAnswer {
             forgets += 1
+            if let systemError { throw systemError }
             return try forgetAnswer.get()
         }
 
@@ -275,6 +280,23 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         center.close()
         XCTAssertEqual(center.state, .closed)
         XCTAssertEqual(cli.unlocks, 0)
+    }
+
+    /// The command cannot run (O16, m9): the Prepare sheet's error and the
+    /// Forget error wrap the system's reason in one sentence, its own
+    /// closing period dropped.
+    func testLaunchFailureSentenceWrapsReason() async {
+        cli.systemError = NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError,
+                                  userInfo: [NSLocalizedDescriptionKey: "The file couldn't be opened."])
+        let sentence = "Watchtower couldn't run its watchtower command: The file couldn't be opened."
+        let center = await createdCenter()
+        XCTAssertEqual(center.state, .error(sentence))
+
+        center.close()
+        center.startForget()
+        await center.forgetting?.value
+        XCTAssertEqual(center.forgetError, sentence)
+        XCTAssertEqual(DatabaseKeyCopy.recoveryCLIFailed(reason: "it was not found"), DatabaseKeyCopy.recoveryCLINotFound)
     }
 
     /// Create runs only from the intro, once.

@@ -21,6 +21,10 @@ enum DatabaseSettingsShotFixtures {
             ("mac-restored", DatabaseKeyStatus(kind: .mac, createdAt: created, restoredAt: "2026-12-15T10:00:00Z"),
              .ready(createdAt: created)),
             ("mac-damaged", mac, .corrupt),
+            // Stage 3 mockups 6a and 6b (O16, m8 and m10).
+            ("key-unreadable", DatabaseKeyStatus(kind: .mac, failure: .keychain(status: -25293), createdAt: created),
+             .absent),
+            ("recovery-unreadable", mac, .unreadable),
             ("dev", DatabaseKeyStatus(kind: .dev, createdAt: created), .absent),
             ("plaintext", DatabaseKeyStatus(kind: .plaintext), .absent)
         ]
@@ -46,6 +50,16 @@ enum DatabaseSettingsShotFixtures {
                 )
             }
         } + [
+            // Stage 3 mockups 6c (O16, m9): the command cannot run (a sample reason).
+            DesignShot(name: "prepare-sheet-cli-error", size: sheetSize) {
+                AnyView(
+                    PrepareMoveSheetContent(
+                        state: .error(DatabaseKeyCopy.recoveryCLIFailed(reason: "The file couldn't be opened.")),
+                        showsCopied: false, onCancel: {}, onCreate: {}, onCopy: {}, onDone: {}
+                    )
+                    .background(Surface.window)
+                )
+            },
             DesignShot(name: "settings-database-loading", size: size) {
                 AnyView(Form {
                     Section(DatabaseKeyCopy.settingsSectionTitle) { DatabaseSettingsStatusRow(model: nil, loaded: false) }

@@ -68,6 +68,7 @@ final class DatabaseRecoveryFixtureTests: XCTestCase {
         case .absent: "absent"
         case .ready: "ready"
         case .corrupt: "corrupt"
+        case .unreadable: "unreadable"
         case .otherKey: "other_key"
         }
     }
