@@ -22,6 +22,22 @@ final class WatchmanJournalViewModel {
         /// Queued items waiting for their workbench's learning to end, by
         /// workbench id (`WatchmanJournalQueries.waitingForLearningByWorkbench`).
         var waitingForLearning: [Int64: Int] = [:]
+        /// The merges that wait for the owner (`WatchmanJournalQueries.ownerMerges`), read with the nights.
+        var merges: [WatchmanOwnerMerge] = []
+    }
+
+    /// One entry of every Waiting for you: a merge that waits for the owner,
+    /// or a night's card.
+    enum WaitingEntry: Identifiable, Equatable {
+        case merge(WatchmanOwnerMerge)
+        case card(Card)
+
+        var id: String {
+            switch self {
+            case .merge(let merge): "merge-\(merge.itemID)"
+            case .card(let card): "card-\(card.id)"
+            }
+        }
     }
 
     enum Phase: Equatable { case loading, empty, failed, journal }
@@ -131,7 +147,9 @@ final class WatchmanJournalViewModel {
     /// into a session (`SessionLineDelivery`, PROJ-12) and reports a held
     /// line's later tries; `startSession` starts a new session with the
     /// line as its first instruction (the target's start path, never armed)
-    /// and returns its id; `open` puts a workbench pane on screen.
+    /// and returns its id; `open` puts a workbench pane on screen; `merged`
+    /// sends a merge card's I merged it / Check again / Settle anyway
+    /// (`watchman.merged`; `anyway` settles on the owner's word).
     struct Actions {
         var write: @Sendable (WatchmanFeedbackWrite) async throws -> Bool
         var undo: @Sendable (_ item: WatchmanItem) async throws -> Bool
@@ -157,6 +175,9 @@ final class WatchmanJournalViewModel {
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
+        var merged: @Sendable (_ itemID: Int64, _ anyway: Bool) async throws -> Void = { _, _ in
+            throw WatchmanCorrectionError(reason: "the journal is read-only here")
+        }
 
         /// Nothing reachable (the design shots): every write and send fails.
         static var none: Self {
@@ -261,6 +282,24 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private let tick: @Sendable (Duration) async -> Void
     /// Bumped by every read: an older reply never overwrites a newer one.
     @ObservationIgnored private var readToken = 0
+    /// The read behind the snapshot on screen, nil while none has applied:
+    /// its token (`readToken`'s numbering; a merge press trusts the snapshot
+    /// only once a read started after it did) and its session filter (nil =
+    /// every session; a read for another session lacks a merge only because
+    /// it is out of scope). `filter` clears it with the snapshot.
+    @ObservationIgnored private var applied: (token: Int, session: Int64?)?
+
+    /// The applied read saw every merge a press under `pressSession` saw: an
+    /// All read covers any session, a session's read only its own; no read
+    /// covers nothing.
+    private func appliedReadCovers(_ pressSession: Int64?) -> Bool {
+        guard let applied else { return false }
+        return applied.session == nil || applied.session == pressSession
+    }
+    /// The merge whose failed press `actionError` shows, and the session
+    /// filter it was pressed under: a read under that filter that no longer
+    /// lists it clears the line (it was settled elsewhere).
+    @ObservationIgnored private var mergeErrorItem: (id: Int64, session: Int64?)?
     /// Corrections stored this run, by item id (Retry's text before the
     /// reread has it).
     @ObservationIgnored private var storedCorrections: [Int64: String] = [:]
@@ -329,7 +368,8 @@ final class WatchmanJournalViewModel {
                 let ids = Set(nights.flatMap { $0.items.flatMap(\.precedentIDs) })
                 return Snapshot(nights: nights, deciding: try WatchmanJournalQueries.liveDeciding(db),
                                 precedents: try WatchmanJournalQueries.precedentTitles(db, ids: ids),
-                                waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
+                                waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db),
+                                merges: try WatchmanJournalQueries.ownerMerges(db, workbench: nil, session: session))
             }
         }, calendar: calendar, pool: pool, actions: actions, correctionSends: correctionSends, readUnsent: readUnsent)
     }
@@ -339,14 +379,18 @@ final class WatchmanJournalViewModel {
     func load() async {
         readToken += 1
         let token = readToken
+        let readSession = session?.id
         let result: Result<Snapshot, Error>
         do {
-            result = .success(try await read(session?.id))
+            result = .success(try await read(readSession))
         } catch {
             result = .failure(error)
         }
         guard token == readToken else { return }
         if case .failure(let error) = result, error is CancellationError { return }
+        if case .success = result {
+            applied = (token, readSession)
+        }
         apply(result)
         if case .success = result, !undoReads.isEmpty {
             undoReads = undoReads.filter { token < $0.value }
@@ -360,8 +404,16 @@ final class WatchmanJournalViewModel {
         switch result {
         case .success(let next):
             snapshot = next
+            if let error = mergeErrorItem, appliedReadCovers(error.session),
+               !next.merges.contains(where: { $0.itemID == error.id }) {
+                actionError = nil
+                mergeErrorItem = nil
+            }
+            // A workbench gone from the read (its last merge settled) is no
+            // scope any more: the journal shows every workbench again.
+            if let scope, !scopeOptions.contains(where: { $0.id == scope }) { self.scope = nil }
             pruneKnown()
-            phase = next.nights.isEmpty ? .empty : .journal
+            phase = next.nights.isEmpty && next.merges.isEmpty ? .empty : .journal
         case .failure(let error):
             NSLog("WatchmanJournal: reading the journal: %@", error.localizedDescription)
             if phase != .journal { phase = .failed }
@@ -462,6 +514,7 @@ final class WatchmanJournalViewModel {
         scope = nil
         selectedNight = nil
         snapshot = Snapshot(nights: [], deciding: [])
+        applied = nil
         phase = .loading
         Task { await load() }
     }
@@ -480,11 +533,14 @@ final class WatchmanJournalViewModel {
         return scope.flatMap { id in scopeOptions.first { $0.id == id }?.name } ?? WatchmanJournalCopy.scopeAll
     }
 
-    /// Every workbench with an item in the nights read, by name.
+    /// Every workbench with an item in the nights read or a merge that
+    /// waits (a merge has no night limit), by name.
     var scopeOptions: [(id: Int64, name: String)] {
         var names: [Int64: String] = [:]
-        for item in snapshot.nights.flatMap(\.items) where names[item.workbenchID] == nil {
-            names[item.workbenchID] = item.workbenchName.isEmpty ? "#\(item.workbenchID)" : item.workbenchName
+        let entries = snapshot.nights.flatMap(\.items).map { ($0.workbenchID, $0.workbenchName) }
+            + snapshot.merges.map { ($0.workbenchID, $0.workbenchName) }
+        for (id, name) in entries where names[id] == nil {
+            names[id] = name.isEmpty ? "#\(id)" : name
         }
         return names.map { (id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
     }
@@ -496,11 +552,15 @@ final class WatchmanJournalViewModel {
         snapshot.nights.map { $0.scoped(to: scope) }.filter { !$0.items.isEmpty }
     }
 
-    /// Every Waiting for you card of the nights in scope, newest night
-    /// first: the Inbox's Watchman entry after the journal moved to the
-    /// project console (spec 2026-12-09 §4.4).
-    var allWaiting: [Card] {
-        nights.flatMap { $0.waiting.map(waitingCard) }
+    /// The merges that wait for the owner in scope, oldest first.
+    var merges: [WatchmanOwnerMerge] {
+        snapshot.merges.filter { scope == nil || $0.workbenchID == scope }
+    }
+
+    /// Everything that waits for the owner in scope: the merges first, then
+    /// every night's Waiting for you cards, newest night first.
+    var allWaiting: [WaitingEntry] {
+        merges.map(WaitingEntry.merge) + nights.flatMap { $0.waiting.map { WaitingEntry.card(waitingCard($0)) } }
     }
 
     var nightRows: [NightRow] {
@@ -560,6 +620,37 @@ final class WatchmanJournalViewModel {
         // is cleared with owner_done_at; only a check takes check_done_at.
         let waiting = item(itemID).map { $0.isWaitingKind || $0.hasFailedStep } == true
         return await save(waiting ? .ownerDone(itemID) : .checkDone(itemID))
+    }
+
+    /// A merge card's I merged it / Check again (`anyway` false: Go checks
+    /// the base) or Settle anyway (true), through `watchman.merged`. Every
+    /// press rereads: a merge settled elsewhere (the phone, Go — whose late
+    /// tap Go refuses as changed) leaves quietly; a failure is the action
+    /// line unless a read started after the press shows the card gone (a
+    /// superseded or failed reread proves nothing, so the line stays; the
+    /// next read that drops the card clears it).
+    func merged(itemID: Int64, anyway: Bool) async {
+        actionError = nil
+        mergeErrorItem = nil
+        // A read that starts once the press is under way is fresh: one that
+        // applies while the request is in flight and shows the card gone counts.
+        let pressRead = readToken + 1
+        let pressSession = session?.id
+        var line: String?
+        do {
+            try await actions.merged(itemID, anyway)
+        } catch {
+            NSLog("WatchmanJournal: settling merge %lld: %@", itemID, error.localizedDescription)
+            line = Self.reason(error)
+        }
+        await load()
+        guard let line else { return }
+        // Fresh only for a read that covers the press's session filter:
+        // another session's read misses the merge because it is out of scope.
+        let fresh = (applied?.token ?? 0) >= pressRead && appliedReadCovers(pressSession)
+        if fresh && !snapshot.merges.contains(where: { $0.itemID == itemID }) { return }
+        actionError = line
+        mergeErrorItem = (itemID, pressSession)
     }
 
     /// Undo: reopens a task Watchman closed, through Go. A close that no
@@ -888,16 +979,23 @@ final class WatchmanJournalViewModel {
         notWritten: String? = nil, beforeReread: () -> Void = {}, _ write: () async throws -> Bool
     ) async -> (landed: Bool, error: String?) {
         actionError = nil
+        mergeErrorItem = nil
         var line: String?
         do {
             if try await write() == false, let notWritten { line = notWritten }
         } catch {
             NSLog("WatchmanJournal: saving feedback: %@", error.localizedDescription)
             line = WatchmanJournalCopy.saveFailed(Self.reason(error))
+            // This write's line now: a merge failure that landed meanwhile
+            // must not let a read that drops its merge clear it.
             actionError = line
+            mergeErrorItem = nil
             return (false, line)
         }
-        if let line { actionError = line }
+        if let line {
+            actionError = line
+            mergeErrorItem = nil
+        }
         beforeReread()
         await load()
         return (true, line)

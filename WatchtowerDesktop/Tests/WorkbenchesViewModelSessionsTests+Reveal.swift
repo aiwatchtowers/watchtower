@@ -5,13 +5,12 @@ import WatchtowerCore
 import WatchtowerTestSupport
 
 /// A Watchman merge card's Open PR (#2731 §4.2): the PR of the repository
-/// its item was queued for. The cards move to the Inbox's journal next
-/// (#3058); the project console and its Open #N are gone.
+/// its item was queued for. The cards live in the Inbox's journal (#3058).
 extension WorkbenchesViewModelSessionsTests {
     /// A merge card's Open PR is the PR of the repository its item was queued
     /// for: an attached folder's #12 never opens the home repository's #12,
     /// and a final merge (no session) is the home folder's. Each remote is
-    /// read once, so the console's tick reads nothing more.
+    /// read once, so the journal's next read reads nothing more.
     func testMergePullRequestUsesTheItemsFolder() async throws {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
@@ -60,22 +59,22 @@ extension WorkbenchesViewModelSessionsTests {
         XCTAssertNotNil(openPR(vm, feed, 502))
     }
 
-    /// Two consoles open at once (two windows): each one's reads leave the
-    /// other's Open PR in place.
-    func testTwoConsolesKeepEachOthersPullRequests() async throws {
+    /// A read with no merge card (the journal scoped elsewhere) leaves the
+    /// Open PR already read in place.
+    func testAReadWithoutMergesKeepsPullRequests() async throws {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
         _ = try await seedMergeItems(p, vm: vm)
         let feed = try await mergeFeed(p)
         await vm.loadMergeRepositories(feed)
-        await vm.loadMergeRepositories([])   // the other console: no merge cards
+        await vm.loadMergeRepositories([])   // a read with no merge cards
         XCTAssertEqual(openPR(vm, feed, 501), "https://github.com/acme/side/pull/12")
         XCTAssertEqual(openPR(vm, feed, 502), "https://github.com/acme/web/pull/12")
     }
 
-    private func openPR(_ vm: WorkbenchesViewModel, _ feed: [OrchestratorFeedEntry], _ item: Int64) -> String? {
-        let entry = feed.first { $0.merge?.itemID == item }
-        return vm.pullRequestURL(folder: entry?.mergeFolder, number: 12)?.absoluteString
+    private func openPR(_ vm: WorkbenchesViewModel, _ merges: [WatchmanOwnerMerge], _ item: Int64) -> String? {
+        let merge = merges.first { $0.itemID == item }
+        return vm.pullRequestURL(folder: merge?.folder, number: 12)?.absoluteString
     }
 
     /// Items 501 (folder 77, `side`) and 502 (a final merge, the home
@@ -108,8 +107,8 @@ extension WorkbenchesViewModelSessionsTests {
         return reads
     }
 
-    private func mergeFeed(_ p: Int64) async throws -> [OrchestratorFeedEntry] {
-        try await pool.read { try OrchestratorFeedQueries.feed($0, workbenchID: p, since: Date(timeIntervalSince1970: 0)) }
+    private func mergeFeed(_ p: Int64) async throws -> [WatchmanOwnerMerge] {
+        try await pool.read { try WatchmanJournalQueries.ownerMerges($0, workbench: p, session: nil) }
     }
 }
 
