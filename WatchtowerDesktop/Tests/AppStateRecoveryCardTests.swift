@@ -108,6 +108,35 @@ final class AppStateRecoveryCardTests: XCTestCase {
         XCTAssertNil(appState.onboardingStartKeyID, "the finish consumes it")
     }
 
+    /// Cancel on a re-run drops the key it started on: a later finish is
+    /// not judged against it.
+    func testCancelOnboardingRerunClearsStartKey() {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        appState.startOnboarding(enabledFeatureIDs: [], configuredLanguage: nil)
+        XCTAssertEqual(appState.onboardingStartKeyID, Self.keyA)
+
+        appState.cancelOnboardingRerun()
+
+        XCTAssertNil(appState.onboardingStartKeyID)
+    }
+
+    /// A re-run that finishes on another key than it started on (the key
+    /// was replaced during it) records that key: the card shows.
+    func testOnboardingRerunFinishingOnANewKeyRecordsIt() async {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        appState.startOnboarding(enabledFeatureIDs: [], configuredLanguage: nil)
+
+        sidecar = Self.sidecar(Self.keyB)
+        await finishOnboarding(appState)
+
+        XCTAssertEqual(appState.recoveryCardStore.memory,
+                       RecoveryPhraseCardMemory(eligibleKeyID: Self.keyB, dismissed: false))
+        XCTAssertNotNil(appState.databaseKeyRecovery.homeCard)
+        XCTAssertNil(appState.onboardingStartKeyID)
+    }
+
     func testCreateRoutesToSystemDatabaseWithPrepare() async {
         let appState = makeAppState()
         sidecar = Self.sidecar(Self.keyA)

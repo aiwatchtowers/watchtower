@@ -95,7 +95,7 @@ final class DatabaseRecoveryCenter {
             } catch let error as RecoveryCLIError {
                 result = .failure(error)
             } catch {
-                result = .failure(.launch(DatabaseKeyCopy.recoveryCLIFailed(reason: error.localizedDescription)))
+                result = .failure(.launchFailure(error))
             }
             self.state.finish(result)
             self.revision += 1
@@ -122,7 +122,7 @@ final class DatabaseRecoveryCenter {
             } catch {
                 NSLog("[Watchtower] forget recovery phrase did not go through")
                 self.forgetError = (error as? RecoveryCLIError)?.message
-                    ?? DatabaseKeyCopy.recoveryCLIFailed(reason: error.localizedDescription)
+                    ?? RecoveryCLIError.launchFailure(error).message
             }
         }
     }
