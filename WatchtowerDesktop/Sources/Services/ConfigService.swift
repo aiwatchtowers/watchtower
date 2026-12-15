@@ -45,6 +45,8 @@ final class ConfigService {
     @ObservationIgnored private var loadedFallbackProvider: String?
     /// `ai.provider` as at the load or the last save (raw: "" stays "").
     @ObservationIgnored private var loadedAIProvider: String?
+    /// The model fields as at the load or the last save (raw: nil stays nil).
+    @ObservationIgnored private var loadedModels: (model: String?, light: String?, strong: String?)
     let providerConnection: ProviderConnection
     let providerHealth = ProviderSettingsHealth()
     /// Each session agent's executable path by registry id, read as Go's
@@ -362,6 +364,7 @@ final class ConfigService {
         editedModelTiers = []
         editedProviderBuckets = [:]
         loadedAIProvider = aiProvider
+        loadedModels = (aiModel, aiModelLight, aiModelStrong)
         loadedFields = editableFields
     }
 
@@ -429,15 +432,22 @@ final class ConfigService {
         var cached = providerBuckets[old] ?? [:]
         cached["models"] = currentModels
         providerBuckets[old] = cached
-        // Back to the provider loaded: its raw value again, so an empty
-        // `ai.provider` is no edit.
-        aiProvider = provider == Self.providerID(loadedAIProvider) ? loadedAIProvider : provider
         providerConnection.invalidate()
+        // The fields below are the shown provider's, not edits.
+        defer { editedModelTiers = [] }
+        // Back to the provider loaded, its tiers unedited: its raw values
+        // again (an empty `ai.provider`, a nil tier), so the round trip is
+        // no edit.
+        if provider == Self.providerID(loadedAIProvider), editedProviderBuckets[provider] == nil {
+            aiProvider = loadedAIProvider
+            (aiModel, aiModelLight, aiModelStrong) = loadedModels
+            return
+        }
+        aiProvider = provider
         let models = providerBuckets[provider]?["models"] as? [String: Any] ?? [:]
         aiModelLight = models["light"] as? String
         aiModelStrong = models["strong"] as? String
         aiModel = nil
-        editedModelTiers = []
     }
 
     /// The Settings picker changes the pair together. The lower-level selector
@@ -977,7 +987,7 @@ final class ConfigService {
         "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",
-        "loadedAIProvider"
+        "loadedAIProvider", "loadedModels"
     ]
 
     /// Every settings field (the stored properties, by reflection, so a new

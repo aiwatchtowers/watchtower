@@ -230,8 +230,10 @@ struct ConfigServiceStaleReserveTests {
         let path = makeTempConfig("ai: {provider: '', providers: {claude: {models: {strong: opus}}}}\nsync: {workers: 2}\n")
         let svc = ConfigService(configPath: path)
         #expect(svc.effectiveAIProvider == "claude")
+        let preferred = ProviderSettings(config: svc, catalog: AIModelCatalog(), policy: .none).preferred
+        #expect(preferred == "claude", "the picker shows the default provider, never a blank row")
         let choices = ProviderSettingsCopy.preferredChoices(
-            catalogIDs: ["claude", "codex"], preferred: svc.effectiveAIProvider) { _ in true }
+            catalogIDs: ["claude", "codex"], preferred: preferred) { _ in true }
         #expect(!choices.contains(""))
 
         svc.selectPreferredProvider("codex")
@@ -239,6 +241,9 @@ struct ConfigServiceStaleReserveTests {
         svc.selectPreferredProvider("claude")
         #expect(svc.effectiveAIProvider == "claude")
         #expect(svc.aiModelStrong == "opus")
+        #expect(svc.aiModelLight == nil, "the loaded raw value: nil stays nil")
+        #expect(svc.aiModel == nil)
+        #expect(!svc.hasUnsavedEdits, "a round trip back to the loaded provider is no edit")
         svc.syncWorkers = 4
 
         try svc.save()
@@ -248,6 +253,22 @@ struct ConfigServiceStaleReserveTests {
         #expect(models(ai, "claude")?["strong"] as? String == "opus")
         #expect(models(ai, "claude")?["light"] == nil)
         #expect(models(ai, "codex") == nil)
+    }
+
+    @Test("An explicit ai.provider round trip restores the loaded raw model fields: no edit waits")
+    func explicitProviderRoundTripIsNoEdit() throws {
+        let path = makeTempConfig("ai: {provider: claude, model: opus, models: {strong: sonnet}}\n")
+        let svc = ConfigService(configPath: path)
+        #expect(!svc.hasUnsavedEdits)
+
+        svc.selectPreferredProvider("codex")
+        #expect(svc.hasUnsavedEdits)
+        svc.selectPreferredProvider("claude")
+
+        #expect(svc.aiModel == "opus")
+        #expect(svc.aiModelLight == nil)
+        #expect(svc.aiModelStrong == "sonnet")
+        #expect(!svc.hasUnsavedEdits)
     }
 
     @Test("With an empty ai.provider, picking another provider writes it")
