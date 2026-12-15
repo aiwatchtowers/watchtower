@@ -70,10 +70,10 @@ const (
 )
 
 type finishSessionArgs struct {
-	Summary  string `json:"summary" jsonschema:"your last word to the owner, 2-3 lines and at most 4 (600 characters): what was done, the PRs and their state, what is left"`
+	Summary  string `json:"summary" jsonschema:"your last word to the owner, 2-3 lines, at most 4 (600 characters): what was done, the PRs and their state, what is left"`
 	TargetID int64  `json:"target_id,omitempty" jsonschema:"the workbench target this session worked on, if one"`
 	// HandoverAskID passes the finish gates (spec 2026-10-24-finish-whole-ticket).
-	HandoverAskID int64  `json:"handover_ask_id,omitempty" jsonschema:"an ask_owner of this session about the ticket that says what is left and why (open leaves, coverage the AI overview does not see); passes the finish check"`
+	HandoverAskID int64  `json:"handover_ask_id,omitempty" jsonschema:"an ask_owner of this session saying what is left of the ticket and why; passes the finish check"`
 	Reason        string `json:"reason" jsonschema:"one sentence: why the session is finished"`
 }
 
@@ -90,12 +90,10 @@ var errNoTerminalSession = &ValidationError{Msg: "finish_session needs a Watchto
 func NewFinishSession(sessionEnv func() string, wake func(), msgs SessionDeps) *Tool {
 	return &Tool{
 		Name: "finish_session",
-		Description: "Mark this terminal session finished once the work it was started for is done or handed to the " +
-			"owner, with a short summary the owner reads in the Watchtower app (what was done, the PRs, what is " +
-			"left). The work is the whole ticket the session was started for: with the finish check on, it is " +
-			"refused while the ticket has open leaves or the reviewer's AI overview of your changes is missing or " +
-			"sees work not done — unless handover_ask_id names an ask that tells the owner why. Open asks may " +
-			"stay open. Calling it again replaces the summary. Applied immediately.",
+		Description: "Mark this terminal session finished once its work is done or handed to the owner, with a summary the owner " +
+			"reads in the app. With the finish check on it is refused while the ticket has open leaves, or the " +
+			"reviewer's AI overview of your changes is missing or sees work not done, unless handover_ask_id is given (the refusal lists what is open). Open asks may stay open. Calling it again replaces " +
+			"the summary. Applied immediately.",
 		InputSchema: mustSchema[finishSessionArgs]("finish_session"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

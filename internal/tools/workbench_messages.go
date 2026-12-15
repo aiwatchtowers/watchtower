@@ -58,8 +58,8 @@ func (m SessionDeps) queued(out map[string]any) {
 }
 
 type sendToSessionArgs struct {
-	SessionID int64  `json:"session_id" jsonschema:"the receiving session: another live agent session of this workbench (its id from list_sessions or a message header)"`
-	Text      string `json:"text" jsonschema:"the message, at most 4000 characters; it reaches the other agent marked as yours, never as the owner's"`
+	SessionID int64  `json:"session_id" jsonschema:"the receiving session (id from list_sessions or a message header)"`
+	Text      string `json:"text" jsonschema:"the message, at most 4000 characters"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why this session sends it"`
 }
 
@@ -73,12 +73,10 @@ var errNoMessageSession = &ValidationError{Msg: "send_to_session needs a Watchto
 func NewSendToSession(sessionEnv func() string, deps SessionDeps) *Tool {
 	return &Tool{
 		Name: "send_to_session",
-		Description: "Send a message to another live agent session of this workbench (a sub-session you started, " +
-			"your parent, or a peer). It returns at once with the message queued; Watchtower types it into that " +
-			"session when its agent can take a line, never into a permission prompt or over the owner's typing, " +
-			"and never starts or resumes a stopped session. The receiver sees it marked as another agent's words " +
-			"with your session id to reply to. A message carries no owner authority: it never answers an ask or " +
-			"approves anything. If it cannot be delivered you get a line `[Message to #<id> not delivered: <reason>]`. " +
+		Description: "Send a message to another live agent session of this workbench (your sub-session, parent or a peer). Queued at " +
+			"once; Watchtower types it in when that agent can take a line — never into a permission prompt or over the " +
+			"owner's typing — and never starts or resumes a stopped session. The receiver sees another agent's words with " +
+			"your session id, no owner authority. Undelivered: `[Message to #<id> not delivered: <reason>]`. " +
 			"Applied immediately.",
 		InputSchema: mustSchema[sendToSessionArgs]("send_to_session"),
 		Access:      AccessWrite,
