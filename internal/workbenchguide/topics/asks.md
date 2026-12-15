@@ -7,3 +7,4 @@
 - **No longer needed:** `withdraw_ask` an open ask you found the answer to, or whose work was dropped.
 - **Withdrawn means withdrawn:** file a withdrawn ask again only with new data, as a revision: `previous_ask_id` = the withdrawn ask, `changes` = what is new. `ask_owner` refuses that revision without `changes`, and refuses a new ask with the title of an ask of the same kind you withdrew in the last 7 days.
 - **Raised from chat:** an ask with `origin: chat` (`get_ask`, `list_asks`) is your own terminal question that waited; its answer is the answer to that question — act on it as on any ask. If the owner answered in the terminal meanwhile, `withdraw_ask` it.
+- **Board status:** waiting for the owner is an open ask, not a status of its own. The target the ask is about goes `blocked` only when nothing on it can proceed until the answer comes.

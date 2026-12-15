@@ -27,17 +27,25 @@ func skillSection(t *testing.T, content, heading string) string {
 
 // reachable is the text an agent can reach from the core (spec
 // 2026-12-15-lean-agent-context-design, "Guard tests"): the core and every
-// guide topic it names. A phrase that moved to a topic is checked here; a
-// phrase that must stay in the core is checked in the core.
+// guide topic it names next to `workbench_guide`. A phrase that moved to a
+// topic is checked here; a phrase that must stay in the core is checked in
+// the core.
 func reachable() string {
+	core := string(mustCore())
 	var b strings.Builder
-	b.WriteString(string(mustCore()))
+	b.WriteString(core)
 	for _, tp := range workbenchguide.Topics() {
+		if !strings.Contains(core, guideTrigger(tp.Name)) {
+			continue
+		}
 		b.WriteString("\n")
 		b.WriteString(tp.Text)
 	}
 	return b.String()
 }
+
+// guideTrigger is how the core points at a guide topic.
+func guideTrigger(topic string) string { return "topic `" + topic + "` with `workbench_guide`" }
 
 // topicText is the guide topic name's text, led by a newline so skillSection
 // finds the heading on its first line.
@@ -189,8 +197,12 @@ func TestWorkbenchSkill_CoreNamesEveryGuideTopic(t *testing.T) {
 	topics := workbenchguide.Topics()
 	require.NotEmpty(t, topics)
 	for _, tp := range topics {
-		assert.Contains(t, core, "topic `"+tp.Name+"` with `workbench_guide`", "the core never points at topic %q", tp.Name)
+		assert.Contains(t, core, guideTrigger(tp.Name), "the core never points at topic %q", tp.Name)
 	}
+	// The author loop's findings line arrives after a compaction too, when the
+	// topic read earlier is gone: the core makes that line a trigger itself.
+	assert.Contains(t, skillSection(t, core, "Asking the owner"),
+		"wait for the line `Spec review of ask #N, round R: K findings…`, read "+guideTrigger("asks"))
 	assert.Contains(t, skillSection(t, core, "Tools"), "- `workbench_guide` —", "the Tools section lists workbench_guide")
 }
 
@@ -218,16 +230,35 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 	for _, want := range []string{
 		"**Chat**", "**Quick**", "**Full**", "is an `ask_owner` call", "never as a target comment",
 		"name it in your final text as `ask #<id>`",
+		"**When to ask:**", "If nothing can proceed, end the turn", "call `get_ask N` first",
+		"up to 4 questions in one ask", "`previous_ask_id` = the open ask, `questions` = its questions plus the new one (up to 4)",
+		"the open ask is withdrawn as superseded",
 		"`spec_review: \"author_loop\"`", "call `get_spec_review N`", "never disagree to save work",
 		"`previous_ask_id`, `changes` and `review_replies`",
 		"**Design, spec, plan** — in that order, the next only after the one before is approved; `ask_owner` refuses the wrong order.",
 	} {
 		assert.Contains(t, ask, want)
 	}
+	for _, want := range []string{
+		"`request_user_input` (with `soft` only while the owner is away, with `off` not at all)",
+		"with `soft` it raises them as a poorer Full ask", "(labels up to 40 characters, descriptions up to 100)",
+	} {
+		assert.Contains(t, ask, want)
+	}
 	git := skillSection(t, core, "Keeping the board in step with git")
-	for _, want := range []string{"set it `in_progress` with its `branch`", "every target whose work landed goes `done`"} {
+	for _, want := range []string{"set it `in_progress` with its `branch` (plain local name, no `origin/`)",
+		"A plan task done on the feature branch carries that branch too.", "every target whose work landed goes `done`"} {
 		assert.Contains(t, git, want)
 	}
+	target := skillSection(t, core, "Working a target")
+	for _, want := range []string{"find it on `workbench_board`",
+		"read its subtree (`workbench_board`, then `get_target` and `list_comments` on the group)",
+		"only when the owner asks or agrees"} {
+		assert.Contains(t, target, want)
+	}
+	assert.Contains(t, skillSection(t, core, "Decisions"), "call `record_decision` right away, one line")
+	assert.Contains(t, skillSection(t, core, "Folder rules"), "(never edit `workflow.md` for that)")
+	assert.Contains(t, rules, "Set the status of the sub-targets, and the parents follow up the whole tree.")
 }
 
 // Spec 2026-12-15 §1: the core that rides in every session stays within its

@@ -7,7 +7,6 @@ import (
 
 	"watchtower/internal/devpack"
 	"watchtower/internal/tools"
-	"watchtower/internal/workbenchguide"
 )
 
 // Spec 2026-10-02 §4.3: the shipped skill speaks only the new vocabulary —
@@ -128,23 +127,11 @@ func TestSkillText_NamesBothToolSpellings(t *testing.T) {
 			t.Errorf("the skill never says %q", want)
 		}
 	}
-	all := coreAndGuide(content)
+	all := devpack.Reachable()
 	if !strings.Contains(all, "the path your agent shows for a pasted image") {
 		t.Errorf("the skill and its guide never say %q", "the path your agent shows for a pasted image")
 	}
 	if strings.Contains(all, "Claude Code shows for a pasted image") {
 		t.Error("the pasted-image line still names Claude Code only")
 	}
-}
-
-// coreAndGuide is the core plus every guide topic: the text an agent can
-// reach (the package-internal tests' reachable()).
-func coreAndGuide(core string) string {
-	var b strings.Builder
-	b.WriteString(core)
-	for _, tp := range workbenchguide.Topics() {
-		b.WriteString("\n")
-		b.WriteString(tp.Text)
-	}
-	return b.String()
 }
