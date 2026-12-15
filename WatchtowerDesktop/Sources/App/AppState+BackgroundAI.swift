@@ -91,12 +91,14 @@ extension AppState {
         // The reserve pairs follow the config as saved now: read the catalog
         // once, then open whether or not that read worked (a failed read
         // lists the saved reserve: over-report, never under). A request
-        // while that read runs joins it; a close or an answer meanwhile
-        // drops it, and only this request's token may open.
+        // while that read runs joins it; a close, an answer or an allow
+        // meanwhile drops it (Decision 12), and only this request's token
+        // may open.
         guard let token = backgroundAIConsentSheet.beginPendingPresentation() else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let read = await self.reloadCatalogForConsent()
+            self.backgroundAIConsentSheet.follow(self.backgroundAI)
             guard self.backgroundAIConsentSheet.endPendingPresentation(token) else { return }
             self.openBackgroundAIConsent(catalogRead: read)
         }

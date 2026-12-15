@@ -199,6 +199,29 @@ final class AppStateBackgroundAITests: XCTestCase {
         XCTAssertNotNil(state.backgroundAIConsentSheet.model?.reserve, "the saved reserve is listed")
     }
 
+    /// Background AI became allowed (on another surface, read back on
+    /// activation) while a re-entry waited for its catalog read: that
+    /// re-entry is dropped, no sheet opens after the approval (Decision 12).
+    func testAnAllowDuringTheReadDropsThePendingOpening() async throws {
+        let (state, path) = try appState(config: "ai: {provider: claude}\n")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        state.consentCatalogReloadOverride = {
+            for await _ in gate { break }
+            return true
+        }
+
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 { await Task.yield() }
+        try write("ai: {provider: claude, background_runs: allowed}\n", to: path)
+        state.reloadBackgroundAI()
+        XCTAssertEqual(state.backgroundAI, .allowedByOwner)
+        release.yield()
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertNil(state.backgroundAIConsentSheet.opened, "no sheet opens after the approval")
+        XCTAssertFalse(state.backgroundAIConsentSheet.showsConfigError)
+    }
+
     /// The upgrade sheet waits for the What's New pass, and a re-entry while
     /// the sheet is marked open re-asserts it with its kind.
     func testUpgradeSheetWaitsForWhatsNewAndReentryReasserts() async throws {

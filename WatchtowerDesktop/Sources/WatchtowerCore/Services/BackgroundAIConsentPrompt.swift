@@ -165,9 +165,12 @@ package struct BackgroundAIConsentSheet {
         if opened != nil { isMounted = true }
     }
 
-    /// Closes the sheet when the state says it was answered elsewhere.
+    /// Closes the sheet when the state says it was answered elsewhere; a
+    /// re-entry still waiting for its catalog read is dropped once
+    /// background AI is allowed, as an open one closes (Decision 12).
     package mutating func follow(_ state: BackgroundAIConsent.State) {
         if let opened, BackgroundAIConsentPrompt.shouldClose(opened: opened, state: state) { close() }
+        if BackgroundAIConsentPrompt.shouldClose(opened: .reEntry, state: state) { dropPendingPresentation() }
         if let catalogRetry, BackgroundAIConsentPrompt.shouldClose(opened: catalogRetry, state: state) { self.catalogRetry = nil }
     }
 
