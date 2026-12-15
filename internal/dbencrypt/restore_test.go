@@ -934,21 +934,18 @@ func TestRestoreResult_JSONKeys(t *testing.T) {
 }
 
 // TestRestore_ResumeGivesBackTheWALBeforeTheProof: a crash after the
-// encrypted file's -wal/-shm were set aside and before its swap back; the
-// key opens the file again, so the resume gives up, and the file has its
-// -wal/-shm back under its own name: nothing of it stays set aside.
+// encrypted file's -wal was set aside and before its swap back; the key
+// opens the file again, so the resume gives up, and the file has its -wal
+// back under its own name: nothing of it stays set aside.
 func TestRestore_ResumeGivesBackTheWALBeforeTheProof(t *testing.T) {
 	w := swappedForRestore(t)
 	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
 	writeFile(t, w.path(dbkey.SetAsideName(Files[0]+"-wal", restoreStamp)), "encrypted wal")
-	writeFile(t, w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp)), "encrypted shm")
 	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
 		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
 	}
-	for c, want := range map[string]string{"-wal": "encrypted wal", "-shm": "encrypted shm"} {
-		if got, err := os.ReadFile(w.path(Files[0] + c)); err != nil || string(got) != want {
-			t.Errorf("%s back as %q, %v", c, got, err)
-		}
+	if got, err := os.ReadFile(w.path(Files[0] + "-wal")); err != nil || string(got) != "encrypted wal" {
+		t.Errorf("-wal back as %q, %v", got, err)
 	}
 	if got := w.unreadable(); len(got) != 0 {
 		t.Errorf("still set aside: %v", got)
@@ -1026,24 +1023,6 @@ func TestRestoreOffered_RereadsAMissingKey(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Errorf("%d key loads, want 2", calls)
-	}
-}
-
-// TestRestore_ResumeGivesBackALaterCompanion: with no set-aside -wal, a
-// set-aside -shm is still given back (a missing companion is skipped, not
-// the end of the loop).
-func TestRestore_ResumeGivesBackALaterCompanion(t *testing.T) {
-	w := swappedForRestore(t)
-	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
-	writeFile(t, w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp)), "encrypted shm")
-	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
-		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
-	}
-	if got, err := os.ReadFile(w.path(Files[0] + "-shm")); err != nil || string(got) != "encrypted shm" {
-		t.Errorf("-shm back as %q, %v", got, err)
-	}
-	if got := w.unreadable(); len(got) != 0 {
-		t.Errorf("still set aside: %v", got)
 	}
 }
 

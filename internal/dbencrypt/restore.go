@@ -678,28 +678,21 @@ func (rs *restorer) clearWAL(name string) error {
 	return nil
 }
 
-// companionsBack undoes the set-aside of a file's -wal (and of a -shm, which
-// the restore no longer sets aside but an older one may have) when a crash
-// came before its swap back, so the encrypted file is whole again before
-// the proof runs anew. Each companion is looked at on its own: a missing
-// one is skipped, and the directory is fsynced after. Both a live and a
-// set-aside one is an error: neither is overwritten.
+// companionsBack gives a file back the -wal the restore set aside when a
+// crash came before its swap back, so the encrypted file is whole again
+// before the proof runs anew. Both a live and a set-aside -wal is an
+// error: neither is overwritten.
 func (rs *restorer) companionsBack(name string) error {
-	for _, c := range []string{"-wal", "-shm"} {
-		aside := dbkey.SetAsideName(name+c, rs.stamp)
-		ok, err := exists(rs.path(aside))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if err := rs.free(name + c); err != nil {
-			return fmt.Errorf("%w beside %s", err, aside)
-		}
-		if err := os.Rename(rs.path(aside), rs.path(name+c)); err != nil {
-			return fmt.Errorf("dbencrypt: restore: %w", err)
-		}
+	wal := name + "-wal"
+	aside := dbkey.SetAsideName(wal, rs.stamp)
+	if ok, err := exists(rs.path(aside)); err != nil || !ok {
+		return err
+	}
+	if err := rs.free(wal); err != nil {
+		return fmt.Errorf("%w beside %s", err, aside)
+	}
+	if err := os.Rename(rs.path(aside), rs.path(wal)); err != nil {
+		return fmt.Errorf("dbencrypt: restore: %w", err)
 	}
 	if err := fsutil.SyncDir(rs.dir); err != nil {
 		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
