@@ -24,7 +24,7 @@ extension AppState {
     /// The main chat's window shell over the engine's client. A new automatic
     /// chat reads the current saved provider preference.
     func makeMainChatViewModel(_ db: DatabaseManager, client: any ChatClient) -> ChatViewModel {
-        let currentProvider = { AIProvider.fromConfig(Constants.aiProviderID()) }
+        let currentProvider = { AIProvider(registryID: Constants.aiProviderID()) }
         return ChatViewModel(client: client, dbPool: db.dbPool,
                              provider: AIProvider.fromConfig(ConfigService().aiProvider),
                              cliRunner: ProcessCLIRunner.makeDefault(), preferredProviderSource: currentProvider)
