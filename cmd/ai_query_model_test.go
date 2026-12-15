@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/watchmangoal"
 )
 
 // stub modes: a stub answers, fails generically (exit 1), or hits claude's
@@ -229,7 +230,7 @@ func TestQueryCompose_PinnedPickHasNoFallback(t *testing.T) {
 // The error is beginCompose's, which `ai query` emits as the turn's error
 // line like every other refused start (emitComposeError).
 func TestQueryCompose_FailedPickReadFailsTheTurn(t *testing.T) {
-	e, _ := newGoalComposeEnv(t)
+	e, target := newGoalComposeEnv(t)
 	e.setPick(t, "claude", nil)
 	composeGlobals(t, e.conv, "hub-f1", ptr("hi"))
 	aiFlagCompose = "watchman_goal"
@@ -243,17 +244,67 @@ func TestQueryCompose_FailedPickReadFailsTheTurn(t *testing.T) {
 	}
 	before := countRows()
 
-	cfg := &config.Config{AI: config.AIConfig{Provider: "codex"}}
+	savedSurface := aiFlagSurface
+	t.Cleanup(func() { aiFlagSurface = savedSurface })
+	aiFlagTools, aiFlagSurface, aiFlagContextID = "chat", watchmangoal.ChatSurface, target
+	cfg := &config.Config{AI: config.AIConfig{Provider: "ollama"}}
 	turn, err := beginCompose(context.Background(), cfg, e.dbPath, "hi")
 	require.Nil(t, turn)
 	require.ErrorContains(t, err, "reading the chat's model pick failed")
-	assert.Equal(t, "codex", cfg.AI.Provider, "the turn does not go on as Auto")
+	assert.Equal(t, "ollama", cfg.AI.Provider, "the turn does not go on as Auto")
+	assert.Equal(t, "chat", aiFlagTools, "the tools are left as mounted")
 	assert.Equal(t, before, countRows(), "nothing is written")
 	lockPath, err := chatstore.TurnLockPathFor(e.dbPath, e.conv)
 	require.NoError(t, err)
 	held, err := fsutil.ProbeLockFile(lockPath)
 	require.NoError(t, err)
 	assert.False(t, held, "the lock is let go")
+}
+
+// TestQueryCompose_PickDecidesThePromptsTools: the pick is read before the
+// prompt is built, so a turn whose provider has no tool child (Ollama under
+// Auto) gets the draft-only rules, and a pick that runs a child gets the
+// tool rules, both from the same mounted `--tools chat` (#3014 D-M4).
+func TestQueryCompose_PickDecidesThePromptsTools(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pick      string
+		wantTools bool
+	}{
+		{"auto under ollama is draft-only", "", false},
+		{"a claude pick under ollama has tools", "claude", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, target := newGoalComposeEnv(t)
+			if tc.pick != "" {
+				e.setPick(t, tc.pick, nil)
+			}
+			composeGlobals(t, e.conv, "hub-d1", ptr("hi"))
+			savedSurface, savedProvider, savedModel := aiFlagSurface, flagProvider, aiFlagModel
+			savedWB, savedClock := aiFlagChatWorkbench, orchestratorTurnClock
+			t.Cleanup(func() {
+				aiFlagSurface, flagProvider, aiFlagModel = savedSurface, savedProvider, savedModel
+				aiFlagChatWorkbench, orchestratorTurnClock = savedWB, savedClock
+			})
+			aiFlagCompose = db.WatchmanGoalContextType
+			aiFlagTools, aiFlagSurface, aiFlagContextID = "chat", watchmangoal.ChatSurface, target
+			flagProvider, aiFlagModel = "", ""
+			cfg := &config.Config{AI: config.AIConfig{Provider: "ollama"}}
+			turn, err := beginCompose(context.Background(), cfg, e.dbPath, "hi")
+			require.NoError(t, err)
+			t.Cleanup(turn.unlock)
+			const toolRules, draftRules = "All of this chat's tools act at once", "You cannot propose a change in this turn"
+			if tc.wantTools {
+				assert.Contains(t, turn.system, toolRules)
+				assert.NotContains(t, turn.system, draftRules)
+				assert.Equal(t, "chat", aiFlagTools)
+			} else {
+				assert.Contains(t, turn.system, draftRules)
+				assert.NotContains(t, turn.system, toolRules)
+				assert.Empty(t, aiFlagTools)
+			}
+		})
+	}
 }
 
 // TestApplyModelPick_ProviderAndToolsFromOneRead: the hub mounts a Watchman

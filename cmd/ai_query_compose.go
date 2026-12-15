@@ -381,15 +381,17 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 			stderrLogf("compose: conversation %d: settling interrupted actions: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
 		}
 	}
+	// The pick is read before the prompt is built: it decides the turn's
+	// provider and so its tools, which the prompt names (D-M4).
+	if err := applyModelPick(ctx, cfg, database); err != nil {
+		unlock()
+		return nil, err
+	}
 	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()
 		// The chat can be deleted while this child waited for the lock.
 		return nil, composeNotFound(err)
-	}
-	if err := applyModelPick(ctx, cfg, database); err != nil {
-		unlock()
-		return nil, err
 	}
 	// The lock names its holder only now, past the turn-id dedupe: a
 	// refused resend never names a stopped reply of its key as running.

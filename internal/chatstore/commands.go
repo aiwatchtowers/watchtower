@@ -219,8 +219,6 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 	switch {
 	case pinned && !knownProvider(q.Routing.Provider):
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Routing.Provider))
-	case pinned && ModelIDTooLong(q.Routing.Model):
-		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 	}
 	if q.Context == nil {
 		// A main chat is made by the chat engine (chat_new on chat.sock).
@@ -234,6 +232,9 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 		// The third writer of a Watchman chat's pick checks it as
 		// chat.set_model does (#3014 D-M1).
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceNoToolRuntime(q.Routing.Provider))
+	}
+	if pinned && PicksModel(x.Type) && ModelIDTooLong(q.Routing.Model) {
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 	}
 	// A "Not clear?" chat on an ask and a "Discuss" chat on a decision both
 	// belong to the workbench named in their context id.
@@ -382,8 +383,6 @@ func chatSetModel(ctx context.Context, c *tower.Ctx, q api.ChatSetModelRequest) 
 	switch {
 	case q.Provider != "" && !knownProvider(q.Provider):
 		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))
-	case ModelIDTooLong(q.Model):
-		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 	}
 	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
 		var contextType sql.NullString
@@ -396,8 +395,13 @@ func chatSetModel(ctx context.Context, c *tower.Ctx, q api.ChatSetModelRequest) 
 		case !contextType.Valid:
 			return api.ChatDone{}, errMainChat
 		case PicksModel(contextType.String):
+			// The bound keeps a Watchman pick fit for the tune feed's line;
+			// other chats take any registered model id.
 			if q.Provider != "" && !OffersPick(q.Provider) {
 				return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceNoToolRuntime(q.Provider))
+			}
+			if ModelIDTooLong(q.Model) {
+				return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 			}
 		case q.Provider == "":
 			return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))

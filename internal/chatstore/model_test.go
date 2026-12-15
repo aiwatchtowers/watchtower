@@ -133,4 +133,17 @@ func TestChatPick_ModelIDBoundedAndChatNewChecked(t *testing.T) {
 	resp = newChat("n9", "9", `{"automatic":false,"provider":"codex","model":"gpt-x"}`)
 	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
 	assert.Equal(t, [][]any{{"codex", "gpt-x"}}, rowsOf(t, d, `SELECT provider, model FROM chat_conversations WHERE context_id = '9'`))
+
+	// The bound is the Watchman pick's only: any other chat takes a long id.
+	resp = callChat(t, tw, "chat.new", "t1",
+		json.RawMessage(`{"context":{"type":"target","id":"5"},"routing":{"automatic":false,"provider":"codex","model":"`+long+`"}}`), "socket")
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	assert.Equal(t, [][]any{{long}}, rowsOf(t, d, `SELECT model FROM chat_conversations WHERE context_type = 'target'`))
+	_, err = d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+		VALUES (50, 'T', 'target', '6', 1, 1)`)
+	require.NoError(t, err)
+	resp = callChat(t, tw, "chat.set_model", "t2",
+		json.RawMessage(`{"conversation_id":50,"provider":"codex","model":"`+long+`"}`), "socket")
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	assert.Equal(t, [][]any{{long}}, rowsOf(t, d, `SELECT model FROM chat_conversations WHERE id = 50`))
 }
