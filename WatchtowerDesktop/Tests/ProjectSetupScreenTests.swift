@@ -6,8 +6,8 @@ import ViewInspector
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// Project setup (#2731 §4.3): the page screen behind the Watchman tab's
-/// gear that replaced Agent Settings — Workflow, Board, Watchman.
+/// Project setup (#2731 §4.3): the page screen behind the ⋯ menu's Project
+/// Setup… that replaced Agent Settings — Workflow, Board, Watchman.
 @MainActor
 final class ProjectSetupScreenTests: XCTestCase {
     private var pool: DatabasePool!
@@ -54,6 +54,29 @@ final class ProjectSetupScreenTests: XCTestCase {
         XCTAssertNoThrow(try sut.find(WatchmanProjectSettingsSection.self), "#2730's section, as is")
         for section in ProjectSetupSection.allCases {
             XCTAssertNoThrow(try sut.find(viewWithId: section), "\(section)'s scroll anchor")
+        }
+    }
+
+    /// The first-run "Three things for <name>" card left with the console
+    /// (#3058): the hand-over asks who merges, the goal is in the Watchman
+    /// section. The screen never draws it, with or without the project's own
+    /// merge choice.
+    func testNoFirstRunCard() async throws {
+        let (vm, project) = try await loaded()
+        for choice in [nil, "off"] {
+            if let choice {
+                try await pool.write { db in
+                    try db.execute(
+                        sql: """
+                            INSERT INTO watchman_project_settings(workbench_id, key, value, updated_at)
+                            VALUES (?, 'auto_merge', ?, '2026-12-15T09:00:00.000000000Z')
+                            """,
+                        arguments: [project.id, choice])
+                }
+            }
+            let sut = try screen(vm, project).inspect()
+            XCTAssertThrowsError(try sut.find(text: "Three things for acme-web"), "choice \(choice ?? "unset")")
+            XCTAssertThrowsError(try sut.find(text: "Who merges finished work?"), "choice \(choice ?? "unset")")
         }
     }
 

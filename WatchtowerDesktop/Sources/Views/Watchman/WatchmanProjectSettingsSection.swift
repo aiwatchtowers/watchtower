@@ -297,3 +297,29 @@ struct WatchmanSetupRow<Detail: View, Control: View>: View {
         }
     }
 }
+
+/// Who merges, as a menu pill. Picking the checked one is a pick too: it
+/// gives a project on the default its own value.
+struct WatchmanMergeMenu: View {
+    let choice: WatchmanMergeChoice?
+    let onPick: (WatchmanMergeChoice) -> Void
+
+    private typealias Copy = WatchmanSetupCopy
+
+    var body: some View {
+        Menu {
+            ForEach(WatchmanMergeChoice.allCases, id: \.self) { item in
+                Toggle(Copy.choice(item), isOn: Binding(get: { choice == item }, set: { _ in onPick(item) }))
+            }
+        } label: {
+            MenuLabel(text: choice.map(Copy.pill) ?? "—",
+                      systemImage: "arrow.triangle.merge", color: Tone.status("gray"))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Copy.whoMerges)
+        .accessibilityValue(choice.map(Copy.choice) ?? "")
+    }
+}

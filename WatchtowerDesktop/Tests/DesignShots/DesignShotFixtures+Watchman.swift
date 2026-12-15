@@ -39,9 +39,6 @@ enum WatchmanShotFixtures {
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
-        case setupCard = "setup-card"
-        case setupCardArmed = "setup-card-armed"
-        case setupCardNarrow = "setup-card-narrow"
         case setupSection = "setup-section"
         case setupSectionNotLearning = "setup-section-not-learning"
         case setupSectionEditing = "setup-section-editing"
@@ -57,8 +54,6 @@ enum WatchmanShotFixtures {
             case .homeRow: NSSize(width: 420, height: 0)
             case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
-            case .setupCard, .setupCardArmed: NSSize(width: 760, height: 0)
-            case .setupCardNarrow: NSSize(width: 480, height: 0)
             case .setupSection, .setupSectionNotLearning,
                  .setupSectionEditing: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
@@ -96,20 +91,6 @@ enum WatchmanShotFixtures {
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
-            case .setupCard, .setupCardNarrow:
-                WatchmanSetupShot(settings: WatchmanSetupFixtures.settings(reviews: [:]),
-                                  rows: WatchmanSetupFixtures.rows(reviews: [:])) {
-                    WatchmanProjectSetupCardContent(model: $0)
-                }
-            case .setupCardArmed:
-                WatchmanSetupShot(
-                    settings: WatchmanSetupFixtures.settings(
-                        armed: true, preFill: "all", hint: WatchmanSetupFixtures.armedHint, reviews: [:],
-                        reviewPreFill: WatchmanSetupFixtures.allWatchman, reviewHint: WatchmanSetupFixtures.reviewArmedHint),
-                    rows: WatchmanSetupFixtures.rows(reviews: [:])
-                ) {
-                    WatchmanProjectSetupCardContent(model: $0)
-                }
             case .setupSection: WatchmanSetupShot.section(WatchmanStatusFixtures.results)
             case .setupSectionNotLearning: WatchmanSetupShot.section(WatchmanStatusFixtures.notLearned)
             case .setupSectionEditing:
@@ -511,7 +492,7 @@ private struct ArmSheetShot: View {
 
 // MARK: - Project setup
 
-/// The real setup card or Watchman section on a model that has read acme-web.
+/// The real Watchman section on a model that has read acme-web.
 private struct WatchmanSetupShot<Content: View>: View {
     let model: WatchmanProjectSetupModel
     let content: (WatchmanProjectSetupModel) -> Content

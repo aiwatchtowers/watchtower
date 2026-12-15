@@ -21,17 +21,17 @@ final class WorkbenchesViewModelRouteTests: XCTestCase {
         super.tearDown()
     }
 
-    /// A Watchman route lands on the Board now the project console is gone
-    /// (#3058); a page screen over the workspace (Project setup, Clean Up,
-    /// Decisions) closes first.
-    func testWatchmanRouteClosesThePageScreen() {
+    /// A Watchman route (a stored one, a deep link) lands on the Board with
+    /// Project setup over it, scrolled to its Watchman section: the project
+    /// console it once opened is gone (#3058). The setup screen takes the
+    /// place of another page screen that was open.
+    func testWatchmanRouteOpensSetup() {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
-        vm.openProjectSetup(projectID: 4)
-        vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
-        XCTAssertNil(vm.pageScreen(projectID: 4))
-        XCTAssertEqual(vm.layout(projectID: 4).visiblePanes, [.board])
         vm.openDecisionsScreen(projectID: 4)
         vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
-        XCTAssertNil(vm.pageScreen(projectID: 4))
+        XCTAssertEqual(vm.selectedWorkbenchID, 4)
+        XCTAssertEqual(vm.layout(projectID: 4).visiblePanes, [.board])
+        XCTAssertEqual(vm.pageScreen(projectID: 4), .projectSetup)
+        XCTAssertEqual(vm.takeProjectSetupSection(projectID: 4), .watchman)
     }
 }

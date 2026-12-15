@@ -1,22 +1,13 @@
 import Foundation
 
-/// The strings of the project setup card and of the Watchman section in
-/// Project setup (`docs/design/mockups/watchman-settings`). The card's hint
-/// is the CLI's (`pre_fill.hint`).
+/// The strings of the Watchman section in Project setup
+/// (`docs/design/mockups/watchman-settings`); the first-run card that shared
+/// them left with the project console (#3058).
 package enum WatchmanSetupCopy {
-    // MARK: The card
+    // MARK: Questions and errors
 
-    package static func cardTitle(_ name: String) -> String { "Three things for \(name)" }
-    package static let cardCaption = "Asked once per project. This only shapes how it drives the sessions you hand "
-        + "it. It never releases and never writes to people."
-    package static let mergeQuestion = "Who merges finished work?"
-    package static let mergeQuestionCaption = "A big piece of work is split into tasks; each task is merged into "
-        + "the feature's own branch, and that branch is merged into main once at the end."
     package static let reviewsQuestion = "Who approves before work goes on?"
-    package static let reviewsQuestionCaption = "Yours wait in your asks. Watchman answers the rest."
-    package static let goalQuestion = "Goal for this project"
     package static let goalQuestionCaption = "Optional. What it steers toward on every decision here."
-    package static let goalPlaceholder = "e.g. Never touch billing without asking me. Prefer small PRs."
 
     package static func choice(_ choice: WatchmanMergeChoice) -> String {
         switch choice {

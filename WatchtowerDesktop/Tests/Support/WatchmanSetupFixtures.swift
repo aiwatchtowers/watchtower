@@ -15,7 +15,6 @@ package enum WatchmanSetupFixtures {
     /// The mockup's pick: design and spec are the owner's.
     package static let mockupReviews: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .me, .spec: .me, .plan: .watchman]
     package static let reviewLastHint = "Pre-filled from your last project."
-    package static let reviewArmedHint = "Now: Watchman approves all three, as before."
     package static let reviewFirstHint = "All three are yours until you change them."
 
     /// `reviews`: the approvers the project stored; any other reads

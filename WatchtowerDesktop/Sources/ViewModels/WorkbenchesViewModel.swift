@@ -1122,9 +1122,9 @@ final class WorkbenchesViewModel {
         case .board: layout.show(.board)
         case .watchman:
             // The project console is gone (#3058): a stored Watchman route
-            // lands on the Board, uncovered by a page screen.
-            closePageScreen(projectID: route.projectID)
+            // lands on the Board with Project setup over it, at Watchman.
             layout.show(.board)
+            openProjectSetup(projectID: route.projectID, section: .watchman)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID

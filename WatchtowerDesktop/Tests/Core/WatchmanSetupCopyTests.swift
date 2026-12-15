@@ -2,25 +2,17 @@ import XCTest
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// Every string of the project setup card and the Watchman section
+/// Every string of the Watchman section
 /// (`docs/design/mockups/watchman-settings`, screens 1 and 3).
 final class WatchmanSetupCopyTests: XCTestCase {
     private typealias Copy = WatchmanSetupCopy
     private typealias Fixtures = WatchmanSetupFixtures
     private let utc = TimeZone(identifier: "UTC") ?? .current
 
-    func testCardStrings() {
-        XCTAssertEqual(Copy.cardTitle("acme-web"), "Three things for acme-web")
-        XCTAssertEqual(Copy.cardCaption, "Asked once per project. This only shapes how it drives the sessions you hand "
-            + "it. It never releases and never writes to people.")
-        XCTAssertEqual(Copy.mergeQuestion, "Who merges finished work?")
-        XCTAssertEqual(Copy.mergeQuestionCaption, "A big piece of work is split into tasks; each task is merged into "
-            + "the feature's own branch, and that branch is merged into main once at the end.")
+    func testQuestionStrings() {
         XCTAssertEqual(WatchmanMergeChoice.allCases.map(Copy.choice),
                        ["I merge everything", "Watchman merges tasks, I merge into main", "Watchman merges everything"])
-        XCTAssertEqual(Copy.goalQuestion, "Goal for this project")
         XCTAssertEqual(Copy.goalQuestionCaption, "Optional. What it steers toward on every decision here.")
-        XCTAssertEqual(Copy.goalPlaceholder, "e.g. Never touch billing without asking me. Prefer small PRs.")
         XCTAssertEqual(WatchmanSettingsCopy.save, "Save")
         XCTAssertEqual(Copy.goalChanged,
                        "The goal changed meanwhile, so nothing was saved. Save again to replace it with yours.")
@@ -28,7 +20,6 @@ final class WatchmanSetupCopyTests: XCTestCase {
 
     func testReviewStrings() {
         XCTAssertEqual(Copy.reviewsQuestion, "Who approves before work goes on?")
-        XCTAssertEqual(Copy.reviewsQuestionCaption, "Yours wait in your asks. Watchman answers the rest.")
         XCTAssertEqual(Copy.whoApproves, "Who approves")
         XCTAssertEqual(Copy.whoApprovesCaption, "Yours wait in your asks. A change counts from the next review; one "
             + "already waiting for you stays yours.")

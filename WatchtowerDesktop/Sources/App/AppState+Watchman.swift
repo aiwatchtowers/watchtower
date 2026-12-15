@@ -32,9 +32,7 @@ extension AppState {
             try await dbPool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
         }
         watchmanCenter?.readTrayStandings = { try await dbPool.read(WatchmanGoalQueries.trayStandings) }
-        watchmanCenter?.openProjectSettings = { [weak self] workbench in
-            self?.navigateToWorkbench(WorkbenchRoute(projectID: workbench, pane: .watchman))
-        }
+        watchmanCenter?.openProjectSettings = { [weak self] in self?.openWatchmanProjectSetup(workbench: $0) }
         watchmanCenter?.readGoal = { workbench in
             try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
         }
@@ -191,4 +189,16 @@ extension AppState {
             throw WatchmanCorrectionError(reason: WatchmanJournalViewModel.startFailure(error, targetID: item.targetID))
         }
     }
+
+    /// `WatchmanCenter.openProjectSettings`: the session view's `Project ›`,
+    /// the arm sheet's project-settings button and its leave-for-settings path.
+    /// Project setup opens over the workbench at its Watchman section; the
+    /// panes behind it stay as they were (the project console is gone, #3058).
+    func openWatchmanProjectSetup(workbench: Int64) {
+        guard let vm = workbenchesViewModel else { return }
+        vm.selectedWorkbenchID = workbench
+        vm.openProjectSetup(projectID: workbench, section: .watchman)
+        selectedDestination = .workbench
+    }
+
 }

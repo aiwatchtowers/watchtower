@@ -154,7 +154,7 @@ final class WatchmanCenter {
     /// Sheets whose check after a workbench merge failed: their next Reload
     /// checks again.
     @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
-    /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
+    /// The sheet's Project settings: the workbench's Project setup at Watchman. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
     /// Reads what a session's Watchman view shows (`WatchmanSessionSnapshot`);
     /// nil from it: the session has no goal (the phase-2 look). AppState
@@ -1278,7 +1278,7 @@ final class WatchmanCenter {
     }
 
     /// The sheet's Project settings: closes it and opens the project's
-    /// Watchman pane; what was typed waits for the scope's next sheet. An
+    /// Project setup at Watchman; what was typed waits for the scope's next sheet. An
     /// instruction the owner did not change is read afresh there.
     func leaveForProjectSettings(token: UUID, instruction: String) {
         guard !confirming, let request = sheet, request.token == token, let goal = request.goal,
