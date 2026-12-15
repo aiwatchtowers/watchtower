@@ -48,6 +48,9 @@ package struct BackgroundAIConsentSheet {
     /// Which sheet the shown catalog retry stands in for; it goes once that
     /// sheet would have closed (answered meanwhile, Decision 12).
     private var catalogRetry: BackgroundAIConsentPrompt.Opened?
+    /// A re-entry waits for its catalog read before it opens: later
+    /// requests join it, and closing the sheet (an answer) drops it.
+    private var presentationPending = false
     /// The upgrade sheet opens once per launch.
     private var upgradeShown = false
     /// Its config error (`makeModel` gave nil) shows once per launch.
@@ -166,7 +169,23 @@ package struct BackgroundAIConsentSheet {
         if let catalogRetry, BackgroundAIConsentPrompt.shouldClose(opened: catalogRetry, state: state) { self.catalogRetry = nil }
     }
 
+    /// A re-entry starts waiting for its catalog read; false when one
+    /// already waits (the caller joins it, no second read).
+    package mutating func beginPendingPresentation() -> Bool {
+        guard !presentationPending else { return false }
+        presentationPending = true
+        return true
+    }
+
+    /// The waiting re-entry's read is done: whether it may still open
+    /// (false once the sheet was closed or answered meanwhile).
+    package mutating func endPendingPresentation() -> Bool {
+        defer { presentationPending = false }
+        return presentationPending
+    }
+
     package mutating func close() {
+        presentationPending = false
         opened = nil
         model = nil
         isMounted = false

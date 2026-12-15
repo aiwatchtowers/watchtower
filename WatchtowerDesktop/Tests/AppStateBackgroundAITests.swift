@@ -90,6 +90,52 @@ final class AppStateBackgroundAITests: XCTestCase {
         XCTAssertNil(state.backgroundAIConsentSheet.model?.reserve, "Claude does not pair with Ollama")
     }
 
+    /// Two requests before the sheet opens make one presentation with one
+    /// catalog read; once it is answered nothing queued opens it again.
+    func testTwoRequestsBeforeTheOpenShareOneReadAndAnAnswerKeepsItClosed() async throws {
+        let (state, _) = try appState(config: "ai: {provider: claude}\n")
+        var reads = 0
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        state.consentCatalogReloadOverride = {
+            reads += 1
+            for await _ in gate { break }
+            return true
+        }
+
+        state.presentBackgroundAIConsent()
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 { await Task.yield() }
+        release.yield()
+        for _ in 0..<20 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
+
+        XCTAssertEqual(reads, 1, "one read per opening")
+        XCTAssertEqual(state.backgroundAIConsentSheet.opened, .reEntry)
+        XCTAssertTrue(state.backgroundAIConsentSheetAnswered())
+        release.yield()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertNil(state.backgroundAIConsentSheet.opened, "no queued read reopens an answered sheet")
+        XCTAssertEqual(reads, 1)
+    }
+
+    /// An answer that lands while the opening's read is still running
+    /// (Not now on another surface) drops that opening.
+    func testAnAnswerDuringTheReadDropsThePendingOpening() async throws {
+        let (state, _) = try appState(config: "ai: {provider: claude}\n")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        state.consentCatalogReloadOverride = {
+            for await _ in gate { break }
+            return true
+        }
+
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertTrue(state.backgroundAIConsentSheetAnswered())
+        release.yield()
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertNil(state.backgroundAIConsentSheet.opened)
+    }
+
     /// A read that fails still opens the sheet, with the saved reserve
     /// listed: consent over-reports, never under.
     func testAFailedCatalogReadStillOpensWithTheSavedReserve() async throws {
