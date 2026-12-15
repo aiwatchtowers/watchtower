@@ -55,6 +55,13 @@ enum FitShift {
 
     /// Whether a move of `move` points, the first with the content unchanged since the feed overflowed, is the
     /// system's: the view sat at the bottom and moved up by the whole offset it had while the content fitted.
+    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and until
+    /// when, once the content overflowed, a move may still be the system's (nil while it still fits).
+    struct Watch: Equatable {
+        var offset: CGFloat
+        var until: Date?
+    }
+
     static func isSystemMove(fitOffset: CGFloat, wasAtBottom: Bool, by move: CGFloat) -> Bool {
         wasAtBottom && fitOffset <= -minimum && abs(move - fitOffset) <= 1
     }
@@ -62,9 +69,16 @@ enum FitShift {
 
 @available(macOS 15, iOS 18, *)
 extension FitShift {
-    /// The shift is watched only while the view is at rest: any scroll phase (a reader's drag, flick or wheel, a
-    /// caller's animated jump) drops the watch, so the gesture's move is never pulled back to the bottom.
+    /// The shift is undone only while the view is at rest: a reader's drag, flick or wheel, or a caller's animated
+    /// jump, is never pulled back to the bottom.
     static func watches(in phase: ScrollPhase) -> Bool { phase == .idle }
+
+    /// The watch after the view enters `phase`: a scroll phase ends a watch already running (the content overflowed,
+    /// its window started); one still waiting while the content fits is kept, since only a later fitting layout
+    /// would seed it again and a phase over fitting content may bring none.
+    static func watch(_ watch: Watch?, enteringPhase phase: ScrollPhase) -> Watch? {
+        watches(in: phase) || watch?.until == nil ? watch : nil
+    }
 }
 
 /// What the modifier reads off the scroll view's geometry. The container already leaves out a bottom inset (a composer
@@ -198,9 +212,7 @@ private struct SplitRoles: ViewModifier {
     /// The content is taller than the view: read after a layout, so the initial offset is applied by then.
     @State private var overflows = false
     @State private var position = ScrollPosition()
-    /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and until
-    /// when, once the content overflowed, a move may still be the system's.
-    @State private var fitWatch: (offset: CGFloat, until: Date?)?
+    @State private var fitWatch: FitShift.Watch?
     /// The view's scroll phase, kept so a hold is not armed under a reader's moving finger.
     @State private var phase = ScrollPhase.idle
     /// Until when a feed that grew past its view is held at its bottom (`BottomHold`).
@@ -218,7 +230,7 @@ private struct SplitRoles: ViewModifier {
                 phase = new
                 if BottomHold.ends(at: new) { endHold() }
                 // A reader's gesture (or a caller's jump) wins over the fit shift too: its move is never undone.
-                if !FitShift.watches(in: new) { fitWatch = nil }
+                fitWatch = FitShift.watch(fitWatch, enteringPhase: new)
             }
             .onChange(of: followsGrowth) { _, follows in
                 if !follows { endHold() }
@@ -282,14 +294,14 @@ private struct SplitRoles: ViewModifier {
     /// (`followsGrowth`) needs none of this; it is for the callers that follow on their own.
     private func undoesFitShift(from old: BottomScrollMetrics, to new: BottomScrollMetrics) -> Bool {
         if !new.overflows {
-            fitWatch = (new.offset, nil)
+            fitWatch = FitShift.Watch(offset: new.offset)
             return false
         }
         guard let watch = fitWatch else { return false }
         let now = Date()
         let until = watch.until ?? now.addingTimeInterval(FitShift.window)
         let settled = old.overflows && new.content == old.content && new.offset != old.offset
-        fitWatch = settled || now > until ? nil : (watch.offset, until)
+        fitWatch = settled || now > until ? nil : FitShift.Watch(offset: watch.offset, until: until)
         return settled && now <= until && FitShift.watches(in: phase)
             && FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom, by: new.offset - old.offset)
     }

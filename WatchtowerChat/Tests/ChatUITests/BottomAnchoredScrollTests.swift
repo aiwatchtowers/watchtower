@@ -228,6 +228,24 @@ final class BottomAnchoredScrollTests: XCTestCase {
         }
     }
 
+    /// A scroll phase over content that still fits (a wheel, a jump with nowhere to go) keeps the waiting watch, so
+    /// the next overflow at rest still has its fit offset; a phase after the overflow ends the running watch.
+    func testFitWatchSurvivesAPhaseWhileFitting() throws {
+        guard #available(macOS 15, *) else { throw XCTSkip("scroll phases from macOS 15") }
+        let waiting = FitShift.Watch(offset: -652)
+        var watch: FitShift.Watch? = waiting
+        for phase in [ScrollPhase.interacting, .animating, .idle] {
+            watch = FitShift.watch(watch, enteringPhase: phase)
+        }
+        XCTAssertEqual(watch, waiting, "kept through the blip")
+        XCTAssertTrue(FitShift.watches(in: .idle))
+        XCTAssertTrue(FitShift.isSystemMove(fitOffset: try XCTUnwrap(watch).offset, wasAtBottom: true, by: -652),
+                      "the overflow at rest is still corrected")
+        let running = FitShift.Watch(offset: -652, until: Date())
+        XCTAssertNil(FitShift.watch(running, enteringPhase: .tracking), "a gesture after the overflow ends it")
+        XCTAssertEqual(FitShift.watch(running, enteringPhase: .idle), running)
+    }
+
     /// A caller's animated jump to a row inside the hold wins: its `.animating` phase ends the hold and drops the
     /// bottom target, so nothing pulls the feed back down. Measured on the hold, not on the offset: a window never on
     /// screen may not advance the animation. Red without the scroll-phase wiring.

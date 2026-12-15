@@ -68,7 +68,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         source.ids = Array(1...300)
         turn()
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
-        XCTAssertTrue(seam.held, "the hold put it at the bottom")
+        if #available(iOS 18, *) {
+            XCTAssertTrue(seam.held, "the hold put it at the bottom")
+        }
         XCTAssertEqual(distanceFromBottom(scroll), 0, accuracy: 1, "offset \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
     }
 }
