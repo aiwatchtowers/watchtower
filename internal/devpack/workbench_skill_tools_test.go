@@ -7,6 +7,7 @@ import (
 
 	"watchtower/internal/devpack"
 	"watchtower/internal/tools"
+	"watchtower/internal/workbenchguide"
 )
 
 // Spec 2026-10-02 §4.3: the shipped skill speaks only the new vocabulary —
@@ -114,19 +115,36 @@ func TestWorkbenchSkill_ExplainsBothWorkOnPrompts(t *testing.T) {
 // the tool prefix each agent shows, both ask-the-user tools the guard blocks,
 // and no agent-specific pasted-image path. The text change shipped as pack v7
 // (the pack marker is checked by TestWorkbenchSkill_TeachesFinishingASession).
+// Pack v30 (spec 2026-12-15): the pasted-image line moved to topic images, so
+// it is checked in the core plus the guide; the tool spellings stay core.
 func TestSkillText_NamesBothToolSpellings(t *testing.T) {
 	_, body := devpack.WorkbenchSkill()
 	content := string(body)
 	for _, want := range []string{
 		"Claude Code shows them as `mcp__watchtower-workbench__<tool>`, Codex as `mcp__watchtower_workbench__<tool>`",
 		"`AskUserQuestion` tool is blocked here, and so is Codex's `request_user_input`",
-		"the path your agent shows for a pasted image",
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("the skill never says %q", want)
 		}
 	}
-	if strings.Contains(content, "Claude Code shows for a pasted image") {
+	all := coreAndGuide(content)
+	if !strings.Contains(all, "the path your agent shows for a pasted image") {
+		t.Errorf("the skill and its guide never say %q", "the path your agent shows for a pasted image")
+	}
+	if strings.Contains(all, "Claude Code shows for a pasted image") {
 		t.Error("the pasted-image line still names Claude Code only")
 	}
+}
+
+// coreAndGuide is the core plus every guide topic: the text an agent can
+// reach (the package-internal tests' reachable()).
+func coreAndGuide(core string) string {
+	var b strings.Builder
+	b.WriteString(core)
+	for _, tp := range workbenchguide.Topics() {
+		b.WriteString("\n")
+		b.WriteString(tp.Text)
+	}
+	return b.String()
 }
