@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Agent analytics — where the tokens go (mockup)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="claude:search" content="A dark-theme mockup of a desktop analytics pane showing where AI agent tokens and money go: a stacked bar by category, cache-write reasons, subagent roles, the app's own share and suggested fixes with savings. A second screen shows cost history by day, week or month as stacked columns with a table. All numbers are made up.">
+<style>
+:root{--bg:#1e1e1e;--card:#2a2a2d;--line:#3a3a3e;--text:#ececee;--dim:#a2a2aa;--acc:#338ced;
+--c-work:#338ced;--c-instr:#e76624;--c-tool:#00a888;--c-out:#d28e05;--c-wt:#e24d8b;--warn:#e8b65a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:20px 20px 60px}
+.note{color:var(--dim);font-size:12px;margin-bottom:14px;border:1px dashed var(--line);border-radius:8px;padding:8px 10px}
+.screens{display:flex;gap:6px;margin-bottom:18px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sp{flex:1}
+.seg{display:inline-flex;background:#323236;border-radius:7px;padding:2px}
+.seg button{font:inherit;font-size:12px;color:var(--dim);background:none;border:0;border-radius:5px;padding:3px 11px;cursor:pointer}
+.seg button.on{background:#55555b;color:var(--text)}
+.hl{font-weight:600;font-size:14px}.cap{color:var(--dim);font-size:12px}
+.sh{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;margin:26px 0 10px}
+.sh .sp{flex:1}
+.btn{font:inherit;font-size:12px;border-radius:6px;padding:3px 10px;border:1px solid var(--line);background:#36363b;color:var(--text);cursor:pointer;text-decoration:none}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.tile{background:var(--card);border-radius:10px;padding:10px 12px}.tile .k{color:var(--dim);font-size:12px}.tile .v{font-size:20px;font-weight:600;margin-top:2px}
+.card{background:var(--card);border-radius:10px;padding:14px 16px;margin-bottom:10px}
+.bt{font-size:13px;font-weight:600;margin-bottom:2px}.lead{margin:2px 0 10px}
+.new{font-size:10px;font-weight:600;letter-spacing:.04em;color:#0e0e0e;background:var(--warn);border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:2px}
+.stack{display:flex;gap:2px;height:14px;border-radius:4px;overflow:hidden;margin:6px 0 8px}
+.stack i{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}.sw{width:10px;height:10px;border-radius:3px;display:inline-block}
+.rows{margin-top:12px}
+.r{display:grid;grid-template-columns:14px 220px 1fr 70px 46px;align-items:center;gap:8px;padding:3px 0}
+.r .t{height:8px;background:#34343a;border-radius:4px;overflow:hidden}.r .t i{display:block;height:100%;border-radius:0 4px 4px 0}
+.r .n,.r .p{text-align:right;font-variant-numeric:tabular-nums}.r .p{color:var(--dim)}
+.r .lbl small{color:var(--dim)}
+details{margin-top:8px}summary{cursor:pointer;color:var(--text)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{font-weight:500;color:var(--dim);text-align:right;font-size:12px;padding:4px 6px;border-bottom:1px solid var(--line)}
+td{text-align:right;padding:4px 6px;border-bottom:1px solid #313135}th:first-child,td:first-child{text-align:left}
+.fix{border-top:1px solid var(--line);padding:10px 0}.fix:first-of-type{border-top:0;padding-top:2px}
+.fix .h{display:flex;gap:8px;align-items:baseline}.fix .h b{flex:1}
+.save{font-weight:600;color:#7fd39a;white-space:nowrap}.ev{color:var(--dim);font-size:12px;margin-top:2px}
+.ev a{color:var(--acc);text-decoration:none}
+.wt .big{font-size:20px;font-weight:600}
+.chart{position:relative}.chart svg{display:block;width:100%;height:auto}
+.tip{position:absolute;pointer-events:none;background:#111;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px;display:none;white-space:nowrap;z-index:2}
+.tip .tr{display:flex;gap:6px;align-items:center}.tip .tr b{margin-left:auto;padding-left:12px;font-variant-numeric:tabular-nums}
+.hidden{display:none}
+a.back{color:var(--acc);text-decoration:none;font-size:12px}
+</style></head><body><div class="wrap">
+
+<div class="note">Mockup for target #3124 · every number here is made up · dark theme like the app · width = the Analytics pane's 900 pt column.
+Screen 1 is the existing Analytics pane with the new block; screen 2 is the new History screen.</div>
+
+<div class="screens seg" role="tablist"><button id="s1b" class="on" onclick="show(1)">1 · Analytics pane</button><button id="s2b" onclick="show(2)">2 · History screen</button></div>
+
+<!-- ================= SCREEN 1 ================= -->
+<section id="screen1">
+<div class="row"><span class="hl">Dec 8 – Dec 14</span><span class="cap">against Dec 1 – Dec 7</span><span class="sp"></span>
+<span class="seg"><button>All</button><button class="on">Claude Code</button><button>Codex</button></span>
+<span class="seg"><button>1 day</button><button class="on">7 days</button><button>30 days</button></span></div>
+
+<div class="sh">▥ Statistics<span class="sp"></span><a class="btn" href="#" onclick="show(2);return false">History…</a></div>
+<div class="tiles">
+<div class="tile"><div class="k">Cost</div><div class="v">$412</div></div>
+<div class="tile"><div class="k">Sessions</div><div class="v">64</div></div>
+<div class="tile"><div class="k">Active</div><div class="v">31h 20m</div></div>
+<div class="tile"><div class="k">Cache hit</div><div class="v">93%</div></div>
+<div class="tile"><div class="k">Subagents</div><div class="v">3.1</div><div class="cap">avg · peak 9</div></div>
+</div>
+
+<div class="card" style="margin-top:10px">
+<div class="bt">Where the tokens go <span class="new">NEW</span></div>
+<div class="lead">$412 in 7 days. Only <b>41%</b> paid for the work itself — the rest is instructions, tooling and output. Reading code with bash is the biggest single item.</div>
+<div class="stack" role="img" aria-label="Work 41%, Instructions 19%, Tooling 15%, Output 25%">
+<i style="width:41%;background:var(--c-work)"></i><i style="width:19%;background:var(--c-instr)"></i><i style="width:15%;background:var(--c-tool)"></i><i style="width:25%;background:var(--c-out)"></i></div>
+<div class="legend"><span><i class="sw" style="background:var(--c-work)"></i>Work $169 · 41%</span><span><i class="sw" style="background:var(--c-instr)"></i>Instructions $78 · 19%</span><span><i class="sw" style="background:var(--c-tool)"></i>Tooling $62 · 15%</span><span><i class="sw" style="background:var(--c-out)"></i>Output $103 · 25%</span></div>
+
+<div class="rows">
+<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Code read with bash <small>cat · sed · grep</small></span><span class="t"><i style="width:100%;background:var(--c-work)"></i></span><span class="n">$82</span><span class="p">20%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Code read with Read</span><span class="t"><i style="width:39%;background:var(--c-work)"></i></span><span class="n">$32</span><span class="p">8%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Subagent results</span><span class="t"><i style="width:24%;background:var(--c-work)"></i></span><span class="n">$20</span><span class="p">5%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-instr)"></i><span class="lbl">CLAUDE.md and memory</span><span class="t"><i style="width:41%;background:var(--c-instr)"></i></span><span class="n">$34</span><span class="p">8%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-instr)"></i><span class="lbl">System notes mid-session</span><span class="t"><i style="width:40%;background:var(--c-instr)"></i></span><span class="n">$33</span><span class="p">8%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-tool)"></i><span class="lbl">Tool schemas loaded mid-session</span><span class="t"><i style="width:29%;background:var(--c-tool)"></i></span><span class="n">$24</span><span class="p">6%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-tool)"></i><span class="lbl">Tool schemas at start</span><span class="t"><i style="width:27%;background:var(--c-tool)"></i></span><span class="n">$22</span><span class="p">5%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Thinking</span><span class="t"><i style="width:44%;background:var(--c-out)"></i></span><span class="n">$36</span><span class="p">9%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Tool calls written</span><span class="t"><i style="width:21%;background:var(--c-out)"></i></span><span class="n">$17</span><span class="p">4%</span></div>
+</div>
+<details><summary>9 more categories · $112</summary><div class="rows">
+<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Code written <small>Edit · Write</small></span><span class="t"><i style="width:18%;background:var(--c-out)"></i></span><span class="n">$15</span><span class="p">4%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Subagent briefs</span><span class="t"><i style="width:12%;background:var(--c-out)"></i></span><span class="n">$10</span><span class="p">2%</span></div>
+<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Not matched to a message</span><span class="t"><i style="width:16%;background:#6b6b72"></i></span><span class="n">$13</span><span class="p">3%</span></div>
+</div></details>
+<div class="cap" style="margin-top:8px">Cost of each part = its tokens × the price they were billed at (cache read first, then cache write, then fresh input). Estimated from the transcripts; the totals match the Cost tile.</div>
+</div>
+
+<div class="two">
+<div class="card"><div class="bt">Why the cache was written again</div>
+<div class="cap" style="margin-bottom:6px">Cache writes cost 12.5× a cache read. $96 of writes this week.</div>
+<table><tr><th>Reason</th><th>Cost</th><th>Writes</th></tr>
+<tr><td>New content (normal)</td><td>$41</td><td>9,820</td></tr>
+<tr><td>After a compaction</td><td>$22</td><td>48</td></tr>
+<tr><td>Pause over 5 min</td><td>$18</td><td>311</td></tr>
+<tr><td>Subagent start</td><td>$8</td><td>204</td></tr>
+<tr><td>Pause over 1 h</td><td>$7</td><td>39</td></tr></table></div>
+<div class="card"><div class="bt">Subagents by role</div>
+<div class="cap" style="margin-bottom:6px">$238 of $412 went on subagents.</div>
+<table><tr><th>Role</th><th>Agents</th><th>Cost</th><th>Each</th></tr>
+<tr><td>Implementer</td><td>21</td><td>$128</td><td>$6.10</td></tr>
+<tr><td>Fix round</td><td>44</td><td>$51</td><td>$1.16</td></tr>
+<tr><td>Reviewer</td><td>38</td><td>$40</td><td>$1.05</td></tr>
+<tr><td>Codex wrapper</td><td>70</td><td>$8</td><td>$0.11</td></tr>
+<tr><td>Explore · research</td><td>12</td><td>$7</td><td>$0.58</td></tr>
+<tr><td>Other</td><td>9</td><td>$4</td><td>$0.44</td></tr></table></div>
+</div>
+
+<div class="card wt"><div class="bt">What Watchtower itself costs</div>
+<div class="row" style="align-items:flex-start;gap:24px;margin-top:4px">
+<div><div class="big">$37 · 8%</div><div class="cap">of all AI spend this week ($449)</div></div>
+<table style="flex:1"><tr><th>Part</th><th>Cost</th><th>Share</th></tr>
+<tr><td>Workbench tool results and schemas in agent sessions</td><td>$14</td><td>3%</td></tr>
+<tr><td>Session brief, hooks and Watchtower skills in agent sessions</td><td>$9</td><td>2%</td></tr>
+<tr><td>Watchtower's own AI calls <span class="cap">(digests, inbox, coach…)</span></td><td>$14</td><td>3%</td></tr></table></div>
+<div class="cap" style="margin-top:6px">The first two rows are inside the $412 above; the last one is from the AI usage ledger and is added on top.</div>
+</div>
+
+<div class="card"><div class="bt">What would save the most</div>
+<div class="fix"><div class="h"><b>Read files with Read and a range, not cat/sed in bash</b><span class="save">≈ $35 / week</span></div>
+<div>Bash output stays in context whole and is read again on every later call. 1,240 bash reads of source files this week, 46 KB on average.</div>
+<div class="ev">Basis: the bash reads' cost × the share a ranged Read saved in sessions that used one · <a href="#">see sessions</a></div></div>
+<div class="fix"><div class="h"><b>Trim CLAUDE.md and the memory index</b><span class="save">≈ $17 / week</span></div>
+<div>Instruction files are 21K tokens and ride in every call of every session and subagent; half of it is feature lists rarely used.</div>
+<div class="ev">Basis: half the instruction files' cost · <a href="#">files on disk</a></div></div>
+<div class="fix"><div class="h"><b>Load tool schemas at the start instead of mid-session</b><span class="save">≈ $12 / week</span></div>
+<div>Tool lookups mid-session rewrite the cache after them: 610 loads this week.</div>
+<div class="ev">Basis: the cache writes that followed a schema load</div></div>
+<div class="fix"><div class="h"><b>Keep pauses under 5 minutes in long sessions, or use the 1-hour cache</b><span class="save">≈ $11 / week</span></div>
+<div>311 times the cache expired during a pause and the whole prefix was written again.</div>
+<div class="ev">Basis: the "Pause over 5 min" writes, less what a 1-hour write would cost</div></div>
+<div class="fix"><div class="h"><b>Give implementer subagents a narrower brief</b><span class="save">≈ $9 / week</span></div>
+<div>An implementer costs $6.10 on average; the most expensive third read 3× more code than the others.</div>
+<div class="ev">Basis: the gap between the top third and the median · <a href="#">see agents</a></div></div>
+</div>
+
+<div class="cap">… the existing blocks follow unchanged: the main thing, Context, Skills, Trouble, What else would save, Time.</div>
+</section>
+
+<!-- ================= SCREEN 2 ================= -->
+<section id="screen2" class="hidden">
+<a class="back" href="#" onclick="show(1);return false">‹ Analytics</a>
+<div class="row" style="margin-top:6px"><span class="hl">History</span><span class="cap" id="range"></span><span class="sp"></span>
+<span class="seg"><button>All</button><button class="on">Claude Code</button><button>Codex</button></span>
+<span class="seg" id="gran"><button data-g="day" class="on">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></span></div>
+
+<div class="tiles" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px">
+<div class="tile"><div class="k">Agents</div><div class="v" id="tA"></div></div>
+<div class="tile"><div class="k">Watchtower's own AI</div><div class="v" id="tW"></div></div>
+<div class="tile"><div class="k">Average per <span id="tU">day</span></div><div class="v" id="tAvg"></div></div>
+<div class="tile"><div class="k">Work share</div><div class="v" id="tWork"></div></div>
+</div>
+
+<div class="card" style="margin-top:10px">
+<div class="bt">Cost by <span id="cU">day</span></div>
+<div class="legend" style="margin:4px 0 8px"><span><i class="sw" style="background:var(--c-work)"></i>Work</span><span><i class="sw" style="background:var(--c-instr)"></i>Instructions</span><span><i class="sw" style="background:var(--c-tool)"></i>Tooling</span><span><i class="sw" style="background:var(--c-out)"></i>Output</span><span><i class="sw" style="background:var(--c-wt)"></i>Watchtower's own AI</span></div>
+<div class="chart" id="chart"><svg id="svg" viewBox="0 0 860 220" role="img" aria-label="Stacked cost by period"></svg><div class="tip" id="tip"></div></div>
+</div>
+
+<div class="card"><div class="bt">Table</div>
+<table id="tbl"></table>
+<div class="cap" style="margin-top:8px">Kept for good: the daemon stores one row per day once the day is over, so the history outlives the transcripts (deleted after 30 days) and the AI usage ledger (90 days). Today is counted live until midnight.</div>
+</div>
+</section>
+
+<script>
+function show(n){document.getElementById('screen1').classList.toggle('hidden',n!==1);document.getElementById('screen2').classList.toggle('hidden',n!==2);
+document.getElementById('s1b').classList.toggle('on',n===1);document.getElementById('s2b').classList.toggle('on',n===2);}
+// Made-up series: [label, work, instr, tool, out, watchtower]
+function mk(n,scale,lab){const a=[];for(let i=0;i<n;i++){const s=scale*(0.7+0.6*Math.abs(Math.sin(i*1.7+1)));a.push([lab(i),s*.41,s*.19,s*.15,s*.25,s*.08*(0.8+0.4*Math.abs(Math.cos(i)))]);}return a;}
+const DAY=mk(30,59,i=>{const d=new Date(2026,10,15+i);return d.toLocaleString('en',{month:'short',day:'numeric'})});
+const WEEK=mk(16,410,i=>{const d=new Date(2026,7,31+7*i);return 'wk '+d.toLocaleString('en',{month:'short',day:'numeric'})});
+const MONTH=mk(9,1700,i=>new Date(2026,3+i,1).toLocaleString('en',{month:'short',year:'2-digit'}));
+const D={day:DAY,week:WEEK,month:MONTH};const COL=['--c-work','--c-instr','--c-tool','--c-out','--c-wt'];const NAMES=['Work','Instructions','Tooling','Output',"Watchtower's own AI"];
+const $=v=>'$'+(v>=100?Math.round(v).toLocaleString('en'):v.toFixed(1));
+function draw(g){const data=D[g];const W=860,H=220,L=40,B=22,T=8;const max=Math.max(...data.map(r=>r.slice(1).reduce((a,b)=>a+b,0)));const top=Math.ceil(max/ (g==='month'?500:g==='week'?100:20))*(g==='month'?500:g==='week'?100:20);
+const bw=(W-L)/data.length;let s='';for(let k=0;k<=4;k++){const y=T+(H-B-T)*(1-k/4);s+=`<line x1="${L}" x2="${W}" y1="${y}" y2="${y}" stroke="#3a3a3e" stroke-width="1"/><text x="${L-6}" y="${y+4}" fill="#a2a2aa" font-size="10" text-anchor="end">$${Math.round(top*k/4)}</text>`;}
+data.forEach((r,i)=>{let y=H-B;const x=L+i*bw+bw*0.15,w=bw*0.7;r.slice(1).forEach((v,j)=>{const h=(H-B-T)*v/top;y-=h;s+=`<rect x="${x}" y="${y+1}" width="${w}" height="${Math.max(h-2,0)}" rx="${j===4?3:0}" fill="var(${COL[j]})"/>`;});
+const every=Math.ceil(data.length/8);if(i%every===0)s+=`<text x="${x+w/2}" y="${H-6}" fill="#a2a2aa" font-size="10" text-anchor="middle">${r[0]}</text>`;
+s+=`<rect class="hit" data-i="${i}" x="${L+i*bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>`;});
+const svg=document.getElementById('svg');svg.innerHTML=s;const tip=document.getElementById('tip');
+svg.querySelectorAll('.hit').forEach(h=>{h.onmousemove=e=>{const r=data[+h.dataset.i];const tot=r.slice(1).reduce((a,b)=>a+b,0);
+tip.innerHTML=`<b>${r[0]} · ${$(tot)}</b>`+r.slice(1).map((v,j)=>`<div class="tr"><i class="sw" style="background:var(${COL[j]})"></i>${NAMES[j]}<b>${$(v)}</b></div>`).join('');
+const box=document.getElementById('chart').getBoundingClientRect();tip.style.display='block';let lx=e.clientX-box.left+12;if(lx>box.width-190)lx-=210;tip.style.left=lx+'px';tip.style.top=(e.clientY-box.top-20)+'px';};h.onmouseleave=()=>tip.style.display='none';});
+const sum=j=>data.reduce((a,r)=>a+r[j],0);const ag=sum(1)+sum(2)+sum(3)+sum(4);
+document.getElementById('tA').textContent=$(ag);document.getElementById('tW').textContent=$(sum(5));document.getElementById('tAvg').textContent=$((ag+sum(5))/data.length);
+document.getElementById('tWork').textContent=Math.round(100*sum(1)/ag)+'%';document.getElementById('tU').textContent=g;document.getElementById('cU').textContent=g;
+document.getElementById('range').textContent=data[0][0]+' – '+data[data.length-1][0];
+let t='<tr><th>'+({day:'Day',week:'Week',month:'Month'})[g]+'</th><th>Work</th><th>Instructions</th><th>Tooling</th><th>Output</th><th>Agents</th><th>Watchtower AI</th><th>Sessions</th></tr>';
+data.slice().reverse().forEach((r,i)=>{const a=r[1]+r[2]+r[3]+r[4];t+=`<tr><td>${r[0]}</td><td>${$(r[1])}</td><td>${$(r[2])}</td><td>${$(r[3])}</td><td>${$(r[4])}</td><td><b>${$(a)}</b></td><td>${$(r[5])}</td><td>${Math.round(a/6.4)}</td></tr>`;});
+document.getElementById('tbl').innerHTML=t;}
+document.querySelectorAll('#gran button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#gran button').forEach(x=>x.classList.toggle('on',x===b));draw(b.dataset.g);});
+draw('day');
+</script>
+</div></body></html>
