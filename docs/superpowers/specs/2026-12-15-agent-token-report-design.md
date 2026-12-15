@@ -35,7 +35,7 @@ The owner's words (ask #2674): "у меня улетают токены … хо
 | D9 | The plain History table is replaced by "Cost per session" and "Did the tuning help?" (options 3 and 4 offered on the artifact; owner: "покажи", then "годится"). | artifact comment, conversation |
 | D10 | The design is approved: "годится, актуализируй ТЗ". | conversation (decision #220) |
 | D11 | "Watchtower's own AI" means `llm_calls` rows with surface `watchtower` or `workbench`. The `workbench` surface includes hook calls (`hook:*`) and `terminal …` processes: they are Watchtower's work for the sessions. Surface `chat` is the owner's own AI chat, not overhead. | this spec (my default, needs the owner's yes) |
-| D12 | `llm_calls` has no workbench column, so Watchtower's own AI cannot be split per workbench. It is never added to one workbench's numbers. The pane's Watchtower card shows the two per-workbench parts (tools, brief) with their share of this workbench's spend, and the own AI as a separate line "all of Watchtower: $X, Y % of all agents' spend over every analytics workbench". History's own-AI type exists only in the All workbenches view (§5); with one workbench picked its toggle is off and greyed with "only for all workbenches". This changes the approved mockup's card, which showed own AI as the third of three parts. | this spec (my default, needs the owner's yes) |
+| D12 | `llm_calls` has no workbench column, so Watchtower's own AI cannot be split per workbench. It is never added to one workbench's numbers. The pane's Watchtower card shows the two per-workbench parts (tools, brief) with their share of this workbench's spend, and the own AI as a separate line "all of Watchtower: $X, Y % of all agents' spend over every workbench". History's own-AI type exists only in the All workbenches view (§5); with one workbench picked its toggle is off and greyed with "only for all workbenches". This changes the approved mockup's card, which showed own AI as the third of three parts. | this spec (my default, needs the owner's yes) |
 | D19 | History gets a workbench picker that the approved mockup does not have, because of D12. It opens on **All workbenches**, so the first view shows every type the mockup shows, own AI included; picking the current workbench narrows the agent numbers and greys the own-AI type. | this spec (my default, needs the owner's yes) |
 | D13 | Before/after on a tuning marker compares the **median** cost per session of the same agent. The design's "sessions of a similar length" becomes "median", because the length match has no stable definition and the median already blunts outliers. | this spec (my default, needs the owner's yes) |
 | D14 | The parsers are not changed. Every new number comes from facts already stored, so there is no `ParserVersion` bump and no reparse. | this spec |
@@ -61,7 +61,7 @@ The Watchtower card shows:
 
 - this workbench's part: workbench tools in sessions plus the brief, hooks and Watchtower skills, with its share of this workbench's spend;
 - a line of that share over 8 weeks;
-- a separate line for Watchtower's own AI calls, labelled "all of Watchtower", with its share of all agents' spend over every analytics workbench (D12). It is never added to this workbench's total.
+- a separate line for Watchtower's own AI calls, labelled "all of Watchtower", with its share of all agents' spend over every workbench (D12). It is never added to this workbench's total.
 
 ### History screen
 
