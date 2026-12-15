@@ -38,8 +38,6 @@ type DB struct {
 	// presentCols remembers the "table:cols" sets hasColumnsCached found
 	// (a pointer, shared by copies); nil = no caching.
 	presentCols *sync.Map
-	// keyed: the handle opened its file with a key (Keyed).
-	keyed bool
 }
 
 // pragmaConnector opens each pool connection through base — the engine
@@ -52,6 +50,10 @@ type pragmaConnector struct {
 	base driver.Connector
 	// path is the database file, for CacheDaemon's size; "" in memory.
 	path string
+	// keyed is (*DB).Keyed's latch: set at a keyed open and by the first
+	// connection that opens keyed after a plaintext open, never cleared.
+	// Written from connection goroutines.
+	keyed atomic.Bool
 
 	mu    sync.Mutex
 	state connState
@@ -63,11 +65,18 @@ type connState struct {
 	busyTimeoutSet bool // false: the DSN's busy_timeout
 	busyTimeoutMS  int64
 	queryOnly      bool
-	cache          CacheBudget
+	// requestedCache is the budget SetCacheBudget (or Open) asked for, on
+	// every file handle; only a connection that opened keyed applies it.
+	requestedCache CacheBudget
 }
 
+// encryptedNowMessage is logged once per handle, when a connection of a
+// handle opened plaintext first opens keyed.
+const encryptedNowMessage = "The database is encrypted now; new connections use its key and the encrypted cache size."
+
 func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.base.Connect(ctx)
+	var opening connOpening
+	conn, err := c.base.Connect(context.WithValue(ctx, connOpeningKey{}, &opening))
 	if err != nil {
 		return nil, err
 	}
@@ -81,22 +90,26 @@ func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if st.queryOnly {
 		pragmas = append(pragmas, "PRAGMA query_only=ON")
 	}
-	if st.cache != CacheDefault {
-		pragmas = append(pragmas, cacheSizePragma(st.cache, c.path))
+	// Per connection: a plaintext connection runs no cache pragma (plaintext
+	// keeps today's sizes), whatever the handle's latch says.
+	if opening.keyed && st.requestedCache != CacheDefault {
+		pragmas = append(pragmas, cachePragma(st.requestedCache, c.path))
 	}
-	if len(pragmas) == 0 {
-		return conn, nil
-	}
-	ex, ok := conn.(driver.ExecerContext)
-	if !ok {
-		_ = conn.Close()
-		return nil, errors.New("sqlite connection cannot execute pragmas")
-	}
-	for _, p := range pragmas {
-		if _, err := ex.ExecContext(ctx, p, nil); err != nil {
+	if len(pragmas) > 0 {
+		ex, ok := conn.(driver.ExecerContext)
+		if !ok {
 			_ = conn.Close()
-			return nil, fmt.Errorf("executing %q: %w", p, err)
+			return nil, errors.New("sqlite connection cannot execute pragmas")
 		}
+		for _, p := range pragmas {
+			if _, err := ex.ExecContext(ctx, p, nil); err != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("executing %q: %w", p, err)
+			}
+		}
+	}
+	if opening.keyed && c.keyed.CompareAndSwap(false, true) {
+		slog.Info(encryptedNowMessage, "path", c.path, "budget", st.requestedCache.String())
 	}
 	return conn, nil
 }
@@ -248,8 +261,12 @@ func Open(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
-	db := openPoolWith(metricsConnector(sqliteDSN(dbPath, openDSN), key))
-	if dbPath != ":memory:" {
+	dsn := sqliteDSN(dbPath, openDSN)
+	var db *DB
+	if dbPath == ":memory:" {
+		db = openPoolWith(metricsConnector(dsn, nil))
+	} else {
+		db = openPoolWith(lockmetrics.Wrap(headerConnector(engineConnector(dsn), dbPath, key != nil), dsn))
 		db.connector.path = dbPath
 		db.SetConnMaxIdleTime(idleCloseAfter)
 	}
@@ -257,7 +274,8 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
-	// watchtower mcp and one-off commands (spec §5.5); a no-op on plaintext.
+	// watchtower mcp and one-off commands (spec §5.5); on a plaintext
+	// handle only recorded, for connections that open keyed later.
 	db.SetCacheBudget(CacheCommand)
 
 	if err := db.setupSchema(dbPath); err != nil {
@@ -314,7 +332,13 @@ func OpenSidecar(path string, migrations fs.FS, opts ...SidecarOption) (*sql.DB,
 			return nil, fmt.Errorf("opening database %s: %w", path, err)
 		}
 	}
-	d := openPoolWith(withKey(engineConnector(sqliteDSN(path, openDSN)), key))
+	engine := engineConnector(sqliteDSN(path, openDSN))
+	var base driver.Connector = engine
+	if o.keyed {
+		base = headerConnector(engine, path, key != nil)
+	}
+	d := openPoolWith(base)
+	d.connector.path = path
 	d.SetConnMaxIdleTime(idleCloseAfter)
 	if err := d.pingKeyed(key); err != nil {
 		d.Close()
@@ -445,9 +469,9 @@ func openExistingWith(ctx context.Context, dbPath string, c *sqlcipher.Connector
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
-	d := openPoolWith(lockmetrics.Wrap(withKey(c, key), dsn))
+	d := openPoolWith(lockmetrics.Wrap(headerConnector(c, dbPath, key != nil), dsn))
 	d.connector.path = dbPath
-	d.keyed = key != nil
+	d.connector.keyed.Store(key != nil)
 	d.SetConnMaxIdleTime(idleCloseAfter)
 	if err := d.PingContext(ctx); err != nil {
 		d.Close()
