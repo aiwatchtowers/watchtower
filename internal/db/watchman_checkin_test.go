@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -903,4 +905,43 @@ func TestCheckWatchmanCheckinHoldTx(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
+}
+
+// A new interval saved while a check-in runs is not lost: the retime skips
+// the slot in flight, and finishing it reads the interval inside the write
+// transaction that writes the next due time, so it waits behind the save. The
+// save is another process's (the Desktop app), so a second handle on the file.
+func TestFinishWatchmanCheckin_IntervalSavedMidFlightIsUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	other, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
+	wb, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+
+	// The save holds the write lock; the finish starts meanwhile.
+	tx, err := other.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = SetWatchmanProjectSetting(tx, wb, "checkin_every", "1h", checkinT0)
+	require.NoError(t, err)
+	replyAt := due.Add(time.Minute)
+	done := make(chan error, 1)
+	go func() { done <- d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7) }()
+	// Yield until the finish holds its connection, then a while longer for
+	// its read to be done (before the fix, it blocks on its write): no wall clock.
+	for i := 0; d.Stats().InUse < 1 && i < 1_000_000; i++ {
+		runtime.Gosched()
+	}
+	for range 10_000 {
+		runtime.Gosched()
+	}
+	require.NoError(t, tx.Commit())
+	require.NoError(t, <-done)
+	assert.Equal(t, nullTime(replyAt.Add(time.Hour)), readCheckin(t, d, goal).Due)
 }

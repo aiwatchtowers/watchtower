@@ -196,15 +196,16 @@ const watchmanCheckinCandidatesWhere = `t.project_id IS NOT NULL AND (g.reached_
 // (a lease ran out) or the due time, and the due time becomes the lease's end.
 // The compare on the due time read lets one claimer only take a slot.
 func (db *DB) ClaimWatchmanCheckins(ctx context.Context, now time.Time) ([]WatchmanCheckinClaim, error) {
-	intervals, err := watchmanCheckinIntervalsOf(ctx, db)
-	if err != nil {
-		return nil, err
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("claiming watchman check-ins: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Read inside the write transaction, which serialises with a setting save.
+	intervals, err := watchmanCheckinIntervalsOf(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	goals, err := watchmanCheckinCandidates(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -226,7 +227,7 @@ func (db *DB) ClaimWatchmanCheckins(ctx context.Context, now time.Time) ([]Watch
 }
 
 // watchmanCheckinIntervalsOf is checkin_every of every workbench with a
-// candidate goal (0 while off), read outside the claim's write transaction.
+// candidate goal (0 while off).
 func watchmanCheckinIntervalsOf(ctx context.Context, q Querier) (map[int64]time.Duration, error) {
 	wbs, err := watchmanCheckinWorkbenches(ctx, q)
 	if err != nil {
@@ -389,12 +390,36 @@ func (db *DB) endWatchmanCheckin(ctx context.Context, query string, c WatchmanCh
 	return nil
 }
 
+// endWatchmanCheckinDue is endWatchmanCheckin for a write that sets the next
+// due time: the interval is read in the same write transaction as the write,
+// so a setting saved while the slot ran (its retime skips the slot) is not
+// missed. args gets the due time and returns the query's leading arguments.
+func (db *DB) endWatchmanCheckinDue(ctx context.Context, query string, c WatchmanCheckinClaim, from time.Time, args func(due string) []any) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("ending the check-in of goal %d: %w", c.TargetID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	due, err := watchmanCheckinNextDue(tx, c, from)
+	if err != nil {
+		return err
+	}
+	a := append(args(due), c.TargetID, wmTime(c.Slot), wmTime(c.Lease))
+	if _, err := tx.ExecContext(ctx, query, a...); err != nil {
+		return fmt.Errorf("ending the check-in of goal %d: %w", c.TargetID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("ending the check-in of goal %d: %w", c.TargetID, err)
+	}
+	return nil
+}
+
 // watchmanCheckinNextDue is from + the project's interval at this moment;
 // while checkin_every is off, from + the claim's interval, so the setting
 // switched back on fires a due time already past on the next pass, and
 // when the claim's workbench is gone (merged away while the slot ran).
-func (db *DB) watchmanCheckinNextDue(c WatchmanCheckinClaim, from time.Time) (string, error) {
-	interval, err := watchmanCheckinIntervalOf(db, c.WorkbenchID)
+func watchmanCheckinNextDue(q Querier, c WatchmanCheckinClaim, from time.Time) (string, error) {
+	interval, err := watchmanCheckinIntervalOf(q, c.WorkbenchID)
 	if err != nil && !errors.Is(err, ErrWorkbenchNotFound) {
 		return "", err
 	}
@@ -411,13 +436,9 @@ func (db *DB) watchmanCheckinNextDue(c WatchmanCheckinClaim, from time.Time) (st
 // digest, so a change made while the model wrote is in the next report. A
 // claim that lost its slot changes nothing.
 func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt, digestAt time.Time, replyID int64) error {
-	due, err := db.watchmanCheckinNextDue(c, replyAt)
-	if err != nil {
-		return err
-	}
-	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_at = ?, checkin_due_at = ?, checkin_slot = NULL,
+	return db.endWatchmanCheckinDue(ctx, `UPDATE watchman_goals SET checkin_at = ?, checkin_due_at = ?, checkin_slot = NULL,
 		checkin_failures = 0, checkin_reply_id = ? WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`,
-		c, wmTime(digestAt), due, replyID)
+		c, replyAt, func(due string) []any { return []any{wmTime(digestAt), due, replyID} })
 }
 
 // DropWatchmanCheckin ends claim c without a report: the goal was reached or
@@ -433,12 +454,8 @@ func (db *DB) DropWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim) e
 // sit off the chat's leaf). The next check-in is due an interval after now
 // (see watchmanCheckinNextDue). A claim that lost its slot changes nothing.
 func (db *DB) SkipWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, now time.Time) error {
-	due, err := db.watchmanCheckinNextDue(c, now)
-	if err != nil {
-		return err
-	}
-	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_due_at = ?, checkin_slot = NULL, checkin_failures = 0
-		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, due)
+	return db.endWatchmanCheckinDue(ctx, `UPDATE watchman_goals SET checkin_due_at = ?, checkin_slot = NULL, checkin_failures = 0
+		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, now, func(due string) []any { return []any{due} })
 }
 
 // CheckWatchmanCheckinHoldTx reports, inside a write transaction, whether
@@ -493,15 +510,15 @@ func (db *DB) DeferWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, 
 // (see watchmanCheckinNextDue), the count back at 0. A claim that lost its
 // slot changes nothing.
 func (db *DB) FailWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, now time.Time) (skipped bool, err error) {
-	due, err := db.watchmanCheckinNextDue(c, now)
-	if err != nil {
-		return false, err
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("failing the check-in of goal %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	due, err := watchmanCheckinNextDue(tx, c, now)
+	if err != nil {
+		return false, err
+	}
 	var failures int
 	err = tx.QueryRowContext(ctx, `UPDATE watchman_goals SET checkin_failures = checkin_failures + 1
 		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ? RETURNING checkin_failures`,

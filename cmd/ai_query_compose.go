@@ -408,7 +408,7 @@ func checkQueryCheckin(cmd *cobra.Command) error {
 	case aiFlagTurnOrigin != orchestrator.OriginWatchman:
 		return errors.New("--checkin needs --turn-origin watchman")
 	case cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at"):
-		return errors.New("--checkin takes no --turn-grants or --turn-sent-at: the daemon's turn has the Mac's grants")
+		return errors.New("--checkin takes no --turn-grants or --turn-sent-at: the check-in turn is limited to the three proposal tools, always filed as cards")
 	case cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate") || cmd.Flags().Changed("expect-reply") ||
 		len(aiFlagAttachments) > 0:
 		return errors.New("--checkin is a turn of its own: --edit, --regenerate, --expect-reply and --attachment are refused")
