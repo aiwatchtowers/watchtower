@@ -366,12 +366,31 @@ func TestQueryCompose_RegenerateOfAQuotaStoppedReplyIsRefused(t *testing.T) {
 			assert.NotContains(t, eventTypes(evs), chat.EventStarted)
 			ev, ok := firstOf(evs, chat.EventError)
 			require.True(t, ok, "%+v", evs)
-			assert.Equal(t, quotaStoppedMessage, ev.Message)
+			assert.Contains(t, ev.Message, "cannot be regenerated")
 			assert.False(t, ev.Retryable, "a quota-stopped turn is never replayed")
 			assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "refused at the compose: the provider never ran")
 			assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
 		})
 	}
+}
+
+// TestQueryCompose_GoalRetryOfAQuotaStoppedReplyIsRefused: a goal chat
+// Retry whose newest reply the provider's quota stopped is refused at the
+// compose like the regenerate above, worded for a Retry: not retryable, the
+// provider never runs, nothing is written.
+func TestQueryCompose_GoalRetryOfAQuotaStoppedReplyIsRefused(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	branchedGoalChat(t, e)
+	_, err := e.d.Exec(`UPDATE chat_messages SET status = 'error', error_code = 'quota_exhausted' WHERE id = 55`)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "new question", nil, ""), e.goalArgs("t1", "--expect-reply", "55")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Contains(t, ev.Message, "cannot be retried")
+	assert.False(t, ev.Retryable, "a quota-stopped turn is never replayed")
+	assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "refused at the compose: the provider never ran")
+	assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
 }
 
 // TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound: the chat is deleted

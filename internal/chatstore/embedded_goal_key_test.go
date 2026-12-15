@@ -173,3 +173,39 @@ func TestGoalRerun_FailedKeyWritesNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestGoalRetry_OfAQuotaStoppedReplyIsRefused: a goal chat Retry whose newest
+// reply the provider's quota stopped (error or partial) is ErrQuotaStopped at
+// the compose read (RetryOwner) and at the start, and writes nothing, as a
+// regenerate of it is; a Retry of another error still starts.
+func TestGoalRetry_OfAQuotaStoppedReplyIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for _, status := range []string{"error", "partial"} {
+		t.Run(status, func(t *testing.T) {
+			d, s, _ := newStore(t)
+			conv, _ := goalChatWithFile(t, d)
+			one := keyedGoalTurn(t, s, conv, "first", "t1", goalMacAccess)
+			_, err := d.Exec(`UPDATE chat_messages SET status = ?, error_code = 'quota_exhausted' WHERE id = ?`, status, one.MessageID)
+			require.NoError(t, err)
+
+			_, err = RetryOwner(ctx, d, conv, one.MessageID)
+			require.ErrorIs(t, err, ErrQuotaStopped)
+			before := convRows(t, d, conv)
+			for _, reply := range []int64{one.MessageID, 0} {
+				_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, reply, nil)
+				require.ErrorIs(t, err, ErrQuotaStopped, "reply %d", reply)
+			}
+			_, err = s.BeginEmbedded(ctx, conv, nil, "t2", "claude")
+			require.ErrorIs(t, err, ErrQuotaStopped, "the unkeyed start too")
+			assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
+			_, found := goalTurnKey(t, d, conv, "t2")
+			assert.False(t, found, "no key")
+
+			_, err = d.Exec(`UPDATE chat_messages SET error_code = 'provider_error' WHERE id = ?`, one.MessageID)
+			require.NoError(t, err)
+			et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, one.MessageID, nil)
+			require.NoError(t, err, "another error is retried")
+			require.NoError(t, et.Finalize("complete", nil))
+		})
+	}
+}

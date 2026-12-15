@@ -491,7 +491,7 @@ func composeNotFound(err error) error {
 		// Not retryable: the provider's quota stopped the reply; that turn
 		// is never replayed (provider-fallback.md).
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
-			Message: quotaStoppedMessage}}
+			Message: quotaStoppedMessage()}}
 	}
 	if errors.Is(err, chatstore.ErrBranchMoved) {
 		// A select or a clear moved the chat off the branch this turn's
@@ -528,9 +528,14 @@ const nothingToResendMessage = "This message has no text and no files left to se
 // and no new files.
 const editEmptyMessage = "An edit needs text or a file to send."
 
-// quotaStoppedMessage answers a regenerate of a reply the provider's quota
-// stopped (chatstore.ErrQuotaStopped).
-const quotaStoppedMessage = "This reply stopped at the provider's usage limit, so it cannot be regenerated. Send a new message instead."
+// quotaStoppedMessage answers a regenerate, or a Watchman goal chat's Retry,
+// of a reply the provider's quota stopped (chatstore.ErrQuotaStopped).
+func quotaStoppedMessage() string {
+	if aiFlagRegenerate == 0 {
+		return "This reply stopped at the provider's usage limit, so it cannot be retried. Send a new message instead."
+	}
+	return "This reply stopped at the provider's usage limit, so it cannot be regenerated. Send a new message instead."
+}
 
 // branchMovedMessage is branch_moved's sentence.
 const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."

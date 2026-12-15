@@ -508,16 +508,24 @@ func retryWithoutTextTx(tx *sql.Tx, owner int64, files int) error {
 // with no reply falls back to its newest owner message. A newest reply with
 // no owner row above it on its path (none after a normal send; a migrated
 // chat that starts with a reply) answers 0: the Retry's reply then hangs
-// under the leaf and resends no files.
+// under the leaf and resends no files. A newest reply the provider's quota
+// stopped (quota_exhausted) is never replayed: ErrQuotaStopped, before the
+// start writes a row (a regenerate's rule, formTargetTx; the main chat's,
+// prepareRegenerateTx).
 func goalRetryOwnerTx(ctx context.Context, tx *sql.Tx, conv int64) (int64, error) {
 	var reply int64
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(m.id), 0) FROM chat_messages m
-		WHERE m.conversation_id = ? AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL, conv).Scan(&reply)
-	if err != nil {
+	var code string
+	err := tx.QueryRowContext(ctx, `SELECT m.id, COALESCE(m.error_code, '') FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL+`
+		ORDER BY m.id DESC LIMIT 1`, conv).Scan(&reply, &code)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the newest reply: %w", err)
 	}
 	if reply == 0 {
 		return newestOwnerTx(tx, conv)
+	}
+	if code == codeQuotaExhausted {
+		return 0, ErrQuotaStopped
 	}
 	rows, err := pathRowsTx(ctx, tx, conv, reply, reply)
 	if err != nil {
