@@ -1,0 +1,654 @@
+package dbencrypt
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"watchtower/internal/db"
+	"watchtower/internal/dbfile"
+	"watchtower/internal/dbkey"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/sqlcipher"
+)
+
+// RestoreResult is the outcome of RestorePlaintext, printed by
+// `db encrypt --restore-plaintext --json`.
+type RestoreResult struct {
+	// Restored: the restore finished in this call (the marker reads
+	// "restored").
+	Restored bool `json:"restored"`
+	// Files are the databases whose encrypted file this call set aside,
+	// their unencrypted copy back under their name.
+	Files []string `json:"files"`
+	// SetAside are the names this call gave the files it set aside, in
+	// order.
+	SetAside []string `json:"set_aside"`
+}
+
+// The restore's refusals (spec §6.3.1); ErrBusy and ErrInUse are the run's.
+var (
+	// ErrNotNeeded: no file is encrypted beside its plaintext original.
+	ErrNotNeeded = errors.New("there is no unencrypted copy to restore")
+	// ErrCopyDamaged: the plaintext original fails quick_check.
+	ErrCopyDamaged = errors.New("the unencrypted copy is damaged")
+	// ErrKeyWorks: the key opens the encrypted file; the run finishes the
+	// encryption instead.
+	ErrKeyWorks = errors.New("the database opens with its key")
+	// ErrKeyUnavailable: the key fails to load for a reason that may pass
+	// (a locked Keychain, an OSStatus); nothing is proven gone.
+	ErrKeyUnavailable = errors.New("the database key can't be read right now")
+)
+
+// restoreNow stamps the set-aside names; a test seam.
+var restoreNow = time.Now
+
+// Restore stages, for hook (crash points of the restore).
+const (
+	// stageRestoreMarked: the "restoring" marker is written, before any
+	// file moves.
+	stageRestoreMarked stage = "restore_marked"
+	// stageRestoreWALAside: the encrypted file's -wal/-shm are set aside,
+	// before the swap back.
+	stageRestoreWALAside stage = "restore_wal_aside"
+	// stageRestoreSwapped: the plaintext has its name back.
+	stageRestoreSwapped stage = "restore_swapped"
+	// stageRestoreSetAside: the encrypted file is set aside.
+	stageRestoreSetAside stage = "restore_set_aside"
+	// stageRestoreKeysAside: the key files are set aside, before the marker
+	// reads "restored".
+	stageRestoreKeysAside stage = "restore_keys_aside"
+)
+
+func init() {
+	resumeRestore = resumeRestoreForRun
+}
+
+// RestorePlaintext is `db encrypt --restore-plaintext` (spec §6.3.1): under
+// dbencrypt.lock it finishes an unfinished restore (a "restoring" marker), or
+// else, in the swapped state (a file encrypted beside its plaintext original
+// at the temp) and only on positive proof that the key is gone for good,
+// swaps each such file back and sets the encrypted one aside as
+// <name>.unreadable-<stamp>, never deleting it. The refusals change nothing:
+// ErrBusy, ErrNotNeeded, ErrKeyWorks, ErrKeyUnavailable, ErrInUse,
+// ErrCopyDamaged. The daemon and agent refusals are the command's.
+func RestorePlaintext(ctx context.Context, dir string, opts Options) (RestoreResult, error) {
+	res := RestoreResult{Files: []string{}, SetAside: []string{}}
+	if opts.Store == nil {
+		return res, errors.New("dbencrypt: no key store")
+	}
+	if opts.Version == "" {
+		return res, errors.New("dbencrypt: no version for the restore marker")
+	}
+	unlock, ok, err := fsutil.TryLockFile(filepath.Join(dir, LockFile))
+	if err != nil {
+		return res, fmt.Errorf("dbencrypt: lock: %w", err)
+	}
+	if !ok {
+		return res, ErrBusy
+	}
+	defer unlock()
+	rs := &restorer{ctx: ctx, dir: dir, opts: opts, res: &res}
+	return res, rs.run()
+}
+
+// resumeRestoreForRun is Run's resume (installed into resumeRestore): Run
+// holds dbencrypt.lock and met a "restoring" marker, so the restore is
+// finished before anything else. Finished, the run reports skipped
+// "restored". ErrKeyWorks means the restore was given up (the marker is
+// gone, the key opens the file): Run goes on the normal way.
+func resumeRestoreForRun(ctx context.Context, dir string, opts Options) (Result, error) {
+	if opts.Version == "" {
+		return Result{}, errors.New("dbencrypt: no version for the restore marker")
+	}
+	res := RestoreResult{Files: []string{}, SetAside: []string{}}
+	rs := &restorer{ctx: ctx, dir: dir, opts: opts, res: &res}
+	if err := rs.run(); err != nil {
+		return Result{}, err
+	}
+	return Result{Skipped: "restored"}, nil
+}
+
+// restorer is one restore, under dbencrypt.lock.
+type restorer struct {
+	ctx   context.Context
+	dir   string
+	opts  Options
+	res   *RestoreResult
+	stamp string
+}
+
+func (rs *restorer) path(name string) string { return filepath.Join(rs.dir, name) }
+
+func (rs *restorer) run() error {
+	marker, err := ReadRestore(rs.dir)
+	if err != nil {
+		// A torn marker is never read as none: the encrypted file it was
+		// keeping could be deleted as a leftover.
+		return err
+	}
+	states, err := Inspect(rs.dir)
+	if err != nil {
+		return err
+	}
+	if marker != nil && marker.State == RestoreRestoring {
+		rs.stamp = marker.Stamp
+		return rs.resume(states)
+	}
+	swapped := swappedFiles(states)
+	if len(swapped) == 0 {
+		return ErrNotNeeded
+	}
+	rs.stamp = restoreNow().UTC().Format(dbkey.SetAsideStampLayout)
+	return rs.restore(swapped, false)
+}
+
+// swappedFiles are the files encrypted beside their plaintext original.
+func swappedFiles(states []FileState) []string {
+	var out []string
+	for _, s := range states {
+		if s.Main == dbfile.Encrypted && s.Temp == dbfile.Plaintext {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+// resume finishes a restore a "restoring" marker says is under way, from
+// the files (spec §6.3.1's last paragraph). A file whose swap back is done
+// (plaintext, the encrypted file at the temp) has its encrypted file set
+// aside first. A file whose swap is not done gets back the -wal/-shm the
+// restore set aside before its swap, so it is whole again, and runs steps
+// 2–3 again before its swap. A database with no temp beside it, encrypted
+// or plaintext, is left alone: only the marker is finished (an encrypted
+// Stage 2 watchtower.db beside a restored agentlog.db is never touched).
+func (rs *restorer) resume(states []FileState) error {
+	var pending []string
+	for _, s := range states {
+		switch {
+		case !s.TempExists:
+		case s.Main == dbfile.Plaintext && s.Temp == dbfile.Encrypted:
+			if err := rs.setAside(s.Name); err != nil {
+				return err
+			}
+		case s.Main == dbfile.Encrypted && s.Temp == dbfile.Plaintext:
+			if err := rs.companionsBack(s.Name); err != nil {
+				return err
+			}
+			pending = append(pending, s.Name)
+		default:
+			// Not a state a restore leaves: stop with nothing touched.
+			return fmt.Errorf("dbencrypt: restore: %s is %v beside a %v %s%s; not a state a restore leaves",
+				s.Name, s.Main, s.Temp, s.Name, SuffixEncrypting)
+		}
+	}
+	return rs.restore(pending, true)
+}
+
+// restore runs spec §6.3.1 steps 2–8 for the swapped files (none: only the
+// key files and the marker). marked: the "restoring" marker is already
+// written (a resume). Steps 2–3 for every file come first and any refusal
+// there changes nothing; under a marker, ErrKeyWorks also removes the
+// marker, as the restore is given up and the run's own §6.3 rows finish the
+// encryption.
+func (rs *restorer) restore(swapped []string, marked bool) error {
+	locks := map[string]func(){}
+	release := func() {
+		for name, unlock := range locks {
+			unlock()
+			delete(locks, name)
+		}
+	}
+	defer release()
+	for _, name := range swapped {
+		unlock, err := rs.prepare(name)
+		if err != nil {
+			if marked && errors.Is(err, ErrKeyWorks) {
+				return errors.Join(err, rs.dropMarker())
+			}
+			return err
+		}
+		locks[name] = unlock
+	}
+	for _, name := range swapped {
+		if err := rs.quickCheck(name); err != nil {
+			return err
+		}
+	}
+	if err := rs.namesFree(swapped); err != nil {
+		return err
+	}
+	if !marked {
+		if err := rs.writeMarker(RestoreRestoring); err != nil {
+			return err
+		}
+		if err := runHook(stageRestoreMarked, ""); err != nil {
+			return err
+		}
+	}
+	for _, name := range swapped {
+		if err := rs.swapBack(name, locks[name]); err != nil {
+			return err
+		}
+		delete(locks, name)
+		if err := rs.setAside(name); err != nil {
+			return err
+		}
+	}
+	return rs.finish()
+}
+
+// prepare is spec §6.3.1 step 2 for one swapped file: the key proof, then
+// the -shm lock, returned to be held until the file's swap back is done.
+// The proof's connection is immutable (it never opens the -shm) and closed
+// before the lock is taken: POSIX locks are per process, and closing any
+// descriptor on the -shm would drop it.
+func (rs *restorer) prepare(name string) (func(), error) {
+	if err := proveKeyGone(rs.dir, rs.opts.Store, name); err != nil {
+		return nil, err
+	}
+	return lockSHMDeadMan(rs.path(name))
+}
+
+// restoreKey classifies a key's load and verify for the restore.
+type restoreKey int
+
+const (
+	// keyWorks: the key loaded and opened the file.
+	keyWorks restoreKey = iota
+	// permanent: the key is gone for good; the restore may run.
+	permanent
+	// transient: the key may load a moment later; the restore is refused.
+	transient
+)
+
+// classifyRestoreKey is spec §6.3.1 step 2's rule on the error of loading
+// the key and verifying it on the file: nil is keyWorks; ErrKeyMissing,
+// db.ErrWrongKey (and no key file at all, which LoadPending reports as
+// ErrKeyMissing) are permanent; every other error is transient, unknown ones
+// and a damaged dbkey.json included. The transient sentinels are checked
+// first, so one wrapped together with ErrKeyMissing is never read as key
+// loss.
+func classifyRestoreKey(err error) restoreKey {
+	var status *dbkey.OSStatusError
+	switch {
+	case err == nil:
+		return keyWorks
+	case errors.Is(err, dbkey.ErrLocked), errors.Is(err, dbkey.ErrKeychain), errors.As(err, &status),
+		errors.Is(err, dbkey.ErrNoEntitlement), errors.Is(err, dbkey.ErrCreateBusy):
+		return transient
+	case errors.Is(err, dbkey.ErrKeyMissing), errors.Is(err, db.ErrWrongKey):
+		return permanent
+	}
+	return transient
+}
+
+// proveKeyGone loads the key that names the file (dbkey.json's, else the
+// pending key; nothing promoted, no lock) and verifies it on the file
+// (verifyKeyImmutable). Only a permanent failure is nil; a key that opens
+// the file is ErrKeyWorks; any other failure is ErrKeyUnavailable wrapping
+// it.
+func proveKeyGone(dir string, store *dbkey.Store, name string) error {
+	key, err := store.LoadPending(dir)
+	if err == nil {
+		err = verifyKeyImmutable(filepath.Join(dir, name), key)
+		clear(key)
+	}
+	switch classifyRestoreKey(err) {
+	case keyWorks:
+		return fmt.Errorf("%w: %s", ErrKeyWorks, name)
+	case transient:
+		return fmt.Errorf("%w: %w", ErrKeyUnavailable, err)
+	case permanent:
+	}
+	return nil
+}
+
+// verifyKeyImmutable is db.VerifyKey on a read-only, immutable private
+// connection: it reads sqlite_master with key and maps SQLITE_NOTADB to
+// db.ErrWrongKey. Unlike db.VerifyKey it creates no -wal/-shm beside a WAL
+// file and takes no lock, so the proof changes nothing (a refusal leaves
+// the files as they were, and CheckDir writes nothing), and it never opens
+// the -shm whose lock the restore holds.
+func verifyKeyImmutable(path string, key []byte) (err error) {
+	d := openPrivate(path, "mode=ro&_query_only=1&immutable=1", key)
+	defer func() {
+		if cerr := d.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("dbencrypt: close %s: %w", filepath.Base(path), cerr)
+		}
+	}()
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
+		var se sqlcipher.Error
+		if errors.As(err, &se) && se.Code == sqlcipher.ErrNotADB {
+			return fmt.Errorf("verifying the key of %s: %w (%w)", filepath.Base(path), db.ErrWrongKey, err)
+		}
+		return fmt.Errorf("verifying the key of %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+// RestoreOffered is spec §6.3.1 step 2's proof without the lock: true when
+// some file is encrypted beside its plaintext original and, for every such
+// file, the key fails permanently. It takes no lock and writes nothing
+// (LoadPending, verifyKeyImmutable); CheckDir reports it as
+// restore_offered, and the command proves it again under the lock.
+func RestoreOffered(dir string, store *dbkey.Store) (bool, error) {
+	if store == nil {
+		return false, errors.New("dbencrypt: no key store")
+	}
+	states, err := Inspect(dir)
+	if err != nil {
+		return false, err
+	}
+	// A key that works or may load later is no offer, not a failure of the
+	// check: every refusal of the proof reads as false.
+	swapped := swappedFiles(states)
+	offered := len(swapped) > 0
+	for _, name := range swapped {
+		offered = offered && proveKeyGone(dir, store, name) == nil
+	}
+	return offered, nil
+}
+
+// shmDeadManByte is the dead-man switch byte of SQLite's unix VFS in a
+// -shm file (UNIX_SHM_DMS: (22+8)*4 + 8): every connection holds a shared
+// lock on it while it has the WAL index open.
+const shmDeadManByte = 128
+
+// lockSHMDeadMan takes a non-blocking exclusive fcntl lock on the dead-man
+// byte of path's -shm, proving no connection has the database open; held
+// elsewhere it is ErrInUse. With no -shm there is no connection and nothing
+// to lock. The lock is POSIX: it does not see this process's own SQLite
+// connections, and closing any descriptor this process holds on the -shm
+// drops it, so no SQLite handle on the file may be open in this process
+// until unlock.
+func lockSHMDeadMan(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path+"-shm", os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dbencrypt: open %s-shm: %w", filepath.Base(path), err)
+	}
+	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart, Start: shmDeadManByte, Len: 1}
+	for {
+		err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EACCES) {
+			return nil, fmt.Errorf("%w: %s", ErrInUse, filepath.Base(path))
+		}
+		return nil, fmt.Errorf("dbencrypt: lock %s-shm: %w", filepath.Base(path), err)
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// quickCheck is spec §6.3.1 step 3: PRAGMA quick_check on the plaintext at
+// name's temp, on a read-only connection with no key. Anything but a single
+// "ok", or a corrupt or not-a-database error, is ErrCopyDamaged.
+func (rs *restorer) quickCheck(name string) (err error) {
+	tmp := rs.path(name) + SuffixEncrypting
+	d := openPrivate(tmp, "mode=ro", nil)
+	defer func() {
+		if cerr := d.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("dbencrypt: close %s: %w", filepath.Base(tmp), cerr)
+		}
+	}()
+	rows, err := d.QueryContext(rs.ctx, `PRAGMA quick_check`)
+	if err != nil {
+		return damaged(name, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var lines []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return damaged(name, err)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		return damaged(name, err)
+	}
+	if len(lines) != 1 || lines[0] != "ok" {
+		return fmt.Errorf("%w: %s%s: %q", ErrCopyDamaged, name, SuffixEncrypting, lines)
+	}
+	return nil
+}
+
+// damaged marks a corrupt or not-a-database error as ErrCopyDamaged; any
+// other error (busy, I/O) is returned as it is.
+func damaged(name string, err error) error {
+	var se sqlcipher.Error
+	if errors.As(err, &se) && (se.Code == sqlcipher.ErrCorrupt || se.Code == sqlcipher.ErrNotADB) {
+		return fmt.Errorf("%w: %s%s: %w", ErrCopyDamaged, name, SuffixEncrypting, err)
+	}
+	return fmt.Errorf("dbencrypt: quick_check %s%s: %w", name, SuffixEncrypting, err)
+}
+
+// keysGoAside reports whether the key files are set aside once the swapped
+// files are restored: when no other database is left encrypted.
+func (rs *restorer) keysGoAside(swapped []string) (bool, error) {
+	for _, name := range Files {
+		if slices.Contains(swapped, name) {
+			continue
+		}
+		state, err := dbfile.Classify(rs.path(name))
+		if err != nil {
+			return false, err
+		}
+		if state == dbfile.Encrypted {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// namesFree checks, before anything moves, that no set-aside name the
+// restore will use for a file present now is taken: a taken one stops the
+// restore with nothing renamed, and a later run (a later stamp) finishes it.
+func (rs *restorer) namesFree(swapped []string) error {
+	var names []string
+	for _, name := range swapped {
+		names = append(names, name, name+"-wal", name+"-shm")
+	}
+	aside, err := rs.keysGoAside(swapped)
+	if err != nil {
+		return err
+	}
+	if aside {
+		names = append(names, dbkey.SidecarFile, dbkey.PendingFile)
+	}
+	for _, name := range names {
+		if ok, err := exists(rs.path(name)); err != nil {
+			return err
+		} else if !ok {
+			continue
+		}
+		if err := rs.free(dbkey.SetAsideName(name, rs.stamp)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// free fails when name exists in the workspace.
+func (rs *restorer) free(name string) error {
+	ok, err := exists(rs.path(name))
+	if err != nil {
+		return err
+	}
+	if ok {
+		return fmt.Errorf("dbencrypt: restore: %s already exists", name)
+	}
+	return nil
+}
+
+// moveAside renames the workspace file from as to, never over an
+// existing name. A missing from is (false, nil).
+func (rs *restorer) moveAside(from, to string) (bool, error) {
+	if ok, err := exists(rs.path(from)); err != nil || !ok {
+		return false, err
+	}
+	if err := rs.free(to); err != nil {
+		return false, err
+	}
+	if err := os.Rename(rs.path(from), rs.path(to)); err != nil {
+		return false, fmt.Errorf("dbencrypt: restore: %w", err)
+	}
+	return true, nil
+}
+
+// swapBack is spec §6.3.1 step 5 for one file, under its -shm lock: the
+// encrypted file's -wal and -shm are set aside first under the paired names
+// (<name>.unreadable-<stamp>-wal/-shm), so they never sit beside the
+// plaintext under the database's name, where SQLite would read the
+// encrypted WAL into it; then the names are swapped back, the directory
+// fsynced and the lock released.
+func (rs *restorer) swapBack(name string, unlock func()) error {
+	defer unlock()
+	for _, c := range []string{"-wal", "-shm"} {
+		to := dbkey.SetAsideName(name+c, rs.stamp)
+		moved, err := rs.moveAside(name+c, to)
+		if err != nil {
+			return err
+		}
+		if moved {
+			rs.res.SetAside = append(rs.res.SetAside, to)
+		}
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+	}
+	if err := runHook(stageRestoreWALAside, name); err != nil {
+		return err
+	}
+	if err := swapFiles(rs.path(name), rs.path(name)+SuffixEncrypting); err != nil {
+		return fmt.Errorf("dbencrypt: restore: swap %s back: %w", name, err)
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+	}
+	unlock()
+	return runHook(stageRestoreSwapped, name)
+}
+
+// companionsBack undoes the set-aside of a file's -wal/-shm when a crash
+// came before its swap back, so the encrypted file is whole again before
+// the proof runs anew. Both a live and a set-aside one is an error: neither
+// is overwritten.
+func (rs *restorer) companionsBack(name string) error {
+	for _, c := range []string{"-wal", "-shm"} {
+		aside := dbkey.SetAsideName(name+c, rs.stamp)
+		ok, err := exists(rs.path(aside))
+		if err != nil || !ok {
+			return err
+		}
+		if err := rs.free(name + c); err != nil {
+			return fmt.Errorf("%w beside %s", err, aside)
+		}
+		if err := os.Rename(rs.path(aside), rs.path(name+c)); err != nil {
+			return fmt.Errorf("dbencrypt: restore: %w", err)
+		}
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+	}
+	return nil
+}
+
+// setAside is spec §6.3.1 step 6: the encrypted file, now at name's temp,
+// becomes <name>.unreadable-<stamp> (its -wal/-shm were set aside before
+// the swap); never deleted.
+func (rs *restorer) setAside(name string) error {
+	to := dbkey.SetAsideName(name, rs.stamp)
+	moved, err := rs.moveAside(name+SuffixEncrypting, to)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return fmt.Errorf("dbencrypt: restore: %s%s is gone", name, SuffixEncrypting)
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+	}
+	rs.res.Files = append(rs.res.Files, name)
+	rs.res.SetAside = append(rs.res.SetAside, to)
+	return runHook(stageRestoreSetAside, name)
+}
+
+// finish is spec §6.3.1 steps 7–8: with no encrypted database left, the key
+// files are set aside (the Keychain item stays); then the marker reads
+// "restored" under this version.
+func (rs *restorer) finish() error {
+	aside, err := rs.keysGoAside(nil)
+	if err != nil {
+		return err
+	}
+	if aside {
+		for _, name := range []string{dbkey.SidecarFile, dbkey.PendingFile} {
+			to := dbkey.SetAsideName(name, rs.stamp)
+			moved, err := rs.moveAside(name, to)
+			if err != nil {
+				return err
+			}
+			if moved {
+				rs.res.SetAside = append(rs.res.SetAside, to)
+			}
+		}
+		if err := fsutil.SyncDir(rs.dir); err != nil {
+			return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+		}
+		if err := runHook(stageRestoreKeysAside, ""); err != nil {
+			return err
+		}
+	}
+	if err := rs.writeMarker(RestoreRestored); err != nil {
+		return err
+	}
+	rs.res.Restored = true
+	return nil
+}
+
+// writeMarker writes the marker in state through a temp file, fsync and
+// rename, then fsyncs the directory. Version and stamp are always set:
+// ReadRestore reads a marker without them as torn.
+func (rs *restorer) writeMarker(state string) error {
+	data, err := json.Marshal(Restore{State: state, Version: rs.opts.Version, Stamp: rs.stamp})
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(rs.path(RestoreMarker), data, 0o600); err != nil {
+		return fmt.Errorf("dbencrypt: restore marker: %w", err)
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore marker: sync directory: %w", err)
+	}
+	return nil
+}
+
+// dropMarker removes a "restoring" marker when the restore is given up
+// before any swap back of the files still to do.
+func (rs *restorer) dropMarker() error {
+	if err := os.Remove(rs.path(RestoreMarker)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("dbencrypt: restore marker: %w", err)
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore marker: sync directory: %w", err)
+	}
+	return nil
+}

@@ -216,7 +216,7 @@ func TestCheck_JSONKeys(t *testing.T) {
 	}
 	slices.Sort(keys)
 	want := []string{"db_bytes", "disk_ok", "due", "failures", "files", "free_disk_bytes",
-		"needs_disk_bytes", "reason", "skipped", "swapped", "wal_bytes"}
+		"needs_disk_bytes", "reason", "restore_offered", "skipped", "swapped", "wal_bytes"}
 	if !slices.Equal(keys, want) {
 		t.Errorf("keys %v, want %v", keys, want)
 	}

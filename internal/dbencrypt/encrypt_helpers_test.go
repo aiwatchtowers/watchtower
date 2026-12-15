@@ -524,6 +524,9 @@ func (h *helper) wait(t *testing.T, d time.Duration) error {
 // prints ready, waits for a line on stdin and then INSERTs, printing the
 // error to stderr and exiting 1 when the INSERT fails.
 func runHelper(mode, path string) int {
+	if run, ok := restoreHelpers[mode]; ok {
+		return run(path)
+	}
 	d, err := db.OpenExistingRW(path, 30*time.Second)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

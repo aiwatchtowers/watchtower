@@ -1,0 +1,801 @@
+package dbencrypt
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"watchtower/internal/db"
+	"watchtower/internal/dbfile"
+	"watchtower/internal/dbkey"
+	"watchtower/internal/fsutil"
+)
+
+const (
+	// helperKeyEnv carries the hex key of the keyed-holder helper.
+	helperKeyEnv = "DBENCRYPT_TEST_HELPER_KEY"
+	// restoreStamp is the set-aside stamp of setRestoreNow's default time.
+	restoreStamp = "20261215T101500Z"
+)
+
+var restoreTime = time.Date(2026, 12, 15, 10, 15, 0, 0, time.UTC)
+
+// restoreHelpers are the restore tests' child modes (runHelper dispatches
+// to them).
+var restoreHelpers = map[string]func(path string) int{
+	// keyed-holder opens the encrypted file with the key in helperKeyEnv,
+	// writes a row (frames in its -wal), prints ready and, when stdin
+	// closes, exits without closing the database: the frames stay in the
+	// -wal, as a killed process leaves them.
+	"keyed-holder": func(path string) int {
+		key, err := hex.DecodeString(os.Getenv(helperKeyEnv))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		d := openPrivate(path, "mode=rw", key)
+		if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('held', 'frame')`); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Println("ready")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		os.Exit(0)
+		return 0
+	},
+	// shm-probe tries the restore's lock on path (a -shm file) and prints
+	// held or free.
+	"shm-probe": func(path string) int {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		defer f.Close()
+		lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart, Start: shmDeadManByte, Len: 1}
+		switch err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk); {
+		case err == nil:
+			fmt.Println("free")
+		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EACCES):
+			fmt.Println("held")
+		default:
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		return 0
+	},
+}
+
+// setRestoreNow fixes the restore's stamp time.
+func setRestoreNow(t *testing.T, at time.Time) {
+	t.Helper()
+	prev := restoreNow
+	restoreNow = func() time.Time { return at }
+	t.Cleanup(func() { restoreNow = prev })
+}
+
+func (w *ws) restore() (RestoreResult, error) {
+	w.t.Helper()
+	return RestorePlaintext(context.Background(), w.dir, w.opts())
+}
+
+// swappedForRestore is a workspace where a run crashed right after the swap
+// of watchtower.db (afterSwapHook): the encrypted file under the name, the
+// plaintext original at watchtower.db.encrypting, the minted key still
+// pending. The process is a new one (no cached key) on the same Keychain.
+func swappedForRestore(t *testing.T) *ws {
+	t.Helper()
+	setRestoreNow(t, restoreTime)
+	w := plainWorkspace(t)
+	w.crashAt(stageSwapped, Files[0])
+	w.restart()
+	w.assertState(Files[0], dbfile.Encrypted)
+	w.assertState(Files[0]+SuffixEncrypting, dbfile.Plaintext)
+	return w
+}
+
+// lostKeyWorkspace is swappedForRestore on a wiped Keychain: the key is gone
+// for good (ErrKeyMissing).
+func lostKeyWorkspace(t *testing.T) *ws {
+	t.Helper()
+	w := swappedForRestore(t)
+	w.kc.Wipe()
+	w.restart()
+	return w
+}
+
+func (w *ws) hash(name string) string {
+	w.t.Helper()
+	data, err := os.ReadFile(w.path(name))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (w *ws) marker() *Restore {
+	w.t.Helper()
+	m, err := ReadRestore(w.dir)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return m
+}
+
+// unreadable lists the workspace's *.unreadable-* names.
+func (w *ws) unreadable() []string {
+	w.t.Helper()
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".unreadable-") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// crashRestoreAt runs RestorePlaintext with a hook that crashes at stage
+// (for any file), as a killed process.
+func (w *ws) crashRestoreAt(at stage) {
+	w.t.Helper()
+	setHook(w.t, func(s stage, _ string) error {
+		if s == at {
+			panic(errCrash)
+		}
+		return nil
+	})
+	crashed := func() (crashed bool) {
+		defer func() {
+			if p := recover(); p != nil {
+				if p != errCrash { //nolint:errorlint // the panic value itself
+					panic(p)
+				}
+				crashed = true
+			}
+		}()
+		_, _ = w.restore()
+		return false
+	}()
+	hook = nil
+	if !crashed {
+		w.t.Fatalf("the restore never reached %s", at)
+	}
+}
+
+// assertWatchtowerRestored is the state a finished restore of watchtower.db
+// leaves (encHash: the encrypted file's bytes before the restore): the
+// plaintext under the name with every row, the encrypted file set aside
+// unchanged, no temp, the key files set aside, no -wal/-shm of the
+// encrypted file beside the plaintext, the marker "restored" under
+// testVersion, and CheckDir skipping "restored".
+func (w *ws) assertWatchtowerRestored(encHash string) {
+	w.t.Helper()
+	name := Files[0]
+	aside := dbkey.SetAsideName(name, restoreStamp)
+	w.assertState(name, dbfile.Plaintext)
+	w.assertState(aside, dbfile.Encrypted)
+	if got := w.hash(aside); got != encHash {
+		w.t.Errorf("%s is not the encrypted file's bytes", aside)
+	}
+	for _, p := range withCompanions(name + SuffixEncrypting) {
+		assertNotExist(w.t, w.path(p))
+	}
+	for _, c := range []string{"-wal", "-shm"} {
+		assertNotExist(w.t, w.path(name+c))
+	}
+	for _, k := range []string{dbkey.SidecarFile, dbkey.PendingFile} {
+		assertNotExist(w.t, w.path(k))
+	}
+	if !w.exists(dbkey.SetAsideName(dbkey.PendingFile, restoreStamp)) {
+		w.t.Errorf("%s not set aside", dbkey.PendingFile)
+	}
+	m := w.marker()
+	if m == nil || m.State != RestoreRestored || m.Version != testVersion || m.Stamp != restoreStamp {
+		w.t.Fatalf("marker %+v; want restored under %s, stamp %s", m, testVersion, restoreStamp)
+	}
+	c, err := CheckDir(w.dir, w.opts())
+	if err != nil || c.Skipped != "restored" || c.Due {
+		w.t.Errorf("CheckDir = %+v, %v; want skipped restored", c, err)
+	}
+	w.assertRowsIntact()
+}
+
+func TestRestore_SwappedWatchtowerDB(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	encHash := w.hash(Files[0])
+	res, err := w.restore()
+	if err != nil {
+		t.Fatalf("RestorePlaintext: %v", err)
+	}
+	want := RestoreResult{
+		Restored: true,
+		Files:    []string{Files[0]},
+		SetAside: []string{
+			dbkey.SetAsideName(Files[0], restoreStamp),
+			dbkey.SetAsideName(dbkey.PendingFile, restoreStamp),
+		},
+	}
+	if !slices.Equal(res.Files, want.Files) || !slices.Equal(res.SetAside, want.SetAside) || !res.Restored {
+		t.Errorf("result %+v; want %+v", res, want)
+	}
+	w.assertWatchtowerRestored(encHash)
+	w.assertState(Files[1], dbfile.Plaintext)
+
+	// Under a new version the step is due again, with a fresh key.
+	created := w.calls("CreateSEKey")
+	opts := w.opts()
+	opts.Version = "2.0.0"
+	c, err := CheckDir(w.dir, opts)
+	if err != nil || !c.Due || c.Skipped != "" {
+		t.Fatalf("CheckDir under a new version = %+v, %v; want due", c, err)
+	}
+	if res, err := Run(context.Background(), w.dir, opts); err != nil || !res.Encrypted {
+		t.Fatalf("Run under a new version = %+v, %v", res, err)
+	}
+	if n := w.calls("CreateSEKey") - created; n != 1 {
+		t.Errorf("%d CreateSEKey calls, want 1", n)
+	}
+	w.assertState(Files[0], dbfile.Encrypted)
+	w.assertRowsIntact()
+}
+
+// TestRestore_WALSetAsideWithTheEncryptedFile: the encrypted file's -wal and
+// -shm leave the name before the swap back, so they never pair with the
+// plaintext, and end up as the set-aside file's own.
+func TestRestore_WALSetAsideWithTheEncryptedFile(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	writeFile(t, w.path(Files[0]+"-wal"), "encrypted wal")
+	writeFile(t, w.path(Files[0]+"-shm"), "encrypted shm")
+	setHook(t, func(at stage, name string) error {
+		if at == stageRestoreSwapped {
+			for _, c := range []string{"-wal", "-shm"} {
+				assertNotExist(t, w.path(name+c))
+			}
+		}
+		return nil
+	})
+	if _, err := w.restore(); err != nil {
+		t.Fatalf("RestorePlaintext: %v", err)
+	}
+	for c, want := range map[string]string{"-wal": "encrypted wal", "-shm": "encrypted shm"} {
+		got, err := os.ReadFile(w.path(dbkey.SetAsideName(Files[0]+c, restoreStamp)))
+		if err != nil || string(got) != want {
+			t.Errorf("%s set aside as %q, %v", c, got, err)
+		}
+		assertNotExist(t, w.path(Files[0]+c))
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// encryptWithForeignKey replaces name with an encrypted database under a
+// key the workspace never had.
+func encryptWithForeignKey(t *testing.T, path string) {
+	t.Helper()
+	for _, p := range withCompanions(path) {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	other := make([]byte, dbkey.KeyLen)
+	for i := range other {
+		other[i] = byte(0x30 + i)
+	}
+	d := openPrivate(path, "mode=rwc", other)
+	for _, q := range []string{`PRAGMA journal_mode = WAL`, `CREATE TABLE t (x)`} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// agentlogBesideStage2 is an encrypted watchtower.db with a working
+// sidecar, and agentlog.db swapped: encrypted under a key that is gone,
+// beside its plaintext original.
+func agentlogBesideStage2(t *testing.T) *ws {
+	t.Helper()
+	setRestoreNow(t, restoreTime)
+	w := plainWorkspace(t)
+	w.mustRun()
+	data, err := os.ReadFile(filepath.Join(template(t), Files[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.path(Files[1]+SuffixEncrypting), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encryptWithForeignKey(t, w.path(Files[1]))
+	w.restart()
+	return w
+}
+
+func TestRestore_AgentlogBesideStage2DB(t *testing.T) {
+	w := agentlogBesideStage2(t)
+	wtHash, sidecarHash := w.hash(Files[0]), w.hash(dbkey.SidecarFile)
+	res, err := w.restore()
+	if err != nil {
+		t.Fatalf("RestorePlaintext: %v", err)
+	}
+	if !res.Restored || !slices.Equal(res.Files, []string{Files[1]}) {
+		t.Errorf("result %+v", res)
+	}
+	w.assertState(Files[1], dbfile.Plaintext)
+	w.assertState(dbkey.SetAsideName(Files[1], restoreStamp), dbfile.Encrypted)
+	if w.hash(Files[0]) != wtHash {
+		t.Error("watchtower.db changed")
+	}
+	if w.hash(dbkey.SidecarFile) != sidecarHash {
+		t.Error("the sidecar changed")
+	}
+	if got := w.unreadable(); !slices.Equal(got, []string{dbkey.SetAsideName(Files[1], restoreStamp)}) {
+		t.Errorf("set aside %v; want only agentlog.db", got)
+	}
+	if m := w.marker(); m == nil || m.State != RestoreRestored {
+		t.Errorf("marker %+v", m)
+	}
+}
+
+// TestRestore_ResumeLeavesEncryptedMainWithNoTemp: a resume finishes only
+// the marker for a database with no temp beside it, never touching an
+// encrypted one (the Stage 2 watchtower.db during an agentlog.db restore).
+func TestRestore_ResumeLeavesEncryptedMainWithNoTemp(t *testing.T) {
+	for _, at := range []stage{stageRestoreMarked, stageRestoreSetAside} {
+		t.Run(string(at), func(t *testing.T) {
+			w := agentlogBesideStage2(t)
+			wtHash, sidecarHash := w.hash(Files[0]), w.hash(dbkey.SidecarFile)
+			w.crashRestoreAt(at)
+			if res, err := w.run(); err != nil || res.Skipped != "restored" {
+				t.Fatalf("Run = %+v, %v; want skipped restored", res, err)
+			}
+			if w.hash(Files[0]) != wtHash || w.hash(dbkey.SidecarFile) != sidecarHash {
+				t.Error("watchtower.db or its sidecar changed")
+			}
+			w.assertState(Files[1], dbfile.Plaintext)
+			w.assertState(dbkey.SetAsideName(Files[1], restoreStamp), dbfile.Encrypted)
+			if m := w.marker(); m == nil || m.State != RestoreRestored {
+				t.Errorf("marker %+v", m)
+			}
+		})
+	}
+}
+
+// assertRefusedUnchanged: err is want, the files are before, no marker.
+func (w *ws) assertRefusedUnchanged(err, want error, before map[string]string) {
+	w.t.Helper()
+	if !errors.Is(err, want) {
+		w.t.Fatalf("RestorePlaintext: %v; want %v", err, want)
+	}
+	assertSnapshot(w.t, w.dir, before)
+	assertNotExist(w.t, w.path(RestoreMarker))
+}
+
+func TestRestore_KeyWorksRefused(t *testing.T) {
+	w := swappedForRestore(t)
+	before := snapshot(t, w.dir)
+	_, err := w.restore()
+	w.assertRefusedUnchanged(err, ErrKeyWorks, before)
+	w.assertState(Files[0], dbfile.Encrypted)
+	w.assertState(Files[0]+SuffixEncrypting, dbfile.Plaintext)
+}
+
+func TestRestore_WriterLoadedKeyBetweenSwapAndRestore(t *testing.T) {
+	w := swappedForRestore(t)
+	d, err := db.OpenExistingRW(w.path(Files[0]), 5*time.Second)
+	if err != nil {
+		t.Fatalf("OpenExistingRW: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('late', 'write')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w.restart()
+	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
+		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
+	}
+	d, err = db.OpenExisting(w.path(Files[0]), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var v string
+	if err := d.QueryRow(`SELECT value FROM db_maintenance WHERE key = 'late'`).Scan(&v); err != nil || v != "write" {
+		t.Errorf("the write is gone: %q, %v", v, err)
+	}
+	if got := w.unreadable(); len(got) != 0 {
+		t.Errorf("set aside %v", got)
+	}
+	assertNotExist(t, w.path(RestoreMarker))
+}
+
+func TestRestore_CachedKeyHolderRefused(t *testing.T) {
+	w := swappedForRestore(t)
+	key, err := w.store.LoadPending(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(helperKeyEnv, hex.EncodeToString(key))
+	h := startHelper(t, "keyed-holder", w.path(Files[0]))
+	if line := h.waitLine(t); line != "ready" {
+		t.Fatalf("helper: %q", line)
+	}
+	w.kc.Wipe()
+	w.restart()
+	before := snapshot(t, w.dir)
+	_, err = w.restore()
+	w.assertRefusedUnchanged(err, ErrInUse, before)
+
+	_ = h.stdin.Close()
+	if err := h.wait(t, 10*time.Second); err != nil {
+		t.Fatalf("helper: %v (stderr %q)", err, h.stderr.String())
+	}
+	if _, err := w.restore(); err != nil {
+		t.Fatalf("RestorePlaintext after the holder exited: %v", err)
+	}
+	w.assertState(Files[0], dbfile.Plaintext)
+	aside := w.path(dbkey.SetAsideName(Files[0], restoreStamp))
+	if n, err := fileSize(aside + "-wal"); err != nil || n == 0 {
+		t.Fatalf("no -wal beside the set-aside file (%d, %v)", n, err)
+	}
+	// The frames pair with the set-aside file: the key reads the row.
+	d := openPrivate(aside, "mode=ro", key)
+	defer d.Close()
+	var v string
+	if err := d.QueryRow(`SELECT value FROM db_maintenance WHERE key = 'held'`).Scan(&v); err != nil || v != "frame" {
+		t.Errorf("the held frame: %q, %v", v, err)
+	}
+}
+
+// TestRestore_SHMLockHeldUntilSwapBack (C11): the -shm lock is held from
+// the proof through the swap back and released right after it.
+func TestRestore_SHMLockHeldUntilSwapBack(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	writeFile(t, w.path(Files[0]+"-shm"), "")
+	shm := w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp))
+	probe := func() string {
+		h := startHelper(t, "shm-probe", shm)
+		line := h.waitLine(t)
+		if err := h.wait(t, 10*time.Second); err != nil {
+			t.Fatalf("probe: %v (stderr %q)", err, h.stderr.String())
+		}
+		return line
+	}
+	seen := map[stage]string{}
+	setHook(t, func(at stage, _ string) error {
+		if at == stageRestoreWALAside || at == stageRestoreSwapped {
+			seen[at] = probe()
+		}
+		return nil
+	})
+	if _, err := w.restore(); err != nil {
+		t.Fatalf("RestorePlaintext: %v", err)
+	}
+	if seen[stageRestoreWALAside] != "held" || seen[stageRestoreSwapped] != "free" {
+		t.Errorf("lock before/after the swap back: %v; want held, then free", seen)
+	}
+}
+
+func TestLockSHMDeadMan_NoSHMIsFree(t *testing.T) {
+	unlock, err := lockSHMDeadMan(filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
+
+func TestRestore_PermanentFailures(t *testing.T) {
+	for name, fail := range map[string]func(w *ws){
+		"key missing": func(w *ws) { w.kc.Wipe() },
+		"wrong key":   func(w *ws) { w.rewrap(w.pendingSidecar().KeyID) },
+		"no key files": func(w *ws) {
+			if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+				w.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := swappedForRestore(t)
+			fail(w)
+			w.restart()
+			if ok, err := RestoreOffered(w.dir, w.store); err != nil || !ok {
+				t.Errorf("RestoreOffered = %v, %v; want true", ok, err)
+			}
+			res, err := w.restore()
+			if err != nil || !res.Restored {
+				t.Fatalf("RestorePlaintext = %+v, %v", res, err)
+			}
+			w.assertState(Files[0], dbfile.Plaintext)
+			w.assertState(dbkey.SetAsideName(Files[0], restoreStamp), dbfile.Encrypted)
+			w.assertRowsIntact()
+		})
+	}
+}
+
+// transientFailures make the key fail to load for a reason that may pass.
+var transientFailures = map[string]func(w *ws){
+	"locked":         func(w *ws) { w.kc.Fail("GetWrapped", dbkey.ErrLocked) },
+	"osstatus -50":   func(w *ws) { w.kc.Fail("GetWrapped", &dbkey.OSStatusError{Op: "get", Status: -50}) },
+	"unknown status": func(w *ws) { w.kc.Fail("Unwrap", &dbkey.OSStatusError{Op: "unwrap", Status: -99999}) },
+	"unknown error":  func(w *ws) { w.kc.Fail("GetWrapped", errors.New("something new")) },
+	"no entitlement": func(w *ws) { w.kc.Fail("AccessGroup", dbkey.ErrNoEntitlement) },
+	"create busy":    func(w *ws) { w.kc.Fail("GetWrapped", dbkey.ErrCreateBusy) },
+	"corrupt sidecar": func(w *ws) {
+		writeFile(w.t, w.path(dbkey.SidecarFile), "{")
+	},
+}
+
+func TestRestore_TransientFailuresRefused(t *testing.T) {
+	for name, fail := range transientFailures {
+		t.Run(name, func(t *testing.T) {
+			w := swappedForRestore(t)
+			fail(w)
+			before := snapshot(t, w.dir)
+			_, err := w.restore()
+			w.assertRefusedUnchanged(err, ErrKeyUnavailable, before)
+		})
+	}
+}
+
+func TestClassifyRestoreKey(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want restoreKey
+	}{
+		{nil, keyWorks},
+		{dbkey.ErrKeyMissing, permanent},
+		{fmt.Errorf("x: %w", db.ErrWrongKey), permanent},
+		// Torn pending: written before any key material.
+		{fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), permanent},
+		// A transient cause wrapped with ErrKeyMissing is never key loss.
+		{fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrLocked), transient},
+		{fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, &dbkey.OSStatusError{Status: -1}), transient},
+		{dbkey.ErrSidecarCorrupt, transient},
+		{dbkey.ErrKeychain, transient},
+		{dbkey.ErrNoEntitlement, transient},
+		{dbkey.ErrCreateBusy, transient},
+		{errors.New("unknown"), transient},
+	} {
+		if got := classifyRestoreKey(tc.err); got != tc.want {
+			t.Errorf("classifyRestoreKey(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestRestoreOffered_MatchesTheProof(t *testing.T) {
+	check := func(t *testing.T, w *ws, want bool) {
+		t.Helper()
+		before := snapshot(t, w.dir)
+		ok, err := RestoreOffered(w.dir, w.store)
+		if err != nil || ok != want {
+			t.Errorf("RestoreOffered = %v, %v; want %v", ok, err, want)
+		}
+		c, err := CheckDir(w.dir, w.opts())
+		if err != nil || c.RestoreOffered != want {
+			t.Errorf("CheckDir = %+v, %v; want restore_offered %v", c, err, want)
+		}
+		assertSnapshot(t, w.dir, before)
+	}
+	t.Run("permanent failure", func(t *testing.T) {
+		w := lostKeyWorkspace(t)
+		check(t, w, true)
+	})
+	t.Run("the key works", func(t *testing.T) { check(t, swappedForRestore(t), false) })
+	t.Run("transient failure", func(t *testing.T) {
+		w := swappedForRestore(t)
+		w.kc.Fail("GetWrapped", dbkey.ErrLocked)
+		check(t, w, false)
+	})
+	t.Run("plaintext", func(t *testing.T) { check(t, plainWorkspace(t), false) })
+	t.Run("encrypted", func(t *testing.T) {
+		w := plainWorkspace(t)
+		w.mustRun()
+		w.kc.Wipe()
+		w.restart()
+		check(t, w, false)
+	})
+}
+
+func TestRestore_NotNeeded(t *testing.T) {
+	plain := plainWorkspace(t)
+	enc := plainWorkspace(t)
+	enc.mustRun()
+	enc.kc.Wipe()
+	enc.restart()
+	for _, w := range []*ws{plain, enc} {
+		before := snapshot(t, w.dir)
+		_, err := w.restore()
+		w.assertRefusedUnchanged(err, ErrNotNeeded, before)
+	}
+}
+
+func TestRestore_CopyDamaged(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	f, err := os.OpenFile(w.path(Files[0]+SuffixEncrypting), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	garbage := make([]byte, 4096)
+	for i := range garbage {
+		garbage[i] = 0xab
+	}
+	_, err = f.WriteAt(garbage, 4096)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, w.dir)
+	_, err = w.restore()
+	w.assertRefusedUnchanged(err, ErrCopyDamaged, before)
+}
+
+func TestRestore_Busy(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	unlock, ok, err := fsutil.TryLockFile(w.path(LockFile))
+	if err != nil || !ok {
+		t.Fatalf("TryLockFile: %v, %v", ok, err)
+	}
+	defer unlock()
+	before := snapshot(t, w.dir)
+	_, err = w.restore()
+	w.assertRefusedUnchanged(err, ErrBusy, before)
+}
+
+func TestRestore_CrashResumes(t *testing.T) {
+	finishers := map[string]func(w *ws) error{
+		"restore-plaintext": func(w *ws) error {
+			res, err := w.restore()
+			if err == nil && !res.Restored {
+				return fmt.Errorf("not restored: %+v", res)
+			}
+			return err
+		},
+		"if-due": func(w *ws) error {
+			res, err := w.run()
+			if err == nil && res.Skipped != "restored" {
+				return fmt.Errorf("Run = %+v; want skipped restored", res)
+			}
+			return err
+		},
+	}
+	stages := []stage{stageRestoreMarked, stageRestoreWALAside, stageRestoreSwapped, stageRestoreSetAside, stageRestoreKeysAside}
+	for _, at := range stages {
+		for fname, finish := range finishers {
+			t.Run(string(at)+"/"+fname, func(t *testing.T) {
+				w := lostKeyWorkspace(t)
+				writeFile(t, w.path(Files[0]+"-wal"), "encrypted wal")
+				encHash := w.hash(Files[0])
+				w.crashRestoreAt(at)
+				if m := w.marker(); m == nil || m.State != RestoreRestoring {
+					t.Fatalf("marker after the crash: %+v", m)
+				}
+				// Whatever the crash left, the encrypted file is somewhere.
+				if !w.exists(Files[0]+SuffixEncrypting) && !w.exists(dbkey.SetAsideName(Files[0], restoreStamp)) &&
+					w.state(Files[0]) != dbfile.Encrypted {
+					t.Fatal("the encrypted file is gone after the crash")
+				}
+				w.restart()
+				if err := finish(w); err != nil {
+					t.Fatalf("finishing: %v", err)
+				}
+				w.assertWatchtowerRestored(encHash)
+				got, err := os.ReadFile(w.path(dbkey.SetAsideName(Files[0]+"-wal", restoreStamp)))
+				if err != nil || string(got) != "encrypted wal" {
+					t.Errorf("the encrypted -wal: %q, %v", got, err)
+				}
+				if _, err := w.restore(); !errors.Is(err, ErrNotNeeded) {
+					t.Errorf("second RestorePlaintext: %v; want ErrNotNeeded", err)
+				}
+			})
+		}
+	}
+}
+
+// TestRestore_ResumeWithWorkingKeyGivesUp: under a "restoring" marker with
+// the swap not done, a key that opens the file again gives the restore up:
+// the encrypted file's -wal/-shm are back beside it, the marker is removed,
+// and Run then finishes the encryption the normal way.
+func TestRestore_ResumeWithWorkingKeyGivesUp(t *testing.T) {
+	w := swappedForRestore(t)
+	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
+	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
+		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
+	}
+	assertNotExist(t, w.path(RestoreMarker))
+	w.assertState(Files[0], dbfile.Encrypted)
+	w.assertState(Files[0]+SuffixEncrypting, dbfile.Plaintext)
+	res := w.mustRun()
+	if !slices.Contains(res.Files, Files[0]) {
+		t.Errorf("Run %+v; want watchtower.db retired", res)
+	}
+	w.assertNoLeftovers()
+	w.assertRowsIntact()
+}
+
+func TestRestore_NeverOverwritesSetAsideName(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	taken := dbkey.SetAsideName(Files[0], restoreStamp)
+	writeFile(t, w.path(taken), "someone else's")
+	before := snapshot(t, w.dir)
+	_, err := w.restore()
+	if err == nil || !strings.Contains(err.Error(), taken) {
+		t.Fatalf("RestorePlaintext: %v; want an error naming %s", err, taken)
+	}
+	assertSnapshot(t, w.dir, before)
+	assertNotExist(t, w.path(RestoreMarker))
+
+	setRestoreNow(t, restoreTime.Add(time.Minute))
+	res, err := w.restore()
+	if err != nil || !res.Restored {
+		t.Fatalf("RestorePlaintext with a later stamp = %+v, %v", res, err)
+	}
+	if got, _ := os.ReadFile(w.path(taken)); string(got) != "someone else's" {
+		t.Errorf("%s overwritten", taken)
+	}
+	w.assertState(Files[0], dbfile.Plaintext)
+}
+
+// TestRestore_ResumeNeverOverwritesSetAsideName: a name taken when a resume
+// sets the encrypted file aside stops it with nothing renamed after it.
+func TestRestore_ResumeNeverOverwritesSetAsideName(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	w.crashRestoreAt(stageRestoreSwapped)
+	taken := dbkey.SetAsideName(Files[0], restoreStamp)
+	writeFile(t, w.path(taken), "someone else's")
+	before := snapshot(t, w.dir)
+	if _, err := w.restore(); err == nil || !strings.Contains(err.Error(), taken) {
+		t.Fatalf("RestorePlaintext: %v; want an error naming %s", err, taken)
+	}
+	assertSnapshot(t, w.dir, before)
+	w.assertState(Files[0]+SuffixEncrypting, dbfile.Encrypted)
+}
+
+func TestRestore_TornMarkerStops(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	writeMarker(t, w.dir, `{"state":"restoring"`)
+	before := snapshot(t, w.dir)
+	_, err := w.restore()
+	if err == nil || !strings.Contains(err.Error(), RestoreMarker) {
+		t.Fatalf("RestorePlaintext: %v; want an error naming %s", err, RestoreMarker)
+	}
+	assertSnapshot(t, w.dir, before)
+}
+
+// The RestoreResult keys are the contract Task 6 pins.
+func TestRestoreResult_JSONKeys(t *testing.T) {
+	data, err := json.Marshal(RestoreResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), `{"restored":false,"files":null,"set_aside":null}`; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

@@ -688,17 +688,39 @@ func TestRun_NotDueAndRestored(t *testing.T) {
 	assertSnapshot(t, r.dir, before)
 }
 
+// TestRun_RestoringMarkerIsTheRestoresToFinish: under a "restoring" marker
+// Run hands the files to the restore's resume and never retires, rolls back
+// or encrypts on its own. With the key gone the resume finishes the restore
+// (skipped "restored"); with a key that opens the file again it gives the
+// restore up and the run retires the plaintext as §6.3 does.
 func TestRun_RestoringMarkerIsTheRestoresToFinish(t *testing.T) {
-	w := plainWorkspace(t)
-	w.crashAt(stageSwapped, Files[0])
-	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"20261201T000000Z"}`)
-	w.restart()
-	before := snapshot(t, w.dir)
-	_, err := w.run()
-	if !errors.Is(err, ErrRestoreUnfinished) {
-		t.Fatalf("Run: %v; want ErrRestoreUnfinished", err)
-	}
-	assertSnapshot(t, w.dir, before)
+	marker := `{"state":"restoring","version":"` + testVersion + `","stamp":"20261201T000000Z"}`
+	t.Run("key gone", func(t *testing.T) {
+		w := plainWorkspace(t)
+		w.crashAt(stageSwapped, Files[0])
+		writeMarker(t, w.dir, marker)
+		w.kc.Wipe()
+		w.restart()
+		res, err := w.run()
+		if err != nil || res.Skipped != "restored" || res.Encrypted {
+			t.Fatalf("Run = %+v, %v; want skipped restored", res, err)
+		}
+		w.assertState(Files[0], dbfile.Plaintext)
+		w.assertState(dbkey.SetAsideName(Files[0], "20261201T000000Z"), dbfile.Encrypted)
+	})
+	t.Run("key works", func(t *testing.T) {
+		w := plainWorkspace(t)
+		w.crashAt(stageSwapped, Files[0])
+		writeMarker(t, w.dir, marker)
+		w.restart()
+		res, err := w.run()
+		if err != nil || !slices.Contains(res.Files, Files[0]) {
+			t.Fatalf("Run = %+v, %v; want watchtower.db retired", res, err)
+		}
+		assertNotExist(t, w.path(RestoreMarker))
+		w.assertNoLeftovers()
+		w.assertRowsIntact()
+	})
 }
 
 func TestRun_NeverMintsBesideAnEncryptedFile(t *testing.T) {
