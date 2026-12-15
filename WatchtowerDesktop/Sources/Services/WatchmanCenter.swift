@@ -140,7 +140,7 @@ final class WatchmanCenter {
     /// One per workbench, so a draft and a running Save outlive the view.
     @ObservationIgnored private var setups: [Int64: WatchmanProjectSetupModel] = [:]
 
-    /// The strip menu's Journal: the workbench's Watchman tab
+    /// The strip menu's Journal: the Inbox's Watchman entry
     /// (`AppState.openWatchmanConsole`). nil: the item is off.
     @ObservationIgnored var openJournal: ((_ session: Int64) -> Void)?
     /// Reads the goal a session's or a target's sheet opens with (`WatchmanGoalQueries`;

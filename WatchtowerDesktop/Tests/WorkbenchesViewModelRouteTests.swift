@@ -21,24 +21,15 @@ final class WorkbenchesViewModelRouteTests: XCTestCase {
         super.tearDown()
     }
 
-    /// A Watchman route (the Inbox journal, Home) opens the project's
-    /// Watchman tab (#2731), not the board.
-    func testWatchmanRouteShowsConsole() {
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
-        vm.layout.show(.files)
-        vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
-        XCTAssertEqual(vm.selectedWorkbenchID, 4)
-        XCTAssertEqual(vm.layout.visiblePanes, [.console])
-    }
-
-    /// A page screen over the workspace (Project setup, Clean Up,
-    /// Decisions) closes first, so the console is on screen.
+    /// A Watchman route lands on the Board now the project console is gone
+    /// (#3058); a page screen over the workspace (Project setup, Clean Up,
+    /// Decisions) closes first.
     func testWatchmanRouteClosesThePageScreen() {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
         vm.openProjectSetup(projectID: 4)
         vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
         XCTAssertNil(vm.pageScreen(projectID: 4))
-        XCTAssertEqual(vm.layout(projectID: 4).visiblePanes, [.console])
+        XCTAssertEqual(vm.layout(projectID: 4).visiblePanes, [.board])
         vm.openDecisionsScreen(projectID: 4)
         vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
         XCTAssertNil(vm.pageScreen(projectID: 4))

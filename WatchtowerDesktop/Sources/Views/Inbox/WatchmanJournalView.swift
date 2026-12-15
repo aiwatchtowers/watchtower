@@ -24,11 +24,12 @@ struct WatchmanJournalView: View {
 /// The Inbox's Watchman entry since the journal moved to the project
 /// console (spec 2026-12-09 §4.4): only the Waiting for you cards of every
 /// night stay here; what Watchman decided, with OK / Correct…, is in each
-/// project's Watchman tab (`AppState.openWatchmanConsole`).
+/// project's Watchman tab. That tab is gone (#3058); the journal comes
+/// back here whole with the merge cards.
 struct WatchmanWaitingView: View {
     @Bindable var model: WatchmanJournalViewModel
     var readStatus: () async -> Void = {}
-    /// Opens the project console (the journal's new home).
+    /// Opens the journal (`AppState.openWatchmanConsole`).
     var openConsole: () -> Void = {}
 
     static let movedLine = "What Watchman decided is in each project's Watchman tab."

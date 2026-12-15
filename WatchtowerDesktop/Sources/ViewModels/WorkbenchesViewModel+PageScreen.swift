@@ -66,16 +66,6 @@ extension WorkbenchesViewModel {
         projectSetupSections.removeValue(forKey: projectID)
     }
 
-    /// Project setup's ✕ Back to the feed: the screen closes onto the
-    /// Watchman tab.
-    func backToTheFeed(projectID: Int64) {
-        closePageScreen(projectID: projectID)
-        var updated = layout(projectID: projectID)
-        updated.showWorkbenchView(.console)
-        beginSwitch(projectID: projectID)
-        setLayout(updated, projectID: projectID)
-    }
-
     /// The sessions panel's Decisions: the workbench-wide list covers the
     /// workspace, in place of another page screen that was open.
     func openDecisionsScreen(projectID: Int64) {

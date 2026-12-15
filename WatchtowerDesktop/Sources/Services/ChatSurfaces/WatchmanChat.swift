@@ -16,9 +16,9 @@ enum WatchmanChatSurface {
     static let emptyHint = "Ask Watchman how the goal goes, or tell it what to change."
     static let runningElsewhere = "Answering from your iPhone…"
     static let noTools = "Changes to the goal need Claude or Codex — pick one in Settings → System → AI"
-    /// A turn sent from the Mac names itself, as the console's does: the session tools write only inside a turn whose
-    /// origin was read (absence never means the Mac; spec 2026-12-13-watchman-chat-session-control §4).
-    static let turnOriginArgs = OrchestratorChatSurface.turnOriginArgs
+    /// A turn sent from the Mac names itself: the session tools write only inside a turn whose origin was read
+    /// (absence never means the Mac; spec 2026-12-13-watchman-chat-session-control §4).
+    static let turnOriginArgs = ["--turn-origin", "mac"]
 
     /// The target's conversation; the first one is made by the daemon, which hands back the same one when Watchman's
     /// own first note (`watchmangoal.ConversationFor`) came before.
