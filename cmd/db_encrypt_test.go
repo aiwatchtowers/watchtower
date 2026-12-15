@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"log"
 	"os"
@@ -529,13 +532,15 @@ func TestDBEncrypt_WireKeys(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(dbEncryptAnswersDir, name))
 		require.NoError(t, err)
 		keys := jsonKeys(t, strings.TrimSpace(string(data)))
-		if slices.Contains(keys, "restored") {
+		switch {
+		case slices.Contains(keys, "restored"):
 			continue // --restore-plaintext's lines (TestDBEncryptRestore_Goldens)
-		}
-		if strings.HasPrefix(name, "check_") {
+		case slices.Contains(keys, "due"):
+			assert.True(t, strings.HasPrefix(name, "check_"), name)
 			assert.Equal(t, checkKeys, keys, name)
 			continue
 		}
+		// A result line; check_failed is --check's failure, printed as one.
 		assert.Subset(t, resultKeys, keys, name)
 		for _, k := range keys {
 			seen[k] = true
@@ -595,7 +600,15 @@ func TestDBEncrypt_Goldens(t *testing.T) {
 		{"check_swapped_key_unavailable", []string{"--check"}, 0, encryptGoldenCheck(swappedUnavailable)},
 		{"encrypted", nil, 0, encryptGoldenRun(done, nil)},
 		{"encrypted_with_copies", nil, 0, encryptGoldenRun(withCopies, nil)},
+		{"check_failed", []string{"--check"}, 1, func(t *testing.T) {
+			stubEncryptCheck(t, func(string, dbencrypt.Options) (dbencrypt.Check, error) {
+				return dbencrypt.Check{Files: []string{}},
+					fmt.Errorf("%w: watchtower.db.encrypting is plaintext and watchtower.db is missing or empty", dbencrypt.ErrOrphanTemp)
+			})
+		}},
 		{"not_due", []string{"--if-due"}, 0, encryptGoldenCheck(dbencrypt.Check{Files: []string{}, DiskOK: true})},
+		{"skipped_gave_up", []string{"--if-due"}, 1, encryptGoldenCheck(dbencrypt.Check{Skipped: "gave_up", Failures: 3, Files: []string{}})},
+		{"skipped_gave_up_run", nil, 1, encryptGoldenRun(dbencrypt.Result{Skipped: "gave_up", Failures: 3}, dbencrypt.ErrGaveUp)},
 		{"skipped_restored", []string{"--if-due"}, 0, encryptGoldenCheck(dbencrypt.Check{Files: []string{}, Skipped: "restored"})},
 		{"restore_finished_by_if_due", []string{"--if-due"}, 0, func(t *testing.T) {
 			restoring := leftover
@@ -871,4 +884,61 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 		assert.Empty(t, logOnce(t, w.dir, dbkey.NewStore(nil)))
 		assert.Empty(t, logOnce(t, w.dir, nil))
 	})
+}
+
+// TestDBEncrypt_DiskSentence: spec §6.5's disk notice, with the sizes the
+// run's ErrDisk carries; without them, the plain sentence.
+func TestDBEncrypt_DiskSentence(t *testing.T) {
+	err := fmt.Errorf("%w: it needs 2155872256 bytes, 1048576 available", dbencrypt.ErrDisk)
+	assert.Equal(t, "Watchtower could not encrypt its database: it needs 2.2 GB free, 1.0 MB available.",
+		encryptResultSentence(dbencrypt.Result{Skipped: "disk"}, err))
+	assert.Equal(t, encryptSentenceDisk,
+		encryptResultSentence(dbencrypt.Result{Skipped: "disk"}, fmt.Errorf("%w: database or disk is full", dbencrypt.ErrDisk)))
+	assert.Equal(t, encryptSentenceDisk, encryptResultSentence(dbencrypt.Result{Skipped: "disk"}, nil))
+}
+
+// TestDBEncryptRestore_SentenceNamesWhatWasSetAside: the set-aside list can
+// hold key files too; the sentence never calls them all the encrypted file.
+func TestDBEncryptRestore_SentenceNamesWhatWasSetAside(t *testing.T) {
+	msg := restoredSentence(dbencrypt.RestoreResult{Restored: true, Files: []string{"watchtower.db"},
+		SetAside: []string{"watchtower.db.unreadable-20261212T100000Z", "dbkey.json.unreadable-20261212T100000Z"}})
+	assert.Equal(t, "Restored the unencrypted copy of watchtower.db. Set aside, never deleted: "+
+		"watchtower.db.unreadable-20261212T100000Z, dbkey.json.unreadable-20261212T100000Z. "+
+		"Encryption is not tried again until the next update.", msg)
+	assert.NotContains(t, msg, "encrypted file is kept")
+}
+
+// TestRunSyncDaemon_CallsLogEncryptionDue pins O13 (a)'s wiring: the
+// daemon's start calls logEncryptionDue with its logger and the process's
+// key store. runSyncDaemon cannot run in a test, so its body is parsed with
+// comments discarded (the TestRunSyncDaemon_CallsTheJiraFeatureKeyMigration
+// precedent): a commented-out or moved call reads as missing.
+func TestRunSyncDaemon_CallsLogEncryptionDue(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "sync.go", nil, 0)
+	require.NoError(t, err)
+	var calls int
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "runSyncDaemon" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if id, ok := call.Fun.(*ast.Ident); !ok || id.Name != "logEncryptionDue" || len(call.Args) != 3 {
+				return true
+			}
+			logger, _ := call.Args[0].(*ast.Ident)
+			store, _ := call.Args[2].(*ast.CallExpr)
+			if logger != nil && logger.Name == "logger" && store != nil {
+				if id, ok := store.Fun.(*ast.Ident); ok && id.Name == "keyStore" {
+					calls++
+				}
+			}
+			return true
+		})
+	}
+	assert.Equal(t, 1, calls, "runSyncDaemon must call logEncryptionDue(logger, <dir>, keyStore()) once")
 }

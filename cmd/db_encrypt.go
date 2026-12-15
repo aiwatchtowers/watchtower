@@ -31,8 +31,8 @@ var dbEncryptCmd = &cobra.Command{
 exported to an encrypted copy, verified, swapped in, and the plaintext is
 retired. A run that stopped part-way is finished first.
 
---check reports whether a run has work and writes nothing. --if-due runs only
-when it has. Without --force it refuses while the daemon runs, and after three
+--check reports whether a run has work and writes nothing; it takes neither
+--if-due nor --force. --if-due runs only when it has. Without --force it refuses while the daemon runs, and after three
 failed runs under one version.
 
 --restore-plaintext goes back to the unencrypted copy when a run swapped a
@@ -72,7 +72,9 @@ var (
 )
 
 // The sentences of db encrypt's outcomes (spec §6.5, §6.6). The disk,
-// unsupported and gave-up ones are the Desktop notices'.
+// unsupported and gave-up ones are the Desktop notices': the disk one with
+// its sizes is encryptDiskSentence; encryptSentenceDisk is the fallback
+// when the run gave no sizes (the volume filled during the export).
 const (
 	encryptSentenceNotDue      = "Nothing to encrypt."
 	encryptSentenceRepaired    = "Nothing to encrypt; an earlier run's leftovers are cleaned up."
@@ -89,7 +91,7 @@ const (
 	// database is the only copy of the data; nothing touches it.
 	encryptSentenceOrphanTemp = "Watchtower found an unencrypted copy of its database (a .encrypting file) with no database beside it, so it changed nothing. Send a report with Report a Problem… so we can look into it."
 	// ErrRestoreUnfinished: a restore of the unencrypted copy is under way.
-	encryptSentenceRestoreUnfinished = "A restore of the unencrypted copy did not finish. Run watchtower db encrypt --restore-plaintext to finish it, or open the Watchtower app."
+	encryptSentenceRestoreUnfinished = "A restore of the unencrypted copy did not finish. Run `watchtower db encrypt --restore-plaintext` to finish it, or open the Watchtower app."
 )
 
 // encryptKeyStore is the process's key store, or one with no Keychain (a
@@ -268,10 +270,7 @@ func encryptResultSentence(res dbencrypt.Result, err error) string {
 	case "gave_up":
 		return encryptSentenceGaveUp + " To try now, run watchtower db encrypt --force."
 	case "disk":
-		if detail, ok := strings.CutPrefix(errText(err), dbencrypt.ErrDisk.Error()+": "); ok {
-			return strings.TrimSuffix(encryptSentenceDisk, ".") + " (" + detail + ")."
-		}
-		return encryptSentenceDisk
+		return encryptDiskSentence(err)
 	case "daemon_running":
 		return encryptSentenceDaemon
 	case "interrupted":
@@ -289,11 +288,23 @@ func encryptResultSentence(res dbencrypt.Result, err error) string {
 	return "The database encryption stopped: " + res.Skipped + "."
 }
 
-func errText(err error) string {
+// encryptDiskSentence is spec §6.5's disk notice, "Watchtower could not
+// encrypt its database: it needs <N> free, <M> available.", with the sizes
+// Run's ErrDisk carries ("…: it needs <n> bytes, <m> available"); without
+// them, encryptSentenceDisk.
+func encryptDiskSentence(err error) string {
 	if err == nil {
-		return ""
+		return encryptSentenceDisk
 	}
-	return err.Error()
+	var need, free int64
+	detail, ok := strings.CutPrefix(err.Error(), dbencrypt.ErrDisk.Error()+": ")
+	if !ok {
+		return encryptSentenceDisk
+	}
+	if _, scanErr := fmt.Sscanf(detail, "it needs %d bytes, %d available", &need, &free); scanErr != nil {
+		return encryptSentenceDisk
+	}
+	return fmt.Sprintf("Watchtower could not encrypt its database: it needs %s free, %s available.", humanBytes(need), humanBytes(free))
 }
 
 // joinNames is "a", "a and b", or "a, b and c".
@@ -413,7 +424,7 @@ func classifyRestoreError(res dbencrypt.RestoreResult, err error) restoreFailure
 		return restoreFailure{"not_needed", restoreSentenceNotNeeded, 1}
 	case errors.Is(err, dbencrypt.ErrKeyWorks) && len(res.SetAside) > 0:
 		return restoreFailure{"key_works", "Restored the unencrypted copy of " + joinNames(res.Files) +
-			"; the encrypted file is kept as " + strings.Join(res.SetAside, ", ") +
+			". Set aside, never deleted: " + strings.Join(res.SetAside, ", ") +
 			". The rest opens with its key, so it was not restored. Watchtower finishes the encryption at its next launch.", 1}
 	case errors.Is(err, dbencrypt.ErrKeyWorks):
 		return restoreFailure{"key_works", restoreSentenceKeyWorks, 1}
@@ -450,6 +461,6 @@ func restoredSentence(res dbencrypt.RestoreResult) string {
 	if len(res.Files) == 0 {
 		return "Finished the restore of the unencrypted copy."
 	}
-	return "Restored the unencrypted copy of " + joinNames(res.Files) + ". The encrypted file is kept as " +
-		strings.Join(res.SetAside, ", ") + "; encryption is not tried again until the next update."
+	return "Restored the unencrypted copy of " + joinNames(res.Files) + ". Set aside, never deleted: " +
+		strings.Join(res.SetAside, ", ") + ". Encryption is not tried again until the next update."
 }

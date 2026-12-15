@@ -705,3 +705,36 @@ func TestStartFresh_RefusesSwappedState(t *testing.T) {
 		assert.FileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
 	})
 }
+
+// TestStartFresh_InspectErrorRenamesNothing: a state the encryption step's
+// Inspect cannot read (a torn restore marker, a plaintext temp beside no
+// database) answers failed and renames nothing: a guess could set aside
+// the only good copy.
+func TestStartFresh_InspectErrorRenamesNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, w keyWorkspace){
+		"torn restore marker": func(t *testing.T, w keyWorkspace) {
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, dbencrypt.RestoreMarker), []byte(`{"state":"rest`), 0o600))
+		},
+		"orphan temp": func(t *testing.T, w keyWorkspace) {
+			plainDir := t.TempDir()
+			plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "agentlog.db")}
+			withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+			data, err := os.ReadFile(plain.dbPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, "agentlog.db"+dbencrypt.SuffixEncrypting), data, 0o600))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := keyMissingWorkspace(t)
+			setup(t, w)
+			startFreshSeams(t, false)
+			before := dirContents(t, w.dir)
+
+			code, stdout, _ := runStartFresh(t, true)
+			assert.Equal(t, 1, code)
+			assert.Equal(t, "failed", lastStartFreshLine(t, stdout)["error"])
+			assert.Equal(t, before, dirContents(t, w.dir), "nothing renamed")
+		})
+	}
+}
