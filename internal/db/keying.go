@@ -126,6 +126,93 @@ func sidecarKeyFor(path string) (func() ([]byte, error), error) {
 	return keyFor(path, true)
 }
 
+// classifyFile reads a database file's header; a var so a test can answer
+// for a file swapped right after the read.
+var classifyFile = dbfile.Classify
+
+// connOpeningKey carries a *connOpening through a Connect's context, from
+// pragmaConnector down to headerConnector, past the lock-metrics wrapper.
+type connOpeningKey struct{}
+
+// connOpening is what headerConnector reports about the connection it
+// opened: keyed or plaintext.
+type connOpening struct{ keyed bool }
+
+// reportKeyed records on ctx's connOpening, if any, that the connection
+// opened keyed.
+func reportKeyed(ctx context.Context) {
+	if o, ok := ctx.Value(connOpeningKey{}).(*connOpening); ok {
+		o.keyed = true
+	}
+}
+
+// headerConnector opens each connection of a file handle by the file's
+// header at that moment (spec R2), so a pool opened before the file was
+// encrypted keeps working after the swap: Plaintext, or Absent unless
+// create, opens c unkeyed; Encrypted, or Absent with create (a new file the
+// open decided to key), opens keyed with the current key source's Existing
+// key (ErrNoKeySource without one), through keyedConnector. An unkeyed open
+// that fails with SQLITE_NOTADB classifies once more and, when the file is
+// Encrypted now (swapped between the read and the open), retries keyed once;
+// otherwise the original error stands.
+func headerConnector(c *sqlcipher.Connector, path string, create bool) driver.Connector {
+	plain := *c
+	plain.Key = nil
+	dir := filepath.Dir(path)
+	keyed := *c
+	keyed.Key = func() ([]byte, error) {
+		ks := currentKeySource()
+		if ks == nil {
+			return nil, ErrNoKeySource
+		}
+		return ks.Existing(dir)
+	}
+	return &fileHeaderConnector{plain: &plain, keyed: keyedConnector{base: &keyed}, path: path, create: create}
+}
+
+type fileHeaderConnector struct {
+	plain  *sqlcipher.Connector
+	keyed  keyedConnector
+	path   string
+	create bool
+}
+
+func (h *fileHeaderConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	state, err := classifyFile(h.path)
+	if err != nil {
+		return nil, err
+	}
+	if state == dbfile.Encrypted || (state == dbfile.Absent && h.create) {
+		return h.connectKeyed(ctx)
+	}
+	conn, err := h.plain.Connect(ctx)
+	if err == nil {
+		return conn, nil
+	}
+	var se sqlcipher.Error
+	if !errors.As(err, &se) || se.Code != sqlcipher.ErrNotADB {
+		return nil, err
+	}
+	if now, cerr := classifyFile(h.path); cerr != nil || now != dbfile.Encrypted {
+		return nil, err
+	}
+	return h.connectKeyed(ctx)
+}
+
+func (h *fileHeaderConnector) connectKeyed(ctx context.Context) (driver.Conn, error) {
+	if currentKeySource() == nil {
+		return nil, ErrNoKeySource
+	}
+	conn, err := h.keyed.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reportKeyed(ctx)
+	return conn, nil
+}
+
+func (h *fileHeaderConnector) Driver() driver.Driver { return h.plain.Driver() }
+
 // withKey keys c with key; nil key returns c unchanged (plaintext).
 func withKey(c *sqlcipher.Connector, key func() ([]byte, error)) driver.Connector {
 	if key == nil {
@@ -160,8 +247,13 @@ func wrongKeyError(err error) error {
 	return err
 }
 
-// Keyed reports whether the handle opened its file with a key.
-func (db *DB) Keyed() bool { return db.keyed }
+// Keyed reports whether the handle opened its file keyed, or one of its
+// connections has opened keyed since (the file was encrypted underneath it);
+// once true it stays true. After a restore turns the file plaintext again it
+// still reads true while new connections open plaintext: nothing decides
+// anything from it after the open, and the cache pragma follows each
+// connection, not this latch.
+func (db *DB) Keyed() bool { return db.connector != nil && db.connector.keyed.Load() }
 
 // VerifyKey reports whether key opens the database at path: it opens the
 // file read-only with key on a private connection, reads sqlite_master and
@@ -190,6 +282,6 @@ func (db *DB) pingKeyed(key func() ([]byte, error)) error {
 	if key == nil {
 		return nil
 	}
-	db.keyed = true
+	db.connector.keyed.Store(true)
 	return db.Ping()
 }
