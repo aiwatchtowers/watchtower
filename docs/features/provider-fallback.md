@@ -97,11 +97,16 @@ A Settings save re-reads the file under the config write lock. These fields
 are edit-gated, written only when edited since the load: `ai.provider`,
 `ai.fallback.enabled`, `ai.fallback.provider`, the model tiers (`ai.model`,
 `ai.models.light|strong` and `ai.providers.<id>.models.light|strong`) and
-`agents.<id>.path`. `calendar.enabled` and `gmail.enabled` are written only
-when they differ from the value read from the file at the load or the last
-save. `privacy.purge_revoked_data` stays absent until the owner sets it and is
-then written from the form. Every other field the form shows is written from
-the form.
+`agents.<id>.path`. An absent or empty `ai.provider` is the default provider:
+the form shows it, `ai.provider` is written only once the owner picks
+another provider, and a save writes a provider bucket only for a tier edit or
+a provider switch (a bucket on disk is otherwise left as it is). `calendar.enabled` and
+`gmail.enabled` are written only when they differ from the value read from
+the file at the load or the last save. `privacy.purge_revoked_data` stays
+absent until the owner sets it and is then written from the form.
+`workbench.default_agent` is skipped while the key is absent and the form
+still holds the default agent. Every other field the form shows is written
+from the form.
 An unedited gated field keeps the value on disk, even one another writer set
 after the load. An edited model tier goes to the bucket of the provider the
 form showed, never to the bucket of a provider another writer switched to
