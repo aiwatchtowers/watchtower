@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 
@@ -21,7 +22,11 @@ const analyticsSession = "00000000-0000-4000-8000-000000000555"
 // pins them); cut in its last line (the host closed, or the read raced
 // Copilot's write), the half line is not consumed, and a read on from
 // where the cut read stopped yields exactly the rows the whole read did
-// not: each line imported once.
+// not: each line imported once. Read in slices of one row (MaxRows 1, the
+// scan's batchRows cut small), each slice from the offset the last one
+// consumed to, it yields the same rows, results and unknown counts as one
+// read and ends at the same offset: a scan stopped between slices resumes
+// without a gap or a duplicate.
 func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 	c := cell{id: "analytics/import"}
 	raw, missing := readFixture(fx, "analytics/events.jsonl")
@@ -29,9 +34,11 @@ func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 		c.status = missing
 		return []cell{c}, nil
 	}
-	read := func(body []byte, start int64) (*agentlog.ParseResult, error) {
-		return d.ParseSessionLog(bytes.NewReader(body), start, agentlog.ParseOptions{Path: "events.jsonl", Folder: "/conformance", SessionUUID: analyticsSession})
+	readMax := func(body []byte, start int64, maxRows int) (*agentlog.ParseResult, error) {
+		return d.ParseSessionLog(bytes.NewReader(body), start, agentlog.ParseOptions{Path: "events.jsonl", Folder: "/conformance",
+			SessionUUID: analyticsSession, MaxRows: maxRows})
 	}
+	read := func(body []byte, start int64) (*agentlog.ParseResult, error) { return readMax(body, start, 0) }
 	whole, err := read(raw, 0)
 	switch {
 	case err != nil:
@@ -44,7 +51,11 @@ func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 		c.status = fmt.Sprintf("the read stops at byte %d of %d", whole.Consumed, len(raw))
 		return []cell{c}, nil
 	}
-	gs := []golden{{path: filepath.Join(fx.Dir, "analytics", "rows.golden.json"), got: rowsJSON(whole)}}
+	gs := []golden{{path: filepath.Join(fx.Dir, "analytics", "rows.golden.json"), got: rowsJSON(whole, true)}}
+	if msg := slicedMatches(raw, whole, readMax); msg != "" {
+		c.status = msg
+		return []cell{c}, gs
+	}
 	last := lastLine(raw)
 	start := len(bytes.TrimRight(raw, "\n")) - len(last)
 	first, err := read(append(append([]byte{}, raw[:start]...), last[:len(last)/2]...), 0)
@@ -66,6 +77,40 @@ func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 		c.status = statusPass
 	}
 	return []cell{c}, gs
+}
+
+// slicedMatches reads raw in slices of one row, each from the offset the
+// last consumed to, and reports how the slices differ from whole ("" when
+// they do not).
+func slicedMatches(raw []byte, whole *agentlog.ParseResult,
+	readMax func([]byte, int64, int) (*agentlog.ParseResult, error)) string {
+	all := &agentlog.ParseResult{Unknown: map[string]int{}}
+	var start int64
+	for n := 0; ; n++ {
+		if n > len(raw) {
+			return "a read in slices of one row does not reach the log's end"
+		}
+		pr, err := readMax(raw[start:], start, 1)
+		if err != nil {
+			return "a read in slices of one row fails: " + err.Error()
+		}
+		all.Events = append(all.Events, pr.Events...)
+		all.ToolResults = append(all.ToolResults, pr.ToolResults...)
+		for k, v := range pr.Unknown {
+			all.Unknown[k] += v
+		}
+		start += pr.Consumed
+		if !pr.More {
+			break
+		}
+	}
+	switch {
+	case start != whole.Consumed:
+		return fmt.Sprintf("a read in slices of one row ends at byte %d, one read at %d", start, whole.Consumed)
+	case !bytes.Equal(rowsJSON(all, false), rowsJSON(whole, false)):
+		return "a read in slices of one row yields other rows than one read"
+	}
+	return ""
 }
 
 // keys are the row keys of the event lists, in order.
@@ -96,10 +141,19 @@ type goldenResult struct {
 	ToolUseID, TS, Outcome string
 	ErrorClass             string `json:",omitempty"`
 	HasResultBytes         bool   `json:",omitempty"`
+	KeepDenied             bool   `json:",omitempty"`
 }
 
-// rowsJSON is the golden form of a read: its rows and tool results.
-func rowsJSON(r *agentlog.ParseResult) []byte {
+// goldenSession is a read's session as the golden pins it: its reported
+// AI units (nano-AIU, latest checkpoint).
+type goldenSession struct {
+	SessionUUID     string
+	ReportedNanoAIU *int64 `json:",omitempty"`
+}
+
+// rowsJSON is the golden form of a read: its rows and tool results, and
+// with sessions its sessions.
+func rowsJSON(r *agentlog.ParseResult, sessions bool) []byte {
 	rows := make([]goldenRow, 0, len(r.Events))
 	for _, e := range r.Events {
 		rows = append(rows, goldenRow{Key: e.Key, Kind: e.Kind, TS: e.TS, Name: e.Name, Target: e.Target, Trigger: e.Trigger,
@@ -110,13 +164,20 @@ func rowsJSON(r *agentlog.ParseResult) []byte {
 	results := make([]goldenResult, 0, len(r.ToolResults))
 	for _, tr := range r.ToolResults {
 		results = append(results, goldenResult{ToolUseID: tr.ToolUseID, TS: tr.TS, Outcome: tr.Outcome, ErrorClass: tr.ErrorClass,
-			HasResultBytes: tr.ResultBytes != nil})
+			HasResultBytes: tr.ResultBytes != nil, KeepDenied: tr.KeepDenied})
+	}
+	var ss []goldenSession
+	if sessions {
+		for _, id := range slices.Sorted(maps.Keys(r.Sessions)) {
+			ss = append(ss, goldenSession{SessionUUID: id, ReportedNanoAIU: r.Sessions[id].ReportedNanoAIU})
+		}
 	}
 	raw, err := json.MarshalIndent(struct {
+		Sessions    []goldenSession `json:",omitempty"`
 		Events      []goldenRow
 		ToolResults []goldenResult
 		Unknown     map[string]int
-	}{rows, results, r.Unknown}, "", "  ")
+	}{ss, rows, results, r.Unknown}, "", "  ")
 	if err != nil {
 		return []byte(err.Error())
 	}

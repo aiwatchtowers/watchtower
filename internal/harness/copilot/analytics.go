@@ -20,9 +20,9 @@ import (
 
 // Agent analytics of a Copilot session (Decision B): agentlog.Scan lists the
 // workbench's copilot terminal sessions, finds each one's own
-// session-state/<id>/events.jsonl here (LocateEvents, the feed's lookup; the
-// session-state folder is never walked, so a session Watchtower did not
-// start is never read) and reads it with ParseSessionLog: the feed's line
+// session-state/<id>/events.jsonl here (locateSessionLog: under the
+// session-state folder, no symlink followed; the folder is never walked, so a
+// session Watchtower did not start is never read) and reads it with ParseSessionLog: the feed's line
 // reader (eventLine, knownEvents) mapped to analytics rows under agent
 // "copilot". Rows and the read offset commit in one transaction with the
 // offset compare-and-set (agentlogdb.ApplyAgentLogBatch); Copilot is the
@@ -35,8 +35,8 @@ const analyticsParserVersion = 3
 
 // SessionLogFile is the session's events.jsonl under the Copilot home e
 // names (agentlog.SessionLogs).
-func (Module) SessionLogFile(e harness.Env, sessionID, storedPath string) (string, bool) {
-	return LocateEvents(homeDir(e), sessionID, storedPath)
+func (Module) SessionLogFile(e harness.Env, sessionID, storedPath string) (string, bool, error) {
+	return locateSessionLog(homeDir(e), sessionID, storedPath)
 }
 
 // SessionLogParserVersion is analyticsParserVersion (agentlog.SessionLogs).
@@ -60,14 +60,22 @@ func (Module) SessionLogParserVersion() int { return analyticsParserVersion }
 //     the call is cost 0, CostEstimated ("no price");
 //   - tool per tool.execution_start (pending), its result from
 //     tool.execution_complete, or "denied" from a denying
-//     permission.completed of the same read.
+//     permission.completed: the completion that follows a denial is stored
+//     with KeepDenied, so the denial stands whether the two lines land in
+//     one slice, two slices or two scans;
+//   - the session's billed AI units (ReportedNanoAIU, nano-AIU, not USD)
+//     from the last session.usage_checkpoint, a running total.
+//
+// A relative file-tool path resolves against the session's working
+// directory (session.start's context.cwd, or on a read past the head the
+// stored one, o.SessionCWD), then is cut to the workbench folder.
 //
 // No message text, tool argument or output is stored (AGENTLOG-01).
 func (Module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOptions) (*agentlog.ParseResult, error) {
 	if o.SessionUUID == "" {
 		return nil, errors.New("parsing a copilot session log: no session id")
 	}
-	p := &analyticsParser{o: o, fromStart: startOffset == 0, denied: map[string]bool{},
+	p := &analyticsParser{o: o, fromStart: startOffset == 0, cwd: o.SessionCWD,
 		res: &agentlog.ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}}}
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
@@ -98,9 +106,9 @@ func (Module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 type analyticsParser struct {
 	o         agentlog.ParseOptions
 	res       *agentlog.ParseResult
-	fromStart bool            // read from offset 0: the first line's time may start the session
-	model     string          // the last model this read saw
-	denied    map[string]bool // tool calls a permission.completed of this read denied
+	fromStart bool   // read from offset 0: the first line's time may start the session
+	model     string // the last model this read saw
+	cwd       string // the session's working directory: session.start's, else the stored one (ParseOptions.SessionCWD)
 }
 
 // analyticsData is the subset of a line's data the importer reads; text is
@@ -111,11 +119,14 @@ type analyticsData struct {
 	NewModel   string  `json:"newModel"`
 	ToolCallID string  `json:"toolCallId"`
 	ToolName   string  `json:"toolName"`
-	Arguments  struct {
-		Command string `json:"command"`
-		Path    string `json:"path"`
-	} `json:"arguments"`
-	Success *bool `json:"success"`
+	// Arguments is read by argString, field by field, for the mapped
+	// tools only: another tool's arguments of any shape never cost the
+	// call its id and name.
+	Arguments json.RawMessage `json:"arguments"`
+	// TotalNanoAiu is session.usage_checkpoint's running total of billed
+	// AI units (nano-AIU).
+	TotalNanoAiu *int64 `json:"totalNanoAiu"`
+	Success      *bool  `json:"success"`
 	// Result is a tool.execution_complete's output (measured, not stored)
 	// or a permission.completed's decision ({kind}).
 	Result  json.RawMessage `json:"result"`
@@ -153,6 +164,7 @@ func (p *analyticsParser) handle(raw []byte, off int64) {
 	case "session.start":
 		if d.Context != nil {
 			s.HomeCWD, s.GitBranch = d.Context.CWD, d.Context.Branch
+			p.cwd = cmp.Or(d.Context.CWD, p.cwd)
 		}
 		s.StartedAt = cmp.Or(d.StartTime, l.Timestamp, s.StartedAt)
 	case "session.model_change":
@@ -167,12 +179,17 @@ func (p *analyticsParser) handle(raw []byte, off int64) {
 		p.add(l, off, agentlogdb.AgentLogEvent{Key: p.lineKey("owner_turn", off), Kind: "owner_turn", Trigger: "interrupt"})
 	case "session.usage_record":
 		p.usage(l, off, d, s)
+	case "session.usage_checkpoint":
+		if d.TotalNanoAiu != nil { // a running total: the read's last one stands
+			v := *d.TotalNanoAiu
+			s.ReportedNanoAIU = &v
+		}
 	case "tool.execution_start":
 		if d.ToolCallID == "" {
 			p.res.Unknown["<copilot-no-call-id>"]++
 			return
 		}
-		name, target := toolTarget(d, p.o.Folder)
+		name, target := toolTarget(d.ToolName, d.Arguments, p.o.Folder, p.cwd)
 		p.add(l, off, agentlogdb.AgentLogEvent{Key: "tool:" + p.toolUseID(d.ToolCallID), Kind: "tool", Name: name, Target: target, Outcome: "pending"})
 	case "permission.completed":
 		p.permission(l, d)
@@ -239,8 +256,9 @@ func (p *analyticsParser) usage(l eventLine, off int64, d analyticsData, s *agen
 
 // permission records a denying permission.completed as the tool's result
 // (the owner rejected it interactively, or a rule did); its
-// tool.execution_complete later in the same read is then not stored over
-// it. A grant stores nothing: the completion carries the outcome.
+// tool.execution_complete, in this read or a later one, carries KeepDenied
+// and is not stored over it. A grant stores nothing: the completion carries
+// the outcome.
 func (p *analyticsParser) permission(l eventLine, d analyticsData) {
 	var decision struct {
 		Kind string `json:"kind"`
@@ -252,7 +270,6 @@ func (p *analyticsParser) permission(l eventLine, d analyticsData) {
 	if strings.Contains(decision.Kind, "interactively") {
 		class = "user-rejected"
 	}
-	p.denied[d.ToolCallID] = true
 	p.res.ToolResults = append(p.res.ToolResults, agentlogdb.AgentToolResult{ToolUseID: p.toolUseID(d.ToolCallID),
 		TS: l.Timestamp, Outcome: "denied", ErrorClass: class})
 }
@@ -262,10 +279,7 @@ func (p *analyticsParser) complete(l eventLine, d analyticsData) {
 		p.res.Unknown["<copilot-no-call-id>"]++
 		return
 	}
-	if p.denied[d.ToolCallID] {
-		return
-	}
-	r := agentlogdb.AgentToolResult{ToolUseID: p.toolUseID(d.ToolCallID), TS: l.Timestamp, Outcome: "ok"}
+	r := agentlogdb.AgentToolResult{ToolUseID: p.toolUseID(d.ToolCallID), TS: l.Timestamp, Outcome: "ok", KeepDenied: true}
 	if len(d.Result) > 0 {
 		r.ResultBytes = agentlog.ResultSize(d.Result)
 	}
@@ -297,21 +311,35 @@ var fileTools = map[string]string{"view": "Read", "edit": "Edit", "str_replace":
 
 // toolTarget maps a tool call to the stored name and content-free target:
 // a shell call is "Bash" with ShellTarget's program, a file tool its
-// folder-relative path, anything else its name with no target ("other"
+// folder-relative path (a relative one joined to cwd, else folder), anything else its name with no target ("other"
 // when the name has no program shape).
-func toolTarget(d analyticsData, folder string) (name, target string) {
-	if shellTools[d.ToolName] {
-		return "Bash", agentlog.ShellTarget(d.Arguments.Command)
+func toolTarget(tool string, args json.RawMessage, folder, cwd string) (name, target string) {
+	if shellTools[tool] {
+		return "Bash", agentlog.ShellTarget(argString(args, "command"))
 	}
-	if n, ok := fileTools[d.ToolName]; ok {
-		path := d.Arguments.Path
+	if n, ok := fileTools[tool]; ok {
+		path := argString(args, "path")
 		if path != "" && !filepath.IsAbs(path) {
-			path = filepath.Join(folder, path)
+			path = filepath.Join(cmp.Or(cwd, folder), path)
 		}
 		return n, agentlog.RelativeTarget(path, folder)
 	}
-	if !agentlog.IsProgramName(d.ToolName) {
+	if !agentlog.IsProgramName(tool) {
 		return "other", ""
 	}
-	return d.ToolName, ""
+	return tool, ""
+}
+
+// argString is the string field key of a tool's arguments object; "" when
+// the arguments are no object or the field is absent or no string.
+func argString(args json.RawMessage, key string) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return ""
+	}
+	var v string
+	if json.Unmarshal(fields[key], &v) != nil {
+		return ""
+	}
+	return v
 }

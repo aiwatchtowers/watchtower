@@ -234,17 +234,26 @@ func TestCopilotImportIdempotent(t *testing.T) {
 }
 
 // Two importers (the daemon's cycle and `agents scan`, each with its own
-// agentlog.db handle) racing over one log: the offset compare-and-set lets
-// one commit each slice, the other stops, and no row is stored twice.
+// agentlog.db handle) racing over one log that an earlier scan already
+// started (so both race through the offset compare-and-set of an existing
+// file row, not the first insert): the compare-and-set lets one commit each
+// slice, the other stops, and no row is stored twice.
 func TestCopilotImportConcurrent(t *testing.T) {
 	f := newImportFixture(t)
 	f.session(f.wb, string(ID), importSession)
 	var body bytes.Buffer
 	body.Write(bytes.SplitAfter(analyticsFixture(t), []byte("\n"))[0]) // session.start
 	const calls = 2500                                                 // more than one slice of agentlog's batchRows
+	const primed = 10                                                  // read by the earlier scan
 	for i := range calls {
 		fmt.Fprintf(&body, `{"type":"session.usage_record","data":{"usage":{"model":"example-model","inputTokens":%d,"outputTokens":1}},"id":"u-%d","timestamp":"2026-01-01T00:00:01.000Z"}`+"\n", i+1, i)
+		if i == primed-1 {
+			f.write(importSession, body.Bytes())
+			body.Reset()
+		}
 	}
+	first := f.scan()
+	require.Equal(t, primed, first.EventsWritten)
 	f.write(importSession, body.Bytes())
 	al2, err := agentlogdb.Open(filepath.Join(f.dir, "agentlog.db"))
 	require.NoError(t, err)
@@ -265,11 +274,24 @@ func TestCopilotImportConcurrent(t *testing.T) {
 		require.NoError(t, errs[i])
 		require.NoError(t, results[i].FirstFailure)
 	}
-	f.scan() // whatever a stopped loser left is read now
+	final := f.scan() // whatever a stopped loser left is read now
+	// Each committed slice counts its rows once: a slice whose offset
+	// compare-and-set lost wrote nothing, so the two racers and the final
+	// scan together wrote each call exactly once.
+	assert.Equal(t, calls, first.EventsWritten+results[0].EventsWritten+results[1].EventsWritten+final.EventsWritten,
+		"no slice is committed twice")
 	assert.Equal(t, calls, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call'`))
 	assert.Equal(t, calls*(calls+1)/2, f.count(`SELECT SUM(input_tokens) FROM agent_log_events`), "every call once")
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_files`))
-	assert.Equal(t, int64(body.Len()), f.offset(importSession))
+	assert.Equal(t, int64(len(f.readLog(importSession))), f.offset(importSession))
+}
+
+// readLog is sid's events.jsonl as written.
+func (f *importFixture) readLog(sid string) []byte {
+	f.t.Helper()
+	raw, err := os.ReadFile(f.logPath(sid))
+	require.NoError(f.t, err)
+	return raw
 }
 
 // Only the workbench's own copilot sessions are read: a session-state

@@ -134,6 +134,11 @@ type ParseOptions struct {
 	// terminal session row's id, known before the read, so a read that
 	// starts past the log's head still knows its session.
 	SessionUUID string
+	// SessionCWD seeds a SessionLogs read that does not start at offset 0
+	// with the stored session's working directory (home_cwd), which the
+	// log's head set: relative tool paths resolve against it
+	// (SessionLogs.ParseSessionLog only).
+	SessionCWD string
 	// CodexModel and CodexCWD seed a codex read that does not start at
 	// offset 0: the stored session's model and working directory (ParseCodex
 	// only).

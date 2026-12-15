@@ -135,8 +135,9 @@ func TestMigration00004_FailsWhole(t *testing.T) {
 // CHECK back.
 func TestMigration00004_Down(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	d, err := Open(path)
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 4)) // at 4: a later migration is not this Down's
 	require.NoError(t, err)
+	d := &DB{raw}
 	for _, agent := range []string{"claude", "codex", "another-harness"} {
 		_, err = d.ApplyAgentLogBatch(AgentLogBatch{
 			File: AgentLogFile{Path: "/t/" + agent, Agent: agent, ReadOffset: 1, ParserVersion: 1}, ExpectOffset: -1,
@@ -199,8 +200,9 @@ func TestMigration00004_Down(t *testing.T) {
 // transaction and roll back with it.
 func TestMigration00004_DownFailsWhole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	d, err := Open(path)
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 4)) // at 4: a later migration is not this Down's
 	require.NoError(t, err)
+	d := &DB{raw}
 	t.Cleanup(func() { _ = d.Close() })
 	_, err = d.ApplyAgentLogBatch(AgentLogBatch{
 		File: AgentLogFile{Path: "/t/g", Agent: "another-harness", ReadOffset: 1, ParserVersion: 1}, ExpectOffset: -1,

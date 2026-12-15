@@ -1,0 +1,333 @@
+package copilot
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlog"
+	"watchtower/internal/agentreport"
+	"watchtower/internal/harness"
+)
+
+// Review round 1 of Task C5: the importer's failure paths, the strict log
+// lookup, denials across slices and scans, tool arguments and paths, the
+// final tool's time and the billed AI units.
+
+// evLine is one events.jsonl line of type typ at second sec.
+func evLine(typ, data string, sec int) string {
+	return fmt.Sprintf(`{"type":%q,"data":%s,"id":"00000000-0000-4000-8000-%012d","timestamp":"2026-01-01T00:%02d:%02d.000Z"}`+"\n",
+		typ, data, sec+1, sec/60, sec%60)
+}
+
+func startLine(cwd string) string {
+	return evLine("session.start", fmt.Sprintf(`{"sessionId":%q,"context":{"cwd":%q,"branch":"main"}}`, importSession, cwd), 0)
+}
+
+func usageLine(sec int) string {
+	return evLine("session.usage_record", `{"usage":{"model":"example-model","inputTokens":1,"outputTokens":1}}`, sec)
+}
+
+// clockPastAfter reads the same time for its first n readings and an hour
+// later from then on: with a one-second Budget, a scan whose budget is set
+// at reading 1 and checked before the log at reading 2 stops at its first
+// check between slices.
+func clockPastAfter(n int) func() time.Time {
+	t0, readings := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), 0
+	return func() time.Time {
+		readings++
+		if readings > n {
+			return t0.Add(time.Hour)
+		}
+		return t0
+	}
+}
+
+// toolOutcome is the stored outcome and error class of call id.
+func (f *importFixture) toolOutcome(call string) (outcome, class string) {
+	f.t.Helper()
+	require.NoError(f.t, f.al.QueryRow(`SELECT outcome, error_class FROM agent_log_events WHERE key = ?`,
+		"tool:"+string(ID)+":"+importSession+":"+call).Scan(&outcome, &class))
+	return outcome, class
+}
+
+// deniedLog is a log whose denial (permission.completed) is row 1000, the
+// last row of agentlog's first slice, and whose failed completion follows
+// it: the pair split across a slice boundary.
+func deniedLog(folder string) (head, completion string) {
+	var b strings.Builder
+	b.WriteString(startLine(folder))
+	for i := range 998 {
+		b.WriteString(usageLine(1 + i%50))
+	}
+	b.WriteString(evLine("tool.execution_start", `{"toolCallId":"call_denied","toolName":"bash","arguments":{"command":"rm -rf example"}}`, 55))
+	b.WriteString(evLine("permission.requested", `{"requestId":"r1","permissionRequest":{"kind":"shell","toolCallId":"call_denied"}}`, 56))
+	b.WriteString(evLine("permission.completed", `{"requestId":"r1","toolCallId":"call_denied","result":{"kind":"denied-interactively-by-user"}}`, 57))
+	return b.String(), evLine("tool.execution_complete", `{"toolCallId":"call_denied","success":false,"error":{"message":"example"}}`, 58)
+}
+
+// A denial and its failed completion in different slices of one scan, or a
+// budget stop between them and the completion read by the next scan: the
+// tool stays denied by the owner either way, and the resumed scan stores no
+// row twice.
+func TestCopilotImportDenialAcrossSlices(t *testing.T) {
+	t.Run("one scan, two slices", func(t *testing.T) {
+		f := newImportFixture(t)
+		f.session(f.wb, string(ID), importSession)
+		head, completion := deniedLog(f.folder)
+		f.write(importSession, []byte(head+completion))
+		res := f.scan()
+		require.NoError(t, res.FirstFailure)
+		assert.False(t, res.Incomplete)
+		outcome, class := f.toolOutcome("call_denied")
+		assert.Equal(t, "denied", outcome)
+		assert.Equal(t, "user-rejected", class)
+	})
+	t.Run("a budget stop between the slices", func(t *testing.T) {
+		f := newImportFixture(t)
+		f.session(f.wb, string(ID), importSession)
+		head, completion := deniedLog(f.folder)
+		f.write(importSession, []byte(head+completion))
+		o := f.options()
+		o.Budget, o.Now = time.Second, clockPastAfter(2)
+		res, err := agentlog.Scan(context.Background(), f.d, f.al, f.wb, o)
+		require.NoError(t, err)
+		require.NoError(t, res.FirstFailure)
+		assert.True(t, res.Incomplete, "stopped between slices")
+		assert.Equal(t, int64(len(head)), f.offset(importSession), "the first slice ends at the denial")
+		outcome, _ := f.toolOutcome("call_denied")
+		assert.Equal(t, "denied", outcome)
+
+		res = f.scan() // the restart reads on from the committed offset
+		require.NoError(t, res.FirstFailure)
+		assert.False(t, res.Incomplete)
+		assert.Equal(t, int64(len(head)+len(completion)), f.offset(importSession))
+		outcome, class := f.toolOutcome("call_denied")
+		assert.Equal(t, "denied", outcome)
+		assert.Equal(t, "user-rejected", class)
+		assert.Equal(t, 998, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call'`), "no row stored twice")
+		assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'tool'`))
+	})
+	t.Run("two scans", func(t *testing.T) {
+		f := newImportFixture(t)
+		f.session(f.wb, string(ID), importSession)
+		head, completion := deniedLog(f.folder)
+		f.write(importSession, []byte(head))
+		f.scan()
+		f.write(importSession, []byte(completion))
+		require.NoError(t, f.scan().FirstFailure)
+		outcome, class := f.toolOutcome("call_denied")
+		assert.Equal(t, "denied", outcome)
+		assert.Equal(t, "user-rejected", class)
+	})
+}
+
+// A log deleted after the scan listed it and before it opened it keeps its
+// rows (here: none) and fails nothing; the other log is imported.
+func TestCopilotImportLogVanishesBeforeOpen(t *testing.T) {
+	f := newImportFixture(t)
+	const second = "00000000-0000-4000-8000-000000000c01"
+	f.session(f.wb, string(ID), importSession) // listed first (oldest row)
+	f.session(f.wb, string(ID), second)
+	raw := analyticsFixture(t)
+	f.write(importSession, raw)
+	f.write(second, raw)
+	lookups := 0
+	o := f.options()
+	o.Env = harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string {
+		lookups++
+		if lookups == 2 { // the second session's lookup: the first is listed and stat'ed already
+			require.NoError(t, os.Remove(f.logPath(importSession)))
+		}
+		return f.home
+	}}}}
+	res, err := agentlog.Scan(context.Background(), f.d, f.al, f.wb, o)
+	require.NoError(t, err)
+	require.NoError(t, res.FirstFailure)
+	assert.Zero(t, res.FailedFiles)
+	assert.Equal(t, int64(-1), f.offset(importSession), "nothing read, nothing stored")
+	assert.Equal(t, int64(len(raw)), f.offset(second))
+}
+
+// The analytics lookup takes the stored path only under the session-state
+// folder and never through a symlink (AGENTLOG-04, as codex's rollouts).
+func TestCopilotSessionLogStrictLocate(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	state := filepath.Join(home, "session-state")
+	own := filepath.Join(state, importSession, eventsFile)
+	require.NoError(t, os.MkdirAll(filepath.Dir(own), 0o755))
+	require.NoError(t, os.WriteFile(own, []byte("x\n"), 0o600))
+	env := harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return home }}}}
+
+	got, ok, err := Module{}.SessionLogFile(env, importSession, "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, own, got)
+
+	// A stored path outside the roots is refused, even when it is a real log
+	// named for the session; the lookup falls back to the root's own.
+	outside := filepath.Join(home, "elsewhere", importSession, eventsFile)
+	require.NoError(t, os.MkdirAll(filepath.Dir(outside), 0o755))
+	require.NoError(t, os.WriteFile(outside, []byte("x\n"), 0o600))
+	got, ok, err = Module{}.SessionLogFile(env, importSession, outside)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, own, got, "the outside stored path is not taken")
+	require.NoError(t, os.RemoveAll(filepath.Dir(own)))
+	_, ok, err = Module{}.SessionLogFile(env, importSession, outside)
+	require.NoError(t, err)
+	assert.False(t, ok, "an outside path alone is no log of the session")
+
+	// A session folder that is a symlink (to the outside log's folder) is
+	// refused, by the stored path and by the root's own.
+	require.NoError(t, os.Symlink(filepath.Dir(outside), filepath.Join(state, importSession)))
+	_, ok, err = Module{}.SessionLogFile(env, importSession, own)
+	require.NoError(t, err)
+	assert.False(t, ok, "a symlinked session folder")
+	require.NoError(t, os.Remove(filepath.Join(state, importSession)))
+
+	// A symlinked events.jsonl inside a real session folder is refused too.
+	require.NoError(t, os.MkdirAll(filepath.Dir(own), 0o755))
+	require.NoError(t, os.Symlink(outside, own))
+	_, ok, err = Module{}.SessionLogFile(env, importSession, own)
+	require.NoError(t, err)
+	assert.False(t, ok, "a symlinked log file")
+
+	// A stored path that climbs out of the root through ".." is refused.
+	climb := filepath.Join(state, importSession, "..", "..", "elsewhere", importSession, eventsFile)
+	_, ok, err = Module{}.SessionLogFile(env, importSession, climb)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// A session folder that cannot be read fails the session as "locating",
+// naming the session and never a path, instead of counting it missing; the
+// next scan retries it.
+func TestCopilotImportLookupErrorFailsSession(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), importSession)
+	raw := analyticsFixture(t)
+	f.write(importSession, raw)
+	state := filepath.Join(f.home, "session-state")
+	require.NoError(t, os.Chmod(state, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(state, 0o755) })
+
+	res := f.scan()
+	require.Error(t, res.FirstFailure)
+	assert.Equal(t, 1, res.FailedFiles)
+	assert.Zero(t, res.SessionLogsMissing)
+	assert.True(t, strings.HasPrefix(res.FirstFailure.Error(), "locating copilot session "+importSession+": "), res.FirstFailure.Error())
+	assert.NotContains(t, res.FirstFailure.Error(), f.home)
+
+	require.NoError(t, os.Chmod(state, 0o755))
+	require.NoError(t, f.scan().FirstFailure)
+	assert.Equal(t, int64(len(raw)), f.offset(importSession), "retried on the next scan")
+}
+
+// A tool start whose arguments carry a non-string path or command, or are
+// no object at all, still stores the call with its id and name.
+func TestCopilotAnalyticsOddArguments(t *testing.T) {
+	log := evLine("tool.execution_start", `{"toolCallId":"c1","toolName":"bash","arguments":{"command":["go","test"]}}`, 1) +
+		evLine("tool.execution_start", `{"toolCallId":"c2","toolName":"view","arguments":{"path":7}}`, 2) +
+		evLine("tool.execution_start", `{"toolCallId":"c3","toolName":"example_tool","arguments":"free text"}`, 3) +
+		evLine("tool.execution_start", `{"toolCallId":"c4","toolName":"view","arguments":{"path":"/w/a.go","extra":{"n":[1]}}}`, 4)
+	pr, err := Module{}.ParseSessionLog(strings.NewReader(log), 0, agentlog.ParseOptions{SessionUUID: importSession, Folder: "/w"})
+	require.NoError(t, err)
+	assert.Empty(t, pr.Unknown)
+	require.Len(t, pr.Events, 4)
+	type call struct{ Key, Name, Target string }
+	var got []call
+	for _, e := range pr.Events {
+		got = append(got, call{e.Key, e.Name, e.Target})
+	}
+	prefix := "tool:" + string(ID) + ":" + importSession + ":"
+	assert.Equal(t, []call{{prefix + "c1", "Bash", ""}, {prefix + "c2", "Read", ""}, {prefix + "c3", "example_tool", ""},
+		{prefix + "c4", "Read", "a.go"}}, got)
+}
+
+// A relative file-tool path resolves against the session's working
+// directory, a subfolder of the workbench here, also on a scan that starts
+// past session.start; a path that climbs out of the folder is "<outside>".
+func TestCopilotImportRelativePathsUseSessionCWD(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), importSession)
+	sub := filepath.Join(f.folder, "sub")
+	f.write(importSession, []byte(startLine(sub)+
+		evLine("tool.execution_start", `{"toolCallId":"c1","toolName":"view","arguments":{"path":"a.go"}}`, 1)))
+	f.scan()
+	f.write(importSession, []byte(
+		evLine("tool.execution_start", `{"toolCallId":"c2","toolName":"edit","arguments":{"path":"pkg/b.go"}}`, 2)+
+			evLine("tool.execution_start", `{"toolCallId":"c3","toolName":"view","arguments":{"path":"../../x.go"}}`, 3)))
+	res := f.scan()
+	require.NoError(t, res.FirstFailure)
+	require.Equal(t, 1, res.FilesScanned, "the second scan resumes past session.start")
+	targets := map[string]string{}
+	rows, err := f.al.Query(`SELECT key, target FROM agent_log_events WHERE kind = 'tool'`)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var k, target string
+		require.NoError(t, rows.Scan(&k, &target))
+		targets[k[strings.LastIndex(k, ":")+1:]] = target
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[string]string{"c1": "sub/a.go", "c2": "sub/pkg/b.go", "c3": "<outside>"}, targets)
+}
+
+// The last tool call's run time is its own row's duration and adds no
+// session time: the session's wall time ends at the last event, and a tool
+// result is no event. Codex has the same model (its function_call_output
+// only completes the call's row).
+func TestCopilotImportFinalToolAddsNoSessionTime(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), importSession)
+	f.write(importSession, []byte(startLine(f.folder)+
+		evLine("user.message", `{"content":"example"}`, 1)+
+		evLine("tool.execution_start", `{"toolCallId":"c1","toolName":"bash","arguments":{"command":"go test"}}`, 2)+
+		evLine("tool.execution_complete", `{"toolCallId":"c1","success":true,"result":"ok"}`, 12)))
+	require.NoError(t, f.scan().FirstFailure)
+	var ms int64
+	require.NoError(t, f.al.QueryRow(`SELECT duration_ms FROM agent_log_events WHERE kind = 'tool'`).Scan(&ms))
+	assert.Equal(t, int64(10000), ms, "the call's row carries its run time")
+	events, err := f.al.AgentReportEvents([]string{importSession})
+	require.NoError(t, err)
+	split, _ := agentreport.SessionTime(events)
+	assert.Equal(t, int64(1000), split.WallMS, "wall time is first to last event: the final call's run is not in it")
+}
+
+// session.usage_checkpoint's running total of billed AI units is stored in
+// nano-AIU as reported (no USD), the latest one standing across scans; a
+// scan with no checkpoint keeps it.
+func TestCopilotImportNanoAIU(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), importSession)
+	nano := func() any {
+		var v *int64
+		require.NoError(t, f.al.QueryRow(`SELECT reported_nano_aiu FROM agent_log_sessions WHERE session_uuid = ?`, importSession).Scan(&v))
+		if v == nil {
+			return nil
+		}
+		return *v
+	}
+	f.write(importSession, []byte(startLine(f.folder)+usageLine(1)))
+	f.scan()
+	assert.Nil(t, nano(), "no checkpoint yet")
+	f.write(importSession, []byte(evLine("session.usage_checkpoint", `{"totalNanoAiu":700,"totalPremiumRequests":1}`, 2)+
+		evLine("session.usage_checkpoint", `{"totalNanoAiu":1500,"totalPremiumRequests":2}`, 3)))
+	f.scan()
+	assert.Equal(t, int64(1500), nano(), "the latest running total, not a sum")
+	f.write(importSession, []byte(usageLine(4)))
+	f.scan()
+	assert.Equal(t, int64(1500), nano(), "a read without a checkpoint keeps it")
+	var cost *float64
+	require.NoError(t, f.al.QueryRow(`SELECT reported_cost_usd FROM agent_log_sessions WHERE session_uuid = ?`, importSession).Scan(&cost))
+	assert.Nil(t, cost, "AI units are never stored as USD")
+}

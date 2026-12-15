@@ -295,6 +295,7 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 		}
 		fmt.Fprintf(out, "%s · $%.2f · active %s\n", det.Session.UUID, det.Session.CostUSD, reportDur(det.Time.ActiveMS))
 		printReportTime(out, det.Time)
+		printTokensNotes(out, []agentreport.SessionRow{det.Session})
 		printReportHints(out, det.Hints)
 		return nil
 	}
@@ -304,6 +305,7 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(out, "%d sessions · $%.2f · active %s · away %s\n", ov.Totals.Sessions, ov.Totals.CostUSD,
 		reportDur(ov.Totals.ActiveMS), reportDur(ov.Totals.AwayMS))
 	printReportTime(out, ov.Time)
+	printTokensNotes(out, ov.Sessions)
 	printReportHints(out, ov.Hints)
 	return nil
 }
@@ -355,6 +357,19 @@ func printReportTime(w io.Writer, t agentreport.TimeSplit) {
 	fmt.Fprintf(w, "model %s · tools %s · background %s · owner %s · away %s\n",
 		reportDur(t.ModelMS), reportDur(t.Tools.Total()),
 		reportDur(t.BackgroundMS), reportDur(t.OwnerMS), reportDur(t.AwayMS))
+}
+
+// printTokensNotes prints each distinct TokensNote of rows once, so the text
+// report says what the JSON's tokens_note does: a session whose agent
+// reports no token counts shows zero tokens without them being measured.
+func printTokensNotes(w io.Writer, rows []agentreport.SessionRow) {
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.TokensNote != "" && !seen[r.TokensNote] {
+			seen[r.TokensNote] = true
+			fmt.Fprintf(w, "note: %s\n", r.TokensNote)
+		}
+	}
 }
 
 func printReportHints(w io.Writer, hints []agentreport.Hint) {

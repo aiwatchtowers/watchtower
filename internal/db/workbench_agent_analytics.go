@@ -83,11 +83,8 @@ func (db *DB) terminalSessionIDs(query string, uuids []string, args ...any) (map
 // CodexAnalyticsRow is one codex session of a workbench: the oldest terminal
 // session row that runs it, its codex session id and the rollout path a
 // SessionStart stored ("" = none).
-type CodexAnalyticsRow struct {
-	ID             int64
-	SessionID      string
-	TranscriptPath string
-}
+// It is AgentAnalyticsRow.
+type CodexAnalyticsRow = AgentAnalyticsRow
 
 // WorkbenchCodexSessions lists the workbench's codex sessions: every
 // conversation id its codex tabs have had (the agent session ledger, so one
@@ -104,16 +101,7 @@ func (db *DB) WorkbenchCodexSessions(workbenchID int64) ([]CodexAnalyticsRow, er
 	if err != nil {
 		return nil, fmt.Errorf("listing codex sessions of workbench %d: %w", workbenchID, err)
 	}
-	defer rows.Close()
-	var out []CodexAnalyticsRow
-	for rows.Next() {
-		var r CodexAnalyticsRow
-		if err := rows.Scan(&r.ID, &r.SessionID, &r.TranscriptPath); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAgentAnalyticsRows(rows)
 }
 
 // AgentTerminalSessionIDs is CodexTerminalSessionIDs for the terminal
@@ -147,6 +135,12 @@ func (db *DB) WorkbenchAgentSessions(workbenchID int64, kind string) ([]AgentAna
 	if err != nil {
 		return nil, fmt.Errorf("listing %s sessions of workbench %d: %w", kind, workbenchID, err)
 	}
+	return scanAgentAnalyticsRows(rows)
+}
+
+// scanAgentAnalyticsRows reads the (id, session id, path) rows of a
+// workbench's agent sessions query and closes them.
+func scanAgentAnalyticsRows(rows *sql.Rows) ([]AgentAnalyticsRow, error) {
 	defer rows.Close()
 	var out []AgentAnalyticsRow
 	for rows.Next() {

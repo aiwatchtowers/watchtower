@@ -1,13 +1,11 @@
 package agentlog
 
 import (
-	"bufio"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 
-	"watchtower/internal/agentfiles"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 )
@@ -25,8 +23,10 @@ type SessionLogs interface {
 	// SessionLogFile is session sessionID's own log, resolved: storedPath is
 	// the path the terminal session row recorded ("" = none), e the
 	// environment that names the agent's home. ok is false when it does not
-	// exist; it never names another session's file.
-	SessionLogFile(e harness.Env, sessionID, storedPath string) (path string, ok bool)
+	// exist; it never names another session's file. err is a lookup that
+	// failed for another reason (a folder that cannot be read): the log may
+	// exist, so the session is a failed file, not a missing one.
+	SessionLogFile(e harness.Env, sessionID, storedPath string) (path string, ok bool, err error)
 	// ParseSessionLog reads the complete lines of a log from r (positioned at
 	// startOffset) into rows, as ParseClaude does for a Claude transcript:
 	// ParseOptions.SessionUUID is the session, MaxRows bounds the slice and
@@ -76,9 +76,9 @@ type sessionLog struct {
 // of every SessionLogs agent, each found by its module's SessionLogFile
 // under AGENTLOG-04 (a session of another workbench, or a log with no row,
 // is never listed, so never opened). A row whose log is not found counts in
-// SessionLogsMissing; a vanished log keeps its rows (AGENTLOG-03). Any other
-// stat failure is a failed file (a sessionLogFailure: the session, not the
-// path), retried next scan.
+// SessionLogsMissing; a vanished log keeps its rows (AGENTLOG-03). A failed
+// lookup or any other stat failure is a failed file (a sessionLogFailure:
+// the session, not the path), retried next scan.
 func workbenchSessionLogs(main *db.DB, id int64, o Options, res *Result) ([]sessionLog, error) {
 	var out []sessionLog
 	for _, h := range sessionLogModules() {
@@ -89,22 +89,22 @@ func workbenchSessionLogs(main *db.DB, id int64, o Options, res *Result) ([]sess
 			return nil, err
 		}
 		for _, row := range rows {
-			path, ok := d.SessionLogFile(o.Env, row.SessionID, row.TranscriptPath)
+			path, ok, err := d.SessionLogFile(o.Env, row.SessionID, row.TranscriptPath)
+			if err != nil {
+				res.fail(&sessionLogFailure{agent: agent, op: "locating", session: row.SessionID, err: err})
+				continue
+			}
 			if !ok {
 				res.SessionLogsMissing++
 				continue
 			}
-			f, ok := agentfiles.StatTranscript(path)
-			if !ok {
-				_, serr := os.Lstat(path)
-				switch {
-				case errors.Is(serr, fs.ErrNotExist):
-					res.SessionLogsMissing++
-				case serr == nil:
-					res.fail(&sessionLogFailure{agent: agent, op: "listing", session: row.SessionID, err: errNotRegular})
-				default:
-					res.fail(&sessionLogFailure{agent: agent, op: "listing", session: row.SessionID, err: serr})
-				}
+			f, missing, err := statListed(path)
+			switch {
+			case missing:
+				res.SessionLogsMissing++
+				continue
+			case err != nil:
+				res.fail(&sessionLogFailure{agent: agent, op: "listing", session: row.SessionID, err: err})
 				continue
 			}
 			f.SessionUUID, f.Agent = row.SessionID, agent
@@ -131,11 +131,14 @@ func scanSessionLogs(st store, logs []sessionLog, wb *db.Workbench, stop func() 
 }
 
 // scanSessionLog reads one log from its stored offset in slices of
-// batchRows, as scanFile does a Claude transcript: each slice's rows and its
-// offset commit in one transaction with the offset compare-and-set, so a
-// failure part-way (the host closed, a store error) leaves the last
-// committed slice and the next scan resumes there, and a second scan racing
-// this one stops at the first slice it loses.
+// batchRows (readSlices, as scanFile does a Claude transcript): each slice's
+// rows and its offset commit in one transaction with the offset
+// compare-and-set, so a failure part-way (the host closed, a store error)
+// leaves the last committed slice and the next scan resumes there, and a
+// second scan racing this one stops at the first slice it loses. Each slice
+// seeks to its own offset, so a module that buffers past the line it stops
+// after loses nothing; one past offset 0 starts with the stored session's
+// working directory (ParseOptions.SessionCWD).
 func scanSessionLog(st store, l sessionLog, wb *db.Workbench, stop func() bool, res *Result) error {
 	tf := l.tf
 	fail := func(op string, err error) error {
@@ -158,33 +161,23 @@ func scanSessionLog(st store, l sessionLog, wb *db.Workbench, stop func() bool, 
 		return fail("opening", err)
 	}
 	defer fh.Close()
-	if _, err := fh.Seek(start, io.SeekStart); err != nil {
-		return fail("opening", err)
-	}
 	o := ParseOptions{Path: tf.Path, Folder: wb.FolderPath, SessionUUID: tf.SessionUUID, MaxRows: batchRows}
-	br := bufio.NewReaderSize(fh, 64<<10) // one reader across slices: a slice ends at a line, the next goes on from it
-	for first := true; ; first = false {
-		pr, err := l.d.ParseSessionLog(br, start, o)
+	parse := func(start int64) (*ParseResult, error) {
+		if start > 0 { // the log's head is behind: its session row, committed by an earlier slice or scan, has the cwd
+			if o.SessionCWD, err = st.al.SessionHomeCWD(tf.SessionUUID); err != nil {
+				return nil, fail("reading the ledger of", err)
+			}
+		}
+		if _, err := fh.Seek(start, io.SeekStart); err != nil {
+			return nil, fail("reading", err)
+		}
+		pr, err := l.d.ParseSessionLog(fh, start, o)
 		if err != nil {
-			return fail("reading", err)
+			return nil, fail("reading", err)
 		}
-		next, applied, err := storeSlice(st, tf, wb, pr, start, expect)
-		if err != nil {
-			return fail("storing", err)
-		}
-		if first {
-			res.FilesScanned++
-		}
-		res.addSlice(pr, applied)
-		if !applied || !pr.More {
-			return nil // done, or another scan moved the offset and reads the rest
-		}
-		start, expect = next, next
-		if stop() {
-			res.Incomplete = true
-			return nil
-		}
+		return pr, nil
 	}
+	return readSlices(st, tf, wb, stop, res, start, expect, parse, func(err error) error { return fail("storing", err) })
 }
 
 // sessionLogFailure is a SessionLogs log's failure as Result.FirstFailure

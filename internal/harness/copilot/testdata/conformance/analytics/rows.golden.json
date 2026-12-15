@@ -1,4 +1,10 @@
 {
+  "Sessions": [
+    {
+      "SessionUUID": "00000000-0000-4000-8000-000000000555",
+      "ReportedNanoAIU": 1
+    }
+  ],
   "Events": [
     {
       "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@570",
@@ -74,19 +80,28 @@
       "ToolUseID": "copilot:00000000-0000-4000-8000-000000000555:call_ok",
       "TS": "2026-01-01T00:00:07.000Z",
       "Outcome": "ok",
-      "HasResultBytes": true
+      "HasResultBytes": true,
+      "KeepDenied": true
     },
     {
       "ToolUseID": "copilot:00000000-0000-4000-8000-000000000555:call_view",
       "TS": "2026-01-01T00:00:09.000Z",
       "Outcome": "error",
-      "ErrorClass": "other"
+      "ErrorClass": "other",
+      "KeepDenied": true
     },
     {
       "ToolUseID": "copilot:00000000-0000-4000-8000-000000000555:call_denied",
       "TS": "2026-01-01T00:00:12.000Z",
       "Outcome": "denied",
       "ErrorClass": "user-rejected"
+    },
+    {
+      "ToolUseID": "copilot:00000000-0000-4000-8000-000000000555:call_denied",
+      "TS": "2026-01-01T00:00:13.000Z",
+      "Outcome": "error",
+      "ErrorClass": "other",
+      "KeepDenied": true
     }
   ],
   "Unknown": {
