@@ -979,6 +979,22 @@ func migrateJiraFeatureKeys(cfg *config.Config, logger *log.Logger) *config.Conf
 	return freshCfg
 }
 
+// migrateAgentPathsFn is config.MigrateAgentPaths; a test swaps it to
+// make the migration fail.
+var migrateAgentPathsFn = config.MigrateAgentPaths
+
+// migrateAgentPathsAtStart copies claude_path/codex_path into
+// agents.<id>.path once per daemon start, now that the Desktop writes the
+// new key. The legacy keys stay (P3). A failure is logged and the start goes
+// on: Load already folds the legacy keys in memory, so every reader sees the
+// same path, and the next start retries. The config is not reloaded: the
+// copy changes no value Load returns.
+func migrateAgentPathsAtStart(configPath string, logger *log.Logger) {
+	if _, err := migrateAgentPathsFn(configPath); err != nil {
+		logger.Printf("agent path migration failed: %v (continuing; the legacy keys are still read)", err)
+	}
+}
+
 // runSyncDaemon builds a daemon.Daemon around the already-wired Slack
 // orchestrators, attaches every pipeline stage (unconditionally — each
 // pipeline's own daemon phase gates its execution on that feature's own
@@ -1031,6 +1047,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 
 	cfg = migrateJiraFeatureKeys(cfg, logger)
+	migrateAgentPathsAtStart(flagConfig, logger)
 	// Board #671: automations have no switch any more; an install that had
 	// them off gets its recipes paused once, before they are wired.
 	automationsOK := runAutomationsUpgradeStep(legacyDigestOff, logger)

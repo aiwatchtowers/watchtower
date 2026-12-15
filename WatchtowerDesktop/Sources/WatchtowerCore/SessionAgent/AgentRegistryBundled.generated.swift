@@ -172,7 +172,8 @@ enum AgentRegistryBundled {
             "login"
           ]
         },
-        "path_key": "claude_path",
+        "path_key": "agents.claude.path",
+        "legacy_path_key": "claude_path",
         "login_help": {
           "argv": [
             "claude",
@@ -348,7 +349,8 @@ enum AgentRegistryBundled {
             "login"
           ]
         },
-        "path_key": "codex_path",
+        "path_key": "agents.codex.path",
+        "legacy_path_key": "codex_path",
         "login_help": {
           "argv": [
             "codex",
@@ -407,7 +409,7 @@ enum AgentRegistryBundled {
         }
       },
       "copy": {
-        "not_installed": "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
+        "not_installed": "Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again.",
         "delete": "Its process stops and it leaves the list. Codex's own session file is kept.",
         "permission_prompt": "Codex is waiting for your answer in its terminal.",
         "not_found_reason": "codex_not_found"

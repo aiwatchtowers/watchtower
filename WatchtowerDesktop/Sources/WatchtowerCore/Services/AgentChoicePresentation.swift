@@ -44,10 +44,14 @@ package enum AgentChoicePresentation {
         return "Start a \(defaultAgent.displayName) session for this target"
     }
 
-    /// Why an agent's entry is disabled: its row's config path key names
-    /// where to point Watchtower at it.
+    /// Why an agent's entry is disabled: `agents.<id>.path`, the key every
+    /// writer writes (`AgentPathConfig.key(for:)`), names where to point
+    /// Watchtower at it — not the row's `path_key`, which an older CLI may
+    /// spell as a legacy key. An agent whose row has no path setting gets no
+    /// key.
     package static func notInstalledHint(_ agent: AgentKind) -> String {
-        guard let key = agent.row?.setup.pathKey, !key.isEmpty else { return "\(agent.displayName) was not found." }
+        guard agent.row?.setup.pathKey.isEmpty == false else { return "\(agent.displayName) was not found." }
+        let key = AgentPathConfig.key(for: agent.rawValue)
         return "\(agent.displayName) was not found. Install it, or set \(key) in Watchtower's config."
     }
 
@@ -64,17 +68,18 @@ package enum AgentChoicePresentation {
     /// The CLI path field Settings → Workbench shows for the default agent
     /// beside a local AI server (the cloud AI settings show the primary
     /// agent's and Codex's, a local server none): any session agent but the
-    /// primary whose row has a path setting gets one, under the row's key and
-    /// labelled with its name. Read from the row, whatever the key is called.
+    /// primary whose row has a path setting gets one, for the row's id
+    /// (`ConfigService.agentPath(_:)`, saved to `agents.<id>.path`) and
+    /// labelled with its name. The same rows `ConfigService` reads paths for.
     package struct PathField: Equatable, Sendable {
-        package let key: String
+        package let id: String
         package let label: String
     }
 
     @MainActor
     package static func workbenchPathField(_ agent: AgentKind) -> PathField? {
         guard agent != .primary, let row = agent.row, !row.setup.pathKey.isEmpty else { return nil }
-        return PathField(key: row.setup.pathKey, label: ProviderSettingsCopy.path(named: row.displayName))
+        return PathField(id: row.id, label: ProviderSettingsCopy.path(named: row.displayName))
     }
 
     /// Settings' Default Agent choices: every session agent, plus the

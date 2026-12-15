@@ -17,14 +17,17 @@ extension SystemSettings {
             }
             .help("The agent a new workbench session, Work on It and a start from the phone run. "
                 + "The New session and Work on It menus can still start the other one.")
-            // Cloud AI settings show the CLI paths; a local AI server does not.
+            // Cloud AI settings show the CLI paths; a local AI server does
+            // not, so a default agent other than the primary shows its own.
             if let field = AgentChoicePresentation.workbenchPathField(config.workbenchDefaultAgent),
                appState.aiModelCatalog.isLocalServer(config.aiProvider ?? "") {
                 LabeledContent(field.label) {
                     TextField(field.label, text: Binding(
-                    get: { config.agentPath(forKey: field.key) ?? "" },
-                    set: { config.setAgentPath($0, forKey: field.key) }
-                    ), prompt: Text(ProviderSettingsCopy.autoDetect)).textFieldStyle(.kit)
+                    get: { config.agentPath(field.id) ?? "" }, set: { config.setAgentPath(field.id, $0) }
+                    ), prompt: Text(config.agentPathError(field.id) == nil ? ProviderSettingsCopy.autoDetect : "")).textFieldStyle(.kit)
+                }
+                if let error = config.agentPathError(field.id) {
+                    Text(ProviderSettingsCopy.unreadablePath(error)).font(.caption).foregroundStyle(Tone.warning)
                 }
             }
             HStack {

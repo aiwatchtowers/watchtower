@@ -69,7 +69,7 @@ final class AgentPrimarySitesTests: XCTestCase {
 
     func testTheWorkbenchPathFieldIsCodexsAsBefore() {
         let codex = AgentChoicePresentation.workbenchPathField(.codex)
-        XCTAssertEqual(codex?.key, AgentKind.codex.row?.setup.pathKey)
+        XCTAssertEqual(codex?.id, "codex")
         XCTAssertEqual(codex?.label, "Codex CLI path")
         XCTAssertNil(AgentChoicePresentation.workbenchPathField(.claude), "the primary agent's path is elsewhere")
         XCTAssertNil(AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "gemini")))
@@ -84,7 +84,7 @@ final class AgentPrimarySitesTests: XCTestCase {
         snapshot.rows[snapshot.rows.count - 1] = row
         AgentRegistry.shared.replace(snapshot)
         let field = AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "sample-agent"))
-        XCTAssertEqual(field?.key, "agents.sample-agent.path")
+        XCTAssertEqual(field?.id, "sample-agent")
         XCTAssertEqual(field?.label, "Sample CLI path", "the row's name, never the raw id")
 
         row.setup.pathKey = ""
@@ -112,28 +112,29 @@ final class AgentPrimarySitesTests: XCTestCase {
             + "Pick another in Settings → System → Workbench.")
     }
 
-    /// Settings edits a path setting by its row's key: the two it always
-    /// had, and any other, written back under that key.
-    func testConfigEditsAnAgentPathByItsKey() throws {
+    /// Settings edits any session agent's path by its id, through the one
+    /// reader/writer pair the field uses: a third agent's row with a path
+    /// setting is read and written under `agents.<id>.path` like Codex's.
+    func testConfigEditsAThirdAgentsPathByItsID() throws {
+        var snapshot = AgentRegistry.Snapshot.bundled(adding: "sample-agent", displayName: "Sample")
+        var row = try XCTUnwrap(snapshot.row("sample-agent"))
+        row.setup.pathKey = "agents.sample-agent.path"
+        snapshot.rows[snapshot.rows.count - 1] = row
+        AgentRegistry.shared.replace(snapshot)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-path-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("config.yaml").path
-        try "codex_path: /opt/codex\nsample_path: /opt/sample\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try "agents:\n  sample-agent:\n    path: /opt/sample\n".write(toFile: path, atomically: true, encoding: .utf8)
         let config = ConfigService(configPath: path)
-        XCTAssertEqual(config.agentPath(forKey: "codex_path"), "/opt/codex")
-        XCTAssertEqual(config.agentPath(forKey: "sample_path"), "/opt/sample")
-        config.setAgentPath("/usr/local/codex", forKey: "codex_path")
-        XCTAssertEqual(config.codexPath, "/usr/local/codex")
-        config.setAgentPath("/usr/local/sample", forKey: "sample_path")
-        config.setAgentPath(nil, forKey: "claude_path")
+        let field = try XCTUnwrap(AgentChoicePresentation.workbenchPathField(AgentKind(registryID: "sample-agent")))
+        XCTAssertEqual(config.agentPath(field.id), "/opt/sample")
+        config.setAgentPath(field.id, "/usr/local/sample")
         try config.save()
-        let saved = try String(contentsOfFile: path, encoding: .utf8)
-        XCTAssertTrue(saved.contains("sample_path: /usr/local/sample"), saved)
-        XCTAssertTrue(saved.contains("codex_path: /usr/local/codex"), saved)
-        config.setAgentPath(nil, forKey: "sample_path")
+        XCTAssertEqual(ConfigService(configPath: path).agentPath("sample-agent"), "/usr/local/sample")
+        config.setAgentPath(field.id, nil)
         try config.save()
-        XCTAssertFalse(try String(contentsOfFile: path, encoding: .utf8).contains("sample_path"))
+        XCTAssertFalse(try String(contentsOfFile: path, encoding: .utf8).contains("sample"))
     }
 
     func testAConfigWithoutADefaultAgentReadsClaudeCodeAndWritesNothing() throws {

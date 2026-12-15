@@ -97,8 +97,13 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var installNative: String?
         /// The sign-in, executable first (`login.argv`).
         package var loginArgv: [String] = []
-        /// The config key a manually picked executable is saved under.
+        /// The config key a manually picked executable is saved under
+        /// (`agents.<id>.path`); empty for an agent without one.
         package var pathKey: String = ""
+        /// The top-level key that held the path before `agents.<id>.path`
+        /// (`legacy_path_key`): read only when `pathKey` is absent, never
+        /// written or removed. Empty for an agent that never had one.
+        package var legacyPathKey: String = ""
         package var loginHelp: LoginHelp?
         /// The update per install kind key (`native`, `brew_cask`, `npm`, …).
         package var updates: [String: Update] = [:]
@@ -111,6 +116,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             installNative = install?.native
             loginArgv = (c.optional("login") as Login?)?.argv ?? []
             pathKey = c.value("path_key", "")
+            legacyPathKey = c.value("legacy_path_key", "")
             loginHelp = c.optional("login_help")
             updates = c.value("updates", [:])
         }

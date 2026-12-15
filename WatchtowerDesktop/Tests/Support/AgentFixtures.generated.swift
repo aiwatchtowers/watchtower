@@ -69,7 +69,8 @@ package enum AgentFixtures {
             installNative: "curl -fsSL https://claude.ai/install.sh | bash",
             loginArgv: ["claude", "auth", "login"],
             loginHelpArgv: ["claude", "auth", "--help"],
-            pathKey: "claude_path",
+            pathKey: "agents.claude.path",
+            legacyPathKey: "claude_path",
             nativeRoots: [".claude/local/", ".local/share/claude/"],
             updateKinds: ["brew_cask", "native", "npm"],
             hasPlanUsage: true,
@@ -102,13 +103,14 @@ package enum AgentFixtures {
             submitSettleMS: 500,
             exactDraft: false,
             launchBinary: nil,
-            notFoundMessage: "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
+            notFoundMessage: "Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again.",
             notFoundReason: "codex_not_found",
             permissionPrompt: "Codex is waiting for your answer in its terminal.",
             installNative: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
             loginArgv: ["codex", "login"],
             loginHelpArgv: ["codex", "login", "--help"],
-            pathKey: "codex_path",
+            pathKey: "agents.codex.path",
+            legacyPathKey: "codex_path",
             nativeRoots: [".codex/packages/standalone/"],
             updateKinds: ["brew_cask", "native", "npm"],
             hasPlanUsage: true,
@@ -148,6 +150,7 @@ package enum AgentFixtures {
             loginArgv: [],
             loginHelpArgv: [],
             pathKey: "",
+            legacyPathKey: "",
             nativeRoots: [],
             updateKinds: [],
             hasPlanUsage: false,
@@ -196,6 +199,7 @@ package struct AgentFixtureRow: Sendable {
     package let loginArgv: [String]
     package let loginHelpArgv: [String]
     package let pathKey: String
+    package let legacyPathKey: String
     package let nativeRoots: [String]
     package let updateKinds: [String]
     package let hasPlanUsage: Bool

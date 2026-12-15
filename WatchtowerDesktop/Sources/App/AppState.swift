@@ -249,8 +249,8 @@ final class AppState {
     let transcriptionModelProvisioner = TranscriptionModelProvisioner(prefetchExtras: AppState.prefetchDiarizerModels)
     /// The Meetings goal's download ahead of use (`autoDownloadTranscriptionModel`).
     @ObservationIgnored private(set) lazy var transcriptionModelAutoDownloader = makeTranscriptionModelAutoDownloader()
-
     @ObservationIgnored var modelCatalogLaunchOverride: (@MainActor () async -> Void)? // tests: no CLI at launch
+    @ObservationIgnored var consentCatalogReloadOverride: (@MainActor () async -> Bool)? // tests: the consent sheet's read
 
     /// The main chat's window state — survives tab switches. The chat itself
     /// runs in the daemon's engine (unified chat spec §6.2).

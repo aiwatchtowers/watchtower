@@ -83,30 +83,51 @@ extension AppState {
     /// one that was wanted but never mounted is re-asserted with its model.
     func presentBackgroundAIConsent() {
         bringMainWindowForward()
+        // A sheet already up, or the config error: no read needed.
+        if (isBackgroundAIConsentPresented && aiModelCatalog.isLoaded) || backgroundAIConfigUnreadable {
+            openBackgroundAIConsent(catalogRead: false)
+            return
+        }
+        // The reserve pairs follow the config as saved now: read the catalog
+        // once, then open whether or not that read worked (a failed read
+        // lists the saved reserve: over-report, never under). A request
+        // while that read runs joins it; a close or an answer meanwhile
+        // drops it, and only this request's token may open.
+        guard let token = backgroundAIConsentSheet.beginPendingPresentation() else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let read = await self.reloadCatalogForConsent()
+            guard self.backgroundAIConsentSheet.endPendingPresentation(token) else { return }
+            self.openBackgroundAIConsent(catalogRead: read)
+        }
+    }
+
+    private func openBackgroundAIConsent(catalogRead: Bool) {
         backgroundAIConsentSheet.dismissCatalogRetry()
         let outcome = backgroundAIConsentSheet.present(
             configUnreadable: backgroundAIConfigUnreadable, catalogLoaded: aiModelCatalog.isLoaded
-        ) { makeBackgroundAIConsentModel() }
+        ) { makeBackgroundAIConsentModel(reservePairsRead: catalogRead) }
         switch outcome {
         case let .retry(kind, model):
             backgroundAIConsentSheet.close()
             Task { @MainActor [weak self] in self?.backgroundAIConsentSheet.reopen(kind, model: model) }
         case .needsCatalog:
-            // The plan and usage-limit lines come from the provider catalog:
-            // read it first; a read that fails shows Try again instead of a
-            // disclosure without them.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if await self.readCatalogForConsent() {
-                    self.presentBackgroundAIConsent()
-                } else {
-                    // Not when it was answered meanwhile (allowed elsewhere).
-                    self.backgroundAIConsentSheet.showCatalogRetry(for: .reEntry, state: self.backgroundAI)
-                }
-            }
+            // The read just made gave no rows: the plan and usage-limit lines
+            // come from them, so Try again shows instead of a disclosure
+            // without them (not when it was answered meanwhile).
+            backgroundAIConsentSheet.showCatalogRetry(for: .reEntry, state: backgroundAI)
         case .opened, .configError, .alreadyVisible:
             break
         }
+    }
+
+    /// The provider catalog read each opening of the consent sheet makes
+    /// (its reserve pairs); whether it worked. Tests replace it with
+    /// `consentCatalogReloadOverride`.
+    func reloadCatalogForConsent() async -> Bool {
+        if let consentCatalogReloadOverride { return await consentCatalogReloadOverride() }
+        await aiModelCatalog.load(fresh: true) // never a read that started before the open
+        return aiModelCatalog.lastError == nil
     }
 
     /// One provider catalog read when none finished yet; whether the
@@ -166,12 +187,20 @@ extension AppState {
         return true
     }
 
+    /// An answer saved outside the sheet (Settings' pause, onboarding's
+    /// step): a re-entry still waiting for its read does not open, and the
+    /// answer is re-read.
+    func backgroundAIAnsweredElsewhere() {
+        backgroundAIConsentSheet.dropPendingPresentation()
+        reloadBackgroundAI()
+    }
+
     /// Onboarding's consent step was answered: re-read it (so the route
     /// skips the step), then finish onboarding. False when the finish
     /// failed (`onboardingStepError` says why); calling it again retries the
     /// finish only, the answer is already saved.
     func answerBackgroundAIConsentStep(onRetry: () -> Void) async -> Bool {
-        reloadBackgroundAI()
+        backgroundAIAnsweredElsewhere()
         await leaveOnboardingStep(.aiConsent, route: onboardingRoute, onRetry: onRetry)
         return onboarding.currentStep == .complete
     }
@@ -182,7 +211,8 @@ extension AppState {
     /// when the file is there but cannot be read: the host shows the config
     /// error instead (defaults stand only for a missing or empty file).
     func makeBackgroundAIConsentModel(
-        runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+        runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner(),
+        reservePairsRead: Bool = false
     ) -> BackgroundAIConsentModel? {
         let path = sharedConfig.connectionConfigPath
         let yaml: [String: Any]
@@ -192,9 +222,13 @@ extension AppState {
         case .unreadable: return nil
         }
         let catalog = AIModelCatalog.shared
+        // A reserve is left out only when this opening read the catalog
+        // (`reservePairsRead`): an older read may pair the old providers, so
+        // the saved reserve is listed (over-report, never under).
         // A key set twice in different case reads as unreadable (fail closed).
         guard let setup = try? BackgroundAIConsentSetup.read(
-            yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:)
+            yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:),
+            catalogLoaded: reservePairsRead && catalog.isLoaded
         ) else { return nil }
         return BackgroundAIConsentModel(runner: runner, configPath: path, setup: setup)
     }

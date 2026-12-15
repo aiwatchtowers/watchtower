@@ -208,18 +208,18 @@ final class BackgroundAIConsentModelTests: XCTestCase {
         let peer = { (id: String) -> String? in id == "claude" ? "codex" : id == "codex" ? "claude" : nil }
         let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
         let plans = catalog.subscription
-        let empty = try BackgroundAIConsentSetup.read([:], displayName: names, subscription: plans, reservePeer: peer)
+        let empty = try BackgroundAIConsentSetup.read([:], displayName: names, subscription: plans, reservePeer: peer, catalogLoaded: true)
         XCTAssertEqual(empty, BackgroundAIConsentSetup(agent: .claude, reserve: nil, pollMinutes: 15, backfillDays: 30))
 
         let codex = try BackgroundAIConsentSetup.read(
             ["ai": ["provider": "codex", "fallback": ["enabled": true]], "sync": ["poll_interval": "5m", "backfill_days": 7]],
-            displayName: names, subscription: plans, reservePeer: peer
+            displayName: names, subscription: plans, reservePeer: peer, catalogLoaded: true
         )
         XCTAssertEqual(codex, BackgroundAIConsentSetup(agent: .codex, reserve: .claude, pollMinutes: 5, backfillDays: 7))
 
         let off = try BackgroundAIConsentSetup.read(
             ["ai": ["provider": "ollama", "fallback": ["enabled": false, "provider": "codex"]]],
-            displayName: names, subscription: plans, reservePeer: peer
+            displayName: names, subscription: plans, reservePeer: peer, catalogLoaded: true
         )
         XCTAssertEqual(off.agent, .other(name: "Ollama / Local"))
         XCTAssertNil(off.reserve, "no reserve line while the automatic reserve is off")
@@ -227,11 +227,12 @@ final class BackgroundAIConsentModelTests: XCTestCase {
         // Keys in any case, as Go reads them (#1886, C3).
         let upper = try BackgroundAIConsentSetup.read(
             ["AI": ["Provider": "codex", "Fallback": ["Enabled": true]], "Sync": ["Poll_Interval": "5m", "Backfill_Days": 7]],
-            displayName: names, subscription: plans, reservePeer: peer
+            displayName: names, subscription: plans, reservePeer: peer, catalogLoaded: true
         )
         XCTAssertEqual(upper, codex)
         XCTAssertThrowsError(try BackgroundAIConsentSetup.read(
-            ["AI": ["provider": "codex"], "ai": ["provider": "claude"]], displayName: names, subscription: plans, reservePeer: peer
+            ["AI": ["provider": "codex"], "ai": ["provider": "claude"]], displayName: names, subscription: plans,
+            reservePeer: peer, catalogLoaded: true
         )) { XCTAssertEqual($0 as? BackgroundAIConsentSetup.AmbiguousKey, .init(key: "ai")) }
     }
 
@@ -247,12 +248,39 @@ final class BackgroundAIConsentModelTests: XCTestCase {
         let noPeer = { (_: String) -> String? in nil }
         for yaml: [String: Any] in [[:], ["ai": ["provider": ""]]] {
             let setup = try BackgroundAIConsentSetup.read(
-                yaml, displayName: { $0 }, subscription: catalog.subscription, reservePeer: noPeer
+                yaml, displayName: { $0 }, subscription: catalog.subscription, reservePeer: noPeer, catalogLoaded: true
             )
             XCTAssertEqual(setup.agent, BackgroundAIConsentCopy.Agent(
                 provider: "codex", displayName: "codex", subscription: catalog.subscription
             ))
         }
+    }
+
+    /// The reserve line follows Go's effective `FallbackOn`: a saved reserve
+    /// the preferred provider no longer pairs with under the peers list (the
+    /// catalog's `reserve_peer` names another or none) is never routed to, so
+    /// it is not listed. Before the catalog is read the pair is unknown and
+    /// the saved reserve is listed (consent over-reports, never under).
+    func testSetupListsOnlyAReserveGoRoutesTo() throws {
+        let names = { (id: String) in id }
+        let plans = AIModelCatalog(providers: ProviderCatalogFixture.providers()).subscription
+        let stale: [String: Any] = ["ai": ["provider": "claude", "fallback": ["enabled": true, "provider": "codex"]]]
+
+        let outsideThePeers = try BackgroundAIConsentSetup.read(
+            stale, displayName: names, subscription: plans, reservePeer: { _ in nil }, catalogLoaded: true)
+        XCTAssertNil(outsideThePeers.reserve)
+
+        let otherPair = try BackgroundAIConsentSetup.read(
+            stale, displayName: names, subscription: plans, reservePeer: { _ in "ollama" }, catalogLoaded: true)
+        XCTAssertNil(otherPair.reserve)
+
+        let paired = try BackgroundAIConsentSetup.read(
+            stale, displayName: names, subscription: plans, reservePeer: { _ in "codex" }, catalogLoaded: true)
+        XCTAssertEqual(paired.reserve, .codex)
+
+        let unread = try BackgroundAIConsentSetup.read(
+            stale, displayName: names, subscription: plans, reservePeer: { _ in nil }, catalogLoaded: false)
+        XCTAssertEqual(unread.reserve, .codex)
     }
 
     func testWhatRunsUsesTheConfiguredCadence() {

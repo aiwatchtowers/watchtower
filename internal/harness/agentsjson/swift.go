@@ -155,6 +155,7 @@ package struct AgentFixtureRow: Sendable {
     package let loginArgv: [String]
     package let loginHelpArgv: [String]
     package let pathKey: String
+    package let legacyPathKey: String
     package let nativeRoots: [String]
     package let updateKinds: [String]
     package let hasPlanUsage: Bool
@@ -285,6 +286,7 @@ func writeFixtureRow(b *strings.Builder, r Row) {
 	}
 	field("loginHelpArgv", "["+swiftStrings(help)+"]")
 	field("pathKey", swiftString(r.Setup.PathKey))
+	field("legacyPathKey", swiftString(r.Setup.LegacyPathKey))
 	field("nativeRoots", "["+swiftStrings(roots)+"]")
 	kinds := make([]string, 0, len(r.Setup.Updates))
 	for k := range r.Setup.Updates {

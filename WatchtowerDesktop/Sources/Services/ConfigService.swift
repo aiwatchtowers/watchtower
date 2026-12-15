@@ -28,7 +28,10 @@ final class ConfigService {
     var digestLanguage: String?
     private var providerBuckets: [String: [String: Any]] = [:]
     private var editedProviderBuckets: [String: [String: Any]] = [:]
-    var aiModel: String?
+    /// Legacy flat `ai.model`; its edits are tracked as the tier "model".
+    var aiModel: String? { didSet { editedModelTiers.insert("model") } }
+    /// The model fields edited since the load ("light", "strong", "model"):
+    /// a save writes only these, for the provider the form shows.
     @ObservationIgnored private var editedModelTiers: Set<String> = []
     var aiModelLight: String? { didSet { editedModelTiers.insert("light") } }
     var aiModelStrong: String? { didSet { editedModelTiers.insert("strong") } }
@@ -40,14 +43,23 @@ final class ConfigService {
     var aiFallbackProvider: String?
     @ObservationIgnored private var loadedFallbackEnabled = false
     @ObservationIgnored private var loadedFallbackProvider: String?
+    /// `ai.provider` as at the load or the last save (raw: "" stays "").
+    @ObservationIgnored private var loadedAIProvider: String?
+    /// The model fields as at the load or the last save (raw: nil stays nil).
+    @ObservationIgnored private var loadedModels: (model: String?, light: String?, strong: String?)
     let providerConnection: ProviderConnection
     let providerHealth = ProviderSettingsHealth()
-    var claudePath: String?
-    var codexPath: String?
-    /// Path settings of other session agents, by their row's `path_key`
-    /// (dots name nested keys), edited here and written by `save()`; ""
-    /// removes the key. `claude_path`/`codex_path` stay `claudePath`/`codexPath`.
-    private var agentPathEdits: [String: String] = [:]
+    /// Each session agent's executable path by registry id, read as Go's
+    /// `config.AgentPath` reads it (`AgentPathConfig`): `agents.<id>.path`,
+    /// else the row's legacy key. Absent: auto-detect.
+    private(set) var agentPaths: [String: String] = [:]
+    /// `agentPaths` as the last load or save left it: save writes only the
+    /// ids edited since, so an untouched legacy-only path is not copied.
+    @ObservationIgnored private var loadedAgentPaths: [String: String] = [:]
+    /// Why an agent's path could not be read (a key present twice in
+    /// different cases), by registry id: the field shows it instead of
+    /// Auto-detect. Re-read from the file at each load and save.
+    private(set) var agentPathErrors: [String: String] = [:]
     /// `workbench.default_agent` (board #399, D1): the agent a new workbench
     /// session, Work on It and a phone start launch unless the owner picks
     /// another. A missing or empty value reads the registry's primary agent;
@@ -226,14 +238,10 @@ final class ConfigService {
         if let ai = try? Self.aiSection(yaml) {
             loadFallback(ai)
             prepareProviderModels(ai)
-            aiModel = ai["model"] as? String
+            loadFlatModels(ai)
             aiWorkers = ai["workers"] as? Int
             aiProvider = ai["provider"] as? String
             aiOllamaURL = ai["ollama_url"] as? String
-            if let models = ai["models"] as? [String: Any] {
-                aiModelLight = models["light"] as? String
-                aiModelStrong = models["strong"] as? String
-            }
         }
 
         loadProviderModels()
@@ -361,6 +369,8 @@ final class ConfigService {
     private func resetModelEditTracking() {
         editedModelTiers = []
         editedProviderBuckets = [:]
+        loadedAIProvider = aiProvider
+        loadedModels = (aiModel, aiModelLight, aiModelStrong)
         loadedFields = editableFields
     }
 
@@ -371,12 +381,27 @@ final class ConfigService {
     private func prepareProviderModels(_ ai: [String: Any]) {
         providerBuckets = ai["providers"] as? [String: [String: Any]] ?? [:]
         editedProviderBuckets = [:]
-        aiModelLight = nil
-        aiModelStrong = nil
+    }
+
+    /// The provider an `ai.provider` value names: absent or empty is the
+    /// default provider, as Go reads it (never an `ai.providers.""` bucket).
+    private static func providerID(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "claude" }
+        return raw
+    }
+
+    /// The flat `ai.model` / `ai.models.<tier>` fields as the file holds
+    /// them (nil when absent); a bucket of the shown provider wins after
+    /// (`loadProviderModels`).
+    private func loadFlatModels(_ ai: [String: Any]) {
+        aiModel = ai["model"] as? String
+        let models = ai["models"] as? [String: Any]
+        aiModelLight = models?["light"] as? String
+        aiModelStrong = models?["strong"] as? String
     }
 
     private func loadProviderModels() {
-        if let bucket = providerBuckets[aiProvider ?? "claude"] {
+        if let bucket = providerBuckets[Self.providerID(aiProvider)] {
             let models = bucket["models"] as? [String: Any] ?? [:]
             aiModelLight = models["light"] as? String
             aiModelStrong = models["strong"] as? String
@@ -394,8 +419,12 @@ final class ConfigService {
         return model
     }
 
+    /// The provider the form shows and routes by: `ai.provider`, an
+    /// absent or empty one being the default provider, as Go reads it.
+    var effectiveAIProvider: String { Self.providerID(aiProvider) }
+
     func selectAIProvider(_ provider: String) {
-        let old = aiProvider ?? "claude"
+        let old = Self.providerID(aiProvider)
         guard old != provider else { return }
         let legacy = aiModel == "claude-sonnet-4-6" ? nil : aiModel
         let strong = aiModelStrong?.isEmpty == false ? aiModelStrong : legacy
@@ -409,13 +438,24 @@ final class ConfigService {
         var cached = providerBuckets[old] ?? [:]
         cached["models"] = currentModels
         providerBuckets[old] = cached
-        aiProvider = provider
         providerConnection.invalidate()
+        // The fields below are the shown provider's, not edits.
+        defer { editedModelTiers = [] }
+        // Back to the provider loaded, its tiers unedited: its raw values
+        // again (an empty `ai.provider`, a nil tier), so the round trip is
+        // no edit.
+        if provider == Self.providerID(loadedAIProvider), editedProviderBuckets[provider] == nil {
+            aiProvider = loadedAIProvider
+            (aiModel, aiModelLight, aiModelStrong) = loadedModels
+            return
+        }
+        // Back to the provider loaded with its tiers edited: still its raw
+        // `ai.provider`, so an absent or empty one is not written over.
+        aiProvider = provider == Self.providerID(loadedAIProvider) ? loadedAIProvider : provider
         let models = providerBuckets[provider]?["models"] as? [String: Any] ?? [:]
         aiModelLight = models["light"] as? String
         aiModelStrong = models["strong"] as? String
         aiModel = nil
-        editedModelTiers = []
     }
 
     /// The Settings picker changes the pair together. The lower-level selector
@@ -441,7 +481,25 @@ final class ConfigService {
     /// The reserve the preferred provider pairs with (the catalog's
     /// `reserve_peer`); nil when it pairs with nothing or the catalog is not
     /// read yet — Settings then hides the reserve.
-    var reservePeer: String? { catalog.reservePeer(of: aiProvider ?? "claude") }
+    var reservePeer: String? { catalog.reservePeer(of: Self.providerID(aiProvider)) }
+
+    /// The reserve `ai.fallback.provider` names when it no longer pairs with
+    /// the preferred provider under the effective `ai.fallback.peers` list —
+    /// the catalog's `reserve_peer` (from `ai models --json`, which follows
+    /// that list) is another provider or none. Go reads such a fallback as
+    /// off (`FallbackOn`); Settings offers `clearReserve()`. Nil when the
+    /// reserve pairs, none is set, or the catalog is not read yet.
+    var staleReserve: String? {
+        guard catalog.isLoaded, let reserve = aiFallbackProvider, !reserve.isEmpty else { return nil }
+        return reservePeer == reserve ? nil : reserve
+    }
+
+    /// Drops the reserve (a stale one, most often): the fallback is off and
+    /// names no provider once saved.
+    func clearReserve() {
+        aiFallbackEnabled = false
+        aiFallbackProvider = nil
+    }
 
     var connectionConfigPath: String { configPath }
     func refreshProviderHealth() async {
@@ -485,49 +543,42 @@ final class ConfigService {
         ]]
     }
 
-    /// The CLI path saved under a row's `path_key`, as Settings edits it.
-    func agentPath(forKey key: String) -> String? {
-        switch key {
-        case "claude_path": return claudePath
-        case "codex_path": return codexPath
-        default:
-            if let edit = agentPathEdits[key] { return edit.isEmpty ? nil : edit }
-            return Self.nestedValue(rawYAML, key) as? String
-        }
+    /// The executable path set for the agent `id`; nil: auto-detect.
+    func agentPath(_ id: String) -> String? { agentPaths[id] }
+
+    /// Sets (an empty `value` clears) the agent `id`'s executable path; saved
+    /// to `agents.<id>.path` by `save()`.
+    func setAgentPath(_ id: String, _ value: String?) {
+        // Clearing a path that was never set is no edit.
+        agentPaths[id] = value?.isEmpty != false && loadedAgentPaths[id] == nil ? nil : value
     }
 
-    func setAgentPath(_ path: String?, forKey key: String) {
-        let value = path?.isEmpty == false ? path : nil
-        switch key {
-        case "claude_path": claudePath = value
-        case "codex_path": codexPath = value
-        default: agentPathEdits[key] = value ?? ""
-        }
-    }
-
-    private static func nestedValue(_ yaml: [String: Any], _ key: String) -> Any? {
-        var node: Any? = yaml
-        for part in key.split(separator: ".") { node = (node as? [String: Any])?[String(part)] }
-        return node
-    }
-
-    private static func setNested(_ yaml: inout [String: Any], _ parts: ArraySlice<Substring>, _ value: String?) {
-        guard let head = parts.first.map(String.init) else { return }
-        if parts.count == 1 {
-            if let value { yaml[head] = value } else { yaml.removeValue(forKey: head) }
-            return
-        }
-        var child = (yaml[head] as? [String: Any]) ?? [:]
-        setNested(&child, parts.dropFirst(), value)
-        if child.isEmpty { yaml.removeValue(forKey: head) } else { yaml[head] = child }
-    }
+    /// Why the agent `id`'s path could not be read; nil when it could.
+    func agentPathError(_ id: String) -> String? { agentPathErrors[id] }
 
     private func loadCLIPaths(_ yaml: [String: Any]) {
-        agentPathEdits = [:]
-        claudePath = yaml["claude_path"] as? String
-        codexPath = yaml["codex_path"] as? String
+        let (paths, errors) = Self.agentPaths(in: yaml)
+        agentPaths = paths
+        loadedAgentPaths = paths
+        agentPathErrors = errors
         workbenchDefaultAgent = Self.agent(fromYAML: yaml)
         loadedWorkbenchDefaultAgent = workbenchDefaultAgent
+    }
+
+    /// Each registry agent's path in `yaml`, and why one could not be read:
+    /// an unreadable path is an error, never an absent one (Auto-detect).
+    private static func agentPaths(in yaml: [String: Any]) -> (paths: [String: String], errors: [String: String]) {
+        var paths: [String: String] = [:], errors: [String: String] = [:]
+        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
+            do {
+                paths[row.id] = try AgentPathConfig.path(
+                    id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
+                )
+            } catch {
+                errors[row.id] = error.localizedDescription
+            }
+        }
+        return (paths, errors)
     }
 
     private func resetProviderOperations() {
@@ -546,31 +597,44 @@ final class ConfigService {
         loadedFallbackProvider = aiFallbackProvider
     }
 
+    /// `ai.provider` was edited since the load: a save writes it. Unedited,
+    /// the file's value (another writer's, maybe) is kept. The picker going
+    /// back to the loaded provider restores its raw value
+    /// (`selectAIProvider`), so an empty one stays unwritten.
+    private var aiProviderEdited: Bool { aiProvider != loadedAIProvider }
+
+    /// Writes only the fallback fields edited since the load; the others keep
+    /// the file's values as re-read under the lock.
     private func applyFallback(to ai: inout [String: Any]) {
-        if aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider {
-            var fallback = ai["fallback"] as? [String: Any] ?? [:]
-            fallback["enabled"] = aiFallbackEnabled
-            fallback["provider"] = aiFallbackProvider ?? ""
-            ai["fallback"] = fallback
-        }
+        let enabledEdited = aiFallbackEnabled != loadedFallbackEnabled
+        let providerEdited = aiFallbackProvider != loadedFallbackProvider
+        guard enabledEdited || providerEdited else { return }
+        var fallback = ai["fallback"] as? [String: Any] ?? [:]
+        if enabledEdited { fallback["enabled"] = aiFallbackEnabled }
+        if providerEdited { fallback["provider"] = aiFallbackProvider ?? "" }
+        ai["fallback"] = fallback
     }
 
-    /// The provider and the reserve pair against the catalog's rows. With no
-    /// catalog read yet the pair cannot be confirmed, so an enabled fallback
-    /// is refused (Go refuses to load a file whose fallback is not a pair).
+    /// The pair as staged under the lock (`selected`, `ai.fallback`: edited
+    /// fields over the file's) against the catalog's rows, whose
+    /// `reserve_peer` follows the effective `ai.fallback.peers` list. Only an
+    /// edit to the pair is checked: a save of other settings keeps the file's
+    /// pair as it is, a stale or invalid one included (Go reads a stale
+    /// reserve as off; `staleReserve` offers to clear it). With no catalog
+    /// read yet the pair cannot be confirmed, so an enabled fallback edit is
+    /// refused.
     private func validateAISelection(_ selected: String, ai: [String: Any]) throws {
         let fallback = ai["fallback"] as? [String: Any] ?? [:]
         let reserve = fallback["provider"] as? String ?? ""
         let enabled = fallback["enabled"] as? Bool == true
+        let pairEdited = aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider
+            || aiProviderEdited
+        guard pairEdited else { return }
         guard catalog.isLoaded else {
             if !reserve.isEmpty && reserve == selected {
                 throw ConfigUnreadableError(reason: "Reserve must be a different provider")
             }
-            // Only an edit to the pair is refused: a save of other settings
-            // keeps the file's fallback as Go last loaded it.
-            let pairEdited = aiFallbackEnabled != loadedFallbackEnabled || aiFallbackProvider != loadedFallbackProvider
-                || editableFields["_aiProvider"] != loadedFields["_aiProvider"]
-            if enabled && pairEdited {
+            if enabled {
                 throw ConfigUnreadableError(reason: "Provider details are still loading; turn the reserve on again once they load")
             }
             return
@@ -600,15 +664,8 @@ final class ConfigService {
         return (key, section)
     }
 
-    private func applyAISection(to yaml: inout [String: Any]) throws {
-        let (aiKey, section) = try Self.aiSectionForWrite(yaml)
-        var ai = section
-        var buckets = ai["providers"] as? [String: [String: Any]] ?? [:]
-        let selected = aiProvider ?? "claude"
-        applyFallback(to: &ai)
-        try validateAISelection(selected, ai: ai)
-        let original = ai["provider"] as? String ?? "claude"
-        captureLegacyModels(ai, original: original, selected: selected, buckets: &buckets)
+    /// Settings' per-provider model edits over the file's buckets.
+    private func mergeEditedBuckets(into buckets: inout [String: [String: Any]]) {
         for (id, edited) in editedProviderBuckets {
             var bucket = buckets[id] ?? [:]
             var models = bucket["models"] as? [String: Any] ?? [:]
@@ -616,34 +673,78 @@ final class ConfigService {
             bucket["models"] = models
             buckets[id] = bucket
         }
-        if buckets[selected] != nil || !editedProviderBuckets.isEmpty || original != selected {
-            var bucket = buckets[selected] ?? [:]
-            var models = bucket["models"] as? [String: Any] ?? [:]
-            if modelTierEdited("light") {
-                models["light"] = aiModelLight ?? ""
-            }
-            if modelTierEdited("strong") {
-                models["strong"] = aiModelStrong ?? ""
-            }
-            models["light"] = models["light"] as? String ?? ""
-            models["strong"] = models["strong"] as? String ?? ""
-            bucket["models"] = models
-            buckets[selected] = bucket
+    }
+
+    /// The model fields edited since the load, by tier, as a save writes them.
+    private var editedTierValues: [String: String] {
+        var values: [String: String] = [:]
+        if modelTierEdited("light") { values["light"] = aiModelLight ?? "" }
+        if modelTierEdited("strong") { values["strong"] = aiModelStrong ?? "" }
+        return values
+    }
+
+    /// `buckets[id]` with `edits` over its models and both tiers present.
+    private static func bucket(_ id: String, in buckets: [String: [String: Any]], edits: [String: String] = [:]) -> [String: Any] {
+        var bucket = buckets[id] ?? [:]
+        var models = bucket["models"] as? [String: Any] ?? [:]
+        for (tier, value) in edits { models[tier] = value }
+        // A tier the file holds (a numeric model id too) stays as written.
+        models["light"] = models["light"] ?? ""
+        models["strong"] = models["strong"] ?? ""
+        bucket["models"] = models
+        return bucket
+    }
+
+    private func applyAISection(to yaml: inout [String: Any]) throws {
+        let (aiKey, section) = try Self.aiSectionForWrite(yaml)
+        var ai = section
+        var buckets = ai["providers"] as? [String: [String: Any]] ?? [:]
+        let selected = Self.providerID(aiProviderEdited ? aiProvider : ai["provider"] as? String)
+        // The provider whose models the form showed: its tier edits are its
+        // own, even when another writer switched `ai.provider` since the load.
+        let shown = Self.providerID(aiProvider)
+        applyFallback(to: &ai)
+        try validateAISelection(selected, ai: ai)
+        let original = Self.providerID(ai["provider"] as? String)
+        captureLegacyModels(ai, original: original, selected: selected, buckets: &buckets)
+        mergeEditedBuckets(into: &buckets)
+        // Flat `ai.models`/`ai.model` hold the shown provider's values only
+        // while it is the provider on disk and has no bucket.
+        let flat = buckets[shown] == nil && shown == original && shown == selected
+        let tiers = editedTierValues
+        if !flat && !tiers.isEmpty {
+            buckets[shown] = Self.bucket(shown, in: buckets, edits: tiers)
             ai["providers"] = buckets
         }
-        if buckets[selected] == nil {
-            if let val = aiModel, !val.isEmpty { ai["model"] = val } else { ai.removeValue(forKey: "model") }
+        // A bucket is written only for a tier edit or a switch: an unrelated
+        // save leaves the file's buckets as they are.
+        if !editedProviderBuckets.isEmpty || original != selected {
+            buckets[selected] = Self.bucket(selected, in: buckets)
+            ai["providers"] = buckets
+        }
+        if flat {
+            applyFlatModels(tiers, to: &ai)
         }
         if let val = aiWorkers { ai["workers"] = val } else { ai.removeValue(forKey: "workers") }
-        if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
-        if let val = aiOllamaURL, !val.isEmpty { ai["ollama_url"] = val } else { ai.removeValue(forKey: "ollama_url") }
-        if buckets[selected] == nil {
-            var aiModels = (ai["models"] as? [String: Any]) ?? [:]
-            if let val = aiModelLight, !val.isEmpty { aiModels["light"] = val } else { aiModels.removeValue(forKey: "light") }
-            if let val = aiModelStrong, !val.isEmpty { aiModels["strong"] = val } else { aiModels.removeValue(forKey: "strong") }
-            if !aiModels.isEmpty { ai["models"] = aiModels } else { ai.removeValue(forKey: "models") }
+        if aiProviderEdited {
+            if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
         }
+        if let val = aiOllamaURL, !val.isEmpty { ai["ollama_url"] = val } else { ai.removeValue(forKey: "ollama_url") }
         if !ai.isEmpty { yaml[aiKey] = ai } else { yaml.removeValue(forKey: aiKey) }
+    }
+
+    /// The edited flat fields (`ai.model`, `ai.models.<tier>`); an empty
+    /// value removes its key, an unedited one keeps the file's.
+    private func applyFlatModels(_ tiers: [String: String], to ai: inout [String: Any]) {
+        if modelTierEdited("model") {
+            if let val = aiModel, !val.isEmpty { ai["model"] = val } else { ai.removeValue(forKey: "model") }
+        }
+        guard !tiers.isEmpty else { return }
+        var aiModels = (ai["models"] as? [String: Any]) ?? [:]
+        for (tier, value) in tiers {
+            if value.isEmpty { aiModels.removeValue(forKey: tier) } else { aiModels[tier] = value }
+        }
+        if !aiModels.isEmpty { ai["models"] = aiModels } else { ai.removeValue(forKey: "models") }
     }
 
     /// `workbench.default_agent` straight from the file, off the main actor
@@ -846,18 +947,23 @@ final class ConfigService {
         routingApplication.saved()
 
         rawYAML = yaml
+        // An unedited provider adopts the file's, which save() kept.
+        if !aiProviderEdited { aiProvider = (try? Self.aiSection(yaml))?["provider"] as? String }
         loadFallback((try? Self.aiSection(yaml)) ?? [:])
         adoptBackgroundRuns(.mapping(yaml))
         lastSaveChangedPurge = purgeChanged
         diskPurgeRevokedData = purgeRevokedData
+        loadedAgentPaths = agentPaths
+        agentPathErrors = Self.agentPaths(in: yaml).errors
         // Adopt what is on disk now, so a switch the CLI turned on behind this
         // instance also shows as on.
         adoptGoogleSyncSwitches(from: yaml)
         if let ai = try? Self.aiSection(yaml) {
             providerBuckets = ai["providers"] as? [String: [String: Any]] ?? [:]
+            // The flat fields too: the form never shows another provider's tier.
+            loadFlatModels(ai)
             loadProviderModels()
         }
-        agentPathEdits = [:]
         resetModelEditTracking()
     }
 
@@ -916,13 +1022,11 @@ final class ConfigService {
         transcripts["audio_retention_days"] = transcriptAudioRetentionDays
         yaml["transcripts"] = transcripts
 
-        // Claude path override
-        if let val = claudePath, !val.isEmpty { yaml["claude_path"] = val } else { yaml.removeValue(forKey: "claude_path") }
-
-        // Codex path override
-        if let val = codexPath, !val.isEmpty { yaml["codex_path"] = val } else { yaml.removeValue(forKey: "codex_path") }
-        for (key, val) in agentPathEdits {
-            Self.setNested(&yaml, key.split(separator: ".")[...], val.isEmpty ? nil : val)
+        // Executable path overrides: only the ones edited since the load.
+        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty && agentPaths[row.id] != loadedAgentPaths[row.id] {
+            yaml = try AgentPathConfig.setting(
+                agentPaths[row.id] ?? "", id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
+            )
         }
 
         applyWorkbenchSection(to: &yaml)
@@ -953,10 +1057,10 @@ final class ConfigService {
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
         "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
-        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields",
+        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",
-        "loadedWorkbenchDefaultAgent"
+        "loadedWorkbenchDefaultAgent", "loadedAIProvider", "loadedModels"
     ]
 
     /// Every settings field (the stored properties, by reflection, so a new
