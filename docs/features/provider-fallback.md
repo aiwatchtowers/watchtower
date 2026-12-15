@@ -124,7 +124,9 @@ sequence written in place whose items are mappings; anything else, an alias
 of a sequence included, is refused. Settings writes a merge as the values Go
 reads from it (Yams flattens it, own keys winning). (4) Sequences and mappings
 are otherwise free, except a `!!set`, `!!omap` or `!!pairs` one (Go reads it,
-Yams builds no dictionary or array from it), which is refused.
+Yams builds no dictionary or array from it), which is refused; as a merge
+operand such a mapping is merged like any other (Yams flattens it into the
+values Go reads).
 
 Settings reads the background answer (`ai.background_runs`, as
 `ConfigService` and the consent screen read it) as Go's `aiconsent` does:

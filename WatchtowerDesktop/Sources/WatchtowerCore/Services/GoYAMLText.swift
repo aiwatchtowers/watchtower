@@ -24,7 +24,8 @@ import Yams
 ///    refused.
 /// 4. Sequences and mappings are otherwise free, unless tagged `!!set`,
 ///    `!!omap` or `!!pairs` (Yams constructs them as no dictionary or
-///    array, so no write keeps them).
+///    array, so no write keeps them); a merge operand is merged as rule 3
+///    says, whatever its tag.
 package enum GoYAMLText {
     /// A node outside the allowlist: nothing is written.
     package struct Unwritable: LocalizedError, Equatable {
