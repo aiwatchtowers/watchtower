@@ -24,6 +24,38 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         var calls: [(Int64, Bool)] = []
     }
 
+    /// The first `pass()` waits for `open()` (after signalling `waitStarted`),
+    /// the rest go through; each returns its call number. It orders a test's
+    /// steps without counting yields.
+    private final class FirstHeld: @unchecked Sendable {
+        private let started: AsyncStream<Void>
+        private let startedOut: AsyncStream<Void>.Continuation
+        private let release: AsyncStream<Void>
+        private let releaseIn: AsyncStream<Void>.Continuation
+        private let lock = NSLock()
+        private var calls = 0
+
+        init() {
+            (started, startedOut) = AsyncStream.makeStream(of: Void.self)
+            (release, releaseIn) = AsyncStream.makeStream(of: Void.self)
+        }
+
+        func pass() async -> Int {
+            let call = lock.withLock {
+                calls += 1
+                return calls
+            }
+            if call == 1 {
+                startedOut.yield()
+                for await _ in release { break }
+            }
+            return call
+        }
+
+        func waitStarted() async { for await _ in started { break } }
+        func open() { releaseIn.yield() }
+    }
+
     private let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
@@ -284,42 +316,127 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
     /// out: that session's read misses the merge only because it is out of
     /// scope, so when the request and its reread fail the line shows.
     func testReadUnderAnotherSessionIsNotFresh() async {
-        final class State: @unchecked Sendable { var released = false }
-        let state = State()
-        let (started, startedOut) = AsyncStream.makeStream(of: Void.self)
-        let (release, releaseIn) = AsyncStream.makeStream(of: Void.self)
-        let (otherRead, otherReadOut) = AsyncStream.makeStream(of: Void.self)
+        let request = FirstHeld(), other = FirstHeld()
         let waits = snapshot(merges: [merge(50)])
-        let otherSession = snapshot(merges: [])
+        let gone = snapshot(merges: [])
         var actions = WatchmanJournalViewModel.Actions.none
         actions.merged = { _, _ in
-            startedOut.yield()
-            for await _ in release { break }
+            _ = await request.pass()
             throw Self.changed
         }
         let vm = WatchmanJournalViewModel(readSession: { session in
             guard session == 99 else { return waits }
-            if state.released { throw ReadError.broken }
-            defer { otherReadOut.yield() }
-            return otherSession
+            // 1: filter's own read (held, then stale); 2: ours; 3: the press's reread.
+            if await other.pass() <= 2 { return gone }
+            throw ReadError.broken
         }, now: { .distantPast }, calendar: calendar, actions: actions)
         await vm.load()
         let press = Task { await vm.merged(itemID: 50, anyway: false) }
-        for await _ in started { break }
+        await request.waitStarted()
         vm.filter(session: .init(id: 99, title: "Session 99"))
+        await other.waitStarted()
         await vm.load()
-        // filter's own read and ours have both answered; one more read makes
-        // the newest applied read a session-99 one, whatever their order.
-        var answered = 0
-        for await _ in otherRead {
-            answered += 1
-            if answered == 2 { break }
-        }
-        await vm.load()
-        state.released = true
-        releaseIn.yield()
+        request.open()
         await press.value
         XCTAssertEqual(vm.actionError, Self.changed.sentence, "a read for another session proves nothing")
+        other.open()
+    }
+
+    /// Pressed under session 62, then the owner picks All: the request and
+    /// its reread fail (the line shows), and the next All read — which
+    /// covers session 62 — no longer lists the merge, so the line clears.
+    func testAllReadCoversThePressSession() async {
+        let request = FirstHeld(), s62 = FirstHeld(), all = FirstHeld()
+        let waits = snapshot(merges: [merge(50)])
+        let gone = snapshot(merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in
+            _ = await request.pass()
+            throw Self.changed
+        }
+        let vm = WatchmanJournalViewModel(readSession: { session in
+            if session == 62 {
+                _ = await s62.pass()
+                return waits
+            }
+            // 1: filter's own All read (held, then stale); 2: the press's reread; 3: ours.
+            switch await all.pass() {
+            case 1: return waits
+            case 2: throw ReadError.broken
+            default: return gone
+            }
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        vm.filter(session: .init(id: 62, title: "Session 62"))
+        await s62.waitStarted()
+        await vm.load()
+        XCTAssertEqual(ids(vm.allWaiting), ["merge-50"])
+        let press = Task { await vm.merged(itemID: 50, anyway: false) }
+        await request.waitStarted()
+        vm.pick(scope: nil)
+        await all.waitStarted()
+        request.open()
+        await press.value
+        XCTAssertEqual(vm.actionError, Self.changed.sentence, "no read covering the press has applied yet")
+        await vm.load()
+        XCTAssertNil(vm.actionError, "an All read without the merge clears the line")
+        s62.open()
+        all.open()
+    }
+
+    /// Pressed under session 62, then the owner picks All: the request fails
+    /// but the press's All reread — which covers session 62 — no longer lists
+    /// the merge, so the tap stays quiet.
+    func testAllRereadCoversThePress() async {
+        let request = FirstHeld(), s62 = FirstHeld(), all = FirstHeld()
+        let waits = snapshot(merges: [merge(50)])
+        let gone = snapshot(merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in
+            _ = await request.pass()
+            throw Self.changed
+        }
+        let vm = WatchmanJournalViewModel(readSession: { session in
+            if session == 62 {
+                _ = await s62.pass()
+                return waits
+            }
+            // 1: filter's own All read (held, then stale); 2: the press's reread.
+            return await all.pass() == 1 ? waits : gone
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        vm.filter(session: .init(id: 62, title: "Session 62"))
+        await s62.waitStarted()
+        await vm.load()
+        let press = Task { await vm.merged(itemID: 50, anyway: false) }
+        await request.waitStarted()
+        vm.pick(scope: nil)
+        await all.waitStarted()
+        request.open()
+        await press.value
+        XCTAssertNil(vm.actionError, "an All reread without the merge shows it settled")
+        s62.open()
+        all.open()
+    }
+
+    /// Pressed under session 62: a later read under 62 that drops the merge
+    /// clears the line.
+    func testOwnSessionReadClearsTheLine() async {
+        let s62 = FirstHeld()
+        let waits = snapshot(merges: [merge(50)])
+        let gone = snapshot(merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in throw Self.changed }
+        let vm = WatchmanJournalViewModel(readSession: { _ in
+            // 1: filter's own read (held, then stale); 2: ours; 3: the press's reread; 4: ours.
+            await s62.pass() <= 3 ? waits : gone
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        vm.filter(session: .init(id: 62, title: "Session 62"))
+        await s62.waitStarted()
+        await vm.load()
+        await vm.merged(itemID: 50, anyway: false)
+        XCTAssertEqual(vm.actionError, Self.changed.sentence)
+        await vm.load()
+        XCTAssertNil(vm.actionError, "a read under the press's session without the merge clears the line")
+        s62.open()
     }
 
     /// Settled on the phone or by Go before the tap: Go refuses the late tap

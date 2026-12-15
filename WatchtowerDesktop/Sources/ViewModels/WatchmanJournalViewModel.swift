@@ -288,6 +288,12 @@ final class WatchmanJournalViewModel {
     /// The session filter that read was under (nil = every session): a read
     /// for another session lacks a merge only because it is out of scope.
     @ObservationIgnored private var appliedSession: Int64?
+
+    /// The last applied read saw every merge a press under `pressSession`
+    /// saw: an All read covers any session, a session's read only its own.
+    private func appliedReadCovers(_ pressSession: Int64?) -> Bool {
+        appliedSession == nil || appliedSession == pressSession
+    }
     /// The merge whose failed press `actionError` shows, and the session
     /// filter it was pressed under: a read under that filter that no longer
     /// lists it clears the line (it was settled elsewhere).
@@ -397,7 +403,7 @@ final class WatchmanJournalViewModel {
         switch result {
         case .success(let next):
             snapshot = next
-            if let error = mergeErrorItem, error.session == appliedSession,
+            if let error = mergeErrorItem, appliedReadCovers(error.session),
                !next.merges.contains(where: { $0.itemID == error.id }) {
                 actionError = nil
                 mergeErrorItem = nil
@@ -637,9 +643,9 @@ final class WatchmanJournalViewModel {
         }
         await load()
         guard let line else { return }
-        // Fresh only under the press's session filter: another session's read
-        // misses the merge because it is out of scope, not settled.
-        let fresh = appliedToken >= pressRead && appliedSession == pressSession
+        // Fresh only for a read that covers the press's session filter:
+        // another session's read misses the merge because it is out of scope.
+        let fresh = appliedToken >= pressRead && appliedReadCovers(pressSession)
         if fresh && !snapshot.merges.contains(where: { $0.itemID == itemID }) { return }
         actionError = line
         mergeErrorItem = (itemID, pressSession)
