@@ -868,9 +868,9 @@ extension WorkbenchesViewModel {
         let row: TerminalSession?
         let replaced: TerminalSession?
         let replacedTurns: String?
-        let launchedAt: String?
+        let launchGen: Int64?
         do {
-            (row, replaced, replacedTurns, launchedAt) = try await dbPool.write { db in
+            (row, replaced, replacedTurns, launchGen) = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
@@ -885,8 +885,9 @@ extension WorkbenchesViewModel {
                 } else {
                     try TerminalSessionQueries.resetAgentSession(db, id: session.id)
                 }
-                // Its undo checks this value: any launch since moves it (#2965).
-                let touched = try TerminalSessionQueries.touchForStartFresh(db, id: session.id)
+                // A launch like any other (#2965): `last_active_at` now, and the
+                // launch generation its undo holds; any launch since bumps it.
+                let touched = try TerminalSessionQueries.touch(db, id: session.id)
                 return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns, touched)
             }
         } catch {
@@ -901,9 +902,9 @@ extension WorkbenchesViewModel {
         // Another run won the row (a wake, #2965): the launch stops it,
         // takes the row back and goes once more; refused again, the
         // replaced conversation returns.
-        if let replaced, let launchedAt {
+        if let replaced, let launchGen {
             terminalCenter?.freshStartHooks[row.id] = Self.freshStartHooks(
-                dbPool, replaced: replaced, replacedTurns: replacedTurns, fresh: uuid, launchedAt: launchedAt
+                dbPool, replaced: replaced, replacedTurns: replacedTurns, fresh: uuid, launchGen: launchGen
             )
         }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
@@ -915,18 +916,42 @@ extension WorkbenchesViewModel {
     /// `agent_turns` then): `reclaim` writes `fresh` back over the replaced
     /// id a winning run's hook stored, `undo` puts the replaced conversation
     /// back over `fresh`, its run mark included, only while the row was not
-    /// launched since Start fresh touched it to `launchedAt`.
+    /// launched since by anyone else: `launch_gen` still the token, which is
+    /// `launchGen` (Start fresh's own launch) or, once `reclaim` relaunched
+    /// this rollback's own retry, the generation that relaunch returned.
+    ///
+    /// Writers of `launch_gen` and of the conversation id while the undo
+    /// is pending, and who wins:
+    /// - the Desktop's open and another Start fresh (`touch`, in the
+    ///   transaction that reads the id they launch) and Go's reopen
+    ///   (`UPDATE … launch_gen + 1 … RETURNING claude_session_id`): each
+    ///   bumps the generation, so a later undo is refused; an undo that
+    ///   committed first is the id that launch reads.
+    /// - `reclaim` (this retry's relaunch after the winner stopped): bumps
+    ///   the generation and hands it to the undo, which still owns the row.
+    /// - the agent's SessionStart hooks (`SetTerminalClaudeSessionID`,
+    ///   `SetTerminalAgentSessionID`): store an id without a launch; the
+    ///   undo's `claude_session_id IS fresh` refuses after another id.
+    /// - the undo itself: once, since afterwards the id is no longer fresh.
+    /// An app crash with the undo pending loses the token (it lives in
+    /// memory): no undo, the row stays on the fresh id. A session host
+    /// crash ends the retry's run; the undo is then decided as for a run
+    /// that never started, under the same generation guard.
     static func freshStartHooks(
-        _ dbPool: DatabasePool, replaced: TerminalSession, replacedTurns: String?, fresh: String?, launchedAt: String
+        _ dbPool: DatabasePool, replaced: TerminalSession, replacedTurns: String?, fresh: String?, launchGen: Int64
     ) -> TerminalCenter.FreshStartHooks {
-        .init(
+        let token = FreshStartToken(launchGen)
+        return .init(
             reclaim: {
                 do {
-                    return try await dbPool.write { db in
+                    let gen = try await dbPool.write { db in
                         try TerminalSessionQueries.reclaimFreshConversation(
                             db, id: replaced.id, fresh: fresh, winner: replaced.claudeSessionID
                         )
                     }
+                    guard let gen else { return false }
+                    token.launchGen = gen
+                    return true
                 } catch {
                     NSLog("WorkbenchesViewModel: could not take session %lld back for Start fresh: %@",
                           replaced.id, error.localizedDescription)
@@ -935,9 +960,10 @@ extension WorkbenchesViewModel {
             },
             undo: {
                 do {
+                    let gen = token.launchGen
                     try await dbPool.write { db in
                         try TerminalSessionQueries.restoreConversation(
-                            db, id: replaced.id, replaced: fresh, launchedAt: launchedAt,
+                            db, id: replaced.id, replaced: fresh, launchGen: gen,
                             sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath,
                             agentTurns: replacedTurns
                         )
@@ -948,6 +974,14 @@ extension WorkbenchesViewModel {
                 }
             }
         )
+    }
+
+    /// The launch generation Start fresh's pending undo holds; `reclaim`
+    /// moves it to its own retry's relaunch.
+    @MainActor
+    private final class FreshStartToken {
+        var launchGen: Int64
+        init(_ launchGen: Int64) { self.launchGen = launchGen }
     }
 
     /// An empty name is refused (the title stays as it was).

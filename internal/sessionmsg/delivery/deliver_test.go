@@ -53,6 +53,9 @@ type fakePort struct {
 	// raced: the session whose launch, after admit, another launcher wins
 	// (the host refuses it row_running and that launcher's run is up).
 	raced int64
+	// replaced makes Wake on that id answer ErrWakeReplaced after Admit
+	// (Start fresh replaced the conversation the admission judged).
+	replaced int64
 
 	delivered   []handlers.DeliverRequest
 	liveCalls   []int64
@@ -132,6 +135,9 @@ func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.replaced == id {
+		return sessionstart.ErrWakeReplaced
+	}
 	if p.raced == id {
 		p.runs[id] = runStart // the other launcher's run
 		return sessionstart.ErrWakeRaced

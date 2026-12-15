@@ -51,6 +51,14 @@ var ErrWakeLive = fmt.Errorf("%w: the session has a live run", ErrWakeSkipped)
 // bring it up.
 var ErrWakeRaced = errors.New("another launch of the session won the row")
 
+// ErrWakeReplaced is Wake's answer when Admit said yes but the row's
+// conversation id changed between the read Admit judged and the launch's
+// touch (the Desktop's Start fresh, or its undo, #2965): nothing was
+// launched; the caller drops the admitted wake uncharged and decides again
+// on a later tick. Returned before Admit too, for a row marked deleting
+// or gone since the wake was planned (no wake row is opened then).
+var ErrWakeReplaced = errors.New("the session's conversation was replaced while the wake was admitted")
+
 // ErrNoRowGuard is Wake's answer when the session host does not advertise
 // sessionhost.FeatureRowGuard (an older host alive across an update): it
 // would launch a second run beside a racing open, so the wake does not

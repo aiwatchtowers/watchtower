@@ -55,6 +55,41 @@ func TestResume_LaunchesTheIDStoredSinceTheRowWasRead(t *testing.T) {
 	assert.Equal(t, "--resume\n"+later, w.stubFile("argv", row))
 }
 
+// The reopen's touch bumps launch_gen (#2965): Start fresh's undo, which
+// writes only under the generation Start fresh got, is refused after it.
+func TestResume_BumpsTheLaunchGeneration(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	gen := func() (g int64) {
+		require.NoError(t, w.db.QueryRow(`SELECT launch_gen FROM terminal_sessions WHERE id = ?`, row).Scan(&g))
+		return g
+	}
+	before := gen()
+	require.NoError(t, w.resumePort(time.Nanosecond).Resume(context.Background(), row))
+	w.launched(row)
+	assert.Equal(t, before+1, gen())
+}
+
+// A wake is bound to the conversation its Admit judged: Start fresh
+// replacing it between Admit and the launch's touch stops the wake before
+// any launch (ErrWakeReplaced), so the new, never-run id is not resumed.
+func TestWake_ConversationReplacedAfterAdmitLaunchesNothing(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	// No launch watch: a launch that slipped through returns at once and
+	// the assertions below catch it, instead of a watch on a live run.
+	err := w.resumePort(-1).Wake(context.Background(), row, WakeGuard{
+		Admit: func(context.Context) (bool, error) {
+			_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`,
+				"00000000-0000-4000-8000-0000000000f1", row)
+			return err == nil, err
+		},
+	})
+	require.ErrorIs(t, err, ErrWakeReplaced)
+	_, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	assert.False(t, ok, "nothing launched")
+}
+
 // A run that is live is answered as is: no second launch.
 func TestResume_LiveRunAnsweredAsIs(t *testing.T) {
 	w := newWorld(t)

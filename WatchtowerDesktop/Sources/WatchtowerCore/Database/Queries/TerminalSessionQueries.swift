@@ -374,24 +374,20 @@ package enum TerminalSessionQueries {
         return SessionCleanupRecord(result: result, at: row["cleanup_at"] ?? "")
     }
 
+    /// A launch's touch: `last_active_at` now and `launch_gen` bumped
+    /// (#2965), returning the new generation. Every launch of an existing
+    /// row runs it in the transaction that reads the id it launches (the
+    /// Desktop's open and Start fresh; Go's reopen bumps it the same way),
+    /// so Start fresh's undo (`restoreConversation`) sees any launch since.
     /// Best-effort, unchecked: a session deleted meanwhile is not active,
-    /// which is what it asks for.
-    package static func touch(_ db: Database, id: Int64) throws {
-        try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = \(now) WHERE id = ?", arguments: [id])
-    }
-
-    /// Start fresh's touch (#2965): `last_active_at` one second back, and
-    /// that value, which Start fresh's undo checks (`restoreConversation`).
-    /// Every later launch touches the row to the current second (`touch`,
-    /// Go's reopen), never to this value, so the undo sees any launch since
-    /// Start fresh, one in the same second included (a clock stepped back
-    /// a second or more aside). Nil when the row is gone.
-    package static func touchForStartFresh(_ db: Database, id: Int64) throws -> String? {
-        try db.execute(
-            sql: "UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 second') WHERE id = ?",
+    /// which is what it asks for (nil then).
+    @discardableResult
+    package static func touch(_ db: Database, id: Int64) throws -> Int64? {
+        try Int64.fetchOne(
+            db,
+            sql: "UPDATE terminal_sessions SET last_active_at = \(now), launch_gen = launch_gen + 1 WHERE id = ? RETURNING launch_gen",
             arguments: [id]
         )
-        return try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [id])
     }
 
     package static func rename(_ db: Database, id: Int64, title: String) throws {
@@ -475,18 +471,18 @@ package enum TerminalSessionQueries {
     /// agent bus reads as "this conversation ran", so a message to the row
     /// still wakes it) come back, only while the row still holds the id
     /// Start fresh wrote (`replaced`; nil for Codex) and has not been
-    /// launched since (`last_active_at` still `launchedAt`, Start fresh's
-    /// `touchForStartFresh`). A run's hook that stored an id meanwhile wins,
-    /// and so does any launch since (the Desktop's open, another Start
-    /// fresh, Go's reopen: each touches the row in the statement or
-    /// transaction that reads its id): the row is left as it is. Returns
-    /// whether the row was restored.
+    /// launched since (`launch_gen` still `launchGen`, the generation Start
+    /// fresh's `touch` returned, or its retry's `reclaimFreshConversation`).
+    /// A run's hook that stored an id meanwhile wins, and so does any launch
+    /// since (the Desktop's open, another Start fresh, Go's reopen: each
+    /// bumps `launch_gen` in the statement or transaction that reads its
+    /// id): the row is left as it is. Returns whether the row was restored.
     @discardableResult
     package static func restoreConversation(
         _ db: Database,
         id: Int64,
         replaced: String?,
-        launchedAt: String,
+        launchGen: Int64,
         sessionID: String?,
         transcriptPath: String?,
         agentTurns: String?
@@ -494,9 +490,9 @@ package enum TerminalSessionQueries {
         try db.execute(
             sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?, agent_turns = ?
-                WHERE id = ? AND claude_session_id IS ? AND last_active_at = ?
+                WHERE id = ? AND claude_session_id IS ? AND launch_gen = ?
                 """,
-            arguments: [sessionID, transcriptPath, agentTurns, id, replaced, launchedAt]
+            arguments: [sessionID, transcriptPath, agentTurns, id, replaced, launchGen]
         )
         return db.changesCount > 0
     }
@@ -506,20 +502,25 @@ package enum TerminalSessionQueries {
     /// and its hook may have stored that id (`winner`) back. `fresh` (nil
     /// for Codex) is written, with the old conversation's columns cleared as
     /// `replaceClaudeSessionID` clears them, only while the row exists, is
-    /// not marked deleting and holds `winner` or `fresh`. False otherwise:
-    /// the retry then launches nothing.
+    /// not marked deleting and holds `winner` or `fresh`. The retry is a
+    /// launch: `last_active_at` is touched and `launch_gen` bumped in the
+    /// same statement, and the new generation is returned — the token of
+    /// Start fresh's pending undo from then on. Nil otherwise: the retry
+    /// then launches nothing.
     package static func reclaimFreshConversation(
         _ db: Database, id: Int64, fresh: String?, winner: String?
-    ) throws -> Bool {
-        try db.execute(
+    ) throws -> Int64? {
+        try Int64.fetchOne(
+            db,
             sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
-                \(try conversationResetColumns(db))
+                \(try conversationResetColumns(db)),
+                last_active_at = \(now), launch_gen = launch_gen + 1
                 WHERE id = ? AND delete_requested_at IS NULL AND (claude_session_id IS ? OR claude_session_id IS ?)
+                RETURNING launch_gen
                 """,
             arguments: [fresh, id, winner, fresh]
         )
-        return db.changesCount > 0
     }
 
     /// Moves a new row, inserted in the workbench folder before its first

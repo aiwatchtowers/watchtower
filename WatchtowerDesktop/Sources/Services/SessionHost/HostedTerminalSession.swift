@@ -79,10 +79,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// stored wins; the retry's own Claude hook stores that same id, which
     /// is why `undo` waits for the host's answer rather than run at once.
     /// A launch of the row after Start fresh — a reopen in the Desktop or
-    /// in Go, or Start fresh again — touches `last_active_at` before it
-    /// reads the id; `undo` writes only while it still holds the value
-    /// Start fresh wrote (`TerminalSessionQueries.touchForStartFresh`), so
-    /// a late `undo` never lands under a reopened run.
+    /// in Go, or Start fresh again — bumps the row's `launch_gen` in the
+    /// statement or transaction that reads the id; `undo` writes only while
+    /// the row still holds the generation Start fresh (or this retry's
+    /// `reclaim`) got (`WorkbenchesViewModel.freshStartHooks`), so a late
+    /// `undo` never lands under a reopened run.
     /// The Claude hook's guard is only "not already this id", so a late
     /// SessionStart of a retry run that started after all moves the row
     /// back onto Start fresh's id after an `undo`: the row then names the

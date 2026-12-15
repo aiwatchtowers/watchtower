@@ -1479,7 +1479,21 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		// wake waits for a host that refuses it. Before Admit: no row.
 		return handlers.StartResult{}, &NoRowGuardError{HostPid: c.Pid()}
 	}
+	// judged is the conversation a wake's Admit judges (read just before
+	// it, under the reopen lock): the launch below must resume that one. A
+	// row marked deleting (or gone) since is not woken: nothing is charged
+	// and the message stays queued until the cascade removes it.
+	judged, bindWake := "", false
 	if d.wake != nil && d.wake.Admit != nil {
+		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(claude_session_id, '') FROM terminal_sessions
+			WHERE id = ? AND `+db.NotDeletingSQL, r.id).Scan(&judged)
+		if errors.Is(err, sql.ErrNoRows) {
+			return handlers.StartResult{}, ErrWakeReplaced
+		}
+		if err != nil {
+			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
+		}
+		bindWake = true
 		ok, err := d.wake.Admit(ctx)
 		if err != nil {
 			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
@@ -1491,19 +1505,29 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}
 	}
-	// The touch reads the conversation id in the same statement: an id
-	// written since latestTargetSession read the row (the Desktop's Start
-	// fresh undo, a hook) is the one launched, and a writer that checks
-	// last_active_at (restoreConversation, #2965) sees this launch first or
-	// not at all.
+	// The launch's touch bumps launch_gen and reads the conversation id in
+	// one statement (#2965). Writers of the id meanwhile: the Desktop's
+	// Start fresh (a new id, its own launch_gen bump), its undo (writes
+	// only while launch_gen is still Start fresh's, so after this bump it
+	// is refused; an undo that committed first is read here), the agent's
+	// SessionStart hooks, and another reopen (serialised by the reopen
+	// lock). Whatever committed before this statement is the id launched.
+	// A wake is bound to the conversation its Admit judged: a different id
+	// here means Start fresh (or its undo) replaced it after the judgement,
+	// so the wake stops before the launch (ErrWakeReplaced) and the
+	// deliverer drops its row uncharged and keeps the message queued.
 	var stored string
-	err = d.DB.QueryRowContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+	err = d.DB.QueryRowContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+		launch_gen = launch_gen + 1
 		WHERE id = ? RETURNING COALESCE(claude_session_id, '')`, r.id).Scan(&stored)
 	switch {
 	case err == nil:
 		r.agentSessionID = stored
 	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
 		return handlers.StartResult{}, fmt.Errorf("opening session %d: %w", r.id, err)
+	}
+	if bindWake && r.agentSessionID != judged {
+		return handlers.StartResult{}, ErrWakeReplaced
 	}
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	m := Mode{Agent: r.kind, SessionID: r.agentSessionID, Resume: r.agentSessionID != ""}
