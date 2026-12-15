@@ -91,7 +91,12 @@ key it stored. Under the write lock it refuses a file whose `agents` or
 as the migration skips such a file. No writer changes or removes a legacy key (P3). The daemon runs
 `config.MigrateAgentPaths` once per start: under the config write lock it
 copies a legacy key into an absent `agents.<id>.path` and never overwrites an
-existing one, so an explicit write, before or after it, wins.
+existing one, so an explicit write, before or after it, wins. When a YAML
+merge key (`<<`), an alias or an anchor sits on the way to the key (the root
+mapping, `agents` or `agents.<id>`), the migration and the onboarding writer
+write nothing (`config.ErrAgentPathsShared`, logged once per daemon start):
+a literal `agents` map would shadow the inherited one. The legacy key is still
+read.
 
 A Settings save re-reads the file under the config write lock. These fields
 are edit-gated, written only when edited since the load: `ai.provider`,

@@ -182,7 +182,7 @@ func readAgentPaths(configPath string) (map[string]string, error) {
 	return pendingAgentPaths(v), nil
 }
 
-// ErrAgentPathsShared: a node on the way to agents.<id>.path is shared
+// ErrAgentPathsShared reports that a node on the way to agents.<id>.path is shared
 // through a YAML merge key (`<<`), an alias or an anchor, so a write there
 // could not keep what the file means (a literal agents map would shadow an
 // inherited one, or change every alias of it). MigrateAgentPaths then

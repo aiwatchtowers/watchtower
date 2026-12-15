@@ -137,6 +137,26 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "- a\n"))
     }
 
+    /// A merge key, alias or anchor on the way to the key (the root mapping,
+    /// `agents`, `agents.<id>`) is refused with a clear error, never written
+    /// as a literal map that shadows the inherited one (Go's
+    /// `ErrAgentPathsShared`, #2850).
+    func testSettingRefusesAMergeKeyAliasOrAnchorOnThePath() {
+        for content in [
+            "base: &base\n  agents:\n    claude:\n      path: /opt/inherited\n<<: *base\n",
+            "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\n",
+            "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\n",
+            "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\n",
+            "agents:\n  codex: &c\n    path: /opt/x\nother: *c\n"
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("merge key, alias or anchor"), "\(error)")
+            }
+        }
+        XCTAssertNoThrow(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: "base: &b {x: 1}\nother: *b\nagents: {}\n"),
+                         "an anchor off the path is no reason to refuse")
+    }
+
     private func tempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }

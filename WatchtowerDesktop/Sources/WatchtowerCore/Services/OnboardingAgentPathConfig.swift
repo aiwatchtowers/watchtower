@@ -14,14 +14,19 @@ package enum OnboardingAgentPathConfig {
     /// for `!!binary`, as the text Go reads from it: `keepingTagTypes`).
     /// Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
-    /// not a YAML mapping, or a non-mapping on the way to the key throws. A
-    /// null `agents:` or `agents.<id>:` is an absent mapping.
+    /// not a YAML mapping, a non-mapping on the way to the key, or a mapping
+    /// on the way that is anchored (an alias of it included) or holds a
+    /// merge key (`<<`) throws. A null `agents:` or `agents.<id>:` is an
+    /// absent mapping.
     package static func settingPath(_ path: String, for agent: OnboardingAgentChoice.Agent, in content: String?) throws -> String {
         guard !agent.session.setup.pathKey.isEmpty else {
             throw AgentPathConfig.Unreadable(reason: "\(agent.displayName) has no executable path setting")
         }
         let root: Node.Mapping
-        let composed = try content.flatMap { try Yams.compose(yaml: $0) }
+        // A node's anchor is a weak reference the parser alone holds: the
+        // parser stays alive through `setting`, which refuses an anchored map.
+        let parser = try content.map { try Parser(yaml: $0) }
+        let composed = try parser?.singleRoot()
         switch composed {
         case nil: root = Node.Mapping([])
         case let .mapping(map)?: root = map
@@ -29,7 +34,9 @@ package enum OnboardingAgentPathConfig {
         }
         let key = AgentPathConfig.key(for: agent.rawValue)
         let parts = key.split(separator: ".").map(String.init)
-        let updated = try setting(path, at: parts[...], in: root, keyPath: "")
+        let updated = try withExtendedLifetime(parser) {
+            try setting(path, at: parts[...], in: root, keyPath: "")
+        }
         return try Yams.serialize(node: keepingTagTypes(.mapping(updated)), allowUnicode: true)
     }
 
@@ -118,6 +125,13 @@ package enum OnboardingAgentPathConfig {
     ) throws -> Node.Mapping {
         guard let part = parts.first else { return map }
         let name = keyPath.isEmpty ? part : "\(keyPath).\(part)"
+        // A merge key, alias or anchor here could supply or share the map:
+        // a literal one written in its place would shadow or fork it (Go's
+        // `config.ErrAgentPathsShared`). Merges are never resolved.
+        if map.anchor != nil || map.keys.contains(where: { $0.tag.rawValue == Tag.Name.merge.rawValue || $0.string == "<<" }) {
+            throw AgentPathConfig.Unreadable(reason: "\(keyPath.isEmpty ? "config.yaml" : keyPath) comes through "
+                + "a YAML merge key, alias or anchor; nothing was written")
+        }
         let keys = map.keys.filter { $0.string?.caseInsensitiveCompare(part) == .orderedSame }
         guard keys.count <= 1 else {
             throw AgentPathConfig.Unreadable(reason: "\(name) appears more than once")
