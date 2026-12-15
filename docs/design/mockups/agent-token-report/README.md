@@ -3,6 +3,8 @@
 **Mockup:** https://claude.ai/artifact/2mqSXDx92W2MDatGsGiYXT (source: [`index.html`](index.html), every number made up).
 It has two screens, switched by the tabs at the top.
 
+**Status:** approved by the owner on 2026-12-15, after the rounds of asks #2678, #2684 and #2685 and the comments on the artifact.
+
 ## Screen 1 — today's Analytics pane, extended (nothing removed)
 
 Drawn from the app's `analytics-statistics` design shot. Every existing block stays in its place, unchanged. A small amber dot marks each addition. Each new card uses its own chart form, so the pane stops being a wall of horizontal bars:
