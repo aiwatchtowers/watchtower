@@ -192,3 +192,56 @@ func TestClassify_DescriptorsBounded(t *testing.T) {
 func plaintextPage() []byte {
 	return append([]byte("SQLite format 3\x00"), make([]byte, 84)...)
 }
+
+// TestClassifyTransient_KeepsNoDescriptor: files read transiently, removed
+// afterwards, leave no descriptor behind (and so no space held on disk).
+func TestClassifyTransient_KeepsNoDescriptor(t *testing.T) {
+	dir := t.TempDir()
+	before := dbfile.HeldDescriptors()
+	for i := range 20 {
+		p := filepath.Join(dir, fmt.Sprintf("copy%d.db", i))
+		if err := os.WriteFile(p, plaintextPage(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := dbfile.ClassifyTransient(p); err != nil || got != dbfile.Plaintext {
+			t.Fatalf("ClassifyTransient = %v, %v", got, err)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := dbfile.HeldDescriptors() - before; got != 0 {
+		t.Fatalf("descriptors held: %d more, want 0", got)
+	}
+}
+
+// TestClassifyTransient_KeptFileKeepsLocks: a database Classify has read,
+// swapped to a temp name, is read transiently through the kept descriptor,
+// so the process's lock on it survives.
+func TestClassifyTransient_KeptFileKeepsLocks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "watchtower.db")
+	if err := os.WriteFile(path, plaintextPage(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holdShared(t, path)
+	if got, err := dbfile.Classify(path); err != nil || got != dbfile.Plaintext {
+		t.Fatalf("Classify = %v, %v", got, err)
+	}
+	temp := path + ".encrypting"
+	if err := os.Rename(path, temp); err != nil {
+		t.Fatal(err)
+	}
+	before := dbfile.HeldDescriptors()
+	for range 3 {
+		if got, err := dbfile.ClassifyTransient(temp); err != nil || got != dbfile.Plaintext {
+			t.Fatalf("ClassifyTransient = %v, %v", got, err)
+		}
+	}
+	if got := dbfile.HeldDescriptors() - before; got != 0 {
+		t.Fatalf("descriptors held: %d more, want 0", got)
+	}
+	if got := probeExclusive(t, temp); got != "busy" {
+		t.Fatalf("after ClassifyTransient the probe says %q, want busy: the read lock was dropped", got)
+	}
+}

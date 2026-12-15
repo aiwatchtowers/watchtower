@@ -22,3 +22,8 @@ func readHeader(path string, buf []byte) (int, error) {
 	}
 	return n, err
 }
+
+// readHeaderTransient is readHeader: nothing is kept outside unix.
+func readHeaderTransient(path string, buf []byte) (int, error) {
+	return readHeader(path, buf)
+}

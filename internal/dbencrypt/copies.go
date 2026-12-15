@@ -112,7 +112,9 @@ func isCopy(dir, name string) (bool, error) {
 	if !info.Mode().IsRegular() {
 		return false, nil
 	}
-	state, err := dbfile.Classify(path)
+	// Transient: no SQLite handle in this process opens a copy, and a kept
+	// descriptor would hold a deleted copy's space.
+	state, err := dbfile.ClassifyTransient(path)
 	if err != nil {
 		return false, err
 	}
