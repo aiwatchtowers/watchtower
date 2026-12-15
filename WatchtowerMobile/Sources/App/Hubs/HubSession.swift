@@ -431,6 +431,9 @@ final class HubSession {
     /// Adopts the held recordings of this session's hub
     /// (`adoptHeld`), started by the init; the launch sweep waits for it.
     @ObservationIgnored private(set) var adoption: Task<HeldAdoption, Never>?
+    /// Test seam (board #3119): awaited by the boot right after the launch fetch ended, before its sweeps. A test
+    /// sets it while the launch fetch is held, to act between the two; nil (the app) waits for nothing.
+    @ObservationIgnored var afterLaunchFetch: (@MainActor () async -> Void)?
     /// The boot (seed or engine start, first fetch, recovery) is done.
     @ObservationIgnored private(set) var isBootstrapped = false
     @ObservationIgnored private(set) var stopped = false
@@ -979,6 +982,7 @@ final class HubSession {
     /// at once, the launch sweeps, then the safety poll.
     private func bootstrap() async {
         _ = await launchFetchTask?.value
+        await afterLaunchFetch?()
         // An action the Mac never answered within 24 h is failed locally, so
         // the queued count never counts it forever.
         do {

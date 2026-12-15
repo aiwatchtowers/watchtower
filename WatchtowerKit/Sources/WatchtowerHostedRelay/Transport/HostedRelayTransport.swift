@@ -285,7 +285,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     }
 
     /// `pull`, `.read` only when every zone's run begun for it read the zone (board #3119): a zone a stalled
-    /// resync's hold skipped is `.held`, even when the hold ran out before the pull ended.
+    /// resync's hold skipped is `.held`, even when the hold ran out before the pull ended. The outcomes are read
+    /// after this pull's awaits, so the verdict means "every zone was read by a run that began after this pull
+    /// began and ended before it returned" — not necessarily this pull's own run. On purpose: a later pull's run
+    /// that reads a zone this one skipped makes it `.read`, which is true (the zone's data is in the store when the
+    /// verdict is given); a later run that stalls makes a zone this one read `.held`, which is conservative.
     public func pullReporting() async throws -> PullReach {
         try gate()
         _ = try await flush()

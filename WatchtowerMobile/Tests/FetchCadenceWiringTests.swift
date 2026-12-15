@@ -701,15 +701,19 @@ final class FetchCadenceWiringTests: XCTestCase {
     }
 
     /// #3119 review round 3: the launch read failed and ended, then the scene turned active before the boot ended. No
-    /// fetch served that return, so the boot's end runs its foreground fetch, which ends it.
+    /// fetch served that return, so the boot's end runs its foreground fetch, which ends it. The boot is held right
+    /// after the launch fetch (`afterLaunchFetch`), so the return always lands in that window (review round 4).
     func testAReturnAfterTheLaunchReadEndedGetsItsOwnFetch() async throws {
         let launch = try makeBackgroundLaunch()
         let (env, remote) = (launch.env, launch.remote)
         let timings = env.chatRequests.timings
+        let bootHeld = BootGate()
+        env.afterLaunchFetch = { await bootHeld.hold() }
+        addTeardownBlock { @MainActor in bootHeld.open() }
         try await poll({ remote.heldCount == 1 }, "the launch fetch never began")
         remote.failing = true
         remote.release()
-        for _ in 0..<20_000 where env.lastFetchError == nil { await Task.yield() }
+        try await pollBounded({ bootHeld.isHolding }, "the boot never got past the launch fetch")
         XCTAssertNotNil(env.lastFetchError, "the launch read did not fail")
         XCTAssertFalse(env.isBootstrapped, "the return must come before the boot ends")
         remote.failing = false
@@ -717,6 +721,7 @@ final class FetchCadenceWiringTests: XCTestCase {
         let activation = try XCTUnwrap(timings.activation)
         XCTAssertEqual(activation.wakeRead, .running)
 
+        bootHeld.open()
         await env.waitForBoot()
         try await pollBounded({ activation.wakeRead != .running }, "no fetch served the return")
         XCTAssertEqual(activation.wakeRead, .done)
@@ -985,5 +990,25 @@ final class StepLog {
     func unpark() {
         parkedWake?.resume()
         parkedWake = nil
+    }
+}
+
+/// Holds the boot after its launch fetch until the test opens it: `hold()` suspends (no thread blocked).
+@MainActor
+private final class BootGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var isHolding: Bool { !waiters.isEmpty }
+
+    func hold() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }
