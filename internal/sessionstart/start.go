@@ -1518,8 +1518,12 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
 	}
 	// A live run in an earlier session host (#3134) is never relaunched
-	// beside: refused with the reason (not adopted).
+	// beside: refused with the reason (not adopted). To a wake it is a live
+	// run like the host's own (ErrWakeLive: no failed wake row).
 	if err := d.refuseLegacy(ctx, r.id); err != nil {
+		if lr := (*LegacyRunError)(nil); d.wake != nil && errors.As(err, &lr) {
+			err = fmt.Errorf("%w: %w", ErrWakeLive, err)
+		}
 		return handlers.StartResult{}, err
 	}
 	if d.wake != nil && !slices.Contains(c.Features(), sessionhost.FeatureRowGuard) {

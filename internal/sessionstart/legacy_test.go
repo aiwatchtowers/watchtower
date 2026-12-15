@@ -139,6 +139,32 @@ func TestOpenExistingRefusesARunLiveInTheEarlierHost(t *testing.T) {
 	assert.True(t, w.legacyLiveRow(legacy, existing), "the earlier host's run is left alone")
 }
 
+// A wake (agent bus) of a row live in an earlier host is a live run's
+// skip (ErrWakeLive, no failed wake row), the refusal still named; Admit is
+// never asked and nothing launches beside it.
+func TestWakeOfARowLiveInTheEarlierHostIsALiveSkip(t *testing.T) {
+	w := newWorld(t)
+	legacy := w.legacyHost()
+	row := w.existingSession(w.target("Ship it"))
+	w.legacyRun(legacy, row)
+	p := NewPort(w.legacyDeps(legacy), nil)
+	t.Cleanup(func() { _ = p.Close() })
+
+	admitted := false
+	err := p.Wake(t.Context(), row, WakeGuard{
+		LockWait: time.Second,
+		Admit:    func(context.Context, map[int64]bool) (bool, error) { admitted = true; return true, nil },
+	})
+	require.ErrorIs(t, err, ErrWakeLive)
+	var lr *LegacyRunError
+	require.ErrorAs(t, err, &lr)
+	assert.Equal(t, legacy, lr.Socket)
+	assert.False(t, admitted, "Admit is not asked")
+	_, ran := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	assert.False(t, ran, "nothing launched beside the earlier host's run")
+	assert.True(t, w.legacyLiveRow(legacy, row))
+}
+
 // No earlier host (no socket file) or a crashed one (a socket file nothing
 // listens on): the reopen resumes exactly as before.
 func TestOpenExistingWithoutALiveEarlierHostResumes(t *testing.T) {

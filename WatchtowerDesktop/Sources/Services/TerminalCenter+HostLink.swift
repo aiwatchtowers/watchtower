@@ -94,7 +94,7 @@ extension TerminalCenter {
     /// the grace — then forgets it; the row's other runs stay in
     /// `extraHostRuns` until those stops are done. Returns why it could not,
     /// with the row's other runs kept; nil when nothing live is left beside
-    /// the shown run (or there is no session host client). `session`: the
+    /// the shown run. `session`: the
     /// row, for a caller that already let go of it (Start fresh), so it stays
     /// known to its workbench and the live-agent checks while its runs stop.
     /// Cancelled before the host's list arrives, it signals nothing and
@@ -106,72 +106,77 @@ extension TerminalCenter {
     /// live and tracked, and an earlier host is left alone.
     ///
     /// Without `only`, the row's live runs in an earlier session host
-    /// (#3134) stop too, by their pid, and are forgotten there; one that
-    /// listens but does not answer stops nothing (its reason is returned).
+    /// (#3134) stop too, alongside, by their pid, and are forgotten there.
+    /// The earlier hosts are listed first: one that listens but does not
+    /// answer stops nothing (its reason is returned); its bar goes only once
+    /// it no longer lists a live run of the row.
     func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil, only: String? = nil) async -> String? {
-        let primary = await liveHostRuns(of: id)
-        if case let .unreachable(reason) = primary {
-            NSLog("TerminalCenter: could not stop session %lld's other runs: %@", id, reason)
-            return reason
-        }
-        var earlierLeft: String?
+        var earlier: [LegacyHostRun] = []
         if only == nil {
-            // Asked before anything stops: an earlier host that does not
-            // answer leaves every run as it was.
-            let legacy: [LegacyHostRun]
             switch await legacyHostRuns(rows: [id]) {
             case let .unreachable(reason):
                 NSLog("TerminalCenter: could not stop session %lld's runs in an earlier session host: %@", id, reason)
                 return reason
             case let .listed(runs):
-                legacy = runs
+                earlier = runs
             }
-            // A caller cancelled while the hosts listed signals nothing.
-            if Task.isCancelled { return Self.stopCancelledReason }
-            await withTaskGroup(of: Void.self) { group in
-                for run in legacy {
-                    group.addTask { @MainActor in _ = await self.stopStray(run.info, host: run.host) }
-                }
-            }
-            // The bar goes only once the earlier host no longer lists a live
-            // run of the row: a stop that did not take keeps it (and says so).
-            if !legacy.isEmpty {
-                switch await legacyHostRuns(rows: [id]) {
-                case let .unreachable(reason): earlierLeft = reason
-                case let .listed(runs) where !runs.isEmpty: earlierLeft = "its run in the earlier session host is still running"
-                case .listed: break
-                }
-            }
-            if earlierLeft == nil { earlierHostRows.remove(id) }
         }
-        switch primary {
-        case .noClient, .unreachable:
-            setExtraHostRuns([], row: id)
-            return earlierLeft
-        case let .listed(host, runs):
-            // A caller cancelled while the host listed (Start fresh's retry
-            // under Keep Sessions and Quit) signals nothing.
-            if Task.isCancelled { return Self.stopCancelledReason }
-            // Tracked while they stop, so a quit meanwhile waits for them.
-            if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
-            let stopping = only.map { run in runs.filter { $0.run == run } } ?? runs
-            let left = await withTaskGroup(of: SessionHostSessionInfo?.self) { group in
+        let host: SessionHostClient?
+        let runs: [SessionHostSessionInfo]
+        switch await liveHostRuns(of: id) {
+        case .noClient:
+            (host, runs) = (nil, [])
+        case let .unreachable(reason):
+            NSLog("TerminalCenter: could not stop session %lld's other runs: %@", id, reason)
+            return reason
+        case let .listed(listedBy, listed):
+            (host, runs) = (listedBy, listed)
+        }
+        // A caller cancelled while the hosts listed (Start fresh's retry
+        // under Keep Sessions and Quit) signals nothing.
+        if Task.isCancelled, host != nil || !earlier.isEmpty { return Self.stopCancelledReason }
+        // Tracked while they stop, so a quit meanwhile waits for them.
+        if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
+        let stopping = only.map { run in runs.filter { $0.run == run } } ?? runs
+        let left = await withTaskGroup(of: SessionHostSessionInfo?.self) { group in
+            if let host {
                 for info in stopping {
                     group.addTask { @MainActor in await self.stopStray(info, host: host) ? nil : info }
                 }
-                return await group.reduce(into: [SessionHostSessionInfo]()) { left, info in
-                    if let info { left.append(info) }
-                }
             }
-            // Only now: until the kills are done the runs stay tracked, so
-            // a quit meanwhile (`closeAll`) still waits for them. A run a
-            // cancel left alone stays tracked: it is still live.
-            setExtraHostRuns(runs.filter { run in
-                left.contains { $0.run == run.run } || !stopping.contains { $0.run == run.run }
-            }, row: id, session: session)
-            if left.isEmpty { return earlierLeft }
-            return Task.isCancelled ? Self.stopCancelledReason : Self.stopSurvivedReason
+            for run in earlier {
+                group.addTask { @MainActor in _ = await self.stopStray(run.info, host: run.host); return nil }
+            }
+            return await group.reduce(into: [SessionHostSessionInfo]()) { left, info in
+                if let info { left.append(info) }
+            }
         }
+        // Only now: until the kills are done the runs stay tracked, so
+        // a quit meanwhile (`closeAll`) still waits for them. A run a
+        // cancel left alone stays tracked: it is still live.
+        setExtraHostRuns(runs.filter { run in
+            left.contains { $0.run == run.run } || !stopping.contains { $0.run == run.run }
+        }, row: id, session: session)
+        let earlierLeft = only == nil ? await earlierRunStillLive(of: id, stopped: !earlier.isEmpty) : nil
+        if left.isEmpty, earlierLeft == nil { return nil }
+        if Task.isCancelled { return Self.stopCancelledReason }
+        return left.isEmpty ? earlierLeft : Self.stopSurvivedReason
+    }
+
+    /// After `stopLiveHostRuns`' earlier-host stops (#3134): why a run of
+    /// row `id` may still live there (asked again: a stop that did not take
+    /// keeps the bar, and says so), else nil with the bar gone.
+    private func earlierRunStillLive(of id: Int64, stopped: Bool) async -> String? {
+        var left: String?
+        if stopped {
+            switch await legacyHostRuns(rows: [id]) {
+            case let .unreachable(reason): left = reason
+            case let .listed(runs) where !runs.isEmpty: left = "its run in the earlier session host is still running"
+            case .listed: break
+            }
+        }
+        if left == nil { earlierHostRows.remove(id) }
+        return left
     }
 
     /// Whether the host holds a live run of row `id` beside the one it shows
