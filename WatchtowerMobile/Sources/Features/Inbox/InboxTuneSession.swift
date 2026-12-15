@@ -39,6 +39,8 @@ final class InboxTuneSession: Identifiable {
     /// The kept draft's text the composer last took: while the owner has not typed past it, the composer follows the
     /// kept draft (a relaunch's restore, an applied send's settle).
     @ObservationIgnored private var followed = ""
+    /// The kept draft's quotes the composer last took (`followed`'s twin for the Watchman chat's quotes).
+    @ObservationIgnored private var followedQuotes: [ChatQuoteDraft] = []
 
     init(center: ChatsCenter, folderID: Int64, client: TuneChatClient, conversation: ChatConversationModel) {
         self.center = center
@@ -60,9 +62,10 @@ final class InboxTuneSession: Identifiable {
             center?.dropLateApplied(sent, conversation: id, from: composer, openFollowsKeptDraft: true)
         }
         // The Watchman chat takes files (the main chat's shell pills): a queued message freezes the pills staged with
-        // it, and Send needs text beside them (the hub refuses a blank turn). The Inbox Tune sheet takes none.
+        // it, and files alone are a message (#3014 B4: the hub's `tune_turn` takes blank text with files; an older
+        // tower refuses it `invalid_params`, shown under the field with the text and pills kept). The Inbox Tune
+        // sheet takes none, so its Send still needs text.
         if client.watchman != nil {
-            composer.filesNeedText = true
             composer.shellFileHooks = ChatShellFileHooks(
                 freeze: { [weak center, weak conversation] in
                     center?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)
@@ -84,11 +87,14 @@ final class InboxTuneSession: Identifiable {
         if typed.isEmpty {
             // Into an empty field the kept draft comes whole, with the key of a queued message that came back
             // unanswered: a Send of it repeats that key.
-            composer.absorb(ChatComposerDraft(text: kept, clientKey: keptDraft.clientKey))
-        } else if !kept.isEmpty, kept != composer.draft {
-            composer.draft = kept + "\n\n" + composer.draft
+            composer.absorb(ChatComposerDraft(text: kept, quotes: keptDraft.quotes, clientKey: keptDraft.clientKey))
+        } else {
+            if !kept.isEmpty, kept != composer.draft { composer.draft = kept + "\n\n" + composer.draft }
+            let added = keptDraft.quotes.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
+            composer.quotes = added + composer.quotes
         }
         followed = composer.draft
+        followedQuotes = composer.quotes
         keepDraft()
         registerComposer()
         updateHold()
@@ -103,7 +109,14 @@ final class InboxTuneSession: Identifiable {
     func draftChanged(_ id: Int64) {
         guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
         if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept { composer.draft = kept }
+        // The Watchman chat's quotes follow the same way: a refused send's quotes restored into the kept draft come
+        // back to the field while the owner has not changed its quotes since.
+        let keptQuotes = center?.drafts.draft(id).quotes ?? []
+        if composer.inFlightKey == nil, composer.quotes == followedQuotes, composer.quotes != keptQuotes {
+            composer.quotes = keptQuotes
+        }
         followed = kept
+        followedQuotes = keptQuotes
         updateHold()
     }
 
@@ -155,11 +168,11 @@ final class InboxTuneSession: Identifiable {
         conversation.conversationID.flatMap { center?.drafts.draft($0).notice }
     }
 
-    /// The composer's text, kept with the chat with the key of an unanswered send it is exactly (the next edit clears
-    /// a relaunch's notice).
+    /// The composer's text and quotes, kept with the chat with the key of an unanswered send it is exactly (the next
+    /// edit clears a relaunch's notice). Only the Watchman chat quotes; the Inbox Tune sheet's quotes stay empty.
     func keepDraft() {
         guard let id = conversation.conversationID else { return }
-        center?.keepDraft(id, text: composer.draft, quotes: [], clientKey: composer.keptDraft.clientKey)
+        center?.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
     }
 
     /// The sheet is on screen (or left it): the conversation's subscriptions follow. Closing it leaves the chat, as
@@ -230,8 +243,9 @@ final class InboxTuneSession: Identifiable {
         startChat()
     }
 
-    /// The feed's context: copy, links, artifacts and fixed answers — no regenerate, edit, quote, retry, continue,
-    /// sources or branches.
+    /// The feed's context: copy, links, artifacts and fixed answers — no regenerate, edit, retry, continue, sources
+    /// or branches. The Watchman chat also quotes an answer into the next message (#3014 C3), the main chat's
+    /// `ChatQuoteReply` path through the composer; the Inbox Tune sheet does not.
     func feedContext(openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void) -> ChatFeedContext {
         let composer = composer
         var actions = ChatPartActions(
@@ -252,6 +266,7 @@ final class InboxTuneSession: Identifiable {
         rows.copy = copy
         rows.allowsEdit = false
         rows.allowsRegenerate = false
+        if client.watchman != nil { rows.quote = composer.addQuote }
         var context = ChatFeedContext(
             isTurnRunning: conversation.isTurnRunning, partActions: actions, rowActions: rows,
             runningTurnID: conversation.runningTurnID

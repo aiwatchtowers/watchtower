@@ -240,6 +240,7 @@ struct TuneChatPane<Header: View>: View {
             }
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
+        .onChange(of: session.composer.quotes) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
         .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
         .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
