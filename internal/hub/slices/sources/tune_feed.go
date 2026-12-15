@@ -99,9 +99,9 @@ type TuneFeedPayload struct {
 	// Branches is chatengine.TuneFeed.Branches: the phone offers Edit,
 	// Regenerate and the branch arrows only when it is set (#3014 D6b).
 	Branches bool `json:"branches,omitempty"`
-	// RunningMessageID is the reply the running turn writes
-	// (chatengine.RunningReply), set only while Running and once the reply
-	// is written: the phone marks only it live, so a stopped reply at the
+	// RunningMessageID is the reply the turn lock's holder writes
+	// (chatengine.RunningReply on chatstore.TurnLockHolder), set only while
+	// Running, once the holder named itself and wrote its reply: the phone marks only it live, so a stopped reply at the
 	// end of the shown branch keeps its Stopped mark while another branch
 	// streams (#3014 F-485-1). Omitted otherwise; an older tower never
 	// sends it.
@@ -172,7 +172,7 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		p.Notice = chatengine.ClipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
 	}
 	if p.Running {
-		if p.RunningMessageID, err = chatengine.RunningReply(ctx, s.d, conv, p.TurnID); err != nil {
+		if p.RunningMessageID, err = s.runningReply(ctx, conv); err != nil {
 			return nil, false, err
 		}
 	}
@@ -210,6 +210,21 @@ func (s *TuneFeedSource) proposals(ctx context.Context, ps []chatengine.TuneProp
 }
 
 // held reads conv's turn lock: running while any process holds it.
+// runningReply is the reply the turn lock's holder writes
+// (chatengine.RunningReply on chatstore.TurnLockHolder): 0 while the holder
+// has not named itself or written its reply.
+func (s *TuneFeedSource) runningReply(ctx context.Context, conv int64) (int64, error) {
+	path, err := s.o.LockPath(conv)
+	if err != nil {
+		return 0, fmt.Errorf("the turn lock of Tune chat %d: %w", conv, err)
+	}
+	holder, err := chatstore.TurnLockHolder(path)
+	if err != nil {
+		return 0, err
+	}
+	return chatengine.RunningReply(ctx, s.d, conv, holder)
+}
+
 func (s *TuneFeedSource) held(conv int64) (bool, error) {
 	path, err := s.o.LockPath(conv)
 	if err != nil {

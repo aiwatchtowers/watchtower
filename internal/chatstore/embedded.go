@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/chat"
@@ -1136,6 +1137,62 @@ const TurnLocksDirName = "chat_turns"
 // the chat removes it after its commit.
 func TurnLockPath(dbDir string, conv int64) string {
 	return filepath.Join(dbDir, TurnLocksDirName, strconv.FormatInt(conv, 10)+".lock")
+}
+
+// The turn lock file names its holder (#3014 F-485-1): a composed turn's
+// `ai query` child, once it holds the flock and passed its turn-id dedupe,
+// writes "<pid> <turn id>" into the file, and clears it before it lets the
+// lock go. TurnLockHolder reads it, so the tune feed names the reply of the
+// turn that holds the lock and no other: a reader that finds the file empty
+// (the holder has not written it yet, or an older binary holds the lock) or
+// naming a gone process (a killed holder never cleared it) learns nothing.
+
+// WriteTurnLockHolder records this process as the holder of the turn lock
+// at path, for turn turnID. Call it only while holding the flock.
+func WriteTurnLockHolder(path, turnID string) error {
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())+" "+turnID), 0o600); err != nil {
+		return fmt.Errorf("naming the turn lock's holder: %w", err)
+	}
+	return nil
+}
+
+// ClearTurnLockHolder empties the turn lock file at path, before its holder
+// lets the flock go. A missing file is already clear.
+func ClearTurnLockHolder(path string) error {
+	if err := os.Truncate(path, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clearing the turn lock's holder: %w", err)
+	}
+	return nil
+}
+
+// TurnLockHolder is the turn id the holder of the turn lock at path
+// recorded (WriteTurnLockHolder); "" when the file names none, is torn, or
+// names a process that is gone. It reads the file only: whether the lock
+// is held is fsutil.ProbeLockFile's to say.
+func TurnLockHolder(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the turn lock's holder: %w", err)
+	}
+	pidText, turnID, ok := strings.Cut(string(b), " ")
+	if !ok || turnID == "" || !processAlive(pidText) {
+		return "", nil
+	}
+	return turnID, nil
+}
+
+// processAlive reports whether pidText names a process that exists (EPERM:
+// it does, as another user's).
+func processAlive(pidText string) bool {
+	pid, err := strconv.Atoi(pidText)
+	if err != nil || pid <= 0 {
+		return false
+	}
+	err = syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // TurnLockPathFor is the turn lock file of conversation conv of the

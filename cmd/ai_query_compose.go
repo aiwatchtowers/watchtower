@@ -367,6 +367,11 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
+	// A killed holder never cleared its name: it is cleared before
+	// anything else, so a reused pid cannot make it look live.
+	if err := chatstore.ClearTurnLockHolder(lockPath); err != nil {
+		stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	}
 	if ownerTurnCompose(aiFlagCompose) {
 		// The previous turn's process is gone (this one holds its lock):
 		// its writes left executing are settled before the new turn reads
@@ -381,7 +386,17 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 		// The chat can be deleted while this child waited for the lock.
 		return nil, composeNotFound(err)
 	}
-	turn.unlock = unlock
+	// The lock names its holder only now, past the turn-id dedupe: a
+	// refused resend never names a stopped reply of its key as running.
+	if err := chatstore.WriteTurnLockHolder(lockPath, aiFlagTurn); err != nil {
+		stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	}
+	turn.unlock = func() {
+		if err := chatstore.ClearTurnLockHolder(lockPath); err != nil {
+			stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+		}
+		unlock()
+	}
 	return turn, nil
 }
 

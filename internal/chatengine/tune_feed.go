@@ -103,34 +103,27 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 	return out, err
 }
 
-// RunningReply is the id of the reply a running turn of composed chat conv
-// is writing, for the phone to mark live (#3014 F-485-1): with turnID (the
-// hub's own turn), that turn's reply; else the chat's newest reply, when it
-// is still partial. A reply on another branch than the one shown still
-// counts, and a stopped reply is never named once a newer one exists. 0
-// when the reply is not written yet or has ended. Call it only while the
-// chat's turn lock is held: a stopped reply is partial too.
+// RunningReply is the id of the reply turn turnID of composed chat conv
+// is writing, for the phone to mark live (#3014 F-485-1): turnID is the
+// turn lock's holder (chatstore.TurnLockHolder), so a reply is named only
+// when it provably belongs to the turn that holds the lock, on whichever
+// branch. 0 when turnID is "" (no known holder), its reply is not written
+// yet, or it has ended.
 func RunningReply(ctx context.Context, d *db.DB, conv int64, turnID string) (int64, error) {
+	if turnID == "" {
+		return 0, nil
+	}
 	var id int64
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
-		q := `SELECT m.id, m.status FROM chat_messages m
-			WHERE m.conversation_id = ? AND m.role = 'assistant' AND ` + db.NotWatchmanNoteSQL
-		args := []any{conv}
-		if turnID != "" {
-			q += ` AND m.turn_id = ?`
-			args = append(args, turnID)
-		}
-		var status string
-		err := tx.QueryRowContext(ctx, q+` ORDER BY m.id DESC LIMIT 1`, args...).Scan(&id, &status)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		err := tx.QueryRowContext(ctx, `SELECT m.id FROM chat_messages m
+			WHERE m.conversation_id = ? AND m.turn_id = ? AND m.role = 'assistant' AND m.status = 'partial' AND `+db.NotWatchmanNoteSQL+`
+			ORDER BY m.id DESC LIMIT 1`, conv, turnID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
 			id = 0
 			return nil
-		case err != nil:
-			return fmt.Errorf("chatengine: reading chat %d's running reply: %w", conv, err)
 		}
-		if status != "partial" {
-			id = 0
+		if err != nil {
+			return fmt.Errorf("chatengine: reading chat %d's running reply: %w", conv, err)
 		}
 		return nil
 	})

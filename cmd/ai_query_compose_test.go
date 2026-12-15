@@ -849,11 +849,17 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.True(t, held, "running while the child lives")
+	holder, err := chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Equal(t, "t1", holder, "the lock names its holder's turn")
 	require.NoError(t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL))
 	_ = p.wait()
 	held, err = fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.False(t, held, "freed by the child's death")
+	holder, err = chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Empty(t, holder, "a killed holder's name is ignored")
 }
 
 // TestQueryCompose_ClosedStdoutStillFinalizes: the reader gone under a live
@@ -871,6 +877,9 @@ func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(e.lockPath(t, e.conv))
 	require.NoError(t, err)
 	assert.False(t, held)
+	b, err := os.ReadFile(e.lockPath(t, e.conv))
+	require.NoError(t, err)
+	assert.Empty(t, b, "the holder clears its name before it unlocks")
 }
 
 // TestQueryPersist_NonComposeTakesNoLock: another embedded surface's

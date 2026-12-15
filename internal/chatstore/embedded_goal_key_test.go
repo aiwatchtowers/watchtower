@@ -124,11 +124,17 @@ func TestGoalRetry_WithNoOwnerStartsUnkeyed(t *testing.T) {
 	d, s, _ := newStore(t)
 	conv, _ := goalChatWithFile(t, d)
 	one := keyedGoalTurn(t, s, conv, "first", "t1", goalMacAccess)
-	_, err := d.Exec(`DELETE FROM chat_messages WHERE id = ?`, one.OwnerID)
+	// The reply is detached first: parent_id cascades, so deleting its
+	// owner would take it too.
+	_, err := d.Exec(`UPDATE chat_messages SET parent_id = NULL WHERE id = ?`, one.MessageID)
 	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM chat_messages WHERE id = ?`, one.OwnerID)
+	require.NoError(t, err)
+	require.Equal(t, 1, convRows(t, d, conv), "the ownerless reply survives")
 
 	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, one.MessageID, nil)
 	require.NoError(t, err, "the Retry starts")
+	assert.Equal(t, one.MessageID, parentIDOf(t, d, et.MessageID).Int64, "under the surviving reply, the leaf")
 	require.NoError(t, et.Finalize("complete", nil))
 	_, found := goalTurnKey(t, d, conv, "t2")
 	assert.False(t, found, "no owner, no key")
