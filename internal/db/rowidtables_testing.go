@@ -69,9 +69,13 @@ func SeedRowidTablesForTest(d *DB) error {
 }
 
 // RowidSnapshotForTest reads "rowid|pk…" per row in rowid order for every
-// RowidTablesForTest table, plus kb_fts's rowids. TEST-ONLY.
+// RowidTablesForTest table, plus the rowids of kb_fts and messages_fts (keyed
+// to messages.rowid since migration 00147). TEST-ONLY.
 func RowidSnapshotForTest(d *DB) (map[string][]string, error) {
-	queries := map[string]string{"kb_fts": `SELECT rowid FROM kb_fts ORDER BY rowid`}
+	queries := map[string]string{
+		"kb_fts":       `SELECT rowid FROM kb_fts ORDER BY rowid`,
+		"messages_fts": `SELECT rowid FROM messages_fts ORDER BY rowid`,
+	}
 	for _, tt := range RowidTablesForTest() {
 		queries[tt.Table] = `SELECT rowid, ` + tt.PK + ` FROM ` + tt.Table + ` ORDER BY rowid`
 	}

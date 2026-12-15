@@ -160,7 +160,13 @@ func (w *ws) mustRun() Result {
 }
 
 // crashAt runs with a hook that crashes at stage for name, as a killed
-// process: the run stops and cleans nothing up.
+// process: the run stops and cleans nothing up. A panic is kinder than
+// SIGKILL: Run's defers still run (dbencrypt.lock is released, the source
+// and copy handles are closed, which may checkpoint and remove the copy's
+// -wal), whereas a killed process leaves the OS to drop its locks and
+// descriptors with no SQLite close at all. The states the second run meets
+// are the same files on disk; only a copy's -wal could differ, and the
+// clean-up of a pre-swap copy removes it with its companions either way.
 func (w *ws) crashAt(at stage, name string) {
 	w.t.Helper()
 	setHook(w.t, func(s stage, n string) error {

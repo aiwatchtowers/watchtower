@@ -69,6 +69,13 @@ func TestRun_OpenedBeforeTheSwap(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 		}
 		if at == stageSwapped {
+			// Nothing under the live name pairs with the new file yet: the
+			// source left WAL (its -wal/-shm went) and the copy's were
+			// removed when it closed. Any -wal/-shm after this point was made
+			// by a connection to the new file.
+			for _, c := range []string{"-wal", "-shm", "-journal"} {
+				assertNotExist(t, w.path(Files[0]+c))
+			}
 			select {
 			case err := <-h.done:
 				h.done <- err
