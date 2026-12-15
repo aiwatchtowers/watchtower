@@ -417,3 +417,26 @@ func TestRun_CleanTempNeedsTheKey(t *testing.T) {
 		assertSnapshot(t, w.dir, before)
 	})
 }
+
+// TestRun_LeftoverRetireFailureIsCounted: a re-run's retire of the crashed
+// run's plaintext counts toward the cap like the in-run retire.
+func TestRun_LeftoverRetireFailureIsCounted(t *testing.T) {
+	w, _ := swappedWorkspace(t, Files[0])
+	setHook(t, func(at stage, name string) error {
+		if at == stageRetire && name == Files[0] {
+			return errors.New("retire failed")
+		}
+		return nil
+	})
+	res, err := w.run()
+	if err == nil || res.Failures != 1 {
+		t.Fatalf("Run = %+v, %v; want one counted failure", res, err)
+	}
+	hook = nil
+	if n := w.failures(); n != 1 {
+		t.Errorf("counter %d, want 1", n)
+	}
+	if s, err := dbfile.Classify(w.path(Files[0] + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
+		t.Errorf("the plaintext at the temp: %v, %v", s, err)
+	}
+}

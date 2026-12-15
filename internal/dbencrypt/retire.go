@@ -118,7 +118,12 @@ func (r *run) finishSwapped(name string) error {
 		}
 	}
 	if err := r.retireLeftover(name); err != nil {
-		return err
+		// Counted as the in-run retire is (O12 (a)): the key is verified and
+		// committed, so this is the retire failing, not a key or a lock.
+		if errors.Is(err, ErrInUse) {
+			return err
+		}
+		return r.counted(err)
 	}
 	r.res.Files = append(r.res.Files, name)
 	r.did = true
