@@ -5,6 +5,10 @@ import "watchtower/internal/harness"
 // InstructionFiles is the instruction file Claude Code reads in a folder.
 func (module) InstructionFiles() []string { return []string{"CLAUDE.md"} }
 
+// SkillFolders are the folders Claude Code loads skills from: the folder's
+// .claude/skills and the owner's ~/.claude/skills.
+func (module) SkillFolders() []string { return []string{".claude/skills", "~/.claude/skills"} }
+
 // CoachDestinations are Claude Code's coach destinations under their legacy
 // names (coach_proposals keeps the neutral destination plus the harness id).
 func (module) CoachDestinations() map[string]string {

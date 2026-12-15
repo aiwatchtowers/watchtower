@@ -178,6 +178,23 @@ Each task's tests pin its rows (spec "Writers of the same data").
 - [ ] **Step 2–4:** FAIL → rows/regen → PASS. `TestLLMTRANSPORT01_SessionHarnessComplete` is **expected red** on the track branch until C7 (P1) — recorded in the commit message; no skip, no relaxation.
 - [ ] **Step 5:** commit `feat(copilot): registry rows, coach and skills (#3035)`.
 
+**As built:**
+- The caps rows, the Kit `phone_caps.json` row, `TestSessionPublishesItsPhoneCaps`, `agents_v1.golden.json` and the `terminal_session_test.go` ids came with C2.
+- `harness.Coach.SkillFolders()`: a relative entry is in the workbench folder (the first relative one is what `skill_repo` edits), a `~/` entry is under the home, an absolute entry is used as is. Claude gives `.claude/skills`, `~/.claude/skills`. Codex gives `.agents/skills`, `~/.agents/skills` and the Codex home's `skills`. Copilot gives `.github/skills` and `$COPILOT_HOME/skills` when that is absolute, else `~/.copilot/skills`. The conformance cells `coach/instruction-files`, `coach/skill-folders` and `coach/destinations` check every Coach module.
+- Copilot's coach destinations use generic names, `<class>:copilot` (`harness.CoachDestinationName`): `skill_user`, `skill_repo` and `instructions_repo`. The DB codec already stores them, so there is no migration. Swift's `destinationName` fallback shows them, so there is no Swift change. `TestCoachDestinationsFixture` skips the generic pairs and still pins the legacy ones.
+- `internal/coach/module_dest.go` serves every module destination from the module's facet. Chat, Accept, Rollback, the budget, the repo PR and the judge dispatch on the destination class, so the claude and codex names keep their old paths.
+  - The coach never creates `.github`. A missing folder is refused with "… not found: its folder does not exist in the workbench folder" (`IsMissing` is true). An Accept after the folder went away fails, and the proposal stays open.
+  - Writers of a skill or instruction file are the owner (or the agent) and the coach Accept or Rollback. Accept compares the file with the proposal's base text and writes only on a match, otherwise the proposal is superseded. Rollback refuses a file that changed since the Accept. The last writer wins, and the coach never overwrites a text it did not see.
+  - A user skill found in two of the agent's folders is refused ("the agent sees this skill in two folders — remove one copy first").
+- `internal/tuning`: `skillKinds()` is built from `coach.ModuleSkillKinds()`. `list_skills`, `get_skill` and `get_agent_instructions` cover the copilot home skills, the workbench skills and `.github/copilot-instructions.md`. The tool texts changed, and `coach_tool_surface.golden.json` was regenerated; the change only adds text.
+- AGENT-07: `COPILOT_CLI` is in `agentEnvMarkers`, and its guard asserts it. This also covers the session, folder, browser and overview checks that share the list. The inventory text is left to C9.
+- HARNESS-02 nomodule: `TestNoModule_CopilotIsNotRegistered` checks that Lookup and Resolve (also through a default agent of copilot) give `ErrUnknown`.
+- Left to C7: the `internal/transporttest` session row. `TestLLMTRANSPORT01_SessionHarnessComplete` stays red until then.
+- Left to C8 (Swift):
+  - The Kit `testOpenWireValuesAreFrozen` / `TerminalSessionState.Agent.knownValues` additions (`copilot`, `copilot_not_found`).
+  - The `AgentRegistryUnknownTests` fixtures. No test with this name exists today; C8 picks the registry tests that do.
+  - Desktop labels for the `<class>:copilot` destination names.
+
 ---
 
 ### Task C7: LLM transport (merges with C1–C4 as A+D)

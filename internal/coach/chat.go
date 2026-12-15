@@ -53,7 +53,7 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		return db.CoachProposal{}, err
 	}
 	dest := e.Destination
-	if !chatDestinations[dest] && !repoDestinations[dest] {
+	if !isChatDest(dest) && !isRepoDest(dest) {
 		return db.CoachProposal{}, refuse("destination %q cannot be edited from the chat", dest)
 	}
 	title, why := oneLine(e.Title), strings.TrimSpace(e.Why)
@@ -80,12 +80,12 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 			return db.CoachProposal{}, err
 		}
 	}
-	if skillDestinations[dest] {
+	if isSkillDest(dest) {
 		if err := checkChatSkill(dest, e.Skill); err != nil {
 			return db.CoachProposal{}, err
 		}
 	}
-	if repoDestinations[dest] {
+	if isRepoDest(dest) {
 		if err := checkRepoChat(d, env, e); err != nil {
 			return db.CoachProposal{}, err
 		}
@@ -165,15 +165,15 @@ func checkChatArgs(d *db.DB, e ChatEdit) error {
 	switch {
 	case dest == DestPromptAdd && e.PromptID == "":
 		return refuse("prompt_addition needs prompt_id")
-	case skillDestinations[dest] && e.Skill == "":
+	case isSkillDest(dest) && e.Skill == "":
 		return refuse("%s needs skill", dest)
 	case dest != DestPromptAdd && e.PromptID != "":
 		return refuse("%s takes no prompt_id", dest)
-	case !skillDestinations[dest] && e.Skill != "":
+	case !isSkillDest(dest) && e.Skill != "":
 		return refuse("%s takes no skill", dest)
-	case repoDestinations[dest] && e.WorkbenchID == 0:
+	case isRepoDest(dest) && e.WorkbenchID == 0:
 		return refuse("%s needs workbench_id", dest)
-	case globalDestinations[dest] && e.WorkbenchID != 0:
+	case isGlobalDest(dest) && e.WorkbenchID != 0:
 		return refuse("%s has no per-workbench text", dest)
 	}
 	if e.WorkbenchID != 0 {
@@ -246,7 +246,7 @@ func readRefusal(err error, skill string) error {
 	case errors.Is(err, errPackSkill):
 		return refuse("%s is a Watchtower pack skill: propose a pack_overlay", skill)
 	case errors.Is(err, errUnsafeFile), errors.Is(err, errCodexRulesMissing), errors.Is(err, errCodexSkillTwice),
-		errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
+		errors.Is(err, errSkillInTwoFolders), errors.Is(err, errInstructionsFolderMissing), errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
 		errors.Is(err, errSettingsNotRegular), errors.Is(err, errSettingsInvalid),
 		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound):
 		return refusal(err.Error())
@@ -301,9 +301,10 @@ func ReadText(d *db.DB, env Env, dest string, wb int64, prompt, skill string) (C
 }
 
 // IsMissing reports whether a ReadText error only says the destination's
-// file does not exist (a skill, the Codex rules file, workflow.md): a reader
-// may show such a file as absent. A refused read (a symlink, too large, not
-// text) is not missing.
+// file does not exist (a skill, the Codex rules file, workflow.md, a module
+// instruction file whose folder is missing): a reader may show such a file
+// as absent. A refused read (a symlink, too large, not text) is not missing.
 func IsMissing(err error) bool {
-	return errors.Is(err, errSkillNotFound) || errors.Is(err, errCodexRulesMissing) || errors.Is(err, errWorkflowNotFound)
+	return errors.Is(err, errSkillNotFound) || errors.Is(err, errCodexRulesMissing) || errors.Is(err, errWorkflowNotFound) ||
+		errors.Is(err, errInstructionsFolderMissing)
 }

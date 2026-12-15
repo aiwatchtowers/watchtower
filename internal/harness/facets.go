@@ -121,8 +121,15 @@ type Analytics interface {
 // Coach is where the agent coach may write instructions for the agent.
 type Coach interface {
 	// InstructionFiles are the instruction-file names the agent reads in a
-	// folder (CLAUDE.md, AGENTS.md, …).
+	// folder (CLAUDE.md, AGENTS.md, …), relative to it with forward slashes.
+	// The first is the file the instructions_repo destination edits.
 	InstructionFiles() []string
+	// SkillFolders are the folders the agent loads skills from, each holding
+	// <name>/SKILL.md: a relative path is inside the workbench folder (the
+	// first relative one is the skill_repo folder), a "~/" path is under the
+	// owner's home, an absolute path (a home the owner moved through the
+	// agent's own variable) is used as is.
+	SkillFolders() []string
 	// CoachDestinations are the coach destinations the agent has, each
 	// neutral destination (instructions_user, instructions_repo, skill_user,
 	// skill_repo, settings_allow, rules_allow) to the name the coach's LLM
@@ -130,6 +137,13 @@ type Coach interface {
 	// coach_proposals stores the pair (destination, harness id); the name is
 	// what crosses the coach's boundary, unchanged since before the modules.
 	CoachDestinations() map[string]string
+}
+
+// CoachDestinationName is the name of a coach destination a module added
+// after the legacy names: "<destination>:<harness id>", the same text the
+// Desktop shows for a pair it has no name for, so no Swift table follows it.
+func CoachDestinationName(destination string, id ID) string {
+	return destination + ":" + string(id)
 }
 
 // WorkbenchSetup integrates the agent with a workbench folder: hooks,

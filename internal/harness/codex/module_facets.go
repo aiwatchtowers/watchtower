@@ -46,6 +46,17 @@ func (module) AnalyticsRoots(e harness.Env) []string {
 // InstructionFiles is the instruction file Codex reads in a folder.
 func (module) InstructionFiles() []string { return []string{"AGENTS.md"} }
 
+// SkillFolders are the folders Codex loads skills from: the folder's
+// .agents/skills, the owner's ~/.agents/skills and the deprecated
+// <CODEX_HOME>/skills (an absolute $CODEX_HOME, else ~/.codex).
+func (module) SkillFolders() []string {
+	legacy := "~/.codex/skills"
+	if v := os.Getenv("CODEX_HOME"); filepath.IsAbs(v) {
+		legacy = filepath.Join(v, "skills")
+	}
+	return []string{".agents/skills", "~/.agents/skills", legacy}
+}
+
 // CoachDestinations are Codex's coach destinations under their legacy names.
 func (module) CoachDestinations() map[string]string {
 	return map[string]string{

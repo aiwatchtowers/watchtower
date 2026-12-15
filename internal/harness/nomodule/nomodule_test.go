@@ -12,6 +12,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
+	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -69,5 +70,24 @@ func TestNoModule_SlackLiveProbeIsUnavailable(t *testing.T) {
 	res := slacklive.ProbeCodex(context.Background(), "/nonexistent/codex", nil)
 	if res.Status != slacklive.StatusUnavailable || res.ErrorClass != "module_missing" {
 		t.Fatalf("ProbeCodex = %+v, want unavailable/module_missing", res)
+	}
+}
+
+// HARNESS-02 for the copilot id: without its module the id is unknown —
+// Lookup and Resolve refuse it, never falling back to another harness.
+func TestNoModule_CopilotIsNotRegistered(t *testing.T) {
+	const id harness.ID = "copilot"
+	if _, err := harness.Lookup(id); !errors.Is(err, harness.ErrUnknown) {
+		t.Fatalf("Lookup(copilot) err = %v, want ErrUnknown", err)
+	}
+	h, err := harness.Resolve(id, nil)
+	if !errors.Is(err, harness.ErrUnknown) || h != nil {
+		t.Fatalf("Resolve(copilot) = %v, %v; want nil, ErrUnknown", h, err)
+	}
+	// A config whose default agent is copilot does not fall back either.
+	cfg := &config.Config{}
+	cfg.Workbench.DefaultAgent = string(id)
+	if h, err := harness.Resolve("", cfg); !errors.Is(err, harness.ErrUnknown) || h != nil {
+		t.Fatalf("Resolve(\"\", default copilot) = %v, %v; want nil, ErrUnknown", h, err)
 	}
 }

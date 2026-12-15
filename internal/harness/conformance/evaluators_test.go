@@ -121,3 +121,53 @@ func TestConformance_PlanUsageCellCatchesABucketWithNoLimit(t *testing.T) {
 		t.Errorf("a good bucket: %s", cells[0].status)
 	}
 }
+
+// badCoach is a Coach facet with one table entry broken per case.
+type badCoach struct {
+	files, folders []string
+	dests          map[string]string
+}
+
+func (b badCoach) InstructionFiles() []string           { return b.files }
+func (b badCoach) SkillFolders() []string               { return b.folders }
+func (b badCoach) CoachDestinations() map[string]string { return b.dests }
+
+func TestConformance_CoachCellsCatchABadTable(t *testing.T) {
+	good := badCoach{files: []string{".github/x.md"}, folders: []string{".x/skills", "~/.x/skills"},
+		dests: map[string]string{"skill_user": "skill_user:x", "skill_repo": "skill_repo:x", "instructions_repo": "instructions_repo:x"}}
+	for _, c := range coachCells(good) {
+		if c.status != statusPass {
+			t.Fatalf("a good table fails %s: %s", c.id, c.status)
+		}
+	}
+	cases := map[string]func(b *badCoach){
+		"coach/instruction-files": func(b *badCoach) { b.files = []string{"../escape.md"} },
+		"coach/skill-folders":     func(b *badCoach) { b.folders = []string{".x/skills", "~/../skills"} },
+		"coach/destinations":      func(b *badCoach) { b.files = nil },
+	}
+	for id, breakIt := range cases {
+		b := good
+		breakIt(&b)
+		for _, c := range coachCells(b) {
+			if c.id == id && c.status == statusPass {
+				t.Errorf("%s passes a broken table", id)
+			}
+		}
+	}
+	for name, dests := range map[string]map[string]string{
+		"unknown destination": {"skill_maybe": "n"},
+		"empty name":          {"skill_user": ""},
+		"shared name":         {"skill_user": "n", "skill_repo": "n"},
+	} {
+		b := good
+		b.dests = dests
+		if s := destinationsStatus(b); s == statusPass {
+			t.Errorf("%s passes", name)
+		}
+	}
+	b := good
+	b.folders = []string{"~/.x/skills"}
+	if s := destinationsStatus(b); s == statusPass {
+		t.Error("skill_repo without a folder skill folder passes")
+	}
+}

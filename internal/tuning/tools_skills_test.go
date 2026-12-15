@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/coach"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/tools"
 	"watchtower/internal/workbenchgit"
 )
@@ -557,7 +558,7 @@ func TestWorkbenchFiles_FolderGone(t *testing.T) {
 
 func TestSkillKinds_EveryAgent(t *testing.T) {
 	for _, k := range agentkind.All() {
-		_, ok := skillKinds[k]
+		_, ok := skillKinds()[k]
 		assert.True(t, ok, "agent %s has no skill folders", k)
 	}
 }
@@ -637,4 +638,72 @@ func TestGetAgentInstructions_SymlinkedFolderMissingFile(t *testing.T) {
 	require.NotNil(t, wf)
 	assert.NotEmpty(t, wf["error"])
 	assert.Nil(t, wf["git"])
+}
+
+// A harness module's skills (copilot: ~/.copilot/skills and .github/skills)
+// and its instruction file come from its Coach facet, and propose to the
+// module's generic destinations.
+func TestSkills_ModuleAgent(t *testing.T) {
+	t.Setenv("COPILOT_HOME", "")
+	f := newFixture(t)
+	put(t, filepath.Join(f.home, ".copilot", "skills", "acme", "SKILL.md"), "Copilot home copy.\n")
+	dir := f.repoWorkbench(t, map[string]string{
+		".github/skills/x/SKILL.md":       "Workbench copilot skill.\n",
+		".github/copilot-instructions.md": "Use the board.\n",
+	})
+	userDest := harness.CoachDestinationName("skill_user", "copilot")
+	repoDest := harness.CoachDestinationName("skill_repo", "copilot")
+	instDest := harness.CoachDestinationName("instructions_repo", "copilot")
+
+	rows := f.rows(t, "list_skills", `{}`)
+	home := find(rows, map[string]any{"agent": "copilot", "scope": "home", "name": "acme"})
+	require.NotNil(t, home)
+	assert.Equal(t, "~/.copilot/skills/acme/SKILL.md", home["path"])
+	assert.Equal(t, userDest, home["destination"])
+	repo := find(rows, map[string]any{"agent": "copilot", "scope": "workbench", "name": "x"})
+	require.NotNil(t, repo)
+	assert.Equal(t, ".github/skills/x/SKILL.md", repo["path"])
+	assert.Equal(t, repoDest, repo["destination"])
+
+	out, err := f.call(t, "get_skill", `{"agent":"copilot","name":"acme"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Copilot home copy.\n", out["text"])
+	assert.Equal(t, "~/.copilot/skills/acme/SKILL.md", out["path"])
+	assert.Equal(t, userDest, out["destination"])
+	out, err = f.call(t, "get_skill", `{"agent":"copilot","name":"x","scope":"workbench"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Workbench copilot skill.\n", out["text"])
+	assert.Equal(t, ".github/skills/x/SKILL.md", out["path"])
+
+	inst := find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": instDest})
+	require.NotNil(t, inst)
+	assert.Equal(t, ".github/copilot-instructions.md", inst["path"])
+	assert.Equal(t, "Use the board.\n", inst["text"])
+	assert.Equal(t, "clean", inst["git"])
+
+	// No .github folder: the row says the file is missing, nothing is made.
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, ".github")))
+	inst = find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": instDest})
+	require.NotNil(t, inst)
+	assert.NotEqual(t, true, inst["exists"])
+	assert.NoDirExists(t, filepath.Join(dir, ".github"))
+}
+
+// An absolute COPILOT_HOME moves the home skills; a skill in no folder is
+// a refusal naming it.
+func TestSkills_ModuleAgentHomeEnv(t *testing.T) {
+	alt := t.TempDir()
+	t.Setenv("COPILOT_HOME", alt)
+	f := newFixture(t)
+	put(t, filepath.Join(alt, "skills", "acme", "SKILL.md"), "Alt home.\n")
+	put(t, filepath.Join(f.home, ".copilot", "skills", "stale", "SKILL.md"), "Not read.\n")
+	rows := f.rows(t, "list_skills", `{}`)
+	assert.NotNil(t, find(rows, map[string]any{"agent": "copilot", "scope": "home", "name": "acme"}))
+	assert.Nil(t, find(rows, map[string]any{"agent": "copilot", "name": "stale"}))
+	out, err := f.call(t, "get_skill", `{"agent":"copilot","name":"acme"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Alt home.\n", out["text"])
+	_, err = f.call(t, "get_skill", `{"agent":"copilot","name":"stale"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stale")
 }

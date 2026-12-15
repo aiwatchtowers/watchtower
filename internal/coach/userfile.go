@@ -300,10 +300,13 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 	if e.Home == "" {
 		return userFile{}, errors.New("no home folder")
 	}
-	if skillDestinations[dest] {
+	if isSkillDest(dest) {
 		if err := checkSkillName(skill); err != nil {
 			return userFile{}, err
 		}
+	}
+	if class, h, ok := moduleDestOf(dest); ok && class == moduleSkillUser {
+		return moduleUserSkillFile(e, h, skill)
 	}
 	rel := filepath.Join("skills", skill, "SKILL.md")
 	switch dest {
