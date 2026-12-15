@@ -47,6 +47,20 @@ struct AgentPathConfigTests {
         }
     }
 
+    /// A `!!binary` value (Yams: `Data`) reads as the text Go reads from it
+    /// (`GoYAMLText.binary`), on the new key and on a legacy one, and is a
+    /// set key the legacy one does not override (#2850).
+    @Test("A binary path reads as Go's text and wins over the legacy key")
+    func binaryPath() throws {
+        let yaml: [String: Any] = ["codex_path": "/opt/legacy", "agents": ["codex": ["path": Data("/opt/bin-codex".utf8)]]]
+        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml) == "/opt/bin-codex")
+        let legacy: [String: Any] = ["codex_path": Data("/opt/legacy".utf8)]
+        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: legacy) == "/opt/legacy")
+        let cleared = try AgentPathConfig.setting("", id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: legacy)
+        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: cleared) == "",
+                "a binary legacy key is set: clearing writes an explicit empty path")
+    }
+
     @Test("Any other non-mapping on the way still throws")
     func otherNonMappingsThrow() {
         for yaml: [String: Any] in [["agents": "x"], ["agents": ["claude": 3]], ["agents": [1, 2]]] {

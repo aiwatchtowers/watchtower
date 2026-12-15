@@ -158,6 +158,27 @@ struct ConfigServiceAgentPathTests {
         #expect((yaml["ai"] as? [String: Any])?["background_runs"] as? String == "allowed")
     }
 
+    /// A `!!binary` path reads as the text Go reads from it and wins over the
+    /// legacy key; a save that did not edit it writes that text, never the
+    /// base64 text Yams's tag-less dump would leave (#2850).
+    @Test("A binary agent path reads as Go's text; an unrelated save keeps it resolving the same")
+    func binaryPathKeptByAnUnrelatedSave() throws {
+        let path = makeTempConfig("codex_path: /opt/legacy\nagents:\n  codex:\n    path: !!binary L29wdC9iaW4tY29kZXg=\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.agentPath("codex") == "/opt/bin-codex")
+        #expect(svc.agentPathError("codex") == nil)
+        #expect(!svc.hasUnsavedEdits)
+
+        svc.syncWorkers = 4
+        try svc.save()
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.contains("!!binary"), "\(text)")
+        let yaml = try onDisk(path)
+        #expect(agentPath(yaml, "codex") == "/opt/bin-codex", "\(text)")
+        #expect(yaml["codex_path"] as? String == "/opt/legacy", "the legacy key stays (P3)")
+        #expect(ConfigService(configPath: path).agentPath("codex") == "/opt/bin-codex")
+    }
+
     @Test("A non-mapping agents key refuses the save and leaves the file alone")
     func nonMappingAgentsRefuses() throws {
         let original = "agents: [claude]\n"

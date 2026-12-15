@@ -41,13 +41,17 @@ package enum AgentPathConfig {
         return keys
     }
 
-    /// Whether `yaml` holds a string under the dotted `key`.
+    /// Whether `yaml` holds a string under the dotted `key`; a `!!binary`
+    /// value (Yams: `Data`) is the text Go reads from it (`GoYAMLText.binary`).
     static func lookup(_ key: String, in yaml: [String: Any]) throws -> String? {
         var node: [String: Any] = yaml
         let parts = components(key)
         for (i, part) in parts.enumerated() {
             guard let found = try fold(node, part) else { return nil }
-            if i == parts.count - 1 { return node[found] as? String }
+            if i == parts.count - 1 {
+                if let data = node[found] as? Data { return GoYAMLText.binary(data) }
+                return node[found] as? String
+            }
             guard let next = node[found] as? [String: Any] else { return nil }
             node = next
         }
