@@ -47,30 +47,35 @@ struct AgentPathConfigTests {
         }
     }
 
-    /// A `!!binary` value (Yams: `Data`) reads as the text Go reads from it
-    /// (`GoYAMLText.binary`), on the new key and on a legacy one, and is a
-    /// set key the legacy one does not override (#2850).
-    @Test("A binary path reads as Go's text and wins over the legacy key")
+    /// The config is read through `GoYAMLText.load`, so a `!!binary` path Go
+    /// reads as text is a string already, and wins over the legacy key; a
+    /// value still `Data` (invalid base64, or bytes that are not UTF-8 text)
+    /// is no path, on the new key or on a legacy one, shadowed or not: never
+    /// Yams's lenient decode nor the "binary <base64>" placeholder (#2850).
+    @Test("A binary path reads as Go's text; one still Data is unreadable on any of the row's keys")
     func binaryPath() throws {
-        let yaml: [String: Any] = ["codex_path": "/opt/legacy", "agents": ["codex": ["path": Data("/opt/bin-codex".utf8)]]]
+        let text = "codex_path: /opt/legacy\nagents: {codex: {path: !!binary L29wdC9iaW4tY29kZXg=}}\n"
+        let yaml = try #require(try GoYAMLText.load(yaml: text) as? [String: Any])
         #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml) == "/opt/bin-codex")
-        let legacy: [String: Any] = ["codex_path": Data("/opt/legacy".utf8)]
-        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: legacy) == "/opt/legacy")
-        let cleared = try AgentPathConfig.setting("", id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: legacy)
-        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: cleared)?.isEmpty == true,
-                "a binary legacy key is set: clearing writes an explicit empty path")
-    }
-
-    /// `!!binary` bytes that are no text (not UTF-8, or a leading BOM) are
-    /// a path Go keeps but no Swift string carries: unreadable, never the
-    /// "binary <base64>" placeholder read as a path (#2850).
-    @Test("A binary path that is no text is unreadable", arguments: [[0xFF], [0xEF, 0xBB, 0xBF, 0x2F, 0x78]] as [[UInt8]])
-    func untextualBinaryPath(_ raw: [UInt8]) {
-        let bytes = Data(raw)
-        for yaml: [String: Any] in [["agents": ["codex": ["path": bytes]]], ["codex_path": bytes]] {
+        let bytes = Data("/opt/x".utf8)
+        for yaml: [String: Any] in [
+            ["agents": ["codex": ["path": bytes]]],
+            ["codex_path": bytes],
+            ["codex_path": bytes, "agents": ["codex": ["path": "/opt/new"]]]
+        ] {
             #expect(throws: AgentPathConfig.Unreadable.self) {
                 try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml)
             }
+        }
+    }
+
+    /// A shadowed legacy key present twice in different cases is reported
+    /// too, not only the key the read stops at (#2850).
+    @Test("An ambiguous shadowed legacy key is unreadable")
+    func ambiguousShadowedLegacyKey() {
+        let yaml: [String: Any] = ["codex_path": "/a", "Codex_Path": "/b", "agents": ["codex": ["path": "/opt/new"]]]
+        #expect(throws: AgentPathConfig.Unreadable.self) {
+            try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml)
         }
     }
 

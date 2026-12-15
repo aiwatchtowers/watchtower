@@ -204,7 +204,7 @@ final class ConfigService {
             return .unreadable(reason: "config.yaml is not UTF-8 text")
         }
         let loaded: Any?
-        do { loaded = try Yams.load(yaml: str) } catch {
+        do { loaded = try GoYAMLText.load(yaml: str) } catch {
             return .unreadable(reason: error.localizedDescription)
         }
         guard let loaded, !(loaded is NSNull) else { return .empty }
@@ -771,7 +771,7 @@ final class ConfigService {
     nonisolated static func readWorkbenchDefaultAgent(configPath: String = Constants.configPath) -> AgentKind {
         guard let data = FileManager.default.contents(atPath: configPath),
               let str = String(data: data, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: str) as? [String: Any] else { return .primary }
+              let yaml = try? GoYAMLText.load(yaml: str) as? [String: Any] else { return .primary }
         return agent(fromYAML: yaml)
     }
 
@@ -793,11 +793,11 @@ final class ConfigService {
     /// here "1") where Go's YAML 1.2 decoder reads the string "yes", and
     /// other tags may name the value differently from Go. Any such value is
     /// an id no row has either way, refused, never the primary agent — and
-    /// it is never written back (`applyWorkbenchSection`), except a
-    /// `!!binary` value (`agentKeysBinaryAsText`). `!!binary` is its
-    /// bytes as UTF-8 text, as Go decodes it; bytes that are no UTF-8 text,
-    /// or start with a BOM (Go keeps it, Foundation drops it), read as
-    /// "binary <base64>", an unknown id, refused.
+    /// it is never written back (`applyWorkbenchSection`). `!!binary` is
+    /// read through `GoYAMLText.load`: the text Go reads from it, or for
+    /// bytes no Swift string carries "binary <base64>", an unknown id. One
+    /// still `Data` holds base64 Go refuses (Go then reads no config at
+    /// all): an unknown id too, never Yams's lenient decode of it.
     nonisolated private static func goString(_ value: Any) -> String? {
         switch value {
         case let s as String: return s
@@ -806,7 +806,7 @@ final class ConfigService {
         case let i as Int: return String(i)
         case let d as Double:
             return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : String(d)
-        case let data as Data: return GoYAMLText.binary(data)
+        case is Data: return "binary (invalid base64)"
         default: return String(describing: value)
         }
     }
@@ -819,8 +819,7 @@ final class ConfigService {
     /// under the lock, never the model's `goString` text of it. Yams then
     /// re-serialises that value like every other scalar of the file (`yes`
     /// is written `true`): pre-existing ConfigService behaviour, not this
-    /// key's; a `!!binary` value is written as its text by the one writer,
-    /// `writeLocked` (`agentKeysBinaryAsText`).
+    /// key's; a `!!binary` value is the text `GoYAMLText.load` read from it.
     /// Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
     /// Other `workbench` keys are kept.
@@ -925,31 +924,16 @@ final class ConfigService {
         try fileAccess.withLock(configPath) { token in
             var yaml = try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML)
             try change(&yaml)
-            yaml = try Self.agentKeysBinaryAsText(yaml)
+            // A `!!binary` Go does not read as text is refused, naming its
+            // key (#2850): `load` turned every other one into its text, and
+            // an edited value is a string by now. A key twice in different
+            // cases is left as it is unless this save edits it (the edit's
+            // `foldKey` refuses then).
+            if let unwritable = GoYAMLText.unwritableBinary(in: yaml) { throw unwritable }
             try fileAccess.writeConfigFile(try Yams.dump(object: yaml, allowUnicode: true), configPath, token)
             written = yaml
         }
         return written
-    }
-
-    /// `yaml` with a `!!binary` value (Yams: `Data`) as the text Go reads
-    /// from it on `workbench.default_agent` (`GoYAMLText.binary`; bytes that
-    /// are no text keep their unknown `binary <base64>` id) and on each
-    /// agent's path keys (`AgentPathConfig.binaryAsText`), after `change`
-    /// (an edit replaces the value). Yams's dump drops the tag, which would write the
-    /// bytes as their base64 text; so these keys read as before the write
-    /// (#2850). Every other `!!binary` value is written as before: never
-    /// decoded, since Yams decodes base64 Go refuses.
-    private static func agentKeysBinaryAsText(_ yaml: [String: Any]) throws -> [String: Any] {
-        var out = yaml
-        if var workbench = out["workbench"] as? [String: Any], let data = workbench["default_agent"] as? Data {
-            workbench["default_agent"] = GoYAMLText.binary(data)
-            out["workbench"] = workbench
-        }
-        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
-            out = try AgentPathConfig.binaryAsText(id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: out)
-        }
-        return out
     }
 
     func save() throws {
@@ -1139,7 +1123,7 @@ final class ConfigService {
     private func currentYAMLOnDisk() -> [String: Any]? {
         guard let data = try? fileAccess.read(configPath),
               let str = String(data: data, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: str) as? [String: Any] else {
+              let yaml = try? GoYAMLText.load(yaml: str) as? [String: Any] else {
             return nil
         }
         return yaml
@@ -1157,7 +1141,7 @@ final class ConfigService {
             throw ConfigUnreadableError(reason: "not UTF-8 text")
         }
         let loaded: Any?
-        do { loaded = try Yams.load(yaml: str) } catch {
+        do { loaded = try GoYAMLText.load(yaml: str) } catch {
             throw ConfigUnreadableError(reason: "invalid YAML")
         }
         guard let loaded else { return [:] }

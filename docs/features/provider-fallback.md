@@ -97,12 +97,23 @@ key), an alias or an anchor sits on the way to the key (the root
 mapping, `agents` or `agents.<id>`), the migration and the onboarding writer
 write nothing (`config.ErrAgentPathsShared`, logged once per daemon start):
 a literal `agents` map would shadow the inherited one. The legacy key is still
-read. A `!!binary` path reads as the UTF-8 text Go reads from it; bytes that
-are no text (not UTF-8, or a leading BOM) are an unreadable path, and a
-Settings save or the onboarding writer refuses to write over them (nothing is
-written) unless that very key gets a new path. A Settings save rewrites
-`!!binary` only on `workbench.default_agent` and the agent path keys; every
-other `!!binary` value is written as Yams leaves it, never decoded.
+read. One `!!binary` rule holds for every key and both Desktop writers
+(Settings' `ConfigService.writeLocked`, the onboarding writer), in
+`GoYAMLText`: the file is composed as a YAML tree and each `!!binary` scalar
+is decoded with Go's strict base64. Bytes that are text Go and Swift read
+alike are written as that plain text (Yams's dump drops the tag, which would
+leave the base64 text: a valid `!!binary` `ai.background_runs` reading
+`paused` would turn into not answered). Invalid base64, or bytes no Swift
+string carries (not UTF-8, or a leading BOM), refuse the write with an error
+naming the key; nothing is written. The exception is `workbench.default_agent`
+(either part in any case): such bytes are written as `binary <base64>`, an id
+no row has, refused as Go refuses the raw bytes. A key the edit itself
+replaces is exempt, and an alias copy is judged by its own key. Settings reads
+through the same rule: such a path is an error on the agent path field, even
+on a legacy key behind a set `agents.<id>.path`, as is a path key present
+twice in different cases (Go could read either). A save that edits such a key
+refuses, in Settings and onboarding alike; an unrelated save leaves both keys
+as they are.
 
 A Settings save re-reads the file under the config write lock. These fields
 are edit-gated, written only when edited since the load: `ai.provider`,

@@ -179,19 +179,57 @@ struct ConfigServiceAgentPathTests {
         #expect(ConfigService(configPath: path).agentPath("codex") == "/opt/bin-codex")
     }
 
-    /// Only the agent keys' `!!binary` values are rewritten as text: a
-    /// malformed one elsewhere (a character base64 does not have, which Go
-    /// refuses and Yams skips) is never decoded, so an unrelated save cannot
-    /// turn a `background_runs` Go refuses into `allowed` (#2850).
-    @Test("An unrelated save never decodes a malformed binary background_runs")
-    func malformedBinaryBackgroundRunsIsNotDecoded() throws {
-        let path = makeTempConfig("ai:\n  background_runs: !!binary YWxsb3dl!ZA==\nsync: {workers: 2}\n")
+    /// Every `!!binary` value is written as the text Go reads from it,
+    /// under any key: a valid `ai.background_runs` that Go reads as
+    /// `paused` stays `paused` through an unrelated save, never its base64
+    /// text, which would read as not answered and let background calls
+    /// resume (#2850).
+    @Test("An unrelated save writes a valid binary background_runs as the text Go reads")
+    func validBinaryBackgroundRunsKeepsItsText() throws {
+        let path = makeTempConfig("ai:\n  background_runs: !!binary cGF1c2Vk\nsync: {workers: 2}\n")
         let svc = ConfigService(configPath: path)
+        #expect(svc.backgroundRuns == "paused", "read as Go reads it")
         svc.syncWorkers = 4
         try svc.save()
         let text = try String(contentsOfFile: path, encoding: .utf8)
-        #expect(!text.contains("allowed"), "\(text)")
-        #expect((try onDisk(path)["ai"] as? [String: Any])?["background_runs"] as? String != "allowed", "\(text)")
+        #expect(text.contains("  background_runs: paused\n") && !text.contains("cGF1c2Vk"), "\(text)")
+        #expect((try onDisk(path)["ai"] as? [String: Any])?["background_runs"] as? String == "paused", "\(text)")
+        #expect(ConfigService(configPath: path).backgroundRuns == "paused")
+    }
+
+    /// A malformed `!!binary` (a character base64 does not have: Go refuses
+    /// it, Yams decodes past it) is never decoded nor written: the save
+    /// refuses, naming the key, and the file keeps its exact bytes, so no
+    /// encoding of `allowed` lands on disk (#2850).
+    @Test("A save refuses a malformed binary background_runs and leaves the file alone")
+    func malformedBinaryBackgroundRunsRefusesTheSave() throws {
+        let original = "ai:\n  background_runs: !!binary YWxsb3dl!ZA==\nsync: {workers: 2}\n"
+        let path = makeTempConfig(original)
+        let svc = ConfigService(configPath: path)
+        #expect(svc.backgroundRuns != "allowed")
+        svc.syncWorkers = 4
+        #expect { try svc.save() } throws: { error in
+            (error as? GoYAMLText.Unwritable)?.key == "ai.background_runs"
+        }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original, "nothing was written")
+    }
+
+    /// An alias copy of an anchored `!!binary` is judged by its own key: a
+    /// default agent's "binary <base64>" placeholder never lands in a path
+    /// key; the path copy is unreadable and a save refuses (#2850).
+    @Test("An alias of a binary default agent on a path key is unreadable; a save refuses")
+    func aliasOfBinaryDefaultAgentOnAPathKey() throws {
+        let original = "workbench:\n  default_agent: &a !!binary /w==\nagents:\n  codex:\n    path: *a\n"
+        let path = makeTempConfig(original)
+        let svc = ConfigService(configPath: path)
+        #expect(!svc.workbenchDefaultAgent.isKnown)
+        #expect(svc.agentPath("codex") == nil)
+        #expect(svc.agentPathError("codex") != nil)
+        svc.syncWorkers = 4
+        #expect { try svc.save() } throws: { error in
+            (error as? GoYAMLText.Unwritable)?.key == "agents.codex.path"
+        }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
     }
 
     /// A `!!binary` path whose bytes are no text (not UTF-8, or a leading
@@ -207,7 +245,7 @@ struct ConfigServiceAgentPathTests {
         #expect(svc.agentPathError("codex") != nil)
 
         svc.syncWorkers = 4
-        #expect(throws: AgentPathConfig.Unreadable.self) { try svc.save() }
+        #expect(throws: GoYAMLText.Unwritable.self) { try svc.save() }
         #expect(try String(contentsOfFile: path, encoding: .utf8) == original, "nothing was written")
 
         svc.setAgentPath("codex", "/opt/codex")
@@ -215,15 +253,43 @@ struct ConfigServiceAgentPathTests {
         #expect(agentPath(try onDisk(path), "codex") == "/opt/codex", "a new path replaces it")
     }
 
-    @Test("A legacy binary path that is no text refuses a save")
-    func untextualLegacyBinaryPath() throws {
-        let original = "codex_path: !!binary /w==\nsync: {workers: 2}\n"
+    /// A legacy key that is no text refuses a save even behind a set
+    /// `agents.<id>.path`, which wins the read: the form shows why (#2850).
+    @Test("A legacy binary path that is no text refuses a save, shadowed or not",
+          arguments: ["", "agents: {codex: {path: /opt/x}}\n"])
+    func untextualLegacyBinaryPath(_ newKey: String) throws {
+        let original = "codex_path: !!binary /w==\n\(newKey)sync: {workers: 2}\n"
         let path = makeTempConfig(original)
         let svc = ConfigService(configPath: path)
-        #expect(svc.agentPathError("codex") != nil)
+        #expect(svc.agentPathError("codex")?.contains("codex_path") == true)
         svc.syncWorkers = 4
+        #expect(throws: GoYAMLText.Unwritable.self) { try svc.save() }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
+    }
+
+    /// A path key present twice in different cases is ambiguous (Go could
+    /// read either): the form shows why, and a save that edits that path
+    /// refuses with nothing written, whether the file held both keys at the
+    /// load or another writer put them there since. An unrelated save keeps
+    /// both keys (`unreadablePathIsAnError`) (#2850).
+    @Test("An edit of an ambiguous path key refuses the save and leaves the file alone")
+    func ambiguousPathKeyRefusesTheSave() throws {
+        let original = "agents: {claude: {path: /a, Path: /b}}\nsync: {workers: 2}\n"
+        let path = makeTempConfig(original)
+        let svc = ConfigService(configPath: path)
+        #expect(svc.agentPathError("claude")?.contains("more than once") == true)
+        svc.setAgentPath("claude", "/c")
         #expect(throws: AgentPathConfig.Unreadable.self) { try svc.save() }
         #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
+
+        let clean = makeTempConfig("agents: {claude: {path: /a}}\nsync: {workers: 2}\n")
+        let later = ConfigService(configPath: clean)
+        try ConfigFileLock.withLock(configPath: clean) { token in
+            try ConfigFileWriter.writeConfigFile(original, configPath: clean, token: token)
+        }
+        later.setAgentPath("claude", "/c")
+        #expect(throws: AgentPathConfig.Unreadable.self) { try later.save() }
+        #expect(try String(contentsOfFile: clean, encoding: .utf8) == original)
     }
 
     /// A path another writer (`watchtower config set`, the daemon's
@@ -236,7 +302,7 @@ struct ConfigServiceAgentPathTests {
         #expect(svc.agentPath("codex") == "/opt/a")
         try ConfigFileLock.withLock(configPath: path) { token in
             try ConfigFileWriter.writeConfigFile(
-                "agents: {codex: {path: /opt/b}, claude: {path: /a, Path: /b}}\nsync: {workers: 2}\n",
+                "agents: {codex: {path: /opt/b}}\nsync: {workers: 2}\n",
                 configPath: path, token: token
             )
         }
@@ -244,7 +310,6 @@ struct ConfigServiceAgentPathTests {
         try svc.save()
 
         #expect(svc.agentPath("codex") == "/opt/b", "the form shows the file's path")
-        #expect(svc.agentPathError("claude") != nil, "and the file's errors")
         #expect(!svc.hasUnsavedEdits, "an adopted path is no edit")
         #expect(agentPath(try onDisk(path), "codex") == "/opt/b")
     }
