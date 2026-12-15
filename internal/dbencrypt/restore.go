@@ -429,7 +429,9 @@ type shmLock struct {
 func (l *shmLock) unlock() { l.once.Do(func() { _ = l.f.Close() }) }
 
 // discard is unlock for a refusal: a -shm this call created is removed
-// first, so the refusal leaves the files as they were.
+// first, so the refusal leaves the files as they were. It is called only
+// while the lock is held, so no connection can have the -shm open: a
+// lock that could not be taken is only unlocked.
 func (l *shmLock) discard() {
 	l.once.Do(func() {
 		if l.created {
@@ -440,6 +442,9 @@ func (l *shmLock) discard() {
 		_ = l.f.Close()
 	})
 }
+
+// afterSHMOpen runs between the -shm's open and its lock; a test seam.
+var afterSHMOpen = func(string) {}
 
 // lockSHMDeadMan takes a non-blocking exclusive fcntl lock on the dead-man
 // byte of path's -shm, created (0600) when there is none: held elsewhere —
@@ -461,6 +466,7 @@ func lockSHMDeadMan(path string) (*shmLock, error) {
 		return nil, fmt.Errorf("dbencrypt: open %s: %w", filepath.Base(shm), err)
 	}
 	l := &shmLock{f: f, path: shm, created: created}
+	afterSHMOpen(shm)
 	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart, Start: shmDeadManByte, Len: 1}
 	for {
 		err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
@@ -469,7 +475,11 @@ func lockSHMDeadMan(path string) (*shmLock, error) {
 		}
 	}
 	if err != nil {
-		l.discard()
+		// Close only, never unlink, even a -shm this call created: between
+		// the create and the lock another process may have opened the
+		// database, initialised this very -shm and taken the byte; an
+		// unlink would split its WAL index across two inodes.
+		l.unlock()
 		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EACCES) {
 			return nil, fmt.Errorf("%w: %s", ErrInUse, filepath.Base(path))
 		}

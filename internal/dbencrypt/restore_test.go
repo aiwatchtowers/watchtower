@@ -75,6 +75,25 @@ var restoreHelpers = map[string]func(path string) int{
 		fmt.Println("wrote")
 		return 0
 	},
+	// shm-holder takes a shared lock on the dead-man byte of path (a -shm
+	// file), as an open SQLite connection holds it, prints ready and keeps
+	// it until stdin closes.
+	"shm-holder": func(path string) int {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		defer f.Close()
+		lk := unix.Flock_t{Type: unix.F_RDLCK, Whence: io.SeekStart, Start: shmDeadManByte, Len: 1}
+		if err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Println("ready")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		return 0
+	},
 	// shm-probe tries the restore's lock on path (a -shm file) and prints
 	// held or free.
 	"shm-probe": func(path string) int {
@@ -1039,5 +1058,40 @@ func TestRestore_ResumeGivesBackALaterCompanion(t *testing.T) {
 	}
 	if got := w.unreadable(); len(got) != 0 {
 		t.Errorf("still set aside: %v", got)
+	}
+}
+
+// TestLockSHMDeadMan_LostRaceKeepsTheSHM: another process opens the -shm
+// this call just created and takes the dead-man byte before the lock (as
+// a connection opening the database would): ErrInUse, and the -shm is
+// still there, the same inode — never unlinked under a live connection.
+func TestLockSHMDeadMan_LostRaceKeepsTheSHM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	var before os.FileInfo
+	prev := afterSHMOpen
+	afterSHMOpen = func(shm string) {
+		h := startHelper(t, "shm-holder", shm)
+		if line := h.waitLine(t); line != "ready" {
+			t.Fatalf("holder: %q", line)
+		}
+		var err error
+		if before, err = os.Stat(shm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterSHMOpen = prev })
+	l, err := lockSHMDeadMan(path)
+	if !errors.Is(err, ErrInUse) {
+		if l != nil {
+			l.unlock()
+		}
+		t.Fatalf("lockSHMDeadMan: %v; want ErrInUse", err)
+	}
+	after, err := os.Stat(path + "-shm")
+	if err != nil {
+		t.Fatalf("the -shm is gone: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("the -shm is another inode")
 	}
 }
