@@ -173,12 +173,19 @@ struct EmbeddedChatFeed<Accessory: View> {
         return context
     }
 
-    /// Copy, and quoting on the Watchman chats (a selected passage of a reply, through the feed's quote chip); no
-    /// Edit, Regenerate or branches.
+    /// Copy, and quoting on the Watchman chats (a selected passage of a reply, through the feed's quote chip). Edit,
+    /// Regenerate and the version switcher only where the chat branches (`spec.branches`: the Watchman goal chat,
+    /// #3014 D7b); the row hides Edit and Regenerate while a turn runs and turns the switcher off.
     private var rowActions: ChatRowActions {
+        let engine = engine
         var actions = ChatRowActions(copy: Self.copy)
-        actions.allowsEdit = false
-        actions.allowsRegenerate = false
+        actions.allowsEdit = engine.spec.branches
+        actions.allowsRegenerate = engine.spec.branches
+        if engine.spec.branches {
+            actions.edit = { engine.beginEditing(messageID: $0.id) }
+            actions.regenerate = { engine.regenerate(replyID: $0) }
+            actions.selectBranch = { id in Task { await engine.selectBranch(messageID: id) } }
+        }
         if engine.spec.quotes {
             let engine = engine
             actions.quote = { engine.addQuote($0) }
@@ -343,6 +350,9 @@ struct EmbeddedChatComposer: View {
                     onRemove: { engine.removeQuote(id: $0) }
                 )
             }
+            if engine.editing != nil {
+                editingLine
+            }
             composerBar
             if let line = engine.builtinsNeedClaudeLine {
                 Text(line)
@@ -352,6 +362,20 @@ struct EmbeddedChatComposer: View {
                     .accessibilityIdentifier("chat.composer.builtinsNeedClaude")
             }
         }
+    }
+
+    /// "Editing your message" with Cancel (Esc too): the next Send replaces that message with a new version.
+    private var editingLine: some View {
+        HStack(spacing: Spacing.small) {
+            Text(ChatComposerModel.editingLine)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Cancel") { engine.cancelEditing() }
+                .buttonStyle(.kitQuiet)
+                .font(.caption)
+        }
+        .padding(.horizontal, Spacing.medium)
+        .accessibilityIdentifier("chat.composer.editing")
     }
 
     private var composerBar: some View {
@@ -422,8 +446,9 @@ struct EmbeddedChatComposer: View {
         }
     }
 
-    /// Esc: the surface's own (close the ⌘/ panel), else Stop.
+    /// Esc: leaves an edit first, else the surface's own (close the ⌘/ panel), else Stop.
     private func escape() {
+        if engine.editing != nil { engine.cancelEditing(); return }
         if let onEscape { onEscape() } else { engine.stop() }
     }
 

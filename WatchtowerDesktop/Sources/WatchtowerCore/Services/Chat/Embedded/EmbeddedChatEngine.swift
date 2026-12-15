@@ -72,6 +72,9 @@ package final class EmbeddedChatEngine {
     /// The quoted passages waiting for the next owner message (#3014 C1): they join it through
     /// `ChatQuoteReply.compose` and go once that turn started, so a refused send keeps them.
     package private(set) var quotes: [ChatQuoteDraft] = []
+    /// The owner message the composer edits (`spec.branches`, #3014 D7b): the next Send replaces it (`--edit`) with
+    /// the draft. Cleared once that turn started, or by Cancel.
+    package private(set) var editing: Int64?
     /// A failure not tied to a row (history load, a send that could not be
     /// saved, a deleted context). Cleared by the next turn that completes.
     package private(set) var bannerError: String?
@@ -216,6 +219,8 @@ package final class EmbeddedChatEngine {
     /// The app is quitting: a turn that ends from here on (its end awaits
     /// the writer, board #670) starts no follow-up turn.
     @ObservationIgnored private var isQuitting = false
+    /// The draft as it was when an edit began: Cancel puts it back, and so does a started edit.
+    @ObservationIgnored private var draftBeforeEdit = ""
 
     private struct TurnRequest {
         let slot = UUID()
@@ -246,6 +251,13 @@ package final class EmbeddedChatEngine {
         var typedText: String?
         /// The quotes this turn folded into its text; they leave the batch once it started.
         var quoteIDs: [UUID] = []
+        /// The owner message this turn replaces with `ownerText` (`--edit`, #3014 D4b); nil for a plain send.
+        var editsMessageID: Int64?
+        /// The reply this turn replaces with a new one under the same owner (`--regenerate`); no owner row.
+        var regeneratesReplyID: Int64?
+
+        /// An edit or a regenerate: the CLI checks its target is on the active path.
+        var isForm: Bool { editsMessageID != nil || regeneratesReplyID != nil }
 
         /// Something to send: text, or files a Retry resends.
         var hasContent: Bool { !promptText.isEmpty || retriesFiles }
@@ -323,7 +335,7 @@ package final class EmbeddedChatEngine {
     package func sendDraft() -> Bool {
         let text = draft
         draft = ""
-        guard send(text, withQuotes: true) else {
+        guard send(text, withQuotes: true, edits: editing) else {
             draft = text
             return false
         }
@@ -365,9 +377,10 @@ package final class EmbeddedChatEngine {
     /// An owner turn. Ignored while a turn is busy. Blank text goes only with
     /// files, on a surface that sends a message of files only
     /// (`ChatSurfaceSpec.filesNeedText` false, #3014 B1): its owner row is
-    /// stored with empty text, as the main chat stores one.
+    /// stored with empty text, as the main chat stores one. `edits`: the owner message the draft replaces (the
+    /// composer's edit, `sendDraft` only — a question card's answer is a new message even mid-edit).
     @discardableResult
-    package func send(_ text: String, withQuotes: Bool = false) -> Bool {
+    package func send(_ text: String, withQuotes: Bool = false, edits: Int64? = nil) -> Bool {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let typed = trimmed
         let taken = withQuotes ? quotes : []
@@ -382,6 +395,7 @@ package final class EmbeddedChatEngine {
         var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: previous)
         request.attachmentIDs = attachmentTray?.sendableIDs ?? []
+        request.editsMessageID = edits
         if !taken.isEmpty {
             request.typedText = typed
             request.quoteIDs = taken.map(\.id)
@@ -440,6 +454,55 @@ package final class EmbeddedChatEngine {
             draft = draft.isEmpty ? text : "\(text)\n\(draft)"
         }
         draftMirror?.clear(for: spec.key)
+    }
+
+    // MARK: - Branches (#3014 D7b)
+
+    /// Starts editing an owner message of a branching chat: its words (quotes left out, as
+    /// `ChatComposerModel.beginEditing`) go into the composer, and the draft typed so far waits for Cancel or the
+    /// edit's start. Ignored while a turn is busy, on a flat chat, or for a row that is no owner message.
+    package func beginEditing(messageID: Int64) {
+        guard spec.branches, !isBusy,
+              let message = messages.first(where: { $0.id == messageID })?.message, message.isUser else { return }
+        if editing == nil { draftBeforeEdit = draft }
+        editing = messageID
+        draft = ChatOwnerText.displayParts(message.text).body
+    }
+
+    /// Leaves the edit: the draft typed before it comes back. An edit already queued keeps going (Stop withdraws it).
+    package func cancelEditing() {
+        guard editing != nil else { return }
+        editing = nil
+        draft = draftBeforeEdit
+        draftBeforeEdit = ""
+    }
+
+    /// A new answer to the owner message above `replyID`, as its sibling (`--regenerate`): no owner row, the owner's
+    /// files go again server side. Ignored while a turn is busy here or elsewhere, on a flat chat, or for a row that
+    /// is no reply. The CLI refuses a reply off the active path (`stale_retry`, nothing written).
+    package func regenerate(replyID: Int64) {
+        guard spec.branches, !isBusy, !turnHeldElsewhere, historyLoaded(),
+              let index = messages.firstIndex(where: { $0.id == replyID }),
+              messages[index].message.isAssistant, !spec.isNote(messages[index].message) else { return }
+        let owner = messages[..<index].last { $0.message.isUser }?.message
+        var request = TurnRequest(ownerText: nil, basePrompt: owner?.text ?? "", carriedFollowUps: [],
+                                  previousOwnerMessageAt: nil)
+        request.regeneratesReplyID = replyID
+        start(request)
+    }
+
+    /// Shows another version (`chat.select_branch`) and reads the chat again. The daemon applies the select that
+    /// commits last (this Mac's or the phone's); a turn running meanwhile keeps its own branch, so the switcher is
+    /// off while one is busy here. A refusal (a version or the chat deleted meanwhile) is shown on the banner.
+    package func selectBranch(messageID: Int64) async {
+        guard spec.branches, !isBusy else { return }
+        do {
+            try await store.selectBranch(messageID: messageID)
+        } catch {
+            report(error, prefix: "Couldn't show that version")
+            return
+        }
+        refresh()
     }
 
     /// Reruns the failed latest turn under a new reply row, with every
@@ -587,6 +650,69 @@ package final class EmbeddedChatEngine {
         retryFromNewestReply()
         onTurnFinished?(.notStarted(message: EmbeddedChatErrorClassifier.staleRetrySentence))
     }
+
+    /// Why a turn that never started was refused (its text is already back in the composer).
+    private func refused(_ request: TurnRequest, error: Error) {
+        if EmbeddedChatErrorClassifier.isStaleRetry(error), request.isForm {
+            formOffThePath(request)
+            return
+        }
+        if EmbeddedChatErrorClassifier.isStaleRetry(error) {
+            dropStaleRetry()
+            return
+        }
+        if EmbeddedChatErrorClassifier.isAttachmentMissing(error) {
+            // A file of the draft was swept or discarded elsewhere:
+            // nothing was written, the text is back, the turn's chips go
+            // (one attached meanwhile stays) and the tray's line asks to
+            // attach them again (#3001).
+            log("send refused: \(EmbeddedChatErrorClassifier.attachmentMissingReason)")
+            attachmentTray?.filesExpired(request.attachmentIDs)
+            bannerError = nil
+            onTurnFinished?(.notStarted(message: (error as? ChatSessionError)?.message ?? ""))
+            return
+        }
+        if EmbeddedChatErrorClassifier.isBusy(error) {
+            // Another device's turn holds the conversation (the Tune
+            // chat's turn lock): nothing was written, the text is back.
+            let failure = EmbeddedChatErrorClassifier.classify(error)
+            log("send refused: \(EmbeddedChatErrorClassifier.busyReason)")
+            bannerError = failure.message
+            onTurnFinished?(.notStarted(message: failure.message))
+            return
+        }
+        // Any other refusal before `started` reads as before: its sentence.
+        let shown = (error as? ChatSessionError).map { ChatWriteError(sentence: $0.message) } ?? error
+        report(shown, prefix: "Couldn't send")
+        onTurnFinished?(.notStarted(message: "Couldn't send: \(shown.localizedDescription)"))
+    }
+
+    /// An edit or a regenerate refused because its message left the active path (another device picked a branch, a
+    /// newer edit): nothing was written and the edit's text is already back in the composer. The edit ends — its
+    /// message is no longer shown — so the text goes as a new message unless the owner edits again; the draft typed
+    /// before the edit follows it. The chat is read again.
+    private func formOffThePath(_ request: TurnRequest) {
+        let sentence = request.editsMessageID != nil ? Self.editOffThePath : Self.regenerateOffThePath
+        log("\(request.editsMessageID != nil ? "edit" : "regenerate") refused: off the active path")
+        if request.editsMessageID != nil, editing == request.editsMessageID {
+            editing = nil
+            if !draftBeforeEdit.isEmpty { draft = draft.isEmpty ? draftBeforeEdit : "\(draft)\n\(draftBeforeEdit)" }
+            draftBeforeEdit = ""
+        }
+        bannerError = sentence
+        refreshRows()
+        onTurnFinished?(.notStarted(message: sentence))
+    }
+
+    /// A started edit: the draft typed before it comes back, after anything typed meanwhile.
+    private func endEdit() {
+        editing = nil
+        if !draftBeforeEdit.isEmpty { draft = draft.isEmpty ? draftBeforeEdit : "\(draftBeforeEdit)\n\(draft)" }
+        draftBeforeEdit = ""
+    }
+
+    package static let editOffThePath = "That message is no longer in the chat shown, so the edit was not sent."
+    package static let regenerateOffThePath = "That reply is no longer in the chat shown, so it was not regenerated."
 
     /// The panel's probe of the turn lock: whether another process runs a
     /// turn in this conversation now.
@@ -742,7 +868,9 @@ package final class EmbeddedChatEngine {
                                                ownerText: request.ownerText, compose: spec.compose,
                                                expectReply: request.retriesReplyID,
                                                composeArgs: spec.composeArgs,
-                                               attachmentIDs: request.attachmentIDs)
+                                               attachmentIDs: request.attachmentIDs,
+                                               edit: request.editsMessageID,
+                                               regenerate: request.regeneratesReplyID)
                 let opened = makeStream(request, turnID: turnID, options: options, persist: persist)
                 ids = try await opened.started()
                 cursor = opened
@@ -763,35 +891,8 @@ package final class EmbeddedChatEngine {
                 draftMirror?.clear(for: spec.key)  // back in the composer: an ordinary draft
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
-            hiddenTurnNotStarted = request.ownerText == nil
-            if EmbeddedChatErrorClassifier.isStaleRetry(error) {
-                dropStaleRetry()
-                return
-            }
-            if EmbeddedChatErrorClassifier.isAttachmentMissing(error) {
-                // A file of the draft was swept or discarded elsewhere:
-                // nothing was written, the text is back, the turn's chips go
-                // (one attached meanwhile stays) and the tray's line asks to
-                // attach them again (#3001).
-                log("send refused: \(EmbeddedChatErrorClassifier.attachmentMissingReason)")
-                attachmentTray?.filesExpired(request.attachmentIDs)
-                bannerError = nil
-                onTurnFinished?(.notStarted(message: (error as? ChatSessionError)?.message ?? ""))
-                return
-            }
-            if EmbeddedChatErrorClassifier.isBusy(error) {
-                // Another device's turn holds the conversation (the Tune
-                // chat's turn lock): nothing was written, the text is back.
-                let failure = EmbeddedChatErrorClassifier.classify(error)
-                log("send refused: \(EmbeddedChatErrorClassifier.busyReason)")
-                bannerError = failure.message
-                onTurnFinished?(.notStarted(message: failure.message))
-                return
-            }
-            // Any other refusal before `started` reads as before: its sentence.
-            let shown = (error as? ChatSessionError).map { ChatWriteError(sentence: $0.message) } ?? error
-            report(shown, prefix: "Couldn't send")
-            onTurnFinished?(.notStarted(message: "Couldn't send: \(shown.localizedDescription)"))
+            hiddenTurnNotStarted = request.ownerText == nil && request.regeneratesReplyID == nil
+            refused(request, error: error)
             return
         }
         isStarting = false
@@ -800,6 +901,7 @@ package final class EmbeddedChatEngine {
         // An owner turn takes its files and ends the tray's last line (a
         // refused file, expired files), files or not.
         if request.ownerText != nil { attachmentTray?.turnStarted(request.attachmentIDs); dropSentQuotes(request) }
+        if request.editsMessageID != nil, editing == request.editsMessageID { endEdit() }
         if let text = request.ownerText, let ownerID = ids.ownerID, spec.showsRememberMarks,
            case .database(let conversationID) = spec.persistence {
             onOwnerMessageStored?(text, conversationID, ownerID)
@@ -1433,6 +1535,10 @@ package final class EmbeddedChatEngine {
     }
 
     private func reload() throws {
+        if spec.branches, let thread = try store.loadBranchThread() {
+            messages = thread
+            return
+        }
         let rows = try store.loadMessages()
         // The messages still show when their steps cannot be read.
         let steps: [Int64: [ChatTurnStep]]

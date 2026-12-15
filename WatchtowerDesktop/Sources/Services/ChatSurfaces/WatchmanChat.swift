@@ -59,7 +59,8 @@ enum WatchmanChatSurface {
             isNote: isNote,
             attachments: true,
             filesNeedText: false,
-            quotes: true
+            quotes: true,
+            branches: true
         )
     }
 

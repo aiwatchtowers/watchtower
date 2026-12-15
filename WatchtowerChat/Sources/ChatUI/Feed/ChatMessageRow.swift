@@ -162,21 +162,13 @@ public struct ChatMessageRow: View {
         }
     }
 
+    /// The siblings' ids map the switcher's index to the message to select; without them (an older Mac's page)
+    /// both arrows are off, as before.
     private var branchSwitcher: some View {
-        HStack(spacing: Spacing.small) {
-            Button { message.siblings.neighbour(-1).map(rowActions.selectBranch) } label: {
-                Image(systemName: "chevron.left")
-            }
-            .buttonStyle(.borderless)
-            .disabled(isTurnRunning || message.siblings.neighbour(-1) == nil)
-            .accessibilityLabel("Previous version")
-            Text("\(message.siblings.index)/\(message.siblings.count)").monospacedDigit()
-            Button { message.siblings.neighbour(1).map(rowActions.selectBranch) } label: {
-                Image(systemName: "chevron.right")
-            }
-            .buttonStyle(.borderless)
-            .disabled(isTurnRunning || message.siblings.neighbour(1) == nil)
-            .accessibilityLabel("Next version")
+        let siblings = message.siblings
+        let hasIDs = siblings.ids.count == siblings.count
+        return ChatBranchSwitcher(index: siblings.index, count: siblings.count, isDisabled: isTurnRunning || !hasIDs) {
+            rowActions.selectBranch(siblings.ids[$0 - 1])
         }
     }
 }

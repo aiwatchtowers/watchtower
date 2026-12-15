@@ -25,6 +25,44 @@ package enum ChatTreeQueries {
         }
     }
 
+    /// A Watchman goal chat's thread (#3014 D6b): Go's effective path (`db.ChatPathTx`), the rows its replays read.
+    /// The base is the leaf when it names a row of the chat, else the newest linked row (a clear, the retention
+    /// sweep); rows with no parent newer than the base, every linked row and `tail_floor` are an older binary's
+    /// unlinked tail and read as chained under the base in id order. Each row on the base's chain carries its
+    /// siblings (ids too, for ‹ and ›); a tail row has none.
+    package static func branchThread(_ db: Database, conversationID: Int64) throws -> [ChatThreadItem] {
+        let all = try allMessages(db, conversationID: conversationID)
+        let row = try Row.fetchOne(
+            db, sql: "SELECT active_leaf_message_id, tail_floor FROM chat_conversations WHERE id = ?",
+            arguments: [conversationID])
+        let leaf: Int64? = row?["active_leaf_message_id"]
+        let floor: Int64 = row?["tail_floor"] ?? 0
+        let known = Set(all.map(\.id))
+        let linked = all.filter { $0.parentID != nil }.map(\.id).max() ?? 0
+        let base = leaf.flatMap { known.contains($0) ? $0 : nil } ?? linked
+        let tailAbove = max(base, linked, floor)
+        let isTail = { (m: ChatMessageRecord) in m.parentID == nil && m.id > tailAbove }
+        let tree = ChatTree(nodes: all.filter { !isTail($0) }.map(node))
+        let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        let chain = base == 0 ? [] : tree.path(toLeaf: base).compactMap { byID[$0] }
+        let tail = all.filter(isTail)
+        let path = chain + tail
+        let steps = try ChatStepQueries.fetch(db, messageIDs: path.map(\.id))
+        let attachments = try ChatAttachmentQueries.fetchByMessages(db, messageIDs: path.map(\.id))
+        let onChain = Set(chain.map(\.id))
+        return path.map { message in
+            let sibs = onChain.contains(message.id) ? tree.siblings(of: message.id) : [message.id]
+            return ChatThreadItem(
+                message: message,
+                steps: steps[message.id] ?? [],
+                siblingIndex: (sibs.firstIndex(of: message.id) ?? 0) + 1,
+                siblingCount: max(sibs.count, 1),
+                attachments: attachments[message.id] ?? [],
+                siblingIDs: sibs.count > 1 ? sibs : []
+            )
+        }
+    }
+
     // MARK: - Private
 
     package static func allMessages(_ db: Database, conversationID: Int64) throws -> [ChatMessageRecord] {
