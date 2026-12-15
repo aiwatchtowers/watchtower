@@ -217,6 +217,12 @@ func TestCopilotWatch_ApprovalGiveUpEndsOnAChmodBack(t *testing.T) {
 	require.Empty(t, turns)
 
 	require.NoError(t, os.Chmod(path, 0o600))
+	// Coarse ctime (Linux before 6.13): both chmods land the same inode
+	// change time. Pin the give-up's ctime to the restored file's, so only
+	// the permission bits tell the change.
+	st, err := os.Stat(path)
+	require.NoError(t, err)
+	w.approvalGaveUp.ctime = ctimeOf(st)
 	tick(1)
 	_, turns = store.snapshot()
 	require.Len(t, turns, 1, "the readable transcript is read again")
