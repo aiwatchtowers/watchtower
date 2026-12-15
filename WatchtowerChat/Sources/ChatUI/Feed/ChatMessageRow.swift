@@ -154,11 +154,16 @@ public struct ChatMessageRow: View {
         return completeOnly && hasSiblings ? .switcherOnly : .none
     }
 
+    /// A turn stopped by the provider's quota is never rerun (Retry, Continue or Regenerate): a resend could run its
+    /// actions again on the reserve provider (provider-fallback's no-replay contract). Its switcher stays.
+    static func isQuotaStopped(_ errorCode: String?) -> Bool { errorCode == "quota_exhausted" }
+
     @ViewBuilder private var actionsRow: some View {
         switch Self.actionsShown(status: message.status, isOwner: isOwner,
                                  completeOnly: style.actionsOnCompleteRepliesOnly,
                                  hasSiblings: message.siblings.count > 1,
-                                 canRegenerate: !isTurnRunning && rowActions.allowsRegenerate) {
+                                 canRegenerate: !isTurnRunning && rowActions.allowsRegenerate
+                                     && !Self.isQuotaStopped(message.errorCode)) {
         case .none:
             EmptyView()
         case .switcherOnly:

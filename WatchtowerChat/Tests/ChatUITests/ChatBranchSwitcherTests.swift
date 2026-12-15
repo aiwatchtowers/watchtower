@@ -45,4 +45,11 @@ final class ChatBranchSwitcherTests: XCTestCase {
         XCTAssertEqual(ChatMessageRow.actionsShown(status: ChatMessageStatus.pending, isOwner: false, completeOnly: true,
                                                    hasSiblings: true, canRegenerate: true), .switcherOnly)
     }
+
+    /// A reply the quota stopped is never rerun: the row withholds Regenerate from it (its switcher stays).
+    func testAQuotaStoppedReplyGetsNoRegenerate() {
+        XCTAssertTrue(ChatMessageRow.isQuotaStopped("quota_exhausted"))
+        XCTAssertFalse(ChatMessageRow.isQuotaStopped("rate_limit"))
+        XCTAssertFalse(ChatMessageRow.isQuotaStopped(nil))
+    }
 }

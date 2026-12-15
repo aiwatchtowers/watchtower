@@ -478,4 +478,23 @@ extension EmbeddedChatEngineBranchTests {
         let idle = await waitIdle(engine)
         XCTAssertTrue(idle)
     }
+
+    /// A failed reply the quota stopped is never rerun (provider-fallback's no-replay contract): no Retry, and a
+    /// Regenerate of it sends nothing.
+    func testAQuotaStoppedReplyIsNeverRerun() async throws {
+        let reply = id("a2b")
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE chat_messages SET status = 'error', error_code = 'quota_exhausted' WHERE id = ?",
+                           arguments: [reply])
+        }
+        let engine = makeEngine()
+        engine.refresh()
+        XCTAssertFalse(engine.canRetry)
+        engine.offerRetryOfStoredReply(hiddenPrompt: "")
+        XCTAssertFalse(engine.canRetry)
+        engine.regenerate(replyID: reply)
+        await engine.finished()
+        XCTAssertTrue(ai.calls.isEmpty, "no turn for a quota-stopped reply")
+        XCTAssertFalse(engine.isStreaming)
+    }
 }
