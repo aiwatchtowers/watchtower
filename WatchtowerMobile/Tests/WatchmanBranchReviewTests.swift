@@ -816,9 +816,9 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         draft.followUp = ChatDraftAside(text: "And the budget?", clientKey: "k-2")
             .after(ChatDraftAside(text: "How far now?"))
         XCTAssertNil(draft.clientKey, "merged: no longer that one message")
-        draft.settleFollowUp(sent: "And the budget?", quoteIDs: [], clientKey: "k-other")
+        draft.settleFollowUp(quoteIDs: [], clientKey: "k-other")
         XCTAssertEqual(draft.text, "How far now?\nAnd the budget?", "another key takes nothing")
-        draft.settleFollowUp(sent: "And the budget?", quoteIDs: [], clientKey: "k-2")
+        draft.settleFollowUp(quoteIDs: [], clientKey: "k-2")
         XCTAssertEqual(draft.text, "How far now?")
         XCTAssertNil(draft.carried)
     }
@@ -861,7 +861,7 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
 
         var draft = ChatDraft()
         draft.followUp = ChatDraftAside(text: "yes", clientKey: "k-1").after(ChatDraftAside(text: "yes, please"))
-        draft.settleFollowUp(sent: "yes", quoteIDs: [], clientKey: "k-1")
+        draft.settleFollowUp(quoteIDs: [], clientKey: "k-1")
         XCTAssertEqual(draft.text, "yes, please")
 
         // Words merged around it move its place: the keyed "yes" is the third line. Two lines read "yes", so neither
@@ -871,7 +871,7 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
             .after(ChatDraftAside(text: "yes", clientKey: "k-2"))
             .after(ChatDraftAside(text: "yes\nmaybe"))
         XCTAssertEqual(moved.text, "yes\nmaybe\nyes\nno")
-        moved.settleFollowUp(sent: "yes", quoteIDs: [], clientKey: "k-2")
+        moved.settleFollowUp(quoteIDs: [], clientKey: "k-2")
         XCTAssertEqual(moved.text, "yes\nmaybe\nno")
     }
 
@@ -883,22 +883,21 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
             $0.followUp = ChatDraftAside(text: "ok", clientKey: "k-1").after(ChatDraftAside(text: "Ping?"))
         }
         center.keepDraft(Self.chat, text: "Ping?\nok then look", quotes: [])
-        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "ok", quoteIDs: [], clientKey: "k-1") }
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
         XCTAssertEqual(center.drafts.draft(Self.chat).text, "Ping?\nok then look")
         XCTAssertNil(center.drafts.draft(Self.chat).carried)
     }
 
-    /// Words typed behind the kept message change the kept text, so its recorded place is dropped; the one line that
-    /// reads "OK" on its own is the message (the single whole-line fallback): the sent "OK" leaves, the owner's
-    /// "Not OK" stays whole.
-    func testAKeyHeldMessageLeavesWhenTheOwnerTypedBehindIt() {
+    /// Words typed behind the kept message change the kept text, so its recorded place is dropped (round 5: no
+    /// guessed fallback): the echo cuts nothing, and the sent "OK" stays in the field beside the owner's "Not OK".
+    func testAKeyHeldMessageStaysWhenTheOwnerTypedBehindIt() {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         center.drafts.update(Self.chat) {
             $0.followUp = ChatDraftAside(text: "OK", clientKey: "k-1").after(ChatDraftAside(text: "Earlier"))
         }
         center.keepDraft(Self.chat, text: "Earlier\nOK\nNot OK", quotes: [])
-        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
-        XCTAssertEqual(center.drafts.draft(Self.chat).text, "Earlier\nNot OK")
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "Earlier\nOK\nNot OK")
     }
 
     /// A line ended by CRLF is a line too (round 4): "\r\n" is one Character in Swift, so the last "OK" after it is
@@ -918,7 +917,7 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         }
         center.keepLateReturn(ChatComposerDraft(text: "Earlier\nOK"), conversation: Self.chat, from: nil)
         XCTAssertNil(center.drafts.draft(Self.chat).carried)
-        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
         XCTAssertEqual(center.drafts.draft(Self.chat).text, "Earlier\nOK")
     }
 
@@ -931,7 +930,7 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         }
         center.keepLateReturn(ChatComposerDraft(text: "OK"), conversation: Self.chat, from: nil)
         XCTAssertEqual(center.drafts.draft(Self.chat).text, "OK\n\nEarlier\nOK")
-        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
         XCTAssertEqual(center.drafts.draft(Self.chat).text, "OK\n\nEarlier")
     }
 
@@ -943,8 +942,36 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
             $0.followUp = ChatDraftAside(text: "OK", clientKey: "k-1").after(ChatDraftAside(text: "A"))
         }
         center.keepDraft(Self.chat, text: "A\nOK\nB\nOK", quotes: [])
-        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
         XCTAssertEqual(center.drafts.draft(Self.chat).text, "A\nOK\nB\nOK")
+    }
+
+    // MARK: - Kept edit, final wave round 5 (#3014): cut only at a verified place
+
+    /// A late return fills an empty field (round 5, codex 1): the field's keyed "OK" went with its text, so the old
+    /// key's echo has no verified place and cuts nothing; the returned "OK, please" stays whole (CHAT-01).
+    func testALateReturnIntoAnEmptyFieldKeepsItsWordsWhenTheOldKeyEchoes() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.text = ""
+            $0.carried = ChatDraftAside.Carried(key: "k-1", text: "OK", quoteIDs: [])
+        }
+        center.keepLateReturn(ChatComposerDraft(text: "OK, please"), conversation: Self.chat, from: nil)
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "OK, please")
+    }
+
+    /// The owner rewrote the carried "OK" into "OK then look" (its place is dropped) and pasted a line "OK" of their
+    /// own (round 5, codex 2): with no verified place the echo cuts nothing, never the owner's pasted line (CHAT-01).
+    func testARewrittenCarriedMessageCutsNothingBesideAPastedLine() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.followUp = ChatDraftAside(text: "OK", clientKey: "k-1").after(ChatDraftAside(text: "Earlier"))
+        }
+        center.keepDraft(Self.chat, text: "OK\r\nEarlier\nOK then look", quotes: [])
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "OK\r\nEarlier\nOK then look")
+        XCTAssertNil(center.drafts.draft(Self.chat).carried, "the applied key is gone")
     }
 
     /// A main chat's recovered edit has no follow-up apart (C5): a message back after its screen went joins the
@@ -1018,7 +1045,7 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         center.drafts.update(Self.chat) { $0.followUp = ChatDraftAside(text: "A", clientKey: "k-1") }
         center.keepLateReturn(ChatComposerDraft(text: "B"), conversation: Self.chat, from: nil, keepsEditApart: true)
         XCTAssertEqual(center.drafts.draft(Self.chat).beforeEdit?.text, "B\n\nA")
-        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "A", quoteIDs: [], clientKey: "k-1") }
+        center.drafts.update(Self.chat) { $0.settleFollowUp(quoteIDs: [], clientKey: "k-1") }
         XCTAssertEqual(center.drafts.draft(Self.chat).beforeEdit?.text, "B", "the applied message leaves, not resent")
     }
 

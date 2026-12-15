@@ -439,7 +439,7 @@ final class TuneChatClient: ChatClient {
             text: mode == .regenerate ? "" : request.text, attachments: files,
             routing: routing, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
-            queued: request.draft?.queued ?? false
+            watchman: watchman != nil, queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):

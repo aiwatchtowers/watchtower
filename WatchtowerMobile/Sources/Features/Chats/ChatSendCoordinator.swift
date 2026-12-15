@@ -104,24 +104,20 @@ struct ChatDraft: Equatable {
     }
 
     /// A plain Watchman send applied after its sheet closed: it leaves the follow-up (the plain draft, or the text a
-    /// kept edit set aside). It is found by its key (#3014): the follow-up that is exactly it goes whole; one that
-    /// carries it beside words merged since (a replaced edit's, a late return's: `ChatDraftAside.carried`) loses
-    /// exactly that message's text and quotes, wherever the merge put them. With neither (the owner typed after Send,
-    /// so the field was no longer that message), the sent text leaves while the follow-up starts with it, as
-    /// `ChatDraftStore.settle(sent:quoteIDs:conversation:)` settles the plain draft. A kept edit's words are never cut.
-    mutating func settleFollowUp(sent: String, quoteIDs: [UUID], clientKey: String? = nil) {
+    /// kept edit set aside), found by its key only (#3014): the follow-up that is exactly it goes whole; one that
+    /// carries it beside words merged since (a replaced edit's, a late return's: `ChatDraftAside.carried`) loses that
+    /// message's text only at its verified place (`ChatDraftAside.removing`), and its quotes. With neither (the owner
+    /// typed after Send, or rewrote the carried message) nothing is cut: the sent text stays in the field, never a
+    /// guessed match of the owner's words (CHAT-01). Quotes leave by their ids. A kept edit's words are never cut.
+    mutating func settleFollowUp(quoteIDs: [UUID], clientKey: String) {
         var aside = followUp
-        if let clientKey, aside.clientKey == clientKey {
+        if aside.clientKey == clientKey {
             aside.text = ""
             aside.clientKey = nil
-        } else if let clientKey, let carried = aside.carried, carried.key == clientKey {
+        } else if let carried = aside.carried, carried.key == clientKey {
             aside.text = ChatDraftAside.removing(carried, from: aside.text)
             aside.quotes.removeAll { carried.quoteIDs.contains($0.id) }
             aside.carried = nil
-        } else if aside.text == sent {
-            aside.text = ""
-        } else if !sent.isEmpty, aside.text.hasPrefix(sent) {
-            aside.text = String(aside.text.dropFirst(sent.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         aside.quotes.removeAll { quoteIDs.contains($0.id) }
         followUp = aside
@@ -154,7 +150,7 @@ struct ChatDraftAside: Equatable {
         let quoteIDs: [UUID]
         /// Where it sits: the characters after it in the text that holds it. Every merge that puts words behind it
         /// moves it (`behind`), so its echo takes out exactly this segment, never an equal text elsewhere. Nil once
-        /// the owner changed that text (`kept(from:as:)`): the place is unknown then.
+        /// the owner changed that text (`kept(from:as:)`): the place is unknown then, and its echo cuts nothing.
         var endOffset: Int? = 0
 
         /// It, with `tail` joined behind the text holding it by `separator` (none when either side is empty).
@@ -166,7 +162,7 @@ struct ChatDraftAside: Equatable {
         }
 
         /// It, while the text holding it went from `old` to `new` (the owner's field kept over it): the same place
-        /// for the same text, no place once the owner changed it, so its echo falls back to a whole line of its own.
+        /// for the same text, no place once the owner changed it, so its echo cuts nothing.
         func kept(from old: String, as new: String) -> Self {
             guard old != new else { return self }
             var unplaced = self
@@ -198,13 +194,12 @@ struct ChatDraftAside: Equatable {
         )
     }
 
-    /// `text` without `carried`, a whole message merged into it: the segment where the merges put it
-    /// (`Carried.endOffset`), with the line breaks that joined it. When words typed since moved it, the one place its
-    /// text fills whole lines; never a first match elsewhere (an equal text inside other words, or a second copy).
-    /// With neither (the owner rewrote it) the text is left as it is.
+    /// `text` without `carried`, a whole message merged into it, cut only at its verified place: the segment where
+    /// the merges put it (`Carried.endOffset`), equal to its text and whole lines of its own, with the line breaks that
+    /// joined it. With no such place (unknown, moved, or rewritten) the text is left as it is: the owner sees the sent
+    /// words again rather than lose any (CHAT-01). Never a match found elsewhere.
     static func removing(_ carried: Carried, from text: String) -> String {
-        let part = carried.text
-        guard !part.isEmpty, let range = segment(carried, in: text) ?? onlyWholeLines(part, in: text) else { return text }
+        guard !carried.text.isEmpty, let range = segment(carried, in: text) else { return text }
         let before = text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
         let after = text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         return [before, after].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -218,16 +213,6 @@ struct ChatDraftAside: Equatable {
         let start = text.index(end, offsetBy: -carried.text.count)
         guard text[start..<end] == carried.text, isWholeLines(start..<end, in: text) else { return nil }
         return start..<end
-    }
-
-    private static func onlyWholeLines(_ part: String, in text: String) -> Range<String.Index>? {
-        var found: [Range<String.Index>] = []
-        var from = text.startIndex
-        while let range = text.range(of: part, range: from..<text.endIndex) {
-            if isWholeLines(range, in: text) { found.append(range) }
-            from = text.index(after: range.lowerBound)
-        }
-        return found.count == 1 ? found[0] : nil
     }
 
     private static func isWholeLines(_ range: Range<String.Index>, in text: String) -> Bool {
@@ -595,6 +580,10 @@ final class ChatSendCoordinator {
         var restoresDraft = true
         /// An Inbox Tune send: the turn goes as `tune_turn` (its conversation exists already), kept like any send.
         var tune = false
+        /// A Watchman goal chat's send (a `tune` one): once its sheet closed, its applied echo leaves the kept follow-up
+        /// only by its key, at a verified place (`ChatDraft.settleFollowUp`), never by a match of its text. The Inbox
+        /// Tune sheet's settles as the main chat's does (`ChatDraftStore.settle`).
+        var watchman = false
         /// A message queued behind a running answer: its files were frozen out of the draft and its text left the
         /// field when it was queued, so an applied turn neither clears the staged files (the pills now are newer ones)
         /// nor settles the kept draft (what it holds now was typed or returned since).
@@ -762,11 +751,11 @@ final class ChatSendCoordinator {
                     // A Watchman edit is settled by its target: only a kept edit of that message gives way, and a
                     // follow-up that happens to start with the edit's words stays whole (#3014).
                     drafts.update(conversation) { $0.settleEdit(message) }
-                } else if request.tune {
+                } else if request.watchman {
                     // A plain Watchman send is the follow-up's: while the chat keeps an edit it was set aside there,
-                    // so it leaves from there, and the edit's words stay (#3014).
+                    // so it leaves from there, and the edit's words stay (#3014). With no verified place it stays.
                     drafts.update(conversation) {
-                        $0.settleFollowUp(sent: sent.text, quoteIDs: sent.quotes.map(\.id), clientKey: clientKey)
+                        $0.settleFollowUp(quoteIDs: sent.quotes.map(\.id), clientKey: clientKey)
                     }
                 } else {
                     drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
