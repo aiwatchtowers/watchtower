@@ -29,20 +29,25 @@ const (
 	// CheckinGone: the goal was reached or taken back while in flight; the
 	// slot is dropped without a report.
 	CheckinGone
+	// CheckinStale: the slot went stale (the owner chatted past its failed
+	// run); it is skipped to the next interval, the failure not counted.
+	CheckinStale
 )
 
 // CheckinResult is one run's end.
 type CheckinResult struct {
-	Outcome CheckinOutcome
-	ReplyAt time.Time // CheckinDone: when the reply landed
-	ReplyID int64     // CheckinDone: the reply's chat message
+	Outcome  CheckinOutcome
+	ReplyAt  time.Time // CheckinDone: when the reply landed
+	DigestAt time.Time // CheckinDone: no later than when its digest was read
+	ReplyID  int64     // CheckinDone: the reply's chat message
 }
 
 // CheckinDeps is the check-in's runner. Run runs one claimed slot's turn: a
 // non-nil error counts as CheckinFailed, except db.ErrWatchmanCheckinLeaseLost
 // (another run owns the slot now: no write) and a CheckinDone result with
 // its ReplyID (the reply landed: finished). Now is the clock, time.Now when
-// nil; a CheckinDone with a zero ReplyAt finishes at Now.
+// nil; a CheckinDone with a zero ReplyAt finishes at Now, and one with a zero
+// DigestAt takes ReplyAt as its digest time.
 type CheckinDeps struct {
 	Run func(ctx context.Context, c db.WatchmanCheckinClaim) (CheckinResult, error)
 	Now func() time.Time
@@ -153,11 +158,17 @@ func (d *Daemon) runWatchmanCheckin(ctx context.Context, c db.WatchmanCheckinCla
 		if replyAt.IsZero() {
 			replyAt = now
 		}
-		err = d.db.FinishWatchmanCheckin(ctx, c, replyAt, res.ReplyID)
+		digestAt := res.DigestAt
+		if digestAt.IsZero() {
+			digestAt = replyAt
+		}
+		err = d.db.FinishWatchmanCheckin(ctx, c, replyAt, digestAt, res.ReplyID)
 	case CheckinBusy:
 		err = d.db.DeferWatchmanCheckin(ctx, c, now)
 	case CheckinGone:
 		err = d.db.DropWatchmanCheckin(ctx, c)
+	case CheckinStale:
+		err = d.db.SkipWatchmanCheckin(ctx, c, now)
 	default: // CheckinFailed, and an outcome the runner left unset
 		if stopping {
 			return

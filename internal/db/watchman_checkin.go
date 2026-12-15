@@ -33,6 +33,10 @@ const (
 // the run that took the slot over files the ask.
 var ErrWatchmanCheckinLeaseLost = errors.New("the check-in's lease was lost to another run")
 
+// ErrWatchmanCheckinGone is CheckWatchmanCheckinHoldTx's answer when the goal
+// is reached, taken back or handed over again since the claim.
+var ErrWatchmanCheckinGone = errors.New("the check-in's goal was reached or handed over again")
+
 // watchmanCheckinSessionsKey is checkin_armed_at of a goal armed only through
 // rows below its target (its sessions, or a task armed on its own): those
 // come and go in a running tree, so they never start a new armed period.
@@ -338,15 +342,18 @@ func (db *DB) watchmanCheckinNextDue(c WatchmanCheckinClaim, from time.Time) (st
 
 // FinishWatchmanCheckin ends claim c with its reply replyID landed at
 // replyAt: the next check-in is due an interval after the reply (see
-// watchmanCheckinNextDue). A claim that lost its slot changes nothing.
-func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt time.Time, replyID int64) error {
+// watchmanCheckinNextDue), and checkin_at, where the next digest starts
+// (WatchmanCheckinSince), is digestAt, no later than when this turn read its
+// digest, so a change made while the model wrote is in the next report. A
+// claim that lost its slot changes nothing.
+func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt, digestAt time.Time, replyID int64) error {
 	due, err := db.watchmanCheckinNextDue(c, replyAt)
 	if err != nil {
 		return err
 	}
 	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_at = ?, checkin_due_at = ?, checkin_slot = NULL,
 		checkin_failures = 0, checkin_reply_id = ? WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`,
-		c, wmTime(replyAt), due, replyID)
+		c, wmTime(digestAt), due, replyID)
 }
 
 // DropWatchmanCheckin ends claim c without a report: the goal was reached or
@@ -355,6 +362,57 @@ func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim,
 func (db *DB) DropWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim) error {
 	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_slot = NULL, checkin_failures = 0
 		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c)
+}
+
+// SkipWatchmanCheckin ends claim c without a report or a failure: the slot
+// went stale (the owner chatted past its failed run, so its trigger would
+// sit off the chat's leaf). The next check-in is due an interval after now
+// (see watchmanCheckinNextDue). A claim that lost its slot changes nothing.
+func (db *DB) SkipWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, now time.Time) error {
+	due, err := db.watchmanCheckinNextDue(c, now)
+	if err != nil {
+		return err
+	}
+	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_due_at = ?, checkin_slot = NULL, checkin_failures = 0
+		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, due)
+}
+
+// CheckWatchmanCheckinHoldTx reports, inside a write transaction, whether
+// claim c still holds its slot for the goal it claimed:
+// ErrWatchmanCheckinLeaseLost when another claim took the slot,
+// ErrWatchmanCheckinGone when the goal is gone, reached, taken back or
+// handed over again since the claim (a claim holds while checkin_armed_at,
+// which the claim matched to the goal's hand-over, still matches it; the
+// claim pass leaves it alone while a lease runs).
+func CheckWatchmanCheckinHoldTx(ctx context.Context, tx *sql.Tx, c WatchmanCheckinClaim) error {
+	var reached bool
+	var armedAt sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT reached_at IS NOT NULL, checkin_armed_at FROM watchman_goals
+		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c.TargetID, wmTime(c.Slot), wmTime(c.Lease)).Scan(&reached, &armedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_goals WHERE target_id = ?)`, c.TargetID).Scan(&exists); err != nil {
+			return fmt.Errorf("reading the check-in of goal %d: %w", c.TargetID, err)
+		}
+		if !exists {
+			return ErrWatchmanCheckinGone
+		}
+		return ErrWatchmanCheckinLeaseLost
+	}
+	if err != nil {
+		return fmt.Errorf("reading the check-in of goal %d: %w", c.TargetID, err)
+	}
+	if reached {
+		return ErrWatchmanCheckinGone
+	}
+	key, armed, err := watchmanCheckinArmKey(ctx, tx, c.TargetID)
+	if err != nil {
+		return err
+	}
+	if !armed || !armedAt.Valid || armedAt.String != key {
+		return ErrWatchmanCheckinGone
+	}
+	return nil
 }
 
 // DeferWatchmanCheckin puts claim c's slot off by WatchmanCheckinBusyBackoff:

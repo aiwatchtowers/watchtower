@@ -46,7 +46,7 @@ goal chat; the phone gets a push while the owner is away. The only new UI is one
   filtered out by the claim; nothing else clears it.
 - `checkin_slot TEXT` — the due time the claim in flight is for (the slot id), NULL when none.
 - `checkin_failures INTEGER NOT NULL DEFAULT 0` — failed runs of the current slot (§2 step 5).
-- `checkin_at TEXT` — when the last check-in reply landed (the digest's "since", the push's stamp).
+- `checkin_at TEXT` — the last check-in's digest time, at most when its turn read the digest (the next digest's "since", the push's stamp); see §2 step 3.
 - `checkin_ask_id INTEGER` — the ask the last check-in filed (§5), NULL when none.
 
 No daily cap: the interval bounds the count (at most 24 a day at 1h), and a slot is retried at most three times.
@@ -72,8 +72,11 @@ A goroutine of its own, the judge's shape (`startWatchmanJudge`): a 60 s ticker,
    WHERE target_id = ? AND checkin_due_at = <read value>`. The compare on the old value lets only one daemon take a
    pass at a slot; the 15-minute lease makes a lost run fire again.
 2. For each claim, call the wired `RunCheckin(ctx, goal, slot)` (cmd side, §3), one goal at a time.
-3. **Done** (the slot's reply landed): `db.FinishWatchmanCheckin(goal, slot, replyAt)` sets `checkin_at = replyAt`,
-   `checkin_due_at = replyAt + interval`, `checkin_slot = NULL`, `checkin_failures = 0` — `WHERE checkin_slot = slot`.
+3. **Done** (the slot's reply landed): `db.FinishWatchmanCheckin(goal, slot, replyAt, digestAt)` sets
+   `checkin_at = digestAt` (the host's time before the child started, which reads its digest after; the slot for a
+   reply that had already landed), so a change made while the model wrote is in the next digest;
+   `checkin_due_at = replyAt + interval` (replyAt: when the turn's reply was read), `checkin_slot = NULL`,
+   `checkin_failures = 0` — `WHERE checkin_slot = slot`.
 4. **Busy** (`conversation_busy`, an owner turn holds the lock): `checkin_due_at = now + 5 min`; slot kept,
    failures not counted. The owner's turn always wins.
 5. **Failed** (any other error, a non-zero exit, a reply with status error): `checkin_failures += 1`, the lease stays

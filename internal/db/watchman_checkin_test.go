@@ -287,7 +287,7 @@ func TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce(t *testing.T) {
 	require.Len(t, got, 1)
 	replyAt := due.Add(time.Minute)
 	answeredCheckinAsk(t, d, got[0], replyAt.Add(10*time.Minute))
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7))
 
 	now := replyAt.Add(20 * time.Minute)
 	got = claimCheckins(t, d, now)
@@ -306,7 +306,7 @@ func TestClaimWatchmanCheckins_AnsweredAskBeforeLastCheckinIgnored(t *testing.T)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
 	ask := answeredCheckinAsk(t, d, got[0], due.Add(-time.Hour))
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], due.Add(time.Minute), 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], due.Add(time.Minute), due.Add(time.Minute), 7))
 	assert.Empty(t, claimCheckins(t, d, due.Add(20*time.Minute)))
 	assert.Equal(t, sql.NullInt64{Int64: ask, Valid: true}, readCheckin(t, d, goal).AskID)
 }
@@ -352,7 +352,7 @@ func TestClaimWatchmanCheckins_IntervalChangeAppliesAfterNextFinish(t *testing.T
 	require.Len(t, got, 1)
 	assert.Equal(t, time.Hour, got[0].Interval)
 	replyAt := due.Add(2 * time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7))
 	assert.Equal(t, nullTime(replyAt.Add(time.Hour)), readCheckin(t, d, goal).Due)
 }
 
@@ -365,10 +365,25 @@ func TestFinishWatchmanCheckin_RecordsReply(t *testing.T) {
 	_, err := d.FailWatchmanCheckin(context.Background(), got[0], due)
 	require.NoError(t, err)
 	replyAt := due.Add(3 * time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 42))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 42))
 	s := readCheckin(t, d, goal)
 	assert.Equal(t, checkinState{Due: nullTime(replyAt.Add(2 * time.Hour)), ArmedAt: s.ArmedAt, At: nullTime(replyAt),
 		ReplyID: sql.NullInt64{Int64: 42, Valid: true}}, s)
+}
+
+// TestFinishWatchmanCheckin_DigestAtIsTheWatermark: checkin_at (where the
+// next digest starts) is the digest time; the next due counts from the reply.
+func TestFinishWatchmanCheckin_DigestAtIsTheWatermark(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	digestAt, replyAt := due.Add(time.Minute), due.Add(9*time.Minute)
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, digestAt, 42))
+	s := readCheckin(t, d, goal)
+	assert.Equal(t, nullTime(digestAt), s.At)
+	assert.Equal(t, nullTime(replyAt.Add(2*time.Hour)), s.Due)
 }
 
 func TestFinishWatchmanCheckin_OffKeepsClaimedInterval(t *testing.T) {
@@ -379,7 +394,7 @@ func TestFinishWatchmanCheckin_OffKeepsClaimedInterval(t *testing.T) {
 	require.Len(t, got, 1)
 	setCheckinEvery(t, d, wb, "off")
 	replyAt := due.Add(time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7))
 	s := readCheckin(t, d, goal)
 	next := replyAt.Add(2 * time.Hour)
 	assert.Equal(t, nullTime(next), s.Due, "the next due time comes from the claimed interval")
@@ -424,7 +439,7 @@ func TestFinishWatchmanCheckin_StaleSlotNoop(t *testing.T) {
 	ctx := context.Background()
 	stale := got[0]
 	stale.Slot = due.Add(-2 * time.Hour)
-	require.NoError(t, d.FinishWatchmanCheckin(ctx, stale, due.Add(time.Minute), 7))
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, stale, due.Add(time.Minute), due.Add(time.Minute), 7))
 	require.NoError(t, d.DeferWatchmanCheckin(ctx, stale, due))
 	require.NoError(t, d.DropWatchmanCheckin(ctx, stale))
 	skipped, err := d.FailWatchmanCheckin(ctx, stale, due)
@@ -537,7 +552,7 @@ func TestFinishWatchmanCheckin_LateRunAfterReclaimIsNoop(t *testing.T) {
 	before := readCheckin(t, d, goal)
 
 	// The run that outlived its lease ends late: none of its writes land.
-	require.NoError(t, d.FinishWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute), 7))
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute), due.Add(16*time.Minute), 7))
 	require.NoError(t, d.DeferWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute)))
 	require.NoError(t, d.DropWatchmanCheckin(ctx, late[0]))
 	skipped, err := d.FailWatchmanCheckin(ctx, late[0], due.Add(16*time.Minute))
@@ -549,7 +564,7 @@ func TestFinishWatchmanCheckin_LateRunAfterReclaimIsNoop(t *testing.T) {
 
 	replyAt := due.Add(20 * time.Minute)
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, reclaim[0], ask) }))
-	require.NoError(t, d.FinishWatchmanCheckin(ctx, reclaim[0], replyAt, 9))
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, reclaim[0], replyAt, replyAt, 9))
 	s := readCheckin(t, d, goal)
 	assert.Equal(t, nullTime(replyAt), s.At)
 	assert.Equal(t, sql.NullInt64{Int64: 9, Valid: true}, s.ReplyID)
@@ -631,7 +646,7 @@ func TestClaimWatchmanCheckins_RearmKeepsOpenAsk(t *testing.T) {
 	require.Len(t, got, 1)
 	ask := checkinAsk(t, d, got[0].WorkbenchID, goal, time.Time{})
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return SetWatchmanCheckinAskTx(tx, got[0], ask) }))
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], due.Add(time.Minute), 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], due.Add(time.Minute), due.Add(time.Minute), 7))
 
 	_, err := d.DeleteWatchmanArming("target", goal) // taken back ...
 	require.NoError(t, err)
@@ -651,7 +666,7 @@ func TestClaimWatchmanCheckins_RearmDropsAnsweredAsk(t *testing.T) {
 	require.Len(t, got, 1)
 	replyAt := due.Add(time.Minute)
 	answeredCheckinAsk(t, d, got[0], replyAt.Add(10*time.Minute))
-	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, 7))
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7))
 
 	_, err := d.DeleteWatchmanArming("target", goal) // taken back ...
 	require.NoError(t, err)
@@ -674,7 +689,7 @@ func TestFinishWatchmanCheckin_WorkbenchGoneUsesClaimedInterval(t *testing.T) {
 	gone := got[0]
 	gone.WorkbenchID = 1 << 40 // merged away while the slot ran
 	replyAt := due.Add(time.Minute)
-	require.NoError(t, d.FinishWatchmanCheckin(ctx, gone, replyAt, 7))
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, gone, replyAt, replyAt, 7))
 	assert.Equal(t, nullTime(replyAt.Add(2*time.Hour)), readCheckin(t, d, goal).Due)
 
 	now := replyAt.Add(2 * time.Hour)
@@ -767,5 +782,78 @@ func TestParseCheckinTriggerKey(t *testing.T) {
 		"watchman:checkin:31", "watchman:checkin:31:today"} {
 		_, _, ok := ParseCheckinTriggerKey(key)
 		assert.False(t, ok, key)
+	}
+}
+
+// TestSkipWatchmanCheckin_NextIntervalNoFailure: a stale slot (the owner
+// chatted past its failed run) is skipped to the project's interval after
+// now, its failures cleared; a claim that lost its slot changes nothing.
+func TestSkipWatchmanCheckin_NextIntervalNoFailure(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	ctx := context.Background()
+	_, err := d.FailWatchmanCheckin(ctx, got[0], due)
+	require.NoError(t, err)
+	stale := got[0]
+	stale.Slot = due.Add(-2 * time.Hour)
+	before := readCheckin(t, d, goal)
+	require.NoError(t, d.SkipWatchmanCheckin(ctx, stale, due))
+	assert.Equal(t, before, readCheckin(t, d, goal))
+
+	setCheckinEvery(t, d, wb, "3h")
+	now := due.Add(time.Minute)
+	require.NoError(t, d.SkipWatchmanCheckin(ctx, got[0], now))
+	s := readCheckin(t, d, goal)
+	assert.Equal(t, nullTime(now.Add(3*time.Hour)), s.Due)
+	assert.False(t, s.Slot.Valid)
+	assert.Zero(t, s.Failures)
+	assert.False(t, s.At.Valid, "no report")
+}
+
+// TestCheckWatchmanCheckinHoldTx: a claim holds while its lease, the goal's
+// hand-over and the goal's open state stand.
+func TestCheckWatchmanCheckinHoldTx(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, d *DB, goal int64, due time.Time)
+		want   error
+	}{
+		{"holds", func(*testing.T, *DB, int64, time.Time) {}, nil},
+		{"reached", func(t *testing.T, d *DB, goal int64, _ time.Time) {
+			_, err := d.Exec(`UPDATE watchman_goals SET reached_at = '2026-12-14T09:00:00Z' WHERE target_id = ?`, goal)
+			require.NoError(t, err)
+		}, ErrWatchmanCheckinGone},
+		{"taken back", func(t *testing.T, d *DB, goal int64, _ time.Time) {
+			_, err := d.Exec(`DELETE FROM watchman_arming WHERE ref_id = ?`, goal)
+			require.NoError(t, err)
+		}, ErrWatchmanCheckinGone},
+		{"handed over again", func(t *testing.T, d *DB, goal int64, due time.Time) {
+			armCheckinTarget(t, d, goal, due.Add(time.Minute))
+		}, ErrWatchmanCheckinGone},
+		{"lease lost", func(t *testing.T, d *DB, goal int64, due time.Time) {
+			setCheckinDue(t, d, goal, due.Add(time.Hour))
+		}, ErrWatchmanCheckinLeaseLost},
+		{"goal gone", func(t *testing.T, d *DB, goal int64, _ time.Time) {
+			_, err := d.Exec(`DELETE FROM watchman_goals WHERE target_id = ?`, goal)
+			require.NoError(t, err)
+		}, ErrWatchmanCheckinGone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openTestDB(t)
+			_, goal := checkinGoal(t, d)
+			due := scheduled(t, d, goal)
+			got := claimCheckins(t, d, due)
+			require.Len(t, got, 1)
+			tc.change(t, d, goal, due)
+			err := d.WithTx(func(tx *sql.Tx) error { return CheckWatchmanCheckinHoldTx(context.Background(), tx, got[0]) })
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+		})
 	}
 }
