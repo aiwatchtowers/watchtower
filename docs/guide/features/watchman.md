@@ -106,7 +106,7 @@ kind: feature
 since: next
 -->
 
-While a session is handed to Watchman, it posts a short progress report in that session's Watchman view on the Mac and on the session screen on the iPhone: what moved, what is stuck, what it did about it. The default is every two hours. Change the interval, or turn reports off, under **Progress report** in the project's Watchman settings (Mac or iPhone), or in a terminal with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`, where N is the project's workbench id. If it needs you, it asks, and your answer brings the next report sooner. While you are away, your phone gets one notification per report, as with [iPhone alerts](iphone-alerts.md). Reports stop when the goal is reached or taken back.
+While a session is handed to Watchman, it posts a short progress report in the session's Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what it did about it. The default is every two hours. Change or turn off the interval under **Progress report** in the project's Watchman settings (Mac or iPhone), or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h` (N is the project's workbench id). A report only suggests: a change to the goal, instructions or an agent's line is a card you approve. It never acts on a session. If it needs you, it asks; your answer brings the next report sooner. When away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop when the goal is reached or taken back.
 
 ### Read the night's journal
 <!-- learn: none -->

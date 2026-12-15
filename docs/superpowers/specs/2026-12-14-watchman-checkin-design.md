@@ -27,7 +27,7 @@ goal chat; the phone gets a push while the owner is away. The only new UI is one
 | D1 | Interval: project setting `checkin_every` = off / 1h / 2h / 3h / 4h / 6h, default 2h, set from the Mac's and the phone's Watchman settings | ask #2597 (and #2596) |
 | D2 | Nothing changed since the last report: one line «стоим, потому что X». (#2596 answered "stay silent"; #2597, answered later, chose the line — the later answer wins.) | ask #2597 |
 | D3 | Round the clock: the owner's `sleep_window` does not pause check-ins | ask #2597 (and #2596) |
-| D4 | Rights: everything the goal chat can do — its tool row (`watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line`, each an always-ask proposal the owner confirms), the Mac's grants — with no per-check-in action cap. (An earlier draft said "ten tools, incl. answering permission requests"; that was wrong — the goal chat never had those. Corrected in Task 3's review.) | ask #2597 |
+| D4 | Rights: a check-in only proposes. Of the goal chat's tools it may file the three goal-chat proposals (`watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line`), each as a card the owner approves or rejects whatever the owner's trust for that tool; every other write (`answer_ask`, `close_session`, `stop_session`, `restart_session`, `start_project_session`, `message_session`) is refused; reads (`get_agent_session`) stay. The owner's own turns in the goal chat keep their trust (#3014: execute). (Earlier drafts said "everything the goal chat can do"; since #3014 that meant execute trust and session writes on a turn nobody sent — narrowed in the final review, C1.) | ask #2597, final review C1 |
 | D5 | When a check-in needs the owner, it files an ask at once | ask #2596 (owner's note: «если в рамках этого тика нужен я — аск сразу же») |
 | D6 | Model = the goal chat's (no separate tier); ledger purpose `watchman.checkin` | ask #2597 summary (stated as the default; the owner answered without changing it) |
 | D7 | No report while background AI is paused; after the pause one report, no catch-up of missed ones | ask #2597 summary (same) |
@@ -148,10 +148,19 @@ which the claim fires early once the ask is answered (§2 step 1); its digest ca
 
 ### 6. Rights (internal/orchestrator/access.go)
 
-New origin `OriginWatchman = "watchman"`: `ParseAccess` gives it the Mac's grants, so `Allows` lets every goal-chat
-tool through (D4). It is its own origin, not `mac`. The check-in turn gets exactly the tools an owner turn in the same
-goal chat gets (D4), and the prompt names them as they are; the ledger tells a check-in's calls from the owner's by
-the purpose `watchman.checkin`. Only the daemon's spawn passes it: the hub's `TuneArgv` passes `phone`, the Desktop `mac`.
+New origin `OriginWatchman = "watchman"`, its own origin, not `mac`. The narrowing (D4) is decided in one place,
+`checkedChatBinding` (`cmd/mcp.go`), from the turn's stored origin, and holds in two layers:
+
+- **Gate:** `Access.Allows` lets a `watchman` turn through only for `orchestrator.CheckinTools` (the three proposals);
+  every other write is refused with `ErrCheckinNotAllowed`, before any action row. Reads are never gated.
+- **Trust:** `Binding.AskOnly` (set from `Access.AsksOnly`, never stored) makes `resolveTrust` answer `ask`, so a
+  proposal files a pending card even where the owner gave the tool execute trust (migration 00234).
+
+The daemon's turn composes with `watchmangoal.ComposeCheckin`, whose tool rules say exactly that (`checkinToolRules`
+in place of the owner's `chatToolRules`). An owner's Retry or Regenerate of a check-in reply is the owner's own turn
+(origin `mac`/`phone`): it keeps the owner's rules and trust. The ledger tells a check-in's calls from the owner's by
+the purpose `watchman.checkin`. Only the daemon's spawn passes the origin: the hub's `TuneArgv` passes `phone`, the
+Desktop `mac`.
 
 ### 7. Show, set and push
 
@@ -202,13 +211,19 @@ the purpose `watchman.checkin`. Only the daemon's spawn passes it: the hub's `Tu
 | Restart | the due time is in the DB; the loop picks it up | `TestWatchmanCheckin_OwnLoop`, `_StopWaits` |
 | Goal reached / taken back | the claim skips it | `TestClaimWatchmanCheckins_SkipsReachedAndDisarmed` |
 | Interval off | never claimed | `TestClaimWatchmanCheckins_OffNeverClaims` |
-| Owner-ask block | filed once, block removed; while one is open or at the cap: not filed, block replaced by readable text; malformed: left as is | `TestRunCheckin_FilesOwnerAsk`, `_OpenAskKeepsQuestionAsText`, `_CapKeepsQuestionAsText`, `_MalformedLeftAsIs` |
+| Owner-ask block | filed once, block removed; while one is open or at the cap: not filed, block replaced by readable text; malformed: left as is | `TestRunCheckin_FilesOwnerAsk`, `TestRunCheckin_FilesOwnerAsk_OpenAskKeepsQuestionAsText`, `TestRunCheckin_FilesOwnerAsk_CapKeepsQuestionAsText`, `TestRunCheckin_FilesOwnerAsk_MalformedLeftAsIs` |
 | Ask answered | next pass claims early, once: the ask id is cleared, a busy or failed early run backs off like any slot | `TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce`, `TestClaimWatchmanCheckins_AnsweredAskWaitsForSlotInFlight` |
 | Goal armed before 00239 (NULL due) | scheduled `now + interval` on the first pass, then reported | `TestClaimWatchmanCheckins_SchedulesNullDue` |
-| `--checkin` misuse | refused without the watchman compose and origin | `TestCheckQueryCompose_CheckinFlagNeedsWatchmanOrigin` |
+| `--checkin` misuse | refused without the watchman compose and origin | `TestCheckQueryCompose_CheckinFlags` |
 | Trigger row hidden | Mac feed and phone feed leave it out | `WatchmanFeedTests.testCheckinTriggerHidden`, `TestReadTuneFeed_DropsCheckinTrigger` |
 | Push | a fresh `checkin_at` makes one alert | `TestWorkAlert_CheckinPushesOnce` |
-| Origin | `watchman` gets the Mac's grants; the hub never passes it | `TestParseAccess_WatchmanHasMacGrants`, `TestTuneArgv_NeverWatchmanOrigin` |
+| Origin | `watchman` files only the three proposals, each as a card; other writes refused; an owner turn keeps execute; the hub never passes it | `TestParseAccess_WatchmanOnlyProposes`, `TestWatchmanTurn_CheckinOnlyFilesCards`, `TestAskOnly_FilesCardDespiteExecuteTrust`, `TestComposeCheckin_ToolRulesAreTheCheckinsOnly`, `TestTuneArgv_NeverWatchmanOrigin` |
+| Owner lines | a check-in's trigger row is not an owner line for memory or Watchman's learning | `TestListOwnerChatTurnsSince_SkipsCheckinTriggers` |
+| Answer past the cap | the answer that brought a check-in forward is in its digest whatever opened after it | `TestReadCheckinDigest_AnswerSinceOutranksNewerOpenAsks` |
+| Interval changed | a waiting due time moves by the difference; a slot in flight, a busy or a failure back-off stands; off keeps it | `TestClaimWatchmanCheckins_IntervalChangeRetimesPendingDue`, `_IntervalChangeLeavesInFlightAlone`, `_IntervalOffKeepsPendingDue` |
+| Late in a serial pass | the child gets only what is left of the lease; a lease already over spawns nothing | `TestRunCheckin_ChildTimeoutIsTheLeaseLeft`, `TestRunCheckin_LeaseRanOutSpawnsNothing` |
+| Daemon SIGKILLed mid-turn | the child (own process group) runs on past the lease; the reclaim's spawn finds the turn lock and backs off busy; a done reply finishes the slot once | `TestWatchmanCheckin_BusyRetriesWithoutCounting`, `TestRunCheckin_DoneReplyFinishesWithoutTurn` |
+| Parent goal's push | opens a session that shows that goal, else the goal itself, never a child goal's session | `TestWorkAlert_CheckinOfAParentGoalSkipsAChildGoalsSession` |
 
 All tests take `now` as an argument or run under `synctest`; none waits on wall-clock time.
 
