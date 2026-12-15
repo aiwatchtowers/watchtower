@@ -84,10 +84,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         }
     }
 
-    /// An anchored `!!binary` or `!!float` scalar that is rewritten keeps
-    /// what its aliases read: the document re-parses and each alias
-    /// resolves to the same value as its anchor.
-    func testSettingKeepsTheAliasOfARewrittenScalar() throws {
+    /// A value guard, not an anchor one: an anchored `!!binary` or `!!float`
+    /// scalar that is rewritten, and each alias of it, read back the same
+    /// value (Yams writes an alias as a copy of its value).
+    func testSettingKeepsTheValueAnAliasOfARewrittenScalarReads() throws {
         let existing = "codex_path: &p !!binary Y29kZXg=\nother: *p\nratio: &r !!float 12\nratio2: *r\n"
         let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
         let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)

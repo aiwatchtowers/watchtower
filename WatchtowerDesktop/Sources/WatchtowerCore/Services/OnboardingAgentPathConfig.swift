@@ -41,10 +41,9 @@ package enum OnboardingAgentPathConfig {
     /// float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
     /// `!!float 0x10` → `16.0`) and `!!binary` (written as a string of the
     /// text Go reads from it, `goText(binary:)`). Any other tag that
-    /// disagrees with its text is dropped. A rewritten scalar keeps its
-    /// anchor field; Yams holds composed anchors weakly, so by the time the
-    /// tree is written an alias is a copy of its anchored value and reads
-    /// back as the same value. Every other node stays as composed.
+    /// disagrees with its text is dropped. Every other node stays as
+    /// composed. Yams writes an alias as a copy of its anchored value, so a
+    /// rewritten anchored scalar's aliases read back the same value.
     private static func keepingTagTypes(_ node: Node) -> Node {
         switch node {
         case var .scalar(scalar):
@@ -52,11 +51,7 @@ package enum OnboardingAgentPathConfig {
             let str = Tag.Name.str.rawValue
             if tag == Tag.Name.binary.rawValue,
                let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters) {
-                // Changed in place, so the scalar keeps its anchor.
-                scalar.string = goText(binary: data)
-                scalar.tag = Tag(.str)
-                scalar.style = .doubleQuoted
-                return .scalar(scalar)
+                return .scalar(Node.Scalar(goText(binary: data), Tag(.str), .doubleQuoted))
             }
             let plainReads = Node(scalar.string).tag.rawValue
             if tag == Tag.Name.float.rawValue, plainReads != tag,
