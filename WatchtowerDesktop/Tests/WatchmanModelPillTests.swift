@@ -190,7 +190,9 @@ final class WatchmanModelPillTests: XCTestCase {
     /// Auto runs where the CLI child runs: `WATCHTOWER_AI_PROVIDER` over the config file, as Go reads it.
     func testAutoHonoursTheProviderEnvironmentOverride() {
         XCTAssertEqual(Constants.cliAIProviderID(environment: ["WATCHTOWER_AI_PROVIDER": "codex"]), "codex")
-        XCTAssertEqual(Constants.cliAIProviderID(environment: ["WATCHTOWER_AI_PROVIDER": " "]), Constants.aiProviderID())
+        // As Go's config: empty is unset, anything else is taken untrimmed.
+        XCTAssertEqual(Constants.cliAIProviderID(environment: ["WATCHTOWER_AI_PROVIDER": ""]), Constants.aiProviderID())
+        XCTAssertEqual(Constants.cliAIProviderID(environment: ["WATCHTOWER_AI_PROVIDER": " codex"]), " codex")
         XCTAssertEqual(Constants.cliAIProviderID(environment: [:]), Constants.aiProviderID())
     }
 

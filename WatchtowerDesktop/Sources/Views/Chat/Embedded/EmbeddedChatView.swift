@@ -152,12 +152,14 @@ struct EmbeddedChatFeed<Accessory: View> {
         var context = ChatFeedContext(
             // A reply another process still writes is running too (no
             // answerable question card); the composer's Stop stays the
-            // engine's own (`EmbeddedChatComposer`). A surface holding its turns (a pick being stored) answers no
-            // card either: the engine would refuse it.
-            isTurnRunning: engine.isBusy || engine.turnHeldElsewhere || engine.spec.holdsTurns(),
+            // engine's own (`EmbeddedChatComposer`).
+            isTurnRunning: engine.isBusy || engine.turnHeldElsewhere,
             partActions: partActions(lastAssistantID: lastAssistantID),
             rowActions: rowActions
         )
+        // A surface holding its turns (a pick being stored) answers no card and offers no Edit or Regenerate — the
+        // engine would refuse them — yet runs nothing, so no stopped reply shows "Thinking…".
+        context.holdsTurns = engine.spec.holdsTurns()
         context.caption = { message in items[message.id].flatMap(Self.caption) }
         context.messageAccessory = { message in
             items[message.id].map { AnyView(extras(for: $0, lastAssistantID: lastAssistantID)) }
@@ -205,17 +207,22 @@ struct EmbeddedChatFeed<Accessory: View> {
             openArtifact: openArtifact
         )
         actions.reviewActions = { engine.reviewActions(messageID: $0) }
-        actions.canRetry = { id in Self.offersRetry(engine: engine, messageID: id, lastAssistantID: lastAssistantID) }
+        actions.canRetry = { id in Self.retryEnabled(engine: engine, messageID: id, lastAssistantID: lastAssistantID) }
         actions.offersContinue = false
         actions.showsSources = false
         return actions
     }
 
     /// Retry sits on the last failed reply only, and only while nothing runs
-    /// — here or in another process (`turnHeldElsewhere`) — and the surface holds no turns.
+    /// — here or in another process (`turnHeldElsewhere`). A surface holding its turns keeps the offer (its label
+    /// reads "Not saved") and only turns the Retry control off (`retryEnabled`).
     static func offersRetry(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
-        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && !engine.spec.holdsTurns()
-            && messageID == lastAssistantID
+        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
+    }
+
+    /// The Retry control is live: offered and the surface holds no turns (a pick being stored).
+    static func retryEnabled(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
+        offersRetry(engine: engine, messageID: messageID, lastAssistantID: lastAssistantID) && !engine.spec.holdsTurns()
     }
 
     /// "model · time" under a row.
@@ -244,6 +251,7 @@ struct EmbeddedChatFeed<Accessory: View> {
                 } else if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
                     Text(Self.notSavedLine).font(.caption).foregroundStyle(.secondary)
                     Button("Retry") { engine.retry() }.controlSize(.small)
+                        .disabled(engine.spec.holdsTurns())
                 } else {
                     Text(Self.stoppedLine).font(.caption).foregroundStyle(.secondary)
                 }

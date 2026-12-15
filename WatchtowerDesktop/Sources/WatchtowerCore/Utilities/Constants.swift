@@ -103,12 +103,12 @@ package enum Constants {
     }
 
     /// The provider a CLI child started from this app runs on: `WATCHTOWER_AI_PROVIDER` when set (the child inherits
-    /// the app's environment, and Go's config reads that variable over the file), else `aiProviderID()`.
+    /// the app's environment, and Go's config reads that variable over the file), else `aiProviderID()`. Read as Go's
+    /// config reads it: an empty value counts as unset, any other is taken as it stands (no trimming).
     package nonisolated static func cliAIProviderID(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String {
-        if let provider = environment["WATCHTOWER_AI_PROVIDER"]?.trimmingCharacters(in: .whitespaces),
-           !provider.isEmpty {
+        if let provider = environment["WATCHTOWER_AI_PROVIDER"], !provider.isEmpty {
             return provider
         }
         return aiProviderID()
