@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"watchtower/internal/config"
+	"watchtower/internal/platform"
 )
 
 // BundleID is the literal Desktop bundle id the host socket is derived from,
@@ -88,7 +89,7 @@ var maxSocketPath = len(unix.RawSockaddrUnix{}.Path) - 1
 
 // DefaultSocket is the host socket: SocketEnv when set, else the shared
 // socket in socketDirFor's folder — the user's temp folder on darwin
-// (socketTempDir: the Desktop's, also in a process without TMPDIR), the
+// (platform.SocketTempDir: the Desktop's, also without TMPDIR), the
 // uid's /run/user folder or <data root>/.run elsewhere. Off darwin it may
 // create <data root>/.run (0700), so the host and every client agree on one
 // path; a data root that cannot be determined fails there before /run/user
@@ -105,7 +106,7 @@ func DefaultSocket() (string, error) {
 		}
 		root = r
 	}
-	dir, err := socketDirFor(runtime.GOOS, socketTempDir(os.Getenv, userTempDir, os.TempDir), root, os.Getuid(), os.Lstat)
+	dir, err := socketDirFor(runtime.GOOS, platform.SocketTempDir(), root, os.Getuid(), os.Lstat)
 	if err != nil {
 		return "", err
 	}

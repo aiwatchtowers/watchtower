@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/hub"
+	"watchtower/internal/platform"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/tower"
 )
@@ -61,7 +62,7 @@ func TestSyncDaemon_StartsChatEngineBeforeHub(t *testing.T) {
 		t.Cleanup(func() { _ = database.Close() })
 		var buf bytes.Buffer
 		logger := log.New(&buf, "", 0)
-		sock := chatengine.SocketPath(cfg.WorkspaceDir(), os.TempDir())
+		sock := chatengine.SocketPath(cfg.WorkspaceDir(), platform.SocketTempDir())
 
 		err = withChatAndHub(context.Background(), cfg, database, nil, logger, func() error {
 			conn, r, err := chatengine.Dial(context.Background(), sock) // waits for the greeting

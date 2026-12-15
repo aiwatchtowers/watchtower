@@ -49,7 +49,7 @@ func (e *Engine) tempDir() string {
 	if e.c.TempDir != "" {
 		return e.c.TempDir
 	}
-	return os.TempDir()
+	return platform.SocketTempDir()
 }
 
 // sessionSocket is conv's session socket.
@@ -57,17 +57,28 @@ func (e *Engine) sessionSocket(conv int64) string {
 	return SessionSocketPath(e.c.Workspace, e.tempDir(), conv)
 }
 
+// legacyTempDir is where an engine before #3059 put the fallback when it
+// ran without TMPDIR (os.TempDir() said /tmp; the Desktop never looked
+// there). Its session sockets are still listed, so a turn such an engine
+// started is reattached or reaped after the upgrade; nothing new is put there.
+const legacyTempDir = "/tmp"
+
 // sessionSocketDirs are the folders session sockets live in: the
 // workspace's, and the temp fallback's (the rule is decided per path, so a
-// workspace may use both).
+// workspace may use both), plus the legacy /tmp fallback when it differs.
 func sessionSocketDirs(workspaceDir, tempDir string) []string {
-	return []string{
+	dirs := []string{
 		filepath.Join(workspaceDir, "chatengine", "sessions"),
 		filepath.Join(fallbackDir(workspaceDir, tempDir), "sessions"),
 	}
+	if legacy := filepath.Join(fallbackDir(workspaceDir, legacyTempDir), "sessions"); legacy != dirs[1] {
+		dirs = append(dirs, legacy)
+	}
+	return dirs
 }
 
-// listSessionSockets is every <conv>.sock in the session socket folders.
+// listSessionSockets is every <conv>.sock in the session socket folders; a
+// conversation found in two keeps the first folder's (the legacy one last).
 func listSessionSockets(workspaceDir, tempDir string) map[int64]string {
 	out := map[int64]string{}
 	for _, dir := range sessionSocketDirs(workspaceDir, tempDir) {
@@ -78,7 +89,7 @@ func listSessionSockets(workspaceDir, tempDir string) map[int64]string {
 		for _, de := range entries {
 			name := de.Name()
 			conv, err := strconv.ParseInt(strings.TrimSuffix(name, ".sock"), 10, 64)
-			if !strings.HasSuffix(name, ".sock") || err != nil || conv <= 0 {
+			if _, seen := out[conv]; seen || !strings.HasSuffix(name, ".sock") || err != nil || conv <= 0 {
 				continue
 			}
 			out[conv] = filepath.Join(dir, name)
