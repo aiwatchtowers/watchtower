@@ -228,7 +228,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 			d.oldHost(id, err)
 			return errWakeOldHost
 		case err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped),
-			errors.Is(err, sessionstart.ErrWakeReplaced): // a row marked deleting since: no wake row, no charge
+			errors.Is(err, sessionstart.ErrWakeReplaced): // a row marked deleting or gone since: no wake row, no charge
 			return errWakeDeferred // a later tick reads the rule again
 		}
 		// Failed before the row was opened (the host, the agent's policy):

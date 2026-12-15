@@ -382,3 +382,76 @@ func WokeAt(ctx context.Context, q db.Querier, sessionID int64, queuedAt, runSta
 	}
 	return at, true, nil
 }
+
+// WakeListWindow is how far back ListWakes reads (spec §4.5: the last 7
+// days of wakes).
+const WakeListWindow = 7 * 24 * time.Hour
+
+// WakeEntry is one wake as ListWakes reads it: its outcome (State, Reason,
+// FinishedAt; a waking row has none yet) and its cause, the queued row it
+// was for (nil when no such row is left).
+type WakeEntry struct {
+	ID           int64
+	SessionID    int64
+	SessionTitle string
+	State        string
+	Reason       string
+	At           string
+	FinishedAt   string
+	Cause        *WakeCause
+}
+
+// WakeCause is the row a wake was for: the oldest message, finish line or
+// start failure to the session (never a deliverer notice) that was waiting
+// when the wake opened — queued at or before it and not delivered or failed
+// before it (a row that expired later still names its wake). FromSessionID
+// is 0 when the sender row was deleted.
+type WakeCause struct {
+	MessageID     int64
+	FromSessionID int64
+	Kind          string
+}
+
+// ListWakes is workbench workbenchID's wakes opened in the WakeListWindow
+// before now, newest first, each with its cause.
+func ListWakes(ctx context.Context, q db.Querier, workbenchID int64, now time.Time) ([]WakeEntry, error) {
+	// delivered_at has millisecond precision, created_at whole seconds: both
+	// are compared on their first 19 characters.
+	rows, err := q.QueryContext(ctx, `SELECT w.id, w.session_id, COALESCE(s.title, ''), w.state,
+			COALESCE(w.reason, ''), w.created_at, COALESCE(w.finished_at, ''),
+			m.id, COALESCE(m.from_session_id, 0), COALESCE(m.kind, '')
+		FROM session_wakes w
+		LEFT JOIN terminal_sessions s ON s.id = w.session_id
+		LEFT JOIN session_messages m ON m.id = (
+			SELECT c.id FROM session_messages c
+			WHERE c.to_session_id = w.session_id AND c.notice = 0
+				AND c.created_at <= w.created_at
+				AND NOT (c.state = 'delivered' AND substr(c.delivered_at, 1, 19) < substr(w.created_at, 1, 19))
+				AND NOT (c.state = 'failed' AND c.reason <> 'expired')
+			ORDER BY c.id LIMIT 1)
+		WHERE w.workbench_id = ? AND w.created_at > ?
+		ORDER BY w.id DESC`, workbenchID, stamp(now.Add(-WakeListWindow)))
+	if err != nil {
+		return nil, fmt.Errorf("listing the wakes of workbench %d: %w", workbenchID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []WakeEntry
+	for rows.Next() {
+		var e WakeEntry
+		var msg sql.NullInt64
+		var from int64
+		var kind string
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.SessionTitle, &e.State, &e.Reason, &e.At, &e.FinishedAt,
+			&msg, &from, &kind); err != nil {
+			return nil, fmt.Errorf("reading a wake: %w", err)
+		}
+		if msg.Valid {
+			e.Cause = &WakeCause{MessageID: msg.Int64, FromSessionID: from, Kind: kind}
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the wakes of workbench %d: %w", workbenchID, err)
+	}
+	return out, nil
+}
