@@ -86,3 +86,29 @@ func TestToolSchemasUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(want), string(toolSchemaShapes(t)))
 }
+
+// TestWithoutDescriptionsKeepsLiterals pins the helper: a schema keyword
+// "description" goes, a property named "description" and a "description"
+// key inside a literal value (enum, const, default, examples) stay.
+func TestWithoutDescriptionsKeepsLiterals(t *testing.T) {
+	in := map[string]any{
+		"description": "dropped",
+		"properties": map[string]any{
+			"description": map[string]any{"type": "string", "description": "dropped too"},
+		},
+		"enum":     []any{map[string]any{"description": "kept"}},
+		"const":    map[string]any{"description": "kept"},
+		"default":  map[string]any{"description": "kept"},
+		"examples": []any{map[string]any{"description": "kept"}},
+	}
+	want := map[string]any{
+		"properties": map[string]any{
+			"description": map[string]any{"type": "string"},
+		},
+		"enum":     []any{map[string]any{"description": "kept"}},
+		"const":    map[string]any{"description": "kept"},
+		"default":  map[string]any{"description": "kept"},
+		"examples": []any{map[string]any{"description": "kept"}},
+	}
+	require.Equal(t, want, withoutDescriptions(in, false))
+}
