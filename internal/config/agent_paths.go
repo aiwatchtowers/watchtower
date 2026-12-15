@@ -260,10 +260,10 @@ func MigrateAgentPaths(configPath string) (bool, error) {
 }
 
 // yamlPathShared reports whether a node from root down the mapping keys of
-// path is an alias, carries an anchor, or is a mapping with a merge key
-// (`<<`): one MigrateAgentPaths cannot write into without changing what
-// another part of the file reads (ErrAgentPathsShared). Merges are never
-// resolved here.
+// path is an alias, carries an anchor, or is a mapping with a merge key (a
+// key yaml.v3 tags !!merge, a plain `<<`; a quoted "<<" is a string): one
+// MigrateAgentPaths cannot write into without changing what another part
+// of the file reads (ErrAgentPathsShared). Merges are never resolved here.
 func yamlPathShared(root *yaml.Node, path []string) bool {
 	node := root
 	for i := 0; ; i++ {
@@ -276,7 +276,7 @@ func yamlPathShared(root *yaml.Node, path []string) bool {
 		var next *yaml.Node
 		for j := 0; j+1 < len(node.Content); j += 2 {
 			key := node.Content[j]
-			if key.Tag == "!!merge" || key.Value == "<<" {
+			if key.Tag == "!!merge" {
 				return true
 			}
 			if i < len(path) && next == nil && strings.EqualFold(key.Value, path[i]) {

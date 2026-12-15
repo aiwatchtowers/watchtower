@@ -157,6 +157,17 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
                          "an anchor off the path is no reason to refuse")
     }
 
+    /// A merge key is the resolved `!!merge` tag (a plain `<<`), not the
+    /// spelling: a quoted "<<" key is a plain string and is no reason to
+    /// refuse, as Go's migration reads it (#2850).
+    func testSettingKeepsAQuotedMergeSpellingKey() throws {
+        for content in ["\"<<\": {x: 1}\n", "agents:\n  '<<': {x: 1}\n", "agents:\n  codex:\n    \"<<\": 1\n"] {
+            let out = try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content)
+            let yaml = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+            XCTAssertEqual(try AgentPathConfig.path(id: "codex", pathKey: "", legacyKey: "", in: yaml), "/c", out)
+        }
+    }
+
     private func tempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }

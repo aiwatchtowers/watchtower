@@ -418,9 +418,13 @@ func TestConfigAgentPathMigrationSkipsMergeKeys(t *testing.T) {
 			}
 		})
 	}
-	// An anchor or alias off the agents path does not stop the migration.
+	// An anchor or alias off the agents path does not stop the migration,
+	// nor does a quoted "<<" key: a plain string (yaml.v3 tags only a plain
+	// << as !!merge).
 	for name, body := range map[string]string{
 		"migrates: anchor and alias elsewhere": "base: &b {x: 1}\nother: *b\ncodex_path: /opt/old-codex\n",
+		"migrates: quoted << at the root":      "\"<<\": {x: 1}\ncodex_path: /opt/old-codex\n",
+		"migrates: quoted << in agents":        "agents:\n  '<<': {x: 1}\ncodex_path: /opt/old-codex\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := writeAgentConfig(t, body)
