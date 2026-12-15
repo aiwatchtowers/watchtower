@@ -250,23 +250,49 @@ func TestStopLaunchOfAnEarlierRunNeverStopsAPrimaryRunWithItsNumber(t *testing.T
 	assert.True(t, ok && !info.Exited, "the new run in this host is untouched")
 }
 
-// Two earlier hosts (/tmp's and TMPDIR's) each number the row's launch 1:
-// a stop of the launch Live read reaches only the host it was read in.
+// Two earlier hosts (/tmp's and TMPDIR's) each number a row's launches from
+// 1: a stop of the launch Live read reaches only the host it was read in.
 func TestStopLaunchOfAnEarlierRunStopsItInItsOwnHostOnly(t *testing.T) {
-	w := newWorld(t)
-	first, second := w.legacyHost(), w.legacyHost()
-	id := w.existingSession(w.target("Ship it"))
-	a, b := w.legacyRun(first, id), w.legacyRun(second, id)
-	require.Equal(t, a.Launch, b.Launch, "the same number in each host")
-	p := NewPort(w.legacyDeps(first, second), nil)
-	t.Cleanup(func() { _ = p.Close() })
 	ctx := context.Background()
-	live, ok, err := p.Live(ctx, id)
-	require.NoError(t, err)
-	require.True(t, ok)
+	t.Run("the same number in each host", func(t *testing.T) {
+		w := newWorld(t)
+		first, second := w.legacyHost(), w.legacyHost()
+		id := w.existingSession(w.target("Ship it"))
+		a, b := w.legacyRun(first, id), w.legacyRun(second, id)
+		require.Equal(t, a.Launch, b.Launch)
+		p := NewPort(w.legacyDeps(first, second), nil)
+		t.Cleanup(func() { _ = p.Close() })
+		live, ok, err := p.Live(ctx, id)
+		require.NoError(t, err)
+		require.True(t, ok)
 
-	require.NoError(t, p.StopLaunch(ctx, id, live.Run))
-	assert.NotEqual(t, w.legacyLiveRow(first, id), w.legacyLiveRow(second, id), "exactly one host's run stopped")
+		require.NoError(t, p.StopLaunch(ctx, id, live.Run))
+		assert.False(t, w.legacyLiveRow(first, id), "the run Live read (the first host's) stopped")
+		assert.True(t, w.legacyLiveRow(second, id), "the other host's run with its number untouched")
+	})
+	t.Run("the second host's run read", func(t *testing.T) {
+		w := newWorld(t)
+		first, second := w.legacyHost(), w.legacyHost()
+		id := w.existingSession(w.target("Ship it"))
+		w.legacyRun(first, id)
+		// The second host's run is its launch 2: newer, so Live reads it.
+		old := w.legacyRun(second, id)
+		c, err := sessionhost.Dial(ctx, second)
+		require.NoError(t, err)
+		require.NoError(t, stopLaunchOn(ctx, c, sessionhost.Scope(w.dbPath), id, old.Launch))
+		require.NoError(t, c.Forget(ctx, id, "legacy"))
+		_ = c.Close()
+		w.legacyRun(second, id)
+		p := NewPort(w.legacyDeps(first, second), nil)
+		t.Cleanup(func() { _ = p.Close() })
+		live, ok, err := p.Live(ctx, id)
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		require.NoError(t, p.StopLaunch(ctx, id, live.Run))
+		assert.False(t, w.legacyLiveRow(second, id), "the run Live read (the second host's) stopped")
+		assert.True(t, w.legacyLiveRow(first, id), "the first host's run untouched")
+	})
 }
 
 // A closed port stops nothing, in an earlier host either.

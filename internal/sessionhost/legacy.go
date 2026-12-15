@@ -78,6 +78,11 @@ func canonicalSocket(socket string) string {
 }
 
 // ownedBy reports whether fi belongs to uid.
+// ownedOnBothEnds: the path itself and what it leads to are uid's.
+func ownedOnBothEnds(link, target fs.FileInfo, uid int) bool {
+	return ownedBy(link, uid) && ownedBy(target, uid)
+}
+
 func ownedBy(fi fs.FileInfo, uid int) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	return ok && int(st.Uid) == uid
@@ -91,15 +96,18 @@ type LegacyRun struct {
 }
 
 // DialLegacy connects to the legacy host on socket and never starts one.
-// (nil, nil) when no host serves it: no socket file, or nothing listening on
-// it (a stale file a crashed host left). A host that does not answer within
+// (nil, nil) when no host of ours serves it: no socket file, a path that is
+// not ours on both ends (the link and the socket it leads to), a link that
+// does not resolve, or nothing listening on it (a stale file a crashed host
+// left). A host that does not answer within
 // legacyTimeout, refuses the handshake (a v1 host) or drops it is an error
 // naming the socket: it may still own a run.
 func DialLegacy(ctx context.Context, socket string) (*Client, error) {
 	// Ours on both ends: the path (a symlink another user made, maybe to
 	// our own primary socket, is not our host) and what it leads to (the
-	// socket's binder). A path that does not resolve (missing, a dangling
-	// link, a link loop) leads to no socket: no host.
+	// socket's binder). A path that does not resolve (a dangling link, a
+	// link loop) leads to no socket: no host; one that cannot be read
+	// otherwise is an error.
 	link, err := os.Lstat(socket)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -108,8 +116,14 @@ func DialLegacy(ctx context.Context, socket string) (*Client, error) {
 		return nil, legacyError(socket, err)
 	}
 	target, err := os.Stat(socket)
-	if err != nil || !ownedBy(link, legacyUID()) || !ownedBy(target, legacyUID()) {
-		return nil, nil //nolint:nilerr // an unresolvable path is no host
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, legacyError(socket, err) // unreadable: may still be a host
+	}
+	if !ownedOnBothEnds(link, target, legacyUID()) {
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, legacyTimeout)
 	defer cancel()

@@ -299,12 +299,28 @@ func TestLegacyLiveOnAnUnresolvableLinkIsNone(t *testing.T) {
 	}
 }
 
+// A link another user made is not our host even when it leads to our own
+// socket (a /tmp alias of the primary), and our link to another user's
+// socket is not either.
+func TestOwnedOnBothEnds(t *testing.T) {
+	ours, theirs := fakeInfo{uid: 1}, fakeInfo{uid: 2}
+	if !ownedOnBothEnds(ours, ours, 1) {
+		t.Fatal("ours on both ends is ours")
+	}
+	if ownedOnBothEnds(theirs, ours, 1) {
+		t.Fatal("their link to our socket is not ours")
+	}
+	if ownedOnBothEnds(ours, theirs, 1) {
+		t.Fatal("our link to their socket is not ours")
+	}
+}
+
 // Our own link to a live host's socket is followed: its runs are seen.
 func TestLegacyLiveFollowsOurOwnLink(t *testing.T) {
 	path := startServer(t, Options{})
 	launchScoped(t, path, "ws-a", 5, false)
 	t.Cleanup(func() { stopAll(t, path) })
-	link := filepath.Join(t.TempDir(), "l.sock")
+	link := socketPath(t) // short: a socket path has a length limit
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}

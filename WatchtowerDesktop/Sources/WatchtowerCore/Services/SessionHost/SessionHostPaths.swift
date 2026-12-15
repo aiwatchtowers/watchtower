@@ -69,8 +69,9 @@ package enum SessionHostPaths {
     }
 
     /// Whether something of `owner`'s may serve the unix socket at `path`:
-    /// false when no file is there, another user owns it, or nothing
-    /// listens (a crashed host's stale file: the connection is refused);
+    /// false when no file is there, it is not `owner`'s on both ends (the
+    /// path and, through a symlink, the socket), a link does not resolve,
+    /// or nothing listens (a crashed host's stale file: the connection is refused);
     /// true otherwise — a host that answers, or one
     /// that hangs, which the caller asks under its own bound.
     package static func socketListens(_ path: String, owner: uid_t = getuid()) -> Bool {
@@ -80,9 +81,11 @@ package enum SessionHostPaths {
         // signalled): the path (anyone may make one in /tmp, a link to our
         // own primary socket included) and what it leads to (the socket's
         // binder). A path that does not resolve (a dangling link, a link
-        // loop) leads to no socket.
+        // loop) leads to no socket; one that cannot be read otherwise may
+        // still be a host (asked, and fails closed).
         var target = stat()
-        if stat(path, &target) != 0 || info.st_uid != owner || target.st_uid != owner { return false }
+        if stat(path, &target) != 0 { return errno != ENOENT && errno != ELOOP }
+        if info.st_uid != owner || target.st_uid != owner { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }
