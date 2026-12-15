@@ -1105,5 +1105,32 @@ func TestCheckQueryCompose_WatchmanTurnFlags(t *testing.T) {
 	tune := newComposeEnv(t, false)
 	ev := refusedBeforeStart(t, tune, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
 		tune.args(tune.conv, "t1", "--turn-origin", orchestrator.OriginMac)...))
-	assert.Contains(t, ev.Message, "--turn-origin, --turn-grants and --turn-sent-at need --compose orchestrator or watchman_goal")
+	assert.Contains(t, ev.Message, "--turn-origin, --turn-grants and --turn-sent-at need --compose watchman_goal")
+}
+
+// TestComposeOrchestrator_RemovedSaysSo: the project console is gone
+// (#3058). `ai query --compose orchestrator` refuses with its own line on
+// stderr, exits non-zero and writes nothing.
+func TestComposeOrchestrator_RemovedSaysSo(t *testing.T) {
+	e := newComposeEnv(t, false)
+	conv := e.newChat(t, db.OrchestratorContextType, "7")
+	args := e.args(conv, "t1")
+	args[len(args)-1] = db.OrchestratorContextType
+	p := startCLI(t, args...)
+	_, err := p.stdin.Write(query(t, "Hi", ptr("Hi"), ""))
+	require.NoError(t, err)
+	require.NoError(t, p.stdin.Close())
+	for line := range p.lines {
+		var ev chat.Event
+		require.NoError(t, json.Unmarshal([]byte(line), &ev), line)
+		assert.NotEqual(t, chat.EventStarted, ev.Type)
+	}
+	assert.NotZero(t, exitCode(p.wait()), "a non-zero exit")
+	assert.Contains(t, p.stderr.String(),
+		"the project console was removed (#3058); talk to Watchman in a session's goal chat")
+	var messages, turns int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_messages`).Scan(&messages))
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns`).Scan(&turns))
+	assert.Zero(t, messages, "no chat_messages row")
+	assert.Zero(t, turns, "no orchestrator_turns row")
 }

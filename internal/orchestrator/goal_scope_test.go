@@ -79,19 +79,16 @@ func appliedOn(t *testing.T, rc tools.Receipt, err error, what string) {
 func notInTree(id int64) string { return fmt.Sprintf("session #%d is not in this goal's sessions", id) }
 
 // TestGoalScope_MessageSession: the goal chat types only into its tree's
-// sessions; the console's same call on the same session passes.
+// sessions.
 func TestGoalScope_MessageSession(t *testing.T) {
 	fx := newGoalFx(t)
 	fx.refusedOnGoal("message_session", map[string]any{"session_id": fx.out, "text": "hello"}, notInTree(fx.out))
 	rc, err := fx.callGoal(fx.reg, "message_session", map[string]any{"session_id": fx.in, "text": "hello"})
 	appliedOn(t, rc, err, "in the tree")
-	rc, err = fx.call("message_session", map[string]any{"session_id": fx.out, "text": "hello"})
-	appliedOn(t, rc, err, "the console")
-	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, fx.out))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, fx.out))
 	// The goal chat's row names its goal, the tree scope (re-checked when
-	// typed); the console's names none.
+	// typed).
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id = ? AND goal_armed = 0`, fx.in, fx.goal))
-	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id IS NULL`, fx.out))
 }
 
 // TestGoalScope_StopSession: the goal chat stops only its tree's sessions.
@@ -101,9 +98,7 @@ func TestGoalScope_StopSession(t *testing.T) {
 	assert.Empty(t, fx.fake.stops)
 	rc, err := fx.callGoal(fx.reg, "stop_session", map[string]any{"session_id": fx.in})
 	appliedOn(t, rc, err, "in the tree")
-	rc, err = fx.call("stop_session", map[string]any{"session_id": fx.out})
-	appliedOn(t, rc, err, "the console")
-	assert.Equal(t, [][2]int64{{fx.in, 1}, {fx.out, 1}}, fx.fake.stops)
+	assert.Equal(t, [][2]int64{{fx.in, 1}}, fx.fake.stops)
 }
 
 // TestGoalScope_RestartSession: the goal chat restarts only its tree's
@@ -115,9 +110,7 @@ func TestGoalScope_RestartSession(t *testing.T) {
 	assert.Empty(t, fx.fake.startIns)
 	rc, err := fx.callGoal(fx.reg, "restart_session", map[string]any{"session_id": fx.in})
 	appliedOn(t, rc, err, "in the tree")
-	rc, err = fx.call("restart_session", map[string]any{"session_id": fx.out})
-	appliedOn(t, rc, err, "the console")
-	assert.Len(t, fx.fake.startIns, 2)
+	assert.Len(t, fx.fake.startIns, 1)
 }
 
 // TestGoalScope_AnswerAsk: the goal chat answers only an ask of its tree's
@@ -136,16 +129,13 @@ func TestGoalScope_AnswerAsk(t *testing.T) {
 	fx.fake.delivery = askanswer.DeliveryHeld // the line goes through the queue
 	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": inAsk, "answer": answer})
 	appliedOn(t, rc, err, "in the tree")
-	rc, err = fx.call("answer_ask", map[string]any{"ask_id": outAsk, "answer": answer})
-	appliedOn(t, rc, err, "the console")
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id = ? AND goal_armed = 0`, fx.in, fx.goal))
-	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ? AND goal_target_id IS NULL`, fx.out))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, fx.out))
 }
 
 // TestGoalScope_StartProjectSession: the goal chat starts sessions only on a
 // target under its goal, and hands nothing over (that is the project chat's
-// hand-over, TestMCP_NoWatchmanSettingsWrite); the console's start on the
-// other target passes.
+// Watchman button, TestMCP_NoWatchmanSettingsWrite).
 func TestGoalScope_StartProjectSession(t *testing.T) {
 	fx := newGoalFx(t)
 	child := exec(t, fx.d, `INSERT INTO targets (text, period_start, period_end, status, project_id, parent_id)
@@ -159,9 +149,7 @@ func TestGoalScope_StartProjectSession(t *testing.T) {
 		rc, err := fx.callGoal(fx.reg, "start_project_session", map[string]any{"target_id": target})
 		appliedOn(t, rc, err, "under the goal")
 	}
-	rc, err := fx.call("start_project_session", map[string]any{"target_id": fx.other})
-	appliedOn(t, rc, err, "the console")
-	assert.Len(t, fx.fake.starts, 3)
+	assert.Len(t, fx.fake.starts, 2)
 }
 
 // TestGoalScope_RecheckedUnderLock: the tree is read again under the apply
@@ -188,14 +176,13 @@ func TestGoalScope_RecheckedUnderLock(t *testing.T) {
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_messages`))
 }
 
-// TestGoalScope_OrchestratorBindingUnchanged: goalScope passes every session
-// on a binding with no goal (the console's), whatever the tree.
-func TestGoalScope_OrchestratorBindingUnchanged(t *testing.T) {
+// TestGoalScope_TreeOnly: goalScope passes a session of the goal's tree and
+// refuses one outside it.
+func TestGoalScope_TreeOnly(t *testing.T) {
 	fx := newGoalFx(t)
 	tx, err := fx.d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	assert.NoError(t, goalScope(tx, fx.binding(OriginMac, ""), fx.out))
 	b := fx.goalBinding()
 	b.GoalTargetID = fx.goal
 	assert.NoError(t, goalScope(tx, b, fx.in))
@@ -260,27 +247,21 @@ func TestGoalScope_AnswerRecheckedInItsTransaction(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND status = 'open' AND answer = ''`, ask),
 		"the answer is not stored")
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM orchestrator_answers`))
-
-	// The console's answer to the same ask is not the goal's: it stores.
-	fx.fake.probe = nil
-	rc, err = fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}})
-	appliedOn(t, rc, err, "the console")
-	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM orchestrator_answers WHERE ask_id = ?`, ask))
 }
 
-// TestGoalScope_ConsoleOnlyToolRefusedWithAGoal: a write with no goal check
-// (a console-only tool) refuses any binding that carries a goal, at the scope
-// and at the run, should one reach it outside the registry's surface row.
-func TestGoalScope_ConsoleOnlyToolRefusedWithAGoal(t *testing.T) {
+// TestGoalScope_NoGoalBindingRefused: a write tool refuses a binding with
+// no goal at the scope and at the run, should one reach it outside the
+// registry's surface row: the project console that had one went (#3058).
+func TestGoalScope_NoGoalBindingRefused(t *testing.T) {
 	fx := newGoalFx(t)
-	tl := fx.writeTool("set_goal")
-	b := fx.liveGoalBinding()
-	args := json.RawMessage(fmt.Sprintf(`{"target_id":%d,"goal":"ship","criteria":["done"],"reason":"r"}`, fx.goal))
+	tl := fx.writeTool("stop_session")
+	b := tools.Binding{Surface: tools.SurfaceWatchman, WorkbenchID: fx.wb, TurnID: "t1"}
+	args := json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in))
 	var verr *tools.ValidationError
 	require.ErrorAs(t, tl.Scope(context.Background(), fx.d, args, b), &verr)
-	assert.Equal(t, "set_goal is not available on the watchman surface", verr.Msg)
+	assert.Equal(t, "stop_session works only from a goal's Watchman chat", verr.Msg)
 	_, err := tl.Execute(context.Background(), fx.d, tools.Call{ActionID: 1, Args: args, Binding: b})
 	require.ErrorAs(t, err, &verr)
-	assert.Equal(t, "set_goal is not available on the watchman surface", verr.Msg)
-	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
+	assert.Equal(t, "stop_session works only from a goal's Watchman chat", verr.Msg)
+	assert.Empty(t, fx.fake.stops)
 }

@@ -90,7 +90,7 @@ var (
 // queryPurposes are the --purpose values ai query accepts: embedded chats
 // whose turns the usage ledger shows apart from the plain chat.
 var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true,
-	"decision.discuss": true, inboxtune.ChatPurpose: true, orchestrator.ChatPurpose: true}
+	"decision.discuss": true, inboxtune.ChatPurpose: true}
 
 var aiCmd = &cobra.Command{
 	Use:   "ai",
@@ -214,9 +214,9 @@ func init() {
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
 		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
-		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat); exit 2 on any other value")
+		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat); exit 2 on any other value")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnOrigin, "turn-origin", "",
-		"with --compose orchestrator: where the owner typed the turn (mac | phone); any other value reads only")
+		"with --compose watchman_goal: where the owner typed the turn (mac | phone); any other value reads only")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnGrants, "turn-grants", "",
 		"with --turn-origin phone: what this phone may do (a comma list of typing, start_sessions, permissions, or none)")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnSentAt, "turn-sent-at", "",
@@ -366,6 +366,9 @@ func checkQueryNarrowContext(dbPath string) error {
 }
 
 func runAIQuery(cmd *cobra.Command, args []string) error {
+	if aiFlagCompose == db.OrchestratorContextType {
+		return errConsoleRemoved
+	}
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {
 		emitError(enc, fmt.Sprintf("--events must be v1 or v2, got %q", aiFlagEvents))
@@ -405,8 +408,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if ownerTurnCompose(aiFlagCompose) {
-		// The console chat and the goal chat's session tools act without a
-		// card, so only the owner starts their turn: never an agent's shell
+		// The goal chat's session tools act without a card, so only the
+		// owner starts its turn: never an agent's shell
 		// (spec §6.2, Binding; 2026-12-13-watchman-chat-session-control §4).
 		if err := refuseUnderAgent("start an owner's chat turn"); err != nil {
 			return err
@@ -512,8 +515,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
 	if ownerTurnCompose(aiFlagCompose) && aiFlagTools == "chat" {
-		// The console's or goal chat's MCP child checks this turn and reads
-		// its access from the turn's row (checkOrchestratorBinding); only
+		// The goal chat's MCP child checks this turn and reads
+		// its access from the turn's row (checkTurnBinding); only
 		// the turn id rides the environment.
 		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
 			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))

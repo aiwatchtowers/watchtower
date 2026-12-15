@@ -194,22 +194,18 @@ type composedChat struct{ purpose, surface string }
 // composedChats are the hub's side of cmd's composeKinds, by context type. A
 // Watchman turn mounts the surface's three tools (watchmangoal.ChatTools) and
 // nothing else, as the Mac's does; the phone answers their cards through
-// inbox_act. Its turn says it is the phone's, as a console turn does
-// (ownerTurnChat).
+// inbox_act. Its turn says it is the phone's (ownerTurnChat).
 var composedChats = map[string]composedChat{
 	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
 	db.WatchmanGoalContextType: {surface: tools.SurfaceWatchman},
-	// A console turn from the phone always says so (TuneArgv: --turn-origin
-	// phone), so its tools write only what the device's grants allow.
-	db.OrchestratorContextType: {purpose: orchestrator.ChatPurpose, surface: tools.SurfaceOrchestrator},
 }
 
 // ownerTurnChat reports whether a turn of contextType carries the phone's
-// access (--turn-origin phone, its grants and send time): the console's, and
-// the Watchman goal chat's, whose session tools write only what the grants
-// allow (spec 2026-12-13-watchman-chat-session-control §4).
+// access (--turn-origin phone, its grants and send time): the Watchman goal
+// chat's, whose session tools write only what the grants allow (spec
+// 2026-12-13-watchman-chat-session-control §4).
 func ownerTurnChat(contextType string) bool {
-	return contextType == db.OrchestratorContextType || contextType == db.WatchmanGoalContextType
+	return contextType == db.WatchmanGoalContextType
 }
 
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of

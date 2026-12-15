@@ -101,16 +101,17 @@ func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
 }
 
 // The refusal names the chat by the row's surface, not the tool's: the same
-// tool (message_session) fails in the goal chat and in the project console.
+// tool fails in the goal chat and on an old project console row (#3058
+// removed the console; its rows stay).
 func TestRetryAction_NoRetryNamesTheToolsChat(t *testing.T) {
 	for _, c := range []struct{ surface, want string }{
 		{tools.SurfaceWatchman, "ask Watchman to do it again."},
-		{tools.SurfaceOrchestrator, reasonNoRetry},
+		{"orchestrator", reasonNoRetry},
 	} {
 		t.Run(c.surface, func(t *testing.T) {
 			d, _, reg := approvalRig(t, nil)
 			tl := &tools.Tool{Name: "both_chats", Access: tools.AccessWrite, NoRetry: true,
-				Surfaces:    []string{tools.SurfaceWatchman, tools.SurfaceOrchestrator},
+				Surfaces:    []string{tools.SurfaceWatchman, tools.SurfaceInboxTuning},
 				InputSchema: &jsonschema.Schema{Type: "object"},
 				Validate:    func(context.Context, *db.DB, json.RawMessage) error { return nil },
 				Execute:     func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil }}
@@ -134,10 +135,10 @@ func TestRetryAction_NoRetryNamesTheToolsChat(t *testing.T) {
 // the row's surface; today's note stays for every other one.
 func TestRetryNote_BySurface(t *testing.T) {
 	for surface, want := range map[string]string{
-		tools.SurfaceWatchman:     "ask Watchman to do it again.",
-		tools.SurfaceOrchestrator: "ask Tune to propose it again.",
-		"inbox_tuning":            "ask Tune to propose it again.",
-		"":                        "ask Tune to propose it again.",
+		tools.SurfaceWatchman: "ask Watchman to do it again.",
+		"orchestrator":        "ask Tune to propose it again.",
+		"inbox_tuning":        "ask Tune to propose it again.",
+		"":                    "ask Tune to propose it again.",
 	} {
 		if got := noRetryReason(surface); got != want {
 			t.Errorf("surface %q: %q, want %q", surface, got, want)

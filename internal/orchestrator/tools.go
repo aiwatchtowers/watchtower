@@ -121,8 +121,9 @@ func wake(f func()) {
 	}
 }
 
-// WriteTools are the orchestrator chat's write tools. Each runs without a
-// card (execute trust, migration 00225), only on the orchestrator surface,
+// WriteTools are the session write tools the Watchman goal chat mounts
+// (spec 2026-12-13-watchman-chat-session-control §3.1). Each runs without a
+// card (execute trust, migration 00225), only on the watchman surface,
 // never twice (NoRetry), and under the conversation's apply lock.
 func WriteTools(deps ToolDeps) []*tools.Tool {
 	return []*tools.Tool{
@@ -131,16 +132,6 @@ func WriteTools(deps ToolDeps) []*tools.Tool {
 		restartSessionTool(deps),
 		messageSessionTool(deps),
 		answerAskTool(deps),
-		handOverTool(deps),
-		takeBackTool(deps),
-		setGoalTool(deps),
-		moveTargetTool(deps),
-		setInstructionsTool(deps),
-		setBoardColumnsTool(deps),
-		setWatchmanSettingTool(deps),
-		addHardLimitTool(deps),
-		setProjectGoalTool(deps),
-		undoTool(deps),
 	}
 }
 
@@ -194,19 +185,15 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 
 // GoalTools are the Watchman goal chat's own write tools (spec
 // 2026-12-13-watchman-chat-session-control §3.1): the watchman surface only,
-// their phone grants in GoalToolGrants. The session tools it shares with the
-// console are WriteTools (goalWriteTool).
+// their phone grants in GoalToolGrants. Its session tools are WriteTools.
 func GoalTools(deps ToolDeps) []*tools.Tool {
 	return []*tools.Tool{closeSessionTool(deps)}
 }
 
 // goalScope is a session tool's scope on a Watchman goal chat (spec
 // 2026-12-13-watchman-chat-session-control §3.3): the session must be in the
-// goal's session tree. A binding with no goal (the console's) passes.
+// goal's session tree.
 func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
-	if b.GoalTargetID == 0 {
-		return nil
-	}
 	in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, sessionID)
 	if err != nil {
 		return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
@@ -227,40 +214,24 @@ func goalSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int
 	return goalScope(tx, b, sessionID)
 }
 
-// writeTool builds one orchestrator write: decode reads the args strictly
-// (unknown fields refused) and checks them alone; scope checks them against
-// the chat's workbench, when proposed and again before the run (a refusal
-// there writes no row); run is the effect, under the apply lock.
-func writeTool[T any](name, description string, deps ToolDeps, check func(*T) error,
-	scope func(context.Context, *db.DB, T, int64) error,
-	run func(context.Context, *db.DB, ToolDeps, T, tools.Call) (any, error)) *tools.Tool {
-	return goalWriteTool(name, description, deps, check, scope, nil, run)
-}
-
-// goalWriteTool is writeTool for a tool the Watchman goal chat shares with
-// the console (spec 2026-12-13-watchman-chat-session-control §3.1): on both
-// surfaces, and on a goal chat (GoalTargetID != 0) goal checks the args
-// against the goal's tree after the workbench scope, at the proposal and
-// again under the apply lock. A nil goal is the console's alone.
+// goalWriteTool builds one write of the Watchman goal chat (spec
+// 2026-12-13-watchman-chat-session-control §3.1): decode reads the args
+// strictly (unknown fields refused) and checks them alone; scope checks them
+// against the chat's workbench, then goal against the goal's tree, when
+// proposed and again under the apply lock (a refusal there writes no row);
+// run is the effect, under the apply lock. A binding with no goal is
+// refused: the project console that had one was removed (#3058).
 func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T) error,
 	scope func(context.Context, *db.DB, T, int64) error,
 	goal func(context.Context, *db.DB, T, tools.Binding) error,
 	run func(context.Context, *db.DB, ToolDeps, T, tools.Call) (any, error)) *tools.Tool {
-	surfaces := []string{tools.SurfaceOrchestrator}
-	if goal != nil {
-		surfaces = append(surfaces, tools.SurfaceWatchman)
-	}
-	// bound is the whole scope: the workbench, then a goal chat's tree. A
-	// tool the goal chat does not share refuses its binding outright.
+	// bound is the whole scope: the workbench, then the goal chat's tree.
 	bound := func(ctx context.Context, d *db.DB, in T, b tools.Binding) error {
 		if err := scope(ctx, d, in, b.WorkbenchID); err != nil {
 			return err
 		}
 		if b.GoalTargetID == 0 {
-			return nil
-		}
-		if goal == nil {
-			return &tools.ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", name, b.Surface)}
+			return &tools.ValidationError{Msg: fmt.Sprintf("%s works only from a goal's Watchman chat", name)}
 		}
 		return goal(ctx, d, in, b)
 	}
@@ -281,7 +252,7 @@ func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T
 	}
 	return &tools.Tool{
 		Name: name, Description: description, InputSchema: schema,
-		Access: tools.AccessWrite, NoRetry: true, Surfaces: surfaces,
+		Access: tools.AccessWrite, NoRetry: true, Surfaces: []string{tools.SurfaceWatchman},
 		ApplyLock: func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error) {
 			return lockApply(ctx, d, row.ConversationID)
 		},
@@ -330,8 +301,7 @@ func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T
 			//
 			// The window left: the lock is this conversation's alone, so
 			// between this check and the run's own write the owner can still
-			// move the session's target (move_target from the console, the
-			// Desktop's board) or delete the session. Nothing orders those
+			// move the session's target (the Desktop's board) or delete the session. Nothing orders those
 			// writers against this one: the last write wins, and the run acts
 			// on the session it was checked for. A deleted session then
 			// fails the run's own reads (its row is gone); stop_session

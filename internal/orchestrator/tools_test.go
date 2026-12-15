@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -27,16 +28,17 @@ import (
 	"watchtower/internal/watchmangoal"
 )
 
-// toolFx is one project with its orchestrator chat on a file database (the
-// apply lock sits beside the file), the write tools registered over fake
-// session effects.
+// toolFx is one project with a goal (root) and its Watchman chat on a file
+// database (the apply lock sits beside the file), the write tools
+// registered over fake session effects. fx.target makes a target under the
+// goal and fx.session a session on the goal, so both are in its tree.
 type toolFx struct {
-	t        *testing.T
-	d        *db.DB
-	file     string
-	wb, conv int64
-	reg      *tools.Registry
-	fake     *fakeSessions
+	t              *testing.T
+	d              *db.DB
+	file           string
+	wb, conv, root int64
+	reg            *tools.Registry
+	fake           *fakeSessions
 }
 
 // fakeSessions is the session host and the answerer as the tools see them.
@@ -267,7 +269,9 @@ func newToolFx(t *testing.T) *toolFx {
 	t.Cleanup(func() { d.Close() })
 	fx := &toolFx{t: t, d: d, file: file}
 	fx.wb = newWorkbench(t, d)
-	fx.conv = newChat(t, d, fx.wb)
+	fx.root = newTarget(t, d, fx.wb, "feature/root", "in_progress")
+	fx.conv = exec(t, d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, ?, 0, 0)`, db.WatchmanGoalContextType, strconv.FormatInt(fx.root, 10))
 	newOwnerTurn(t, d, fx.conv, "do it", "t1", time.Now())
 	fx.fake = &fakeSessions{d: d, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}, workspace: t.TempDir()}
 	fx.reg = tools.New(d)
@@ -277,14 +281,29 @@ func newToolFx(t *testing.T) *toolFx {
 	return fx
 }
 
+// binding is the root goal's Watchman chat binding on a turn from origin.
 func (fx *toolFx) binding(origin, grants string) tools.Binding {
-	return tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: fx.conv, ContextType: db.OrchestratorContextType,
-		ContextID: strconv.FormatInt(fx.wb, 10), WorkbenchID: fx.wb, TurnID: "t1",
-		TurnGate: ParseAccess(origin, grants).Allows}
+	return tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: fx.conv, ContextType: db.WatchmanGoalContextType,
+		ContextID: strconv.FormatInt(fx.root, 10), WorkbenchID: fx.wb, TurnID: "t1",
+		TurnGate: WatchmanTurnGate(ParseAccess(origin, grants))}
 }
 
-// call proposes tool on the Mac's turn; the seeded execute trust applies it
-// at once.
+// target is a target of the project under the root goal.
+func (fx *toolFx) target(text, status string) int64 {
+	fx.t.Helper()
+	id := newTarget(fx.t, fx.d, fx.wb, text, status)
+	exec(fx.t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, fx.root, id)
+	return id
+}
+
+// session is a session of the project on the root goal.
+func (fx *toolFx) session(title string) int64 {
+	fx.t.Helper()
+	return newSession(fx.t, fx.d, fx.wb, title, fx.root)
+}
+
+// call proposes tool on the Mac's turn in the goal chat; the seeded execute
+// trust (migration 00234) applies it at once.
 func (fx *toolFx) call(tool string, args map[string]any) (tools.Receipt, error) {
 	fx.t.Helper()
 	if _, ok := args["reason"]; !ok {
@@ -327,7 +346,7 @@ func (fx *toolFx) action(id int64) *db.AgentAction {
 // turn; a start's and a restart's result names the started session.
 func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	target := fx.target("feature/billing", "in_progress")
 	s := newSession(t, fx.d, fx.wb, "billing", target)
 	other := newSession(t, fx.d, fx.wb, "web", target)
 	fx.running(s, 3)
@@ -343,34 +362,18 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 		{"restart_session", map[string]any{"session_id": s}},
 		{"message_session", map[string]any{"session_id": s, "text": "run the billing tests"}},
 		{"answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "ship it"}}},
-		{"hand_over", map[string]any{"session_id": s, "goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}},
-		{"take_back", map[string]any{"session_id": s}},
-		{"set_goal", map[string]any{"target_id": target, "goal": "The billing page ships", "criteria": []string{"the invoices render"}}},
-		{"move_target", map[string]any{"target_id": target, "status": "in_review"}},
-		{"set_instructions", map[string]any{"field": "session", "text": "Run the billing tests first."}},
-		{"set_board_columns", map[string]any{"columns": []map[string]any{{"status": "todo", "title": "Backlog"}}}},
-		{"set_watchman_setting", map[string]any{"key": "review_plan", "value": "me"}},
-		{"add_hard_limit", map[string]any{"kind": "command", "pattern": "git push --force"}},
-		{"set_project_goal", map[string]any{"text": "The billing page ships."}},
-		{"undo", map[string]any{}}, // the action before it
 	}
 	require.Len(t, cases, len(WriteTools(ToolDeps{})), "every tool is exercised")
-	fx.ready("off")
-	var last int64
 	for _, c := range cases {
-		if c.tool == "undo" {
-			c.args["action_id"] = last
-		}
 		rc, err := fx.call(c.tool, c.args)
 		require.NoError(t, err, c.tool)
 		require.Equal(t, "applied", rc.Status, "%s: %s", c.tool, rc.Error)
 		row := fx.action(rc.ActionID)
-		assert.Equal(t, "orchestrator", row.Surface, c.tool)
-		assert.Equal(t, db.OrchestratorContextType, row.ContextType, c.tool)
-		assert.Equal(t, strconv.FormatInt(fx.wb, 10), row.ContextID, c.tool)
+		assert.Equal(t, tools.SurfaceWatchman, row.Surface, c.tool)
+		assert.Equal(t, db.WatchmanGoalContextType, row.ContextType, c.tool)
+		assert.Equal(t, strconv.FormatInt(fx.root, 10), row.ContextID, c.tool)
 		assert.Equal(t, fx.conv, row.ConversationID, c.tool)
 		assert.Equal(t, "t1", row.TurnID, c.tool)
-		last = rc.ActionID
 		res := resultOf(t, rc)
 		assert.NotEmpty(t, res.Line, c.tool)
 		if c.tool == "start_project_session" || c.tool == "restart_session" {
@@ -391,7 +394,8 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 func TestOrchestratorStart_CrashBeforeSpawnIsFailed(t *testing.T) {
 	fx := newToolFx(t)
 	fx.fake.startErr = errors.New("the host closed")
-	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page"})
+	target := fx.target("feature/billing", "todo")
+	rc, err := fx.call("start_project_session", map[string]any{"target_id": target, "prompt": "fix the billing page"})
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
 	require.Len(t, fx.fake.starts, 1)
@@ -413,16 +417,22 @@ func TestOrchestratorTools_ApplyLock(t *testing.T) {
 	fx := newToolFx(t)
 	path, err := ApplyLockPath(fx.file, fx.conv)
 	require.NoError(t, err)
+	// The goal chat's scope reads the host (start_project_session counts the
+	// tree's live sessions) at the proposal, before any lock exists; only the
+	// apply's own probe of each kind has to find the lock held.
 	held := map[string]bool{}
 	fx.fake.probe = func(where string) {
 		unlock, ok, err := fsutil.TryLockFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
 		require.NoError(t, err)
 		if ok {
 			unlock()
 		}
-		held[where] = !ok
+		held[where] = held[where] || !ok
 	}
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	target := fx.target("feature/billing", "in_progress")
 	s := newSession(t, fx.d, fx.wb, "billing", target)
 	fx.running(s, 1)
 	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
@@ -471,7 +481,7 @@ func TestOrchestratorTools_ApplyLock(t *testing.T) {
 // whose stop fails starts nothing.
 func TestOrchestratorRestart_StartFailureIsSaid(t *testing.T) {
 	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	target := fx.target("feature/billing", "in_progress")
 	s := newSession(t, fx.d, fx.wb, "billing", target)
 	fx.running(s, 5)
 	fx.fake.startErr = errors.New("no worktree")
@@ -494,7 +504,7 @@ func TestOrchestratorRestart_StartFailureIsSaid(t *testing.T) {
 // that is not running starts the new one and reports no stop.
 func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	target := fx.target("feature/billing", "in_progress")
 	s := newSession(t, fx.d, fx.wb, "billing", target)
 	rc, err := fx.call("restart_session", map[string]any{"session_id": s})
 	require.NoError(t, err)
@@ -512,7 +522,7 @@ func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 // fixed phrase; the error's path never reaches the phone's line.
 func TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText(t *testing.T) {
 	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	target := fx.target("feature/billing", "in_progress")
 	s := newSession(t, fx.d, fx.wb, "billing", target)
 	fx.running(s, 2)
 	bad := filepath.Join(t.TempDir(), "My Project")
@@ -571,7 +581,7 @@ func TestOrchestratorRestart_InTheAgentsWorktree(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newToolFx(t)
 			exec(t, fx.d, `UPDATE projects SET folder_path = ? WHERE id = ?`, home, fx.wb)
-			target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+			target := fx.target("feature/billing", "in_progress")
 			s := newSession(t, fx.d, fx.wb, "billing", target)
 			// The stopped session started before either worktree was made.
 			exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ?, created_at = ? WHERE id = ?`,
@@ -634,7 +644,7 @@ func gitRun(t *testing.T, dir string, args ...string) {
 // session restarted since keeps running and the action says so.
 func TestOrchestratorStop_OtherLaunchIsKept(t *testing.T) {
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	fx.running(s, 7)
 	fx.fake.launch[s] = 8 // relaunched between the read and the stop
 	rc, err := fx.call("stop_session", map[string]any{"session_id": s})
@@ -642,10 +652,6 @@ func TestOrchestratorStop_OtherLaunchIsKept(t *testing.T) {
 	require.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("#%d was restarted meanwhile; not stopped", s))
 	assert.Empty(t, fx.fake.stops)
-
-	_, err = fx.call("restart_session", map[string]any{"session_id": s})
-	require.ErrorContains(t, err, "no target to restart on")
-	assert.Empty(t, fx.fake.startIns)
 }
 
 // TestOrchestratorTools_NotFoundAcrossProjects: another project's session,
@@ -664,9 +670,6 @@ func TestOrchestratorTools_NotFoundAcrossProjects(t *testing.T) {
 		"restart_session":       {"session_id": s},
 		"message_session":       {"session_id": s, "text": "hi"},
 		"answer_ask":            {"ask_id": ask, "answer": map[string]any{"note": "yes"}},
-		"hand_over":             {"session_id": s, "goal": "g", "criteria": []string{"c"}},
-		"take_back":             {"session_id": s},
-		"set_goal":              {"target_id": target, "goal": "g", "criteria": []string{"c"}},
 	} {
 		_, err := fx.call(tool, args)
 		var verr *tools.ValidationError
@@ -681,7 +684,7 @@ func TestOrchestratorTools_NotFoundAcrossProjects(t *testing.T) {
 // gets no message: "#N is not running", no queued row.
 func TestOrchestratorMessage_StoppedSessionRefused(t *testing.T) {
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	rc, err := fx.call("message_session", map[string]any{"session_id": s, "text": "run the billing tests"})
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
@@ -703,7 +706,7 @@ func TestOrchestratorMessage_StoppedSessionRefused(t *testing.T) {
 // reason; nothing is stored, typed or queued.
 func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	fx.running(s, 1)
 	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
 	texts := map[string]string{
@@ -735,7 +738,7 @@ func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 // queues nothing.
 func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	fx.running(s, 1)
 	held := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
 	typed := newAsk(t, fx.d, fx.wb, s, "And?", "pick")
@@ -762,7 +765,7 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	// A stall restart carried the ask to its replacement after the tool read
 	// it: the held line goes to the session the row names at the write.
 	moved := newAsk(t, fx.d, fx.wb, s, "Then?", "pick")
-	next := newSession(t, fx.d, fx.wb, "billing-2", 0)
+	next := fx.session("billing-2")
 	fx.running(next, 1)
 	fx.fake.delivery = askanswer.DeliveryHeld
 	fx.fake.probe = func(where string) {
@@ -783,7 +786,7 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 // the phone's line.
 func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	fx.running(s, 1)
 	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
 	exec(t, fx.d, `CREATE TRIGGER queue_fails BEFORE INSERT ON session_messages
@@ -805,7 +808,7 @@ func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
 // proposal and the run loses nothing either (the Answerer's CAS).
 func TestOrchestratorAnswer_OwnerWasFirst(t *testing.T) {
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
 	exec(t, fx.d, `UPDATE owner_asks SET status = 'answered', answer = '{"note":"mine"}' WHERE id = ?`, ask)
 	_, err := fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "theirs"}})
@@ -879,7 +882,7 @@ func TestOrchestratorTools_PhoneGrantPerTool(t *testing.T) {
 
 	// Through the registry: the refusal is the turn gate's, no row.
 	fx := newToolFx(t)
-	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	s := fx.session("billing")
 	fx.running(s, 1)
 	_, err := fx.reg.Propose(context.Background(), "stop_session", json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, s)),
 		fx.binding(OriginPhone, GrantPermissions))

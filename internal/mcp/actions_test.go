@@ -122,7 +122,7 @@ func TestChatMode_NarrowSurfaceMountsOnlyItsRow(t *testing.T) {
 	// 2026-12-13-watchman-chat-session-control §3.1): of the shared tools it
 	// mounts get_agent_session alone; get_action is not in its row.
 	database := seedDB(t)
-	got := toolNames(t, newChatSession(t, database, consoleRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
+	got := toolNames(t, newChatSession(t, database, goalChatRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
 	if want := map[string]bool{"get_agent_session": true}; !maps.Equal(got, want) {
 		t.Fatalf("the Watchman surface mounts %v of the shared tools, want %v", got, want)
 	}

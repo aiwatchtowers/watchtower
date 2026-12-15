@@ -104,12 +104,12 @@ func TestOrchestratorTurnWithFiles_KeysAndLinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found, "a refused Retry records no key")
 
-	console := newConsole(t, d)
-	_, err = s.BeginOrchestratorTurnWithFiles(ctx, console, &text, "k3", "", access, 0, []int64{more})
+	other := newEmbeddedConversation(t, d)
+	_, err = s.BeginOrchestratorTurnWithFiles(ctx, other, &text, "k3", "", access, 0, []int64{more})
 	require.ErrorIs(t, err, ErrNotAttachable)
 	assert.Equal(t, [][]any{{0.0, 0.0}}, rowsOf(t, d, fmt.Sprintf(
 		`SELECT (SELECT COUNT(*) FROM chat_messages WHERE conversation_id = %d), (SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = %d)`,
-		console, console)))
+		other, other)))
 }
 
 // TestEmbeddedTurn_SweepsStalePendingFiles: a Watchman turn deletes the

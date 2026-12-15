@@ -145,7 +145,7 @@ func TestHandOver_CreatesTargetForLooseSession(t *testing.T) {
 func TestHandOver_Origins(t *testing.T) {
 	for origin, want := range map[string][2]string{
 		"owner_ui": {"desktop", "owner_ui"}, "owner_phone": {"phone", "owner_phone"},
-		"orchestrator": {"orchestrator", "orchestrator"}, "cli": {"cli", "owner_ui"},
+		"cli": {"cli", "owner_ui"},
 	} {
 		d, wb := board(t)
 		target := newTarget(t, d, wb, 0)
@@ -843,23 +843,23 @@ func TestHandOver_CoverageLostWhilePreparingAsksForReviews(t *testing.T) {
 func TestTakeBackIf_OnlyTheArmingItNames(t *testing.T) {
 	d, wb := board(t)
 	session := newSession(t, d, wb, "claude", 0)
-	arm(t, d, session, "orchestrator")
+	arm(t, d, session, "desktop")
 	deps, syncs := fakeDeps(d)
 	ctx := context.Background()
 
 	before := written(t, d)
-	_, err := TakeBackIf(ctx, deps, session, testNow.Add(time.Second), "orchestrator")
+	_, err := TakeBackIf(ctx, deps, session, testNow.Add(time.Second), "owner_ui")
 	require.ErrorIs(t, err, ErrStale)
 	assert.Equal(t, before, written(t, d))
 	assert.Zero(t, *syncs)
 
-	res, err := TakeBackIf(ctx, deps, session, testNow, "orchestrator")
+	res, err := TakeBackIf(ctx, deps, session, testNow, "owner_ui")
 	require.NoError(t, err)
 	assert.True(t, res.Undoable)
 	assert.Equal(t, 1, *syncs)
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_arming`))
 
-	_, err = TakeBackIf(ctx, deps, session, testNow, "orchestrator")
+	_, err = TakeBackIf(ctx, deps, session, testNow, "owner_ui")
 	require.ErrorIs(t, err, ErrNotArmed)
 }
 
@@ -873,7 +873,7 @@ func TestTakeBack_ClockFromDeps(t *testing.T) {
 	now := testNow.Add(time.Hour)
 	deps.Now = func() time.Time { return now }
 	ctx := context.Background()
-	res, err := TakeBack(ctx, deps, session, "orchestrator")
+	res, err := TakeBack(ctx, deps, session, "owner_ui")
 	require.NoError(t, err)
 	assert.True(t, res.TakenAt.Equal(now))
 	now = now.Add(db.WatchmanTakebackKeep + time.Second)

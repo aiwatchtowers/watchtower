@@ -57,83 +57,53 @@ var composeKinds = map[string]composeKind{
 		NotThisKind: inboxtune.ErrNotATuneChat, Compose: inboxtune.Compose},
 	db.WatchmanGoalContextType: {Surface: watchmangoal.ChatSurface, ContextID: watchmanChatTarget,
 		NotThisKind: watchmangoal.ErrNotAGoalChat, Compose: composeWatchmanGoal},
-	db.OrchestratorContextType: {Surface: tools.SurfaceOrchestrator, ContextID: orchestratorContextID,
-		NotThisKind: orchestrator.ErrNotOrchestratorChat, Compose: composeOrchestrator},
 }
 
-func orchestratorContextID(ctx context.Context, d *db.DB, conv int64) (string, error) {
-	return orchestrator.ContextID(ctx, d, conv)
-}
+// errConsoleRemoved answers `--compose orchestrator`: the project console
+// chat and its turn path are gone (#3058), and a turn written into it would
+// run with no tools and no brief.
+var errConsoleRemoved = errors.New("the project console was removed (#3058); talk to Watchman in a session's goal chat")
 
-// The origin of a console or Watchman goal turn (--turn-origin,
+// The origin of a Watchman goal turn (--turn-origin,
 // --turn-grants, --turn-sent-at): what its tools may write
 // (orchestrator.ParseAccess).
 var aiFlagTurnOrigin, aiFlagTurnGrants, aiFlagTurnSentAt string
 
 // ownerTurnCompose reports whether a --compose kind's turns are keyed with
-// the owner's access (orchestrator_turns): the console's, whose every write
-// passes its gate, and a Watchman goal chat's, whose session tools do (spec
+// the owner's access (orchestrator_turns): a Watchman goal chat's, whose
+// session tools pass its gate (spec
 // 2026-12-13-watchman-chat-session-control §4). Its turn takes the --turn-*
 // flags, records its key and gives its MCP child the turn in
 // orchestrator.TurnEnv.
 func ownerTurnCompose(kind string) bool {
-	return kind == db.OrchestratorContextType || kind == db.WatchmanGoalContextType
+	return kind == db.WatchmanGoalContextType
 }
 
 // turnFlagsRefused is the refusal of --turn-* outside ownerTurnCompose.
 func turnFlagsRefused() error {
-	return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s or %s",
-		db.OrchestratorContextType, db.WatchmanGoalContextType)
+	return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.WatchmanGoalContextType)
 }
 
 // orchestratorTurnAccess is the access `ai query --persist --compose
-// orchestrator` stores with its turn's key, where its MCP child reads it.
+// watchman_goal` stores with its turn's key, where its MCP child reads it.
 func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 	return db.OrchestratorTurnAccess{Origin: aiFlagTurnOrigin, Grants: aiFlagTurnGrants, SentAt: aiFlagTurnSentAt}
 }
 
-// composeLive is the session host's view a console turn's brief reads
-// (hostRuns on the run's config); runAIQuery sets it. nil: the brief says
+// composeLive is the session host's view a goal chat turn's prompt reads
+// (hostRuns on the run's config); runAIQuery sets it. nil: the prompt says
 // the session states are unknown.
-var composeLive orchestrator.Live
+var composeLive func(context.Context) (map[int64]bool, error)
 
-// orchestratorTurnClock is the one clock reading a console turn's age is
-// judged on: composeOrchestrator takes it (full precision, as the turn row
-// stores it), the turn's row records it as created_at (beginQueryPersist),
-// and the MCP child judges the stored access at that time. The prompt's
-// stale note and the write gate therefore never disagree. Zero until a
-// console turn is composed.
+// orchestratorTurnClock is the one clock reading a goal chat turn's age is
+// judged on: the turn's row records it as created_at (beginQueryPersist),
+// and the MCP child judges the stored access at that time. Zero until a
+// goal chat turn is composed.
 var orchestratorTurnClock time.Time
 
 // orchestratorTurnNow is the clock orchestratorTurnClock is read from (a
 // test sets it to stand for a compose that took minutes).
 var orchestratorTurnNow = time.Now
-
-// composeOrchestrator composes a console turn. The access judged is the one
-// the turn's row will hold — the flags for a new turn, the retried turn's
-// stored access for a Retry (copyRetriedTurnTx) — and a phone turn sent over
-// ten minutes before orchestratorTurnClock reads only: its prompt says so
-// with the send time (orchestrator.StaleNote), so the reply asks the owner
-// to say it again.
-func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
-	_ func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
-	if err != nil {
-		return system, prompt, err
-	}
-	access := orchestratorTurnAccess()
-	if !ownerRow {
-		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, aiFlagExpectReply); err != nil {
-			return "", "", err
-		}
-	}
-	orchestratorTurnClock = orchestratorTurnNow()
-	if access.Origin == orchestrator.OriginPhone &&
-		orchestrator.TurnOrigin(access.Origin, access.SentAt, orchestratorTurnClock) == orchestrator.OriginStale {
-		prompt += "\n\n" + orchestrator.StaleNote(access.SentAt)
-	}
-	return system, prompt, nil
-}
 
 // composeWatchmanGoal composes a goal chat turn. Its key records
 // orchestratorTurnClock, the time its MCP child judges a phone turn's age
@@ -252,7 +222,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 		return nil, fmt.Errorf("--compose: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
-	// The orchestrator's settle below closes approvals
+	// The goal chat's settle below closes approvals
 	// (db.SettleAgentActionsTx): the hook fires for them after its commit.
 	installApprovalHook(cfg, database)
 	kind := composeKinds[aiFlagCompose]

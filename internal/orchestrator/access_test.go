@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -12,22 +13,23 @@ import (
 	"watchtower/internal/tools"
 )
 
-// writeNames are the surface's write tools: its narrow row less the reads of
-// spec §6.2.
+// writeNames are WriteTools' names: the session tools of the goal chat that
+// ToolGrants gates (the project console's went with it, #3058).
 func writeNames(t *testing.T) []string {
 	t.Helper()
-	reads := []string{"list_sessions", "get_agent_session", "list_targets", "get_target", "workbench_board",
-		"list_asks", "get_ask", "search_knowledge", "get_action"}
-	row := tools.NarrowSurfaceTools(tools.SurfaceOrchestrator)
-	require.NotEmpty(t, row)
-	return slices.DeleteFunc(row, func(n string) bool { return slices.Contains(reads, n) })
+	var names []string
+	for _, tl := range WriteTools(ToolDeps{}) {
+		names = append(names, tl.Name)
+	}
+	require.NotEmpty(t, names)
+	return names
 }
 
-// TestOrchestratorTools_EveryWriteToolHasAGrant: every write name of the
-// surface has a row in ToolGrants, and the table names nothing else.
+// TestOrchestratorTools_EveryWriteToolHasAGrant: every write tool has a row
+// in ToolGrants, and the table names nothing else.
 func TestOrchestratorTools_EveryWriteToolHasAGrant(t *testing.T) {
 	writes := writeNames(t)
-	assert.Len(t, writes, 15)
+	assert.Len(t, writes, 5)
 	for _, name := range writes {
 		_, ok := ToolGrants[name]
 		assert.True(t, ok, name)
@@ -44,7 +46,7 @@ func TestOrchestratorTools_UnknownOriginIsReadOnly(t *testing.T) {
 			assert.Error(t, a.Allows(name, json.RawMessage(`{}`)), "%q %s", origin, name)
 		}
 	}
-	assert.ErrorContains(t, ParseAccess("stale", "").Allows("undo", nil), "say it again")
+	assert.ErrorContains(t, ParseAccess("stale", "").Allows("stop_session", nil), "say it again")
 }
 
 func TestOrchestratorTools_UnreadableGrantsMeanReadOnly(t *testing.T) {
@@ -68,8 +70,8 @@ func TestOrchestratorAccess_MacAndPhoneGrants(t *testing.T) {
 	assert.NoError(t, typing.Allows("message_session", nil))
 	assert.NoError(t, typing.Allows("stop_session", nil))
 	assert.ErrorIs(t, typing.Allows("start_project_session", nil), ErrPhoneNotAllowed)
-	assert.ErrorIs(t, typing.Allows("undo", nil), ErrPhoneNotAllowed)
-	assert.EqualError(t, typing.Allows("undo", nil), "This phone is not allowed to do that")
+	assert.ErrorIs(t, typing.Allows("answer_ask", nil), ErrPhoneNotAllowed)
+	assert.EqualError(t, typing.Allows("answer_ask", nil), "This phone is not allowed to do that")
 
 	start := ParseAccess("phone", "typing, start_sessions")
 	assert.NoError(t, start.Allows("start_project_session", json.RawMessage(`{"target_id":3}`)))
@@ -107,13 +109,13 @@ func TestOrchestratorTurnOrigin_StalePhone(t *testing.T) {
 	}
 }
 
-// TestOrchestratorTools_SeedEqualsWriteTools: the 00225 seed's execute rows,
-// the surface's write names and the registered write tools are one list, so
-// no write tool runs on a missing trust row and no seed row names a tool
-// that is gone.
+// TestOrchestratorTools_SeedEqualsWriteTools: the goal chat's execute seed
+// (00234) is WriteTools plus GoalToolGrants' tools, so no write tool of the
+// goal chat runs on a missing trust row and no seed row names a tool that is
+// gone.
 func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
 	fx := newToolFx(t)
-	rows, err := fx.d.Query(`SELECT tool FROM tool_trust WHERE surface = ? AND trust = 'execute'`, tools.SurfaceOrchestrator)
+	rows, err := fx.d.Query(`SELECT tool FROM tool_trust WHERE surface = ? AND trust = 'execute'`, tools.SurfaceWatchman)
 	require.NoError(t, err)
 	defer rows.Close()
 	var seeded []string
@@ -123,14 +125,10 @@ func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
 		seeded = append(seeded, name)
 	}
 	require.NoError(t, rows.Err())
-	var registered []string
-	for _, tl := range WriteTools(ToolDeps{}) {
-		registered = append(registered, tl.Name)
-	}
+	want := append(writeNames(t), slices.Collect(maps.Keys(GoalToolGrants))...)
 	slices.Sort(seeded)
-	slices.Sort(registered)
-	assert.Equal(t, registered, seeded)
-	assert.Equal(t, registered, slices.Sorted(slices.Values(writeNames(t))))
+	slices.Sort(want)
+	assert.Equal(t, want, seeded)
 }
 
 // TestOrchestratorStaleNote_NamesTheSendTime: the note asks for the reply

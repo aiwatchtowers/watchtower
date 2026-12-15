@@ -89,50 +89,6 @@ func TestOrchestratorSettle_SettledOnlyWhenTurnGone(t *testing.T) {
 	assert.Equal(t, "failed", fx.action(id).Status)
 }
 
-// TestOrchestratorSettle_RunningConfirmIsNotSettled: a Confirm applying with
-// no turn holds the apply lock, so the sweep leaves its row, and the row
-// ends applied.
-func TestOrchestratorSettle_RunningConfirmIsNotSettled(t *testing.T) {
-	fx := newToolFx(t)
-	fx.setSetting("auto_merge", "off")
-	rc, err := fx.call("set_watchman_setting", map[string]any{"key": "auto_merge", "value": "umbrella"})
-	require.NoError(t, err)
-	require.Equal(t, "pending", rc.Status)
-	ok, err := fx.reg.Approve(context.Background(), rc.ActionID, nil)
-	require.NoError(t, err)
-	require.True(t, ok)
-
-	inside, release := make(chan struct{}), make(chan struct{})
-	faultAt = func(step string) error {
-		if step == "undo.insert" {
-			close(inside)
-			<-release
-		}
-		return nil
-	}
-	t.Cleanup(func() { faultAt = nil })
-	done := make(chan error, 1)
-	go func() {
-		_, err := fx.reg.Apply(context.Background(), rc.ActionID)
-		done <- err
-	}()
-	<-inside
-	// The daemon's sweep is another process: its own handle.
-	sweeper, err := db.Open(fx.file)
-	require.NoError(t, err)
-	defer sweeper.Close()
-	var status string
-	require.NoError(t, sweeper.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, rc.ActionID).Scan(&status))
-	assert.Equal(t, "executing", status)
-	n, err := SettleInterrupted(context.Background(), sweeper, filepath.Dir(fx.file))
-	require.NoError(t, err)
-	assert.Zero(t, n)
-	close(release)
-	require.NoError(t, <-done)
-	assert.Equal(t, "applied", fx.action(rc.ActionID).Status)
-	assert.Equal(t, "umbrella", fx.setting("auto_merge"))
-}
-
 // TestOrchestratorSettle_InterruptedStartShowsSessions: an interrupted start
 // names the sessions of its target started since it was asked.
 func TestOrchestratorSettle_InterruptedStartShowsSessions(t *testing.T) {

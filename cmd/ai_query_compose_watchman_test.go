@@ -13,7 +13,10 @@ import (
 
 	"watchtower/internal/agentlog"
 	"watchtower/internal/chat"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -231,4 +234,53 @@ func TestQueryCompose_WatchmanToolTurn(t *testing.T) {
 		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+}
+
+// TestWatchmanGoalTools_NotOnOtherServers: a terminal session's server
+// (workbench mode), the main chat's server and the automation surfaces mount
+// none of the goal chat's write tools, so only a goal chat's own turn hands
+// a session over or stops one by them (moved from the console's WATCHMAN-04
+// case, #3058).
+func TestWatchmanGoalTools_NotOnOtherServers(t *testing.T) {
+	clearAgentMarkers(t)
+	writes := make([]string, 0, len(orchestrator.WriteTools(orchestrator.ToolDeps{})))
+	for _, tool := range orchestrator.WriteTools(orchestrator.ToolDeps{}) {
+		writes = append(writes, tool.Name)
+	}
+	check := func(t *testing.T, names map[string]bool) {
+		t.Helper()
+		require.NotEmpty(t, names)
+		for _, name := range writes {
+			assert.False(t, names[name], "%s is mounted", name)
+		}
+	}
+	t.Run("session", func(t *testing.T) {
+		resetMCPFlags(t)
+		database := openMCPTestDB(t)
+		folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+		require.NoError(t, err)
+		mcpFlagWorkbench, err = database.CreateWorkbench("acme-web", folder)
+		require.NoError(t, err)
+		opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "", nil)
+		require.NoError(t, err)
+		names, _ := localToolNames(t, database, opts)
+		check(t, names)
+	})
+	t.Run("main chat", func(t *testing.T) {
+		resetMCPFlags(t)
+		resetMCPChatBindingFlags(t)
+		database := openMCPTestDB(t)
+		mcpFlagChat, mcpFlagSurface = true, "main"
+		opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+		require.NoError(t, err)
+		names, _ := localToolNames(t, database, opts)
+		check(t, names)
+	})
+	t.Run("automations", func(t *testing.T) {
+		database := openMCPTestDB(t)
+		reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+		for _, surface := range []string{tools.AutomationSurface, "automation_editor"} {
+			check(t, surfaceToolNames(reg, surface))
+		}
+	})
 }

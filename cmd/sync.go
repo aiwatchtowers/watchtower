@@ -60,7 +60,6 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
-	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionmsg/delivery"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/skills"
@@ -1077,9 +1076,6 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
-	// The Watchman tab's Now paragraph (#2731): the same port tells which
-	// sessions run. The refresher goes to the tower's Refresh (Task 8).
-	orchestratorNow := d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -1215,8 +1211,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              act,
 		// The registry inbox.act decides with: it has the orchestrator's
-		// write tools (buildToolRegistry).
-		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh},
+		// write tools (buildToolRegistry). No Now refresher: the Now
+		// paragraph went with the project console (#3058).
+		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry},
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
@@ -2572,14 +2569,5 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		Openers:      map[string]media.Opener{"chat": local, "target": local, "gmail": gmailMediaOpener(cfg, database), "imap": imapMediaOpener(cfg, database, logger)},
 		WorkspaceDir: wd,
 		Logger:       logger,
-	}
-}
-
-// orchestratorLive reads which sessions run off the session host's list,
-// the way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not running
-// means none runs; any other failure leaves the states unknown in the brief.
-func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
-	return func(ctx context.Context) (map[int64]bool, error) {
-		return sessioncleanup.LiveRows(port.Runs(ctx))
 	}
 }
