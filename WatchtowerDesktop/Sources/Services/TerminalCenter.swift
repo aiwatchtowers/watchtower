@@ -295,12 +295,14 @@ final class TerminalCenter {
     /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
     @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
     /// Start fresh's row hooks per row (#2965), taken by the row's next
-    /// hosted launch: refused because another run holds the row, that launch
-    /// stops the run, `reclaim`s the conversation and goes once more, and a
-    /// second refusal runs the `undo` (`HostedTerminalSession.FreshStart`).
+    /// hosted launch: refused because another run older than Start fresh
+    /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
+    /// the conversation and goes once more, and a second refusal runs the
+    /// `undo` (`HostedTerminalSession.FreshStart`).
     /// The caller drops an entry no launch took.
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
     struct FreshStartHooks {
+        let stillOwns: @MainActor () async -> Bool
         let reclaim: @MainActor () async -> Bool
         let undo: @MainActor () async -> Void
     }
@@ -929,9 +931,9 @@ final class TerminalCenter {
         wire(process, session: session, startedAt: now())
         if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
             let id = session.id
-            hosted.freshStart = .init(stopLive: { [weak self] in
+            hosted.freshStart = .init(stillOwns: hooks.stillOwns, stopLive: { [weak self] run in
                 guard let self else { return Self.stopCancelledReason }
-                return await stopLiveHostRuns(of: id)
+                return await stopLiveHostRuns(of: id, only: run)
             }, reclaim: hooks.reclaim, undo: hooks.undo)
         }
         let runMarked = !droppedRunMarkers.contains(session.id)

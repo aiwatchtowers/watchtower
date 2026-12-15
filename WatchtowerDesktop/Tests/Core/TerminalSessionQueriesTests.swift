@@ -413,6 +413,22 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// Round 5 (#2965): a focus-only open's touch marks the row active but
+    /// keeps its launch generation; a launch's touch bumps it.
+    func testAFocusTouchKeepsTheLaunchGeneration() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let row = try TerminalSessionQueries.create(db, codex(nil))
+            let launched = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
+            try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?",
+                           arguments: [row.id])
+            XCTAssertEqual(try TerminalSessionQueries.touch(db, id: row.id, launch: false), launched)
+            XCTAssertNotEqual(try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?",
+                                                  arguments: [row.id]), "2000-01-01T00:00:00Z")
+            XCTAssertEqual(try TerminalSessionQueries.touch(db, id: row.id), launched + 1)
+        }
+    }
+
     /// codex r2-3 (#2965): two Start fresh attempts on one Codex row in the
     /// same second — the older one's undo is refused, the newer one's
     /// restores. `last_active_at` alone could not tell them apart.

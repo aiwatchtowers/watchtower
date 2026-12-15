@@ -892,16 +892,19 @@ final class HostedTerminalSessionTests: XCTestCase {
     /// A Start fresh session; `calls` counts its hooks. `holdStop` holds
     /// the winner's stop until `calls.stopGate` resumes; `reclaimed` is the
     /// row's answer to the retry's reclaim; `stopFailure` is the stop's
-    /// answer (nil: the winner stopped).
+    /// answer (nil: the winner stopped); `owns` is the row's answer to
+    /// `stillOwns` (false: launched since Start fresh).
     private func freshSession(
-        holdStop: Bool = false, reclaimed: Bool = true, stopFailure: String? = nil
+        holdStop: Bool = false, reclaimed: Bool = true, stopFailure: String? = nil, owns: Bool = true
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
         let calls = FreshCalls()
         let session = HostedTerminalSession(client: await connectedClient())
         clock.drive(session)
         session.freshStart = .init(
-            stopLive: {
+            stillOwns: { owns },
+            stopLive: { run in
                 calls.stops += 1
+                calls.stoppedRuns.append(run)
                 if holdStop { await withCheckedContinuation { calls.stopGate = $0 } }
                 calls.stopCancelled = Task.isCancelled
                 calls.stopDone = true
@@ -937,6 +940,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         await waitBounded { transports.count == 3 }
         await session.connecting?.value
         XCTAssertEqual(calls.stops, 1)
+        XCTAssertEqual(calls.stoppedRuns, ["wake-run"], "only the run the refusal named is stopped")
         XCTAssertEqual(calls.transportsAtReclaim, [2], "the row is taken back once, before the retry launches")
         let retry = try XCTUnwrap(transports.last)
         XCTAssertEqual(retry.sent.map(\.type), [.hello, .launch], "launched again, never attached")
@@ -947,6 +951,25 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(calls.undos, 0)
         XCTAssertFalse(try paneText(session).contains("[Watchtower]"))
         session.detachFromHost()
+    }
+
+    /// #2965 round 5: the row was launched since Start fresh (a Go wake's
+    /// reopen bumped the generation), so the run the host refused for is
+    /// newer than Start fresh. It is never stopped: nothing is reclaimed or
+    /// relaunched, nothing is undone, and the run ends with the line.
+    func testAStartFreshRefusedByANewerRunNeverStopsIt() async throws {
+        let (session, first, calls) = try await freshSession(owns: false)
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty }
+        XCTAssertEqual(calls.stops, 0, "the newer run is not stopped")
+        XCTAssertTrue(calls.transportsAtReclaim.isEmpty, "the row is not taken back")
+        XCTAssertEqual(transports.count, 2, "no relaunch, no attach")
+        XCTAssertEqual(calls.undos, 0)
+        XCTAssertEqual(exits, [nil])
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
     }
 
     /// Refused again after the stop: one line in the pane, the replaced
@@ -1274,6 +1297,8 @@ final class HostedTerminalSessionTests: XCTestCase {
 @MainActor
 private final class FreshCalls {
     var stops = 0
+    /// The run each stop was asked to stop (the refusal's named winner).
+    var stoppedRuns: [String] = []
     var undos = 0
     /// The transport count at each reclaim (the retry opens the next one).
     var transportsAtReclaim: [Int] = []

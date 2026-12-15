@@ -379,13 +379,17 @@ package enum TerminalSessionQueries {
     /// row runs it in the transaction that reads the id it launches (the
     /// Desktop's open and Start fresh; Go's reopen bumps it the same way),
     /// so Start fresh's undo (`restoreConversation`) sees any launch since.
+    /// `launch: false` is an open that only focuses a pane the Desktop
+    /// already holds live: `last_active_at` alone, the generation kept, so a
+    /// pending Start fresh retry still owns the row.
     /// Best-effort, unchecked: a session deleted meanwhile is not active,
     /// which is what it asks for (nil then).
     @discardableResult
-    package static func touch(_ db: Database, id: Int64) throws -> Int64? {
-        try Int64.fetchOne(
+    package static func touch(_ db: Database, id: Int64, launch: Bool = true) throws -> Int64? {
+        let bump = launch ? ", launch_gen = launch_gen + 1" : ""
+        return try Int64.fetchOne(
             db,
-            sql: "UPDATE terminal_sessions SET last_active_at = \(now), launch_gen = launch_gen + 1 WHERE id = ? RETURNING launch_gen",
+            sql: "UPDATE terminal_sessions SET last_active_at = \(now)\(bump) WHERE id = ? RETURNING launch_gen",
             arguments: [id]
         )
     }

@@ -253,9 +253,9 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		}
 	}
 	if errors.Is(err, sessionstart.ErrWakeReplaced) {
-		// Start fresh replaced the conversation the admission judged: no
-		// launch, no charge; the message stays queued and a later tick
-		// reads the rule for the new conversation.
+		// Start fresh replaced the conversation the admission judged, or the
+		// row was marked deleting or deleted since: no launch, no charge;
+		// the message stays queued and a later tick reads the rule again.
 		if derr := agentbus.DropWake(context.WithoutCancel(ctx), d.DB, wake); derr != nil {
 			d.logf("%v", derr)
 		}

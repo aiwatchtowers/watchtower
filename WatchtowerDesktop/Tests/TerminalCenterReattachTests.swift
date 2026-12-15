@@ -1086,6 +1086,79 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(stored, fresh, "the newer launch keeps the row (desktop: \(desktop))")
     }
 
+    /// Round 5 (#2965): an open of a row whose pane this Desktop holds live
+    /// — Start fresh's retry waiting on the winner's stop — only focuses it:
+    /// `last_active_at` moves, the generation does not, so the retry still
+    /// owns the row, its reclaim succeeds (the retry launches) with the
+    /// generation it hands the undo, and the undo still restores.
+    func testAFocusOnlyOpenKeepsTheRetrysGeneration() async throws {
+        let row = try await sessionRow()
+        center.start(row, fresh: false) // the pane, live while the retry waits
+        XCTAssertEqual(center.states[row.id], .running)
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        let started = try await launchGen(of: row.id)
+        try await pool.write { db in
+            // The winner's hook stores the replaced id; the clock is set back to see the focus's touch.
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?
+                """, arguments: [old, row.id])
+        }
+
+        await vm.open(row, placement: .inPlace)
+        _ = try await vm.resume(row, placement: .inPlace)
+
+        XCTAssertEqual(factoryCalls, 1, "focused, not launched")
+        let focused = try await launchGen(of: row.id)
+        XCTAssertEqual(focused, started, "a focus is not a launch")
+        let active = try await pool.read { db in
+            try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [row.id])
+        }
+        XCTAssertNotEqual(active, "2000-01-01T00:00:00Z", "the focus still marks the row active")
+        let owns = await hooks.stillOwns()
+        XCTAssertTrue(owns)
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed, "the retry still takes the row back and launches")
+        let reclaimedGen = try await launchGen(of: row.id)
+        XCTAssertEqual(reclaimedGen, started + 1, "the reclaim's own generation")
+
+        await hooks.undo()
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old, "the undo still holds its token")
+    }
+
+    /// Round 5 (#2965): `stillOwns` holds only until anyone else launches
+    /// the row (Go's reopen here): from then on the run the host refused
+    /// Start fresh for may be that newer launch's.
+    func testStillOwnsEndsWithANewerLaunch() async throws {
+        let row = try await endedRow()
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        var owns = await hooks.stillOwns()
+        XCTAssertTrue(owns)
+        try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
+        owns = await hooks.stillOwns()
+        XCTAssertFalse(owns)
+    }
+
+    /// Round 5 (#2965): Start fresh's retry stops only the run the host's
+    /// refusal named; the row's other live run is left running and tracked.
+    func testAStopOfOneNamedRunLeavesTheOthers() async throws {
+        let row = try await endedRow()
+        alive = [7710, 7711]
+        diesOnHangup = [7710, 7711]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "run-named", pid: 7710, startedAtMs: 1, exited: false, code: nil),
+            SessionHostSessionInfo(row: row.id, run: "run-newer", pid: 7711, startedAtMs: 2, exited: false, code: nil)
+        ]
+
+        let failure = await center.stopLiveHostRuns(of: row.id, only: "run-named")
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(signals.map(\.0), [7710])
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "run-named")])
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-newer"], "still live, still tracked")
+    }
+
     private func launchGen(of id: Int64) async throws -> Int64 {
         try await pool.read { db in
             try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]))

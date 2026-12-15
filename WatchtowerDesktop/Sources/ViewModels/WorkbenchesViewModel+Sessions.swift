@@ -805,13 +805,18 @@ extension WorkbenchesViewModel {
         // mark that is none of this Desktop's own cleanup's refuses the open
         // here (a row in the Undo window has none of its own).
         let owned = ownsDeletingRow(session.id)
+        // A pane this Desktop holds live — a Start fresh retry waiting on the
+        // winner's stop included — is only focused (`activate` adopts it as
+        // shown): no launch, so no new generation that would refuse the
+        // retry's reclaim (#2965). Decided before the write.
+        let focusOnly = terminalCenter?.states[session.id] == .running
         do {
             opened = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
-                try TerminalSessionQueries.touch(db, id: session.id)
+                try TerminalSessionQueries.touch(db, id: session.id, launch: !focusOnly)
                 return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
             }
         } catch TerminalSessionQueryError.notFound {
@@ -920,13 +925,27 @@ extension WorkbenchesViewModel {
     /// `launchGen` (Start fresh's own launch) or, once `reclaim` relaunched
     /// this rollback's own retry, the generation that relaunch returned.
     ///
+    /// `stillOwns` says whether the row still holds the token: only then is
+    /// the run the host refused for older than Start fresh, and the retry
+    /// may stop it.
+    ///
     /// Writers of `launch_gen` and of the conversation id while the undo
     /// is pending, and who wins:
     /// - the Desktop's open and another Start fresh (`touch`, in the
     ///   transaction that reads the id they launch) and Go's reopen
     ///   (`UPDATE … launch_gen + 1 … RETURNING claude_session_id`): each
     ///   bumps the generation, so a later undo is refused; an undo that
-    ///   committed first is the id that launch reads. A wake's reopen
+    ///   committed first is the id that launch reads. An open of a row
+    ///   whose pane this Desktop holds live (the retry's own pane among
+    ///   them) only focuses it and keeps the generation. A newer launch
+    ///   that the host refused Start fresh for is never stopped: the retry
+    ///   checks `stillOwns` first and ends with no undo. The stop then
+    ///   targets only the run the refusal named, never a run started since.
+    ///   Residual, narrowed but not closed: a launch that bumps the
+    ///   generation between the check and the stop finds the named run
+    ///   still live, so the host gives it no run of its own; the named run
+    ///   is still stopped, the reclaim refuses, and the retry ends with no
+    ///   undo and no run. A wake's reopen
     ///   matches only the id its Admit judged (not marked deleting): a wake
     ///   that finds Start fresh's id instead stops with no bump, so the
     ///   undo still holds its token.
@@ -948,6 +967,21 @@ extension WorkbenchesViewModel {
     ) -> TerminalCenter.FreshStartHooks {
         let token = FreshStartToken(launchGen)
         return .init(
+            stillOwns: {
+                do {
+                    let held = token.launchGen
+                    let gen = try await dbPool.read { db in
+                        try Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?",
+                                           arguments: [replaced.id])
+                    }
+                    return gen == held
+                } catch {
+                    // Unproven is not owned: a run that may be newer is never stopped.
+                    NSLog("WorkbenchesViewModel: could not read session %lld's launch generation for Start fresh: %@",
+                          replaced.id, error.localizedDescription)
+                    return false
+                }
+            },
             reclaim: {
                 do {
                     let held = token.launchGen

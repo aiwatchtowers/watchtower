@@ -50,8 +50,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// A Start fresh launch (#2965), set by `TerminalCenter` for the next
     /// `start` only: a launch the host refuses because another run holds
     /// the row is not attached (that run keeps the conversation Start fresh
-    /// replaced). `stopLive` stops the winning run and waits for its exit or
-    /// its forget (nil), or says why it could not; `reclaim` then writes
+    /// replaced). `stillOwns` first: a row launched since Start fresh is
+    /// held by a newer run, which is never stopped; the launch ends with
+    /// the line and no `undo`. Otherwise `stopLive` stops the winning run
+    /// (only the one the refusal named) and waits for its exit or its
+    /// forget (nil), or says why it could not; `reclaim` then writes
     /// Start fresh's conversation back over the id the winner's hook
     /// stored, and the launch goes again once. A second refusal, a stop
     /// that could not be confirmed, and any failure of the retry before its
@@ -90,7 +93,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// back onto Start fresh's id after an `undo`: the row then names the
     /// conversation that run opened.
     struct FreshStart {
-        let stopLive: @MainActor () async -> String?
+        let stillOwns: @MainActor () async -> Bool
+        let stopLive: @MainActor (_ run: String) async -> String?
         let reclaim: @MainActor () async -> Bool
         let undo: @MainActor () async -> Void
     }
@@ -298,8 +302,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// A pane closed while the winning run stops launches nothing and gets
     /// the replaced id back, as does a stop that could not be confirmed
     /// (with the line: the winner may still run); a row the retry cannot
-    /// take back launches nothing and keeps what it holds.
-    private func freshRefused(_ attempt: (start: FreshStart, launch: TerminalLaunch, retried: Bool)) {
+    /// take back launches nothing and keeps what it holds. A `winner` newer
+    /// than Start fresh (the row launched since: `stillOwns` false) is not
+    /// stopped: it keeps the row, and the launch ends with the line and no
+    /// `undo`.
+    private func freshRefused(_ attempt: (start: FreshStart, launch: TerminalLaunch, retried: Bool), winner: String) {
         closeTransport()
         guard !attempt.retried else {
             endFresh(attempt.start, line: true, undo: true)
@@ -308,8 +315,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
         fresh = (attempt.start, attempt.launch, true)
         let refusedKey = key
         freshRetry = Task { [weak self] in
-            let stopFailure = await attempt.start.stopLive()
+            let owns = await attempt.start.stillOwns()
             guard let self, self.waitsForRetry(refusedKey) else { return }
+            guard owns else { return endFresh(attempt.start, line: true, undo: false) }
+            let stopFailure = await attempt.start.stopLive(winner)
+            guard waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
             if let stopFailure {
                 Self.logger.error("Start fresh: the winning run was not stopped: \(stopFailure, privacy: .public)")
@@ -596,7 +606,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         if !bound, !hostHeld, refusal?.code == SessionHostErrorMessage.rowRunning,
            let live = refusal?.run, let key {
             if let fresh {
-                freshRefused(fresh)
+                freshRefused(fresh, winner: live)
                 return
             }
             // Another client launched the row first (the host keeps one
