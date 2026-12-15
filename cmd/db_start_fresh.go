@@ -131,7 +131,7 @@ func startFresh() ([]string, error) {
 	if store == nil {
 		store = dbkey.NewStore(nil)
 	}
-	unlock, err := store.Lock(dir)
+	unlock, err := startFreshLock(store, dir)
 	if err != nil {
 		ke, _ := classifyKeyError(err)
 		if ke.code == "" {
@@ -150,6 +150,10 @@ func startFresh() ([]string, error) {
 // startFreshLockedHook runs with the lock held, before the renames; a seam
 // for the race test.
 var startFreshLockedHook = func() {}
+
+// startFreshLock takes the key-creation lock; a seam for the create_busy
+// answer (the store waits 10 s before it gives up).
+var startFreshLock = func(s *dbkey.Store, dir string) (func(), error) { return s.Lock(dir) }
 
 // needsStartFresh is nil only when the workspace database fails to open
 // with a missing or wrong key. A database that opens (or is plaintext or

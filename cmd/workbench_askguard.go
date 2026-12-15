@@ -170,17 +170,19 @@ func runCodexAskGuard(cmd *cobra.Command) {
 		runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), true)
 		return
 	}
-	runCodexAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+	runCodexAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout())
 }
 
 // runCodexAskGuardHook is runAskGuardHook for Codex: on its row, a
 // request_user_input is denied by the ask guard mode (askToolReasonFor), with
 // the present or the away reason by the owner's presence in this session (read within
 // askGuardReadBudget). Another tool, no row, or a failure before the denial
-// prints nothing on stdout, so the tool runs (PROJ-13).
-func runCodexAskGuardHook(stdin io.Reader, stdout, stderr io.Writer) {
+// (a missing, locked or unreadable database, a bad row, unreadable input)
+// prints nothing on stdout or stderr, so the tool runs (PROJ-13). The Stop
+// path (runCodexStopHook) keeps its stderr lines.
+func runCodexAskGuardHook(stdin io.Reader, stdout io.Writer) {
 	defer func() { _ = recover() }()
-	row, in, ok := readCodexHook(stdin, stderr, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
+	row, in, ok := readCodexHook(stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
 	if !ok || in.ToolName != codexAskGuardTool {
 		return
 	}

@@ -195,17 +195,18 @@ func runDaemonCLI(t *testing.T) (code int, stdout, stderr string) {
 }
 
 // stopHint is this machine's daemonKeyStopHint.
-var stopHint = daemonKeyStopHint(runtime.GOOS, os.Getuid())
+var stopHint = daemonKeyStopHint(runtime.GOOS)
 
-// TestDaemonKeyStopHint_NamesARealRestart: on a Mac the hint kickstarts the
-// loaded LaunchAgent (service install leaves a loaded agent alone), with the
-// owner's uid and the agent's label; elsewhere it restarts the systemd unit.
+// TestDaemonKeyStopHint_NamesARealRestart: on a Mac the hint names `service
+// install`, which kickstarts a loaded but stopped LaunchAgent (O14 (a)), or
+// the app; elsewhere it restarts the systemd unit.
 func TestDaemonKeyStopHint_NamesARealRestart(t *testing.T) {
+	assert.Equal(t, "The background sync stays stopped. Once the database key is fixed, run "+
+		"`watchtower service install`, or open the Watchtower app.", daemonKeyStopHint("darwin"))
 	assert.Equal(t, "The background sync stays stopped. Once the database key is fixed, restart it with "+
-		"`launchctl kickstart gui/501/com.watchtower.daemon`, or open the Watchtower app.", daemonKeyStopHint("darwin", 501))
-	assert.Equal(t, "The background sync stays stopped. Once the database key is fixed, restart it with "+
-		"`systemctl --user restart watchtower.service`.", daemonKeyStopHint("linux", 1000))
-	assert.NotContains(t, daemonKeyStopHint("darwin", 501), "watchtower service")
+		"`systemctl --user restart watchtower.service`.", daemonKeyStopHint("linux"))
+	assert.Contains(t, daemonKeyStopHint("darwin"), "watchtower service install")
+	assert.NotContains(t, daemonKeyStopHint("darwin"), "launchctl")
 }
 
 // daemonLog reads w's watchtower.log, the daemon's logger.
