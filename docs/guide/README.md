@@ -73,6 +73,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Sessions](features/workbench/sessions.md) — what each session's state means, and how to start, find, resume and clear them
 - [Terminals in a workbench](features/workbench/terminal.md) — open a plain shell where a session works, kept in the sessions list
 - [Folders and sub-sessions](features/workbench/folders.md) — put several repositories on one bench, let an agent start a sub-session in another folder, and merge two benches
+- [Agents working together](features/workbench/agents-together.md) — let a bench's agents find each other, post to channels, claim work and wake a stopped session, and switch waking off
 - [Workchat](features/workbench/workchat.md) — read a session's dialog as a chat, write to the agent, stop it and answer its permission prompts
 - [Session report and analytics](features/workbench/session-report.md) — a session's progress line, its Session view and what its agents cost
 - [Updates and quitting](features/workbench/updates-and-quitting.md) — what keeps running when you update, quit or restart with sessions at work

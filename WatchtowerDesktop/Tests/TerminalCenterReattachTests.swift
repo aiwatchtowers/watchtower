@@ -20,6 +20,8 @@ final class TerminalCenterReattachTests: XCTestCase {
     /// Pids the signaller reports alive; one in `diesOnHangup` leaves on SIGHUP.
     private var alive: Set<pid_t> = []
     private var diesOnHangup: Set<pid_t> = []
+    /// Pids a SIGKILL does not take down (a run that outlives its kill).
+    private var survivesKill: Set<pid_t> = []
     /// Called with every signal the center sends, after it is recorded.
     private var onSignal: ((pid_t, Int32) -> Void)?
     private var slept: Duration = .zero
@@ -36,6 +38,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         signals = []
         alive = []
         diesOnHangup = []
+        survivesKill = []
         slept = .zero
         factoryCalls = 0
         exits = []
@@ -48,7 +51,9 @@ final class TerminalCenterReattachTests: XCTestCase {
                 signal: { [weak self] pid, sig in
                     guard let self else { return }
                     signals.append((pid, sig))
-                    if sig == SIGKILL || (sig == SIGHUP && diesOnHangup.contains(pid)) { alive.remove(pid) }
+                    if (sig == SIGKILL && !survivesKill.contains(pid)) || (sig == SIGHUP && diesOnHangup.contains(pid)) {
+                        alive.remove(pid)
+                    }
                     onSignal?(pid, sig)
                 },
                 isAlive: { [weak self] pid in self?.alive.contains(pid) ?? false },
@@ -916,6 +921,302 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "run-old")])
     }
 
+    /// A stop cancelled while the host lists (Start fresh's retry under Keep
+    /// Sessions and Quit) signals nothing and keeps the run tracked.
+    func testACancelledStopSignalsNothing() async throws {
+        let row = try await rowWithAnotherRun()
+        control.autoReply = false
+        let lists = control.sent(.list).count
+        let stopping = Task { await center.stopLiveHostRuns(of: row.id) }
+        await control.untilSent(.list, count: lists + 1)
+        stopping.cancel()
+        control.push(.json(.listed, SessionHostListResponse(sessions: control.listed)))
+
+        let failure = await stopping.value
+
+        XCTAssertEqual(failure, TerminalCenter.stopCancelledReason)
+        XCTAssertTrue(signals.isEmpty, "a cancelled stop signals no run")
+        XCTAssertTrue(try forgotten().isEmpty)
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-old"], "still tracked")
+    }
+
+    /// Fix round 5, item 2: a cancel that lands after the host listed, before
+    /// a run's own stop signals it, leaves that run alone: no hang-up, no
+    /// forget.
+    func testAStopCancelledBeforeItsHangUpSignalsNothing() async throws {
+        let row = try await rowWithAnotherRun()
+        let info = try XCTUnwrap(center.extraHostRuns[row.id]?.first)
+        let host = try XCTUnwrap(center.sessionHost)
+        let stop = Task { await center.stopStray(info, host: host) }
+        stop.cancel()
+
+        let stopped = await stop.value
+
+        XCTAssertFalse(stopped)
+        XCTAssertTrue(signals.isEmpty, "cancelled before the hang-up: no signal")
+        XCTAssertTrue(try forgotten().isEmpty)
+    }
+
+    /// Fix round 5, item 2: a cancel during the hang-up's grace never
+    /// escalates to a kill (PROJ-20: a Keep Sessions quit leaves live runs
+    /// alone); the run stays tracked and the stop reports the cancel.
+    func testAStopCancelledDuringTheGraceNeverKills() async throws {
+        let row = try await rowWithAnotherRun()
+        var stopping: Task<String?, Never>?
+        onSignal = { _, sig in if sig == SIGHUP { stopping?.cancel() } }
+        stopping = Task { await center.stopLiveHostRuns(of: row.id) }
+
+        let failure = await stopping?.value
+
+        XCTAssertEqual(failure, TerminalCenter.stopCancelledReason)
+        XCTAssertEqual(signals.map(\.0), [7901])
+        XCTAssertEqual(signals.map(\.1), [SIGHUP], "no SIGKILL after the cancel")
+        XCTAssertTrue(try forgotten().isEmpty, "a live run is not forgotten")
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-old"], "still tracked: still live")
+    }
+
+    /// Start fresh's hooks (#2965): the winner's hook wrote the replaced id
+    /// back, the retry's reclaim puts Start fresh's id on the row, and the
+    /// undo then returns the replaced conversation, its run mark included.
+    func testStartFreshReclaimTakesTheRowBackFromTheWinner() async throws {
+        let row = try await sessionRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let turns = #"{"since":"2026-12-01T10:00:00Z"}"#
+        try await pool.write { db in
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET agent_transcript_path = '/tmp/acme/old.jsonl', agent_turns = ? WHERE id = ?
+                """, arguments: [turns, row.id])
+        }
+        let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        let launchGen = try await pool.write { db in
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            return try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
+        }
+        let hooks = WorkbenchesViewModel.freshStartHooks(
+            pool, replaced: replaced, replacedTurns: turns, fresh: "fresh-id", launchGen: launchGen
+        )
+        try await pool.write { db in
+            // The winning wake's resume hook stores the replaced id again.
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?
+                """, arguments: [old, row.id])
+        }
+
+        let reclaimed = await hooks.reclaim()
+
+        XCTAssertTrue(reclaimed)
+        var stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        XCTAssertEqual(stored.claudeSessionID, "fresh-id", "the retry's --session-id is the row's")
+        XCTAssertNil(stored.transcriptPath)
+
+        await hooks.undo()
+        stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        XCTAssertEqual(stored.claudeSessionID, old)
+        XCTAssertEqual(stored.transcriptPath, "/tmp/acme/old.jsonl")
+        let restoredTurns = try await pool.read { db in try TerminalSessionQueries.agentTurns(db, id: row.id) }
+        XCTAssertEqual(restoredTurns, turns, "the undo keeps the run mark")
+    }
+
+    /// codex r2-1 (#2965): the reclaim is the retry's own relaunch: it bumps
+    /// the launch generation and hands it to the pending undo. The retry
+    /// then fails before a child starts, and the undo still restores.
+    func testAnUndoAfterTheRetrysReclaimRestores() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        let before = try await launchGen(of: row.id)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?", arguments: [old, row.id])
+        }
+
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed)
+        let after = try await launchGen(of: row.id)
+        XCTAssertEqual(after, before + 1, "the reclaim is a launch")
+        await hooks.undo() // the retry failed before a child started
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old)
+    }
+
+    /// A launch by anyone else after the retry's reclaim still refuses the
+    /// undo: only the reclaim's own generation is handed over.
+    func testALaunchAfterTheReclaimRefusesTheUndo() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?", arguments: [old, row.id])
+        }
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed)
+        try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen, say
+
+        await hooks.undo()
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, "fresh-id", "the other launch decides the id")
+    }
+
+    /// Round 4 (#2965): a launch by anyone else between Start fresh and the
+    /// retry's reclaim — the Desktop's reopen, or Go's (the same bump) —
+    /// owns the row: the reclaim is refused, the undo restores nothing and
+    /// the row keeps what the newer launch launched.
+    func testADesktopReopenBeforeTheReclaimRefusesItAndTheUndo() async throws {
+        try await assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: true)
+    }
+
+    func testAGoReopenBeforeTheReclaimRefusesItAndTheUndo() async throws {
+        try await assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: false)
+    }
+
+    private func assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: Bool) async throws {
+        let row = try await endedRow()
+        let fresh = UUID().uuidString.lowercased()
+        let hooks = try await startFreshHooks(row, fresh: fresh)
+        if desktop {
+            await vm.open(row)
+        } else {
+            try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
+        }
+        let before = try await launchGen(of: row.id)
+
+        let reclaimed = await hooks.reclaim()
+        await hooks.undo()
+
+        XCTAssertFalse(reclaimed, "desktop: \(desktop)")
+        let after = try await launchGen(of: row.id)
+        XCTAssertEqual(after, before, "a refused reclaim bumps nothing (desktop: \(desktop))")
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, fresh, "the newer launch keeps the row (desktop: \(desktop))")
+    }
+
+    /// Round 5 (#2965): an open of a row whose pane this Desktop holds live
+    /// — Start fresh's retry waiting on the winner's stop — only focuses it:
+    /// `last_active_at` moves, the generation does not, so the retry still
+    /// owns the row, its reclaim succeeds (the retry launches) with the
+    /// generation it hands the undo, and the undo still restores.
+    func testAFocusOnlyOpenKeepsTheRetrysGeneration() async throws {
+        let row = try await sessionRow()
+        center.start(row, fresh: false) // the pane, live while the retry waits
+        XCTAssertEqual(center.states[row.id], .running)
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        let started = try await launchGen(of: row.id)
+        try await pool.write { db in
+            // The winner's hook stores the replaced id; the clock is set back to see the focus's touch.
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?
+                """, arguments: [old, row.id])
+        }
+
+        await vm.open(row, placement: .inPlace)
+        _ = try await vm.resume(row, placement: .inPlace)
+
+        XCTAssertEqual(factoryCalls, 1, "focused, not launched")
+        let focused = try await launchGen(of: row.id)
+        XCTAssertEqual(focused, started, "a focus is not a launch")
+        let active = try await pool.read { db in
+            try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [row.id])
+        }
+        XCTAssertNotEqual(active, "2000-01-01T00:00:00Z", "the focus still marks the row active")
+        let owns = await hooks.stillOwns()
+        XCTAssertTrue(owns)
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed, "the retry still takes the row back and launches")
+        let reclaimedGen = try await launchGen(of: row.id)
+        XCTAssertEqual(reclaimedGen, started + 1, "the reclaim's own generation")
+
+        await hooks.undo()
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old, "the undo still holds its token")
+    }
+
+    /// Round 5 (#2965): `stillOwns` holds only until anyone else launches
+    /// the row (Go's reopen here): from then on the run the host refused
+    /// Start fresh for may be that newer launch's.
+    func testStillOwnsEndsWithANewerLaunch() async throws {
+        let row = try await endedRow()
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        var owns = await hooks.stillOwns()
+        XCTAssertTrue(owns)
+        try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
+        owns = await hooks.stillOwns()
+        XCTAssertFalse(owns)
+    }
+
+    /// Round 5 (#2965): Start fresh's retry stops only the run the host's
+    /// refusal named; the row's other live run is left running and tracked.
+    func testAStopOfOneNamedRunLeavesTheOthers() async throws {
+        let row = try await endedRow()
+        alive = [7710, 7711]
+        diesOnHangup = [7710, 7711]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "run-named", pid: 7710, startedAtMs: 1, exited: false, code: nil),
+            SessionHostSessionInfo(row: row.id, run: "run-newer", pid: 7711, startedAtMs: 2, exited: false, code: nil)
+        ]
+
+        let failure = await center.stopLiveHostRuns(of: row.id, only: "run-named")
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(signals.map(\.0), [7710])
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "run-named")])
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-newer"], "still live, still tracked")
+    }
+
+    private func launchGen(of id: Int64) async throws -> Int64 {
+        try await pool.read { db in
+            try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]))
+        }
+    }
+
+    /// Start fresh on `row` as its write does it (#2965): Start fresh's id
+    /// and touch, and the hooks built from the replaced row.
+    private func startFreshHooks(_ row: TerminalSession, fresh: String) async throws -> TerminalCenter.FreshStartHooks {
+        let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        let launchGen = try await pool.write { db in
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: fresh)
+            return try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
+        }
+        return WorkbenchesViewModel.freshStartHooks(
+            pool, replaced: replaced, replacedTurns: nil, fresh: fresh, launchGen: launchGen
+        )
+    }
+
+    /// A pane closed with Start fresh's undo pending and reopened before the
+    /// undo ran: the late undo leaves the row on the id the reopen launched.
+    func testALateStartFreshUndoAfterAReopenLeavesTheRow() async throws {
+        let row = try await endedRow()
+        let fresh = UUID().uuidString.lowercased()
+        let hooks = try await startFreshHooks(row, fresh: fresh)
+
+        await vm.open(row)
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 2, "the reopen launched")
+        await hooks.undo()
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, fresh, "the reopen's launch decides the id")
+    }
+
+    /// With no reopen the undo restores the replaced conversation once; a
+    /// second call finds nothing to undo.
+    func testAStartFreshUndoWithNoReopenRestoresOnce() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: UUID().uuidString.lowercased())
+
+        await hooks.undo()
+        var stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
+        }
+        await hooks.undo()
+        stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, "hook-id", "undone once")
+    }
+
     /// A relaunch focuses only the latest switch, asked after the host's
     /// (delayed) answer: a switch begun meanwhile keeps the focus.
     func testARelaunchFocusesOnlyTheLatestSwitch() async throws {
@@ -1000,5 +1301,215 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertFalse(plan.keepsSessions)
         let prompt = try XCTUnwrap(plan.prompt, "a plain quit asks about the live session")
         XCTAssertNotNil(prompt.keepSessionsTitle, "Keep Sessions and Quit is offered: \(prompt.buttons)")
+    }
+
+    // MARK: Agent bus #2965 — the delete commit stops a run it did not start
+
+    private func isMarked(_ id: Int64) throws -> Bool {
+        try pool.read { db in
+            try String.fetchOne(db, sql: "SELECT delete_requested_at FROM terminal_sessions WHERE id = ?",
+                                arguments: [id]) != nil
+        }
+    }
+
+    /// A woken agent (a run the Desktop did not start, so the delete's own
+    /// close never saw it) lives under a row in the Undo window. The commit
+    /// marks the row, then stops that run, and only then queues the cleanup:
+    /// once marked no new wake gets in, so nothing runs beside the cleanup.
+    func testProj17_TheCommitStopsARunItDidNotStartBeforeTheCleanup() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7301]
+        diesOnHangup = [7301]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7301, startedAtMs: 1, exited: false, code: nil)
+        ]
+        // The queue's worker stays idle, so the queued cleanup can be seen.
+        vm.autoCleanupStopped = true
+        var seenAtStop: (marked: Bool, queued: Bool)?
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7301, sig == SIGHUP else { return }
+            seenAtStop = ((try? isMarked(row.id)) ?? false, vm.autoCleanupTitles[row.id] != nil)
+        }
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        let atStop = try XCTUnwrap(seenAtStop, "the run is hung up")
+        XCTAssertTrue(atStop.marked, "the mark is written before the stop")
+        XCTAssertFalse(atStop.queued, "the cleanup is queued only after the stop")
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")])
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the run is gone")
+    }
+
+    /// The same order at quit: the batch is marked, then its rows' host runs
+    /// are stopped inside the quit's wait — the quit's own `closeAll` walks
+    /// only the runs the Desktop knows.
+    func testProj17_TheQuitCommitStopsARunItDidNotStartAfterTheMark() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7302]
+        diesOnHangup = [7302]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7302, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.pendingDeletes.enqueueSessionDelete(.init(sessionID: row.id, workbenchID: workbenchID, title: "s"), now: Date())
+        var markedAtStops: [Bool] = []
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7302, sig == SIGHUP else { return }
+            markedAtStops.append((try? isMarked(row.id)) ?? false)
+        }
+
+        let finished = await vm.commitPendingDeletesForQuit()
+
+        XCTAssertTrue(finished)
+        XCTAssertEqual(markedAtStops, [true], "stopped once, and only after the mark")
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")])
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "no cleanup starts at quit; the next launch runs it")
+    }
+
+    /// A host that cannot be asked: the row stays marked and hidden, and its
+    /// cleanup waits for the next launch rather than running beside a run
+    /// that may still be live.
+    func testProj17_ACommitWhoseStopFailsQueuesNoCleanup() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        control.failedLists = 1
+        vm.autoCleanupStopped = true
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID])
+    }
+
+    /// Round 3 (#2965): a run still alive after its hang-up, kill and reap
+    /// polls is not a stopped run. It is not forgotten, stays tracked, and
+    /// the commit queues no cleanup beside it; the row stays marked.
+    func testProj17_ARunThatOutlivesItsKillIsAFailedStop() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7303]
+        survivesKill = [7303]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7303, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.autoCleanupStopped = true
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        XCTAssertEqual(signals.map(\.1), [SIGHUP, SIGKILL])
+        XCTAssertTrue(try forgotten().isEmpty, "a live run is not forgotten")
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["wake-run"], "still tracked: still live")
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "no cleanup beside a live run")
+    }
+
+    func testProj17_ASecondDeleteDuringTheCommitsStopDoesNotCancelIt() async throws {
+        try await assertTheCommitsStopSurvives { await self.vm.delete($0) }
+        await vm.undoPendingDeletes() // the second delete's window, never waited out
+    }
+
+    func testProj17_AnUndoDuringTheCommitsStopDoesNotCancelIt() async throws {
+        try await assertTheCommitsStopSurvives { _ in await self.vm.undoPendingDeletes() }
+    }
+
+    /// Round 3 (#2965): the window's timer commits the batch; while the
+    /// commit's stop waits for the host's list, a window action (`action`:
+    /// the next delete re-arms the timer, an Undo) cancels
+    /// `deleteCommitTask`. The stop is not cancelled with it: the run is
+    /// hung up and forgotten, and the row's cleanup is queued.
+    private func assertTheCommitsStopSurvives(
+        _ action: (TerminalSession) async -> Void, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        let second = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: workbenchID, kind: .claude, title: "s2", folderPath: row.folderPath,
+                claudeSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        alive = [7304]
+        diesOnHangup = [7304]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7304, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.autoCleanupStopped = true
+        let gate = DeleteWindowGate()
+        vm.deleteSleep = { _ in await gate.sleep() }
+        await vm.delete(row)
+        let commit = try XCTUnwrap(vm.deleteCommitTask, file: file, line: line)
+        let lists = control.sent(.list).count
+        control.autoReply = false
+
+        await gate.open()
+        await control.untilSent(.list, count: lists + 1)
+        await action(second)
+        control.autoReply = true
+        control.push(.json(.listed, SessionHostListResponse(sessions: control.listed)))
+        await commit.value
+
+        XCTAssertTrue(try isMarked(row.id), file: file, line: line)
+        XCTAssertEqual(signals.map(\.0), [7304], "hung up", file: file, line: line)
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")], file: file, line: line)
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the run is gone", file: file, line: line)
+    }
+
+    /// Round 3 (#2965): the hub reconnect's re-queue asks the session host
+    /// about a marked row this Desktop does not see running (a commit whose
+    /// stop could not reach the host): one it still runs is left marked and
+    /// not queued, signalled by nobody; one it does not run is queued.
+    func testProj17_TheReconnectRequeueLeavesARowTheHostStillRuns() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        try await markDeleted(row.id)
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7305, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.autoCleanupStopped = true
+
+        await vm.requeueDeletingRows(checkingHost: true)
+
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "not queued beside a live run")
+        XCTAssertTrue(signals.isEmpty)
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.requeuedMarks[row.id], "the mark is remembered only with the queueing (round 4)")
+
+        control.listed = []
+        await vm.requeueDeletingRows(checkingHost: true)
+
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the host runs nothing")
+        XCTAssertEqual(vm.requeuedMarks[row.id], "2026-12-15T00:00:00Z")
+    }
+
+    private func markDeleted(_ id: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-15T00:00:00Z' WHERE id = ?",
+                           arguments: [id])
+        }
+    }
+}
+
+/// The Undo window's sleep for `assertTheCommitsStopSurvives`: the first
+/// window waits until `open`; a later one lasts until it is cancelled.
+private actor DeleteWindowGate {
+    private var calls = 0
+    private var opened = false
+    private var release: CheckedContinuation<Void, Never>?
+
+    func sleep() async {
+        calls += 1
+        guard calls == 1 else {
+            try? await Task.sleep(for: .seconds(3600)) // cancelled by the test's Undo, never waited out
+            return
+        }
+        if opened { return }
+        await withCheckedContinuation { release = $0 }
+    }
+
+    func open() {
+        opened = true
+        release?.resume()
+        release = nil
     }
 }

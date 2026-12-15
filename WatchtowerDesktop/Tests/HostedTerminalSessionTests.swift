@@ -157,6 +157,15 @@ final class HostedTerminalSessionTests: XCTestCase {
         while !condition() { await Task.yield() }
     }
 
+    /// `waitUntil` that gives up after `yields` turns (a count, not a
+    /// clock) and fails, so a regression fails instead of hanging.
+    private func waitBounded(
+        _ condition: () -> Bool, yields: Int = 100_000, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        for _ in 0..<yields where !condition() { await Task.yield() }
+        if !condition() { XCTFail("condition never held", file: file, line: line) }
+    }
+
     func testStartSendsLaunchWithRowEnvAndSize() async throws {
         let (session, transport) = try await startedSession()
         XCTAssertEqual(transport.sent.map(\.type), [.hello, .launch])
@@ -705,6 +714,50 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(transport.closed)
     }
 
+    /// The host refused the launch because another client (the daemon's
+    /// wake) launched the row first: the pane attaches that run on a new
+    /// connection, with no error line and no exit.
+    func testALaunchRefusedAsRowRunningAttachesTheLiveRun() async throws {
+        let (session, transport) = try await startedSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transport.push(.json(.error, SessionHostErrorMessage(
+            message: "launch: session row 7 already running run \"wake-run\"",
+            code: SessionHostErrorMessage.rowRunning, run: "wake-run"
+        )))
+        await session.connecting?.value
+        XCTAssertTrue(exits.isEmpty)
+        XCTAssertTrue(transport.closed)
+        let fresh = try XCTUnwrap(transports.last)
+        XCTAssertFalse(fresh === transport)
+        XCTAssertEqual(fresh.sent.map(\.type), [.hello, .attach])
+        let live = SessionHostAttachRequest(row: 7, run: "wake-run")
+        XCTAssertEqual(try fresh.sent[1].decoded(SessionHostAttachRequest.self), live)
+        XCTAssertEqual(session.key, live)
+        fresh.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        XCTAssertEqual(session.pid, 4242)
+        XCTAssertEqual(session.hostLink, .connected)
+        let terminal = try terminalView(session).getTerminal()
+        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        XCTAssertFalse(text.contains("[Watchtower]"), text)
+        session.detachFromHost()
+    }
+
+    /// A row_running refusal with no run named (a malformed reply) ends the
+    /// run as any refused launch does.
+    func testARowRunningRefusalWithoutARunEndsTheRun() async throws {
+        let (session, transport) = try await startedSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transport.push(.json(.error, SessionHostErrorMessage(
+            message: "launch: session row 7 already running", code: SessionHostErrorMessage.rowRunning
+        )))
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no attach")
+    }
+
     func testAnUnreachableHostEndsTheRun() async throws {
         let session = HostedTerminalSession(client: await connectedClient())
         var exits: [Int32?] = []
@@ -814,6 +867,404 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(signals.map(\.1), [SIGHUP])
     }
 
+    /// Closed before a row_running refusal: the pane attaches the live run
+    /// and hangs it up once its pid arrives, as a closed launch would be.
+    func testDetachBeforeARowRunningRefusalHangsUpTheAttachedRun() async throws {
+        let (session, transport) = try await startedSession()
+        session.detach()
+        transport.push(rowRunning("wake-run"))
+        await session.connecting?.value
+        let live = try XCTUnwrap(transports.last)
+        XCTAssertEqual(live.sent.map(\.type), [.hello, .attach])
+        live.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        XCTAssertEqual(signals.map(\.0), [4242])
+        XCTAssertEqual(signals.map(\.1), [SIGHUP])
+    }
+
+    private func rowRunning(_ run: String) -> SessionHostFrame {
+        .json(.error, SessionHostErrorMessage(
+            message: "launch: session row 7 already running run \"\(run)\"", code: SessionHostErrorMessage.rowRunning, run: run
+        ))
+    }
+
+    /// A Start fresh session; `calls` counts its hooks. `holdStop` holds
+    /// the winner's stop until `calls.stopGate` resumes; `reclaimed` is the
+    /// row's answer to the retry's reclaim; `stopFailure` is the stop's
+    /// answer (nil: the winner stopped); `owns` is the row's answer to
+    /// `stillOwns` (false: launched since Start fresh).
+    private func freshSession(
+        holdStop: Bool = false, reclaimed: Bool = true, stopFailure: String? = nil, owns: Bool = true
+    ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
+        let calls = FreshCalls()
+        let session = HostedTerminalSession(client: await connectedClient())
+        clock.drive(session)
+        session.freshStart = .init(
+            stillOwns: { owns },
+            stopLive: { run in
+                calls.stops += 1
+                calls.stoppedRuns.append(run)
+                if holdStop { await withCheckedContinuation { calls.stopGate = $0 } }
+                calls.stopCancelled = Task.isCancelled
+                calls.stopDone = true
+                return stopFailure
+            },
+            reclaim: { [weak self] in
+                calls.transportsAtReclaim.append(self?.transports.count ?? -1)
+                return reclaimed
+            },
+            undo: { calls.undos += 1 }
+        )
+        session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                                     environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
+        await session.connecting?.value
+        return (session, try XCTUnwrap(transports.last), calls)
+    }
+
+    private func paneText(_ session: HostedTerminalSession) throws -> String {
+        let terminal = try terminalView(session).getTerminal()
+        return (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+    }
+
+    /// Start fresh refused because a wake won the row (#2965): the old
+    /// conversation is not attached; the winning run is stopped and the
+    /// fresh launch goes once more, under a new run token.
+    func testAStartFreshRefusedAsRowRunningStopsTheWinnerAndLaunchesAgain() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        let firstKey = try XCTUnwrap(session.key)
+        first.push(rowRunning("wake-run"))
+        XCTAssertTrue(first.closed)
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertEqual(calls.stoppedRuns, ["wake-run"], "only the run the refusal named is stopped")
+        XCTAssertEqual(calls.transportsAtReclaim, [2], "the row is taken back once, before the retry launches")
+        let retry = try XCTUnwrap(transports.last)
+        XCTAssertEqual(retry.sent.map(\.type), [.hello, .launch], "launched again, never attached")
+        XCTAssertNotEqual(session.key, firstKey)
+        try launched(retry, session: session, pid: 5151)
+        XCTAssertEqual(session.pid, 5151)
+        XCTAssertTrue(exits.isEmpty)
+        XCTAssertEqual(calls.undos, 0)
+        XCTAssertFalse(try paneText(session).contains("[Watchtower]"))
+        session.detachFromHost()
+    }
+
+    /// #2965 round 5: the row was launched since Start fresh (a Go wake's
+    /// reopen bumped the generation), so the run the host refused for is
+    /// newer than Start fresh. It is never stopped: nothing is reclaimed or
+    /// relaunched, nothing is undone; the pane shows the line and attaches
+    /// the winner (final review I1: the pane no longer exits while it runs).
+    func testAStartFreshRefusedByANewerRunNeverStopsIt() async throws {
+        let (session, first, calls) = try await freshSession(owns: false)
+        session.sleep = { _ in }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        XCTAssertEqual(calls.stops, 0, "the newer run is not stopped")
+        XCTAssertTrue(calls.transportsAtReclaim.isEmpty, "the row is not taken back")
+        let live = try XCTUnwrap(transports.last)
+        XCTAssertEqual(live.sent.map(\.type), [.hello, .attach], "the winner is attached, never relaunched")
+        XCTAssertEqual(try live.sent[1].decoded(SessionHostAttachRequest.self),
+                       SessionHostAttachRequest(row: 7, run: "wake-run"))
+        live.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        XCTAssertEqual(session.pid, 4242)
+        XCTAssertEqual(calls.undos, 0)
+        XCTAssertTrue(exits.isEmpty, "the pane stays on the running winner")
+        await waitBounded { (try? self.paneText(session).contains(HostedTerminalSession.freshRefusedLine)) == true }
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+        session.detachFromHost()
+    }
+
+    /// The winner's replay clears the screen (#2965): the refusal line comes
+    /// after the replay is in, so it is still on screen, once.
+    func testAStartFreshRefusalLineSurvivesAReplayThatClearsTheScreen() async throws {
+        let (session, first, _) = try await freshSession(owns: false)
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let live = try XCTUnwrap(transports.last)
+        live.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        live.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[2J\u{1b}[Hreplayed screen".utf8)))
+        await waitBounded { release != nil }
+        XCTAssertFalse(try paneText(session).contains(HostedTerminalSession.freshRefusedLine),
+                       "held until the replay is in")
+        release?()
+        await waitBounded { (try? self.paneText(session).contains(HostedTerminalSession.freshRefusedLine)) == true }
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains("replayed screen"), text)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+        session.detachFromHost()
+    }
+
+    /// Refused again after the stop: one line in the pane, the replaced
+    /// conversation comes back (`undo`), the run ends, nothing attaches.
+    func testAStartFreshRefusedTwiceUndoesAndEndsWithOneLine() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let retry = try XCTUnwrap(transports.last)
+        retry.push(rowRunning("wake-run-2"))
+        await waitBounded { calls.undos == 1 }
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertEqual(transports.count, 3, "no attach")
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+    }
+
+    /// The pane closed while the winning run stops: nothing launches, and
+    /// the replaced conversation comes back.
+    func testAStartFreshClosedWhileTheWinnerStopsLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        session.detach()
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertTrue(calls.transportsAtReclaim.isEmpty, "the row is not taken back")
+        XCTAssertEqual(calls.undos, 1)
+    }
+
+    /// A row deleted (or marked deleting, or on another conversation) while
+    /// the winner stops cannot be taken back: nothing launches, nothing is
+    /// undone, the run ends with the line.
+    func testAStartFreshWhoseRowCannotBeTakenBackLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession(reclaimed: false)
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty }
+        XCTAssertEqual(calls.transportsAtReclaim, [2])
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 0)
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+    }
+
+    /// Fix round 5, item 3: the winner's stop could not be confirmed (the
+    /// host was not reachable): the row is not taken back, nothing
+    /// launches, the replaced id comes back, and the pane says why.
+    func testAStartFreshWhoseWinnerWasNotStoppedLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession(stopFailure: "the session host is not running")
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+        XCTAssertEqual(calls.stops, 1)
+        XCTAssertTrue(calls.transportsAtReclaim.isEmpty, "no reclaim over a winner that may still run")
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 1)
+        let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+    }
+
+    /// Fix round 5, item 4: the retry refused before its child starts with
+    /// another error (a removed folder, a generic launch failure) gives the
+    /// replaced id back once, as a second row_running refusal does.
+    func testAStartFreshRetryRefusedWithAnotherErrorUndoesOnce() async throws {
+        let (session, first, calls) = try await freshSession()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let retry = try XCTUnwrap(transports.last)
+        retry.push(.json(.error, SessionHostErrorMessage(message: "launch: chdir /tmp/acme: no such file or directory")))
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(calls.undos, 1, "exactly one undo")
+        XCTAssertEqual(transports.count, 3, "no further launch")
+        XCTAssertTrue(try paneText(session).contains("no such file or directory"))
+    }
+
+    /// Keep Sessions and Quit (or an update) while the winner stops: the
+    /// stop is cancelled, so it signals nothing, and nothing launches.
+    func testDetachFromHostDuringTheWinnersStopCancelsIt() async throws {
+        let (session, first, calls) = try await freshSession(holdStop: true)
+        first.push(rowRunning("wake-run"))
+        await waitBounded { calls.stopGate != nil }
+        session.detachFromHost()
+        calls.stopGate?.resume()
+        await waitBounded { calls.stopDone }
+        XCTAssertTrue(calls.stopCancelled)
+        XCTAssertTrue(calls.transportsAtReclaim.isEmpty)
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 0)
+    }
+
+    /// A Start fresh whose retry launch went out on its connection.
+    private func freshRetrySent() async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
+        let (session, first, calls) = try await freshSession()
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let retry = try XCTUnwrap(transports.last)
+        XCTAssertEqual(retry.sent.map(\.type), [.hello, .launch])
+        return (session, retry, calls)
+    }
+
+    /// T5 cap ruling: the retry's connection is lost after its launch went
+    /// out, before Launched; the host still runs it (PROJ-20). The pane
+    /// reattaches it and the row keeps Start fresh's conversation: no undo.
+    func testAStartFreshRetryLostBeforeLaunchedButRunningIsReattachedWithoutUndo() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        let key = try XCTUnwrap(session.key)
+        let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: false, code: nil)
+        transports[0].listed = [info]
+        retry.hangUp()
+        await session.settled()
+        let reattach = try XCTUnwrap(transports.last)
+        XCTAssertFalse(reattach === retry)
+        XCTAssertEqual(reattach.sent.map(\.type), [.hello, .attach])
+        XCTAssertEqual(try reattach.sent[1].decoded(SessionHostAttachRequest.self), key)
+        reattach.push(.json(.attached, info))
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(session.pid, 5151)
+        XCTAssertEqual(session.hostLink, .connected)
+        XCTAssertTrue(exits.isEmpty)
+        XCTAssertEqual(calls.undos, 0, "the retry's run lives: the row stays on the new conversation")
+        session.detachFromHost()
+    }
+
+    /// The retry's connection is lost after its launch went out and the
+    /// host does not list the run: it never started, the undo runs once.
+    func testAStartFreshRetryLostBeforeLaunchedAndNotListedUndoesOnce() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transports[0].listed = []
+        retry.hangUp()
+        XCTAssertEqual(calls.undos, 0, "no undo before the host answered")
+        await session.settled()
+        await waitBounded { calls.undos == 1 }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(calls.undos, 1, "exactly one undo")
+        XCTAssertEqual(transports[0].sent(.list).count, 1)
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// The pane closed while the lost retry's look-up is pending and the
+    /// host does not list the run: the undo runs once.
+    func testAStartFreshRetryLostThenClosedUndoesOnce() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transports[0].listed = []
+        retry.hangUp()
+        session.detach()
+        await waitBounded { calls.undos == 1 }
+        await session.settling?.value
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(calls.undos, 1, "exactly one undo")
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// Keep Sessions and Quit while the lost retry's look-up is pending:
+    /// the host keeps any run for the next launch, so nothing is undone.
+    func testDetachFromHostWhileALostRetryIsPendingUndoesNothing() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        transports[0].listed = []
+        retry.hangUp()
+        session.detachFromHost()
+        session.detach()
+        await session.settled()
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(calls.undos, 0)
+    }
+
+    /// The pane closed while the lost retry's run still goes in the host:
+    /// the undo waits until the host lists the run exited (the close's stop
+    /// landed), then runs once.
+    func testAStartFreshRetryLostThenClosedUndoesOnlyAfterItsRunStopped() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        let key = try XCTUnwrap(session.key)
+        let control = transports[0]
+        func info(exited: Bool) -> SessionHostSessionInfo {
+            SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: exited, code: exited ? 0 : nil)
+        }
+        control.listed = [info(exited: false)]
+        var polls = 0
+        var undosAtStop: Int?
+        session.sleep = { _ in
+            polls += 1
+            if polls == 3 {
+                undosAtStop = calls.undos
+                control.listed = [info(exited: true)]
+            }
+            await Task.yield()
+        }
+        retry.hangUp()
+        session.detach()
+        await session.settled()
+        await waitBounded { calls.undos == 1 }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(undosAtStop, 0, "no undo while the retry's run goes")
+        XCTAssertEqual(calls.undos, 1, "the undo lands once the run stopped")
+        await waitBounded { !control.sent(.forget).isEmpty }
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// The pane closed while the lost retry's run goes, and it outlives the
+    /// settle wait: the row stays on Start fresh's conversation, no undo.
+    func testAStartFreshRetryLostThenClosedThatSurvivesDropsTheUndo() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        let key = try XCTUnwrap(session.key)
+        let control = transports[0]
+        control.listed = [SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: false, code: nil)]
+        retry.hangUp()
+        session.detach()
+        await session.settled()
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(calls.undos, 0)
+        XCTAssertTrue(control.sent(.forget).isEmpty)
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// The lost retry's run is listed as already exited: its child started,
+    /// so the row keeps Start fresh's conversation; the exit is reported
+    /// and forgotten, no undo.
+    func testAStartFreshRetryLostAndListedExitedReportsTheExitWithoutUndo() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        let key = try XCTUnwrap(session.key)
+        let control = transports[0]
+        control.listed = [SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: true, code: 3)]
+        retry.hangUp()
+        await session.settled()
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(exits, [3])
+        XCTAssertEqual(calls.undos, 0)
+        await waitBounded { !control.sent(.forget).isEmpty }
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
     // MARK: SessionHostClient
 
     func testEnsureRunningConnectsWithoutStartingAHost() async {
@@ -878,4 +1329,17 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(transports.count, 2)
         XCTAssertEqual(transports[1].sent.map(\.type), [.hello, .list])
     }
+}
+
+@MainActor
+private final class FreshCalls {
+    var stops = 0
+    /// The run each stop was asked to stop (the refusal's named winner).
+    var stoppedRuns: [String] = []
+    var undos = 0
+    /// The transport count at each reclaim (the retry opens the next one).
+    var transportsAtReclaim: [Int] = []
+    var stopGate: CheckedContinuation<Void, Never>?
+    var stopDone = false
+    var stopCancelled = false
 }

@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +122,9 @@ type Deps struct {
 	// host leases a session-host client (the port's own; nil = dial one
 	// per call).
 	host func(ctx context.Context) (*sessionhost.Client, func(error), error)
+	// wake narrows a reopen to the deliverer's wake (Port.Wake); nil for
+	// every other open.
+	wake *WakeGuard
 	// gitRun runs the placement's git (nil = a real process); the tests'
 	// recorder.
 	gitRun workbenchcheck.Runner
@@ -970,6 +974,14 @@ func (s *newStart) finish(ctx context.Context) error {
 	}
 	run, err := launch(ctx, s.d, c, s.id, dir, m, s.codex, setup, setupNotice)
 	release()
+	if errors.Is(err, sessionhost.ErrRowRunning) {
+		// Another client (the Desktop) launched the row between the list
+		// above and this launch: the same outcome as the listed collision,
+		// but this start was placed (a worktree start used a spare up), so
+		// it asks for the next one as a launch that passed does.
+		s.prepareSpare(placed)
+		return ErrAlreadyLaunched
+	}
 	if err != nil {
 		return err
 	}
@@ -1050,7 +1062,7 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, 
 		}
 		if info.Exited {
 			if info.Code != nil && *info.Code == 127 {
-				_ = d.DB.SetTerminalSessionLaunchError(context.WithoutCancel(ctx), row, notFoundReason(agent), d.now())
+				_ = d.launchError(context.WithoutCancel(ctx), row, notFoundReason(agent))
 				return &handlers.AgentNotFoundError{Agent: string(agent)}
 			}
 			return nil
@@ -1260,7 +1272,9 @@ func (s *newStart) markFailed(ctx context.Context, reason string) {
 }
 
 // launch builds the argv (Launch) and hands it to session-host. A refused
-// launch is recorded on the row (agent_error) and returned; failNotice, when
+// launch is recorded on the row (agent_error) and returned — except the
+// host's row_running refusal (sessionhost.ErrRowRunning: another client's
+// run of the row is live), returned unrecorded for the caller to answer; failNotice, when
 // set, replaces the row's start_notice first (the setup command that never
 // ran), so a reader that sees the failure sees the notice too.
 func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir string, m Mode,
@@ -1271,7 +1285,7 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 		if failNotice != "" {
 			_ = d.DB.SetTerminalSessionStartNotice(bg, row, failNotice)
 		}
-		_ = d.DB.SetTerminalSessionLaunchError(bg, row, reason, d.now())
+		_ = d.launchError(bg, row, reason)
 	}
 	shell := d.Shell
 	if shell == "" {
@@ -1288,6 +1302,11 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 		Env: append(baseEnv(spec.Executable), spec.Env...), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
 		Scope: d.scope(), Agent: m.Agent, Watch: watchSpec(d, m.Agent),
 	})
+	if errors.Is(err, sessionhost.ErrRowRunning) {
+		// Another client launched the row first (the host keeps one live
+		// run per row): no failure of the row; the caller answers its run.
+		return "", fmt.Errorf("session %d is already running: %w", row, err)
+	}
 	if err != nil {
 		failed(launchFailure(err))
 		return "", fmt.Errorf("session %d did not launch: %w", row, err)
@@ -1439,6 +1458,17 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, err
 		}
 	}
+	// One reopen of a row at a time, across processes (lockReopen): the
+	// second lists the host after the first launched and answers its run.
+	// The lock is let go once the host holds the launch, not after the
+	// launch watch, so a later open answers at once.
+	unlock, err := lockReopen(ctx, d.DBPath, r.id, d.wake.lockWait())
+	if err != nil {
+		return handlers.StartResult{}, err
+	}
+	var unlockOnce sync.Once
+	release := func() { unlockOnce.Do(unlock) }
+	defer release()
 	c, done, err := d.lease(ctx)
 	if err != nil {
 		return handlers.StartResult{}, err
@@ -1451,18 +1481,140 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{}, fmt.Errorf("listing the session host: %w", err)
 	}
 	if info, ok := findRun(list, d.scope(), r.id); ok && !info.Exited {
+		if d.wake != nil {
+			// A run came up while the wake waited: nothing to wake.
+			return handlers.StartResult{}, ErrWakeLive
+		}
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+	}
+	if d.wake != nil && !slices.Contains(c.Features(), sessionhost.FeatureRowGuard) {
+		// An older host launches a second run beside a racing open: the
+		// wake waits for a host that refuses it. Before Admit: no row.
+		return handlers.StartResult{}, &NoRowGuardError{HostPid: c.Pid()}
+	}
+	// judged is the conversation a wake's Admit judges (read just before
+	// it, under the reopen lock): the launch below must resume that one. A
+	// row marked deleting (or gone) since is not woken: nothing is charged
+	// and the message stays queued until the cascade removes it.
+	judged, bindWake := "", false
+	if d.wake != nil && d.wake.Admit != nil {
+		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(claude_session_id, '') FROM terminal_sessions
+			WHERE id = ? AND `+db.NotDeletingSQL, r.id).Scan(&judged)
+		if errors.Is(err, sql.ErrNoRows) {
+			return handlers.StartResult{}, ErrWakeReplaced
+		}
+		if err != nil {
+			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
+		}
+		bindWake = true
+		live, _ := liveRunSnapshot(list, d.scope())
+		running := make(map[int64]bool, len(live))
+		for row := range live {
+			running[row] = true
+		}
+		ok, err := d.wake.Admit(ctx, running)
+		if err != nil {
+			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
+		}
+		if !ok {
+			return handlers.StartResult{}, ErrWakeSkipped
+		}
 	}
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}
 	}
-	if _, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-		WHERE id = ?`, r.id); err != nil {
+	// The launch's touch bumps launch_gen and reads the conversation id in
+	// one statement (#2965). Writers of the id meanwhile: the Desktop's
+	// Start fresh (a new id, its own launch_gen bump), its undo (writes
+	// only while launch_gen is still Start fresh's, so after this bump it
+	// is refused; an undo that committed first is read here), the agent's
+	// SessionStart hooks, and another reopen (serialised by the reopen
+	// lock). Whatever committed before this statement is the id launched.
+	// A wake is bound to the conversation its Admit judged: its touch
+	// matches only while the row still holds that id and is not marked
+	// deleting. No row matched means Start fresh (or its undo) replaced
+	// the id, or a delete marked the row, after the judgement: the wake
+	// stops before the launch with no launch_gen bump and no
+	// last_active_at touch (ErrWakeReplaced), so a pending Start fresh undo
+	// still holds its generation, and the deliverer drops its row
+	// uncharged and keeps the message queued.
+	// The install goes before the touch, so a wake that StillOn refuses
+	// after it leaves launch_gen (a pending Start fresh undo's generation)
+	// as it was. StillOn must follow the install (the slow step the switch
+	// can change during) and precede the touch, so a wake refused there
+	// (or by the touch) has still installed its files: they are the same
+	// files every launch writes, harmless in a folder that does not launch.
+	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
+	if d.wake != nil && d.wake.StillOn != nil {
+		on, err := d.wake.StillOn(ctx)
+		if err != nil || !on {
+			return handlers.StartResult{}, errors.Join(ErrWakeOff, err)
+		}
+	}
+	var stored string
+	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+		launch_gen = launch_gen + 1
+		WHERE id = ?`, []any{r.id}
+	if bindWake {
+		touch += ` AND COALESCE(claude_session_id, '') = ? AND ` + db.NotDeletingSQL
+		args = append(args, judged)
+	}
+	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(claude_session_id, '')`, args...).Scan(&stored)
+	switch {
+	case err == nil:
+		r.agentSessionID = stored
+	case bindWake && errors.Is(err, sql.ErrNoRows):
+		return handlers.StartResult{}, ErrWakeReplaced
+	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
 		return handlers.StartResult{}, fmt.Errorf("opening session %d: %w", r.id, err)
 	}
-	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	m := Mode{Agent: r.kind, SessionID: r.agentSessionID, Resume: r.agentSessionID != ""}
+	if d.wake != nil && d.wake.Unit != nil {
+		// A wake is background work admitted under consent (BGAI-01): the
+		// agent's own watchtower calls carry that admission.
+		m.OriginEnv = aiconsent.ChildEnv(aiconsent.WithAdmitted(ctx, d.wake.Unit()))
+	}
+	if beforeReopenLaunch != nil {
+		beforeReopenLaunch(r.id)
+	}
 	run, err := launch(ctx, d, c, r.id, r.folder, m, codex, "", "")
+	release()
+	if errors.Is(err, sessionhost.ErrRowRunning) {
+		// A launch path outside the reopen lock (the Desktop's click or
+		// Restart, a new session's first launch) won the row: the host
+		// refused a second live run. An open answers that run; a wake did
+		// not bring it up, and says so.
+		if d.wake != nil {
+			return handlers.StartResult{}, ErrWakeRaced
+		}
+		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+	}
+	if err == nil && d.wake != nil {
+		// A delete can mark the row between the touch and the launch (agent
+		// bus #2965): the Desktop's commit writes the mark, then lists the
+		// host's runs to stop them, and this launch can land after that list.
+		// Read again now the run is up: a marked (or gone) row's run is
+		// stopped at once, so no automatic run outlives a delete. Writers:
+		// the Desktop's commit and the hub's session_close mark the row; the
+		// touch refuses a row marked first; a mark after the touch is seen
+		// here, after the launch, or by the Desktop's stop. A read that
+		// fails stops the run too (fail closed). Only the run this wake
+		// launched is stopped (a click's relaunch since stays), within
+		// wakeRollbackWait. A stop whose exit is not confirmed is its own
+		// error, not ErrWakeReplaced: the wake row settles failed, so the
+		// cool-down holds instead of an uncharged retry next tick.
+		if gone, rerr := deletingSince(ctx, d, r.id); gone || rerr != nil {
+			if serr := stopWakeRun(ctx, c, d.scope(), r.id, run); serr != nil {
+				hostErr = serr
+				log.Printf("sessionstart: session %d: the wake's run of a deleting row could not be stopped (%s)", r.id, errClass(serr))
+				return handlers.StartResult{}, fmt.Errorf("waking session %d: the row was marked deleting after the launch, and its run's exit is not confirmed: %w", r.id, serr)
+			}
+			if rerr != nil {
+				return handlers.StartResult{}, fmt.Errorf("waking session %d: reading the row after the launch: %w", r.id, rerr)
+			}
+			return handlers.StartResult{}, ErrWakeReplaced
+		}
+	}
 	if err == nil {
 		err = watchLaunch(ctx, d, c, r.id, run, agent)
 	}
@@ -1471,6 +1623,60 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+}
+
+// wakeRollbackWait bounds stopWakeRun as a whole (list, stop, the exit
+// wait, forget): the stop's own exit wait with room for the host's answers.
+// A var so a test can shorten it.
+var wakeRollbackWait = stopExitWait + sessionhost.CheckTimeout
+
+// stopWakeRun stops the run a wake just launched (run, from launch) and only
+// it, past a cancelled ctx but within wakeRollbackWait. A run of the row
+// that is not this one (a relaunch since), or this one already exited, is
+// left alone and counts as gone (nil). Any other error means its exit is
+// not confirmed.
+func stopWakeRun(ctx context.Context, c hostStopper, scope string, row int64, run string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wakeRollbackWait)
+	defer cancel()
+	list, err := c.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	info, ok := findRun(list, scope, row)
+	if !ok || info.Exited || info.Run != run {
+		return nil
+	}
+	err = stopLaunchOn(ctx, c, scope, row, info.Launch)
+	if errors.Is(err, ErrRunChanged) {
+		return nil
+	}
+	return err
+}
+
+// deletingSince says row is marked deleting or gone, read past a cancelled
+// ctx (the wake's post-launch check must not skip on a cancel).
+func deletingSince(ctx context.Context, d Deps, row int64) (bool, error) {
+	var one int
+	err := d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
+		row).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading session %d: %w", row, err)
+	}
+	return false, nil
+}
+
+// launchError records on row a launch that never ran. A wake's launch
+// keeps finished_at (SetTerminalSessionWakeLaunchError): a failed
+// automatic launch must not turn a finished sub-session into one any peer
+// may wake.
+func (d Deps) launchError(ctx context.Context, row int64, reason string) error {
+	if d.wake != nil {
+		return d.DB.SetTerminalSessionWakeLaunchError(ctx, row, reason, d.now()) //nolint:wrapcheck // the db names the row
+	}
+	return d.DB.SetTerminalSessionLaunchError(ctx, row, reason, d.now()) //nolint:wrapcheck // the db names the row
 }
 
 // findRun is the row's run in this scope: the running one, else the latest

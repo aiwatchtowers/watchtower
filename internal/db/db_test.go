@@ -168,6 +168,7 @@ func TestAllTablesExist(t *testing.T) {
 	defer db.Close()
 
 	expectedTables := []string{
+		"channel_posts", "channel_cursors", "session_claims", "session_wakes", "workbench_bus_settings",
 		"workspace", "users", "channels", "messages",
 		"reactions", "files", "sync_state", "watch_list", "user_checkpoints",
 		"digests", "decision_reads", "user_analyses", "period_summaries", "people_card_exclusions",
