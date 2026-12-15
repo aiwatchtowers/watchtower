@@ -1023,3 +1023,21 @@ func TestRestoreOffered_RereadsAMissingKey(t *testing.T) {
 		t.Errorf("%d key loads, want 2", calls)
 	}
 }
+
+// TestRestore_ResumeGivesBackALaterCompanion: with no set-aside -wal, a
+// set-aside -shm is still given back (a missing companion is skipped, not
+// the end of the loop).
+func TestRestore_ResumeGivesBackALaterCompanion(t *testing.T) {
+	w := swappedForRestore(t)
+	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
+	writeFile(t, w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp)), "encrypted shm")
+	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
+		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
+	}
+	if got, err := os.ReadFile(w.path(Files[0] + "-shm")); err != nil || string(got) != "encrypted shm" {
+		t.Errorf("-shm back as %q, %v", got, err)
+	}
+	if got := w.unreadable(); len(got) != 0 {
+		t.Errorf("still set aside: %v", got)
+	}
+}

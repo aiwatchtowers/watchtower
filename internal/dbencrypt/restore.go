@@ -652,16 +652,21 @@ func (rs *restorer) clearWAL(name string) error {
 	return nil
 }
 
-// companionsBack undoes the set-aside of a file's -wal/-shm when a crash
+// companionsBack undoes the set-aside of a file's -wal (and of a -shm, which
+// the restore no longer sets aside but an older one may have) when a crash
 // came before its swap back, so the encrypted file is whole again before
-// the proof runs anew. Both a live and a set-aside one is an error: neither
-// is overwritten.
+// the proof runs anew. Each companion is looked at on its own: a missing
+// one is skipped, and the directory is fsynced after. Both a live and a
+// set-aside one is an error: neither is overwritten.
 func (rs *restorer) companionsBack(name string) error {
 	for _, c := range []string{"-wal", "-shm"} {
 		aside := dbkey.SetAsideName(name+c, rs.stamp)
 		ok, err := exists(rs.path(aside))
-		if err != nil || !ok {
+		if err != nil {
 			return err
+		}
+		if !ok {
+			continue
 		}
 		if err := rs.free(name + c); err != nil {
 			return fmt.Errorf("%w beside %s", err, aside)
@@ -677,8 +682,8 @@ func (rs *restorer) companionsBack(name string) error {
 }
 
 // setAside is spec §6.3.1 step 6: the encrypted file, now at name's temp,
-// becomes <name>.unreadable-<stamp> (its -wal/-shm were set aside before
-// the swap); never deleted.
+// becomes <name>.unreadable-<stamp> (its -wal was set aside before the
+// swap); never deleted.
 func (rs *restorer) setAside(name string) error {
 	to := dbkey.SetAsideName(name, rs.stamp)
 	moved, err := rs.moveAside(name+SuffixEncrypting, to)
