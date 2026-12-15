@@ -736,17 +736,20 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
 
     /// A queued message back after its screen went, while the chat keeps an edit: it joins the follow-up the edit set
     /// aside, with its own files, never the edit's words or tray, so Cancel Edit brings it back (CHAT-01).
-    func testALateReturnBesideAKeptEditComesBackWithCancelEdit() {
+    func testALateReturnBesideAKeptEditComesBackWithCancelEdit() throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let editFile = Self.file("edit")
         let returnedFile = Self.file("returned")
+        center.drafts.update(Self.chat) { $0.attachments = [returnedFile] }
+        let frozen = try XCTUnwrap(center.drafts.freezeStagedFiles(conversation: Self.chat))
         center.drafts.update(Self.chat) { $0.text = "And the deadline?" }
         center.drafts.restore(ChatDraft(text: "How far now?", attachments: [editFile], editing: 1), conversation: Self.chat,
                               editApart: true)
         // The returned message's frozen files are back ahead of the tray's (`restoreFrozenFiles`), then it returns.
-        center.drafts.update(Self.chat) { $0.attachments = [returnedFile] + $0.attachments }
-        center.keepLateReturn(ChatComposerDraft(text: "Ping?", hasShellFiles: true, frozenFileCount: 1, clientKey: "k-1"),
-                              conversation: Self.chat, from: nil)
+        center.drafts.restoreFrozenFiles(frozen.key)
+        center.keepLateReturn(ChatComposerDraft(text: "Ping?", hasShellFiles: true, frozenFileCount: 1,
+                                                frozenFileKeys: [frozen.key], clientKey: "k-1"),
+                              conversation: Self.chat, from: nil, keepsEditApart: true)
         var kept = center.drafts.draft(Self.chat)
         XCTAssertEqual(kept.editing, 1)
         XCTAssertEqual(kept.text, "How far now?", "the edit's words stay")
@@ -846,6 +849,117 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         try await pollBounded({ made.conversation.feed?.hasMore == false }, "the whole record")
         context = made.feedContext(openURL: { _ in }, copy: { _ in })
         XCTAssertNil(context.earlierLine)
+    }
+
+    // MARK: - Kept edit, final wave round 2 (#3014)
+
+    /// A key-held message leaves by where it sits, never by a first match of its text (C1): the same words inside
+    /// other words, or a second copy, stay.
+    func testAKeyHeldMessageLeavesByItsPlaceNotByAFirstMatch() {
+        let carried = ChatDraftAside.Carried(key: "k-1", text: "yes", quoteIDs: [])
+        XCTAssertEqual(ChatDraftAside.removing(carried, from: "yes, please\nyes"), "yes, please")
+
+        var draft = ChatDraft()
+        draft.followUp = ChatDraftAside(text: "yes", clientKey: "k-1").after(ChatDraftAside(text: "yes, please"))
+        draft.settleFollowUp(sent: "yes", quoteIDs: [], clientKey: "k-1")
+        XCTAssertEqual(draft.text, "yes, please")
+
+        // Words merged behind it move it: the keyed "yes" is the second line, never the first.
+        var moved = ChatDraft()
+        moved.followUp = ChatDraftAside(text: "no")
+            .after(ChatDraftAside(text: "yes", clientKey: "k-2"))
+            .after(ChatDraftAside(text: "yes"))
+        XCTAssertEqual(moved.text, "yes\nyes\nno")
+        moved.settleFollowUp(sent: "yes", quoteIDs: [], clientKey: "k-2")
+        XCTAssertEqual(moved.text, "yes\nno")
+    }
+
+    /// A main chat's recovered edit has no follow-up apart (C5): a message back after its screen went joins the
+    /// field there, as it always did, and never waits out of sight.
+    func testAMainChatLateReturnBesideARecoveredEditIsInTheField() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.restore(ChatDraft(text: "How far now?", editing: 1), conversation: Self.chat)
+        XCTAssertEqual(center.drafts.draft(Self.chat).editing, 1)
+        center.keepLateReturn(ChatComposerDraft(text: "Ping?"), conversation: Self.chat, from: nil)
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertTrue(kept.text.contains("Ping?"), "the returned message is in the main composer: \(kept.text)")
+        XCTAssertTrue(kept.text.contains("How far now?"))
+    }
+
+    /// A relaunch loaded the tray (the follow-up's file under a fresh id) before a refused follow-up came back beside
+    /// the kept edit (I-1, C4): the tray keeps only the edit's file, and Cancel Edit shows the follow-up's file once.
+    func testARelaunchedFollowUpsFilesLeaveTheEditTrayAndComeBackOnce() {
+        let drafts = ChatDraftStore()
+        let editFile = Self.file("edit")
+        let followFile = Self.file("follow")
+        var freshCopy = followFile
+        freshCopy.id = "fresh-follow"
+        drafts.restore(ChatDraft(text: "How far now?", attachments: [editFile], editing: 1), conversation: Self.chat,
+                       editApart: true)
+        drafts.update(Self.chat) { $0.attachments.append(freshCopy) }
+        drafts.restore(ChatDraft(text: "Also the budget?", attachments: [followFile], notice: Self.staleLine),
+                       conversation: Self.chat, editApart: true)
+        XCTAssertEqual(drafts.draft(Self.chat).attachments, [editFile], "the edit never sends the follow-up's file")
+
+        drafts.update(Self.chat) { $0.settleEdit(1) }
+        let kept = drafts.draft(Self.chat)
+        XCTAssertEqual(kept.attachments.filter { $0.file == followFile.file }.count, 1)
+        XCTAssertEqual(kept.text, "Also the budget?")
+    }
+
+    /// The setter keeps one pill per file: a fresh-id copy of a follow-up's file in the tray goes (C4).
+    func testTheFollowUpKeepsOnePillPerFile() {
+        let followFile = Self.file("follow")
+        var freshCopy = followFile
+        freshCopy.id = "fresh-follow"
+        var draft = ChatDraft(attachments: [freshCopy])
+        draft.followUp = ChatDraftAside(text: "Also the budget?", attachments: [followFile])
+        XCTAssertEqual(draft.attachments, [followFile])
+    }
+
+    /// A late return whose frozen set was already gone (`attachment_missing`) put no file back (C2, M-3): it takes
+    /// none of the kept edit's tray, which a count of its files would have taken.
+    func testALateReturnWithItsFilesGoneTakesNoneOfTheEditsTray() throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let editFile = Self.file("edit")
+        center.drafts.update(Self.chat) { $0.attachments = [Self.file("queued")] }
+        let frozen = try XCTUnwrap(center.drafts.freezeStagedFiles(conversation: Self.chat))
+        center.drafts.discardFrozenFiles(frozen.key)
+        center.drafts.restore(ChatDraft(text: "How far now?", attachments: [editFile], editing: 1), conversation: Self.chat,
+                              editApart: true)
+        center.drafts.restoreFrozenFiles(frozen.key)
+        center.keepLateReturn(ChatComposerDraft(text: "Ping?", hasShellFiles: true, frozenFileCount: 1,
+                                                frozenFileKeys: [frozen.key]),
+                              conversation: Self.chat, from: nil, keepsEditApart: true)
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.attachments, [editFile], "the edit's file stays in its tray")
+        XCTAssertEqual(kept.beforeEdit?.attachments ?? [], [])
+        XCTAssertEqual(kept.beforeEdit?.text, "Ping?")
+    }
+
+    /// A late return merged into a follow-up that is exactly an unanswered keyed message keeps that key (M-1): the
+    /// message applying later leaves, and a Send after never sends it again.
+    func testALateReturnKeepsTheFollowUpsKeyedMessage() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.restore(ChatDraft(text: "How far now?", editing: 1), conversation: Self.chat, editApart: true)
+        center.drafts.update(Self.chat) { $0.followUp = ChatDraftAside(text: "A", clientKey: "k-1") }
+        center.keepLateReturn(ChatComposerDraft(text: "B"), conversation: Self.chat, from: nil, keepsEditApart: true)
+        XCTAssertEqual(center.drafts.draft(Self.chat).beforeEdit?.text, "B\n\nA")
+        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "A", quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).beforeEdit?.text, "B", "the applied message leaves, not resent")
+    }
+
+    /// The feed row offers no Edit while the field's send is on its way (C6), the same gate `beginEdit` keeps.
+    func testTheRowOffersNoEditWhileTheFieldsSendIsOnItsWay() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, Self.record(messages: Self.messages()))
+        let message = try XCTUnwrap(made.conversation.messages.first)
+        XCTAssertEqual(made.feedContext(openURL: { _ in }, copy: { _ in }).rowActions.canEdit?(message), true)
+        made.composer.draft = "And the deadline?"
+        made.send()
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        XCTAssertTrue(made.composer.isSending)
+        XCTAssertEqual(made.feedContext(openURL: { _ in }, copy: { _ in }).rowActions.canEdit?(message), false)
     }
 
     private static func file(_ name: String) -> ComposerAttachment {

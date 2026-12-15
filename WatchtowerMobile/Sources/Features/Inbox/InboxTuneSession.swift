@@ -68,7 +68,7 @@ final class InboxTuneSession: Identifiable {
         // session while a send of the composer is on its way.
         composer.onLateReturn = { [weak center, weak conversation, weak composer] returned in
             guard let id = conversation?.conversationID else { return }
-            center?.keepLateReturn(returned, conversation: id, from: composer)
+            center?.keepLateReturn(returned, conversation: id, from: composer, keepsEditApart: true)
         }
         composer.onLateApplied = { [weak center, weak conversation, weak composer] sent in
             guard let id = conversation?.conversationID else { return }
@@ -109,7 +109,7 @@ final class InboxTuneSession: Identifiable {
                     text: [aside.text, typed].filter { !$0.isEmpty }.joined(separator: "\n\n"),
                     quotes: aside.quotes + held.filter { quote in !aside.quotes.contains { $0.id == quote.id } },
                     attachments: aside.attachments,
-                    carried: aside.held
+                    carried: aside.held?.behind(typed, of: aside.text, separator: "\n\n")
                 )
             }
             composer.draft = kept
@@ -376,7 +376,8 @@ final class InboxTuneSession: Identifiable {
         rows.allowsEdit = branches
         rows.allowsRegenerate = branches
         // A clipped message (`text_cut`) is not edited: the edit would drop its hidden tail.
-        rows.canEdit = { !$0.textCut }
+        // Nor while this field's send is on its way: `beginEdit` refuses then, so the row offers no Edit to ignore.
+        rows.canEdit = { [composer] in !$0.textCut && !composer.isSending }
         rows.canRegenerate = { !notes.contains($0.id) && $0.errorCode != Self.quotaExhausted }
         if branches {
             rows.edit = { [weak self] in self?.beginEdit($0) }
@@ -390,6 +391,8 @@ final class InboxTuneSession: Identifiable {
         )
         context.provisional = conversation.provisional(of: composer)
         // The record's window holds the newest messages; the older ones (and a fork above them) are read on the Mac.
+        // `conversation.hasEarlier` reads the record's `more`, but this context keeps `hasEarlier` false: the phone
+        // pages no Tune record, so a Load button here could only fail.
         if conversation.feed?.hasMore == true { context.earlierLine = TuneText.earlierOnMac }
         return context
     }

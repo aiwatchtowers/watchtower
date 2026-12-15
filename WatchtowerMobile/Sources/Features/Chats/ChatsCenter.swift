@@ -415,17 +415,25 @@ final class ChatsCenter {
     /// A queued message of `conversation` that came back after its screen was left (`ChatComposerModel.leave()`):
     /// into the chat's composer when a newer one is open, so its next keepDraft keeps it; else ahead of the kept text
     /// and quotes, with its key while it is the whole draft, for the composer built when the chat opens again. While the
-    /// draft keeps a Watchman edit it joins the follow-up that edit set aside, files included, never the edit's words
-    /// or tray, so Cancel Edit brings it back (#3014, CHAT-01).
-    func keepLateReturn(_ returned: ChatComposerDraft, conversation: Int64, from left: ChatComposerModel?) {
+    /// draft keeps a Watchman edit (`keepsEditApart`: the Watchman chat's sheet) it joins the follow-up that edit set
+    /// aside, files included, never the edit's words or tray, so Cancel Edit brings it back (#3014, CHAT-01). A main
+    /// chat's recovered edit has no follow-up apart: the message joins the field there, as it always did.
+    func keepLateReturn(
+        _ returned: ChatComposerDraft,
+        conversation: Int64,
+        from left: ChatComposerModel?,
+        keepsEditApart: Bool = false
+    ) {
         if let open = composers[conversation]?.composer, open !== left, !open.hasLeft {
             open.absorb(returned)
             return
         }
+        // The files its frozen sets put back, by their ids: none for a set already gone (`attachment_missing`).
+        let returnedIDs = drafts.takeReturnedFiles(returned.frozenFileKeys)
         drafts.update(conversation) { draft in
             // The returned message's own files are already back ahead of the staged ones (`restore`): the rest were
             // staged since, and make the draft a new message.
-            guard draft.editing != nil else {
+            guard keepsEditApart, draft.editing != nil else {
                 let staged = draft.attachments.count > returned.frozenFileCount
                 let kept = ChatComposerDraft(text: draft.text, quotes: draft.quotes, hasShellFiles: staged,
                                              clientKey: draft.clientKey)
@@ -436,16 +444,21 @@ final class ChatsCenter {
                 return
             }
             // A kept edit holds the field: its own files came back into the edit's tray, so they move to the follow-up.
-            let files = Array(draft.attachments.prefix(returned.frozenFileCount))
-            draft.attachments.removeFirst(files.count)
+            let files = draft.attachments.filter { returnedIDs.contains($0.id) }
+            draft.attachments.removeAll { returnedIDs.contains($0.id) }
             let aside = draft.followUp
             let kept = ChatComposerDraft(text: aside.text, quotes: aside.quotes, hasShellFiles: !aside.attachments.isEmpty,
                                          clientKey: aside.clientKey)
             let merged = returned.followed(by: kept)
+            // Not one message any more: it carries the keyed one either held, the aside's (its tail) first.
+            let returnedHeld = returned.clientKey.map {
+                ChatDraftAside.Carried(key: $0, text: returned.text, quoteIDs: returned.quotes.map(\.id))
+                    .behind(aside.text, of: returned.text, separator: "\n\n")
+            }
             draft.followUp = ChatDraftAside(
                 text: merged.text, quotes: merged.quotes,
                 attachments: files + aside.attachments.filter { file in !files.contains { $0.id == file.id } },
-                clientKey: merged.clientKey, carried: merged.clientKey == nil ? aside.carried : nil
+                clientKey: merged.clientKey, carried: merged.clientKey == nil ? aside.held ?? returnedHeld : nil
             )
         }
     }

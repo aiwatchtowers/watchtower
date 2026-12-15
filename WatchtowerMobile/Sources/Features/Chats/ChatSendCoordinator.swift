@@ -56,8 +56,9 @@ struct ChatDraft: Equatable {
                 quotes = newValue.quotes
                 clientKey = newValue.clientKey
                 carried = newValue.carried
+                // A pill is the follow-up's own by its id, or by its plaintext when a relaunch gave it a fresh id.
                 attachments = newValue.attachments + attachments.filter { pill in
-                    !newValue.attachments.contains { $0.id == pill.id }
+                    !newValue.attachments.contains { $0.id == pill.id || $0.file == pill.file }
                 }
             } else {
                 beforeEdit = newValue.isEmpty ? nil : newValue
@@ -114,7 +115,7 @@ struct ChatDraft: Equatable {
             aside.text = ""
             aside.clientKey = nil
         } else if let clientKey, let carried = aside.carried, carried.key == clientKey {
-            aside.text = ChatDraftAside.removing(carried.text, from: aside.text)
+            aside.text = ChatDraftAside.removing(carried, from: aside.text)
             aside.quotes.removeAll { carried.quoteIDs.contains($0.id) }
             aside.carried = nil
         } else if aside.text == sent {
@@ -151,6 +152,17 @@ struct ChatDraftAside: Equatable {
         let key: String
         let text: String
         let quoteIDs: [UUID]
+        /// Where it sits: the characters after it in the text that holds it. Every merge that puts words behind it
+        /// moves it (`behind`), so its echo takes out exactly this segment, never an equal text elsewhere.
+        var endOffset = 0
+
+        /// It, with `tail` joined behind the text holding it by `separator` (none when either side is empty).
+        func behind(_ tail: String, of holder: String, separator: String) -> Self {
+            guard !holder.isEmpty, !tail.isEmpty else { return self }
+            var moved = self
+            moved.endOffset += separator.count + tail.count
+            return moved
+        }
     }
 
     var isEmpty: Bool { text.isEmpty && quotes.isEmpty && attachments.isEmpty }
@@ -169,18 +181,42 @@ struct ChatDraftAside: Equatable {
         return Self(
             text: [added.text, text].filter { !$0.isEmpty }.joined(separator: "\n"),
             quotes: added.quotes + quotes.filter { quote in !added.quotes.contains { $0.id == quote.id } },
-            attachments: added.attachments + attachments.filter { file in !added.attachments.contains { $0.id == file.id } },
-            carried: held ?? added.held
+            attachments: added.attachments + attachments.filter { file in
+                !added.attachments.contains { $0.id == file.id || $0.file == file.file }
+            },
+            carried: held ?? added.held?.behind(text, of: added.text, separator: "\n")
         )
     }
 
-    /// `text` without `part`, a whole message merged into it: the part goes with the line breaks that joined it, and
-    /// the text is left as it is when the part is no longer in it whole (the owner rewrote it).
-    static func removing(_ part: String, from text: String) -> String {
-        guard !part.isEmpty, let range = text.range(of: part) else { return text }
+    /// `text` without `carried`, a whole message merged into it: the segment where the merges put it
+    /// (`Carried.endOffset`), with the line breaks that joined it. When words typed since moved it, the one place its
+    /// text fills whole lines; never a first match elsewhere (an equal text inside other words, or a second copy).
+    /// With neither (the owner rewrote it) the text is left as it is.
+    static func removing(_ carried: Carried, from text: String) -> String {
+        let part = carried.text
+        guard !part.isEmpty, let range = segment(carried, in: text) ?? onlyWholeLines(part, in: text) else { return text }
         let before = text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
         let after = text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         return [before, after].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private static func segment(_ carried: Carried, in text: String) -> Range<String.Index>? {
+        guard carried.endOffset >= 0, text.count >= carried.text.count + carried.endOffset else { return nil }
+        let end = text.index(text.endIndex, offsetBy: -carried.endOffset)
+        let start = text.index(end, offsetBy: -carried.text.count)
+        return text[start..<end] == carried.text ? start..<end : nil
+    }
+
+    private static func onlyWholeLines(_ part: String, in text: String) -> Range<String.Index>? {
+        var found: [Range<String.Index>] = []
+        var from = text.startIndex
+        while let range = text.range(of: part, range: from..<text.endIndex) {
+            let opens = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)] == "\n"
+            let closes = range.upperBound == text.endIndex || text[range.upperBound] == "\n"
+            if opens, closes { found.append(range) }
+            from = text.index(after: range.lowerBound)
+        }
+        return found.count == 1 ? found[0] : nil
     }
 }
 
@@ -198,6 +234,9 @@ final class ChatDraftStore {
     @ObservationIgnored var onFilesChange: ((Int64, [ComposerAttachment]) -> Void)?
     /// The staged files of messages queued behind a running answer, by key (`freezeStagedFiles`).
     private(set) var frozen: [String: FrozenFiles] = [:]
+    /// The files each frozen set put back (`restoreFrozenFiles`), by its key, until a late return takes them
+    /// (`takeReturnedFiles`); a conversation's next freeze drops what nothing took.
+    @ObservationIgnored private var returnedFiles: [String: (conversation: Int64, ids: [String])] = [:]
 
     struct FrozenFiles: Equatable {
         let conversation: Int64
@@ -266,6 +305,11 @@ final class ChatDraftStore {
                     },
                     carried: aside.held
                 )
+                // A relaunch loaded the tray before this recovery: the follow-up's files are in it under fresh ids
+                // and leave it by id or plaintext, so the edit never sends them and Cancel shows each once.
+                draft.attachments.removeAll { pill in
+                    sent.attachments.contains { $0.id == pill.id || $0.file == pill.file }
+                }
                 draft.notice = sent.notice
                 return
             } else {
@@ -302,6 +346,7 @@ final class ChatDraftStore {
     /// A message queued behind a running answer takes the staged files with it: they leave the draft (its pills) and
     /// wait under a key until its turn uploads them (`RelayChatClient`), or come back, or are dropped.
     func freezeStagedFiles(conversation: Int64) -> ChatShellFiles? {
+        returnedFiles = returnedFiles.filter { $0.value.conversation != conversation }
         let files = draft(conversation).attachments
         guard !files.isEmpty else { return nil }
         let key = UUID().uuidString
@@ -318,7 +363,13 @@ final class ChatDraftStore {
     /// The queued message came back to the field: its files go back ahead of the ones staged since.
     func restoreFrozenFiles(_ key: String) {
         guard let entry = frozen.removeValue(forKey: key) else { return }
+        returnedFiles[key] = (entry.conversation, entry.files.map(\.id))
         update(entry.conversation) { $0.attachments = entry.files + $0.attachments }
+    }
+
+    /// The ids of the files the frozen sets `keys` put back (none for a set already gone), once.
+    func takeReturnedFiles(_ keys: [String]) -> Set<String> {
+        Set(keys.flatMap { returnedFiles.removeValue(forKey: $0)?.ids ?? [] })
     }
 
     /// The queued message was removed: its files go.
