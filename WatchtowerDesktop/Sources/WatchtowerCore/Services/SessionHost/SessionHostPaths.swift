@@ -70,7 +70,8 @@ package enum SessionHostPaths {
 
     /// Whether something of `owner`'s may serve the unix socket at `path`:
     /// false when no file is there, it is not `owner`'s on both ends (the
-    /// path and, through a symlink, the socket), a link does not resolve,
+    /// path and, through a symlink, the socket), a link does not resolve
+    /// (dangling, a loop, through a plain file),
     /// or nothing listens (a crashed host's stale file: the connection is refused);
     /// true otherwise — a host that answers, or one
     /// that hangs, which the caller asks under its own bound.
@@ -78,13 +79,12 @@ package enum SessionHostPaths {
         var info = stat()
         if lstat(path, &info) != 0 { return errno != ENOENT }
         // Ours on both ends, or not our host (never asked, its pids never
-        // signalled): the path (anyone may make one in /tmp, a link to our
-        // own primary socket included) and what it leads to (the socket's
-        // binder). A path that does not resolve (a dangling link, a link
-        // loop) leads to no socket; one that cannot be read otherwise may
-        // still be a host (asked, and fails closed).
-        // The path first: another user's is not our host whatever it leads
-        // to (a place we cannot read included).
+        // signalled). The path first (anyone may make one in /tmp, a link to
+        // our own primary socket or to a place we cannot read included):
+        // another user's is not our host whatever it leads to. Then what it
+        // leads to: a dangling link, a link loop or a link through a plain
+        // file is no socket; one that cannot be read otherwise may still be
+        // a host (asked, and fails closed); the socket's binder must be us.
         if info.st_uid != owner { return false }
         var target = stat()
         if stat(path, &target) != 0 { return ![ENOENT, ELOOP, ENOTDIR].contains(errno) }

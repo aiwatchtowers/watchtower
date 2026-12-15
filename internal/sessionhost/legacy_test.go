@@ -307,10 +307,29 @@ func TestLegacyLiveOnAnUnresolvableLinkIsNone(t *testing.T) {
 	}
 }
 
+// Ours on both ends: their link to our socket is not our host, nor is our
+// link to their socket (a uid seam cannot tell the two ends apart, so the
+// rule is checked on its own).
+func TestOwnedOnBothEnds(t *testing.T) {
+	ours, theirs := fakeInfo{uid: 1}, fakeInfo{uid: 2}
+	if !ownedOnBothEnds(ours, ours, 1) {
+		t.Fatal("ours on both ends is ours")
+	}
+	if ownedOnBothEnds(theirs, ours, 1) {
+		t.Fatal("their link to our socket is not ours")
+	}
+	if ownedOnBothEnds(ours, theirs, 1) {
+		t.Fatal("our link to their socket is not ours")
+	}
+}
+
 // A path another user owns is no host whatever it leads to, even a place
 // we cannot read; our own path to a place we cannot read may still be a
 // host: an error, never "no run".
 func TestLegacyLiveOnAnUnreadableTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root traverses a mode-0 folder")
+	}
 	locked := t.TempDir()
 	if err := os.Chmod(locked, 0); err != nil {
 		t.Fatal(err)

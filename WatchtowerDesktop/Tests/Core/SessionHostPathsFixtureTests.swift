@@ -114,7 +114,7 @@ final class SessionHostPathsFixtureTests: XCTestCase {
         getconf.standardOutput = out
         try getconf.run()
         getconf.waitUntilExit()
-        let dir = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let dir = try XCTUnwrap(String(bytes: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertFalse(dir.isEmpty)
         XCTAssertEqual(SessionHostPaths.userTempDir(), dir)
@@ -179,15 +179,17 @@ final class SessionHostPathsFixtureTests: XCTestCase {
         let throughFile = dir.appendingPathComponent("through.sock").path
         XCTAssertEqual(symlink(plain + "/s.sock", throughFile), 0)
         XCTAssertFalse(SessionHostPaths.socketListens(throughFile), "a link through a plain file leads to no socket")
-        let locked = dir.appendingPathComponent("locked")
-        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
-        XCTAssertEqual(chmod(locked.path, 0), 0)
-        defer { _ = chmod(locked.path, 0o700) }
-        let unreadable = dir.appendingPathComponent("unreadable.sock").path
-        XCTAssertEqual(symlink(locked.appendingPathComponent("s.sock").path, unreadable), 0)
-        XCTAssertTrue(SessionHostPaths.socketListens(unreadable), "our link to a place we cannot read may be a host")
-        XCTAssertFalse(SessionHostPaths.socketListens(unreadable, owner: getuid() + 1),
-                       "another user's link is no host whatever it leads to")
+        if geteuid() != 0 { // root traverses a mode-0 folder
+            let locked = dir.appendingPathComponent("locked")
+            try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+            XCTAssertEqual(chmod(locked.path, 0), 0)
+            defer { _ = chmod(locked.path, 0o700) }
+            let unreadable = dir.appendingPathComponent("unreadable.sock").path
+            XCTAssertEqual(symlink(locked.appendingPathComponent("s.sock").path, unreadable), 0)
+            XCTAssertTrue(SessionHostPaths.socketListens(unreadable), "our link to a place we cannot read may be a host")
+            XCTAssertFalse(SessionHostPaths.socketListens(unreadable, owner: getuid() + 1),
+                           "another user's link is no host whatever it leads to")
+        }
         Darwin.close(fd)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the stale file stays")
         XCTAssertFalse(SessionHostPaths.socketListens(path), "a stale file: nothing listens")

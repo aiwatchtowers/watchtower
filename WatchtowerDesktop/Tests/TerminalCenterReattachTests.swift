@@ -1022,7 +1022,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         center.legacyHostListens = { _ in true }
     }
 
-    private func earlierRun(_ row: Int64, pid: Int = 7900, exited: Bool = false, scope: String = "ws-a") -> SessionHostSessionInfo {
+    private static func earlierRun(_ row: Int64, pid: Int = 7900, exited: Bool = false, scope: String = "ws-a") -> SessionHostSessionInfo {
         SessionHostSessionInfo(row: row, run: "run-earlier", pid: pid, startedAtMs: 1, exited: exited, code: exited ? 0 : nil,
                                scope: scope)
     }
@@ -1032,7 +1032,7 @@ final class TerminalCenterReattachTests: XCTestCase {
     /// signalled, and the refusal names the socket.
     func testARunInAnEarlierHostRefusesTheRelaunch() async throws {
         let row = try await endedRow()
-        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
 
         await vm.open(row, placement: .inPlace)
 
@@ -1053,8 +1053,8 @@ final class TerminalCenterReattachTests: XCTestCase {
         let row = try await endedRow()
         alive = [7900]
         diesOnHangup = [7900]
-        useEarlierHost { [weak self] in
-            $0.listed = [self!.earlierRun(row.id)]
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id)]
             $0.forgetDropsListed = true
         }
         await vm.open(row, placement: .inPlace)
@@ -1073,7 +1073,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         let row = try await endedRow()
         alive = [7900]
         diesOnHangup = [7900]
-        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
         await vm.open(row, placement: .inPlace)
 
         let reason = await center.stopLiveHostRuns(of: row.id)
@@ -1086,7 +1086,7 @@ final class TerminalCenterReattachTests: XCTestCase {
     /// and the relaunch goes ahead as before.
     func testWithoutAnEarlierHostTheRelaunchIsUnchanged() async throws {
         let row = try await endedRow()
-        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
         center.legacyHostListens = { _ in false }
 
         await vm.open(row, placement: .inPlace)
@@ -1101,8 +1101,8 @@ final class TerminalCenterReattachTests: XCTestCase {
     /// earlier host blocks nothing.
     func testAnEarlierHostsEndedOrOtherWorkspaceRunsDoNotBlock() async throws {
         let row = try await endedRow()
-        useEarlierHost { [weak self] in
-            $0.listed = [self!.earlierRun(row.id, exited: true), self!.earlierRun(row.id, pid: 7901, scope: "ws-b")]
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id, exited: true), Self.earlierRun(row.id, pid: 7901, scope: "ws-b")]
         }
 
         await vm.open(row, placement: .inPlace)
@@ -1150,8 +1150,8 @@ final class TerminalCenterReattachTests: XCTestCase {
         let row = try await endedRow()
         alive = [7900]
         diesOnHangup = [7900]
-        useEarlierHost { [weak self] in
-            $0.listed = [self!.earlierRun(row.id)]
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id)]
             $0.forgetDropsListed = true
         }
 

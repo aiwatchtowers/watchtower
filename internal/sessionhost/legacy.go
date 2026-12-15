@@ -77,6 +77,11 @@ func canonicalSocket(socket string) string {
 	return filepath.Clean(socket)
 }
 
+// ownedOnBothEnds: the path itself and the socket it leads to are uid's.
+func ownedOnBothEnds(link, target fs.FileInfo, uid int) bool {
+	return ownedBy(link, uid) && ownedBy(target, uid)
+}
+
 // ownedBy reports whether fi belongs to uid.
 func ownedBy(fi fs.FileInfo, uid int) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
@@ -101,9 +106,9 @@ func DialLegacy(ctx context.Context, socket string) (*Client, error) {
 	// Ours on both ends, the path first: a path another user made (a
 	// symlink, maybe to our own primary socket or to somewhere we cannot
 	// read) is not our host, whatever it leads to. Then what it leads to:
-	// a dangling link, a link loop or one through a plain file is no socket, one that cannot be read
-	// otherwise may still be a host (an error), and the socket's binder
-	// must be us.
+	// a dangling link, a link loop or a link through a plain file is no
+	// socket, one that cannot be read otherwise may still be a host (an
+	// error), and the socket's binder must be us.
 	link, err := os.Lstat(socket)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -121,7 +126,7 @@ func DialLegacy(ctx context.Context, socket string) (*Client, error) {
 	if err != nil {
 		return nil, legacyError(socket, err) // unreadable: may still be a host
 	}
-	if !ownedBy(target, legacyUID()) {
+	if !ownedOnBothEnds(link, target, legacyUID()) {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, legacyTimeout)
