@@ -95,10 +95,17 @@ package enum AgentPathConfig {
     package static func setting(
         _ path: String, id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]
     ) throws -> [String: Any] {
-        let fallbackSet = try fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey)
-            .contains { try lookup($0, in: yaml) != nil }
-        let value: String? = path.isEmpty && !fallbackSet ? nil : path
+        let set = try fallbackSet(id: id, pathKey: pathKey, legacyKey: legacyKey, in: yaml)
+        let value: String? = path.isEmpty && !set ? nil : path
         return try setting(value, at: components(key(for: id))[...], in: yaml, keyPath: "")
+    }
+
+    /// Whether a key read only when `agents.<id>.path` is absent is set in
+    /// `yaml`. Every one of them is read, so one no write can keep
+    /// (ambiguous, or `!!binary` Go does not read as text) throws: both
+    /// writers refuse to write the new key over it (#2850).
+    package static func fallbackSet(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) throws -> Bool {
+        try fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey).map { try lookup($0, in: yaml) != nil }.contains(true)
     }
 
     private static func setting(

@@ -245,6 +245,18 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         }
     }
 
+    /// A legacy path key (`codex_path`) present twice in different cases is
+    /// refused as Settings refuses it: viper could read either, so whether
+    /// the new path must be written as an explicit value is unknown (#2850).
+    func testSettingRefusesAnAmbiguousLegacyKey() {
+        for content in ["codex_path: /a\nCodex_Path: /b\n", "agents: {codex: {path: /x}}\ncodex_path: /a\nCODEX_PATH: /b\n"] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("codex_path appears more than once"), "\(error)")
+            }
+        }
+        XCTAssertNoThrow(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: "codex_path: /a\n"))
+    }
+
     /// A merge key, alias or anchor on the way to the key (the root mapping,
     /// `agents`, `agents.<id>`) is refused with a clear error, never written
     /// as a literal map that shadows the inherited one (Go's

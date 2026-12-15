@@ -15,7 +15,8 @@ package enum OnboardingAgentPathConfig {
     /// the write throws: `GoYAMLText.writable`).
     /// Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
-    /// not a YAML mapping, a non-mapping on the way to the key, or a mapping
+    /// not a YAML mapping, a legacy path key Settings refuses to write over
+    /// (`AgentPathConfig.fallbackSet`), a non-mapping on the way to the key, or a mapping
     /// on the way that is anchored (an alias of it included) or holds a
     /// merge key (`<<`, `GoYAMLText.isMergeKey`) throws. A null `agents:` or `agents.<id>:` is an
     /// absent mapping.
@@ -32,6 +33,14 @@ package enum OnboardingAgentPathConfig {
         case nil: root = Node.Mapping([])
         case let .mapping(map)?: root = map
         default: throw AgentPathConfig.Unreadable(reason: "not a YAML mapping")
+        }
+        // A fallback key Settings refuses to write over (ambiguous, or
+        // `!!binary` Go does not read as text) is refused here too.
+        if let content, let yaml = try GoYAMLText.load(yaml: content) as? [String: Any] {
+            let legacyKey = AgentRegistry.shared.row(agent.rawValue)?.setup.legacyPathKey ?? ""
+            _ = try AgentPathConfig.fallbackSet(
+                id: agent.rawValue, pathKey: agent.session.setup.pathKey, legacyKey: legacyKey, in: yaml
+            )
         }
         let key = AgentPathConfig.key(for: agent.rawValue)
         let parts = key.split(separator: ".").map(String.init)
