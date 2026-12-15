@@ -97,6 +97,13 @@ extension CloudKitTransport {
     /// transport can act on (unlinked, an expired token, throttling) are
     /// handled, not thrown. A successful fetch ends a throttling stretch.
     public func pull() async throws {
+        _ = try await pullReporting()
+    }
+
+    /// `pull`, `.held` when it read nothing (no engine, unlinked, throttled before it began) or ended unlinked or
+    /// throttled (board #3119). A throttle another call installed during a fetch that did read also says `.held`:
+    /// never a read claimed that may not have run.
+    public func pullReporting() async throws -> PullReach {
         // One manual fetch at a time: a push fetch running its own fetch
         // ends first (its outcome is the push's), then this pull polls as
         // usual. One still waiting on the engine's run stops waiting and
@@ -109,10 +116,11 @@ extension CloudKitTransport {
         }
         if let pullTask {
             pullJoins += 1
-            return try await pullTask.value
+            try await pullTask.value
+            return pullReach()
         }
-        guard let engine, !isUnlinked else { return }
-        if let throttledUntil, now() < throttledUntil { return }
+        guard let engine, !isUnlinked else { return .held }
+        if let throttledUntil, now() < throttledUntil { return .held }
         // Actor-isolated: the body runs after this job suspends below, so
         // `pullTask` is set before it can clear it.
         let task = Task {
@@ -121,6 +129,14 @@ extension CloudKitTransport {
         }
         pullTask = task
         try await task.value
+        return pullReach()
+    }
+
+    /// After a pull: `.held` while unlinked or throttled (the fetch's errors are handled, not thrown).
+    private func pullReach() -> PullReach {
+        if isUnlinked { return .held }
+        if let throttledUntil, now() < throttledUntil { return .held }
+        return .read
     }
 
     /// `poll`: the forced zone poll after the engine fetch (`pull()`);

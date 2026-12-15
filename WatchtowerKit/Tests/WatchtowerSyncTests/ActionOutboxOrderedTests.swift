@@ -133,8 +133,11 @@ final class ActionOutboxOrderedTests: XCTestCase {
         }
     }
 
-    /// Board #3119: `alongside` commits with the row or not at all, on both paths. The phone forgets the chat open
-    /// numbers a request carries this way, only while the kept copy still holds them; a throw rolls the row back.
+    /// Board #3119: `alongside` commits with the local row or not at all, on both paths. The phone forgets the chat
+    /// open numbers a request carries this way, only while the kept copy still holds them; a throw rolls the row
+    /// back. The relay send is not covered: on the legacy path `saveSealed` sent the action before the transaction,
+    /// so the rolled-back request below may still reach the hub (the outbox's known orphan); this test checks only
+    /// the local writes.
     func testAlongsideCommitsWithTheRowOrNotAtAll() async throws {
         struct Refused: Error {}
         for ordered in [true, false] {

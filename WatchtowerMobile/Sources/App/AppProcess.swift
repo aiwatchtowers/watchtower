@@ -27,7 +27,9 @@ enum AppProcess {
     /// The process's first return to the foreground (`elapsed()`), the launch the user saw; nil before it.
     @MainActor private static var firstActivation: TimeInterval?
 
-    /// The app became active (AppEnvironment.setActive): the first call marks the launch the user saw.
+    /// The app became active: the first call marks the launch the user saw. Called from the app's own scene phase
+    /// (`WatchtowerMobileApp`, mounted from the first frame, onboarding included) and from `AppEnvironment.setActive`
+    /// (the root tabs); both run on the main actor and only the first call writes, so whichever comes first wins.
     @MainActor static func noteActivated() {
         if firstActivation == nil { firstActivation = elapsed() }
     }

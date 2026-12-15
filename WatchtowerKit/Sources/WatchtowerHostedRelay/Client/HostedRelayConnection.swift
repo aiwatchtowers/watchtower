@@ -229,7 +229,7 @@ public final class HostedRelayConnection: Sendable {
     static let slowRequest: Duration = .seconds(1)
 
     /// One attempt on the socket: an answer at debug (info when slow), a failure at info with its wait, since the
-    /// request may still be retried (`.unavailable`) or go over HTTPS (`SocketLoss`); `logFinal` says how it ended.
+    /// request may still be retried (`.unavailable`); `logFinal` says how it ended on the socket.
     private static func logAttempt(
         _ op: Relay_V1_Request.OneOf_Op, _ generation: Int, since started: ContinuousClock.Instant, failure: (any Error)?
     ) {
@@ -248,15 +248,19 @@ public final class HostedRelayConnection: Sendable {
         }
     }
 
-    /// How a socket request ended without an answer: a cancellation at debug, a loss at info (the session sends
-    /// it over HTTPS), anything else (a refusal, `.unavailable` past its budget) at error.
+    /// How a socket request ended without an answer, the socket's side only: a cancellation at debug; a loss and an
+    /// `UNAUTHENTICATED` answer at info, since the caller may still go on over HTTPS (`HostedRelaySession.send`
+    /// decides and logs that: a lost non-idempotent op is not resent); anything else (a refusal, `.unavailable` past
+    /// its budget) at error.
     private static func logFinal(_ op: Relay_V1_Request.OneOf_Op, _ error: any Error) {
         let name = HostedRelayClient.name(op)
         switch error {
         case is CancellationError:
             logger.debug("relay socket: \(name, privacy: .public) cancelled")
         case let loss as SocketLoss:
-            logger.info("relay socket: \(name, privacy: .public) \(String(describing: loss), privacy: .public), over HTTPS next")
+            logger.info("relay socket: \(name, privacy: .public) \(String(describing: loss), privacy: .public)")
+        case HostedRelayError.server(code: .unauthenticated, _):
+            logger.info("relay socket: \(name, privacy: .public) unauthenticated")
         default:
             logger.error("relay socket: \(name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
         }

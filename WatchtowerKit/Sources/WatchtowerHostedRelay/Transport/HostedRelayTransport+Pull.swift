@@ -273,6 +273,12 @@ extension HostedRelayTransport {
         }
     }
 
+    /// Whether `zone`'s read is on hold now: its resync stalled and the hold has not run out (`pullZone` skips it).
+    func resyncHeld(_ zone: CloudZoneID) throws -> Bool {
+        guard try store.relayResyncStalled(zone), let until = resyncHolds[zone] else { return false }
+        return clock.now() < until
+    }
+
     /// Pages `zone` from its cursor to the end; true when it buffered anything. A cancelled pull stores no page
     /// past the cancel.
     private func pullZone(_ zone: CloudZoneID) async throws -> Bool {

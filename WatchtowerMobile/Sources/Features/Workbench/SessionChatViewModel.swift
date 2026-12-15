@@ -149,6 +149,12 @@ final class SessionChatOpenTimings {
         if activation.wakeRead == .running { activation.wakeRead = .failed }
     }
 
+    /// That return's read ended without reading every zone (a CloudKit throttle, a relay resync on hold): no
+    /// `wakeMs`, never a read claimed that did not run.
+    func noteWakeHeld(_ activation: Activation) {
+        if activation.wakeRead == .running { activation.wakeRead = .held }
+    }
+
     /// That return ran no read: the last sync was recent, only the socket is checked.
     func noteWakeSkipped(_ activation: Activation) {
         if activation.wakeRead == .running { activation.wakeRead = .skippedRecent }
@@ -349,9 +355,12 @@ final class SessionChatRequester {
                 let forget = taken?.raw.map { raw in
                     { @Sendable (db: Database) throws in try ReplicaStore.forgetLastChatOpen(db, ifStill: raw) }
                 }
+                // Read before the enqueue, which stamps the row's `created_at` before its seal and save: a slow
+                // enqueue then ages the row from no later than its stamp, never past the freshness limit.
+                let queuedAt = elapsed()
                 let id = try await outbox.enqueue(
                     kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent, alongside: forget)
-                queuedHere.note(id, at: elapsed())
+                queuedHere.note(id, at: queuedAt)
             } catch {
                 if let taken { timings.putBack(taken) }
                 throw error

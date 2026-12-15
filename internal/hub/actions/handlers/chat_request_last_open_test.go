@@ -260,3 +260,22 @@ func TestChatRequestLastOpenRelaunchFields(t *testing.T) {
 		t.Fatalf("Fields %q, want %q", got, want)
 	}
 }
+
+// Board #3119: a return whose read a transport held (a CloudKit throttle, a
+// relay resync on hold) arrives as wake_read=held, with no wake_ms, and is
+// logged as it is, not dropped as malformed.
+func TestChatRequestLastOpenHeldWakeRead(t *testing.T) {
+	logged := captureLog(t)
+	r := newReqEnv(t)
+	r.windows.published[7] = true
+	before := len(logged())
+	lastOpen := map[string]any{"since_active_ms": 1500, "wake_read": "held", "wake_socket": "pong"}
+	wantOutcome(t, r.chat(7, map[string]any{"last_open": lastOpen}, ChatWatchLength), wire.StatusApplied, "")
+	line := logged()[before:]
+	if !strings.Contains(line, "last_open_wake_read=held") {
+		t.Errorf("held was not logged: %q", line)
+	}
+	if strings.Contains(line, "malformed") {
+		t.Errorf("held was taken as malformed: %q", line)
+	}
+}

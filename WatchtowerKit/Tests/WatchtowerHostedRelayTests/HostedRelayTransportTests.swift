@@ -1045,7 +1045,8 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         for name in ["a", "b", "x"] { try await macSave(mac, zone, name) }
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        try await transport.pull()
+        let whole = try await transport.pullReporting()
+        XCTAssertEqual(whole, .read, "#3119: every zone read")
         let floor = try buffered(store, .data).newToken
 
         // x's purged tombstone expires the cursor; the resync's second page (since 1) is refused too.
@@ -1066,7 +1067,8 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
             response.error = refused
             return response
         }
-        try await transport.pull()
+        let stalled = try await transport.pullReporting()
+        XCTAssertEqual(stalled, .held, "#3119: the stalled zone is on hold, not read")
         XCTAssertEqual(refusals.withLock { $0 }, 1)
         XCTAssertTrue(try store.relayResyncStalled(.data))
         XCTAssertTrue(try store.relayResyncPending(.data))
@@ -1075,8 +1077,9 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
 
         // Held: the next pull does not ask for the zone.
         let asked = try changesSinces(zone).count
-        try await transport.pull()
+        let skipped = try await transport.pullReporting()
         XCTAssertEqual(try changesSinces(zone).count, asked, "held")
+        XCTAssertEqual(skipped, .held, "#3119: a pull that skipped the zone says so")
 
         // After the backoff it tries again (and stalls again on this relay).
         manualClock?.advance(by: .seconds(HostedRelayTransport.resyncStallHold + 1))

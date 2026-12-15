@@ -372,6 +372,9 @@ public struct SessionChatOpenTiming: Codable, Hashable, Sendable {
         case failed
         /// None ran: the last sync was recent, only the socket was checked.
         case skippedRecent = "skipped_recent"
+        /// It ended without reading every zone: the transport held a read (a CloudKit throttle or no engine, a relay
+        /// resync on hold). No `wakeMs`.
+        case held
         /// The app left before it ended.
         case left
     }

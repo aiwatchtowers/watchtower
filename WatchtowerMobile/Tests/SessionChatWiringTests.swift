@@ -227,26 +227,79 @@ final class SessionChatWiringTests: XCTestCase {
         next.stop(sessionID: 11, agentID: nil)
     }
 
-    /// #3119: an open recorded between the send's `take` and its row's commit is kept (in memory and in the replica)
-    /// for the next send; the sent numbers' delete leaves it alone.
+    /// #3119: driven through the app's requester. A send forgets the copy it carried in its row's own transaction;
+    /// an open recorded while a send is under way (after the send waited for the queued writes, before its row's
+    /// insert: here, inside the transport's save) is kept, in memory and in the replica, for the next send. Red when
+    /// the requester drops `alongside` (the first copy stays) or forgets without `ifStill` (the newer copy goes).
     func testAnOpenRecordedDuringTheSendStaysKept() async throws {
         let store = try makePoolStore()
-        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        let transport = SaveHook()
+        let outbox = ActionOutbox(
+            transport: try TestPhone.transport(over: transport), store: store, deviceID: DemoSeed.device.deviceID)
         let timings = SessionChatOpenTimings(store: store, process: "p1")
+        let first = SessionChatOpenTiming(abandonedMs: 3, source: .replica)
         let sent = SessionChatOpenTiming(abandonedMs: 5, source: .replica)
         let newer = SessionChatOpenTiming(abandonedMs: 9, source: .replica)
+        let elapsed = ElapsedBox(1_000)
+        let ticks = PulledTicks()
+        let requester = SessionChatRequester.sending(
+            through: outbox, store: store, timings: timings, elapsed: { elapsed.value },
+            ticks: { AsyncStream { await ticks.pull() } })
+        timings.record(first)
+        requester.start(sessionID: 11, agentID: nil)
+        await ticks.untilPulls(1)
+        XCTAssertEqual(try queuedOpens(store), [first])
+        XCTAssertNil(try store.lastChatOpen(), "the sent copy goes with its row")
+
         timings.record(sent)
-        let taken = try XCTUnwrap(timings.take())
-        timings.record(newer)
-        await timings.flushed()
-        let raw = try XCTUnwrap(taken.raw)
-        try await outbox.enqueue(kind: .sessionChatRequest, entityRecordName: "terminal_session-11") { db in
-            try ReplicaStore.forgetLastChatOpen(db, ifStill: raw)
+        transport.onNextSave {
+            await timings.record(newer)
+            await timings.flushed()
         }
+        // Past the first row's cover, so the tick sends again.
+        elapsed.set(1_000 + SessionChatRequester.queuedRequestFreshness + 1)
+        await ticks.tick()
+        await ticks.untilPulls(2)
+        XCTAssertEqual(try queuedOpens(store).count, 2)
+        XCTAssertTrue(try queuedOpens(store).contains(sent), "the second request carried the numbers it took")
         XCTAssertEqual(timings.last, newer)
         var carried = newer
         carried.carriedOver = true
         XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p2").last, carried, "the newer copy is still kept")
+        requester.stop(sessionID: 11, agentID: nil)
+    }
+
+    /// #3119: the row's age counts from before its enqueue, which stamps `created_at` before the seal and the save:
+    /// an enqueue that takes over a minute (a slow save) does not stretch its cover past `queuedRequestFreshness`
+    /// from the stamp.
+    func testASlowEnqueueDoesNotStretchTheRowsCover() async throws {
+        let store = try makePoolStore()
+        let transport = SaveHook()
+        let outbox = ActionOutbox(
+            transport: try TestPhone.transport(over: transport), store: store, deviceID: DemoSeed.device.deviceID)
+        let elapsed = ElapsedBox(1_000)
+        transport.onNextSave { elapsed.set(1_061) }
+        let ticks = PulledTicks()
+        let requester = SessionChatRequester.sending(
+            through: outbox, store: store, elapsed: { elapsed.value }, ticks: { AsyncStream { await ticks.pull() } })
+        requester.start(sessionID: 11, agentID: nil)
+        await ticks.untilPulls(1)
+        XCTAssertEqual(try store.pendingActions().count, 1)
+        XCTAssertEqual(elapsed.value, 1_061, "the save took a minute")
+
+        elapsed.set(1_000 + SessionChatRequester.queuedRequestFreshness - 1)
+        await ticks.tick()
+        await ticks.untilPulls(2)
+        XCTAssertEqual(try store.pendingActions().count, 1, "covered within the limit from before the enqueue")
+        elapsed.set(1_000 + SessionChatRequester.queuedRequestFreshness + 1)
+        await ticks.tick()
+        await ticks.untilPulls(3)
+        XCTAssertEqual(try store.pendingActions().count, 2, "aged out from before the enqueue, not from its end")
+        requester.stop(sessionID: 11, agentID: nil)
+    }
+
+    private func queuedOpens(_ store: ReplicaStore) throws -> [SessionChatOpenTiming] {
+        try store.pendingActions().compactMap { try SessionChatRequestParams(wireParams: $0.action.params).lastOpen }
     }
 
     /// #3119: the kept copy is written off the main actor, in record order: the last one wins.
@@ -872,5 +925,48 @@ private actor PulledTicks {
     private func endWait() {
         tickWaiter?.resume(returning: nil)
         tickWaiter = nil
+    }
+}
+
+/// A transport whose next plain save runs a hook first: the window inside an enqueue after its row's stamp and
+/// before its insert (the legacy path sends before it inserts). Saves nothing; reads are empty.
+private final class SaveHook: CloudSyncTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var hook: (@Sendable () async -> Void)?
+
+    func onNextSave(_ hook: @escaping @Sendable () async -> Void) {
+        lock.withLock { self.hook = hook }
+    }
+
+    func save(_ records: [CloudRecord]) async throws {
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            defer { self.hook = nil }
+            return self.hook
+        }
+        await hook?()
+    }
+
+    func delete(recordNames: [String], in zone: CloudZoneID) async throws {}
+
+    func changes(in zone: CloudZoneID, since token: CloudChangeToken?) async throws -> CloudChangeBatch {
+        CloudChangeBatch(changed: [], deletedRecordNames: [], newToken: CloudChangeToken(value: 0))
+    }
+}
+
+/// A monotonic clock a test sets, read from any thread.
+private final class ElapsedBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: TimeInterval
+
+    init(_ value: TimeInterval) {
+        current = value
+    }
+
+    var value: TimeInterval {
+        lock.withLock { current }
+    }
+
+    func set(_ value: TimeInterval) {
+        lock.withLock { current = value }
     }
 }

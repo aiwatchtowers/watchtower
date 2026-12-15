@@ -373,7 +373,7 @@ final class HubSession {
     @ObservationIgnored private let energy: EnergyCounter?
     /// Reaches CloudKit before each fetch hydrates; nil for a transport
     /// without an engine (the in-memory demo).
-    @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?
+    @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> PullReach)?
     /// Brings the live transport's socket up on the return to the foreground, before its fetch reads (live
     /// link R6); nil for a transport without one.
     @ObservationIgnored private let wake: (@Sendable () async -> RelayWakeVerdict?)?
@@ -524,6 +524,7 @@ final class HubSession {
         makeRecorder: ((RecordingUploader) throws -> PhoneRecorderController)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)? = nil,
+        remoteReach: (@Sendable (RemoteFetchDepth) async throws -> PullReach)? = nil,
         wake: (@Sendable () async -> RelayWakeVerdict?)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         energy: EnergyCounter? = nil,
@@ -568,7 +569,7 @@ final class HubSession {
         // An in-memory stand-in has no engine and gets nil.
         // The chat opens' numbers carry this process's wake (board #3119); kept in the replica until sent.
         let (openTimings, keyboxSignal) = (SessionChatOpenTimings.app(store: store), KeyboxSignal())
-        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map(Self.wake))
+        (self.remoteFetch, self.wake) = (remoteReach ?? Self.reach(remoteFetch, else: transport), wake ?? liveTransport.map(Self.wake))
         self.keyboxSignal = keyboxSignal
         // Labelled: a trailing closure would bind to `pull`, the first closure parameter.
         try Self.restartPendingLoad(transport, store)
@@ -774,19 +775,31 @@ final class HubSession {
         return link.switchedAt != nil || link.leftTransport != nil
     }
 
-    /// A `CloudKitTransport`'s reach for each fetch (`RemoteFetchDepth`);
-    /// nil for any other transport (it has no engine).
+    /// A test's stand-in `fetch`, taken as one that always reads; else `transport`'s own reach (`cloudReach`).
+    private static func reach(
+        _ fetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?, else transport: any CloudSyncTransport
+    ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
+        guard let fetch else { return cloudReach(transport) }
+        return { @Sendable depth in
+            try await fetch(depth)
+            return .read
+        }
+    }
+
+    /// A live transport's reach for each fetch (`RemoteFetchDepth`), saying whether a full one read every zone
+    /// (board #3119: a throttle or a resync on hold is `.held`); nil for any other transport (it has no engine).
     private static func cloudReach(
         _ transport: any CloudSyncTransport
-    ) -> (@Sendable (RemoteFetchDepth) async throws -> Void)? {
+    ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
         let grace = pushEngineGrace
         return (transport as? any LiveTransport).map { cloud in
             { @Sendable depth in
                 switch depth {
                 case .full:
-                    try await cloud.pull()
+                    return try await cloud.pullReporting()
                 case let .push(since, pollOnFallback):
                     try await cloud.fetchForPush(since: since, grace: grace, pollOnFallback: pollOnFallback)
+                    return .read
                 }
             }
         }
@@ -829,6 +842,14 @@ final class HubSession {
     private func finishBootWork() {
         endBootWork?()
         endBootWork = nil
+    }
+
+    /// The return a full launch fetch served (board #3119): an activation before the boot ended runs no foreground
+    /// fetch of its own (the boot's loop starts without one), so the launch read is its read. Taken at the read's
+    /// end, so a return during the read counts too; one already marked (left, skipped) is left as it is.
+    private func launchActivation(_ trigger: FetchTrigger, _ depth: RemoteFetchDepth) -> SessionChatOpenTimings.Activation? {
+        guard trigger == .launch, case .full = depth else { return nil }
+        return chatRequests.timings.activation
     }
 
     /// The launch fetch, begun right after the transport started, so a push
@@ -1137,7 +1158,7 @@ final class HubSession {
         fetchesAwaitingRemote += 1
         let pageAppliedBefore = pageApplied
         // The return this fetch reads for: its wake's verdict and read go to it, never to a later one.
-        let activation = trigger == .foreground ? chatRequests.timings.activation : nil
+        var activation = trigger == .foreground ? chatRequests.timings.activation : nil
         if trigger == .foreground {
             // The socket is checked first (at most the 300 ms ping; a silent one is dropped, the reads go over HTTPS).
             if let wake { await wakeNoting(wake, for: activation) }
@@ -1145,10 +1166,14 @@ final class HubSession {
         do {
             // The app left during the wake (`setActive(false)` cancelled this fetch): nothing is read.
             try Task.checkCancellation()
-            try await remoteFetch?(depth)
-            if trigger == .foreground { recordWake(activation) }
+            let reach = try await remoteFetch?(depth) ?? .read
+            activation = activation ?? launchActivation(trigger, depth)
+            if trigger == .foreground || activation != nil {
+                recordWake(activation, reach: reach, sample: trigger == .foreground)
+            }
         } catch {
             remoteError = error
+            activation = activation ?? launchActivation(trigger, depth)
             if let activation, !(error is CancellationError) { chatRequests.timings.noteWakeFailed(activation) }
         }
         fetchesAwaitingRemote -= 1

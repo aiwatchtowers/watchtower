@@ -276,10 +276,17 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// Flushes the plain queue, then pulls both zones over HTTPS. Throws `HostedRelayError` as
     /// the client does (a held or stopped transport throws `.attestation`).
     public func pull() async throws {
+        _ = try await pullReporting()
+    }
+
+    /// `pull`, `.held` when a zone is still on hold after it (a resync that stalled: `pullZone` skipped it, board
+    /// #3119).
+    public func pullReporting() async throws -> PullReach {
         try gate()
         _ = try await flush()
         try await pullZones(Set(CloudZoneID.allCases))
         await connectIfWanted()
+        return try CloudZoneID.allCases.contains(where: resyncHeld) ? .held : .read
     }
 
     /// One HTTPS `pull()` of both zones: a pull in flight (a socket's one-zone pull) is joined

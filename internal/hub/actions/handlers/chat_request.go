@@ -72,8 +72,9 @@ type ChatOpenTiming struct {
 	CarriedOver *bool
 	// WakeRead is how that return's read of every zone stood when the open
 	// was recorded: "done", "running", "failed", "skipped_recent" (no read,
-	// the last sync was recent) or "left" (the app left first); "" when not
-	// sent.
+	// the last sync was recent), "held" (the read ended without reading
+	// every zone: a CloudKit throttle, a relay resync on hold) or "left" (the
+	// app left first); "" when not sent.
 	WakeRead string
 	// WakeSocket is that return's socket check: "pong", "retired",
 	// "replaced" or "no_socket" ("" when not sent).
@@ -133,7 +134,7 @@ func (t *ChatOpenTiming) numbers() []struct {
 var lastOpenSources = []string{"replica", "kept"}
 
 // lastOpenWakeReads is ChatOpenTiming.WakeRead's enum.
-var lastOpenWakeReads = []string{"done", "running", "failed", "skipped_recent", "left"}
+var lastOpenWakeReads = []string{"done", "running", "failed", "skipped_recent", "held", "left"}
 
 // lastOpenWakeSockets is ChatOpenTiming.WakeSocket's enum.
 var lastOpenWakeSockets = []string{"pong", "retired", "replaced", "no_socket"}

@@ -153,7 +153,10 @@ public actor ActionOutbox {
     /// overlay); a fresh UUID by default.
     /// `alongside`: runs inside the transaction that inserts the row, so its writes commit with the row or not at
     /// all (the phone forgets the chat open numbers a request carries this way, board #3119). Not run when no row
-    /// is inserted (a throw before the insert, or a lost seq race that reseals).
+    /// is inserted (a throw before the insert, or a lost seq race that reseals). Only the local row is covered: on
+    /// the legacy path (no ordered flush) `saveSealed` has already sent the action before the transaction, so a
+    /// throw from `alongside` or the insert rolls back the row and its writes while the relay may still carry the
+    /// action (the orphan above).
     @discardableResult
     public func enqueue(
         kind: ActionKind,

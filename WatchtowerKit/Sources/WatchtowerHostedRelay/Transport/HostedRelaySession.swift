@@ -61,23 +61,36 @@ public actor HostedRelaySession {
     private var reachabilityKnown = false
     /// The open connection's last `.connected` / `.disconnected`: nil before its first `connected`.
     private var socketState: HostedRelayClientEvent?
-    /// The wake in flight, fired when it ends: every hub's return to the foreground joins it.
+    /// The wake in flight on the open connection, fired when it ends: every hub's return to the foreground joins it.
+    /// Cleared when that connection goes (`close`, `.stopped`), so a wake after a new attach probes the new socket.
     private var waking: WakeRun?
+    /// How a wake probes a connection: `HostedRelayConnection.wake`; a test holds it to keep a wake in flight.
+    private let probe: @Sendable (HostedRelayConnection) async -> RelayWakeVerdict
 
-    /// One wake and, once it ended, what it found.
+    /// One wake of one connection and, once it ended, what it found.
     private final class WakeRun: @unchecked Sendable {
+        let connection: HostedRelayConnection
         let done = Latch()
         /// Set on the session's actor before `done` fires; read only after it fired.
         var verdict: RelayWakeVerdict?
+
+        init(connection: HostedRelayConnection) {
+            self.connection = connection
+        }
     }
 
     public init(client: HostedRelayClient) {
         self.init(client: client, mirror: nil)
     }
 
-    init(client: HostedRelayClient, mirror: AsyncStream<HostedRelayEvent>.Continuation?) {
+    init(
+        client: HostedRelayClient,
+        mirror: AsyncStream<HostedRelayEvent>.Continuation?,
+        probe: @escaping @Sendable (HostedRelayConnection) async -> RelayWakeVerdict = { await $0.wake() }
+    ) {
         self.client = client
         self.mirror = mirror
+        self.probe = probe
         (events, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(Self.eventBuffer))
     }
 
@@ -205,15 +218,18 @@ public actor HostedRelaySession {
     ///
     /// Returns what the wake this call ran or joined found (board #3119): nil without a connection, or when this
     /// caller's wait was cancelled before it ended. Each caller gets its own wake's answer, never a later one's.
+    /// Only a wake of the open connection is joined: one still running on a connection closed since (the last owner
+    /// left, then a new one attached) answers only its own callers.
     @discardableResult
     public func wake() async -> RelayWakeVerdict? {
-        // Each caller's wait is cancellable on its own (the app left): the shared wake goes on for the others.
-        if let waking { return await Self.outcome(of: waking) }
         guard let connection else { return nil }
-        let run = WakeRun()
+        // Each caller's wait is cancellable on its own (the app left): the shared wake goes on for the others.
+        if let waking, waking.connection === connection { return await Self.outcome(of: waking) }
+        let run = WakeRun(connection: connection)
         waking = run
+        let probe = probe
         Task {
-            let verdict = await connection.wake()
+            let verdict = await probe(connection)
             await self.wakeEnded(run, verdict)
         }
         return await Self.outcome(of: run)
@@ -262,6 +278,7 @@ public actor HostedRelaySession {
         accountRead = nil
         sentZones = []
         socketState = nil
+        waking = nil
         let connection = connection
         self.connection = nil
         await connection?.close()
@@ -322,6 +339,7 @@ public actor HostedRelaySession {
             accountRead?.cancel()
             accountRead = nil
             self.connection = nil
+            waking = nil
             socketState = nil
             sentZones = []
             setReachable(false)

@@ -233,6 +233,24 @@ final class CloudKitTransportPollTests: XCTestCase {
         XCTAssertEqual(completed, 0, "the throttle skipped the poll, and then the pull")
     }
 
+    /// #3119: a pull says whether it read: the throttle its fetch met, and the throttle that skips the next one, are
+    /// `.held`; an unthrottled pull is `.read`.
+    func testAPullReportsAThrottleAsHeld() async throws {
+        let engine = FakeSyncEngine(fetchErrors: [CKError(.zoneBusy)])
+        // The throttle holds for the test: its retry never fires.
+        let transport = await CloudKitTransport.testing(store: try .inMemory(), scope: shared, engine: engine) { _ in
+            try? await Task.sleep(for: .seconds(3_600))
+        }
+        let throttled = try await transport.pullReporting()
+        let skipped = try await transport.pullReporting()
+        XCTAssertEqual(throttled, .held, "the fetch met the throttle")
+        XCTAssertEqual(skipped, .held, "the throttle skipped the pull")
+
+        let clean = await CloudKitTransport.testing(store: try .inMemory(), scope: shared, engine: FakeSyncEngine())
+        let read = try await clean.pullReporting()
+        XCTAssertEqual(read, .read)
+    }
+
     func testADataZonePollCutShortIsNotCounted() async throws {
         let engine = FakeSyncEngine()
         engine.enqueueZonePage(.failure(CKError(.zoneBusy)), zoneName: HubZones.testDataZoneName)

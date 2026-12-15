@@ -626,6 +626,39 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         XCTAssertEqual(joined, .retired, "#3119: a caller that joined the wake gets that wake's verdict")
     }
 
+    /// #3119: a wake still running on a socket the session has closed (its last owner left) answers only its own
+    /// callers. Once a new owner opened a new socket, the next wake probes that one and gets its own answer.
+    func testAWakeAfterACloseAndANewAttachProbesTheNewSocket() async throws {
+        let (phone, _, _) = try await paired(macs: [1])
+        let probes = HeldProbes()
+        let session = HostedRelaySession(client: phone, mirror: nil) { await probes.probe($0) }
+        let first = await probe(session, zones: [])
+        await waitUntilLive(session)
+        let opened = await session.connection
+        let old = try XCTUnwrap(opened)
+        let stale = Task { await session.wake() }
+        _ = await until { probes.count == 1 }
+
+        await session.detach(owner: ObjectIdentifier(first))
+        _ = await probe(session, zones: [])
+        await waitUntilLive(session)
+        let reopened = await session.connection
+        let new = try XCTUnwrap(reopened)
+        XCTAssertFalse(new === old, "a new socket for the new owner")
+        let fresh = Task { await session.wake() }
+        let probedAgain = await within { probes.count == 2 }
+        // Answered before the asserts: with the old join the fresh wake waits on the stale probe.
+        probes.answer(0, .retired)
+        probes.answer(1, .pong)
+        let staleVerdict = await stale.value
+        let freshVerdict = await fresh.value
+
+        XCTAssertTrue(probedAgain, "the next wake probes the open socket, not joins the closed one's wake")
+        XCTAssertTrue(probes.connection(1) === new, "the open socket is the one probed")
+        XCTAssertEqual(staleVerdict, .retired, "the stale wake answers its own caller")
+        XCTAssertEqual(freshVerdict, .pong, "the new wake's own answer, not the closed socket's")
+    }
+
     /// A pull that joins one its caller cancelled is not lost with it: it waits for the cancelled pull to end and
     /// reads its zones afresh.
     func testAPullJoiningACancelledPullReadsItsZones() async throws {
@@ -938,5 +971,48 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
             guard case .subscribe(let subscribe) = op else { return [] }
             return subscribe.zones
         })
+    }
+}
+
+/// Wake probes held until the test answers them, in arrival order; an answer before its probe arrives is kept.
+private final class HeldProbes: Sendable {
+    private struct State {
+        var connections: [HostedRelayConnection] = []
+        var waiters: [Int: CheckedContinuation<RelayWakeVerdict, Never>] = [:]
+        var answers: [Int: RelayWakeVerdict] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var count: Int {
+        state.withLock { $0.connections.count }
+    }
+
+    func connection(_ index: Int) -> HostedRelayConnection? {
+        state.withLock { index < $0.connections.count ? $0.connections[index] : nil }
+    }
+
+    func probe(_ connection: HostedRelayConnection) async -> RelayWakeVerdict {
+        await withCheckedContinuation { continuation in
+            let ready: RelayWakeVerdict? = state.withLock { state in
+                let index = state.connections.count
+                state.connections.append(connection)
+                if let answer = state.answers.removeValue(forKey: index) { return answer }
+                state.waiters[index] = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+
+    func answer(_ index: Int, _ verdict: RelayWakeVerdict) {
+        let waiter = state.withLock { state in
+            guard let waiter = state.waiters.removeValue(forKey: index) else {
+                state.answers[index] = verdict
+                return CheckedContinuation<RelayWakeVerdict, Never>?.none
+            }
+            return waiter
+        }
+        waiter?.resume(returning: verdict)
     }
 }
