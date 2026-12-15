@@ -127,7 +127,8 @@ func TestShippedCoreDigestsAreTheFixtures(t *testing.T) {
 		"watchtower-workbench-v25.md": v25CoreSHA256,
 		"watchtower-workbench-v26.md": v26CoreSHA256,
 		"watchtower-workbench-v27.md": v27CoreSHA256,
-		"watchtower-workbench-v28.md": v28CoreSHA256} {
+		"watchtower-workbench-v28.md": v28CoreSHA256,
+		"watchtower-workbench-v29.md": v29CoreSHA256} {
 		b, err := os.ReadFile(filepath.Join("testdata", fixture))
 		require.NoError(t, err)
 		sum := sha256.Sum256(b)

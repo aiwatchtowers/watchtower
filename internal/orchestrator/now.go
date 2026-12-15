@@ -144,7 +144,8 @@ const agentSessionsOf = `FROM terminal_sessions s WHERE s.project_id = ? AND s.k
 // same before and after the agent works; touching last_active_at (focusing
 // a terminal) is no resume. agent_failed_at set means the last state is a
 // failure with no 'working' write since: a launch that never ran
-// (SetTerminalSessionLaunchError clears finished_at) or a run that ended on
+// (SetTerminalSessionLaunchError clears finished_at; a wake's launch error
+// keeps it) or a run that ended on
 // an error; neither is read as a resume (the failure is a timed event of
 // its own, in nowEvents), and nowSet keeps the session in the set until it
 // works. A relaunch that keeps finished_at until its first

@@ -405,7 +405,7 @@ func TestEmbeddedTurn_FileOnlyEditKeepsItsFiles(t *testing.T) {
 }
 
 // TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling: in a chat an older
-// binary wrote, a Retry's reply was chained under the first reply (00236
+// binary wrote, a Retry's reply was chained under the first reply (00241
 // chains by id). Its regenerate hangs under the same parent as the reply it
 // replaces, so the two are siblings (#3014 D4b, codex round 1).
 func TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling(t *testing.T) {

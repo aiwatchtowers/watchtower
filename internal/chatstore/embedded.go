@@ -347,7 +347,7 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if form.RegenerateOf != 0 {
 		// The replaced reply's own parent: its owner, or in a chat an
 		// older binary wrote, the reply a Retry's reply was chained
-		// under (00236), so the two replies stay siblings.
+		// under (00241), so the two replies stay siblings.
 		replyParent = &target.parent
 	}
 	if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {

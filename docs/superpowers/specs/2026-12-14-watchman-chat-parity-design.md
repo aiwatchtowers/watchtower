@@ -83,7 +83,7 @@ A console **Retry** (no owner text, `copyRetriedTurnTx`) resends the files of th
 `et.Attachments` = the attachments bound to that message (the goal chat's `newestOwnerAttachmentsTx`, keyed by the
 retried owner row instead of "newest").
 
-**A2. Migration 00235.** `chat_attachments_media` skips rows of both Watchman chats: the `NOT EXISTS` clause becomes
+**A2. Migration 00240.** `chat_attachments_media` skips rows of both Watchman chats: the `NOT EXISTS` clause becomes
 `c.context_type IN ('watchman_goal','orchestrator')`. Trigger only, rows already in `media_items` stay; Down restores
 00233's trigger. Mirrored in `schema.sql`, the golden snapshot and the Swift test schema.
 
@@ -189,7 +189,7 @@ for any other chat. Every writer of a Watchman chat's rows calls it in the same 
 rows are gone; `parent_id` cascades anyway). A writer test scans the Go tree for `INSERT INTO chat_messages` and fails
 on a new one that does not call `LinkChatRowTx` (allow-list of the main chat's `insertMessageTx`, which links itself).
 
-**D2b. Migration 00236.** Chains the existing rows of every `watchman_goal` and `orchestrator` chat in id order
+**D2b. Migration 00241.** Chains the existing rows of every `watchman_goal` and `orchestrator` chat in id order
 (00076's `UPDATE … SET parent_id = (SELECT MAX(p.id) … p.id < id)`, limited to those chats and to rows with a NULL
 parent) and sets each chat's leaf to its highest id. A flat chat so reads the same after the migration as before. Data
 only, in goose's transaction; Down sets those parents and leaves back to NULL. No schema change, so no `schema.sql`
@@ -217,7 +217,7 @@ refuses when that first row now hangs under another base — a branch picked mea
 under it, though the tail still holds the anchor (`TestQueryCompose_WatchmanLegacyTail` "another branch picked",
 `TestChatLeafUnderTx_TailBase`). The 14-day console sweep re-roots the survivors of a deleted row, and those roots
 are roots on purpose, not a tail: in its write transaction it first chains any unlinked tail of each chat it touches
-(the leaf moves to the tail's end, as a link would), then sets `chat_conversations.tail_floor` (00238) to the chat's
+(the leaf moves to the tail's end, as a link would), then sets `chat_conversations.tail_floor` (00243) to the chat's
 newest id; a row with no parent at or below the floor is never a tail
 (`TestOrchestratorRetention_SiblingRootsAreNotATail`, `TestOrchestratorRetention_ChainsAnOlderBinarysTailFirst`).
 When the sweep deleted the chat's leaf (or the leaf is NULL), the same write moves it to the chat's newest surviving
@@ -241,7 +241,7 @@ chain, not siblings), not closed by a later binary.
   only when no row names its path (`sweepStalePendingTx`, the console Clear count every row). Console: a new `orchestrator_turns` row for the new
   owner with this turn's access (`orchestratorTurnAccess()`), as a send.
 - `--regenerate <reply id>` with no `owner_text`: a new reply as a sibling of that reply, under the replaced reply's own
-  parent (its owner; in a chat an older binary wrote, the first reply a Retry's reply was chained under by 00236); the
+  parent (its owner; in a chat an older binary wrote, the first reply a Retry's reply was chained under by 00241); the
   owner's files are sent again (goal: `messageAttachmentsTx(owner)`, generalising `newestOwnerAttachmentsTx`); console:
   `copyRetriedTurnTx` keyed by that reply, as Retry.
 - Both refuse, writing nothing (`stale_retry`, the Retry's existing reason and text pattern): the message is not on
@@ -393,7 +393,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | A1 console turn with files | an id is not a pending file of this chat (sent already, other chat, deleted) | `ErrNotAttachable`/`ErrInvalid`, nothing written | `TestEmbeddedTurn_ConsoleFilesBoundToTheOwnerRow`, `TestEmbeddedTurn_ConsoleForeignFileWritesNothing` |
 | A1 | host (`ai query`) dies after commit, before the reply | the owner row and its bound files stay, reply `partial`; Retry resends the files | `TestEmbeddedTurn_ConsoleRetryResendsTheFiles` |
 | A1 | crash before commit | nothing bound, files stay pending, tray still lists them (Mac) / outbox resends (phone) | `TestEmbeddedTurn_ConsoleFailedStartLeavesFilesPending` |
-| A2 migration | crash mid-migration | goose's transaction: old trigger stays | `TestMigration00235_ConsoleImagesNotMedia` (up and down) |
+| A2 migration | crash mid-migration | goose's transaction: old trigger stays | `TestMigration00240_ConsoleImagesNotMedia` (up and down) |
 | A4 hub | phone sends ids in the by-context form | refused `tuneNoFilesMessage` before the chat is made | existing `TestOrchestratorTurn_FilesRefusedBeforeTheChat` (kept) |
 | A4 | older tower, newer phone | the tower refuses files on a console chat with `tuneNoFilesMessage`; the phone shows it on the message, the files stay in the outbox row | `WatchmanChatClientAttachTests.testOldTowerRefusalShowsOnTheMessage` |
 | A7 phone | app killed after upload, before send | the files are pending on the tower; the composer is in-memory, so they are lost from the phone and swept after 7 days | `TestSweep_ConsolePendingOlderThanAWeek` |
@@ -421,7 +421,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | D4b | the provider fails part-way | the edit's rows stay linked, the reply ends `error` with Retry | `TestQueryCompose_EditKeepsItsRowsWhenTheProviderFails` |
 | D4b | host dies after commit | the new owner/reply rows and the leaf stay; the reply is `partial` with Retry, as a send | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf` (rows before spawn) |
 | D8b phone edit/regenerate | the phone resends the same action after a lost answer or an app restart | the hub answers the first turn (`already: true`), no second sibling | `TestTuneTurn_EditResendIsOneTurn`, `TestTuneTurn_RegenerateResendIsOneTurn` |
-| D2b migration | crash mid-migration | goose's transaction: chats stay flat, the next start runs it again | `TestMigration00236_ChainsWatchmanChats` (up, down, a flat chat reads the same) |
+| D2b migration | crash mid-migration | goose's transaction: chats stay flat, the next start runs it again | `TestMigration00241_ChainsWatchmanChats` (up, down, a flat chat reads the same) |
 | D3b replay | a branch select or a clear commits between the turn's compose and its start | the start sees the leaf off the anchor, refuses with `branch_moved` and writes nothing; the owner sends again | `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestQueryCompose_ConsoleLeafMovedBeforeStart`, `TestEmbeddedTurn_RefusesALeafOffTheComposedBranch` |
 | D3b Retry | a Retry of a failed or partial answer | the prompt walks from the rerun owner, so that answer is not replayed | `TestQueryCompose_WatchmanGoalRetryLeavesTheRerunAnswerOut`, `TestCompose_RetryWalksFromTheRerunOwner` (goal, console) |
 | D5b branch select | a turn is running | the leaf moves; the running reply keeps writing into its own row on the old branch | `TestSelectEmbeddedBranch_MidTurnKeepsTheRunningReply` |
@@ -446,7 +446,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
   in its transaction and refuses `ErrConversationGone`, removing the file it wrote; the delete's folder removal wins.
 - **The tree of a Watchman chat (`parent_id`, `active_leaf_message_id`):** `beginEmbedded` (send, edit, regenerate,
   Retry), `chat.message_append`, `watchmanact.insertChatNote`, `SelectEmbeddedBranch` (Mac `chat.select_branch`, hub
-  `tune_branch_select`), `orchestrator.clear`, migration 00236. All link in the insert's own transaction under the
+  `tune_branch_select`), `orchestrator.clear`, migration 00241. All link in the insert's own transaction under the
   write lock, so each reads the leaf and moves it atomically; the order of the commits decides. A note or a turn's rows
   committed just before a branch select end up on the branch the select leaves (visible by switching back) — accepted,
   as in the work chat, nothing is lost. Mac vs phone select at the same moment: the second commit wins (last writer).
@@ -480,7 +480,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | CHAT-01 `TestChat01_RegenerateAndEditRowsBeforeTheTurnIsSent`, `TestChatstore_BranchSelectMidTurn`, `TestSelectBranch_NewestLeafUnderSibling`, hub `chat_branch_select` cases | no | main chat path untouched; embedded select is a separate function |
 | `TestQueryCompose_StaleRetryWritesNothing` | no | Retry keeps its rule; the new forms get their own stale tests |
 | `TestGetChatHistory_ActivePathOnly`, `TestHistoryBefore_*` | no | main chat replay untouched |
-| `compose_cases.json` (goal and console compose) | no | 00236 makes old flat chats read the same; new cases add a branch |
+| `compose_cases.json` (goal and console compose) | no | 00241 makes old flat chats read the same; new cases add a branch |
 | `InboxTuneSheetTests.testCopyAndArtifactsWork` (`:745`) | check in Task D8b | if it asserts "no edit" on a Watchman chat it is turned around (D5); on the inbox tune chat it stays |
 | `SessionChatViewTests` (`:534`), `ChatUIMacRowTests` (`:42`) "no edit" | no | other chats |
 | `TestChatSetModel_*` (none in Go today), Swift `CodeQuestionSurfaceTests` | no | set_model keeps its behaviour for code-question chats; Auto and the D11 refusal get new tests |
@@ -500,7 +500,7 @@ D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges.
 | Task | Promise | Tests |
 |---|---|---|
 | A1 store | console binds files, Retry resends, sweep | `TestEmbeddedTurn_ConsoleFilesBoundToTheOwnerRow`, `…ConsoleForeignFileWritesNothing`, `…ConsoleRetryResendsTheFiles`, `…ConsoleFailedStartLeavesFilesPending`, `TestSweep_ConsolePendingOlderThanAWeek`, `TestConversationOps_MainChatsOnly` (updated) |
-| A2 migration 00235 | console images not media | `TestMigration00235_ConsoleImagesNotMedia`, `TestSchemaGolden`, `TestDesktopTestSchema` |
+| A2 migration 00240 | console images not media | `TestMigration00240_ConsoleImagesNotMedia`, `TestSchemaGolden`, `TestDesktopTestSchema` |
 | A3 `ai query` | `--attachment` with `--compose orchestrator` | `TestAIQuery_ConsoleAttachmentBlocksAndArgv`, `TestChat04_AIQueryAttachmentArgvCarriesIdsOnly` (console case) |
 | A4 hub | console by conversation id takes files | `TestTuneTurn_ConsoleByConversationTakesFiles`, `TestChat04_TuneArgvCarriesAttachmentIdsOnly` (console case) |
 | A5 Mac | paperclip, feed chips | `OrchestratorChatSurfaceTests.testTakesFiles`, `OrchestratorFeedQueriesTests.testMessageCarriesItsFiles` |
@@ -510,7 +510,7 @@ D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges.
 | B5 replay | file-only rows named | `TestChatHistory_FileOnlyRowNamesItsFiles` (goal, console) |
 | C1–C3 quotes | quote in both chats, both devices | `EmbeddedChatEngineQuoteTests` (compose, refused send keeps quotes, quotes-only send), `ProjectConsoleQuoteTests`, phone `WatchmanQuoteTests` |
 | F1–F4 cleanup | files go at once | `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles`, `TargetsViewModelDeleteTests.testDeleteGoesThroughTheCLI`, `TestTargetsDelete_RemovesGoalChatFiles`, `TestWorkbenchDelete_RemovesConsoleFiles`, `TestOrchestratorClear_RemovesSentFilesKeepsPending`, `TestGoalClear_ReturnsTheDeletedChats` |
-| D1b–D3b tree | link rule, migration 00236, branch replays | `TestLinkChatRowTx_*`, `TestChatMessageInserts_AllLink` (scan), `TestMigration00236_ChainsWatchmanChats`, `TestChatPathFrom_*`, `TestCompose_RetryWalksFromTheRerunOwner`, `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestQueryCompose_ConsoleLeafMovedBeforeStart`, `TestQueryCompose_WatchmanLegacyTail`, `TestChatPathTx_DanglingLeaf`, `TestOrchestratorRetention_ChainLongerThanTheTriggerDepth`, `TestChatHistory_WalksTheActiveBranch` (goal, console), `TestOrchestratorClear_ResetsTheLeaf` |
+| D1b–D3b tree | link rule, migration 00241, branch replays | `TestLinkChatRowTx_*`, `TestChatMessageInserts_AllLink` (scan), `TestMigration00241_ChainsWatchmanChats`, `TestChatPathFrom_*`, `TestCompose_RetryWalksFromTheRerunOwner`, `TestQueryCompose_WatchmanLeafMovedBeforeStart`, `TestQueryCompose_ConsoleLeafMovedBeforeStart`, `TestQueryCompose_WatchmanLegacyTail`, `TestChatPathTx_DanglingLeaf`, `TestOrchestratorRetention_ChainLongerThanTheTriggerDepth`, `TestChatHistory_WalksTheActiveBranch` (goal, console), `TestOrchestratorClear_ResetsTheLeaf` |
 | D4b `ai query` forms | edit, regenerate, stale refusals, files resent | `TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf`, `…RegenerateIsASiblingReply`, `TestQueryCompose_EditOffThePathWritesNothing`, `…RegenerateOffThePathWritesNothing`, `…EditRegenerateExpectReplyExclusive`, `TestChat04_AIQueryEditArgvCarriesIdsOnly` |
 | D5b–D6b select + feeds | one select function, siblings in both feeds | `TestSelectEmbeddedBranch_*`, `TestTuneFeed_SiblingsOnTheActivePath`, `TestFeed_MessagesOnTheActivePathWithSiblings`, `TestTuneBranchSelect_*` |
 | D7b Mac | edit, regenerate, switcher in both chats | `EmbeddedChatEngineBranchTests`, `ProjectConsoleBranchTests`, `ChatBranchSwitcherTests` |
