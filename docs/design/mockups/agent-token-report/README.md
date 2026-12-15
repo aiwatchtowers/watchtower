@@ -5,20 +5,20 @@ It has two screens, switched by the tabs at the top.
 
 ## Screen 1 — today's Analytics pane, extended (nothing removed)
 
-Drawn from the app's `analytics-statistics` design shot. Every existing block stays in its place, unchanged. The additions carry a NEW badge and a dashed outline:
+Drawn from the app's `analytics-statistics` design shot. Every existing block stays in its place, unchanged. A small amber dot marks each addition. Each new card uses its own chart form, so the pane stops being a wall of horizontal bars:
 
 - **Tiles card:** a "History…" button that opens screen 2.
 - **Context:**
-  - baseline parts and growth rows gain a $ column next to their tokens;
-  - the Bash growth row splits into "code read with cat/sed/grep" and "tests, builds, git";
-  - a new sub-block, "Cost by kind", is a stacked bar of Work / Instructions / Tooling / Output that adds up to the Cost tile, costing each token at the rate it was billed (cache read first, then cache write, then fresh input);
-  - inside it, a "Cache written again" disclosure gives the reasons: new content, after a compaction, a pause over 5 min, a subagent start, a pause over 1 h.
-- **Subagents** (new card, after Context): agents, cost and cost per agent by role.
-- **What Watchtower itself costs** (new card, after Trouble):
-  - workbench MCP results and schemas in sessions;
-  - the brief, hooks and skills in sessions;
-  - Watchtower's own AI calls from the LLM usage ledger, added on top of the Cost tile.
-- **What else would save:** the new fix hints join the existing list and rank by the same estimate, so the top one can become "The main thing". They cover bash code reads, mid-session schema loads, cache expiry in pauses and implementer cost.
+  - a Tokens / Cost switch in the block header flips every number of the block to dollars, instead of adding $ columns;
+  - the Bash growth row expands into "code read with cat/sed/grep" and "tests, builds, git".
+- **Where the money goes** (new, beside the next card): a donut of Work / Output / Instructions / Tooling, with the total in the middle, adding up to the Cost tile.
+- **Cache written again** (new, side by side with the donut): columns by reason (new content, after a compaction, a pause over 5 min, a subagent start, a pause over 1 h), with a hover tooltip that gives the count of writes.
+- **Subagents by role** (new, after those two): a treemap, where area is cost and each tile gives agents and the cost per agent.
+- **What Watchtower itself costs** (new, after Trouble):
+  - its total and its share of all AI spend;
+  - a line of that share over the last 8 weeks;
+  - three parts: workbench tools in sessions, the brief / hooks / skills, and its own AI calls from the LLM usage ledger, added on top of the Cost tile.
+- **What else would save:** the new fix hints join the existing list and rank by the same estimate, so the top one can become "The main thing".
 
 ## Screen 2 — History (opened by "History…" in the Statistics header)
 
