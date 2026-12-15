@@ -358,15 +358,16 @@ struct ConfigServiceAgentPathTests {
 
     /// A path another writer (`watchtower config set`, the daemon's
     /// migration) changed after the load is what the form shows after an
-    /// unrelated save: adopted from the file that save wrote (#2850).
-    @Test("An unrelated save adopts a path changed on disk since the load")
+    /// unrelated save: adopted from the file that save wrote, with the
+    /// file's path errors (#2850).
+    @Test("An unrelated save adopts a path changed on disk since the load, and the file's path errors")
     func unrelatedSaveAdoptsAnExternalPath() throws {
         let path = makeTempConfig("agents: {codex: {path: /opt/a}}\nsync: {workers: 2}\n")
         let svc = ConfigService(configPath: path)
         #expect(svc.agentPath("codex") == "/opt/a")
         try ConfigFileLock.withLock(configPath: path) { token in
             try ConfigFileWriter.writeConfigFile(
-                "agents: {codex: {path: /opt/b}}\nsync: {workers: 2}\n",
+                "agents: {codex: {path: /opt/b}, claude: {path: /a, Path: /b}}\nsync: {workers: 2}\n",
                 configPath: path, token: token
             )
         }
@@ -374,6 +375,7 @@ struct ConfigServiceAgentPathTests {
         try svc.save()
 
         #expect(svc.agentPath("codex") == "/opt/b", "the form shows the file's path")
+        #expect(svc.agentPathError("claude") != nil, "and the file's errors")
         #expect(!svc.hasUnsavedEdits, "an adopted path is no edit")
         #expect(agentPath(try onDisk(path), "codex") == "/opt/b")
     }

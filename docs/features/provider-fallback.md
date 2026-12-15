@@ -99,25 +99,40 @@ on the way to the key (the root
 mapping, `agents` or `agents.<id>`), the migration and the onboarding writer
 write nothing (`config.ErrAgentPathsShared`, logged once per daemon start):
 a literal `agents` map would shadow the inherited one. The legacy key is still
-read. One `!!binary` rule holds for every key and both Desktop writers
+read. One YAML rule holds for every key and both Desktop writers
 (Settings' `ConfigService.writeLocked`, the onboarding writer), in
-`GoYAMLText`: the file is composed as a YAML tree and each `!!binary` scalar
-is decoded with Go's strict base64. Bytes that are text Go and Swift read
-alike are written as that plain text (Yams's dump drops the tag, which would
-leave the base64 text: a valid `!!binary` `ai.background_runs` reading
-`paused` would turn into not answered). Invalid base64, or bytes no Swift
-string carries (not UTF-8, or a leading BOM), refuse the write with an error
-naming the key; nothing is written. The exception is `workbench.default_agent`
-(either part in any case): such bytes are written as `binary <base64>`, an id
-no row has, refused as Go refuses the raw bytes. A key the edit itself
-replaces is exempt, and an alias copy is judged by its own key. Settings reads
-through the same rule: such a path is an error on the agent path field, even
-on a legacy key behind a set `agents.<id>.path`, as is a path key or
+`GoYAMLText`: the file is composed as a YAML tree and read as Go's yaml.v3
+reads it, judged by each tag as written. A plain scalar under the
+non-specific `!` tag reads as untagged (`! null` is null, never the string
+`'null'`). Each value tagged `!!binary` is decoded as Go's
+`base64.StdEncoding` does (length a multiple of four, at most two `=` and
+only at the end: `YQ===`, `YQ=` and `Y=Q=` are invalid; line breaks are
+dropped first), never by Yams's lenient decode or its fallback string. Bytes
+that are text Go and Swift read alike are written as that plain text (Yams's
+dump drops the tag, which would leave the base64 text: a valid `!!binary`
+`ai.background_runs` reading `paused` would turn into not answered). Invalid
+base64, or bytes no Swift string carries (not UTF-8, or a leading BOM),
+refuse the write with an error naming the key; nothing is written. Settings
+reads such an `ai.background_runs` as unreadable, never as an answer. The
+exception is `workbench.default_agent` (either part in any case): such bytes
+are written as `binary <base64>`, an id no row has, refused as Go refuses
+the raw bytes. A key the edit itself replaces is exempt, and an alias copy
+is judged by its own key. Two keys no write keeps refuse a save in both
+writers, wherever they sit, naming the key: a `! <<` merge key (Yams would
+write it as a string key and lose Go's merge; a read merges it) and a
+`!!binary` mapping key. A plain `<<` elsewhere in the file is kept by
+Settings as the values Go reads from it (Yams flattens the merge, own keys
+winning); a quoted `"<<"` is a plain key. Settings reads through the same
+rule: such a path is an error on the agent path field, as is a path key or
 `workbench.default_agent` present twice in different cases (Go could read
-either; the default agent reads as an unknown id). A save that edits such a
-key refuses, in Settings and onboarding alike; an unrelated save leaves both
-keys as they are. `workbench.default_agent` matches in any case on both parts,
-as viper reads it.
+either; the default agent reads as an unknown id). An unreadable legacy key
+behind a set `agents.<id>.path` is an error beside that path, which the
+field still shows (`AgentPathConfig.unreadable`). A save that edits such a
+path refuses, in Settings and onboarding alike, and both refuse while a
+legacy key is ambiguous or unreadable (`AgentPathConfig.fallbackSet`); an
+unrelated Settings save leaves the keys as they are and adopts the file's
+paths and path errors. `workbench.default_agent` matches in any case on both
+parts, as viper reads it.
 
 A Settings save re-reads the file under the config write lock. These fields
 are edit-gated, written only when edited since the load: `ai.provider`,
