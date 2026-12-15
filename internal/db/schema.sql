@@ -2498,7 +2498,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     actual_model           TEXT NOT NULL DEFAULT '',
     routing_reason         TEXT NOT NULL DEFAULT '',
     live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
-    tail_floor             INTEGER                              -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00237)
+    tail_floor             INTEGER                              -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -2523,7 +2523,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conve
 CREATE INDEX IF NOT EXISTS idx_chat_messages_parent ON chat_messages(parent_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client_key ON chat_messages(conversation_id, client_key) WHERE client_key IS NOT NULL;
 -- A chat's rows are detached before the chat goes: a parent_id chain deeper
--- than SQLite's trigger depth would otherwise fail its cascade (00236).
+-- than SQLite's trigger depth would otherwise fail its cascade (00237).
 CREATE TRIGGER IF NOT EXISTS chat_conversations_detach_bd BEFORE DELETE ON chat_conversations
 BEGIN
     UPDATE chat_messages SET parent_id = NULL WHERE conversation_id = OLD.id AND parent_id IS NOT NULL;
@@ -2891,7 +2891,10 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- why (typed_not_submitted, not_running, unknown_after_restart, …).
 -- prompt_cleared_at: on a typed_not_submitted row, when the text left the
 -- receiver's prompt; NULL while it may still sit there. The text is never
--- indexed and never leaves the Mac.
+-- indexed and never leaves the Mac. goal_target_id (00234): a Watchman goal
+-- chat's line, typed only while the receiver is still the goal's — handed
+-- over when goal_armed = 1, else in the goal's session tree; NULL for every
+-- other sender.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2903,7 +2906,9 @@ CREATE TABLE IF NOT EXISTS session_messages (
     state             TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','delivered','failed')),
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT, -- when it was delivered (RFC 3339 UTC); NULL otherwise
-    prompt_cleared_at TEXT
+    prompt_cleared_at TEXT,
+    goal_target_id    INTEGER,
+    goal_armed        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -3840,7 +3845,7 @@ BEGIN
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
 -- A Watchman chat's files (a goal chat's, the project console's) are that
--- turn's input, not knowledge (00233 #3001, 00234 #3014).
+-- turn's input, not knowledge (00233 #3001, 00235 #3014).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
@@ -4298,7 +4303,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
     judged_at      TEXT,
     reached_at     TEXT,                       -- set by goal reached (spec §5), cleared by any owner write of the goal
-    checkin_due_at TEXT,                       -- when the next check-in is due (00238); NULL = not scheduled yet (the claim schedules an armed goal now + interval)
+    checkin_due_at TEXT,                       -- when the next check-in is due (00239); NULL = not scheduled yet (the claim schedules an armed goal now + interval)
     checkin_slot   TEXT,                       -- the due time the claim in flight is for (the slot id); NULL when none
     checkin_failures INTEGER NOT NULL DEFAULT 0, -- failed runs of the current slot; the third skips the slot
     checkin_at     TEXT,                       -- the last check-in's digest time: at most when its turn read the digest (where the next digest starts, the push's stamp); the next due counts from the reply instead

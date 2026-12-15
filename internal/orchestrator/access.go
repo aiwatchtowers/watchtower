@@ -110,6 +110,29 @@ var ToolGrants = map[string]Grant{
 	"undo":                  {Grants: Grants{Permissions: true}},
 }
 
+// GoalToolGrants is what a phone turn needs for each write tool of the goal
+// chat only (GoalTools and watchmangoal.ChatTools, spec
+// 2026-12-13-watchman-chat-session-control §3):
+// kept apart from ToolGrants, whose set is the console's write tools.
+var GoalToolGrants = map[string]Grant{
+	"close_session": {Grants: Grants{Typing: true}},
+	// The goal chat's own tools (ask #2543), as the console's
+	// message_session, set_instructions and set_goal.
+	"watchman_agent_line":      {Grants: Grants{Typing: true}},
+	"watchman_instruction_set": {Grants: Grants{Permissions: true}},
+	"watchman_goal_set":        {Grants: Grants{Permissions: true}},
+}
+
+// toolGrant is the grant write tool `tool` needs: ToolGrants, then
+// GoalToolGrants.
+func toolGrant(tool string) (Grant, bool) {
+	if g, ok := ToolGrants[tool]; ok {
+		return g, true
+	}
+	g, ok := GoalToolGrants[tool]
+	return g, ok
+}
+
 // Access is what one turn may do: its origin and, for a phone, its grants.
 type Access struct {
 	Origin string
@@ -175,7 +198,7 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 	default:
 		return errors.New("this turn's origin is unknown, so it only reads")
 	}
-	need, ok := ToolGrants[tool]
+	need, ok := toolGrant(tool)
 	if !ok {
 		return ErrPhoneNotAllowed
 	}
@@ -188,6 +211,16 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 		return ErrPhoneNotAllowed
 	}
 	return nil
+}
+
+// WatchmanTurnGate is the goal chat's Binding.TurnGate (spec
+// 2026-12-13-watchman-chat-session-control §4): every write, the three
+// watchman_* tools included since ask #2543, passes a.Allows, so a stale or
+// unknown-origin turn only reads and a phone turn needs the tool's grant
+// (ToolGrants, then GoalToolGrants); a write with no grant entry is refused
+// off the Mac.
+func WatchmanTurnGate(a Access) func(tool string, args json.RawMessage) error {
+	return a.Allows
 }
 
 // hasArg reports whether args is an object with a non-null key; anything

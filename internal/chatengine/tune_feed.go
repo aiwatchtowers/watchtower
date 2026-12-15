@@ -9,6 +9,7 @@ package chatengine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,6 +27,15 @@ type TuneProposal struct {
 	Tool      string `json:"tool"`
 	Status    string `json:"status"`
 	MessageID int64  `json:"message_id"`
+	// Line is a goal chat row's outcome line ("Closed #12: worktree
+	// removed"), which the phone's strip shows under a row the Inbox does
+	// not hold; omitted for any other row.
+	Line string `json:"line,omitempty"`
+	// Previous is what an applied goal chat watchman_goal_set or
+	// watchman_instruction_set replaced, as the Mac card's "Was:" row shows
+	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
+	// any other row and when nothing was replaced.
+	Previous string `json:"previous,omitempty"`
 }
 
 // TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
@@ -91,6 +101,33 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		return err
 	})
 	return out, err
+}
+
+// RunningReply is the id of the reply turn turnID of composed chat conv
+// is writing, for the phone to mark live (#3014 F-485-1): turnID is the
+// turn lock's holder (chatstore.TurnLockHolder), so a reply is named only
+// when it provably belongs to the turn that holds the lock, on whichever
+// branch. 0 when turnID is "" (no known holder), its reply is not written
+// yet, or it has ended.
+func RunningReply(ctx context.Context, d *db.DB, conv int64, turnID string) (int64, error) {
+	if turnID == "" {
+		return 0, nil
+	}
+	var id int64
+	err := readTx(ctx, d, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT m.id FROM chat_messages m
+			WHERE m.conversation_id = ? AND m.turn_id = ? AND m.role = 'assistant' AND m.status = 'partial' AND `+db.NotWatchmanNoteSQL+`
+			ORDER BY m.id DESC LIMIT 1`, conv, turnID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			id = 0
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("chatengine: reading chat %d's running reply: %w", conv, err)
+		}
+		return nil
+	})
+	return id, err
 }
 
 // tuneWindowTx is a Tune chat's newest PageSize messages, oldest first, and
@@ -300,7 +337,7 @@ func rememberOutcomesTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage) (ma
 // tuneProposalsTx is conv's newest limit agent_actions rows, oldest first,
 // each with the reply of the turn that proposed it.
 func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]TuneProposal, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status,
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status, a.surface, a.result_json,
 		       COALESCE((SELECT MIN(m.id) FROM chat_messages m
 		                 WHERE a.turn_id <> '' AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id AND m.role = 'assistant'), 0)
 		FROM agent_actions a
@@ -314,8 +351,13 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 	out := []TuneProposal{}
 	for rows.Next() {
 		var p TuneProposal
-		if err := rows.Scan(&p.ActionID, &p.Tool, &p.Status, &p.MessageID); err != nil {
+		var surface, result string
+		if err := rows.Scan(&p.ActionID, &p.Tool, &p.Status, &surface, &result, &p.MessageID); err != nil {
 			return nil, fmt.Errorf("reading Tune proposals: %w", err)
+		}
+		if p.Status == "applied" {
+			p.Line = ResultLine(p.Tool, surface, result)
+			p.Previous = ResultPrevious(p.Tool, surface, result)
 		}
 		out = append(out, p)
 	}

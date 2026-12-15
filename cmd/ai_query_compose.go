@@ -66,8 +66,9 @@ func orchestratorContextID(ctx context.Context, d *db.DB, conv int64) (string, e
 	return orchestrator.ContextID(ctx, d, conv)
 }
 
-// The origin of a console turn (--turn-origin, --turn-grants,
-// --turn-sent-at): what its tools may write (orchestrator.ParseAccess).
+// The origin of a console or Watchman goal turn (--turn-origin,
+// --turn-grants, --turn-sent-at): what its tools may write
+// (orchestrator.ParseAccess).
 var aiFlagTurnOrigin, aiFlagTurnGrants, aiFlagTurnSentAt string
 
 // aiFlagCheckin is --checkin: the slot (RFC 3339) of the Watchman check-in
@@ -83,6 +84,22 @@ var checkinGoal int64
 // checkinTrigger is the slot's trigger row a check-in's compose found under
 // the turn lock (chatstore.CheckinTrigger); 0 = the turn writes it.
 var checkinTrigger int64
+
+// ownerTurnCompose reports whether a --compose kind's turns are keyed with
+// the owner's access (orchestrator_turns): the console's, whose every write
+// passes its gate, and a Watchman goal chat's, whose session tools do (spec
+// 2026-12-13-watchman-chat-session-control §4). Its turn takes the --turn-*
+// flags, records its key and gives its MCP child the turn in
+// orchestrator.TurnEnv.
+func ownerTurnCompose(kind string) bool {
+	return kind == db.OrchestratorContextType || kind == db.WatchmanGoalContextType
+}
+
+// turnFlagsRefused is the refusal of --turn-* outside ownerTurnCompose.
+func turnFlagsRefused() error {
+	return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s or %s",
+		db.OrchestratorContextType, db.WatchmanGoalContextType)
+}
 
 // orchestratorTurnAccess is the access `ai query --persist --compose
 // orchestrator` stores with its turn's key, where its MCP child reads it.
@@ -145,6 +162,12 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 	return system, prompt, nil
 }
 
+// composeWatchmanGoal composes a goal chat turn. Its key records
+// orchestratorTurnClock, the time its MCP child judges a phone turn's age
+// at (the session tools of a phone turn sent over ten minutes before only
+// read). With tools, the MCP child is pinned to the workbench the target is
+// on now (--chat-workbench): a target moved before a tool runs leaves that
+// turn with no workbench (tools.ResolveChatWorkbench).
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
 	if aiFlagCheckin != "" {
@@ -178,12 +201,30 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 			return system, prompt, err
 		}
 	}
-	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
-		sessionActivity(d, os.Stderr), logf)
-	if err == nil && formAnchor.Row != 0 {
+	system, prompt, workbench, anchor, err := watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
+		sessionActivity(d, os.Stderr), composeLive, logf)
+	if err != nil {
+		return system, prompt, err
+	}
+	composedAnchor = anchor
+	if formAnchor.Row != 0 {
 		composedAnchor = formAnchor
 	}
-	return system, prompt, err
+	pinGoalTurn(withTools, workbench)
+	return system, prompt, nil
+}
+
+// pinGoalTurn is what a composed goal chat turn fixes for its MCP child and
+// its key: with tools, the workbench its target is on now (--chat-workbench;
+// the pin comes from the snapshot the prompt was built from, so the prompt
+// and the MCP child's workbench never disagree, and a target moved after it
+// resolves to no workbench there, ResolveChatWorkbench), and the clock its
+// key records (orchestratorTurnClock).
+func pinGoalTurn(withTools bool, workbench int64) {
+	if withTools {
+		aiFlagChatWorkbench = workbench
+	}
+	orchestratorTurnClock = orchestratorTurnNow()
 }
 
 // composeCheckin composes goal's check-in for slot (#3048 §3): the trigger
@@ -200,11 +241,13 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if err != nil {
 		return "", "", fmt.Errorf("check-in: %w", err)
 	}
-	system, prompt, composedAnchor, err = watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, trigger,
-		false, withTools, sessionActivity(d, os.Stderr), logf)
+	system, prompt, workbench, anchor, err := watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, trigger,
+		false, withTools, sessionActivity(d, os.Stderr), composeLive, logf)
 	if err != nil {
 		return "", "", err
 	}
+	composedAnchor = anchor
+	pinGoalTurn(withTools, workbench)
 	return system + "\n\n" + section, prompt, nil
 }
 
@@ -304,8 +347,8 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		if err := checkQueryCheckin(cmd); err != nil {
 			return err
 		}
-		if cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at") {
-			return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
+		if turnFlagsChanged(cmd) {
+			return turnFlagsRefused()
 		}
 		return nil
 	}
@@ -324,9 +367,8 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		return fmt.Errorf("--compose %s mounts only --tools chat --surface %s", aiFlagCompose, kind.Surface)
 	case aiFlagContextType != "" && aiFlagContextType != aiFlagCompose:
 		return fmt.Errorf("--compose %s needs --context-type %s, got %q", aiFlagCompose, aiFlagCompose, aiFlagContextType)
-	case aiFlagCompose != db.OrchestratorContextType &&
-		((cmd.Flags().Changed("turn-origin") && aiFlagCheckin == "") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at")):
-		return fmt.Errorf("--turn-origin, --turn-grants and --turn-sent-at need --compose %s", db.OrchestratorContextType)
+	case !ownerTurnCompose(aiFlagCompose) && turnFlagsChanged(cmd):
+		return turnFlagsRefused()
 	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
 		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", aiFlagCompose)
 	case (cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate")) && !db.ChatBranches(aiFlagCompose):
@@ -355,6 +397,8 @@ func checkQueryCheckin(cmd *cobra.Command) error {
 		return fmt.Errorf("--checkin needs --compose %s", db.WatchmanGoalContextType)
 	case aiFlagTurnOrigin != orchestrator.OriginWatchman:
 		return errors.New("--checkin needs --turn-origin watchman")
+	case cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at"):
+		return errors.New("--checkin takes no --turn-grants or --turn-sent-at: the daemon's turn has the Mac's grants")
 	case cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate") || cmd.Flags().Changed("expect-reply") ||
 		len(aiFlagAttachments) > 0:
 		return errors.New("--checkin is a turn of its own: --edit, --regenerate, --expect-reply and --attachment are refused")
@@ -369,6 +413,10 @@ func checkQueryCheckin(cmd *cobra.Command) error {
 
 // checkinKey is the check-in's trigger key.
 func checkinKey() string { return db.CheckinTriggerKey(checkinGoal, checkinSlot) }
+
+func turnFlagsChanged(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at")
+}
 
 // composedTurn is a composed turn that holds its conversation's turn lock.
 type composedTurn struct {
@@ -437,7 +485,12 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
-	if aiFlagCompose == db.OrchestratorContextType {
+	// A killed holder never cleared its name: it is cleared before
+	// anything else, so a reused pid cannot make it look live.
+	if err := chatstore.ClearTurnLockHolder(lockPath); err != nil {
+		stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	}
+	if ownerTurnCompose(aiFlagCompose) {
 		// The previous turn's process is gone (this one holds its lock):
 		// its writes left executing are settled before the new turn reads
 		// the chat. A running Confirm holds the apply lock and is left.
@@ -451,7 +504,17 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 		// The chat can be deleted while this child waited for the lock.
 		return nil, composeNotFound(err)
 	}
-	turn.unlock = unlock
+	// The lock names its holder only now, past the turn-id dedupe: a
+	// refused resend never names a stopped reply of its key as running.
+	if err := chatstore.WriteTurnLockHolder(lockPath, aiFlagTurn); err != nil {
+		stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	}
+	turn.unlock = func() {
+		if err := chatstore.ClearTurnLockHolder(lockPath); err != nil {
+			stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+		}
+		unlock()
+	}
 	return turn, nil
 }
 
@@ -475,9 +538,10 @@ func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text 
 			return nil, fmt.Errorf("--compose: %w", err)
 		}
 	}
-	if !exists && aiFlagCompose == db.OrchestratorContextType {
-		// A console chat's turn key outlives Clear (orchestrator_turns), so
-		// a resend after Clear is found too.
+	if !exists && checkinTrigger == 0 && ownerTurnCompose(aiFlagCompose) {
+		// A keyed turn's key outlives Clear (orchestrator_turns), so a
+		// resend after Clear is found too. A check-in's rerun reuses its
+		// trigger's turn id, whose key its first run recorded.
 		var err error
 		_, exists, err = db.OrchestratorTurn(database, aiFlagConversation, aiFlagTurn)
 		if err != nil {

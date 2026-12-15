@@ -89,7 +89,7 @@ type chatTree struct {
 // chatTreeTx reads conv's tree from its rows older than below (0 = all). A
 // branch's root has a linked row newer than it (its child, written in the
 // same transaction), and a root the retention sweep left is at or below the
-// chat's tail_floor (00237), so neither is ever tail.
+// chat's tail_floor (00238), so neither is ever tail.
 func chatTreeTx(ctx context.Context, q Querier, conv, below int64) (t chatTree, err error) {
 	if below == 0 {
 		below = math.MaxInt64

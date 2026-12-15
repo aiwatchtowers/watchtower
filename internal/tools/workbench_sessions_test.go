@@ -224,7 +224,7 @@ func TestLimitCountsTheWholeTree(t *testing.T) {
 	require.NoError(t, err)
 	_, err = fx.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, mid)
 	require.NoError(t, err)
-	n, err := liveUnder(context.Background(), fx.d, w.runs, root)
+	n, err := liveUnder(context.Background(), fx.d, func(_ context.Context, id int64) (bool, error) { return w.runs[id], nil }, root)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	gotRoot, depth, err := rootOf(context.Background(), fx.d, starting)

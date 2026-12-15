@@ -128,6 +128,10 @@ const (
 	// SlotAdded: a phone put the hub into a slot (best effort; Detail is
 	// the phone's relay device id). It may repeat.
 	SlotAdded
+	// PushHealthChanged: the last APNs outcome of a phone's alerts changed
+	// (Detail is the phone's relay device id); the account state read after
+	// it carries the new push_failure fields. Best effort.
+	PushHealthChanged
 )
 
 // Control is a server control event; Detail is the kind's detail (a device id,

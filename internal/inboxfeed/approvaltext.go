@@ -53,6 +53,7 @@ var toolTitles = map[string]string{
 	toolWatchmanGoal:           "Change the goal",
 	toolWatchmanInstruction:    "Change the instruction",
 	toolWatchmanLine:           "Send a line to the agent",
+	"close_session":            "Close a session",
 }
 
 // ToolTitle is a tool's human name (AgentActionCardView.title(for:)).

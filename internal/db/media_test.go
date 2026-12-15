@@ -781,11 +781,11 @@ func TestMigration00233_WatchmanChatImagesAreNotMedia(t *testing.T) {
 	}
 }
 
-// TestMigration00234_ConsoleImagesNotMedia: after 00234 a project console
+// TestMigration00235_ConsoleImagesNotMedia: after 00235 a project console
 // chat's image is that turn's input like a goal chat's — no media_items row;
 // a main chat's image still becomes one. Down restores 00233's trigger: the
 // console image is media again, the goal image still is not.
-func TestMigration00234_ConsoleImagesNotMedia(t *testing.T) {
+func TestMigration00235_ConsoleImagesNotMedia(t *testing.T) {
 	d := openTestDB(t)
 	mustExecAll(t, d,
 		`INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (1, 0, 0)`,
@@ -808,7 +808,7 @@ func TestMigration00234_ConsoleImagesNotMedia(t *testing.T) {
 		t.Fatalf("up: main %d, goal %d, console %d media items; want 1, 0, 0", media(1), media(2), media(3))
 	}
 
-	if err := gooseDownTo(d.DB, "migrations", 233); err != nil {
+	if err := gooseDownTo(d.DB, "migrations", 234); err != nil {
 		t.Fatal(err)
 	}
 	insert(4, 2)

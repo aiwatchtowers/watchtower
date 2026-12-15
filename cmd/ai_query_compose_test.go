@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,7 +27,9 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/instructions"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/tools"
 )
 
 // composeLockWaitEnv sets a CLI subprocess's composeLockWait (TestMain).
@@ -846,11 +849,17 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.True(t, held, "running while the child lives")
+	holder, err := chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Equal(t, "t1", holder, "the lock names its holder's turn")
 	require.NoError(t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL))
 	_ = p.wait()
 	held, err = fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.False(t, held, "freed by the child's death")
+	holder, err = chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Empty(t, holder, "a killed holder's name is ignored")
 }
 
 // TestQueryCompose_ClosedStdoutStillFinalizes: the reader gone under a live
@@ -868,6 +877,9 @@ func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(e.lockPath(t, e.conv))
 	require.NoError(t, err)
 	assert.False(t, held)
+	b, err := os.ReadFile(e.lockPath(t, e.conv))
+	require.NoError(t, err)
+	assert.Empty(t, b, "the holder clears its name before it unlocks")
 }
 
 // TestQueryPersist_NonComposeTakesNoLock: another embedded surface's
@@ -1030,12 +1042,98 @@ func TestQueryCompose_ExpectedReplyMustAlsoBeTheLastWritten(t *testing.T) {
 	assert.Equal(t, 3, rowCount(t, e.d, e.conv), "nothing written")
 }
 
-// TestCheckQueryCompose_WatchmanTurnFlags: --turn-origin and its two
-// companions belong to the console, except --turn-origin watchman, which is a
-// Watchman check-in's (#3048 §3, §6) and comes only with --checkin, which
-// comes only with --compose watchman_goal; a check-in is a new turn of its
-// own, never an edit, a regenerate, a Retry or a send of files.
+// newGoalWorkbenchEnv is newGoalComposeEnv with the target on a workbench,
+// which it answers.
+func newGoalWorkbenchEnv(t *testing.T) (e *composeEnv, target string, wb int64) {
+	t.Helper()
+	clearAgentMarkers(t)
+	e, target = newGoalComposeEnv(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err = e.d.CreateWorkbench("acme-web", folder)
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, wb, target)
+	require.NoError(t, err)
+	return e, target, wb
+}
+
+// TestCheckQueryCompose_WatchmanPinsChatWorkbench: a goal chat turn with
+// tools pins its MCP child to the workbench its target is on at compose
+// (--chat-workbench), so a target moved before a tool runs leaves that turn
+// with no workbench; a turn without tools pins nothing.
+func TestCheckQueryCompose_WatchmanPinsChatWorkbench(t *testing.T) {
+	e, target, wb := newGoalWorkbenchEnv(t)
+	savedWB, savedClock := aiFlagChatWorkbench, orchestratorTurnClock
+	savedSurface, savedConv, savedType, savedID := aiFlagSurface, aiFlagConversation, aiFlagContextType, aiFlagContextID
+	t.Cleanup(func() {
+		aiFlagChatWorkbench, orchestratorTurnClock = savedWB, savedClock
+		aiFlagSurface, aiFlagConversation, aiFlagContextType, aiFlagContextID = savedSurface, savedConv, savedType, savedID
+	})
+	ctx := context.Background()
+	nolog := func(string, ...any) {}
+
+	aiFlagChatWorkbench, orchestratorTurnClock = 0, time.Time{}
+	_, _, err := composeWatchmanGoal(ctx, e.d, e.conv, "t0", "Hi", false, false, nolog)
+	require.NoError(t, err)
+	assert.Zero(t, aiFlagChatWorkbench, "no tools, nothing pinned")
+	assert.False(t, orchestratorTurnClock.IsZero(), "the turn's key records its compose clock")
+
+	_, _, err = composeWatchmanGoal(ctx, e.d, e.conv, "t1", "Hi", false, true, nolog)
+	require.NoError(t, err)
+	assert.Equal(t, wb, aiFlagChatWorkbench)
+	aiFlagSurface, aiFlagConversation = tools.SurfaceWatchman, e.conv
+	aiFlagContextType, aiFlagContextID = db.WatchmanGoalContextType, target
+	assert.Contains(t, strings.Join(chatMCPArgs(), " "), fmt.Sprintf("--chat-workbench %d", wb))
+
+	other, err := e.d.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	_, err = e.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, target)
+	require.NoError(t, err)
+	got, err := tools.ResolveChatWorkbench(ctx, e.d, db.WatchmanGoalContextType, target, aiFlagChatWorkbench)
+	require.NoError(t, err)
+	assert.Zero(t, got, "the moved target's turn has no workbench")
+	_, _, err = composeWatchmanGoal(ctx, e.d, e.conv, "t2", "Hi", false, true, nolog)
+	require.NoError(t, err)
+	assert.Equal(t, other, aiFlagChatWorkbench, "the next turn follows the target")
+}
+
+// TestCheckQueryCompose_WatchmanTurnFlags: a goal chat turn takes the
+// --turn-* flags and records them with its key, as the console's does; a
+// compose of another kind still refuses them.
 func TestCheckQueryCompose_WatchmanTurnFlags(t *testing.T) {
+	e, target, _ := newGoalWorkbenchEnv(t)
+	sent := time.Now().UTC().Format(time.RFC3339)
+	evs := runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""),
+		e.goalArgs("hub-k1", append([]string{"--context-type", "watchman_goal", "--context-id", target}, phoneTurnArgs(sent)...)...)...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	rec, found, err := db.OrchestratorTurn(e.d, e.conv, "hub-k1")
+	require.NoError(t, err)
+	require.True(t, found, "the goal chat's turn records its key")
+	assert.Equal(t, orchestrator.OriginPhone, rec.Access.Origin)
+	assert.Equal(t, "typing,start_sessions,permissions", rec.Access.Grants)
+	assert.Equal(t, sent, rec.Access.SentAt)
+
+	mac := runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		e.goalArgs("mac-1", "--context-type", "watchman_goal", "--context-id", target, "--turn-origin", orchestrator.OriginMac)...)
+	require.Contains(t, eventTypes(mac), chat.EventStarted, "%+v", mac)
+	rec, found, err = db.OrchestratorTurn(e.d, e.conv, "mac-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, orchestrator.OriginMac, rec.Access.Origin)
+
+	tune := newComposeEnv(t, false)
+	ev := refusedBeforeStart(t, tune, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
+		tune.args(tune.conv, "t1", "--turn-origin", orchestrator.OriginMac)...))
+	assert.Contains(t, ev.Message, "--turn-origin, --turn-grants and --turn-sent-at need --compose orchestrator or watchman_goal")
+}
+
+// TestCheckQueryCompose_CheckinFlags: --turn-origin and its two companions
+// belong to the console and the goal chat, except --turn-origin watchman,
+// which is a Watchman check-in's (#3048 §3, §6) and comes only with
+// --checkin, which comes only with --compose watchman_goal and takes neither
+// companion; a check-in is a new turn of its own, never an edit, a
+// regenerate, a Retry or a send of files.
+func TestCheckQueryCompose_CheckinFlags(t *testing.T) {
 	base := []string{"--persist", "--prompt-stdin", "--events", "v2", "--conversation", "3", "--turn", "t1"}
 	const slot = "2026-12-14T10:00:00Z"
 	cases := []struct {
@@ -1044,10 +1142,10 @@ func TestCheckQueryCompose_WatchmanTurnFlags(t *testing.T) {
 	}{
 		{[]string{"--compose", "orchestrator", "--turn-origin", "phone", "--turn-grants", "none", "--turn-sent-at", slot}, ""},
 		{[]string{"--compose", "orchestrator", "--turn-origin", "mac"}, ""},
-		{[]string{"--turn-origin", "mac"}, "need --compose orchestrator"},
-		{[]string{"--compose", "watchman_goal", "--turn-origin", "mac"}, "need --compose orchestrator"},
-		{[]string{"--compose", "watchman_goal", "--turn-grants", "none"}, "need --compose orchestrator"},
-		{[]string{"--compose", "inbox_tuning", "--turn-sent-at", slot}, "need --compose orchestrator"},
+		{[]string{"--turn-origin", "mac"}, "need --compose orchestrator or watchman_goal"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "mac"}, ""},
+		{[]string{"--compose", "watchman_goal", "--turn-grants", "none"}, ""},
+		{[]string{"--compose", "inbox_tuning", "--turn-sent-at", slot}, "need --compose orchestrator or watchman_goal"},
 		// A check-in.
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot}, ""},
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", "2026-12-14T12:00:00+02:00"}, ""},
@@ -1060,8 +1158,8 @@ func TestCheckQueryCompose_WatchmanTurnFlags(t *testing.T) {
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman"}, "--turn-origin watchman needs --checkin"},
 		{[]string{"--compose", "orchestrator", "--turn-origin", "watchman"}, "--turn-origin watchman needs --checkin"},
 		{[]string{"--turn-origin", "watchman"}, "--turn-origin watchman needs --checkin"},
-		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--turn-grants", "none"}, "need --compose orchestrator"},
-		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--turn-sent-at", slot}, "need --compose orchestrator"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--turn-grants", "none"}, "--checkin takes no --turn-grants or --turn-sent-at"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--turn-sent-at", slot}, "--checkin takes no --turn-grants or --turn-sent-at"},
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", "today"}, "RFC 3339"},
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", ""}, "RFC 3339"},
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--edit", "5"}, "--checkin is a turn of its own"},

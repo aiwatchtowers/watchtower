@@ -62,7 +62,21 @@ const (
 	// ReasonNotAPeer: the row's receiver is not an agent session of the
 	// row's workbench (a shell, another bench); dropped, nobody told.
 	ReasonNotAPeer = "not_a_peer"
+	// ReasonLeftGoal: a goal chat's line whose receiver is no longer the
+	// goal's when it would be typed (taken back, closed, moved to another
+	// goal, deleted); dropped, nobody told.
+	ReasonLeftGoal = "left_goal: the session left this goal"
 )
+
+// Goal ties a line a Watchman goal chat queues to its goal: the deliverer
+// types it only while the receiver is still the goal's (db.SessionInGoalScope).
+// The zero Goal is the console's and the twin's: no such check.
+type Goal struct {
+	TargetID int64
+	// Armed: the scope is the goal's handed-over sessions
+	// (watchman_agent_line), not its whole session tree.
+	Armed bool
+}
 
 // DeliveryUnknownLine is the sender's line when its message was pasted but
 // the session stopped before it was known to land.
@@ -207,8 +221,20 @@ func Send(ctx context.Context, d *db.DB, live LiveFunc, from, to int64, text str
 // feed shows the row's state. Its body is OwnerChatHeader and the text, with
 // no reply line (the chat is not a session). The target must be a live
 // agent session of wb; one of another workbench is "not found". Every
-// refusal is a *workbenchfolders.Refusal and writes nothing.
-func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string) (id int64, state string, err error) {
+// refusal is a *workbenchfolders.Refusal and writes nothing. A goal chat's
+// row names its goal (Goal); the zero Goal is the console's.
+func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string, goal Goal) (id int64, state string, err error) {
+	return sendOwner(ctx, d, live, wb, to, text, OwnerChatHeader+"\n", goal)
+}
+
+// SendOwnerLine is SendFromOwnerChat for a goal chat's watchman_agent_line:
+// the same checks and refusals, but the line goes in as the owner's own
+// words, with no header (Clean still quotes a forged prefix).
+func SendOwnerLine(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string, goal Goal) (id int64, state string, err error) {
+	return sendOwner(ctx, d, live, wb, to, text, "", goal)
+}
+
+func sendOwner(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text, header string, goal Goal) (id int64, state string, err error) {
 	body, err := Clean(text)
 	if err != nil {
 		return 0, "", err
@@ -228,7 +254,8 @@ func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int6
 		return 0, "", refuse(CodeNotRunning, "#%d is not running", to)
 	}
 	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: wb,
-		ToSessionID: validID(to), Kind: KindMessage, Text: OwnerChatHeader + "\n" + body})
+		ToSessionID: validID(to), Kind: KindMessage, Text: header + body,
+		GoalTargetID: sql.NullInt64{Int64: goal.TargetID, Valid: goal.TargetID != 0}, GoalArmed: goal.Armed})
 	if err != nil {
 		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
 	}

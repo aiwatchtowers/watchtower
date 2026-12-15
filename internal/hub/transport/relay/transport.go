@@ -115,6 +115,10 @@ type Transport struct {
 	// accountKnown: account is a read the relay answered (false before the
 	// first read and after HUB_NOT_VOUCHED forgot it).
 	accountKnown bool
+	// acctSlot admits one account-state read at a time (see AccountState).
+	acctSlot chan struct{}
+	// accountWaiting, when set (tests), is called right before a read waits for the slot.
+	accountWaiting func()
 	// observe sees every save's result per zone (ObserveSaves; nil = none).
 	observe func(zone string, err error)
 	// own is, per zone, the record seqs the hub's own saves got (ascending,
@@ -154,7 +158,7 @@ func New(c *client.Client, o Options) *Transport {
 	}
 	hc.CheckRedirect = checkRedirect
 	return &Transport{
-		c: c, o: o, http: hc, events: make(chan transport.Event, eventBuffer), done: make(chan struct{}),
+		c: c, o: o, http: hc, events: make(chan transport.Event, eventBuffer), done: make(chan struct{}), acctSlot: make(chan struct{}, 1),
 		recordCap: maxRecordBytes, requestBudget: saveRequestBudget,
 	}
 }
@@ -313,6 +317,8 @@ func controlOf(c *relayv1.Control) (transport.Control, bool) {
 		k = transport.SessionExpired
 	case relayv1.ControlKind_CONTROL_KIND_SLOT_ADDED:
 		k = transport.SlotAdded
+	case relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED:
+		k = transport.PushHealthChanged
 	default:
 		return transport.Control{}, false
 	}
@@ -381,7 +387,20 @@ func (t *Transport) readAccountNow() {
 
 // AccountState reads the hub's account state (the phones holding it in a
 // slot) and keeps it for Vouched and Admitted.
+// One read runs at a time (connect, the background refresh, the paying
+// re-read and the readers sync all come here), the slot held across send and
+// its WebSocket-to-HTTPS retry, so the read that finishes last is the freshest
+// and the cache never goes back to an older answer. A waiter honours ctx.
 func (t *Transport) AccountState(ctx context.Context) (*relayv1.AccountState, error) {
+	if t.accountWaiting != nil {
+		t.accountWaiting()
+	}
+	select {
+	case t.acctSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-t.acctSlot }()
 	resp, err := t.send(ctx, &relayv1.Request{Op: &relayv1.Request_GetAccountState{GetAccountState: &relayv1.GetAccountState{}}})
 	if err != nil {
 		return nil, MapError(err)

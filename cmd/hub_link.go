@@ -50,7 +50,10 @@ type hubPhoneJSON struct {
 	StartSessionsGranted bool   `json:"start_sessions_granted"`
 	// ChatAllowed is the owner's chat grant (on by default; the Desktop
 	// reads a missing key as on).
-	ChatAllowed          bool   `json:"chat_allowed"`
+	ChatAllowed bool `json:"chat_allowed"`
+	// NotificationsOff is the phone's notification permission being off, as its
+	// device record says (false when on, unknown or from an older phone).
+	NotificationsOff     bool   `json:"notifications_off"`
 	Ordered              bool   `json:"ordered"`
 	LastAppliedActionSeq uint64 `json:"last_applied_action_seq"`
 	Transport            string `json:"transport"`
@@ -60,6 +63,11 @@ type hubPhoneJSON struct {
 	// Paying is whether the relay lists the phone as paying; null unless
 	// the hub runs on the relay and knows the account state.
 	Paying *bool `json:"paying"`
+	// ApnsFailure and ApnsFailureAt: why APNs refuses alerts to the phone and
+	// since when (RFC 3339, to the minute), "" when it does not or the status
+	// does not know (the status file's apns_failures).
+	ApnsFailure   *string `json:"apns_failure"`
+	ApnsFailureAt *string `json:"apns_failure_at"`
 	// Undelivered is what this Mac's side holds of the phone's actions: the
 	// held ones, plus one for an open gap (a resend asked for).
 	Undelivered *int `json:"undelivered"`
@@ -398,6 +406,8 @@ func hubPhoneRows(cmd *cobra.Command, st *state.Store, dir string, devices []sta
 			p.Paying = &paying
 		}
 		if serr == nil {
+			f := status.ApnsFailures[d.ID] // nil map (unknown) reads as none
+			p.ApnsFailure, p.ApnsFailureAt = &f.Reason, &f.At
 			full := slices.Contains(status.MailboxFullPhones, d.ID)
 			p.MailboxFull = &full
 		}
@@ -435,7 +445,7 @@ func hubPhone(d state.Device, active string) hubPhoneJSON {
 		TypingAllowed: d.TypingAllowed, TypingRequested: d.TypingRequested,
 		PermissionsAllowed: d.PermissionsAllowed, PermissionsRequested: d.PermissionsRequested,
 		StartSessionsAllowed: d.StartSessionsAllowed, StartSessionsGranted: d.StartSessionsGranted,
-		ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
+		NotificationsOff: d.NotificationsOff, ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
 		Model: d.Model, AppVersion: d.AppVersion, LastContactAt: rfc3339OrEmpty(d.LastContactAt), WorkAlertsOff: d.WorkAlertsOff,
 	}
 }

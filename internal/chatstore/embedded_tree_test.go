@@ -38,7 +38,7 @@ func TestEmbeddedTurn_LinksTheTurnIntoTheTree(t *testing.T) {
 			return s.BeginEmbedded(ctx, conv, text, turn, "claude")
 		},
 		db.OrchestratorContextType: func(s *Store, conv int64, text *string, turn string, retryOf int64) (*EmbeddedTurn, error) {
-			return s.BeginOrchestratorTurn(ctx, conv, text, turn, "claude", consoleAccess, retryOf, nil)
+			return s.BeginOrchestratorTurnWithFiles(ctx, conv, text, turn, "claude", consoleAccess, retryOf, nil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -175,7 +175,7 @@ func TestConsoleRetry_OwnerGoneIsNothingToResend(t *testing.T) {
 	d, s, _ := newStore(t)
 	conv := newConsole(t, d)
 	text := "first"
-	one, err := s.BeginOrchestratorTurn(ctx, conv, &text, "t1", "claude", consoleAccess, 0, nil)
+	one, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, &text, "t1", "claude", consoleAccess, 0, nil)
 	require.NoError(t, err)
 	require.NoError(t, one.Finalize("error", nil))
 	owner, err := RetryOwner(ctx, d, conv, one.MessageID)
@@ -189,7 +189,7 @@ func TestConsoleRetry_OwnerGoneIsNothingToResend(t *testing.T) {
 	before := convRows(t, d, conv)
 	_, err = RetryOwner(ctx, d, conv, one.MessageID)
 	require.ErrorIs(t, err, ErrNothingToResend)
-	_, err = s.BeginOrchestratorTurn(ctx, conv, nil, "t2", "claude", consoleAccess, one.MessageID, nil)
+	_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", consoleAccess, one.MessageID, nil)
 	require.ErrorIs(t, err, ErrNothingToResend)
 	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
 	var keys int

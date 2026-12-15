@@ -56,6 +56,8 @@ An alert leaves Notification Center once there is nothing left to do: the ask wa
 <!-- learn: none -->
 
 - **No alerts while you sit at the Mac.** By design: alerts come only while you are away from it.
+- **The Mac shows "Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower."** under a phone in Settings → **Mobile**. Open iOS **Settings → Watchtower → Notifications** and allow them. The line goes when you next open Watchtower on the iPhone; until then the Mac cannot know.
+- **The Mac shows "Apple refuses alerts to this iPhone (reason) since 12 Dec, 14:05."** Apple turned the last alert down for this iPhone. Check that notifications are on for Watchtower in iOS **Settings**. If the line ends "This is a relay setup problem, not your phone.", nothing is wrong with the iPhone: the relay's Apple key or app setup is wrong, and it applies to every phone. The line goes once Apple accepts a later alert for this iPhone and the relay tells the Mac, or when you unlink the phone. It appears only when the Mac runs over Relay and the relay reports refusals.
 - **The Mac shows "Notifications aren't set up on this iPhone. Open Watchtower on it once."** under a phone in Settings → **Mobile**. Open Watchtower on that iPhone once; the next alert reaches it.
 
 ## Related

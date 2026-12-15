@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - **Base branch:** the local #3014 umbrella `wt/3014-watchman-chat-parity`. The feature branch is `wt/3048-watchman-checkin`, and each lane branches from it. Rebase on the umbrella when #3014 lands a task. The PR into main goes after #3014's.
-- **Migration number:** the next free number after #3014's migrations, which is `00238` today. Main and #3014 both have a `00234`, so renumber at rebase time if #3014 renumbers. The spec's "00238" means "the check-in migration".
+- **Migration number:** the next free number after #3014's migrations: `00239`, after #3014 renumbered its own to 00235–00238 (its later ones take 00240+).
 - **Settings key:** `checkin_every`. Values are `{"off","6h","4h","3h","2h","1h"}`, in that order (rarest first), and the default is `"2h"`.
 - **Trigger row:** `client_key = "watchman:checkin:<goal>:<slot RFC3339 UTC>"`, role `user`, text `Плановая проверка`.
 - **Origin** `watchman`, purpose `watchman.checkin`, admitted phase `phase:watchman-checkin`, spawn env `WATCHTOWER_AI_ORIGIN=background`.
@@ -57,7 +57,7 @@ Each task has a sub-target under #3048: Task N maps to #3060+N (#3061–#3069). 
 ### Task 1: DB state, settings key, claim/finish/defer/fail
 
 **Files:**
-- Create: `internal/db/migrations/00238_watchman_checkin.sql`, `internal/db/watchman_checkin.go`, `internal/db/watchman_checkin_test.go`
+- Create: `internal/db/migrations/00239_watchman_checkin.sql`, `internal/db/watchman_checkin.go`, `internal/db/watchman_checkin_test.go`
 - Modify: `internal/db/schema.sql` (watchman_goals), `internal/db/watchman_project_settings.go:22-55`, the golden snapshot, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (regenerated)
 
 **Interfaces:**

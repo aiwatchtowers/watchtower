@@ -65,6 +65,34 @@ func TestEmbeddedTurn_CheckinWritesKeyedTriggerOnce(t *testing.T) {
 	require.ErrorIs(t, err, ErrCheckinDone, "a slot with its reply takes no turn")
 }
 
+// TestEmbeddedTurn_CheckinKeyedOnce: a keyed check-in (the daemon's
+// `--turn-origin watchman` compose, #3048 §6) records its turn key with its
+// access under the trigger at the slot's first run, so its session tools act
+// with the Mac's grants; a rerun of the slot, which reuses the turn id, keeps
+// that key and records no second one.
+func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
+	ctx := context.Background()
+	d, _, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	s := New(d, db.ChatLeaseDesktop, "", WithCheckin(db.CheckinTriggerKey(7, checkinSlot)))
+	access := db.OrchestratorTurnAccess{Origin: "watchman"}
+	run, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access, 0)
+	require.NoError(t, err)
+	rec, found, err := db.OrchestratorTurn(d, conv, "c1")
+	require.NoError(t, err)
+	require.True(t, found, "the check-in records its key")
+	assert.Equal(t, run.OwnerID, rec.OwnerMessageID, "keyed under the trigger")
+	assert.Equal(t, "watchman", rec.Access.Origin)
+	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
+
+	again, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access, 0)
+	require.NoError(t, err, "the rerun keeps the first run's key")
+	require.NoError(t, again.Finalize("complete", nil))
+	var keys int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, conv).Scan(&keys))
+	assert.Equal(t, 1, keys)
+}
+
 // TestEmbeddedTurn_CheckinRefusals: a check-in is a Watchman goal chat's turn
 // with no owner text, no files and no form, and its rerun keeps the slot's
 // turn id; anything else writes nothing.
@@ -82,7 +110,7 @@ func TestEmbeddedTurn_CheckinRefusals(t *testing.T) {
 	_, err = New(d, db.ChatLeaseDesktop, "", WithCheckin(key), WithTurnForm(TurnForm{RegenerateOf: 5}, 0)).
 		BeginEmbedded(ctx, conv, nil, "c1", "claude")
 	require.ErrorIs(t, err, ErrInvalid)
-	_, err = New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginOrchestratorTurn(ctx, newConsole(t, d), nil, "c1", "claude",
+	_, err = New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginOrchestratorTurnWithFiles(ctx, newConsole(t, d), nil, "c1", "claude",
 		consoleAccess, 0, nil)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Zero(t, chatRows(t, d, conv))

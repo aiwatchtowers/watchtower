@@ -167,7 +167,7 @@ func longChain(t *testing.T, d *DB, conv int64, n int) {
 // TestChatDelete_ChainLongerThanTheTriggerDepth: deleting a Watchman chat
 // whose rows chain deeper than SQLite's trigger depth goes through, for a
 // goal chat (DeleteTarget) and a raw conversation delete: the chat's rows
-// are detached before the cascade (migration 00236's trigger).
+// are detached before the cascade (migration 00237's trigger).
 func TestChatDelete_ChainLongerThanTheTriggerDepth(t *testing.T) {
 	d := openTestDB(t)
 	conv := insertChatConversation(t, d, OrchestratorContextType, "7")
@@ -305,7 +305,7 @@ func TestChatLeafUnderTx(t *testing.T) {
 
 // TestOrchestratorRetention_ChainLongerThanTheTriggerDepth: the console
 // retention sweep deletes an old chain deeper than SQLite's trigger depth
-// (00235 chains old rows to each other): it detaches the old rows first, and
+// (00236 chains old rows to each other): it detaches the old rows first, and
 // the rows that stay are re-rooted as before.
 func TestOrchestratorRetention_ChainLongerThanTheTriggerDepth(t *testing.T) {
 	d := openTestDB(t)

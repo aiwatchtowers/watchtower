@@ -36,13 +36,13 @@ goal chat; the phone gets a push while the owner is away. The only new UI is one
 
 ## Design
 
-### 1. State (migration 00238)
+### 1. State (migration 00239)
 
 `watchman_goals` gains:
 
 - `checkin_due_at TEXT` — when the next check-in is due (RFC 3339 UTC). NULL = not scheduled yet: each handover sets
   it to `now + interval`, and the claim (§2 step 0) schedules any armed goal still NULL the same way — the goals
-  already handed over when 00238 lands get their first report one interval later. Reached or disarmed goals are
+  already handed over when 00239 lands get their first report one interval later. Reached or disarmed goals are
   filtered out by the claim; nothing else clears it.
 - `checkin_slot TEXT` — the due time the claim in flight is for (the slot id), NULL when none.
 - `checkin_failures INTEGER NOT NULL DEFAULT 0` — failed runs of the current slot (§2 step 5).
@@ -172,7 +172,7 @@ the purpose `watchman.checkin`. Only the daemon's spawn passes it: the hub's `Tu
 ### 8. Docs
 
 `docs/features/watchman.md` gets a "Check-in" section (loop, columns, origin, ask, writers); the Watchman line of
-`docs/features/README.md` names `checkin_every`, migration 00238 and the `watchman` origin; the Watchman page in
+`docs/features/README.md` names `checkin_every`, migration 00239 and the `watchman` origin; the Watchman page in
 `docs/guide/` explains the report and the setting (`go test ./docs/guide`).
 
 ## Writers of the goal chat and who wins
@@ -204,7 +204,7 @@ the purpose `watchman.checkin`. Only the daemon's spawn passes it: the hub's `Tu
 | Interval off | never claimed | `TestClaimWatchmanCheckins_OffNeverClaims` |
 | Owner-ask block | filed once, block removed; while one is open or at the cap: not filed, block replaced by readable text; malformed: left as is | `TestRunCheckin_FilesOwnerAsk`, `_OpenAskKeepsQuestionAsText`, `_CapKeepsQuestionAsText`, `_MalformedLeftAsIs` |
 | Ask answered | next pass claims early, once: the ask id is cleared, a busy or failed early run backs off like any slot | `TestClaimWatchmanCheckins_AnsweredAskClaimsEarlyOnce`, `TestClaimWatchmanCheckins_AnsweredAskWaitsForSlotInFlight` |
-| Goal armed before 00238 (NULL due) | scheduled `now + interval` on the first pass, then reported | `TestClaimWatchmanCheckins_SchedulesNullDue` |
+| Goal armed before 00239 (NULL due) | scheduled `now + interval` on the first pass, then reported | `TestClaimWatchmanCheckins_SchedulesNullDue` |
 | `--checkin` misuse | refused without the watchman compose and origin | `TestCheckQueryCompose_CheckinFlagNeedsWatchmanOrigin` |
 | Trigger row hidden | Mac feed and phone feed leave it out | `WatchmanFeedTests.testCheckinTriggerHidden`, `TestReadTuneFeed_DropsCheckinTrigger` |
 | Push | a fresh `checkin_at` makes one alert | `TestWorkAlert_CheckinPushesOnce` |

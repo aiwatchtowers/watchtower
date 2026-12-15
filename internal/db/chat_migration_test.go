@@ -223,14 +223,14 @@ func TestChatFTS_TriggersFollowWrites(t *testing.T) {
 	assert.Equal(t, 0, count("chat_title_fts", "quarterly"))
 }
 
-// TestMigration00235_ChainsWatchmanChats: Up chains the flat rows of both
+// TestMigration00236_ChainsWatchmanChats: Up chains the flat rows of both
 // Watchman chats in id order and sets each leaf to the newest row, so a
 // flat chat's ActiveChatPath is its rows in id order (Review Focus 1); a
 // main chat, a meeting chat and an empty Watchman chat are untouched. Down
 // sets those parents and leaves back to NULL.
-func TestMigration00235_ChainsWatchmanChats(t *testing.T) {
+func TestMigration00236_ChainsWatchmanChats(t *testing.T) {
 	d := openTestDB(t)
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 234))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 235))
 	flat := func(conv int64, n int) []int64 {
 		ids := []int64{}
 		for range n {
@@ -253,8 +253,8 @@ func TestMigration00235_ChainsWatchmanChats(t *testing.T) {
 	// Rows interleave across chats: the chain follows each chat's own ids.
 	goalRows = append(goalRows, flat(goal, 1)...)
 	consoleRows = append(consoleRows, flat(console, 2)...)
-	// Before 00235 a flat chat read as all its rows in id order; the reader
-	// itself cannot run here (it needs 00237's tail_floor).
+	// Before 00236 a flat chat read as all its rows in id order; the reader
+	// itself cannot run here (it needs 00238's tail_floor).
 	before := goalRows
 
 	require.NoError(t, gooseUp(d.DB, "migrations"))
@@ -281,7 +281,7 @@ func TestMigration00235_ChainsWatchmanChats(t *testing.T) {
 	assert.Equal(t, mainRoot, parentOf(t, d, mainReply).Int64)
 	assert.False(t, leafOf(t, d, empty).Valid, "an empty chat has no leaf")
 
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 234))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 235))
 	for _, id := range append(goalRows, consoleRows...) {
 		assert.False(t, parentOf(t, d, id).Valid, "down: parents back to NULL")
 	}

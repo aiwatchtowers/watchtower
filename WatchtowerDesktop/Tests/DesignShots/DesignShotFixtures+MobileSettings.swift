@@ -38,6 +38,11 @@ enum MobileSettingsShotFixtures {
         case undeliveredNoToken = "mobileSettingsUndeliveredNoToken"
         case twoMailboxesFull = "mobileSettingsTwoMailboxesFull"
         case indicatorsNarrow = "mobileSettingsIndicatorsNarrow"
+        // Push failure visible (#2837, mockups `push-failure-visible` A–C):
+        // Apple refuses alerts for the relay's key, notifications off, both.
+        case apnsRelayRefusal = "mobileSettingsApnsRelayRefusal"
+        case notificationsOff = "mobileSettingsNotificationsOff"
+        case pushBothLines = "mobileSettingsPushBothLines"
         // #2191 Task 6 (F7, ask #1813): an iCloud hub paused for iCloud keeps
         // Link with a relay, and keeps it off without one.
         case linkWithoutICloudRelay = "mobileSettingsLinkWithoutICloud-relay"
@@ -80,7 +85,8 @@ enum MobileSettingsShotFixtures {
             case .mailboxFull, .freePhoneOnRelay, .twoMailboxesFull: NSSize(width: 640, height: 780)
             case .relayConnected, .relayConnecting, .relayUnavailable, .connectedPushOff, .connectingPushOff,
                  .unavailablePushOff, .connectedQuotaHub, .bothQuotas, .hubAllLines, .undeliveredOne, .undeliveredMany,
-                 .notificationsMissing, .alertAccepted, .phoneAllLines, .undeliveredNoToken:
+                 .notificationsMissing, .alertAccepted, .phoneAllLines, .undeliveredNoToken,
+                 .apnsRelayRefusal, .notificationsOff, .pushBothLines:
                 NSSize(width: 640, height: 580)
             }
         }

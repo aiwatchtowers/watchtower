@@ -313,6 +313,10 @@ type FeedAction struct {
 	// is unknown; "" while not dismissed (mobile Inbox spec §12.9: the
 	// phone's card then stops offering Dismiss).
 	DismissedAt string `json:"dismissed_at,omitempty"`
+	// Surface is the chat surface that proposed the row ("watchman" for the
+	// goal chat): the card's retry note names the chat by it. Optional on
+	// the wire for a client one version behind.
+	Surface string `json:"surface,omitempty"`
 }
 
 type Feed struct {
@@ -659,7 +663,7 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 	in, args := inList(ids)
 	//nolint:gosec // G202: in is "?,?,…" placeholders only
 	rows, err := tx.QueryContext(ctx, `SELECT id, tool, args_json, status, reason, turn_id, external, error, result_json,
-		       dismissed_at
+		       dismissed_at, surface
 		FROM agent_actions
 		WHERE conversation_id = ? AND turn_id <> ''
 		  AND turn_id IN (SELECT turn_id FROM chat_messages WHERE id IN (`+in+`))
@@ -672,12 +676,18 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 		var a FeedAction
 		var argsJSON, reason, resultJSON string
 		if err := rows.Scan(&a.ID, &a.Tool, &argsJSON, &a.Status, &reason, &a.TurnID,
-			&a.External, &a.Error, &resultJSON, &a.DismissedAt); err != nil {
+			&a.External, &a.Error, &resultJSON, &a.DismissedAt, &a.Surface); err != nil {
 			return nil, fmt.Errorf("reading chat actions: %w", err)
 		}
 		a.Title = actionTitle(a.Tool)
 		a.ArgsDisplay, a.ArgsComplete = argsDisplay(argsJSON)
 		a.Result = cardResult(resultJSON)
+		if line := ResultLine(a.Tool, a.Surface, resultJSON); line != "" {
+			if a.Result == nil {
+				a.Result = map[string]string{}
+			}
+			a.Result["line"] = line
+		}
 		// A tool failure's error may hold a whole API response; the card
 		// needs its first line's worth (maxLabel), and the Mac reads the row.
 		a.Error, _ = clipText(a.Error, maxLabel)
@@ -707,12 +717,48 @@ func argsDisplay(argsJSON string) (string, bool) { return tools.ArgsDisplay(args
 // cardResultKeys are the result_json keys the approval card shows (the
 // outcome link, "Task #N created", "Board X connected", the Confluence
 // version, the warning, and a built-in call's Allow always outcome — rule
-// saved or rule_error, #2595); nothing else leaves the Mac.
-var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error"}
+// saved or rule_error, #2595, and the text a Watchman goal chat write
+// replaced, previous, #2986); nothing else leaves the Mac.
+var cardResultKeys = []string{"url", "label", "key", "target_id", "board_name", "version", "warning", "rule", "rule_error", "previous"}
+
+// goalChatLineTools are the Watchman goal chat's session tools whose result
+// carries a one-line outcome ("Closed #12: worktree removed"); the phone's
+// card and strip show it (ActionSummaryLines.lineTools is the Swift twin).
+var goalChatLineTools = map[string]bool{
+	"close_session": true, "stop_session": true, "restart_session": true,
+	"start_project_session": true, "message_session": true, "answer_ask": true,
+}
+
+// ResultLine is a goal chat row's outcome line, clipped; "" for any other
+// surface or tool, so a main-chat connector result never reaches a card by
+// the key.
+func ResultLine(tool, surface, resultJSON string) string {
+	if surface != tools.SurfaceWatchman || !goalChatLineTools[tool] {
+		return ""
+	}
+	var r struct {
+		Line string `json:"line"`
+	}
+	if json.Unmarshal([]byte(resultJSON), &r) != nil {
+		return ""
+	}
+	return ClipBytes(r.Line, maxResultValueBytes)
+}
+
+// ResultPrevious is what a goal chat watchman_goal_set or
+// watchman_instruction_set replaced, as the card's "Was:" row shows it
+// (cardResult's previous); "" for any other surface or tool.
+func ResultPrevious(tool, surface, resultJSON string) string {
+	if surface != tools.SurfaceWatchman || (tool != "watchman_goal_set" && tool != "watchman_instruction_set") {
+		return ""
+	}
+	return cardResult(resultJSON)["previous"]
+}
 
 // cardResult is resultJSON cut down to cardResultKeys, each value as text
-// clipped to maxResultValueBytes (a longer url is dropped, never cut); nil
-// when none is present or resultJSON is not an object.
+// clipped to maxResultValueBytes, a cut previous ending "…" (a longer url is dropped, never cut; a
+// goal's previous object is rendered as text first, previousText); nil when
+// none is present or resultJSON is not an object.
 func cardResult(resultJSON string) map[string]string {
 	if resultJSON == "" {
 		return nil
@@ -733,8 +779,16 @@ func cardResult(resultJSON string) map[string]string {
 			v = x.String()
 		case bool:
 			v = strconv.FormatBool(x)
+		case map[string]any:
+			if k != "previous" {
+				continue
+			}
+			v = previousText(x) // text, so the clip below never cuts JSON in half
 		default:
 			continue
+		}
+		if k == "previous" && v == "" {
+			continue // nothing was replaced
 		}
 		if k == "url" && len(v) > maxResultValueBytes {
 			continue // a cut link would still open, somewhere else
@@ -742,9 +796,40 @@ func cardResult(resultJSON string) map[string]string {
 		if out == nil {
 			out = map[string]string{}
 		}
+		if k == "previous" {
+			out[k] = clipMarked(v, maxResultValueBytes)
+			continue
+		}
 		out[k] = ClipBytes(v, maxResultValueBytes)
 	}
 	return out
+}
+
+// previousText is a Watchman goal write's previous object, the goal and its
+// criteria, as one line; ActionSummaryLines.previousText renders the Mac's
+// stored object the same way.
+func previousText(goal map[string]any) string {
+	text, _ := goal["goal"].(string)
+	list, _ := goal["criteria"].([]any)
+	var criteria []string
+	for _, c := range list {
+		if s, ok := c.(string); ok {
+			criteria = append(criteria, s)
+		}
+	}
+	if len(criteria) == 0 {
+		return text
+	}
+	return text + " — done when: " + strings.Join(criteria, "; ")
+}
+
+// clipMarked is s within limit bytes, ending "…" when it was cut, so a cut
+// value never reads as complete.
+func clipMarked(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return ClipBytes(s, limit-len("…")) + "…"
 }
 
 // ClipBytes is s cut to at most limit bytes on a rune boundary.

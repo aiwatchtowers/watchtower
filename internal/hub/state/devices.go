@@ -56,6 +56,9 @@ type Device struct {
 	// device record: the hub pushes it no alert. Read only: the device record's
 	// rewrite writes it, LinkDevice clears it.
 	WorkAlertsOff bool
+	// NotificationsOff is the phone's notification permission being off, from
+	// its device record (only the record's rewrite writes it; a re-link clears it).
+	NotificationsOff bool
 	// KXOffer is the phone's newest offered ephemeral X25519 public key (its
 	// epoch_ack's next_kx) and KXOfferEpoch that ack's epoch; nil and 0 when
 	// it has none. Read only: SetKXOffer writes them, ClearKXOffers and
@@ -110,7 +113,7 @@ const deviceColumns = `device_id, name, scope, linked_at, signing_key, agreement
 // stamp, which only MarkRelayAdmitted writes (a re-link clears it), the
 // switch only a device record's rewrite writes (a re-link clears it too), and
 // the relay key offer only SetKXOffer writes (a re-link clears it).
-const deviceRead = deviceColumns + `, relay_admitted_at, relay_lapsed_at, relay_skip_before, relay_skip_seq, work_alerts_off, resend_requested_at, kx_offer, kx_offer_epoch, chat_allowed, last_contact_at`
+const deviceRead = deviceColumns + `, relay_admitted_at, relay_lapsed_at, relay_skip_before, relay_skip_seq, work_alerts_off, notifications_off, resend_requested_at, kx_offer, kx_offer_epoch, chat_allowed, last_contact_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -132,7 +135,7 @@ func scanDevice(r rowScanner) (Device, error) {
 	err := r.Scan(&d.ID, &d.Name, &d.Scope, &linked, &d.SigningKey, &d.AgreementKey, &nonce,
 		&d.TypingAllowed, &d.TypingRequested, &d.PermissionsAllowed, &d.PermissionsRequested,
 		&d.StartSessionsAllowed, &d.StartSessionsGranted,
-		&lastApplied, &d.Ordered, &relayID, &resnd, &acked, &model, &version, &admitted, &lapsed, &skip, &skipSeq, &d.WorkAlertsOff, &resendAt, &d.KXOffer, &offerEpoch, &d.ChatAllowed, &contact)
+		&lastApplied, &d.Ordered, &relayID, &resnd, &acked, &model, &version, &admitted, &lapsed, &skip, &skipSeq, &d.WorkAlertsOff, &d.NotificationsOff, &resendAt, &d.KXOffer, &offerEpoch, &d.ChatAllowed, &contact)
 	if err != nil {
 		return Device{}, err
 	}
@@ -166,15 +169,15 @@ func scanDevice(r rowScanner) (Device, error) {
 }
 
 // Devices lists the linked phones, oldest link first.
-func (s *Store) Devices() ([]Device, error) { return devices(s.db) }
+func (s *Store) Devices() ([]Device, error) { return devices(s.db, s.read()) }
 
 // DevicesTx is Devices inside the caller's transaction (a rotation derives
 // the relay keys of the phones it reads under the write lock it then writes
 // under).
-func DevicesTx(tx *sql.Tx) ([]Device, error) { return devices(tx) }
+func DevicesTx(tx *sql.Tx) ([]Device, error) { return devices(tx, deviceRead) }
 
-func devices(q querier) ([]Device, error) {
-	rows, err := q.Query(`SELECT ` + deviceRead + ` FROM devices ORDER BY linked_at, device_id`)
+func devices(q querier, read string) ([]Device, error) {
+	rows, err := q.Query(`SELECT ` + read + ` FROM devices ORDER BY linked_at, device_id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing devices: %w", err)
 	}
@@ -195,7 +198,7 @@ func devices(q querier) ([]Device, error) {
 
 // Device reads one linked phone; ok is false when it is not linked.
 func (s *Store) Device(id string) (Device, bool, error) {
-	d, err := scanDevice(s.db.QueryRow(`SELECT `+deviceRead+` FROM devices WHERE device_id = ? COLLATE NOCASE`, id))
+	d, err := scanDevice(s.db.QueryRow(`SELECT `+s.read()+` FROM devices WHERE device_id = ? COLLATE NOCASE`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, false, nil
 	}
@@ -426,4 +429,14 @@ func (s *Store) ICloudRoutes() (map[string]bool, error) {
 		out[strings.ToLower(id)] = has
 	}
 	return out, rows.Err()
+}
+
+// read is deviceRead for this handle: a read-only handle over a sidecar the
+// hub has not migrated to 00022 yet cannot select notifications_off, so it
+// reads 0 in its place (the CLI never migrates; the hub's restart does).
+func (s *Store) read() string {
+	if s.noNotificationsOff {
+		return strings.Replace(deviceRead, "notifications_off", "0 AS notifications_off", 1)
+	}
+	return deviceRead
 }

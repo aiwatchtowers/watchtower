@@ -31,7 +31,7 @@ text: Run `watchtower browser enable --workbench N`, then allow the sites in the
 area: development
 level: power
 kind: feature
-since: next
+since: 0.32.0
 -->
 
 1. Install Node.js 20 or newer and Google Chrome.

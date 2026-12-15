@@ -180,6 +180,13 @@ public enum ActionToolCatalog {
             destination: "Watchman",
             alwaysAsks: true
         ),
+        // The Watchman goal chat's close of one of its sessions (spec 2026-12-13-watchman-chat-session-control §7).
+        "close_session": ReactionToolInfo(
+            title: "Close a session",
+            summary: "Stops a session, removes its worktree and branch when nothing unmerged is lost, and deletes it",
+            destination: "Watchman",
+            alwaysAsks: false
+        ),
         // Main chat only (spec 2026-10-16 D5) — External, AlwaysAsk, applied
         // by the chat session itself once approved.
         ConnectorCallProposal.tool: ReactionToolInfo(

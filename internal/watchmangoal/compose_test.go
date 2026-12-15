@@ -37,7 +37,7 @@ func item(t *testing.T, d *db.DB, wb, session int64, n int, question string) {
 // composed runs Compose and returns the prompts and the decoded data block.
 func composed(t *testing.T, d *db.DB, conv int64, turn, text string, withTools bool) (system, prompt string, data goalData) {
 	t.Helper()
-	system, prompt, _, err := Compose(context.Background(), d, conv, turn, text, 0, false, withTools, nil, t.Logf)
+	system, prompt, _, _, err := Compose(context.Background(), d, conv, turn, text, 0, false, withTools, nil, nil, t.Logf)
 	require.NoError(t, err)
 	return system, prompt, dataOf(t, prompt)
 }
@@ -182,7 +182,7 @@ func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
 			conv := goalChat(t, d, target)
 			composed(t, d, conv, "t1", "Hi", true)
 			exec(t, d, `DROP TABLE `+table)
-			system, prompt, _, err := Compose(context.Background(), d, conv, "t1", "Hi", 0, false, true, nil, t.Logf)
+			system, prompt, _, _, err := Compose(context.Background(), d, conv, "t1", "Hi", 0, false, true, nil, nil, t.Logf)
 			require.ErrorContains(t, err, "no such table")
 			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
 			assert.Empty(t, system+prompt)
@@ -195,10 +195,14 @@ func TestWatchmanCompose_ToolsOnlyWhenMounted(t *testing.T) {
 	conv := goalChat(t, d, newTarget(t, d, wb, 0))
 	with, _, _ := composed(t, d, conv, "t1", "Hi", true)
 	without, _, _ := composed(t, d, conv, "t1", "Hi", false)
-	for _, tool := range ChatTools(nil) {
+	for _, tool := range ChatTools(ChatDeps{}) {
 		assert.Contains(t, with, tool.Name)
 		assert.NotContains(t, without, tool.Name)
 	}
+	// Ask #2543: the tools act at once; the model reports their result.
+	assert.Contains(t, with, "act at once unless the owner's trust setting for one asks for a card")
+	assert.Contains(t, with, "Report what its result says happened")
+	assert.NotContains(t, with, "only files a proposal")
 }
 
 func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
@@ -212,7 +216,7 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (91, '', 1, 1)`)
 	require.NoError(t, d.DeleteTarget(int(target))) // its chat goes too
 	for _, c := range []int64{conv, 90, 91, 999} {
-		_, _, _, err := Compose(context.Background(), d, c, "t1", "Hi", 0, false, true, nil, nil)
+		_, _, _, _, err := Compose(context.Background(), d, c, "t1", "Hi", 0, false, true, nil, nil, nil)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 		_, err = ContextID(context.Background(), d, c)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
@@ -281,7 +285,7 @@ func TestChatHistory_WalksTheActiveBranch(t *testing.T) {
 	d, wb := board(t)
 	conv := goalChat(t, d, newTarget(t, d, wb, 0))
 	ids := branchedGoalChat(t, d, conv)
-	_, prompt, anchor, err := Compose(context.Background(), d, conv, "t4", "go on", 0, false, true, nil, t.Logf)
+	_, prompt, _, anchor, err := Compose(context.Background(), d, conv, "t4", "go on", 0, false, true, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\nOwner: new branch\nAssistant: new reply\n")
 	assert.NotContains(t, prompt, "old branch")
@@ -298,14 +302,32 @@ func TestCompose_RetryWalksFromTheRerunOwner(t *testing.T) {
 	conv := goalChat(t, d, newTarget(t, d, wb, 0))
 	ids := branchedGoalChat(t, d, conv)
 	exec(t, d, `UPDATE chat_messages SET status = 'partial' WHERE id = ?`, ids[5])
-	_, fromLeaf, _, err := Compose(context.Background(), d, conv, "r1", "new branch", 0, true, true, nil, t.Logf)
+	_, fromLeaf, _, _, err := Compose(context.Background(), d, conv, "r1", "new branch", 0, true, true, nil, nil, t.Logf)
 	require.NoError(t, err)
 	require.Contains(t, fromLeaf, "new reply", "walked from the leaf, the partial answer is replayed")
 
-	_, prompt, anchor, err := Compose(context.Background(), d, conv, "r1", "new branch", ids[4], true, true, nil, t.Logf)
+	_, prompt, _, anchor, err := Compose(context.Background(), d, conv, "r1", "new branch", ids[4], true, true, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Equal(t, db.ChatAnchor{Row: ids[4]}, anchor)
 	assert.NotContains(t, prompt, "new reply", "the answer the Retry reruns")
 	assert.NotContains(t, prompt, "old branch")
 	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\n")
+}
+
+// TestCompose_ReturnsTheSnapshotsWorkbench: Compose answers the target's
+// workbench as read with the prompt's data, and 0 for a target without one,
+// so the turn's tools pin the workbench its prompt shows.
+func TestCompose_ReturnsTheSnapshotsWorkbench(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	_, prompt, workbench, _, err := Compose(context.Background(), d, goalChat(t, d, target), "t1", "Hi", 0, false, true, nil, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, wb, workbench)
+	assert.Contains(t, prompt, "board item")
+
+	_, err = d.Exec(`UPDATE targets SET project_id = NULL WHERE id = ?`, target)
+	require.NoError(t, err)
+	_, _, workbench, _, err = Compose(context.Background(), d, goalChat(t, d, target), "t2", "Hi", 0, false, true, nil, nil, nil)
+	require.NoError(t, err)
+	assert.Zero(t, workbench)
 }

@@ -65,6 +65,16 @@ final class WatchmanSessionChatTests: XCTestCase {
         try pool.read { try String.fetchOne($0, sql: "SELECT status FROM agent_actions WHERE id = ?", arguments: [id]) }
     }
 
+    /// A turn sent from the Mac names itself (`--turn-origin mac`): the goal chat's session tools write only inside a
+    /// turn whose origin was read.
+    func testSpecComposesWithTurnOrigin() {
+        let spec = WatchmanChatSurface.spec(target: 4, conversationID: 1, tools: true) {}
+        XCTAssertEqual(spec.compose, "watchman_goal")
+        XCTAssertEqual(spec.composeArgs, ["--turn-origin", "mac"])
+        let draft = WatchmanChatSurface.spec(target: 4, conversationID: 1, tools: false) {}
+        XCTAssertEqual(draft.composeArgs, ["--turn-origin", "mac"], "a turn without tools names itself too")
+    }
+
     func testApproveGoesToTheDaemonNeverTheCLI() async throws {
         let chat = try chat()
         let id = try pending()
