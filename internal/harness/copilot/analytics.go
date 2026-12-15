@@ -68,8 +68,8 @@ func (Module) SessionLogParserVersion() int { return analyticsParserVersion }
 //     from the last session.usage_checkpoint, a running total.
 //
 // A relative file-tool path resolves against the session's working
-// directory (the first session.start's context.cwd; a read past the head
-// gets it as o.SessionCWD and hands it on as ParseResult.SessionCWD), then
+// directory (the first session.start's context.cwd that is set; a read past
+// the head gets it as o.SessionCWD and hands it on as ParseResult.SessionCWD), then
 // is cut to the workbench folder.
 //
 // No message text, tool argument or output is stored (AGENTLOG-01).
@@ -77,7 +77,7 @@ func (Module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 	if o.SessionUUID == "" {
 		return nil, errors.New("parsing a copilot session log: no session id")
 	}
-	p := &analyticsParser{o: o, fromStart: startOffset == 0, started: startOffset > 0, cwd: o.SessionCWD,
+	p := &analyticsParser{o: o, fromStart: startOffset == 0, cwd: o.SessionCWD,
 		res: &agentlog.ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}}}
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
@@ -111,8 +111,7 @@ type analyticsParser struct {
 	res       *agentlog.ParseResult
 	fromStart bool   // read from offset 0: the first line's time may start the session
 	model     string // the last model this read saw
-	cwd       string // the session's working directory: the first session.start's, else ParseOptions.SessionCWD
-	started   bool   // the log's first session.start is behind (true from the outset for a read past the head)
+	cwd       string // the session's working directory: ParseOptions.SessionCWD, else the first session.start's that names one
 }
 
 // analyticsData is the subset of a line's data the importer reads; text is
@@ -166,15 +165,17 @@ func (p *analyticsParser) handle(raw []byte, off int64) {
 	s := p.session(l.Timestamp)
 	switch l.Type {
 	case "session.start":
-		// Only the log's first start sets the session's cwd and branch, in
-		// the read and in the stored row alike (the row keeps its first
-		// home_cwd): a later start (a resume) changes neither, and a read
-		// past the head keeps o.SessionCWD.
-		if !p.started && d.Context != nil {
+		// The first start that names a cwd sets the session's cwd and
+		// branch, in the read and in the stored row alike (the row keeps
+		// its first home_cwd): once a cwd is known — from this read or
+		// seeded as o.SessionCWD — a later start (a resume) changes
+		// neither. The signal is the known cwd, not the read's offset: a
+		// slice can end before the first start (importable lines precede
+		// it), and a start without a cwd leaves it to the next one.
+		if p.cwd == "" && d.Context != nil && d.Context.CWD != "" {
 			p.cwd = d.Context.CWD
 			s.HomeCWD, s.GitBranch = d.Context.CWD, d.Context.Branch
 		}
-		p.started = true
 		s.StartedAt = cmp.Or(d.StartTime, l.Timestamp, s.StartedAt)
 	case "session.model_change":
 		p.setModel(s, d.NewModel)

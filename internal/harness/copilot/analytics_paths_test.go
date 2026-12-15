@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentlog"
+	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
 	"watchtower/internal/harness"
 )
@@ -438,4 +440,53 @@ func TestCopilotImportNanoAIU(t *testing.T) {
 	var cost *float64
 	require.NoError(t, f.al.QueryRow(`SELECT reported_cost_usd FROM agent_log_sessions WHERE session_uuid = ?`, importSession).Scan(&cost))
 	assert.Nil(t, cost, "AI units are never stored as USD")
+}
+
+// A slice that ends right before the first session.start (an importable
+// line precedes it) leaves the start to the next slice, which still takes
+// its cwd and branch: read in slices of one row, carrying the cwd as the
+// scan does, the log yields the whole read's rows and session.
+func TestCopilotParseSliceBeforeFirstStart(t *testing.T) {
+	folder := "/w"
+	log := []byte(usageLine(1) + startLine("/w/sub") +
+		evLine("tool.execution_start", `{"toolCallId":"c1","toolName":"view","arguments":{"path":"a.go"}}`, 2))
+	opts := func(maxRows int, cwd string) agentlog.ParseOptions {
+		return agentlog.ParseOptions{Path: "events.jsonl", Folder: folder, SessionUUID: importSession, MaxRows: maxRows, SessionCWD: cwd}
+	}
+	whole, err := Module{}.ParseSessionLog(bytes.NewReader(log), 0, opts(0, ""))
+	require.NoError(t, err)
+
+	var events []agentlogdb.AgentLogEvent
+	var start int64
+	var cwd, homeCWD, branch string
+	for n := 0; ; n++ {
+		require.Less(t, n, 10, "the sliced read ends")
+		pr, err := Module{}.ParseSessionLog(bytes.NewReader(log[start:]), start, opts(1, cwd))
+		require.NoError(t, err)
+		if n == 0 {
+			require.True(t, pr.More)
+			require.Equal(t, int64(len(usageLine(1))), pr.Consumed, "the first slice ends right before session.start")
+		}
+		events = append(events, pr.Events...)
+		if s := pr.Sessions[importSession]; s != nil && s.HomeCWD != "" {
+			homeCWD, branch = s.HomeCWD, s.GitBranch
+		}
+		start, cwd = start+pr.Consumed, pr.SessionCWD
+		if !pr.More {
+			break
+		}
+	}
+	assert.Equal(t, int64(len(log)), start)
+	assert.Equal(t, whole.Events, events)
+	ws := whole.Sessions[importSession]
+	assert.Equal(t, "/w/sub", ws.HomeCWD)
+	assert.Equal(t, ws.HomeCWD, homeCWD)
+	assert.Equal(t, ws.GitBranch, branch)
+	var target string
+	for _, e := range events {
+		if e.Kind == "tool" {
+			target = e.Target
+		}
+	}
+	assert.Equal(t, "sub/a.go", target)
 }
