@@ -178,3 +178,12 @@ ordinary row. `ai session`'s gate stores the tool of the one module whose caps c
 `AssistantConnectors` (`harness.AssistantConnectorCallTool`). JSON rows that carried
 `claude_ai_tools` also carry the neutral `assistant_connectors` with the same value
 (`caps.Capabilities`, `chatengine.RoutingProvider`); the old key stays for older readers.
+
+A harness with its own plan usage (a third plan-usage module) also touches two places
+phase 0 leaves fixed:
+
+- `watchtower usage plans --provider` (`cmd/usage_plans.go`): its help names Claude and
+  Codex only; the new id goes into the help and its tests.
+- The compact layout reads the window keys `session`/`weekly_all` (`internal/planusage/menubar.go`,
+  the Desktop's compact panel); a module with other windows brings namespaced keys and
+  their readers.

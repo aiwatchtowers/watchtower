@@ -183,9 +183,10 @@ var swiftKeywords = map[string]bool{
 
 // swiftReservedMembers are the static members and enum cases AgentKind,
 // TerminalSession.Kind, AIProvider and PlanUsageProvider declare in the
-// Desktop's sources (the types the fixture extends): a fixture constant with one of these names would not
-// compile. TestSwiftReservedMembersCoverTheExtendedTypes reads them from the
-// sources and fails on one missing here.
+// Desktop's sources (the types the fixture extends): a fixture constant with
+// one of these names would not compile.
+// TestSwiftReservedMembersCoverTheExtendedTypes reads them from the sources
+// and fails on one missing here.
 var swiftReservedMembers = map[string]bool{
 	// AgentKind
 	"allCases": true, "defaultAgent": true, "primary": true, "sqlKinds": true, "unknownLabel": true,
