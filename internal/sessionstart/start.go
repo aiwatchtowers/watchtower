@@ -1598,10 +1598,16 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		// the Desktop's commit and the hub's session_close mark the row; the
 		// touch refuses a row marked first; a mark after the touch is seen
 		// here, after the launch, or by the Desktop's stop. A read that
-		// fails stops the run too (fail closed).
+		// fails stops the run too (fail closed). Only the run this wake
+		// launched is stopped (a click's relaunch since stays), within
+		// wakeRollbackWait. A stop whose exit is not confirmed is its own
+		// error, not ErrWakeReplaced: the wake row settles failed, so the
+		// cool-down holds instead of an uncharged retry next tick.
 		if gone, rerr := deletingSince(ctx, d, r.id); gone || rerr != nil {
-			if serr := stopOn(context.WithoutCancel(ctx), c, d.scope(), r.id); serr != nil {
+			if serr := stopWakeRun(ctx, c, d.scope(), r.id, run); serr != nil {
+				hostErr = serr
 				log.Printf("sessionstart: session %d: the wake's run of a deleting row could not be stopped (%s)", r.id, errClass(serr))
+				return handlers.StartResult{}, fmt.Errorf("waking session %d: the row was marked deleting after the launch, and its run's exit is not confirmed: %w", r.id, serr)
 			}
 			if rerr != nil {
 				return handlers.StartResult{}, fmt.Errorf("waking session %d: reading the row after the launch: %w", r.id, rerr)
@@ -1617,6 +1623,34 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+}
+
+// wakeRollbackWait bounds stopWakeRun as a whole (list, stop, the exit
+// wait, forget): the stop's own exit wait with room for the host's answers.
+// A var so a test can shorten it.
+var wakeRollbackWait = stopExitWait + sessionhost.CheckTimeout
+
+// stopWakeRun stops the run a wake just launched (run, from launch) and only
+// it, past a cancelled ctx but within wakeRollbackWait. A run of the row
+// that is not this one (a relaunch since), or this one already exited, is
+// left alone and counts as gone (nil). Any other error means its exit is
+// not confirmed.
+func stopWakeRun(ctx context.Context, c hostStopper, scope string, row int64, run string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wakeRollbackWait)
+	defer cancel()
+	list, err := c.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	info, ok := findRun(list, scope, row)
+	if !ok || info.Exited || info.Run != run {
+		return nil
+	}
+	err = stopLaunchOn(ctx, c, scope, row, info.Launch)
+	if errors.Is(err, ErrRunChanged) {
+		return nil
+	}
+	return err
 }
 
 // deletingSince says row is marked deleting or gone, read past a cancelled

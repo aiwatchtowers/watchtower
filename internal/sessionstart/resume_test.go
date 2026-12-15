@@ -351,6 +351,26 @@ func TestWake_ADeleteMarkBetweenTheTouchAndTheLaunchStopsTheRun(t *testing.T) {
 	assert.True(t, !ok || info.Exited, "the wake's run of a deleting row is stopped")
 }
 
+// A post-launch rollback whose stop cannot confirm the run's exit (here the
+// bound has already passed) is its own error, not ErrWakeReplaced, so the
+// deliverer settles the wake failed and the cool-down holds.
+func TestWake_AnUnconfirmedRollbackStopIsAFailedWake(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	beforeReopenLaunch = func(id int64) { w.markDeleting(id) }
+	old := wakeRollbackWait
+	wakeRollbackWait = 0
+	t.Cleanup(func() { beforeReopenLaunch = nil; wakeRollbackWait = old })
+
+	err := w.resumePort(time.Hour).Wake(context.Background(), row, WakeGuard{
+		Admit: func(context.Context, map[int64]bool) (bool, error) { return true, nil },
+	})
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrWakeReplaced)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 // A host without FeatureRowGuard (an older one alive across an update)
 // would launch a wake beside a racing open: the wake is refused before
 // Admit (no wake row) and nothing launches. Resume (the open) is unchanged.
