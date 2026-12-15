@@ -111,7 +111,7 @@ A rise in 2–4 by more than half against the week before marks a regression. Th
 
 Before the PR, one real workbench session runs on the new core through a manual `/compact`, files a spec review and finishes. The transcript must show `workbench_guide` reads before `finish_session` and on the findings line.
 
-Before (first measurement on 2026-12-15): core 34,290 bytes (34,054 characters), flow 6,966, workbench `tools/list` 68,938 JSON (42,325 description chars).
+Before (first measurement on 2026-12-15): core 34,290 bytes (34,054 characters), flow 6,966, workbench `tools/list` 68,938 JSON (42,325 description chars over 73 tools; 43,401 over the 75 tools once `workbench_guide` and `set_cache_folder` count, the like-for-like baseline for the 34,326 after).
 
 After: the same three numbers from the built binary and the shipped files, put in the PR body. The weekly effect is estimated as Δchars × 1413 compactions (the #508 week) plus Δ description chars × ToolSearch loads. Agent analytics on the week after the release confirm it (skills bytes per session, ToolSearch result bytes). `tokcat.py`, if it still exists, is only a cross-check.
 
