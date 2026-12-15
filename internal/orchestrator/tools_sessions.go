@@ -244,23 +244,6 @@ func sessionIn(ctx context.Context, d *db.DB, wb, id int64) (*db.TerminalSession
 	return s, nil
 }
 
-// sessionInTx is sessionIn read inside the write's transaction.
-func sessionInTx(ctx context.Context, q db.Querier, wb, id int64) error {
-	var kind string
-	var project sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT kind, project_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).Scan(&kind, &project)
-	if errors.Is(err, sql.ErrNoRows) {
-		return notFound("session", id)
-	}
-	if err != nil {
-		return fmt.Errorf("reading session #%d: %w", id, err)
-	}
-	if !sessionmsg.IsPeer(&db.TerminalSession{Kind: kind, WorkbenchID: project}, wb) {
-		return notFound("session", id)
-	}
-	return nil
-}
-
 func scopeSession(ctx context.Context, d *db.DB, a sessionArgs, wb int64) error {
 	_, err := sessionIn(ctx, d, wb, a.SessionID)
 	return err
