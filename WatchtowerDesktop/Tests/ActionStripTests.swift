@@ -4,57 +4,67 @@ import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
 
-/// The Inbox's Watchman section after the journal moved into each project's
-/// console (#2731 §4.2): what waits for the owner stays, the decisions go.
+/// The Inbox's Watchman entry is the whole journal again (#3058): the merges
+/// that wait for the owner first under Waiting for you, then the night's
+/// waiting cards and its decisions.
 @MainActor
 final class ActionStripTests: XCTestCase {
     nonisolated private static func date(_ text: String) -> Date {
         ISO8601DateFormatter().date(from: text) ?? .distantPast
     }
 
-    func testNoJournalSection() async throws {
+    nonisolated private static func merge(_ card: WatchmanOwnerMerge.Card?) -> WatchmanOwnerMerge {
+        WatchmanOwnerMerge(itemID: 50, sessionID: 62, targetID: 0, workbenchID: 1, folder: "/repo/acme-web",
+                           since: date("2026-12-09T23:00:00Z"), card: card, ask: "")
+    }
+
+    func testJournalShowsMergeCardFirstAndDecisions() async throws {
         let night = Self.date("2026-12-09T12:00:00Z")
         let waiting = WatchmanItem(id: 31, workbenchID: 1, workbenchName: "acme-web", sessionID: 62, kind: "ask",
                                    state: "parked", outcome: "parked", question: "Ship the billing migration?",
                                    parkReason: "needs your call", createdAt: night)
         let decided = WatchmanItem(id: 30, workbenchID: 1, workbenchName: "acme-web", sessionID: 62, kind: "check",
                                    question: "Use EUR for the invoice total?", choice: "yes", createdAt: night)
+        let card = WatchmanOwnerMerge.Card(pr: 12, prURL: "https://github.com/acme/acme-web/pull/12", base: "main",
+                                           branch: "feature/billing", title: "Billing", hasCI: true, notLandedAt: nil)
         let model = WatchmanJournalViewModel(
-            read: { .init(nights: [WatchmanNight(date: night, waiting: [waiting], decided: [decided])], deciding: []) },
+            read: {
+                .init(nights: [WatchmanNight(date: night, waiting: [waiting], decided: [decided])], deciding: [],
+                      merges: [Self.merge(card)])
+            },
             now: { Self.date("2026-12-10T09:00:00Z") })
         await model.load()
-        XCTAssertEqual(model.allWaiting.count, 1)
+        XCTAssertEqual(model.allWaiting.map(\.id), ["merge-50", "card-31"])
 
-        var opened = 0
-        let view = WatchmanWaitingContent(model: model) { opened += 1 }
+        let view = WatchmanJournalContent(model: model, scrolls: false)
+        let text = OrchestratorMergeCardText(Self.merge(card))
+        XCTAssertNoThrow(try view.inspect().find(text: text.line))
+        XCTAssertNoThrow(try view.inspect().find(button: WatchmanMergeCard.openPRTitle))
+        XCTAssertNoThrow(try view.inspect().find(button: WatchmanMergeCard.mergedTitle))
         XCTAssertNoThrow(try view.inspect().find(text: "Ship the billing migration?"))
-        XCTAssertThrowsError(try view.inspect().find(text: "Use EUR for the invoice total?"),
-                             "the twin's decisions live in the project's Watchman tab now")
-        XCTAssertThrowsError(try view.inspect().find(WatchmanJournalContent.self))
-        XCTAssertNoThrow(try view.inspect().find(text: WatchmanWaitingView.movedLine))
-        try view.inspect().find(button: WatchmanWaitingView.openConsoleTitle).tap()
-        XCTAssertEqual(opened, 1)
+        XCTAssertNoThrow(try view.inspect().find(text: "Use EUR for the invoice total?"),
+                         "the twin's decisions are back in the Inbox")
     }
 
-    func testWaitingSaysNothingWaitsOnlyAfterARead() async throws {
-        struct ReadError: Error {}
-        let loading = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
-        XCTAssertNoThrow(try WatchmanWaitingContent(model: loading).inspect().find(text: loading.loadingText))
-        XCTAssertThrowsError(try WatchmanWaitingContent(model: loading).inspect()
-            .find(text: WatchmanWaitingView.nothingWaiting), "a read under way claims nothing")
+    func testMergeWithoutNightStillShows() async throws {
+        let model = WatchmanJournalViewModel(
+            read: { .init(nights: [], deciding: [], merges: [Self.merge(nil)]) },
+            now: { Self.date("2026-12-10T09:00:00Z") })
+        await model.load()
+        XCTAssertEqual(model.phase, .journal)
+        let text = OrchestratorMergeCardText(Self.merge(nil))
+        XCTAssertNoThrow(try WatchmanJournalContent(model: model, scrolls: false).inspect().find(text: text.line))
+    }
 
+    func testReadFailureOffersRetryAndActionErrorShows() async throws {
+        struct ReadError: Error {}
         let failed = WatchmanJournalViewModel { throw ReadError() }
         await failed.load()
-        let view = WatchmanWaitingContent(model: failed)
+        let view = WatchmanJournalContent(model: failed, scrolls: false)
         XCTAssertNoThrow(try view.inspect().find(text: failed.readFailedText))
         XCTAssertNoThrow(try view.inspect().find(button: failed.retryTitle))
-        XCTAssertThrowsError(try view.inspect().find(text: WatchmanWaitingView.nothingWaiting))
 
-        let empty = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
-        await empty.load()
-        XCTAssertNoThrow(try WatchmanWaitingContent(model: empty).inspect().find(text: WatchmanWaitingView.nothingWaiting))
-
-        // Mark done that could not be saved says so on the waiting list too.
+        // Mark done that could not be saved says so in the journal.
         struct WriteError: Error {}
         var actions = WatchmanJournalViewModel.Actions.none
         actions.write = { _ in throw WriteError() }
@@ -62,6 +72,6 @@ final class ActionStripTests: XCTestCase {
         await refused.load()
         await refused.markDone(31)
         let error = try XCTUnwrap(refused.actionError)
-        XCTAssertNoThrow(try WatchmanWaitingContent(model: refused).inspect().find(text: error))
+        XCTAssertNoThrow(try WatchmanJournalContent(model: refused, scrolls: false).inspect().find(text: error))
     }
 }

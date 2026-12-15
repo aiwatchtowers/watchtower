@@ -5,10 +5,21 @@ import WatchtowerInterface
 
 extension AppState {
     /// The one way to the Watchman's journal: the Inbox's Watchman entry
-    /// (the project console is gone, #3058). Home's "Journal ›", the strip
-    /// menu's Journal and any later caller come here.
-    func openWatchmanConsole() async {
+    /// (the project console is gone, #3058). Home's "Journal ›" (nil: every
+    /// session), the strip menu's Journal and a goal-less session's Journal ›
+    /// (its session: the journal narrows to it) come here.
+    func openWatchmanJournal(session: Int64?) async {
+        watchmanJournal?.filter(session: session.map {
+            WatchmanJournalViewModel.SessionFilter(id: $0, title: Self.journalSessionTitle(
+                $0, title: workbenchesViewModel?.sessionTitle($0)))
+        })
         await openInbox(InboxRoute(entry: .watchman))?.value
+    }
+
+    /// The scope menu's name of a session's journal: its title, else "Session N".
+    static func journalSessionTitle(_ id: Int64, title: String?) -> String {
+        if let title, !title.isEmpty { return title }
+        return "Session \(id)"
     }
 
     /// The arm sheet's session titles and its instruction pre-fill, read
@@ -20,8 +31,8 @@ extension AppState {
         watchmanCenter?.observeArming(pool: dbPool)
         // The Watchman goal chat takes files through chat.sock (#3001).
         embeddedChats.chatClient = { [weak self] in self?.chatClient }
-        watchmanCenter?.openJournal = { [weak self] _ in
-            Task { await self?.openWatchmanConsole() }
+        watchmanCenter?.openJournal = { [weak self] session in
+            Task { await self?.openWatchmanJournal(session: session) }
         }
         wireWatchmanSessionView(dbPool: dbPool)
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
@@ -89,7 +100,8 @@ extension AppState {
     /// session, the target's start path for a new one — in the owner's
     /// name, so never armed — and the Workbench page. `write` is the
     /// journal's own (its database init replaces it); Undo is Go's
-    /// `watchman.undo_relevance` over the screens' tower (`watchmanUndo`).
+    /// `watchman.undo_relevance` over the screens' tower (`watchmanUndo`);
+    /// a merge card's buttons are `watchman.merged` over it (`watchmanMerged`).
     func watchmanJournalActions() -> WatchmanJournalViewModel.Actions {
         WatchmanJournalViewModel.Actions(
             write: { _ in false },
@@ -120,8 +132,20 @@ extension AppState {
                 return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
                                               control: control, center: terminalCenter, mayType: mayType)
             },
-            sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
+            sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) },
+            merged: Self.watchmanMerged(tower: screenTower)
         )
+    }
+
+    /// A merge card's I merged it / Check again / Settle anyway (#3058): Go's
+    /// `watchman.merged` over the screens' tower, as the project console sent it.
+    static func watchmanMerged(tower: (any TowerSending)?) -> @Sendable (Int64, Bool) async throws -> Void {
+        { itemID, anyway in
+            guard let tower else { throw TowerWriteError(TowerText.didntConfirmMac) }
+            let _: WatchmanMergedResult = try await tower.perform(
+                .watchmanMerged, key: "watchman.merged:\(itemID):\(anyway)"
+            ) { WatchmanMergedRequest(requestID: $0, item: itemID, anyway: anyway) }
+        }
     }
 
     /// The courier's line (#2732): PROJ-12's delivery with bracketed paste only (never the clipboard), behind

@@ -27,6 +27,8 @@ enum WatchmanShotFixtures {
         case journalNarrow = "journal-narrow"
         case journalCorrectSheet = "journal-correct-sheet"
         case homeRow = "home-row"
+        case homeMerges = "home-merges"
+        case legacyJournal = "legacy-journal"
         case stripArmed = "strip-armed"
         case stripUnarmed = "strip-unarmed"
         case stripArmedDouble = "strip-armed-double"
@@ -54,7 +56,8 @@ enum WatchmanShotFixtures {
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
-            case .homeRow: NSSize(width: 420, height: 0)
+            case .homeRow, .homeMerges: NSSize(width: 420, height: 0)
+            case .legacyJournal: NSSize(width: 420, height: 240)
             case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
             case .setupCard, .setupCardArmed: NSSize(width: 760, height: 0)
@@ -84,11 +87,20 @@ enum WatchmanShotFixtures {
                                                         daemon: .stopped))
             case .journalNightUnsure:
                 JournalShot(model: JournalFixture.model([JournalFixture.unsureNight] + JournalFixture.older))
-            case .journalMerge: JournalShot(model: JournalFixture.model([JournalFixture.mergeNight]))
+            case .journalMerge:
+                JournalShot(model: JournalFixture.model([JournalFixture.mergeNight], merges: [JournalFixture.ownerMerge]))
             case .journalRelevance: JournalShot(model: JournalFixture.model([JournalFixture.relevanceNight]))
             case .journalDrivePark: JournalShot(model: JournalFixture.model([JournalFixture.drivePark]))
             case .journalCorrectSheet: CorrectSheetShot()
             case .homeRow: HomeRowShot()
+            case .homeMerges:
+                HomeRowShot(counts: {
+                    var counts = WatchmanNightCounts(start: JournalFixture.at("2026-11-16T12:00:00Z"),
+                                                     decided: 4, unsure: 1, waiting: 0)
+                    counts.merges = 2
+                    return counts
+                }())
+            case .legacyJournal: LegacyJournalShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
             case .stripUnarmed: WatchmanArmingShotFixture.strip(armed: false)
             case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 2, total: 5))
@@ -262,7 +274,16 @@ private enum JournalFixture {
     static let unsureNight = night(
         "2026-11-16T12:00:00Z", waiting: [parked], checks: [check],
         decided: [unsure1, unsure2] + sure.map { var item = $0; item.unsure = true; return item })
-    static let mergeNight = night("2026-11-16T12:00:00Z", decided: [merged])
+    /// A merge Watchman made, the merge that waits for the owner first under
+    /// Waiting for you (#3058) and a parked question after it.
+    static let mergeNight = night("2026-11-16T12:00:00Z", waiting: [parked], decided: [merged])
+    /// A merge that is the owner's on this project: approved, green, into main.
+    static let ownerMerge = WatchmanOwnerMerge(
+        itemID: 1850, sessionID: 4, targetID: 0, workbenchID: 1, folder: "/repo/acme-api",
+        since: at("2026-11-17T05:10:00Z"),
+        card: .init(pr: 12, prURL: "https://github.com/acme/acme-api/pull/12", base: "main",
+                    branch: "feature/store-window", title: "Store window", hasCI: true, notLandedAt: nil),
+        ask: "")
     static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [{ var item = relevance; item.undoable = true; return item }()])
     static let drivePark = night("2026-11-16T12:00:00Z", waiting: [driveCap], decided: [])
     /// Tonight, still running.
@@ -275,13 +296,14 @@ private enum JournalFixture {
         deciding: [WatchmanItem] = [],
         failed: Bool = false,
         daemon: WatchmanDaemonState = .unknown,
-        scope: Int64? = nil
+        scope: Int64? = nil,
+        merges: [WatchmanOwnerMerge] = []
     ) -> WatchmanJournalViewModel {
         let vm = WatchmanJournalViewModel(read: { throw CancellationError() }, now: { now }, calendar: calendar)
         if failed {
             vm.apply(.failure(CocoaError(.fileReadUnknown)))
         } else if let nights {
-            vm.apply(.success(.init(nights: nights, deciding: deciding, precedents: precedents)))
+            vm.apply(.success(.init(nights: nights, deciding: deciding, precedents: precedents, merges: merges)))
         }
         vm.daemon = daemon
         vm.scope = scope
@@ -335,11 +357,24 @@ private struct CorrectSheetShot: View {
 
 /// The real Home row (`WatchmanHomeRow`) on last night's counts.
 private struct HomeRowShot: View {
+    var counts = WatchmanNightCounts(JournalFixture.fullNight)
+
     var body: some View {
-        WatchmanHomeRow(counts: WatchmanNightCounts(JournalFixture.fullNight)) {}
+        WatchmanHomeRow(counts: counts) {}
             .controlSize(.small)
             .padding(Spacing.large)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+            .detailBackground()
+    }
+}
+
+/// The real goal-less session pane (`WatchmanLegacyPane`) with its Journal ›
+/// to the Inbox's journal (#3058).
+private struct LegacyJournalShot: View {
+    var body: some View {
+        WatchmanLegacyPane(state: WatchmanArmedState(arming: .direct(since: JournalFixture.morning), ownRow: true),
+                           openJournal: {}, showTarget: { _ in })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .detailBackground()
     }
 }

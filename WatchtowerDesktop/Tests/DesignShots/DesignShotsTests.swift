@@ -115,12 +115,14 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
     }
 
-    /// The journal's autofinish cards: a merge, a task check with Undo, a
-    /// target's start-cap park, an Undo that found nothing to undo.
+    /// The journal's autofinish cards: a merge (and the owner's merge card
+    /// first under Waiting for you, #3058), a task check with Undo, a target's
+    /// start-cap park, an Undo that found nothing to undo; Home's merges part
+    /// and a goal-less session's Journal ›.
     func testWatchmanAutofinishShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
             ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park",
-             "watchman-journal-undo-nothing"].contains($0.name)
+             "watchman-journal-undo-nothing", "watchman-home-merges", "watchman-legacy-journal"].contains($0.name)
         })
     }
 

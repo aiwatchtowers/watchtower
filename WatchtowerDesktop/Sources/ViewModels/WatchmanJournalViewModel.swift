@@ -22,6 +22,22 @@ final class WatchmanJournalViewModel {
         /// Queued items waiting for their workbench's learning to end, by
         /// workbench id (`WatchmanJournalQueries.waitingForLearningByWorkbench`).
         var waitingForLearning: [Int64: Int] = [:]
+        /// The merges that wait for the owner (`WatchmanJournalQueries.ownerMerges`), read with the nights.
+        var merges: [WatchmanOwnerMerge] = []
+    }
+
+    /// One entry of every Waiting for you: a merge that waits for the owner,
+    /// or a night's card.
+    enum WaitingEntry: Identifiable, Equatable {
+        case merge(WatchmanOwnerMerge)
+        case card(Card)
+
+        var id: String {
+            switch self {
+            case .merge(let merge): "merge-\(merge.itemID)"
+            case .card(let card): "card-\(card.id)"
+            }
+        }
     }
 
     enum Phase: Equatable { case loading, empty, failed, journal }
@@ -131,7 +147,9 @@ final class WatchmanJournalViewModel {
     /// into a session (`SessionLineDelivery`, PROJ-12) and reports a held
     /// line's later tries; `startSession` starts a new session with the
     /// line as its first instruction (the target's start path, never armed)
-    /// and returns its id; `open` puts a workbench pane on screen.
+    /// and returns its id; `open` puts a workbench pane on screen; `merged`
+    /// sends a merge card's I merged it / Check again / Settle anyway
+    /// (`watchman.merged`; `anyway` settles on the owner's word).
     struct Actions {
         var write: @Sendable (WatchmanFeedbackWrite) async throws -> Bool
         var undo: @Sendable (_ item: WatchmanItem) async throws -> Bool
@@ -157,6 +175,9 @@ final class WatchmanJournalViewModel {
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
+        var merged: @Sendable (_ itemID: Int64, _ anyway: Bool) async throws -> Void = { _, _ in
+            throw WatchmanCorrectionError(reason: "the journal is read-only here")
+        }
 
         /// Nothing reachable (the design shots): every write and send fails.
         static var none: Self {
@@ -329,7 +350,8 @@ final class WatchmanJournalViewModel {
                 let ids = Set(nights.flatMap { $0.items.flatMap(\.precedentIDs) })
                 return Snapshot(nights: nights, deciding: try WatchmanJournalQueries.liveDeciding(db),
                                 precedents: try WatchmanJournalQueries.precedentTitles(db, ids: ids),
-                                waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
+                                waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db),
+                                merges: try WatchmanJournalQueries.ownerMerges(db, workbench: nil, session: session))
             }
         }, calendar: calendar, pool: pool, actions: actions, correctionSends: correctionSends, readUnsent: readUnsent)
     }
@@ -361,7 +383,7 @@ final class WatchmanJournalViewModel {
         case .success(let next):
             snapshot = next
             pruneKnown()
-            phase = next.nights.isEmpty ? .empty : .journal
+            phase = next.nights.isEmpty && next.merges.isEmpty ? .empty : .journal
         case .failure(let error):
             NSLog("WatchmanJournal: reading the journal: %@", error.localizedDescription)
             if phase != .journal { phase = .failed }
@@ -496,11 +518,15 @@ final class WatchmanJournalViewModel {
         snapshot.nights.map { $0.scoped(to: scope) }.filter { !$0.items.isEmpty }
     }
 
-    /// Every Waiting for you card of the nights in scope, newest night
-    /// first: the Inbox's Watchman entry after the journal moved to the
-    /// project console (spec 2026-12-09 §4.4).
-    var allWaiting: [Card] {
-        nights.flatMap { $0.waiting.map(waitingCard) }
+    /// The merges that wait for the owner in scope, oldest first.
+    var merges: [WatchmanOwnerMerge] {
+        snapshot.merges.filter { scope == nil || $0.workbenchID == scope }
+    }
+
+    /// Everything that waits for the owner in scope: the merges first, then
+    /// every night's Waiting for you cards, newest night first.
+    var allWaiting: [WaitingEntry] {
+        merges.map(WaitingEntry.merge) + nights.flatMap { $0.waiting.map { WaitingEntry.card(waitingCard($0)) } }
     }
 
     var nightRows: [NightRow] {
@@ -560,6 +586,22 @@ final class WatchmanJournalViewModel {
         // is cleared with owner_done_at; only a check takes check_done_at.
         let waiting = item(itemID).map { $0.isWaitingKind || $0.hasFailedStep } == true
         return await save(waiting ? .ownerDone(itemID) : .checkDone(itemID))
+    }
+
+    /// A merge card's I merged it / Check again (`anyway` false: Go checks
+    /// the base) or Settle anyway (true), through `watchman.merged`. A
+    /// failure is the action line and the card stays; a success rereads, so
+    /// a merge settled elsewhere (the phone, Go) leaves quietly.
+    func merged(itemID: Int64, anyway: Bool) async {
+        actionError = nil
+        do {
+            try await actions.merged(itemID, anyway)
+        } catch {
+            NSLog("WatchmanJournal: settling merge %lld: %@", itemID, error.localizedDescription)
+            actionError = Self.reason(error)
+            return
+        }
+        await load()
     }
 
     /// Undo: reopens a task Watchman closed, through Go. A close that no
