@@ -107,6 +107,10 @@ func (p *Port) Live(ctx context.Context, sessionID int64) (handlers.LiveRun, boo
 		}
 		if lok {
 			info, ok = lr.Info, true
+			// Each host numbers a row's launches from 1: an earlier host's
+			// launch is tagged, so StopLaunch never stops a primary run
+			// that happens to carry the same number.
+			info.Launch |= legacyLaunch
 		}
 	}
 	if !ok {
@@ -343,9 +347,24 @@ func (p *Port) Stop(ctx context.Context, sessionID int64) error {
 	return err
 }
 
+// legacyLaunch tags a launch Live read in an earlier session host (#3134):
+// a host never numbers a launch that high.
+const legacyLaunch uint64 = 1 << 63
+
 // StopLaunch is Stop for the one launch the caller observed: a run that is
-// gone or relaunched since is ErrRunChanged, nothing stopped.
+// gone or relaunched since is ErrRunChanged, nothing stopped. A launch Live
+// read in an earlier host (tagged legacyLaunch) is stopped there only.
 func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) error {
+	if launch&legacyLaunch != 0 {
+		stopped, err := p.d.stopLegacy(ctx, sessionID, launch&^legacyLaunch)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			return ErrRunChanged
+		}
+		return nil
+	}
 	c, err := p.control.get(ctx)
 	if err != nil {
 		return err
@@ -356,17 +375,13 @@ func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) e
 		return fmt.Errorf("listing the session host: %w", err)
 	}
 	if info, ok := findRun(list, p.d.scope(), sessionID); !ok || info.Exited {
-		// Nothing live here: the launch Live read may be an earlier
-		// session host's (#3134).
 		p.control.done(c, nil)
-		stopped, lerr := p.d.stopLegacy(ctx, sessionID, launch)
-		if lerr != nil {
-			return lerr
+		if launch != 0 {
+			return ErrRunChanged // this host's launch is gone
 		}
-		if stopped || launch == 0 {
-			return nil
-		}
-		return ErrRunChanged
+		// Nothing live here: the row's runs in an earlier host (#3134).
+		_, lerr := p.d.stopLegacy(ctx, sessionID, 0)
+		return lerr
 	}
 	err = stopLaunchOn(ctx, c, p.d.scope(), sessionID, launch)
 	if errors.Is(err, ErrRunChanged) {

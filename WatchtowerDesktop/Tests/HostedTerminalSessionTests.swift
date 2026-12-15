@@ -17,6 +17,8 @@ final class FakeSessionHostTransport: SessionHostTransport {
     /// How many Forgets are refused (as for a run not reaped yet) before
     /// they are answered.
     var refusedForgets = 0
+    /// A forgotten run leaves `listed`, as in a real host.
+    var forgetDropsListed = false
     /// How many Lists fail with an Error frame before they are answered.
     var failedLists = 0
     /// The protocol version the host answers a Hello with.
@@ -67,7 +69,11 @@ final class FakeSessionHostTransport: SessionHostTransport {
         case .forget where refusedForgets > 0:
             refusedForgets -= 1
             push(.json(.error, SessionHostErrorMessage(message: "forget: session is running")))
-        case .forget: push(SessionHostFrame(type: .forgot))
+        case .forget:
+            if forgetDropsListed, let req = try? frame.decoded(SessionHostAttachRequest.self) {
+                listed.removeAll { $0.row == req.row && $0.run == req.run }
+            }
+            push(SessionHostFrame(type: .forgot))
         default: break
         }
     }

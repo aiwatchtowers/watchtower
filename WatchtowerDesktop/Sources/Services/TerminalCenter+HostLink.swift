@@ -122,11 +122,21 @@ extension TerminalCenter {
                 group.addTask { @MainActor in await self.stopStray(run.info, host: run.host) }
             }
         }
-        earlierHostRows.remove(id)
+        // The bar goes only once the earlier host no longer lists a live run
+        // of the row: a stop that did not take keeps it (and says so).
+        var earlierLeft: String?
+        if !legacy.isEmpty {
+            switch await legacyHostRuns(rows: [id]) {
+            case let .unreachable(reason): earlierLeft = reason
+            case let .listed(runs) where !runs.isEmpty: earlierLeft = "its run in the earlier session host is still running"
+            case .listed: break
+            }
+        }
+        if earlierLeft == nil { earlierHostRows.remove(id) }
         switch primary {
         case .noClient, .unreachable:
             setExtraHostRuns([], row: id)
-            return nil
+            return earlierLeft
         case let .listed(host, runs):
             // Tracked while they stop, so a quit meanwhile waits for them.
             if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
@@ -138,7 +148,7 @@ extension TerminalCenter {
             // Only now: until the kills are done the runs stay tracked, so
             // a quit meanwhile (`closeAll`) still waits for them.
             setExtraHostRuns([], row: id)
-            return nil
+            return earlierLeft
         }
     }
 

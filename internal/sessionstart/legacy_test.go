@@ -222,6 +222,34 @@ func TestStopWithAHungEarlierHostIsAnError(t *testing.T) {
 	assert.Contains(t, err.Error(), hung)
 }
 
+// Each host numbers a row's launches from 1. The phone read the earlier
+// host's launch; that run ended and the row started again in this host
+// with the same number: its Stop is a run change, the new run untouched.
+func TestStopLaunchOfAnEarlierRunNeverStopsAPrimaryRunWithItsNumber(t *testing.T) {
+	w := newWorld(t)
+	t.Cleanup(w.reapAll)
+	legacy := w.legacyHost()
+	id := w.existingSession(w.target("Ship it"))
+	old := w.legacyRun(legacy, id)
+	p := NewPort(w.legacyDeps(legacy), nil)
+	t.Cleanup(func() { _ = p.Close() })
+	ctx := context.Background()
+	live, ok, err := p.Live(ctx, id)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	lc, err := sessionhost.Dial(ctx, legacy)
+	require.NoError(t, err)
+	require.NoError(t, stopLaunchOn(ctx, lc, sessionhost.Scope(w.dbPath), id, old.Launch))
+	_ = lc.Close()
+	fresh := w.legacyRun(w.socket, id) // the row's next run, in this host
+	require.Equal(t, old.Launch, fresh.Launch, "the same number in each host")
+
+	require.ErrorIs(t, p.StopLaunch(ctx, id, live.Run), ErrRunChanged)
+	info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), id)
+	assert.True(t, ok && !info.Exited, "the new run in this host is untouched")
+}
+
 // A hung earlier host stops nothing: the row's run in this host is still
 // running after the refused Stop (fail closed, both reviews).
 func TestStopWithAHungEarlierHostLeavesThePrimaryRun(t *testing.T) {
@@ -288,15 +316,16 @@ func TestPortSeesAndStopsTheEarlierHostsRun(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.False(t, live.Exited)
-	assert.Equal(t, info.Launch, live.Run)
+	assert.Equal(t, info.Launch|legacyLaunch, live.Run, "an earlier host's launch is tagged")
 
 	runs, err := p.Runs(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, runs, id)
 
-	require.ErrorIs(t, p.StopLaunch(ctx, id, info.Launch+1), ErrRunChanged, "another launch is not stopped")
+	require.ErrorIs(t, p.StopLaunch(ctx, id, live.Run+1), ErrRunChanged, "another launch is not stopped")
+	require.ErrorIs(t, p.StopLaunch(ctx, id, info.Launch), ErrRunChanged, "an untagged launch is this host's")
 	assert.True(t, w.legacyLiveRow(legacy, id))
-	require.NoError(t, p.StopLaunch(ctx, id, info.Launch))
+	require.NoError(t, p.StopLaunch(ctx, id, live.Run))
 	assert.False(t, w.legacyLiveRow(legacy, id))
 	_, ok, err = p.Live(ctx, id)
 	require.NoError(t, err)

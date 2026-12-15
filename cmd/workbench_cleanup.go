@@ -143,7 +143,8 @@ var cleanupLegacyLive = func(ctx context.Context) ([]int64, error) {
 	}
 	primary, err := sessionhost.DefaultSocket()
 	if err != nil {
-		return nil, nil //nolint:nilerr // an unusable Linux socket folder: no earlier host off darwin
+		// An unusable socket folder: no earlier host to ask.
+		return nil, nil
 	}
 	runs, err := sessionhost.LegacyLive(ctx, sessionhost.LegacySockets(primary), sessionhost.Scope(cfg.DBPath()))
 	if err != nil {

@@ -284,12 +284,12 @@ func TestLegacyLiveOnAnotherUsersSocketIsNone(t *testing.T) {
 // Two spellings of one folder (/tmp and /private/tmp on darwin) are one
 // host: the primary is never asked again as an earlier host.
 func TestLegacySocketsResolveFolderSymlinks(t *testing.T) {
-	real := t.TempDir()
+	dir := t.TempDir()
 	link := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	primary := SocketPath(BundleID, real)
+	primary := SocketPath(BundleID, dir)
 	if got := legacySocketsFor("darwin", primary, link); len(got) != 1 || got[0] != SocketPath(BundleID, "/tmp") {
 		t.Fatalf("legacy sockets = %q, want only /tmp's (the alias is the primary's folder)", got)
 	}

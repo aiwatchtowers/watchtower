@@ -1053,7 +1053,10 @@ final class TerminalCenterReattachTests: XCTestCase {
         let row = try await endedRow()
         alive = [7900]
         diesOnHangup = [7900]
-        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        useEarlierHost { [weak self] in
+            $0.listed = [self!.earlierRun(row.id)]
+            $0.forgetDropsListed = true
+        }
         await vm.open(row, placement: .inPlace)
         XCTAssertTrue(center.earlierHostRows.contains(row.id))
 
@@ -1062,6 +1065,21 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertNil(reason)
         XCTAssertEqual(signals.map(\.0), [7900])
         XCTAssertFalse(center.earlierHostRows.contains(row.id), "the bar is gone")
+    }
+
+    /// A stop that did not take (the earlier host still lists the run live
+    /// afterwards) keeps the bar and says so.
+    func testAnEarlierRunStillListedAfterTheStopKeepsTheBar() async throws {
+        let row = try await endedRow()
+        alive = [7900]
+        diesOnHangup = [7900]
+        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        await vm.open(row, placement: .inPlace)
+
+        let reason = await center.stopLiveHostRuns(of: row.id)
+
+        XCTAssertNotNil(reason)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id), "the bar stays")
     }
 
     /// No earlier host socket (nothing listens there): nothing is asked
@@ -1132,7 +1150,10 @@ final class TerminalCenterReattachTests: XCTestCase {
         let row = try await endedRow()
         alive = [7900]
         diesOnHangup = [7900]
-        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        useEarlierHost { [weak self] in
+            $0.listed = [self!.earlierRun(row.id)]
+            $0.forgetDropsListed = true
+        }
 
         await vm.startFresh(row, placement: .inPlace)
 

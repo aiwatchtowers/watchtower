@@ -77,8 +77,10 @@ package enum SessionHostPaths {
         var info = stat()
         if lstat(path, &info) != 0 { return errno != ENOENT }
         // Another user's socket (anyone may make one in /tmp) is not our
-        // host: never asked, its pids never signalled.
-        if info.st_uid != owner { return false }
+        // host: never asked, its pids never signalled. `stat` follows a
+        // symlink: the owner is the socket's binder.
+        var target = stat()
+        if stat(path, &target) == 0, target.st_uid != owner { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }
