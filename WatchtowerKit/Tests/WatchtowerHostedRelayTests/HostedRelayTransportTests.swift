@@ -1056,7 +1056,7 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         limits.changesPageBytes = 1
         try relay.limits = limits
         let refusals = OSAllocatedUnfairLock(initialState: 0)
-        intercepting.answer { request in
+        let refuse: @Sendable (Relay_V1_Request) -> Relay_V1_Response? = { request in
             guard case .changes(let changes) = request.op, changes.zone == zone, changes.resync, changes.sinceSeq == 1 else {
                 return nil
             }
@@ -1067,6 +1067,7 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
             response.error = refused
             return response
         }
+        intercepting.answer(refuse)
         let stalled = try await transport.pullReporting()
         XCTAssertEqual(stalled, .held, "#3119: the stalled zone is on hold, not read")
         XCTAssertEqual(refusals.withLock { $0 }, 1)
@@ -1080,6 +1081,24 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         let skipped = try await transport.pullReporting()
         XCTAssertEqual(try changesSinces(zone).count, asked, "held")
         XCTAssertEqual(skipped, .held, "#3119: a pull that skipped the zone says so")
+
+        // #3119 review round 3: the hold runs out after the data zone was skipped, while the mailbox is read: the
+        // pull still skipped the zone, so it is held, never judged by the hold as it stands at the end.
+        let clock = try XCTUnwrap(manualClock)
+        let mail = mailbox(mac, phone)
+        let ranOut = OSAllocatedUnfairLock(initialState: false)
+        intercepting.answer { request in
+            if case .changes(let changes) = request.op, changes.zone == mail, !ranOut.withLock({ $0 }) {
+                ranOut.withLock { $0 = true }
+                clock.advance(by: .seconds(HostedRelayTransport.resyncStallHold + 1))
+            }
+            return refuse(request)
+        }
+        let skippedThenRanOut = try await transport.pullReporting()
+        XCTAssertTrue(ranOut.withLock { $0 }, "the mailbox was read after the skip")
+        XCTAssertEqual(try changesSinces(zone).count, asked, "the data zone was skipped")
+        XCTAssertEqual(skippedThenRanOut, .held, "the skip counts, not the hold at the end")
+        intercepting.answer(refuse)
 
         // After the backoff it tries again (and stalls again on this relay).
         manualClock?.advance(by: .seconds(HostedRelayTransport.resyncStallHold + 1))

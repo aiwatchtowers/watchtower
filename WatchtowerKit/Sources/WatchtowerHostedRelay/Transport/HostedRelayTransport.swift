@@ -87,6 +87,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     var laneTookEvent: (@Sendable (CloudZoneID, ContinuousClock.Instant) -> Void)?
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
+    /// `pullZone`'s runs, counted as they begin; and each zone's latest run and whether it read the zone (false: a
+    /// resync on hold skipped it). `pullReporting` judges its own pull from the runs begun after it owed the zones
+    /// (board #3119), never from a later look at the hold.
+    var zoneRuns = 0
+    var zoneRunOutcomes: [CloudZoneID: (run: Int, read: Bool)] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).
     var flushTask: Task<FlushStop?, any Error>?
     var flushStarts = 0
@@ -279,14 +284,18 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         _ = try await pullReporting()
     }
 
-    /// `pull`, `.held` when a zone is still on hold after it (a resync that stalled: `pullZone` skipped it, board
-    /// #3119).
+    /// `pull`, `.read` only when every zone's run begun for it read the zone (board #3119): a zone a stalled
+    /// resync's hold skipped is `.held`, even when the hold ran out before the pull ended.
     public func pullReporting() async throws -> PullReach {
         try gate()
         _ = try await flush()
+        let owedAfter = zoneRuns
         try await pullZones(Set(CloudZoneID.allCases))
         await connectIfWanted()
-        return try CloudZoneID.allCases.contains(where: resyncHeld) ? .held : .read
+        let read = CloudZoneID.allCases.allSatisfy { zone in
+            zoneRunOutcomes[zone].map { $0.run > owedAfter && $0.read } ?? false
+        }
+        return read ? .read : .held
     }
 
     /// One HTTPS `pull()` of both zones: a pull in flight (a socket's one-zone pull) is joined

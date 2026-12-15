@@ -273,20 +273,25 @@ extension HostedRelayTransport {
         }
     }
 
-    /// Whether `zone`'s read is on hold now: its resync stalled and the hold has not run out (`pullZone` skips it).
-    func resyncHeld(_ zone: CloudZoneID) throws -> Bool {
-        guard try store.relayResyncStalled(zone), let until = resyncHolds[zone] else { return false }
-        return clock.now() < until
+    /// Pages `zone` from its cursor to the end; true when it buffered anything. Each run's outcome is noted as its
+    /// zone's latest (`zoneRunOutcomes`, board #3119): read, or not (a resync on hold skipped it, or stalled now).
+    /// A run that throws notes nothing (its pull fails).
+    private func pullZone(_ zone: CloudZoneID) async throws -> Bool {
+        zoneRuns += 1
+        let run = zoneRuns
+        let pulled = try await pageZone(zone)
+        if run > zoneRunOutcomes[zone]?.run ?? 0 { zoneRunOutcomes[zone] = (run, pulled.read) }
+        return pulled.buffered
     }
 
-    /// Pages `zone` from its cursor to the end; true when it buffered anything. A cancelled pull stores no page
-    /// past the cancel.
-    private func pullZone(_ zone: CloudZoneID) async throws -> Bool {
+    /// `pullZone`'s pages: whether it buffered anything, and whether it read the zone to its end (false: a stalled
+    /// resync's hold skipped it, or the resync stalled now). A cancelled pull stores no page past the cancel.
+    private func pageZone(_ zone: CloudZoneID) async throws -> (buffered: Bool, read: Bool) {
         try gate()
         if try store.relayResyncStalled(zone) {
             // A stall from an earlier process holds too, from now.
             let until = resyncHolds[zone] ?? holdResync(zone)
-            guard clock.now() >= until else { return false }
+            guard clock.now() >= until else { return (false, false) }
             try store.beginRelayResync(zone)
         }
         var resync = try store.relayResyncPending(zone)
@@ -330,7 +335,7 @@ extension HostedRelayTransport {
                     try store.markRelayResyncStalled(zone)
                     holdResync(zone)
                     Self.logger.error("relay resync stalled partway, held, \(Self.kind(zone), privacy: .public)")
-                    return buffered
+                    return (buffered, false)
                 }
                 Self.logger.info("relay pull: token expired, resyncing \(Self.kind(zone), privacy: .public)")
                 try store.beginRelayResync(zone)
@@ -370,7 +375,7 @@ extension HostedRelayTransport {
             }
         }
         await resubscribeIfRefused(zone)
-        return buffered
+        return (buffered, true)
     }
 
     /// The replica has a sweep pending and wants the whole data zone again (a route return onto a store whose

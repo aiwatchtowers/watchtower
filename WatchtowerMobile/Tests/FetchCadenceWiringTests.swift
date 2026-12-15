@@ -700,6 +700,29 @@ final class FetchCadenceWiringTests: XCTestCase {
         XCTAssertTrue(timings.activation === activation, "a chat opened now takes that return")
     }
 
+    /// #3119 review round 3: the launch read failed and ended, then the scene turned active before the boot ended. No
+    /// fetch served that return, so the boot's end runs its foreground fetch, which ends it.
+    func testAReturnAfterTheLaunchReadEndedGetsItsOwnFetch() async throws {
+        let launch = try makeBackgroundLaunch()
+        let (env, remote) = (launch.env, launch.remote)
+        let timings = env.chatRequests.timings
+        try await poll({ remote.heldCount == 1 }, "the launch fetch never began")
+        remote.failing = true
+        remote.release()
+        for _ in 0..<20_000 where env.lastFetchError == nil { await Task.yield() }
+        XCTAssertNotNil(env.lastFetchError, "the launch read did not fail")
+        XCTAssertFalse(env.isBootstrapped, "the return must come before the boot ends")
+        remote.failing = false
+        env.setActive(true)
+        let activation = try XCTUnwrap(timings.activation)
+        XCTAssertEqual(activation.wakeRead, .running)
+
+        await env.waitForBoot()
+        try await pollBounded({ activation.wakeRead != .running }, "no fetch served the return")
+        XCTAssertEqual(activation.wakeRead, .done)
+        XCTAssertEqual(remote.depths, [.full, .full], "the boot's end ran the return's own fetch")
+    }
+
     /// The same return when the launch read was held: held, no time.
     func testAReturnBeforeTheBootTakesAHeldLaunchReadAsHeld() async throws {
         let launch = try makeBackgroundLaunch()

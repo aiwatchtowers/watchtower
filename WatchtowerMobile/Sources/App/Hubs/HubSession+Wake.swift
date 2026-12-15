@@ -17,17 +17,18 @@ extension SessionChatOpenTiming.WakeSocket {
 /// Live link R7: the phone's wake timing.
 extension HubSession {
     /// The return's fetch ended its read: the read's end on `activation`, the return the fetch serves, for the chat
-    /// opens' numbers (board #3119, on their monotonic clock); and, for a `sample`d fetch that read every zone, one
+    /// opens' numbers (board #3119, on their monotonic clock); and, for a `.foreground` fetch that read every zone, one
     /// `wake_ms` sample (became active → all zones read) in the replica's latency rows and the log (live link R7),
     /// once per activation. A `.held` read (a zone the transport skipped) marks the return held and makes no sample:
     /// the reads still owed are taken by a later fetch, which never counts as this return's.
-    func recordWake(_ activation: SessionChatOpenTimings.Activation?, reach: PullReach, sample: Bool = true) {
+    func recordWake(_ activation: SessionChatOpenTimings.Activation?, reach: PullReach, trigger: FetchTrigger) {
         guard reach == .read else {
             if let activation { chatRequests.timings.noteWakeHeld(activation) }
-            return Self.logger.info("wake: a zone's read was held, no sample")
+            let read = trigger == .launch ? "launch" : "wake"
+            return Self.logger.info("\(read, privacy: .public): a zone's read was held, no sample")
         }
         if let activation { chatRequests.timings.noteWakeRead(activation) }
-        guard sample, let activatedAt else { return }
+        guard trigger == .foreground, let activatedAt else { return }
         self.activatedAt = nil
         let readAt = now()
         let ms = Int((readAt.timeIntervalSince(activatedAt) * 1000).rounded())

@@ -569,7 +569,7 @@ final class HubSession {
         // An in-memory stand-in has no engine and gets nil.
         // The chat opens' numbers carry this process's wake (board #3119); kept in the replica until sent.
         let (openTimings, keyboxSignal) = (SessionChatOpenTimings.app(store: store), KeyboxSignal())
-        (self.remoteFetch, self.wake) = (remoteReach ?? Self.reach(remoteFetch, else: transport), wake ?? liveTransport.map(Self.wake))
+        (self.remoteFetch, self.wake) = (Self.reach(remoteReach, remoteFetch, else: transport), wake ?? liveTransport.map(Self.wake))
         self.keyboxSignal = keyboxSignal
         // Labelled: a trailing closure would bind to `pull`, the first closure parameter.
         try Self.restartPendingLoad(transport, store)
@@ -775,10 +775,15 @@ final class HubSession {
         return link.switchedAt != nil || link.leftTransport != nil
     }
 
-    /// A test's stand-in `fetch`, taken as one that always reads; else `transport`'s own reach (`cloudReach`).
+    /// A test's stand-in reach: `reach`, or `fetch` taken as one that always reads (one of them, never both); else
+    /// `transport`'s own reach (`cloudReach`).
     private static func reach(
-        _ fetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?, else transport: any CloudSyncTransport
+        _ reach: (@Sendable (RemoteFetchDepth) async throws -> PullReach)?,
+        _ fetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?,
+        else transport: any CloudSyncTransport
     ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
+        precondition(reach == nil || fetch == nil, "a stand-in reach is either remoteFetch or remoteReach")
+        if let reach { return reach }
         guard let fetch else { return cloudReach(transport) }
         return { @Sendable depth in
             try await fetch(depth)
@@ -999,8 +1004,11 @@ final class HubSession {
         // The launch fetch just ran: the safety poll waits a full interval.
         // A light launch (a push launched the app) whose scene turned active
         // during the boot still owes the full fetch: `setActive` could not
-        // start it before the boot ended, so it runs now.
-        restartLoop(firstCycle: fullFetchOwed ? .foreground : nil)
+        // start it before the boot ended, so it runs now. So does a return
+        // that came after the launch read ended (board #3119): no fetch
+        // served it, and its numbers would say `running` until it left.
+        let unserved = isActive && chatRequests.timings.activation?.wakeRead == .running
+        restartLoop(firstCycle: fullFetchOwed || unserved ? .foreground : nil)
     }
 
     /// The device recorder: the microphone, recordings in Application
@@ -1169,7 +1177,7 @@ final class HubSession {
             let reach = try await remoteFetch?(depth) ?? .read
             activation = activation ?? launchActivation(trigger, depth)
             if trigger == .foreground || activation != nil {
-                recordWake(activation, reach: reach, sample: trigger == .foreground)
+                recordWake(activation, reach: reach, trigger: trigger)
             }
         } catch {
             remoteError = error
