@@ -2664,10 +2664,10 @@ CREATE TABLE IF NOT EXISTS projects (
     finish_check_carried_at TEXT NULL, -- when finish_check was carried over from the folder file; NULL = the owner's pick, or never carried (00133)
     session_instructions TEXT NULL, -- the owner's instructions for sessions in this workbench; NULL = none (00137)
     target_procedure TEXT NULL, -- the owner's procedure for working a target in this workbench; NULL = none (00137)
-    worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')) -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00233)
+    worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')) -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00235)
 );
 
--- The cache folders of a workbench's worktree cleanup (00233, #2987). One row
+-- The cache folders of a workbench's worktree cleanup (00235, #2987). One row
 -- per path: state 'added' = a folder an owner or an agent named as a cache
 -- (a relative path from the worktree root, pruned like a detected cache);
 -- state 'off' = a detected cache kind (path is its name, e.g. node_modules)

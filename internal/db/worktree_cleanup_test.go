@@ -20,10 +20,10 @@ func newCleanupWorkbench(t *testing.T, d *DB) int64 {
 	return wb
 }
 
-// TestMigration00233_UpDownRoundTrip: the column and the table come with Up,
+// TestMigration00235_UpDownRoundTrip: the column and the table come with Up,
 // go with Down and come back with a second Up; the CHECK refuses an unknown
 // mode (F1).
-func TestMigration00233_UpDownRoundTrip(t *testing.T) {
+func TestMigration00235_UpDownRoundTrip(t *testing.T) {
 	t.Parallel()
 	d, err := Open(filepath.Join(t.TempDir(), "worktree-cleanup.db"))
 	require.NoError(t, err)

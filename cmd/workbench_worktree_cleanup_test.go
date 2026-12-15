@@ -494,7 +494,7 @@ func TestWorktreeCleanupCmd_ReadNeverCreatesTheDatabase(t *testing.T) {
 }
 
 // TestWorktreeCleanupCmd_OlderDatabaseIsRefusedUnchanged: a database
-// without migration 00233 gets the clear upgrade error for a read and for a
+// without migration 00235 gets the clear upgrade error for a read and for a
 // write, and neither changes it.
 func TestWorktreeCleanupCmd_OlderDatabaseIsRefusedUnchanged(t *testing.T) {
 	f := newCleanupFixture(t)
@@ -509,7 +509,7 @@ func TestWorktreeCleanupCmd_OlderDatabaseIsRefusedUnchanged(t *testing.T) {
 	for _, args := range [][]string{nil, {"--disk"}, {"--mode", "leave"}, {"--off", "target"}} {
 		_, _, err := runWorktreeCleanup(t, f.wb, args...)
 		require.Error(t, err, args)
-		assert.Contains(t, err.Error(), "migration 00233", args)
+		assert.Contains(t, err.Error(), "migration 00235", args)
 		assert.Contains(t, err.Error(), "open the Watchtower app to upgrade it", args)
 	}
 	after, err := os.ReadFile(cfg.DBPath())

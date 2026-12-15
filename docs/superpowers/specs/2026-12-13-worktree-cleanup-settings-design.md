@@ -62,7 +62,7 @@ The agent can edit only the list of added folders, through a new workbench MCP t
 - **Settings storage.** `projects` (`internal/db/schema.sql:2646`) has NULL-means-default settings columns (`ask_guard_mode`, `finish_check`, …). Go type `db.Workbench` is in `internal/db/workbenches.go:17`. The Desktop writes settings through the CLI (`Services/WorkbenchCLI.swift`, e.g. `workbench methodology <id> … --json`). `cmd/actions.go:509` `refuseUnderAgent` refuses owner-only CLI writes under an agent.
 - **MCP.** `update_workbench` (`internal/tools/workbenches.go:372-410`) takes `description` and `reason` (`decodeStrict`). Tools that act for the calling terminal session use `sessionToolSurfaces` (`workbenches.go:36`, e.g. `record_decision`). The calling session is `Binding.TerminalSessionID`.
 - **Desktop.** `enum ProjectSetupSection { workflow, board, watchman }` (`ViewModels/WorkbenchesViewModel+PageScreen.swift:25`). `ProjectSetupScreen.swift` stacks the sections.
-- **Latest migration.** `00232_drop_stale_bash_rules.sql`, so this spec uses `00233`. The implementer takes the next free number at implementation time.
+- **Latest migration.** `00232_drop_stale_bash_rules.sql`, so this spec uses `00235`. The implementer takes the next free number at implementation time.
 
 ## 3. Behaviour
 
@@ -167,7 +167,7 @@ The owner saw about 110 GB of worktree caches even though the #2131 and #2402 pr
 
 ### 4.1 Storage (`internal/db`)
 
-Migration `00233_worktree_cleanup.sql` runs in goose's default transaction:
+Migration `00235_worktree_cleanup.sql` runs in goose's default transaction:
 
 ```sql
 -- +goose Up
@@ -336,7 +336,7 @@ Every new path is listed below with what happens when the host or app closes, wh
 
 | # | Path | Failure | What happens | Test (task) |
 |---|---|---|---|---|
-| F1 | Migration 00233 | crash or error part-way | goose's single transaction rolls back the ALTER and the CREATE together, and the next open runs it again | `TestMigration00233_UpDownRoundTrip` (T1) |
+| F1 | Migration 00235 | crash or error part-way | goose's single transaction rolls back the ALTER and the CREATE together, and the next open runs it again | `TestMigration00235_UpDownRoundTrip` (T1) |
 | F2 | Settings write (any writer) | the app or the CLI is killed mid-statement; disk error | SQLite rolls the statement back and the old value stays. The CLI exits 1 and writes nothing. The screen re-reads on its next appearance | `TestWorktreeCleanup_FailedWriteLeavesTheOldValue` (T1), `TestWorktreeCleanupCmd_FailedWriteExitsNonZeroAndChangesNothing` (T5), `testFailedWriteShowsTheErrorAndKeepsTheStoredRows` (T7) |
 | F3 | Desktop closes during a CLI write | the result never reaches the screen | the change either committed or did not; on the next launch the section reads the stored state | `testReopenShowsTheStoredState` (T7) |
 | F4 | MCP `set_cache_folder` | the server dies after the insert | the row stands; the agent's retry gets `existing: true` | `TestSetCacheFolder_RetryReturnsTheStoredRow` (T6) |
@@ -451,7 +451,7 @@ Every test below was found by grepping the touched files and functions. None is 
 - `docs/features/workbench.md`: a new bullet after the #2632 / #2404 cleanup bullets, "Worktree cleanup settings (2026-12, target #2987, PROJ-18 amended)", covering the column and table, `cacheKinds`, `CacheSet`, `KeepWorktrees` / `cleanup_setting`, the shared-repository rule, the CLI verb, the MCP tool, the Desktop section, and the known limits (§12).
 - `docs/features/README.md`: the workbench summary line names `worktree_cleanup`, `workbench_cache_folders`, `set_cache_folder` and `workbench worktree-cleanup`.
 - `docs/guide/features/workbench/worktrees-and-cleanup.md`: a "Choose how a workbench cleans up" part covering the three modes, cache folders (detected, switched off, added; why a folder is refused) and the disk line, following `docs/guide/WRITING.md`. Run `go test ./docs/guide`.
-- `docs/inventory/README.md`: the Workbench row lists `cmd/workbench_worktree_cleanup.go`, `internal/db/worktree_cleanup.go`, `internal/db/migrations/00233_worktree_cleanup.sql`, `internal/sessioncleanup/cachefolders.go` and `internal/tools/workbench_cache_folders.go` under PROJ-18.
+- `docs/inventory/README.md`: the Workbench row lists `cmd/workbench_worktree_cleanup.go`, `internal/db/worktree_cleanup.go`, `internal/db/migrations/00235_worktree_cleanup.sql`, `internal/sessioncleanup/cachefolders.go` and `internal/tools/workbench_cache_folders.go` under PROJ-18.
 
 ## 11. Inventory amendment (PROJ-18)
 
@@ -489,7 +489,7 @@ No other open question.
 
 | Task | Scope | Depends on | Checks it runs |
 |---|---|---|---|
-| T1 | Migration 00233, `schema.sql`, goldens, Desktop test schema, `internal/db/worktree_cleanup.go` with tests, including the agent-only delete (F1, F2, F17, P1, P16, P20) | none | `go test ./internal/db` |
+| T1 | Migration 00235, `schema.sql`, goldens, Desktop test schema, `internal/db/worktree_cleanup.go` with tests, including the agent-only delete (F1, F2, F17, P1, P16, P20) | none | `go test ./internal/db` |
 | T2 | `internal/sessioncleanup/cachefolders.go`: `cacheKinds` (with `.next` and Maven `target`), path checks, add check (git), detection, refusal texts (P13, P14, P29, F5) | none | `go test ./internal/sessioncleanup -run 'CacheFolder\|DetectCacheKinds\|NoForce'` |
 | T3 | Engine: `Store.WorktreeCleanup`, `CacheSet` in W10, `findBuilds`, prune, idle, trash; fakes updated (P5b, P8–P12, P21–P24, P29, P30, F7–F12) | T1, T2 | `go test ./internal/sessioncleanup`, `go test ./cmd -run 'Cleanup'` |
 | T4 | Engine: `settingsOf(w)` (session's workbench, else owners', else strictest across the repository), mode in `AutoRun` and the repository pass, `passRepo` workbench list, the mode in the prune re-check (`mayPrune`, builds.go), `KeepWorktrees`, `cleanup_setting` (Go + JSON fixtures + Desktop / Kit tables), `leftWork` (P2–P7, P5a, P5c, F6, F10, F13, F18) | T3 | `go test ./internal/sessioncleanup ./internal/daemon`, `go test ./cmd -run 'Cleanup'`, `make test-swift FILTER='SessionCloseOutcomeGroupsTests\|SessionAutoCleanupOutcomeTests'`, `make kit-test FILTER=SessionCloseResultTests` |
@@ -512,4 +512,4 @@ Amended 2026-12-14 (implementation, T1 to T7). Each bullet replaces or adds to t
 - **Known limits (adds to §12).** An idle walk or W10 scan over a very large `node_modules`, `target` or `.venv` may run past its budget; the worktree is kept (fails closed). An off row for a kind name a later version dropped cannot be cleared with `--on` or `--remove` (cross-version only). The cache-folder path is matched case-insensitively (`COLLATE NOCASE`): on a case-sensitive volume two folders differing only in case are one row. On the Desktop an off row of an unknown kind shows with its raw name, and switching it on sends `--on=<raw name>`. The CLI's git reads during a cache-folder add have no deadline of their own. A worktree no session recorded follows only the workbenches whose folders are in its repository; when a pass cannot read every workbench's folders, it treats such a worktree as `leave` (kept).
 - **§3.1/§11, the placed-session exit cleanup follows the mode (source: controller ruling in the Task 8 review, recorded as a session decision).** The Desktop's cleanup of a placed session whose agent exited is an automatic path. `workbench cleanup` gets `--automatic` (`Request.Automatic`; `keepWorktrees` stays the daemon's unexported flag, both read through `automatic()`): session plan and apply only, refused with `--sweep` ("--automatic is a session's cleanup: the owner's sweep ignores the cleanup mode") and with `--apply` without `--item` ("--automatic --apply applies only named items: pass --item"). Plan and apply are two runs and each reads the mode, so the apply's read wins; an unreadable setting fails closed. Under `caches_only` and `leave` the worktree is kept as `cleanup_setting`; its branch is kept as `checked_out`, because its worktree stays. Guards: `TestProj18_PlacedExitCleanupFollowsTheMode`, `TestProj18_PlacedCleanupWithoutAutomaticIgnoresTheMode`, `TestProj18_PlacedExitApplyRereadsTheMode`, `TestProj18_PlacedApplyFailsClosedOnUnreadableSettings`, `TestProj18_CleanupAutomaticFlag`, and the Swift `testAutomaticCleanupArgumentsCarryTheFlag` and `testPlacedExitCleanupIsAutomatic`.
 - **§3.2, a switched-off kind and the built-in `build/`.** A root `build/` stays a cache whatever the `build` kind's switch (`cacheAt`). An added folder matches by its exact spelling while the stored row is case-insensitive.
-- **Final whole-branch review fixes.** An added path whose last element is a switched-off kind is work in W10 and the prune (`CacheSet.isAdded`, P10a). The prune runs `holdsForeignGit` again right before each folder's delete, so a repository or protected file that appeared after the first scan keeps the folder (`TestProj18_ProtectedFileAppearingBeforeThePruneKeepsTheFolder`). A worktree's cache bytes in `--disk` are clamped to its total (each size dedups hard links within its own folder only). `workbench cleanup` also refuses a database without migration 00233, with the same upgrade message as `workbench worktree-cleanup` (`openCleanupDB` now holds both checks).
+- **Final whole-branch review fixes.** An added path whose last element is a switched-off kind is work in W10 and the prune (`CacheSet.isAdded`, P10a). The prune runs `holdsForeignGit` again right before each folder's delete, so a repository or protected file that appeared after the first scan keeps the folder (`TestProj18_ProtectedFileAppearingBeforeThePruneKeepsTheFolder`). A worktree's cache bytes in `--disk` are clamped to its total (each size dedups hard links within its own folder only). `workbench cleanup` also refuses a database without migration 00235, with the same upgrade message as `workbench worktree-cleanup` (`openCleanupDB` now holds both checks).

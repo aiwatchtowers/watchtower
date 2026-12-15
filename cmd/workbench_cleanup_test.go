@@ -474,14 +474,14 @@ func TestProj18_CallerSessionEmptyVariableIsRefused(t *testing.T) {
 	assert.False(t, f.storedResult().Valid)
 }
 
-// A database without the 00111 cleanup schema, or without the 00233
+// A database without the 00111 cleanup schema, or without the 00235
 // worktree cleanup settings the cleanup reads (#2987), is refused before
 // any git work: exit 1, nothing removed or saved.
 func TestCleanupCmd_DatabaseWithoutCleanupSchemaIsExit1(t *testing.T) {
 	for _, tc := range []struct{ drop, want string }{
 		{`DROP TABLE terminal_session_worktrees`, "predates session cleanup"},
-		{`DROP TABLE workbench_cache_folders`, "migration 00233): open the Watchtower app to upgrade it"},
-		{`ALTER TABLE projects DROP COLUMN worktree_cleanup`, "migration 00233): open the Watchtower app to upgrade it"},
+		{`DROP TABLE workbench_cache_folders`, "migration 00235): open the Watchtower app to upgrade it"},
+		{`ALTER TABLE projects DROP COLUMN worktree_cleanup`, "migration 00235): open the Watchtower app to upgrade it"},
 	} {
 		t.Run(tc.drop, func(t *testing.T) {
 			f := newCleanupFixture(t)

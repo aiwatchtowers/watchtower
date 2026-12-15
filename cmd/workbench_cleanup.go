@@ -177,7 +177,7 @@ const cleanupBusyTimeout = 5 * time.Second
 // file or migrating it: read-only for a plan (db.OpenExisting), read-write
 // only for --apply, which saves the result (db.OpenExistingRW). A schema
 // without the 00111 cleanup columns, or without the worktree cleanup
-// settings of 00233 (projects.worktree_cleanup, workbench_cache_folders —
+// settings of 00235 (projects.worktree_cleanup, workbench_cache_folders —
 // the cleanup reads them too, #2987), is refused, so an older database
 // fails clearly, unchanged, instead of on the first query.
 func openCleanupDB(apply bool) (*db.DB, error) {
@@ -206,7 +206,7 @@ func openCleanupDB(apply bool) (*db.DB, error) {
 			ok, err = database.HasTable("workbench_cache_folders")
 		}
 		if err == nil && !ok {
-			err = errors.New("the database predates the worktree cleanup settings (migration 00233): open the Watchtower app to upgrade it")
+			err = errors.New("the database predates the worktree cleanup settings (migration 00235): open the Watchtower app to upgrade it")
 		}
 	}
 	if err != nil {

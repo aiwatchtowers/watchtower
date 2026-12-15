@@ -4,7 +4,7 @@
 
 **Goal:** Give each workbench a "Worktrees" section in Project setup. It has a cleanup mode that only the automatic passes obey, a cache folder list (detected kinds plus folders the owner or an agent adds) that every cleanup path uses, and an "On disk" line.
 
-**Architecture:** Settings are stored in a new `projects.worktree_cleanup` column and a new `workbench_cache_folders` table (migration 00233). One Go table, `cacheKinds`, in `internal/sessioncleanup` drives detection, W10, the build prune and the activity measure. A builder function, `settingsOf(w)`, decides which workbench's settings a worktree follows. The Desktop reads and writes through a new CLI verb, `workbench worktree-cleanup`. Agents edit only added folders, through a new MCP tool, `set_cache_folder`.
+**Architecture:** Settings are stored in a new `projects.worktree_cleanup` column and a new `workbench_cache_folders` table (migration 00235). One Go table, `cacheKinds`, in `internal/sessioncleanup` drives detection, W10, the build prune and the activity measure. A builder function, `settingsOf(w)`, decides which workbench's settings a worktree follows. The Desktop reads and writes through a new CLI verb, `workbench worktree-cleanup`. Agents edit only added folders, through a new MCP tool, `set_cache_folder`.
 
 **Tech Stack:** Go 1.26 (goose migrations, cobra CLI, `internal/tools` MCP registry), SwiftUI Desktop (DesignKit, `WorkbenchCLI`), WatchtowerKit.
 
@@ -86,12 +86,12 @@ A row whose tests span several tasks (P13, F2, F14, P16, P17, P21) is owned by t
 
 ---
 
-### Task 1: Storage — migration 00233 and the db API
+### Task 1: Storage — migration 00235 and the db API
 
 **Depends on:** none
 
 **Files:**
-- Create: `internal/db/migrations/00233_worktree_cleanup.sql` (exact SQL in spec §4.1), `internal/db/worktree_cleanup.go`, `internal/db/worktree_cleanup_test.go`
+- Create: `internal/db/migrations/00235_worktree_cleanup.sql` (exact SQL in spec §4.1), `internal/db/worktree_cleanup.go`, `internal/db/worktree_cleanup_test.go`
 - Modify: `internal/db/schema.sql` (the `projects` column after `ask_guard_mode`'s neighbours, and the new table with comments), `internal/db/db_test.go` (`TestAllTablesExist` gains `workbench_cache_folders`), `internal/db/testdata` snapshot, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (both regenerated)
 
 **Interfaces — Produces:**
@@ -108,14 +108,14 @@ func (db *DB) SetCacheKindOff(ctx context.Context, wbID int64, kind string, off 
 ```
 
 - [ ] **Step 1: Write the failing tests** in `worktree_cleanup_test.go`:
-  - `TestMigration00233_UpDownRoundTrip`: up, then down, then up on a temp db. The column and the table exist after up and are gone after down. A CHECK rejects `mode='sometimes'`.
+  - `TestMigration00235_UpDownRoundTrip`: up, then down, then up on a temp db. The column and the table exist after up and are gone after down. A CHECK rejects `mode='sometimes'`.
   - `TestWorktreeCleanup_DefaultIsRemoveMerged`: a new workbench reads `Mode == CleanupRemoveMerged`, `ModeIsDefault == true`, and no rows. Setting `remove_merged` stores NULL.
   - `TestWorktreeCleanup_FailedWriteLeavesTheOldValue`: on a closed or cancelled ctx the write errors and a re-read shows the old mode and rows.
   - `TestCacheFolders_AddKeepsTheFirstWriter`: an agent adds `.derived-mobile` with label "Phone tabs", then the owner adds the same path. The result is `existed == true`, and the stored row stays agent, "Phone tabs", with the first `CreatedAt`.
   - `TestCacheFolders_ConcurrentAddAndRemoveSerialise`: 20 goroutines add and remove distinct paths. The final set equals the adds minus the removes, and no error is `SQLITE_BUSY`.
   - `TestCacheFolders_AgentRemoveNeverTakesAnOwnersRow`: with an owner row for `.cache`, `RemoveCacheFolder(…, agentOnly=true)` returns false and the row stays.
   - Workbench delete cascades the rows.
-- [ ] **Step 2: Run them to make sure they fail.** Run `go test ./internal/db -run 'Migration00233|WorktreeCleanup|CacheFolders'`. Expected: FAIL (undefined or no such table).
+- [ ] **Step 2: Run them to make sure they fail.** Run `go test ./internal/db -run 'Migration00235|WorktreeCleanup|CacheFolders'`. Expected: FAIL (undefined or no such table).
 - [ ] **Step 3: Implement.** Write the migration (goose's default transaction), mirror `schema.sql`, and add the API above.
 - [ ] **Step 4: Regenerate the goldens.** Run `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`, then `go test ./internal/db`. Expected: PASS, including `TestAllTablesExist`.
 - [ ] **Step 5:** Run `make lint-diff`, then commit with `feat(db): worktree cleanup settings storage (#2987)`.
@@ -356,7 +356,7 @@ Behaviour:
 **Depends on:** Task 3, Task 4, Task 5, Task 6, Task 7
 
 **Files:**
-- Modify: `docs/features/workbench.md` (the bullet from spec §10), `docs/features/README.md` (the summary line), `docs/guide/features/workbench/worktrees-and-cleanup.md`, `docs/inventory/workbench.md` (append the spec §11 amendment text verbatim, dated with the merge day, after the 2026-12-12 amendment, and list the new `TestProj18_*` names), `docs/inventory/README.md` (the Workbench row's PROJ-18 files: `cmd/workbench_worktree_cleanup.go`, `internal/db/worktree_cleanup.go`, `internal/db/migrations/00233_worktree_cleanup.sql`, `internal/sessioncleanup/cachefolders.go`, `internal/tools/workbench_cache_folders.go`)
+- Modify: `docs/features/workbench.md` (the bullet from spec §10), `docs/features/README.md` (the summary line), `docs/guide/features/workbench/worktrees-and-cleanup.md`, `docs/inventory/workbench.md` (append the spec §11 amendment text verbatim, dated with the merge day, after the 2026-12-12 amendment, and list the new `TestProj18_*` names), `docs/inventory/README.md` (the Workbench row's PROJ-18 files: `cmd/workbench_worktree_cleanup.go`, `internal/db/worktree_cleanup.go`, `internal/db/migrations/00235_worktree_cleanup.sql`, `internal/sessioncleanup/cachefolders.go`, `internal/tools/workbench_cache_folders.go`)
 - Create if the 8192-byte cap needs it: `docs/guide/features/workbench/worktree-cleanup-settings.md`, linked from the existing page. The existing page is 10395 bytes with cards.
 
 - [ ] **Step 1:** Write the guide section "Choose how a workbench cleans up" (modes, cache folders, why a folder is refused, the disk line), following `docs/guide/WRITING.md`.
