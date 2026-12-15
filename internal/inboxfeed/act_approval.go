@@ -199,9 +199,13 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 // tool: only a fresh proposal moves it. reasonNoRetryWatchman is the same
 // for a row of the Watchman goal chat, where the owner asks Watchman for it
 // again. ChatAgentAction's askAgainNote says the same words on the card.
+// reasonRetiredTool refuses a Retry of a failed row of a retired tool
+// (tools.RetiredTools, the project console's, #3058): no chat proposes it
+// again, so the card is only dismissed.
 const (
 	reasonNoRetry         = "ask Tune to propose it again."
 	reasonNoRetryWatchman = "ask Watchman to do it again."
+	reasonRetiredTool     = "this tool was removed; dismiss the card."
 )
 
 // noRetryReason names the chat that can do a failed row's change again: the
@@ -244,7 +248,11 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
 	if reg.NeverRetried(row.Tool) && row.Status == "failed" {
-		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(row.Surface)}
+		reason := noRetryReason(row.Surface)
+		if !known { // NeverRetried holds for an unregistered name only when it is retired
+			reason = reasonRetiredTool
+		}
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reason}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves
 	// it — a chat proposal a workbench merge closed): the state changed under

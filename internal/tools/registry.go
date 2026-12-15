@@ -1387,6 +1387,9 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	claimFrom := []string{"approved", "failed"}
 	if r.NeverRetried(row.Tool) {
 		if row.Status == "failed" {
+			if _, registered := r.Get(row.Tool); !registered {
+				return nil, fmt.Errorf("%w: #%d failed and %s was removed; dismiss the card", ErrBadTransition, id, row.Tool)
+			}
 			return nil, fmt.Errorf("%w: #%d failed and %s is never retried; a fresh proposal is", ErrBadTransition, id, row.Tool)
 		}
 		claimFrom = []string{"approved"}

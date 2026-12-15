@@ -57,12 +57,6 @@ func newAsk(t *testing.T, d *db.DB, wb, session int64, title, summary string) in
 		wb, session, title, summary)
 }
 
-func newChat(t *testing.T, d *db.DB, wb int64) int64 {
-	t.Helper()
-	return exec(t, d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
-}
-
 func newMessage(t *testing.T, d *db.DB, conv int64, role, text, turn string, at time.Time) int64 {
 	t.Helper()
 	return exec(t, d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, ?, ?, ?, ?)`,
@@ -99,12 +93,6 @@ func newDecision(t *testing.T, d *db.DB, wb, session int64, decision string, at 
 	t.Helper()
 	return exec(t, d, `INSERT INTO session_decisions (workbench_id, session_id, decided_by, decision, created_at)
 		VALUES (?, ?, 'watchman', ?, ?)`, wb, nullID(session), decision, stamp(at))
-}
-
-func newCoach(t *testing.T, d *db.DB, wb int64, title string, at time.Time) int64 {
-	t.Helper()
-	return exec(t, d, `INSERT INTO coach_proposals (fingerprint, kind, destination, workbench_id, title, why, metric, sources, created_at)
-		VALUES (?, 'add', 'session', ?, ?, 'because', 'corrections', 2, ?)`, "fp-"+title, wb, title, stamp(at))
 }
 
 func arm(t *testing.T, d *db.DB, scope string, ref int64) {

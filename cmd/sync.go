@@ -52,7 +52,6 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -1210,10 +1209,6 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              act,
-		// The registry inbox.act decides with: it has the orchestrator's
-		// write tools (buildToolRegistry). No Now refresher: the Now
-		// paragraph went with the project console (#3058).
-		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry},
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too

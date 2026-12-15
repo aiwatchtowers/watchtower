@@ -141,6 +141,9 @@ func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
 	insert := func(status string) int64 { return insertTool("set_project_goal", status) }
 	require.Contains(t, RetiredTools(), "set_project_goal")
 	failed := insert("failed")
+	_, err := reg.Apply(context.Background(), failed)
+	require.ErrorIs(t, err, ErrBadTransition, "the removed tool never runs")
+	assert.Contains(t, err.Error(), "set_project_goal was removed; dismiss the card")
 	stamped, err := reg.Dismiss(failed)
 	require.NoError(t, err)
 	assert.True(t, stamped)
@@ -153,7 +156,7 @@ func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, stamped, "a second dismiss is a no-op")
 	_, err = reg.Apply(context.Background(), failed)
-	require.Error(t, err, "the removed tool never runs")
+	require.ErrorIs(t, err, ErrBadTransition, "a dismissed row of the removed tool never runs either")
 
 	pending := insert("pending")
 	_, err = reg.Dismiss(pending)

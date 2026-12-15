@@ -36,13 +36,10 @@ const (
 	// the goal with its criteria, the merging setting (#2732).
 	KindWatchmanSession Kind = "watchman_session"
 
-	// KindOrchestratorFeed, KindOrchestratorSetup and KindOrchestratorChat
-	// are a workbench's orchestrator (#2731): the Watchman's log and the
-	// merge cards, the setup card, and the owner's chat with the Now card
-	// (published only under "allowed", while a phone holds the chat grant).
+	// KindOrchestratorFeed and KindOrchestratorSetup are a workbench's
+	// Watchman (#2731): its log with the merge cards, and the setup card.
 	KindOrchestratorFeed  Kind = "orchestrator_feed"
 	KindOrchestratorSetup Kind = "orchestrator_setup"
-	KindOrchestratorChat  Kind = "orchestrator_chat"
 
 	// KindUsage is the tower's plan limits and AI spend (#2819): one
 	// record, usage-tower, published only under "allowed".
@@ -59,7 +56,7 @@ var AllKinds = []Kind{
 	"session_timeline", KindAskAlert, "permission_request", KindSessionChat, KindChatList, KindChatFeed,
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 	KindWatchmanSession,
-	KindOrchestratorFeed, KindOrchestratorSetup, KindOrchestratorChat,
+	KindOrchestratorFeed, KindOrchestratorSetup,
 	KindUsage,
 }
 

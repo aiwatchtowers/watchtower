@@ -101,8 +101,9 @@ func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
 }
 
 // A failed row of a retired tool (tools.RetiredTools, the project console's,
-// #3058) is refused like a NoRetry one, before anything claims it: the row
-// stays failed with its own error.
+// #3058) is refused like a NoRetry one, before anything claims it, and the
+// reason says the tool was removed and the card is dismissed (no chat
+// proposes it again): the row stays failed with its own error.
 func TestRetryAction_RetiredToolFailedIsUnsupported(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'set_project_goal', surface = 'orchestrator', status = 'failed', error = 'the host closed' WHERE id = 1`); err != nil {
@@ -110,7 +111,7 @@ func TestRetryAction_RetiredToolFailedIsUnsupported(t *testing.T) {
 	}
 	_, _, run, err := RetryAction(d, reg, 1, actNow)
 	var r *ActionRefusal
-	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || run {
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || r.Reason != "this tool was removed; dismiss the card." || run {
 		t.Fatalf("a failed retired row was retried: run %v err %v", run, err)
 	}
 	row, err := d.GetAgentAction(1)

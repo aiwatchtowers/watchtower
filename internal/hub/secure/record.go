@@ -138,7 +138,7 @@ var (
 		"workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 		"session_timeline", "permission_request", "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
 		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "watchman_session",
-		"orchestrator_feed", "orchestrator_setup", "orchestrator_chat", "usage", "transport",
+		"orchestrator_feed", "orchestrator_setup", "usage", "transport",
 	}
 	relayKinds = []string{"action", "recording_upload", "chat_attachment", "workbench_upload", "device", "control", "heartbeat"}
 )
