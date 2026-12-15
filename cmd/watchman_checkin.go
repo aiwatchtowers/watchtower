@@ -483,11 +483,10 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 		// A line past the buffer stops the scan: drain the rest, so the
 		// child never blocks writing to a pipe nobody reads.
 		_, _ = io.Copy(io.Discard, out)
-		if err := checkinWaitExit(pid); err != nil {
-			// The child may still run; it is unreaped, so its group id is
-			// still its own: kill the group rather than wait blind.
-			log.Printf("watchman check-in: exit watch for pid %d failed, killing its group: %v", pid, err)
-		}
+		// A failed watch leaves the child possibly running, but unreaped,
+		// so its group id is still its own: the group is killed either
+		// way, never waited on blind.
+		watchErr := checkinWaitExit(pid)
 		// Whatever the child left in its group goes with it, while its
 		// zombie (or the child itself) still holds the group id.
 		signal(syscall.SIGKILL)
@@ -496,6 +495,11 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 		mu.Unlock()
 		waitErr := c.Wait()
 		close(exited)
+		if watchErr != nil {
+			// Logged only after the kill and the reap: a slow log writer
+			// never holds them up.
+			log.Printf("watchman check-in: exit watch for pid %d failed, its group was killed: %v", pid, watchErr)
+		}
 		code := c.ProcessState.ExitCode()
 		if ctx.Err() != nil {
 			return code, reason, ctx.Err()

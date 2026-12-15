@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -559,34 +561,75 @@ func TestExecCheckinSpawner_ChildClosingStdoutKeepsItsExit(t *testing.T) {
 
 // TestExecCheckinSpawner_FailedExitWatchKillsTheGroup: when the exit watch
 // fails, the still unreaped child (here one that closed stdout and would
-// block for ever) is killed with its group before the reap, so the spawner
-// returns; the failure is logged in one line.
+// block for ever) is killed with its whole group before the reap, so the
+// spawner returns and a descendant that left stdout goes too; the failure is
+// logged with the child's pid and the error.
 func TestExecCheckinSpawner_FailedExitWatchKillsTheGroup(t *testing.T) {
 	dir := t.TempDir()
 	gate, gatePath := newCheckinGate(t, dir)
+	alivePath := filepath.Join(dir, "alive")
+	require.NoError(t, syscall.Mkfifo(alivePath, 0o600))
+	// Open before the stub: the descendant's open for writing then never
+	// blocks, and its death is the fifo's EOF.
+	alive, err := os.OpenFile(alivePath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = alive.Close() })
 	stub := filepath.Join(dir, "watchtower")
-	script := "#!/bin/sh\nexec 1>&-\nread x < " + shQuote(gatePath) + "\nexit 5\n"
+	// The descendant holds the fifo, says its pid, and only then closes
+	// stdout, so stdout ends after it is up. Both block on the gate.
+	script := "#!/bin/sh\nsh -c 'echo $$ >&3; exec 1>&-; read x < \"$1\"' sh " + shQuote(gatePath) +
+		" 3>" + shQuote(alivePath) + " &\nexec 1>&-\nread x < " + shQuote(gatePath) + "\nexit 5\n"
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
-	checkinWaitExit = func(int) error { return errors.New("injected watch failure") }
+	var watchedPid atomic.Int64
+	checkinWaitExit = func(pid int) error {
+		watchedPid.Store(int64(pid))
+		return errors.New("injected watch failure")
+	}
 	var logged strings.Builder
 	var logMu sync.Mutex
+	prev := log.Writer()
 	log.SetOutput(writerFunc(func(b []byte) (int, error) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		return logged.Write(b)
 	}))
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prev) })
 	run := startCheckinStub(t, context.Background(), stub, time.Hour, func() { _ = gate.Close() })
+	deadline := checkinTestDeadline(t)
 	select {
 	case <-run.finished:
 		require.NoError(t, run.err)
 		assert.Equal(t, -1, run.code, "the stub ends by the group's SIGKILL")
-		logMu.Lock()
-		defer logMu.Unlock()
-		assert.Equal(t, 1, strings.Count(logged.String(), "\n"))
-		assert.Contains(t, logged.String(), "injected watch failure")
-	case <-checkinTestDeadline(t):
+	case <-deadline:
 		t.Fatal("the spawner hung in its reap")
+	}
+	logMu.Lock()
+	line := logged.String()
+	logMu.Unlock()
+	assert.Contains(t, line, fmt.Sprintf("exit watch for pid %d failed", watchedPid.Load()))
+	assert.Contains(t, line, "injected watch failure")
+
+	// The descendant wrote its pid before stdout ended; the read ends at
+	// EOF only once it is dead (the gate stays open until the cleanup).
+	type readResult struct {
+		b   []byte
+		err error
+	}
+	gone := make(chan readResult, 1)
+	// Blocking reads from here on: the writer is open, so a read waits for
+	// its end instead of failing with EAGAIN (on Darwin a fifo is not
+	// polled). The cleanup's gate close ends a read stuck on a live one.
+	require.NoError(t, syscall.SetNonblock(int(alive.Fd()), false))
+	go func() {
+		b, err := io.ReadAll(alive)
+		gone <- readResult{b, err}
+	}()
+	select {
+	case r := <-gone:
+		require.NoError(t, r.err)
+		assert.NotEmpty(t, strings.TrimSpace(string(r.b)), "the descendant said its pid")
+	case <-deadline:
+		t.Fatal("the descendant outlived the spawner")
 	}
 }
 
