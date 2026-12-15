@@ -32,13 +32,19 @@ type Check struct {
 	// crashed run's swap not yet retired); the Desktop offers the restore
 	// from here.
 	Swapped bool `json:"swapped"`
+	// RestoreOffered: swapped, and the key fails permanently for every
+	// swapped file (RestoreOffered, spec §6.3.1 step 2 without the lock);
+	// the Desktop offers Restore Unencrypted Copy… only then.
+	RestoreOffered bool `json:"restore_offered"`
 }
 
 // CheckDir reports whether Run has work in dir, by reads only: file headers
 // and sizes, the volume's free space, the Keychain's capability, and the
 // failure counter (readFailures: an immutable read-only connection keyed
 // with Store.LoadPending, which promotes nothing; unread, as 0, beside a
-// -wal with frames or a -journal). It takes no lock and creates no file.
+// -wal with frames or a -journal), and in the swapped state the restore's
+// key proof (RestoreOffered: LoadPending and an immutable read-only verify). It
+// takes no lock and creates no file.
 func CheckDir(dir string, opts Options) (Check, error) {
 	c := Check{Files: []string{}}
 	states, err := Inspect(dir)
@@ -98,6 +104,11 @@ func CheckDir(dir string, opts Options) (Check, error) {
 			}
 			c.DBBytes += size
 			c.WALBytes += wal
+		}
+	}
+	if c.Swapped {
+		if c.RestoreOffered, err = RestoreOffered(dir, opts.Store); err != nil {
+			return c, err
 		}
 	}
 	if repair {

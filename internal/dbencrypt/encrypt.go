@@ -115,8 +115,9 @@ var (
 	// statFile reads a name's inode after a failed swap.
 	statFile = os.Stat
 	// resumeRestore finishes a restore of the unencrypted copy that a
-	// "restoring" marker says is under way (spec §6.3.1). The restore
-	// (Task 4b) installs it; until then the run refuses.
+	// "restoring" marker says is under way (spec §6.3.1); restore.go
+	// installs resumeRestoreForRun. ErrKeyWorks from it means the restore
+	// was given up (its marker removed): the run goes on the normal way.
 	resumeRestore = func(context.Context, string, Options) (Result, error) {
 		return Result{}, ErrRestoreUnfinished
 	}
@@ -240,8 +241,21 @@ func (r *run) run() error {
 	}
 	if states[0].Restoring {
 		res, err := resumeRestore(r.ctx, r.dir, r.opts)
-		*r.res = res
-		return err
+		if !errors.Is(err, ErrKeyWorks) {
+			*r.res = res
+			return err
+		}
+		// The key opens the file: the restore was given up and its marker
+		// removed, so the run finishes the encryption the normal way. A
+		// marker still there (its removal failed) keeps the files the
+		// restore's.
+		var ierr error
+		if states, ierr = Inspect(r.dir); ierr != nil {
+			return ierr
+		}
+		if states[0].Restoring {
+			return err
+		}
 	}
 	marker, err := ReadRestore(r.dir)
 	if err != nil {

@@ -201,21 +201,8 @@ var startFreshFiles = []string{
 // startFreshRename renames one file; a seam for the part-way failure test.
 var startFreshRename = os.Rename
 
-// setAsideName is name's set-aside name: <name>.unreadable-<stamp>, except
-// that a database's WAL and shared-memory files keep SQLite's pairing with
-// their main file, <main>.unreadable-<stamp>-wal and -shm, so renaming the
-// set-aside main file back brings its WAL with it.
-func setAsideName(name, stamp string) string {
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if main, ok := strings.CutSuffix(name, suffix); ok && strings.HasSuffix(main, ".db") {
-			return main + ".unreadable-" + stamp + suffix
-		}
-	}
-	return name + ".unreadable-" + stamp
-}
-
 // setAsideWorkspace renames each present startFreshFiles entry in dir to
-// its setAsideName, never over an existing file, and never deletes.
+// its dbkey.SetAsideName, never over an existing file, and never deletes.
 // A failure part-way returns what was set aside so far in its message and
 // leaves watchtower.db in place; a re-run sets aside the rest (the open
 // still fails without the key).
@@ -228,7 +215,7 @@ func setAsideWorkspace(dir, stamp string) ([]string, error) {
 		} else if err != nil {
 			return done, setAsideFailed(done, err)
 		}
-		to := setAsideName(name, stamp)
+		to := dbkey.SetAsideName(name, stamp)
 		if _, err := os.Lstat(filepath.Join(dir, to)); err == nil {
 			return done, setAsideFailed(done, fmt.Errorf("%s already exists", to))
 		} else if !errors.Is(err, fs.ErrNotExist) {
