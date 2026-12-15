@@ -83,15 +83,56 @@ func (d Deps) refuseLegacy(ctx context.Context, row int64) error {
 	return nil
 }
 
-// stopLegacy stops row's live runs in every earlier host (launch != 0: only
-// that launch; stopped reports whether one was). A host that cannot be
-// asked is an error.
-func (d Deps) stopLegacy(ctx context.Context, row int64, launch uint64) (stopped bool, err error) {
+// A launch the hub's port read in an earlier host (#3134) is tagged with
+// that host: bit 62 marks it, bits 56-61 name the host's place in
+// legacySockets, the low 56 bits are the host's own number. Each host numbers
+// a row's launches from 1, so an untagged number is the primary's and a stop
+// of a tagged one reaches that host only. The tagged value still fits a
+// signed 64-bit column (a held phone line stores it).
+const (
+	legacyLaunch    uint64 = 1 << 62
+	legacyHostShift        = 56
+	legacyHostMask  uint64 = 0x3f << legacyHostShift
+	launchMask      uint64 = 1<<legacyHostShift - 1
+)
+
+// tagLegacyLaunch is r's launch tagged with its host.
+func (d Deps) tagLegacyLaunch(r sessionhost.LegacyRun) uint64 {
+	idx := uint64(0)
+	for i, s := range d.legacySockets() {
+		if s == r.Socket {
+			idx = uint64(i)
+		}
+	}
+	return legacyLaunch | idx<<legacyHostShift&legacyHostMask | r.Info.Launch&launchMask
+}
+
+// untagLegacyLaunch is the earlier host and its own launch number a tagged
+// launch names; ok false for a primary launch. A host no longer in
+// legacySockets is "" with ok true: nothing to stop there.
+func (d Deps) untagLegacyLaunch(launch uint64) (socket string, n uint64, ok bool) {
+	if launch&legacyLaunch == 0 {
+		return "", 0, false
+	}
+	idx := int(launch & legacyHostMask >> legacyHostShift)
+	if sockets := d.legacySockets(); idx < len(sockets) {
+		socket = sockets[idx]
+	}
+	return socket, launch & launchMask, true
+}
+
+// stopLegacyIn stops row's live runs in the earlier host at only ("" =
+// every earlier host; launch != 0: only that launch; stopped reports
+// whether one was). A host that cannot be asked is an error.
+func (d Deps) stopLegacyIn(ctx context.Context, only string, row int64, launch uint64) (stopped bool, err error) {
 	// Bounded: an earlier host that answers the hello and then stalls is an
 	// error, never a stop without end (the CLI's context has no deadline).
 	ctx, cancel := context.WithTimeout(ctx, 2*sessionhost.LegacyTimeout()+stopExitWait)
 	defer cancel()
 	for _, socket := range d.legacySockets() {
+		if only != "" && socket != only {
+			continue
+		}
 		c, err := sessionhost.DialLegacy(ctx, socket)
 		if err != nil {
 			return stopped, fmt.Errorf("asking the earlier session host: %w", err)

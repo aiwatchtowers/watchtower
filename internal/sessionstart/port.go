@@ -108,9 +108,9 @@ func (p *Port) Live(ctx context.Context, sessionID int64) (handlers.LiveRun, boo
 		if lok {
 			info, ok = lr.Info, true
 			// Each host numbers a row's launches from 1: an earlier host's
-			// launch is tagged, so StopLaunch never stops a primary run
-			// that happens to carry the same number.
-			info.Launch |= legacyLaunch
+			// launch is tagged with that host, so StopLaunch never stops a
+			// run of another host that carries the same number.
+			info.Launch = p.d.tagLegacyLaunch(lr)
 		}
 	}
 	if !ok {
@@ -343,20 +343,22 @@ func (p *Port) Stop(ctx context.Context, sessionID int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.d.stopLegacy(ctx, sessionID, 0)
+	_, err = p.d.stopLegacyIn(ctx, "", sessionID, 0)
 	return err
 }
-
-// legacyLaunch tags a launch Live read in an earlier session host (#3134):
-// a host never numbers a launch that high.
-const legacyLaunch uint64 = 1 << 63
 
 // StopLaunch is Stop for the one launch the caller observed: a run that is
 // gone or relaunched since is ErrRunChanged, nothing stopped. A launch Live
 // read in an earlier host (tagged legacyLaunch) is stopped there only.
 func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) error {
-	if launch&legacyLaunch != 0 {
-		stopped, err := p.d.stopLegacy(ctx, sessionID, launch&^legacyLaunch)
+	if p.closed.Load() {
+		return errPortClosed
+	}
+	if socket, n, ok := p.d.untagLegacyLaunch(launch); ok {
+		if socket == "" {
+			return ErrRunChanged // that host is no longer asked
+		}
+		stopped, err := p.d.stopLegacyIn(ctx, socket, sessionID, n)
 		if err != nil {
 			return err
 		}
@@ -380,7 +382,7 @@ func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) e
 			return ErrRunChanged // this host's launch is gone
 		}
 		// Nothing live here: the row's runs in an earlier host (#3134).
-		_, lerr := p.d.stopLegacy(ctx, sessionID, 0)
+		_, lerr := p.d.stopLegacyIn(ctx, "", sessionID, 0)
 		return lerr
 	}
 	err = stopLaunchOn(ctx, c, p.d.scope(), sessionID, launch)

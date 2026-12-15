@@ -96,13 +96,20 @@ type LegacyRun struct {
 // legacyTimeout, refuses the handshake (a v1 host) or drops it is an error
 // naming the socket: it may still own a run.
 func DialLegacy(ctx context.Context, socket string) (*Client, error) {
-	if _, err := os.Lstat(socket); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	// Ours on both ends: the path (a symlink another user made, maybe to
+	// our own primary socket, is not our host) and what it leads to (the
+	// socket's binder). A path that does not resolve (missing, a dangling
+	// link, a link loop) leads to no socket: no host.
+	link, err := os.Lstat(socket)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, legacyError(socket, err)
 	}
-	// The owner of what the path leads to (a symlink is followed): the
-	// socket's binder.
-	if fi, err := os.Stat(socket); err == nil && !ownedBy(fi, legacyUID()) {
-		return nil, nil
+	target, err := os.Stat(socket)
+	if err != nil || !ownedBy(link, legacyUID()) || !ownedBy(target, legacyUID()) {
+		return nil, nil //nolint:nilerr // an unresolvable path is no host
 	}
 	ctx, cancel := context.WithTimeout(ctx, legacyTimeout)
 	defer cancel()

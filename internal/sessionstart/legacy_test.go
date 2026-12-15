@@ -250,6 +250,42 @@ func TestStopLaunchOfAnEarlierRunNeverStopsAPrimaryRunWithItsNumber(t *testing.T
 	assert.True(t, ok && !info.Exited, "the new run in this host is untouched")
 }
 
+// Two earlier hosts (/tmp's and TMPDIR's) each number the row's launch 1:
+// a stop of the launch Live read reaches only the host it was read in.
+func TestStopLaunchOfAnEarlierRunStopsItInItsOwnHostOnly(t *testing.T) {
+	w := newWorld(t)
+	first, second := w.legacyHost(), w.legacyHost()
+	id := w.existingSession(w.target("Ship it"))
+	a, b := w.legacyRun(first, id), w.legacyRun(second, id)
+	require.Equal(t, a.Launch, b.Launch, "the same number in each host")
+	p := NewPort(w.legacyDeps(first, second), nil)
+	t.Cleanup(func() { _ = p.Close() })
+	ctx := context.Background()
+	live, ok, err := p.Live(ctx, id)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	require.NoError(t, p.StopLaunch(ctx, id, live.Run))
+	assert.NotEqual(t, w.legacyLiveRow(first, id), w.legacyLiveRow(second, id), "exactly one host's run stopped")
+}
+
+// A closed port stops nothing, in an earlier host either.
+func TestStopLaunchAfterCloseStopsNoEarlierRun(t *testing.T) {
+	w := newWorld(t)
+	legacy := w.legacyHost()
+	id := w.existingSession(w.target("Ship it"))
+	w.legacyRun(legacy, id)
+	p := NewPort(w.legacyDeps(legacy), nil)
+	ctx := context.Background()
+	live, ok, err := p.Live(ctx, id)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, p.Close())
+
+	require.ErrorIs(t, p.StopLaunch(ctx, id, live.Run), errPortClosed)
+	assert.True(t, w.legacyLiveRow(legacy, id))
+}
+
 // A hung earlier host stops nothing: the row's run in this host is still
 // running after the refused Stop (fail closed, both reviews).
 func TestStopWithAHungEarlierHostLeavesThePrimaryRun(t *testing.T) {

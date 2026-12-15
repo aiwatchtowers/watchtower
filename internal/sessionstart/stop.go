@@ -46,7 +46,7 @@ func Stop(ctx context.Context, d Deps, sessionID int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.stopLegacy(ctx, sessionID, 0)
+	_, err = d.stopLegacyIn(ctx, "", sessionID, 0)
 	return err
 }
 

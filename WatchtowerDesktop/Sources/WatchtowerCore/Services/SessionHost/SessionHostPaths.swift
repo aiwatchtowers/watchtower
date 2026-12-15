@@ -76,11 +76,13 @@ package enum SessionHostPaths {
     package static func socketListens(_ path: String, owner: uid_t = getuid()) -> Bool {
         var info = stat()
         if lstat(path, &info) != 0 { return errno != ENOENT }
-        // Another user's socket (anyone may make one in /tmp) is not our
-        // host: never asked, its pids never signalled. `stat` follows a
-        // symlink: the owner is the socket's binder.
+        // Ours on both ends, or not our host (never asked, its pids never
+        // signalled): the path (anyone may make one in /tmp, a link to our
+        // own primary socket included) and what it leads to (the socket's
+        // binder). A path that does not resolve (a dangling link, a link
+        // loop) leads to no socket.
         var target = stat()
-        if stat(path, &target) == 0, target.st_uid != owner { return false }
+        if stat(path, &target) != 0 || info.st_uid != owner || target.st_uid != owner { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }

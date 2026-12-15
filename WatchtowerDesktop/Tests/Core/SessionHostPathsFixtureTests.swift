@@ -165,6 +165,15 @@ final class SessionHostPathsFixtureTests: XCTestCase {
         XCTAssertTrue(SessionHostPaths.socketListens(path), "a listening host")
         XCTAssertFalse(SessionHostPaths.socketListens(path, owner: getuid() + 1),
                        "another user's socket is never our host")
+        let link = dir.appendingPathComponent("link.sock").path
+        XCTAssertEqual(symlink(path, link), 0)
+        XCTAssertTrue(SessionHostPaths.socketListens(link), "our own link is followed")
+        let dangling = dir.appendingPathComponent("dangling.sock").path
+        XCTAssertEqual(symlink(dir.appendingPathComponent("gone.sock").path, dangling), 0)
+        XCTAssertFalse(SessionHostPaths.socketListens(dangling), "a dangling link leads to no socket")
+        let loop = dir.appendingPathComponent("loop.sock").path
+        XCTAssertEqual(symlink(loop, loop), 0)
+        XCTAssertFalse(SessionHostPaths.socketListens(loop), "a link loop leads to no socket")
         Darwin.close(fd)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the stale file stays")
         XCTAssertFalse(SessionHostPaths.socketListens(path), "a stale file: nothing listens")

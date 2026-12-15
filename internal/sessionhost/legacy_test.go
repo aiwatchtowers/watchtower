@@ -281,6 +281,39 @@ func TestLegacyLiveOnAnotherUsersSocketIsNone(t *testing.T) {
 	}
 }
 
+// A legacy path that is a dangling link or a link loop leads to no
+// socket: no host, never "does not answer" (a relaunch is not blocked).
+func TestLegacyLiveOnAnUnresolvableLinkIsNone(t *testing.T) {
+	dir := t.TempDir()
+	dangling := filepath.Join(dir, "dangling.sock")
+	loop := filepath.Join(dir, "loop.sock")
+	if err := os.Symlink(filepath.Join(dir, "gone.sock"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := LegacyLive(ctxT(t), []string{dangling, loop}, "ws-a")
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("legacy live on unresolvable links = %+v, %v; want none", runs, err)
+	}
+}
+
+// Our own link to a live host's socket is followed: its runs are seen.
+func TestLegacyLiveFollowsOurOwnLink(t *testing.T) {
+	path := startServer(t, Options{})
+	launchScoped(t, path, "ws-a", 5, false)
+	t.Cleanup(func() { stopAll(t, path) })
+	link := filepath.Join(t.TempDir(), "l.sock")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := LegacyLive(ctxT(t), []string{link}, "ws-a")
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("legacy live through our link = %+v, %v; want the one run", runs, err)
+	}
+}
+
 // Two spellings of one folder (/tmp and /private/tmp on darwin) are one
 // host: the primary is never asked again as an earlier host.
 func TestLegacySocketsResolveFolderSymlinks(t *testing.T) {
