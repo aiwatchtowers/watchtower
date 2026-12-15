@@ -352,7 +352,9 @@ public final class ChatComposerModel {
             unanswered = nil
             notice = importRefusal
             draft = Self.remainder(of: draft, after: sentDraft)
-            quotes = []
+            // Only the quotes that went with it: one added while the send was on its way stays (as the text typed
+            // after it does, and as the phone's kept draft settles by quote id).
+            quotes.removeAll { quote in sentQuotes.contains { $0.id == quote.id } }
             attachments = []
             picker.reset()
             editing = nil

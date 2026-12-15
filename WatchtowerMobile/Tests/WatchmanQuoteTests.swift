@@ -141,10 +141,56 @@ final class WatchmanQuoteTests: XCTestCase {
         XCTAssertEqual(made.composer.quotes, [restored])
         XCTAssertEqual(made.composer.draft, "explain")
 
+        // The owner removes the quote; the kept draft still holds it (the sheet's onChange has not kept the field
+        // yet) when another change of the kept draft arrives: the field does not take the quote back.
         made.composer.quotes = []
-        made.keepDraft()
+        XCTAssertEqual(center.drafts.draft(Self.chat).quotes, [restored], "the kept draft still has it")
         center.drafts.setNotice("later", conversation: Self.chat)
         XCTAssertTrue(made.composer.quotes.isEmpty, "a removed quote stays removed")
+    }
+
+    /// A quote added while a turn waits for its echo is not in that turn, and stays once the turn is applied; the
+    /// sent quote leaves both the field and the kept draft.
+    func testQuoteAddedDuringASendSurvivesTheEcho() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        try quote(made)("the plan has two phases")
+        made.composer.draft = "explain"
+        made.keepDraft()
+        let send = try await sending(made)
+        try quote(made)("the budget is fixed")
+        made.keepDraft()
+        let text = try XCTUnwrap(recorder.params(TuneTurnParams.self).first?.text)
+        XCTAssertFalse(text.contains("the budget is fixed"), "the new quote is not in the turn on its way")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["owner_message_id": .integer(40)]))
+        let sent = try await finished(send)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(made.composer.quotes.map(\.quote), ["the budget is fixed"], "only the sent quote left the field")
+        XCTAssertEqual(made.composer.draft, "")
+        made.keepDraft()
+        XCTAssertEqual(center.drafts.draft(Self.chat).quotes.map(\.quote), ["the budget is fixed"], "and the kept draft")
+    }
+
+    /// Text typed while the chat opens joins a kept draft that has quotes: the kept text and quotes go first, a quote
+    /// the field already holds is not doubled.
+    func testTypedFieldTakesTheKeptQuotesWhenTheChatOpens() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = center.watchmanChat(sessionID: 412, targetID: 318, deviceID: Self.phone)
+        made.setVisible(true)
+        made.follow(ChatFixture.inputs(heartbeat: nil, grant: ChatFixture.grant(chat: true, device: Self.phone), mac: .online))
+        addTeardownBlock { @MainActor in made.setVisible(false) }
+        let started = { self.recorder.sent.firstIndex { $0.kind == .watchmanChatStart } }
+        try await pollBounded({ started() != nil }, "watchman_chat_start sent")
+        let kept = ChatQuoteDraft(quote: "the plan has two phases", comment: "why two?")
+        let own = ChatQuoteDraft(quote: "the budget is fixed", comment: "")
+        center.drafts.restore(ChatDraft(text: "from before", quotes: [kept, own]), conversation: Self.chat)
+        made.composer.draft = "typed now"
+        made.composer.quotes = [own]
+        center.receiveApplied(applied(try XCTUnwrap(started()) + 1, .watchmanChatStart, ["conversation_id": .integer(Self.chat)]))
+        try await pollBounded({ made.conversation.conversationID == Self.chat }, "on chat 9")
+        XCTAssertEqual(made.composer.draft, "from before\n\ntyped now")
+        XCTAssertEqual(made.composer.quotes, [kept, own], "kept quotes first, the one already there not doubled")
+        XCTAssertEqual(center.drafts.draft(Self.chat).quotes, [kept, own], "and kept with the chat")
     }
 
     func testInboxTuneOffersNoQuote() {
