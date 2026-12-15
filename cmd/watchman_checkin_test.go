@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -472,7 +472,7 @@ func TestExecCheckinSpawner_ReadsReasonAndExit(t *testing.T) {
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "watchtower")
 	out := filepath.Join(dir, "seen")
-	script := "#!/bin/sh\n{ echo \"$@\"; echo \"$WATCHTOWER_AI_ORIGIN\"; cat; } > " + out + "\n" +
+	script := "#!/bin/sh\n{ echo \"$@\"; echo \"$WATCHTOWER_AI_ORIGIN\"; cat; } > " + shQuote(out) + "\n" +
 		"echo '{\"type\":\"started\"}'\necho '{\"type\":\"error\",\"reason\":\"conversation_busy\"}'\nexit 3\n"
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
 	spawn := execCheckinSpawner(stub, "acme", "/cfg.yaml", "/w.db", time.Hour)
@@ -496,7 +496,7 @@ func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
 	stub := filepath.Join(dir, "watchtower")
 	// The subshell inherits stdout, ignores SIGTERM (and so does its
 	// sleep), and says it is up on the fifo.
-	script := "#!/bin/sh\n( trap '' TERM; echo up > " + fifo + "; while :; do sleep 1; done ) &\nwait\n"
+	script := "#!/bin/sh\n( trap '' TERM; echo up > " + shQuote(fifo) + "; while :; do sleep 1; done ) &\nwait\n"
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -535,25 +535,19 @@ func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
 
 // TestExecCheckinSpawner_ChildClosingStdoutKeepsItsExit: a child that
 // closes stdout and runs on is not killed when its stdout ends; its own exit
-// code comes back.
+// code comes back. The stub stays blocked until the spawner is inside its
+// non-reaping exit wait, so a kill sent any earlier would show as -1.
 func TestExecCheckinSpawner_ChildClosingStdoutKeepsItsExit(t *testing.T) {
 	dir := t.TempDir()
-	fifo := filepath.Join(dir, "go")
-	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	gate, gatePath := newCheckinGate(t, dir)
 	stub := filepath.Join(dir, "watchtower")
-	script := "#!/bin/sh\nexec 1>&-\nread x < " + fifo + "\nexit 5\n"
+	script := "#!/bin/sh\nexec 1>&-\nread x < " + shQuote(gatePath) + "\nexit 5\n"
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
-	// Released only once the spawner saw stdout end: the child is still
-	// running then. The open waits for the child's own open of the fifo.
-	checkinStdoutEnded = func(int) {
-		w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err != nil {
-			return
-		}
-		_, _ = w.WriteString("go\n")
-		_ = w.Close()
+	checkinWaitExit = func(pid int) error {
+		_, _ = gate.WriteString("go\n")
+		return waitChildExit(pid)
 	}
-	run := startCheckinStub(t, context.Background(), stub, time.Hour)
+	run := startCheckinStub(t, context.Background(), stub, time.Hour, func() { _ = gate.Close() })
 	select {
 	case <-run.finished:
 		require.NoError(t, run.err)
@@ -561,6 +555,62 @@ func TestExecCheckinSpawner_ChildClosingStdoutKeepsItsExit(t *testing.T) {
 	case <-checkinTestDeadline(t):
 		t.Fatal("the spawner did not return")
 	}
+}
+
+// TestExecCheckinSpawner_FailedExitWatchKillsTheGroup: when the exit watch
+// fails, the still unreaped child (here one that closed stdout and would
+// block for ever) is killed with its group before the reap, so the spawner
+// returns; the failure is logged in one line.
+func TestExecCheckinSpawner_FailedExitWatchKillsTheGroup(t *testing.T) {
+	dir := t.TempDir()
+	gate, gatePath := newCheckinGate(t, dir)
+	stub := filepath.Join(dir, "watchtower")
+	script := "#!/bin/sh\nexec 1>&-\nread x < " + shQuote(gatePath) + "\nexit 5\n"
+	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
+	checkinWaitExit = func(int) error { return errors.New("injected watch failure") }
+	var logged strings.Builder
+	var logMu sync.Mutex
+	log.SetOutput(writerFunc(func(b []byte) (int, error) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return logged.Write(b)
+	}))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	run := startCheckinStub(t, context.Background(), stub, time.Hour, func() { _ = gate.Close() })
+	select {
+	case <-run.finished:
+		require.NoError(t, run.err)
+		assert.Equal(t, -1, run.code, "the stub ends by the group's SIGKILL")
+		logMu.Lock()
+		defer logMu.Unlock()
+		assert.Equal(t, 1, strings.Count(logged.String(), "\n"))
+		assert.Contains(t, logged.String(), "injected watch failure")
+	case <-checkinTestDeadline(t):
+		t.Fatal("the spawner hung in its reap")
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// newCheckinGate makes a fifo the test holds open read-write. A stub's
+// `read x < gate` then opens it at once (a writer exists) and waits for a
+// line; writing one releases it, and closing the gate ends the read at EOF.
+// No side ever blocks in an open.
+func newCheckinGate(t *testing.T, dir string) (*os.File, string) {
+	t.Helper()
+	path := filepath.Join(dir, "gate")
+	require.NoError(t, syscall.Mkfifo(path, 0o600))
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	return f, path
+}
+
+// shQuote quotes s as one sh word (the temp dir may hold spaces).
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // checkinStubRun is one execCheckinSpawner run of a test stub; its fields
@@ -571,21 +621,28 @@ type checkinStubRun struct {
 	finished chan struct{}
 }
 
-// startCheckinStub runs the spawner on stub in a goroutine. The stub's group
-// is recorded as the spawner starts it (checkinChildStarted), and the
-// cleanup kills that group and waits for the spawner to reap the stub, even
-// when the test ended before the stub got anywhere.
-func startCheckinStub(t *testing.T, ctx context.Context, stub string, grace time.Duration) *checkinStubRun {
+// startCheckinStub runs the spawner on stub in a goroutine. Its cleanup
+// waits for the stub to have started or for the spawner to have returned
+// without it, then kills the stub's group through the spawner's own guarded
+// signal (a no-op once the stub is reaped, so a recycled group id is never
+// hit), runs release (unblocking whatever the stub waits on), and waits for
+// the spawner to return before the seams are reset.
+func startCheckinStub(t *testing.T, ctx context.Context, stub string, grace time.Duration, release ...func()) *checkinStubRun {
 	t.Helper()
-	var pgid atomic.Int64
-	checkinChildStarted = func(pid int) { pgid.Store(int64(pid)) }
+	started := make(chan func(syscall.Signal), 1)
+	checkinChildStarted = func(signal func(syscall.Signal)) { started <- signal }
 	run := &checkinStubRun{finished: make(chan struct{})}
 	t.Cleanup(func() {
-		if g := pgid.Load(); g > 1 {
-			_ = syscall.Kill(-int(g), syscall.SIGKILL)
+		select {
+		case signal := <-started:
+			signal(syscall.SIGKILL)
+		case <-run.finished:
+		}
+		for _, r := range release {
+			r()
 		}
 		<-run.finished
-		checkinChildStarted, checkinStdoutEnded = nil, nil
+		checkinChildStarted, checkinWaitExit = nil, waitChildExit
 	})
 	go func() {
 		defer close(run.finished)

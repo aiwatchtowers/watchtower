@@ -395,11 +395,14 @@ func joinCheckinText(rest, line string) string {
 // before its process group is killed.
 const checkinKillGrace = 10 * time.Second
 
-// Test seams of execCheckinSpawner, nil outside tests: checkinChildStarted
-// gets the child's pid (its group id) right after the start;
-// checkinStdoutEnded runs once the child's stdout ended, before the
-// spawner waits for the child's exit.
-var checkinChildStarted, checkinStdoutEnded func(pid int)
+// Test seams of execCheckinSpawner. checkinChildStarted (nil outside tests)
+// gets, right after the start, the spawner's own group signal, which is a
+// no-op once the child is reaped. checkinWaitExit is the non-reaping exit
+// watch.
+var (
+	checkinChildStarted func(signal func(syscall.Signal))
+	checkinWaitExit     = waitChildExit
+)
 
 // execCheckinSpawner runs `exe <argv…> --workspace … --config … --db-path …`
 // as the hub's Tune children run: its own process group, the owner's
@@ -414,8 +417,9 @@ var checkinChildStarted, checkinStdoutEnded func(pid int)
 // and only then reaps it: a child that closed stdout early keeps running and
 // keeps its exit code, and every signal goes out under mu while the child is
 // unreaped, so its pid still names this group and never a later one that
-// reused it. With no exit watch the leftovers are not signalled: the child
-// is reaped blind. A ctx already ended starts nothing.
+// reused it. A failed exit watch is logged and the group, child included,
+// is killed before the reap, so the reap never waits on a live child no
+// signal can reach. A ctx already ended starts nothing.
 func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Duration) checkinSpawner {
 	return func(ctx context.Context, argv []string, originEnv []string) (int, string, error) {
 		args := slices.Clone(argv)
@@ -438,9 +442,6 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 			return -1, "", err
 		}
 		pid := c.Process.Pid
-		if checkinChildStarted != nil {
-			checkinChildStarted(pid)
-		}
 		var mu sync.Mutex
 		reaped := false
 		signal := func(sig syscall.Signal) {
@@ -449,6 +450,9 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 			if !reaped && pid > 1 {
 				_ = syscall.Kill(-pid, sig)
 			}
+		}
+		if checkinChildStarted != nil {
+			checkinChildStarted(signal)
 		}
 		exited := make(chan struct{})
 		go func() {
@@ -479,14 +483,14 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 		// A line past the buffer stops the scan: drain the rest, so the
 		// child never blocks writing to a pipe nobody reads.
 		_, _ = io.Copy(io.Discard, out)
-		if checkinStdoutEnded != nil {
-			checkinStdoutEnded(pid)
+		if err := checkinWaitExit(pid); err != nil {
+			// The child may still run; it is unreaped, so its group id is
+			// still its own: kill the group rather than wait blind.
+			log.Printf("watchman check-in: exit watch for pid %d failed, killing its group: %v", pid, err)
 		}
-		if waitChildExit(pid) == nil {
-			// Whatever the child left in its group goes with it, while
-			// its zombie still holds the group id.
-			signal(syscall.SIGKILL)
-		}
+		// Whatever the child left in its group goes with it, while its
+		// zombie (or the child itself) still holds the group id.
+		signal(syscall.SIGKILL)
 		mu.Lock()
 		reaped = true
 		mu.Unlock()
