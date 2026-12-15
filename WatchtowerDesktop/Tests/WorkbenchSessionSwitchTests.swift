@@ -156,6 +156,23 @@ final class WorkbenchSessionSwitchTests: XCTestCase {
         XCTAssertEqual(vm.takeProjectSetupSection(projectID: projectID), .watchman)
     }
 
+    /// A session notice, then a gone ask's notice in the same workbench, both
+    /// before either task runs: the later notice (its Board fallback) wins,
+    /// although the session notice reads after it took its ticket.
+    func testALaterAskFallbackWinsOverAnEarlierSessionNotice() async throws {
+        let a = try await insertSession("a")
+        let b = try await insertSession("b")
+        let vm = try await page(running: [a, b])
+        XCTAssertEqual(onScreen(vm), .session(b.id))
+
+        let session = try XCTUnwrap(vm.reveal(WorkbenchRoute(projectID: projectID, pane: .terminal, subjectID: a.id)))
+        let notice = try XCTUnwrap(vm.reveal(WorkbenchRoute(projectID: projectID, pane: .board, askID: 999_999)))
+        _ = await (session.value, notice.value)
+
+        XCTAssertEqual(onScreen(vm), .board, "the later notice came last")
+        XCTAssertFalse(vm.layout(projectID: projectID).showsSession(a.id))
+    }
+
     /// Nothing after it: the gone ask's notice still lands on its Board.
     func testAGoneAskFallsBackToTheBoard() async throws {
         let a = try await insertSession("a")

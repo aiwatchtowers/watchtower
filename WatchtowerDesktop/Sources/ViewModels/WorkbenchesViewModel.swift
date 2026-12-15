@@ -1106,23 +1106,26 @@ final class WorkbenchesViewModel {
     /// (`showAsk`): its session on screen and the drawer on it; an ask gone
     /// meanwhile falls back to the notice's pane and session — unless a
     /// later click in that workbench (a Project link, another row) took over
-    /// while the ask was read. Returns the ask's task, for tests.
+    /// while the ask was read. Every route takes its switch ticket here, on
+    /// arrival, so of two notices the later one wins whichever finishes its
+    /// reads first. Returns the route's task when it has one, for tests.
     @discardableResult
     func reveal(_ route: WorkbenchRoute) -> Task<Void, Never>? {
         selectedWorkbenchID = route.projectID
+        let ticket = beginSwitch(projectID: route.projectID)
         if let askID = route.askID {
-            let ticket = beginSwitch(projectID: route.projectID)
             return Task {
                 guard await !showAsk(askID, projectID: route.projectID, ticket: ticket),
                       isLatestSwitch(ticket, projectID: route.projectID) else { return }
-                showPane(of: route)
+                await showPane(of: route, ticket: ticket)?.value
             }
         }
-        showPane(of: route)
-        return nil
+        return showPane(of: route, ticket: ticket)
     }
 
-    private func showPane(of route: WorkbenchRoute) {
+    /// The board, Watchman and Changes branches switch at once (each takes
+    /// its own, later ticket); a terminal one reads first and uses `ticket`.
+    private func showPane(of route: WorkbenchRoute, ticket: Int) -> Task<Void, Never>? {
         switch route.pane {
         case .board:
             // The Board itself on screen, as the header's Board tab: no sheet over it.
@@ -1136,15 +1139,15 @@ final class WorkbenchesViewModel {
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
-            Task { await revealTerminal(projectID: projectID, sessionID: sessionID) }
+            return Task { await revealTerminal(projectID: projectID, sessionID: sessionID, ticket: ticket) }
         case .review:
             let projectID = route.projectID
             guard let sessionID = route.subjectID else {
-                Task { await revealTerminal(projectID: projectID) }
-                return
+                return Task { await revealTerminal(projectID: projectID, ticket: ticket) }
             }
             showChanges(sessionID: sessionID, projectID: projectID)
         }
+        return nil
     }
 
     /// An answer's line was typed or copied into `sessionID` (spec 2026-10-03
