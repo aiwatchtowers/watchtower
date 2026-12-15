@@ -255,6 +255,24 @@ struct ConfigServiceStaleReserveTests {
         #expect(models(ai, "codex") == nil)
     }
 
+    @Test("With an empty ai.provider, a round trip after a tier edit restores the raw provider and keeps the edit")
+    func emptyProviderRoundTripAfterATierEditKeepsTheRawProvider() throws {
+        let path = makeTempConfig("ai: {provider: '', providers: {claude: {models: {strong: opus}}}}\n")
+        let svc = ConfigService(configPath: path)
+        svc.aiModelStrong = "sonnet"
+
+        svc.selectPreferredProvider("codex")
+        svc.selectPreferredProvider("claude")
+
+        #expect(svc.aiProvider?.isEmpty == true, "the loaded raw value, not claude")
+        #expect(svc.aiModelStrong == "sonnet", "the tier edit survives the round trip")
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect((ai?["provider"] as? String)?.isEmpty == true, "ai.provider is not rewritten to claude")
+        #expect(models(ai, "claude")?["strong"] as? String == "sonnet")
+    }
+
     @Test("An explicit ai.provider round trip restores the loaded raw model fields: no edit waits")
     func explicitProviderRoundTripIsNoEdit() throws {
         let path = makeTempConfig("ai: {provider: claude, model: opus, models: {strong: sonnet}}\n")

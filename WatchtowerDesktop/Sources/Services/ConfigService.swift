@@ -443,7 +443,9 @@ final class ConfigService {
             (aiModel, aiModelLight, aiModelStrong) = loadedModels
             return
         }
-        aiProvider = provider
+        // Back to the provider loaded with its tiers edited: still its raw
+        // `ai.provider`, so an absent or empty one is not written over.
+        aiProvider = provider == Self.providerID(loadedAIProvider) ? loadedAIProvider : provider
         let models = providerBuckets[provider]?["models"] as? [String: Any] ?? [:]
         aiModelLight = models["light"] as? String
         aiModelStrong = models["strong"] as? String
