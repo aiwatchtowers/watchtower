@@ -1325,6 +1325,51 @@ struct ConfigServiceTests {
         }
     }
 
+    /// `workbench.default_agent` matches in any case on both parts, as viper
+    /// reads it: `Workbench: {Default_Agent: codex}` is Codex, a binary
+    /// placeholder there stays an unknown id, an edit is written into the
+    /// file's own spelling, and the key twice in different cases is
+    /// ambiguous: an unknown id, an edit of it refuses the save, an
+    /// unrelated save keeps both keys (#2850).
+    @Test("Default agent keys match in any case; an ambiguous one is unknown and refuses an edit")
+    func testDefaultAgentKeysFoldCase() throws {
+        let path = makeTempConfig("Workbench:\n  Default_Agent: codex\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.workbenchDefaultAgent == .codex)
+        #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == .codex)
+        svc.workbenchDefaultAgent = .claude
+        try svc.save()
+        let saved = try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])
+        #expect((saved["Workbench"] as? [String: Any])?["Default_Agent"] as? String == "claude", "\(saved)")
+        #expect(saved["workbench"] == nil)
+
+        let binary = makeTempConfig("Workbench:\n  Default_Agent: !!binary /w==\n")
+        let unknown = ConfigService(configPath: binary)
+        #expect(!unknown.workbenchDefaultAgent.isKnown)
+        unknown.syncWorkers = 3
+        try unknown.save()
+        let kept = try #require(try Yams.load(yaml: String(contentsOfFile: binary, encoding: .utf8)) as? [String: Any])
+        #expect((kept["Workbench"] as? [String: Any])?["Default_Agent"] as? String == "binary /w==")
+
+        let original = "workbench:\n  default_agent: codex\n  Default_Agent: claude\n"
+        let twice = makeTempConfig(original)
+        let ambiguous = ConfigService(configPath: twice)
+        #expect(!ambiguous.workbenchDefaultAgent.isKnown)
+        #expect(ambiguous.workbenchDefaultAgent != .primary)
+        ambiguous.workbenchDefaultAgent = .codex
+        #expect(throws: ConfigUnreadableError.self) { try ambiguous.save() }
+        #expect(try String(contentsOfFile: twice, encoding: .utf8) == original)
+
+        let unrelated = ConfigService(configPath: twice)
+        unrelated.syncWorkers = 3
+        try unrelated.save()
+        let both = try #require(try Yams.load(yaml: String(contentsOfFile: twice, encoding: .utf8)) as? [String: Any])
+        let workbench = try #require(both["workbench"] as? [String: Any])
+        #expect(workbench["default_agent"] as? String == "codex" && workbench["Default_Agent"] as? String == "claude",
+                "an unrelated save keeps both keys as they were")
+        #expect(!unrelated.workbenchDefaultAgent.isKnown)
+    }
+
     /// Every ConfigService writer keeps a `!!binary` default agent resolving
     /// as before: the built-in parameters' Save writes its UTF-8 text too,
     /// not the base64 text Yams's tag-less dump would leave (#2850).

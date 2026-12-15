@@ -335,7 +335,7 @@ final class ConfigService {
     /// reads keys; nil when none does. More than one match (`AI` and `Ai`, or
     /// `ai` and `AI`) is ambiguous and throws: Go and the Desktop could pick
     /// different ones, so both fail closed. Twin of Go's `aiconsent.lookupFold`.
-    static func foldKey(_ m: [String: Any], _ key: String) throws -> String? {
+    nonisolated static func foldKey(_ m: [String: Any], _ key: String) throws -> String? {
         let matches = m.keys.filter { $0.caseInsensitiveCompare(key) == .orderedSame }
         guard matches.count <= 1 else {
             throw ConfigUnreadableError(reason: "\(key) appears more than once (keys differing only in case)")
@@ -780,10 +780,24 @@ final class ConfigService {
     /// no session row has stays that unknown kind, refused where it would
     /// start (spec P1, Go's `harness.ErrUnknown`), never read as another
     /// agent. A value that is no plain string reads through `goString`.
+    /// Both keys match in any case, as viper reads them; one present twice
+    /// in different cases is ambiguous (Go could read either), an unknown
+    /// id, never the primary agent.
     nonisolated private static func agent(fromYAML yaml: [String: Any]) -> AgentKind {
-        guard let workbench = yaml["workbench"] as? [String: Any],
-              let raw = workbench["default_agent"].flatMap(goString), !raw.isEmpty else { return .primary }
+        let raw: String?
+        do { raw = try defaultAgentValue(in: yaml).flatMap(goString) } catch {
+            return AgentKind(registryID: "workbench.default_agent appears more than once")
+        }
+        guard let raw, !raw.isEmpty else { return .primary }
         return AgentKind(registryID: raw)
+    }
+
+    /// `workbench.default_agent` as Yams read it, keys matched in any case
+    /// (`foldKey`); nil when absent. Throws when a key is ambiguous.
+    nonisolated private static func defaultAgentValue(in yaml: [String: Any]) throws -> Any? {
+        guard let section = try foldKey(yaml, "workbench"), let workbench = yaml[section] as? [String: Any],
+              let key = try foldKey(workbench, "default_agent") else { return nil }
+        return workbench[key]
     }
 
     /// A non-string scalar as text, approximating viper's weakly typed
@@ -822,13 +836,16 @@ final class ConfigService {
     /// key's; a `!!binary` value is the text `GoYAMLText.load` read from it.
     /// Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
-    /// Other `workbench` keys are kept.
-    private func applyWorkbenchSection(to yaml: inout [String: Any]) {
+    /// Other `workbench` keys are kept; both keys are matched in any case
+    /// (`foldKey`) and keep the case the file spells them in.
+    private func applyWorkbenchSection(to yaml: inout [String: Any]) throws {
         guard defaultAgentEdited else { return }
-        var workbench = (yaml["workbench"] as? [String: Any]) ?? [:]
-        if workbenchDefaultAgent == .primary, workbench["default_agent"] == nil { return }
-        workbench["default_agent"] = workbenchDefaultAgent.rawValue
-        yaml["workbench"] = workbench
+        let section = try Self.foldKey(yaml, "workbench") ?? "workbench"
+        var workbench = (yaml[section] as? [String: Any]) ?? [:]
+        let key = try Self.foldKey(workbench, "default_agent")
+        if workbenchDefaultAgent == .primary, key == nil { return }
+        workbench[key ?? "default_agent"] = workbenchDefaultAgent.rawValue
+        yaml[section] = workbench
     }
 
     /// A built-in card's When field was refused: an unknown key or a value
@@ -1038,7 +1055,7 @@ final class ConfigService {
             )
         }
 
-        applyWorkbenchSection(to: &yaml)
+        try applyWorkbenchSection(to: &yaml)
 
         // Privacy section: absent stays absent until the owner sets it.
         let purgeChanged = purgeRevokedData != nil && purgeRevokedData != diskPurgeRevokedData

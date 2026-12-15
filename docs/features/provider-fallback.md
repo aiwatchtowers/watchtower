@@ -110,10 +110,12 @@ naming the key; nothing is written. The exception is `workbench.default_agent`
 no row has, refused as Go refuses the raw bytes. A key the edit itself
 replaces is exempt, and an alias copy is judged by its own key. Settings reads
 through the same rule: such a path is an error on the agent path field, even
-on a legacy key behind a set `agents.<id>.path`, as is a path key present
-twice in different cases (Go could read either). A save that edits such a key
-refuses, in Settings and onboarding alike; an unrelated save leaves both keys
-as they are.
+on a legacy key behind a set `agents.<id>.path`, as is a path key or
+`workbench.default_agent` present twice in different cases (Go could read
+either; the default agent reads as an unknown id). A save that edits such a
+key refuses, in Settings and onboarding alike; an unrelated save leaves both
+keys as they are. `workbench.default_agent` matches in any case on both parts,
+as viper reads it.
 
 A Settings save re-reads the file under the config write lock. These fields
 are edit-gated, written only when edited since the load: `ai.provider`,
