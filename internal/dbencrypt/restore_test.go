@@ -56,6 +56,25 @@ var restoreHelpers = map[string]func(path string) int{
 		os.Exit(0)
 		return 0
 	},
+	// keyed-writer opens the encrypted file with the key in helperKeyEnv
+	// and writes a row, printing "wrote" or "refused" (the error on
+	// stderr).
+	"keyed-writer": func(path string) int {
+		key, err := hex.DecodeString(os.Getenv(helperKeyEnv))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		d := openPrivate(path, "mode=rw", key)
+		defer d.Close()
+		if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('late', 'frame')`); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			fmt.Println("refused")
+			return 0
+		}
+		fmt.Println("wrote")
+		return 0
+	},
 	// shm-probe tries the restore's lock on path (a -shm file) and prints
 	// held or free.
 	"shm-probe": func(path string) int {
@@ -198,9 +217,10 @@ func (w *ws) assertWatchtowerRestored(encHash string) {
 	for _, p := range withCompanions(name + SuffixEncrypting) {
 		assertNotExist(w.t, w.path(p))
 	}
-	for _, c := range []string{"-wal", "-shm"} {
-		assertNotExist(w.t, w.path(name+c))
-	}
+	// No -wal beside the plaintext; a -shm may stay (the lock's, or the
+	// encrypted file's: the next connection reinitialises it).
+	assertNotExist(w.t, w.path(name+"-wal"))
+	assertNotExist(w.t, w.path(dbkey.SetAsideName(name+"-shm", restoreStamp)))
 	for _, k := range []string{dbkey.SidecarFile, dbkey.PendingFile} {
 		assertNotExist(w.t, w.path(k))
 	}
@@ -257,31 +277,36 @@ func TestRestore_SwappedWatchtowerDB(t *testing.T) {
 	w.assertRowsIntact()
 }
 
-// TestRestore_WALSetAsideWithTheEncryptedFile: the encrypted file's -wal and
-// -shm leave the name before the swap back, so they never pair with the
-// plaintext, and end up as the set-aside file's own.
+// TestRestore_WALSetAsideWithTheEncryptedFile: the encrypted file's -wal
+// leaves the name before the swap back, so it never pairs with the
+// plaintext, and ends up as the set-aside file's own; the -shm stays where
+// it is.
 func TestRestore_WALSetAsideWithTheEncryptedFile(t *testing.T) {
 	w := lostKeyWorkspace(t)
 	writeFile(t, w.path(Files[0]+"-wal"), "encrypted wal")
 	writeFile(t, w.path(Files[0]+"-shm"), "encrypted shm")
 	setHook(t, func(at stage, name string) error {
 		if at == stageRestoreSwapped {
-			for _, c := range []string{"-wal", "-shm"} {
-				assertNotExist(t, w.path(name+c))
-			}
+			assertNotExist(t, w.path(name+"-wal"))
 		}
 		return nil
 	})
-	if _, err := w.restore(); err != nil {
+	res, err := w.restore()
+	if err != nil {
 		t.Fatalf("RestorePlaintext: %v", err)
 	}
-	for c, want := range map[string]string{"-wal": "encrypted wal", "-shm": "encrypted shm"} {
-		got, err := os.ReadFile(w.path(dbkey.SetAsideName(Files[0]+c, restoreStamp)))
-		if err != nil || string(got) != want {
-			t.Errorf("%s set aside as %q, %v", c, got, err)
-		}
-		assertNotExist(t, w.path(Files[0]+c))
+	aside := dbkey.SetAsideName(Files[0]+"-wal", restoreStamp)
+	if got, err := os.ReadFile(w.path(aside)); err != nil || string(got) != "encrypted wal" {
+		t.Errorf("-wal set aside as %q, %v", got, err)
 	}
+	if !slices.Contains(res.SetAside, aside) {
+		t.Errorf("set_aside %v lacks %s", res.SetAside, aside)
+	}
+	assertNotExist(t, w.path(Files[0]+"-wal"))
+	if got, err := os.ReadFile(w.path(Files[0] + "-shm")); err != nil || string(got) != "encrypted shm" {
+		t.Errorf("-shm: %q, %v; want it left in place", got, err)
+	}
+	assertNotExist(t, w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp)))
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -465,20 +490,99 @@ func TestRestore_CachedKeyHolderRefused(t *testing.T) {
 		t.Fatalf("no -wal beside the set-aside file (%d, %v)", n, err)
 	}
 	// The frames pair with the set-aside file: the key reads the row.
-	d := openPrivate(aside, "mode=ro", key)
-	defer d.Close()
+	d := openPrivate(aside, "mode=rw", key)
 	var v string
 	if err := d.QueryRow(`SELECT value FROM db_maintenance WHERE key = 'held'`).Scan(&v); err != nil || v != "frame" {
 		t.Errorf("the held frame: %q, %v", v, err)
 	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The holder's -shm stayed beside the plaintext, stale: the next
+	// connection reinitialises it, and the plaintext reads and writes in
+	// WAL as it should.
+	if n, err := fileSize(w.path(Files[0] + "-shm")); err != nil || n == 0 {
+		t.Fatalf("no stale -shm beside the plaintext (%d, %v)", n, err)
+	}
+	assertStaleSHMHarmless(t, w)
 }
 
-// TestRestore_SHMLockHeldUntilSwapBack (C11): the -shm lock is held from
-// the proof through the swap back and released right after it.
+// assertStaleSHMHarmless opens the restored plaintext beside a stale -shm,
+// switches it to WAL, writes and reads back, and checks every row.
+func assertStaleSHMHarmless(t *testing.T, w *ws) {
+	t.Helper()
+	d, err := db.OpenExistingRW(w.path(Files[0]), 5*time.Second)
+	if err != nil {
+		t.Fatalf("OpenExistingRW: %v", err)
+	}
+	var mode string
+	if err := d.QueryRow(`PRAGMA journal_mode = WAL`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal_mode: %q, %v", mode, err)
+	}
+	if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('after', 'restore')`); err != nil {
+		t.Fatal(err)
+	}
+	var check string
+	if err := d.QueryRow(`PRAGMA quick_check`).Scan(&check); err != nil || check != "ok" {
+		t.Errorf("quick_check: %q, %v", check, err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w.assertRowsIntact()
+	d, err = db.OpenExisting(w.path(Files[0]), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var v string
+	if err := d.QueryRow(`SELECT value FROM db_maintenance WHERE key = 'after'`).Scan(&v); err != nil || v != "restore" {
+		t.Errorf("the write after the restore: %q, %v", v, err)
+	}
+}
+
+// TestRestore_CachedKeyHolderReconnectsDuringRestore: a process that cached
+// the key and tries to connect while the restore holds the -shm lock (at
+// the -wal set-aside) is refused; no frame of its ends up beside the
+// restored plaintext.
+func TestRestore_CachedKeyHolderReconnectsDuringRestore(t *testing.T) {
+	w := swappedForRestore(t)
+	key, err := w.store.LoadPending(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(helperKeyEnv, hex.EncodeToString(key))
+	w.kc.Wipe()
+	w.restart()
+	var line, stderr string
+	setHook(t, func(at stage, name string) error {
+		if at == stageRestoreWALAside {
+			h := startHelper(t, "keyed-writer", w.path(name))
+			line = h.waitLine(t)
+			_ = h.wait(t, 30*time.Second)
+			stderr = h.stderr.String()
+		}
+		return nil
+	})
+	if _, err := w.restore(); err != nil {
+		t.Fatalf("RestorePlaintext: %v", err)
+	}
+	if line != "refused" {
+		t.Errorf("the reconnecting writer: %q (stderr %q); want refused", line, stderr)
+	}
+	assertNotExist(t, w.path(Files[0]+"-wal"))
+	w.assertState(Files[0], dbfile.Plaintext)
+	w.assertRowsIntact()
+	assertStaleSHMHarmless(t, w)
+}
+
+// TestRestore_SHMLockHeldUntilSwapBack (C11): the -shm lock — on a -shm the
+// restore creates, there being none — is held from before the key proof
+// through the swap back and released right after it.
 func TestRestore_SHMLockHeldUntilSwapBack(t *testing.T) {
 	w := lostKeyWorkspace(t)
-	writeFile(t, w.path(Files[0]+"-shm"), "")
-	shm := w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp))
+	shm := w.path(Files[0] + "-shm")
 	probe := func() string {
 		h := startHelper(t, "shm-probe", shm)
 		line := h.waitLine(t)
@@ -489,7 +593,7 @@ func TestRestore_SHMLockHeldUntilSwapBack(t *testing.T) {
 	}
 	seen := map[stage]string{}
 	setHook(t, func(at stage, _ string) error {
-		if at == stageRestoreWALAside || at == stageRestoreSwapped {
+		if at == stageRestoreProve || at == stageRestoreWALAside || at == stageRestoreSwapped {
 			seen[at] = probe()
 		}
 		return nil
@@ -497,17 +601,41 @@ func TestRestore_SHMLockHeldUntilSwapBack(t *testing.T) {
 	if _, err := w.restore(); err != nil {
 		t.Fatalf("RestorePlaintext: %v", err)
 	}
-	if seen[stageRestoreWALAside] != "held" || seen[stageRestoreSwapped] != "free" {
-		t.Errorf("lock before/after the swap back: %v; want held, then free", seen)
+	if seen[stageRestoreProve] != "held" || seen[stageRestoreWALAside] != "held" || seen[stageRestoreSwapped] != "free" {
+		t.Errorf("lock at the proof, before and after the swap back: %v; want held, held, free", seen)
 	}
 }
 
-func TestLockSHMDeadMan_NoSHMIsFree(t *testing.T) {
-	unlock, err := lockSHMDeadMan(filepath.Join(t.TempDir(), "x.db"))
+// TestLockSHMDeadMan_CreatesAMissingSHM: with no -shm the lock creates one
+// and locks it; a refusal's discard removes it, and a second release does
+// nothing.
+func TestLockSHMDeadMan_CreatesAMissingSHM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	l, err := lockSHMDeadMan(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock()
+	if !l.created {
+		t.Error("created not set")
+	}
+	h := startHelper(t, "shm-probe", path+"-shm")
+	if line := h.waitLine(t); line != "held" {
+		t.Errorf("probe: %q, want held", line)
+	}
+	l.discard()
+	l.discard()
+	l.unlock()
+	assertNotExist(t, path+"-shm")
+
+	// An existing -shm is kept by discard.
+	writeFile(t, path+"-shm", "")
+	if l, err = lockSHMDeadMan(path); err != nil {
+		t.Fatal(err)
+	}
+	l.discard()
+	if _, err := os.Lstat(path + "-shm"); err != nil {
+		t.Errorf("discard removed a -shm it did not create: %v", err)
+	}
 }
 
 func TestRestore_PermanentFailures(t *testing.T) {

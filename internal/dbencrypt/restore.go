@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -54,11 +56,13 @@ var restoreNow = time.Now
 
 // Restore stages, for hook (crash points of the restore).
 const (
+	// stageRestoreProve: a file's -shm lock is held, before its key proof.
+	stageRestoreProve stage = "restore_prove"
 	// stageRestoreMarked: the "restoring" marker is written, before any
 	// file moves.
 	stageRestoreMarked stage = "restore_marked"
-	// stageRestoreWALAside: the encrypted file's -wal/-shm are set aside,
-	// before the swap back.
+	// stageRestoreWALAside: the encrypted file's -wal is set aside, before
+	// the swap back.
 	stageRestoreWALAside stage = "restore_wal_aside"
 	// stageRestoreSwapped: the plaintext has its name back.
 	stageRestoreSwapped stage = "restore_swapped"
@@ -196,33 +200,41 @@ func (rs *restorer) resume(states []FileState) error {
 
 // restore runs spec §6.3.1 steps 2–8 for the swapped files (none: only the
 // key files and the marker). marked: the "restoring" marker is already
-// written (a resume). Steps 2–3 for every file come first and any refusal
-// there changes nothing; under a marker, ErrKeyWorks also removes the
-// marker, as the restore is given up and the run's own §6.3 rows finish the
-// encryption.
+// written (a resume). quick_check of every plaintext temp runs first (it
+// needs neither the proof nor the lock); then, per file, the -shm lock and
+// the key proof under it. Any refusal up to the marker changes nothing: a
+// -shm this call created is removed before its lock is released. Under a
+// marker, ErrKeyWorks also removes the marker, as the restore is given up
+// and the run's own §6.3 rows finish the encryption.
 func (rs *restorer) restore(swapped []string, marked bool) error {
-	locks := map[string]func(){}
-	release := func() {
-		for name, unlock := range locks {
-			unlock()
-			delete(locks, name)
-		}
-	}
-	defer release()
-	for _, name := range swapped {
-		unlock, err := rs.prepare(name)
-		if err != nil {
-			if marked && errors.Is(err, ErrKeyWorks) {
-				return errors.Join(err, rs.dropMarker())
-			}
-			return err
-		}
-		locks[name] = unlock
-	}
 	for _, name := range swapped {
 		if err := rs.quickCheck(name); err != nil {
 			return err
 		}
+	}
+	locks := map[string]*shmLock{}
+	written := false
+	defer func() {
+		for _, l := range locks {
+			if written {
+				l.unlock()
+			} else {
+				l.discard()
+			}
+		}
+	}()
+	for _, name := range swapped {
+		l, err := rs.prepare(name, locks)
+		if err != nil {
+			if marked && errors.Is(err, ErrKeyWorks) {
+				for _, l := range locks {
+					l.discard()
+				}
+				return errors.Join(err, rs.dropMarker())
+			}
+			return err
+		}
+		locks[name] = l
 	}
 	if err := rs.namesFree(swapped); err != nil {
 		return err
@@ -231,15 +243,16 @@ func (rs *restorer) restore(swapped []string, marked bool) error {
 		if err := rs.writeMarker(RestoreRestoring); err != nil {
 			return err
 		}
+		written = true
 		if err := runHook(stageRestoreMarked, ""); err != nil {
 			return err
 		}
 	}
+	written = true
 	for _, name := range swapped {
 		if err := rs.swapBack(name, locks[name]); err != nil {
 			return err
 		}
-		delete(locks, name)
 		if err := rs.setAside(name); err != nil {
 			return err
 		}
@@ -247,16 +260,25 @@ func (rs *restorer) restore(swapped []string, marked bool) error {
 	return rs.finish()
 }
 
-// prepare is spec §6.3.1 step 2 for one swapped file: the key proof, then
-// the -shm lock, returned to be held until the file's swap back is done.
-// The proof's connection is immutable (it never opens the -shm) and closed
-// before the lock is taken: POSIX locks are per process, and closing any
-// descriptor on the -shm would drop it.
-func (rs *restorer) prepare(name string) (func(), error) {
+// prepare is spec §6.3.1 step 2 for one swapped file: the -shm lock first,
+// then the key proof under it, so no connection can open the file between
+// the proof and the swap back. The lock is put in locks as soon as it is
+// taken, so a refusal of the proof releases it. The proof's connection is
+// immutable: it never opens the -shm, whose POSIX lock closing a descriptor
+// on it would drop.
+func (rs *restorer) prepare(name string, locks map[string]*shmLock) (*shmLock, error) {
+	l, err := lockSHMDeadMan(rs.path(name))
+	if err != nil {
+		return nil, err
+	}
+	locks[name] = l
+	if err := runHook(stageRestoreProve, name); err != nil {
+		return nil, err
+	}
 	if err := proveKeyGone(rs.dir, rs.opts.Store, name); err != nil {
 		return nil, err
 	}
-	return lockSHMDeadMan(rs.path(name))
+	return l, nil
 }
 
 // restoreKey classifies a key's load and verify for the restore.
@@ -365,21 +387,52 @@ func RestoreOffered(dir string, store *dbkey.Store) (bool, error) {
 // lock on it while it has the WAL index open.
 const shmDeadManByte = 128
 
+// shmLock is the restore's lock on a database's -shm.
+type shmLock struct {
+	f    *os.File
+	path string
+	// created: this call created the -shm (there was none).
+	created bool
+	once    sync.Once
+}
+
+// unlock releases the lock (closing its descriptor); a second call does
+// nothing.
+func (l *shmLock) unlock() { l.once.Do(func() { _ = l.f.Close() }) }
+
+// discard is unlock for a refusal: a -shm this call created is removed
+// first, so the refusal leaves the files as they were.
+func (l *shmLock) discard() {
+	l.once.Do(func() {
+		if l.created {
+			if err := os.Remove(l.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				slog.Warn("dbencrypt: removing the -shm the restore created", "file", filepath.Base(l.path), "err", err)
+			}
+		}
+		_ = l.f.Close()
+	})
+}
+
 // lockSHMDeadMan takes a non-blocking exclusive fcntl lock on the dead-man
-// byte of path's -shm, proving no connection has the database open; held
-// elsewhere it is ErrInUse. With no -shm there is no connection and nothing
-// to lock. The lock is POSIX: it does not see this process's own SQLite
-// connections, and closing any descriptor this process holds on the -shm
-// drops it, so no SQLite handle on the file may be open in this process
-// until unlock.
-func lockSHMDeadMan(path string) (unlock func(), err error) {
-	f, err := os.OpenFile(path+"-shm", os.O_RDWR, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return func() {}, nil
+// byte of path's -shm, created (0600) when there is none: held elsewhere —
+// a connection has the database open — it is ErrInUse. Held, it keeps every
+// new connection out (SQLite's open takes a lock on that byte and fails
+// busy), until unlock. The -shm stays where it is: the first connection
+// after the swap back takes the byte exclusively and reinitialises it. The
+// lock is POSIX: it does not see this process's own SQLite connections, and
+// closing any descriptor this process holds on the -shm drops it, so no
+// SQLite handle on the file may be open in this process until unlock.
+func lockSHMDeadMan(path string) (*shmLock, error) {
+	shm := path + "-shm"
+	f, err := os.OpenFile(shm, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	created := err == nil
+	if errors.Is(err, fs.ErrExist) {
+		f, err = os.OpenFile(shm, os.O_RDWR, 0)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("dbencrypt: open %s-shm: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("dbencrypt: open %s: %w", filepath.Base(shm), err)
 	}
+	l := &shmLock{f: f, path: shm, created: created}
 	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart, Start: shmDeadManByte, Len: 1}
 	for {
 		err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
@@ -388,13 +441,13 @@ func lockSHMDeadMan(path string) (unlock func(), err error) {
 		}
 	}
 	if err != nil {
-		_ = f.Close()
+		l.discard()
 		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EACCES) {
 			return nil, fmt.Errorf("%w: %s", ErrInUse, filepath.Base(path))
 		}
-		return nil, fmt.Errorf("dbencrypt: lock %s-shm: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("dbencrypt: lock %s: %w", filepath.Base(shm), err)
 	}
-	return func() { _ = f.Close() }, nil
+	return l, nil
 }
 
 // quickCheck is spec §6.3.1 step 3: PRAGMA quick_check on the plaintext at
@@ -464,7 +517,7 @@ func (rs *restorer) keysGoAside(swapped []string) (bool, error) {
 func (rs *restorer) namesFree(swapped []string) error {
 	var names []string
 	for _, name := range swapped {
-		names = append(names, name, name+"-wal", name+"-shm")
+		names = append(names, name, name+"-wal")
 	}
 	aside, err := rs.keysGoAside(swapped)
 	if err != nil {
@@ -514,25 +567,17 @@ func (rs *restorer) moveAside(from, to string) (bool, error) {
 }
 
 // swapBack is spec §6.3.1 step 5 for one file, under its -shm lock: the
-// encrypted file's -wal and -shm are set aside first under the paired names
-// (<name>.unreadable-<stamp>-wal/-shm), so they never sit beside the
-// plaintext under the database's name, where SQLite would read the
-// encrypted WAL into it; then the names are swapped back, the directory
-// fsynced and the lock released.
-func (rs *restorer) swapBack(name string, unlock func()) error {
-	defer unlock()
-	for _, c := range []string{"-wal", "-shm"} {
-		to := dbkey.SetAsideName(name+c, rs.stamp)
-		moved, err := rs.moveAside(name+c, to)
-		if err != nil {
-			return err
-		}
-		if moved {
-			rs.res.SetAside = append(rs.res.SetAside, to)
-		}
-	}
-	if err := fsutil.SyncDir(rs.dir); err != nil {
-		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+// encrypted file's -wal is set aside first under the paired name
+// (<name>.unreadable-<stamp>-wal), so its frames never sit beside the
+// plaintext under the database's name, where SQLite would read them into
+// it; then the names are swapped back and the directory fsynced. A -wal
+// that appeared meanwhile (a connection refused by the lock creates an
+// empty one) is cleared the same way before the lock is released. The -shm
+// stays.
+func (rs *restorer) swapBack(name string, l *shmLock) error {
+	defer l.unlock()
+	if err := rs.clearWAL(name); err != nil {
+		return err
 	}
 	if err := runHook(stageRestoreWALAside, name); err != nil {
 		return err
@@ -543,8 +588,40 @@ func (rs *restorer) swapBack(name string, unlock func()) error {
 	if err := fsutil.SyncDir(rs.dir); err != nil {
 		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
 	}
-	unlock()
+	if err := rs.clearWAL(name); err != nil {
+		return err
+	}
+	l.unlock()
 	return runHook(stageRestoreSwapped, name)
+}
+
+// clearWAL leaves no -wal under name: an empty one (no frames) is removed,
+// one with frames is set aside as <name>.unreadable-<stamp>-wal, never over
+// an existing name; then the directory is fsynced.
+func (rs *restorer) clearWAL(name string) error {
+	wal := name + "-wal"
+	if ok, err := exists(rs.path(wal)); err != nil || !ok {
+		return err
+	}
+	size, err := fileSize(rs.path(wal))
+	if err != nil {
+		return err
+	}
+	if size == 0 {
+		if err := os.Remove(rs.path(wal)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("dbencrypt: restore: %w", err)
+		}
+	} else {
+		to := dbkey.SetAsideName(wal, rs.stamp)
+		if _, err := rs.moveAside(wal, to); err != nil {
+			return err
+		}
+		rs.res.SetAside = append(rs.res.SetAside, to)
+	}
+	if err := fsutil.SyncDir(rs.dir); err != nil {
+		return fmt.Errorf("dbencrypt: restore: sync directory: %w", err)
+	}
+	return nil
 }
 
 // companionsBack undoes the set-aside of a file's -wal/-shm when a crash
