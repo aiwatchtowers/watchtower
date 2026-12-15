@@ -135,7 +135,7 @@ func runWorkbenchClaimList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer database.Close()
-	if err := claimListScope(database); err != nil {
+	if err := workbenchListScope(database, claimFlagWorkbench, "claims"); err != nil {
 		return err
 	}
 	claims, err := agentbus.List(cmdContext(cmd), database, claimFlagWorkbench)
@@ -199,10 +199,11 @@ func plainText(s string) string {
 	return b.String()
 }
 
-// claimListScope confines a caller inside a terminal session to its own
-// workbench's claims, and one under another agent marker (no session to scope
-// by) is refused; the owner's sessionless use is unrestricted.
-func claimListScope(database *db.DB) error {
+// workbenchListScope confines a caller inside a terminal session to its own
+// workbench's rows (what names them: claims, wakes), and one under another
+// agent marker (no session to scope by) is refused; the owner's sessionless
+// use is unrestricted.
+func workbenchListScope(database *db.DB, workbenchID int64, what string) error {
 	caller, err := envTerminalSession(os.LookupEnv)
 	if err != nil {
 		return err
@@ -210,7 +211,7 @@ func claimListScope(database *db.DB) error {
 	if caller == 0 {
 		for _, name := range agentEnvMarkers {
 			if os.Getenv(name) != "" {
-				return usageError("refusing to list claims under an AI agent (%s is set) outside a workbench session", name)
+				return usageError("refusing to list %s under an AI agent (%s is set) outside a workbench session", what, name)
 			}
 		}
 		return nil
@@ -219,8 +220,8 @@ func claimListScope(database *db.DB) error {
 	if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 		return err //nolint:wrapcheck // GetTerminalSession names the session
 	}
-	if err != nil || s.WorkbenchID.Int64 != claimFlagWorkbench {
-		return usageError("inside terminal session %d only its own workbench's claims can be listed", caller)
+	if err != nil || s.WorkbenchID.Int64 != workbenchID {
+		return usageError("inside terminal session %d only its own workbench's %s can be listed", caller, what)
 	}
 	return nil
 }

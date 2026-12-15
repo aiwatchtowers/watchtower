@@ -305,10 +305,10 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 	r := b.session("claude", 0, 0)
 	other := b.session("claude", 0, 0)
 
-	id, opened, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	id, opened, err := OpenWake(ctx, b.d, r, b.wb, 0, b.now)
 	require.NoError(t, err)
 	assert.True(t, opened)
-	again, opened, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	again, opened, err := OpenWake(ctx, b.d, r, b.wb, 0, b.now)
 	require.NoError(t, err)
 	assert.Equal(t, id, again, "one open wake per session")
 	assert.False(t, opened, "the second call opened nothing: the caller must not launch on it")
@@ -319,9 +319,9 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 	require.NoError(t, b.d.QueryRow(`SELECT state FROM session_wakes WHERE id = ?`, id).Scan(&state))
 	assert.Equal(t, WakeResumed, state)
 
-	liveID, _, err := OpenWake(ctx, b.d, r, b.wb, b.now)
+	liveID, _, err := OpenWake(ctx, b.d, r, b.wb, 0, b.now)
 	require.NoError(t, err)
-	deadID, _, err := OpenWake(ctx, b.d, other, b.wb, b.now)
+	deadID, _, err := OpenWake(ctx, b.d, other, b.wb, 0, b.now)
 	require.NoError(t, err)
 	require.NoError(t, ResolveOrphanWakes(ctx, b.d, map[int64]bool{r: true}, b.now))
 	var reason *string

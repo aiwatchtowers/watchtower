@@ -4513,7 +4513,10 @@ CREATE TABLE IF NOT EXISTS session_wakes (
     state        TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
     reason       TEXT,
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    finished_at  TEXT
+    finished_at  TEXT,
+    -- (00238) the queued session_messages row the wake was opened for (no
+    -- FK: the row may be pruned; a NULL or missing row lists as an unknown cause)
+    cause_message_id INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
 CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);

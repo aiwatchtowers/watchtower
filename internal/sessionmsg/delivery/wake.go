@@ -24,13 +24,18 @@ func finishLine(m db.SessionMessage) bool {
 	return m.Kind == sessionmsg.KindFinished || (m.Kind == sessionmsg.KindFailure && !m.Notice)
 }
 
-// ownerChat is a row the Watchman chat relay queued (SendFromOwnerChat):
-// its text starts with sessionmsg.OwnerChatHeader. It never wakes a session
-// (spec §4.4 "The owner chat path does not change"). A peer's message whose
-// sender row was deleted (from_session_id ON DELETE SET NULL) keeps its peer
-// header and is no owner relay.
+// ownerChat is a row the Watchman chat relay queued: SendFromOwnerChat's
+// starts with sessionmsg.OwnerChatHeader, a goal chat's SendOwnerLine has no
+// sender and no peer header. It never wakes a session (spec §4.4 "The owner
+// chat path does not change"). A peer's message whose sender row was deleted
+// (from_session_id ON DELETE SET NULL) keeps its peer header and is no owner
+// relay.
 func ownerChat(m db.SessionMessage) bool {
-	return m.Kind == sessionmsg.KindMessage && strings.HasPrefix(m.Text, sessionmsg.OwnerChatHeader+"\n")
+	if m.Kind != sessionmsg.KindMessage {
+		return false
+	}
+	return strings.HasPrefix(m.Text, sessionmsg.OwnerChatHeader+"\n") ||
+		(!m.FromSessionID.Valid && !strings.HasPrefix(m.Text, sessionmsg.PeerHeaderPrefix))
 }
 
 // wakes is one tick's wake attempts: receiver → the Resume's error (nil:
@@ -100,7 +105,7 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 	case !dec.OK:
 		d.markWaiting(ctx, m, dec.Reason)
 	default:
-		err := d.wakeSession(ctx, to, m.FromSessionID.Int64, live)
+		err := d.wakeSession(ctx, to, m.ID, m.FromSessionID.Int64, live)
 		tried[to] = err
 		d.afterWake(ctx, m, err)
 	}
@@ -153,8 +158,8 @@ func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 // lock (another open of it runs) while it holds the workbench folders lock.
 const DefaultSessionLockWait = 2 * time.Second
 
-// wakeSession wakes session id under the workbench folders lock: a merge
-// (or any folder change) that holds it defers the wake to a later tick, and
+// wakeSession wakes session id for queued row cause (stored on the wake).
+// It runs under the workbench folders lock: a merge (or any folder change) that holds it defers the wake to a later tick, and
 // the rule is read again under the lock — a merge that landed since the
 // first read may have moved the session or flipped the switch. The port's
 // Wake then takes the session's reopen lock, waiting at most
@@ -173,7 +178,7 @@ const DefaultSessionLockWait = 2 * time.Second
 // wake deferred (the cool-down holds, no one is told each tick). A crash
 // between the open and the settle leaves the row waking; the next Start
 // resolves it.
-func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[int64]bool) error {
+func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, live map[int64]bool) error {
 	if d.FolderLock != nil {
 		unlock, ok, err := d.FolderLock()
 		if err != nil {
@@ -205,7 +210,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 			return false, nil
 		}
 		var opened bool
-		if wake, opened, err = agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, d.now()); err != nil {
+		if wake, opened, err = agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, cause, d.now()); err != nil {
 			d.logf("%v", err)
 			return false, nil
 		}
@@ -228,7 +233,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 			d.oldHost(id, err)
 			return errWakeOldHost
 		case err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped),
-			errors.Is(err, sessionstart.ErrWakeReplaced): // a row marked deleting since: no wake row, no charge
+			errors.Is(err, sessionstart.ErrWakeReplaced): // a row marked deleting or gone since: no wake row, no charge
 			return errWakeDeferred // a later tick reads the rule again
 		}
 		// Failed before the row was opened (the host, the agent's policy):
@@ -236,7 +241,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		var opened bool
 		var oerr error
 		wctx := context.WithoutCancel(ctx)
-		if wake, opened, oerr = agentbus.OpenWake(wctx, d.DB, id, dec.Workbench, d.now()); oerr != nil {
+		if wake, opened, oerr = agentbus.OpenWake(wctx, d.DB, id, dec.Workbench, cause, d.now()); oerr != nil {
 			d.logf("%v", oerr)
 			d.logf("waking session %d: %v", id, err)
 			return err

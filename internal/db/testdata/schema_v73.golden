@@ -3307,7 +3307,7 @@ state TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
 reason TEXT,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 finished_at TEXT
-)
+, cause_message_id INTEGER)
 
 table	situation_signals
 CREATE TABLE situation_signals (
@@ -7180,6 +7180,7 @@ GROUP BY up.ancestor
 4	reason	TEXT	notnull=0	dflt=NULL	pk=0
 5	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 6	finished_at	TEXT	notnull=0	dflt=NULL	pk=0
+7	cause_message_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## situation_signals
 0	situation_id	INTEGER	notnull=1	dflt=NULL	pk=0

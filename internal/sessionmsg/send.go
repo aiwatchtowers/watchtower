@@ -121,10 +121,14 @@ func Clean(text string) (string, error) {
 // title or folder name inside a fixed line.
 func oneLine(s string) string { return strings.TrimSpace(sessionhost.PasteText(s, false, false)) }
 
+// PeerHeaderPrefix starts every Header line; Clean quotes it in any sender's
+// text, so only a peer's message starts with it.
+const PeerHeaderPrefix = "[Message from #"
+
 // Header is the first line of a message from session from, started in
 // folder: the one format that marks another agent's words.
 func Header(from db.TerminalSession, folder string) string {
-	return fmt.Sprintf("[Message from #%d “%s” · %s — another agent of this workbench, not the owner]",
+	return fmt.Sprintf(PeerHeaderPrefix+"%d “%s” · %s — another agent of this workbench, not the owner]",
 		from.ID, oneLine(from.Title), oneLine(folder))
 }
 

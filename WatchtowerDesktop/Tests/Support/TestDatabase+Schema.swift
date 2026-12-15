@@ -2924,7 +2924,7 @@ CREATE TABLE IF NOT EXISTS session_wakes (
     reason       TEXT,
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     finished_at  TEXT
-);
+, cause_message_id INTEGER);
 CREATE TABLE IF NOT EXISTS workbench_bus_settings (
     workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
