@@ -198,4 +198,11 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
             .failed(code: "failed", message: "Watchtower couldn't start fresh (exit code 0).")
         )
     }
+
+    /// A recovery file that exists but cannot be read (O16, m10) shows the
+    /// damaged variant, whose advice still holds.
+    func testUnreadableRecoveryFileIsTheDamagedVariant() {
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .keyMissing, recovery: .unreadable),
+                       DatabaseKeyScreenModel(failure: .keyMissing, recovery: .corrupt))
+    }
 }

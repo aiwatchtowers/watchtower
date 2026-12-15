@@ -83,4 +83,34 @@ final class RecoveryPhraseHomeCardTests: XCTestCase {
         memory.record(Self.sidecar(keyID: Self.keyB))
         XCTAssertEqual(memory, RecoveryPhraseCardMemory(eligibleKeyID: Self.keyB, dismissed: false), "new key")
     }
+
+    // MARK: - The key onboarding started with (spec §8.1 Stage 3 note)
+
+    /// A finish on the key onboarding started with minted nothing: no record.
+    func testRerunOnSameKeyRecordsNothing() {
+        var memory = RecoveryPhraseCardMemory()
+        memory.record(Self.sidecar(), startedWith: Self.keyA)
+        XCTAssertEqual(memory, RecoveryPhraseCardMemory())
+    }
+
+    /// A key that is not the one onboarding started with was minted by it:
+    /// none at the start (a new install, Start fresh), or another one.
+    func testFinishWithKeyMintedDuringOnboardingRecords() {
+        var memory = RecoveryPhraseCardMemory()
+        memory.record(Self.sidecar(), startedWith: nil)
+        XCTAssertEqual(memory, RecoveryPhraseCardMemory(eligibleKeyID: Self.keyA, dismissed: false), "no key at the start")
+
+        memory.dismissed = true
+        memory.record(Self.sidecar(keyID: Self.keyB), startedWith: Self.keyA)
+        XCTAssertEqual(memory, RecoveryPhraseCardMemory(eligibleKeyID: Self.keyB, dismissed: false), "another key")
+    }
+
+    /// Stage 3 encrypted the install outside onboarding: a re-run of
+    /// onboarding on that key never makes it eligible, so no card.
+    func testRerunAfterStage3KeyNeverEligible() {
+        var memory = RecoveryPhraseCardMemory()
+        memory.record(Self.sidecar(), startedWith: Self.keyA)
+        XCTAssertNil(memory.eligibleKeyID)
+        XCTAssertNil(card(memory: memory))
+    }
 }

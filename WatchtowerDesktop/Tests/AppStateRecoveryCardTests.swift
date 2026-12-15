@@ -92,6 +92,22 @@ final class AppStateRecoveryCardTests: XCTestCase {
                        RecoveryPhraseCardMemory(eligibleKeyID: Self.keyB, dismissed: false))
     }
 
+    /// Stage 3 encrypted the install outside onboarding (spec §8.1 Stage 3
+    /// note): a re-run of onboarding from Settings finishes on the key it
+    /// started with, so the key never becomes eligible and no card shows.
+    func testOnboardingRerunOnStage3InstallShowsNoCard() async {
+        let appState = makeAppState()
+        sidecar = Self.sidecar(Self.keyA)
+        appState.startOnboarding(enabledFeatureIDs: [], configuredLanguage: nil)
+        XCTAssertEqual(appState.onboardingStartKeyID, Self.keyA)
+
+        await finishOnboarding(appState)
+
+        XCTAssertEqual(appState.recoveryCardStore.memory, RecoveryPhraseCardMemory())
+        XCTAssertNil(appState.databaseKeyRecovery.homeCard)
+        XCTAssertNil(appState.onboardingStartKeyID, "the finish consumes it")
+    }
+
     func testCreateRoutesToSystemDatabaseWithPrepare() async {
         let appState = makeAppState()
         sidecar = Self.sidecar(Self.keyA)

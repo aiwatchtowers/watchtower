@@ -107,4 +107,37 @@ final class DatabaseSettingsModelTests: XCTestCase {
             XCTAssertTrue(ready.showsForget, "\(failure)")
         }
     }
+
+    /// A recovery file that exists but cannot be read (O16, m10) is not
+    /// "damaged"; Forget still shows.
+    func testMacWithAnUnreadableFile() {
+        let m = model(mac, .unreadable)
+        XCTAssertEqual(m.recoveryLine, "Recovery phrase: couldn't read the recovery file")
+        XCTAssertTrue(m.showsPrepare)
+        XCTAssertTrue(m.showsForget)
+    }
+
+    /// A `mac` key that does not load gets a third line, the key screen's
+    /// title for its failure (O16, m8); a key that loads, dev and plaintext
+    /// get none.
+    func testKeyProblemLineForEachFailure() {
+        let titles: [(DatabaseKeyFailure, String)] = [
+            (.keyMissing, "Watchtower can't unlock its database on this Mac."),
+            (.wrongKey, "Watchtower can't unlock its database on this Mac."),
+            (.notThisBuild, "This database is locked to the signed Watchtower app on this Mac. "
+                + "Use the installed app, or point this build at its own workspace."),
+            (.locked, "Watchtower's database key is not available yet."),
+            (.sidecarCorrupt, "Watchtower couldn't read its database key."),
+            (.keychain(status: -25293), "Watchtower couldn't read its database key.")
+        ]
+        for (failure, title) in titles {
+            let m = model(DatabaseKeyStatus(kind: .mac, failure: failure), .absent)
+            XCTAssertEqual(m.keyProblemLine, title, "\(failure)")
+            XCTAssertEqual(m.keyProblemLine, DatabaseKeyScreenModel(failure: failure).title, "\(failure)")
+            XCTAssertFalse(m.showsPrepare, "\(failure)")
+        }
+        XCTAssertNil(model(mac, .absent).keyProblemLine)
+        XCTAssertNil(model(DatabaseKeyStatus(kind: .dev, failure: .locked), .absent).keyProblemLine)
+        XCTAssertNil(model(DatabaseKeyStatus(kind: .plaintext, failure: .locked), .absent).keyProblemLine)
+    }
 }

@@ -73,7 +73,7 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
                 body = DatabaseKeyCopy.recoveryFileReadyBody
                 actions = [.enterRecoveryPhrase, .startFresh, .quit]
                 defaultAction = .enterRecoveryPhrase
-            case .absent, .corrupt, .otherKey:
+            case .absent, .corrupt, .unreadable, .otherKey:
                 body = Self.lostKeyBody(recovery)
                 actions = [.startFresh, .checkAgain, .quit]
                 defaultAction = .checkAgain
@@ -116,7 +116,7 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
     /// The lost-key body when the phrase cannot be entered.
     private static func lostKeyBody(_ recovery: RecoveryFileState) -> String {
         switch recovery {
-        case .corrupt: DatabaseKeyCopy.recoveryFileDamagedBody
+        case .corrupt, .unreadable: DatabaseKeyCopy.recoveryFileDamagedBody
         case .otherKey: DatabaseKeyCopy.recoveryFileOtherDatabaseBody
         case .absent, .ready: DatabaseKeyCopy.noRecoveryFileBody
         }
