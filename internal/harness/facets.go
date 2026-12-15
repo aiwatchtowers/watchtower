@@ -139,6 +139,16 @@ type WorkbenchSetup interface {
 	// folder; integrate merges its own entries and never removes foreign
 	// ones.
 	HookConfigPaths(folder string) []string
+	// InstallUser writes the agent's user-level setup (hook files outside
+	// any folder) running cli, the stable watchtower CLI path the caller
+	// passes (never the running binary, so every writer writes the same
+	// bytes); RemoveUser removes only what InstallUser wrote. nil for a
+	// module with none.
+	InstallUser(e Env, cli string) error
+	RemoveUser(e Env) error
+	// CleanupFiles removes the per-session files in runtimeDir of sessions
+	// whose agent session id is not in liveIDs and returns their paths.
+	CleanupFiles(runtimeDir string, liveIDs map[string]bool) []string
 }
 
 // SlackLive is the harness's half of Slack Live: the owner's own Slack

@@ -200,6 +200,9 @@ func TestSessionAgent_DerivedGates(t *testing.T) {
 	assert.False(t, codex.TakesLineWhileWorking())
 	assert.False(t, codex.TakesInterrupt())
 	assert.True(t, codex.RolloutWatch())
+	// An agent that pulls only its interrupts is watched too.
+	assert.True(t, Caps{FailureSignal: SignalNone, InterruptSignal: SignalPull}.RolloutWatch())
+	assert.False(t, Caps{FailureSignal: SignalNone, InterruptSignal: SignalHook}.RolloutWatch())
 	_, pulls := MustFor(agentkind.Claude).Watch()
 	assert.False(t, pulls)
 	_, pulls = MustFor(agentkind.Codex).Watch()

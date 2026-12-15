@@ -61,8 +61,16 @@ func Workbench(d *db.DB, o WorkbenchOptions) slices.Source {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	if o.DefaultAgent == nil {
-		o.DefaultAgent = func() agentkind.Kind { return agentkind.Claude }
+	// A default no start can run yet (agentkind LaunchError) is Claude
+	// Code's, as the start path reads it.
+	setting := o.DefaultAgent
+	o.DefaultAgent = func() agentkind.Kind {
+		if setting != nil {
+			if k := setting(); k.LaunchError() == nil {
+				return k
+			}
+		}
+		return agentkind.Claude
 	}
 	return &workbenchSource{d: d, o: o}
 }

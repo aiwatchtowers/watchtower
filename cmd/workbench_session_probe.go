@@ -127,7 +127,8 @@ func probeSession(workbenchID, sessionID int64, now time.Time, logOut io.Writer)
 		return sessionProbeResult{}, fmt.Errorf("terminal session %d is not in workbench %d", sessionID, workbenchID)
 	}
 	res := sessionProbeResult{OK: true, Outcome: probeNotStale}
-	if puller, pulls := sessionagent.PullerOf(row.Kind); pulls && row.AgentState.String == agentStateWorking {
+	if puller, pulls := sessionagent.PullerOf(row.Kind); pulls && (row.AgentState.String == agentStateWorking ||
+		row.AgentState.String == agentStateApproval && sessionagent.CapsOf(row.Kind).PullEndsApproval()) {
 		detail, outcome, err := pullCodexTurn(database, puller, row, now)
 		if err != nil {
 			return sessionProbeResult{}, err
@@ -213,7 +214,13 @@ func pullCodexTurn(database *db.DB, puller sessionagent.Puller, row *db.Terminal
 		}
 		return markCodexNotWatched(database, row, db.WatchIssueMissing, now)
 	}
-	path, ok := puller.Locate(terminalCodexHome(), sessionID, row.TranscriptPath.String)
+	// The row's agent home (Codex's is terminalCodexHome through
+	// sessionFeedEnv's seam).
+	home := ""
+	if a, ok := sessionagent.Of(row.Kind); ok {
+		home = a.Home(sessionFeedEnv())
+	}
+	path, ok := puller.Locate(home, sessionID, row.TranscriptPath.String)
 	if !ok {
 		return missing()
 	}
@@ -244,7 +251,8 @@ func pullCodexTurn(database *db.DB, puller sessionagent.Puller, row *db.Terminal
 		// so the row is not watched (as the host's watch marks it).
 		return markCodexNotWatched(database, row, db.WatchIssueUnreadable, now)
 	}
-	pull := db.CodexWatchRow{ID: row.ID, WorkbenchID: row.WorkbenchID.Int64, Kind: row.Kind, SessionID: sessionID}
+	pull := db.CodexWatchRow{ID: row.ID, WorkbenchID: row.WorkbenchID.Int64, Kind: row.Kind, SessionID: sessionID,
+		State: row.AgentState.String}
 	if err := recordCodexPull(database, pull, turn); err != nil {
 		return "", "", err
 	}

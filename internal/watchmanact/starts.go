@@ -67,7 +67,7 @@ func (r StartReq) placed() bool { return r.Dir != "" || r.Agent != "" || r.Folde
 // knownAgent is kind when it names an agent a start can run, else "" (the
 // default agent).
 func knownAgent(kind string) string {
-	if k, ok := agentkind.Parse(kind); ok {
+	if k, err := agentkind.ParseLaunchable(kind); err == nil {
 		return string(k)
 	}
 	return ""

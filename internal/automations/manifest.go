@@ -75,7 +75,7 @@ var capabilitySpecs = map[string]capabilitySpec{
 	"llm":         {verbs: []string{"light", "strong"}},
 	"agent":       {verbs: []string{"run"}},
 	"ask":         {verbs: []string{"owner"}, workbenchOnly: true},
-	"session":     {verbs: []string{"start"}, scope: scopeOptional, scopeValues: agentkind.Names(), workbenchOnly: true},
+	"session":     {verbs: []string{"start"}, scope: scopeOptional, scopeValues: agentkind.LaunchableNames(), workbenchOnly: true},
 	// inbox:reply lets the recipe's Inbox cards carry Reply actions; a
 	// press queues a new run of the recipe (spec B3). It needs
 	// outputs: [inbox] (ParseManifest).

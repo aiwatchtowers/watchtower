@@ -15,6 +15,12 @@ const (
 	// LaunchScriptEnv carries the /bin/sh script a launch-args agent's start
 	// runs (Caps.LaunchHooks: Codex).
 	LaunchScriptEnv = "WATCHTOWER_CODEX_COMMAND"
+	// ForeignHookRowEnv marks the processes of an agent that also runs
+	// another agent's folder hooks (harness.ForeignHookRunner: Copilot runs
+	// a trusted folder's Claude Code hooks). Its launch sets it to its own
+	// row id (the WATCHTOWER_TERMINAL_SESSION_ID it was started with); a
+	// foreign hook that sees it equal to that row's id does nothing (P4).
+	ForeignHookRowEnv = "WATCHTOWER_FOREIGN_HOOK_ROW"
 )
 
 // LaunchArgs is how an agent whose hooks arrive with its launch flags

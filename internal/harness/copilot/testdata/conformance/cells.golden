@@ -7,9 +7,29 @@ feed/format-version unsupported: the session feed checks no transcript format ve
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass
+session/session-analytics unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-compressed-transcript unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-failure unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-foreign-id unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-idle-notice unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-interrupt unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-midturn-line unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-not-watched unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-older-event unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-permission unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-phone-refusals unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-prompt unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-start-sources unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-stop unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-subagent-feed unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-subagents unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-tool unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-transcript unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
+session/session-unreadable-rollout unsupported: not built yet: Task C4 (the transport suite has no copilot session row)
 setup/auth/not-installed pass
 setup/auth/signed_in pass
 setup/auth/signed_out unsupported: the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)
 setup/auth/unknown unsupported: the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits
 setup/install-recipe pass
 setup/login pass
+setup/workbench-user-install pass

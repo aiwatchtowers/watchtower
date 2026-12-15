@@ -41,10 +41,6 @@ func openCodexWatchStore(dbPath string) (sessionhost.CodexWatchStore, error) {
 	return &sessionhost.DBWatchStore{DB: d, Record: recordCodexPull}, nil
 }
 
-// pullerOf finds a kind's pull reader; tests swap it to drive a module's
-// reader whose session agent is not registered yet.
-var pullerOf = sessionagent.PullerOf
-
 // recordCodexPull writes a turn the rollout pull read, through the pull
 // reader of the row's kind (an error for a kind with none: every caller
 // checked it), (board #959,
@@ -58,7 +54,7 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 	if turn.At.IsZero() {
 		return nil
 	}
-	puller, ok := pullerOf(row.Kind)
+	puller, ok := sessionagent.PullerOf(row.Kind)
 	if !ok {
 		return fmt.Errorf("terminal session %d: kind %q has no pulled turn ends", row.ID, row.Kind)
 	}
@@ -67,6 +63,15 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 		return nil
 	}
 	write := agentStateWrite{state: agentStateWaiting, onlyFrom: agentStateWorking, at: turn.At}
+	if turn.Aborted && sessionagent.CapsOf(row.Kind).PullEndsApproval() {
+		// Esc, in the agent's permission dialog too: the abort is the only
+		// signal, so it ends a stored `working` or `approval` — whatever
+		// the watch's snapshot said (a hook may have moved working →
+		// approval since), in one guarded UPDATE. recordAgentState's time
+		// guard keeps the order: a hook newer than the abort wins.
+		write.turn.orFromApproval = true
+		return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
+	}
 	if row.State == agentStateApproval {
 		if !turn.Failed || row.ApprovalTurnID == "" || row.ApprovalTurnID != turn.TurnID {
 			return nil

@@ -3,7 +3,6 @@ package copilot
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"watchtower/internal/harness"
@@ -15,7 +14,8 @@ type setup struct{}
 // Binary is agents.copilot.path when it names a file, a relative one joined
 // to the working folder without cleaning (the probe runs in another folder,
 // and cleaning would drop a "symlink/.." step), else
-// the Env's finder (PATH by default); "" when none finds it.
+// the Env's finder (findBinary by default: the login shell's PATH plus the
+// npm, install-script and Homebrew roots); "" when none finds it.
 func (setup) Binary(e harness.Env) (string, string) {
 	if e.Config != nil {
 		if p := e.Config.AgentPath(string(ID)); p != "" {
@@ -29,7 +29,7 @@ func (setup) Binary(e harness.Env) (string, string) {
 			}
 		}
 	}
-	find := func() (string, error) { return exec.LookPath(bare) }
+	find := func() (string, error) { return findBinary(), nil }
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		find = o.Binary
 	}

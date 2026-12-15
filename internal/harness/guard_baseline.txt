@@ -308,7 +308,6 @@ cmd/workbench_session_probe.go | ident CodexWatchRow | 2
 cmd/workbench_session_probe.go | ident markCodexNotWatched | 5
 cmd/workbench_session_probe.go | ident pullCodexTurn | 2
 cmd/workbench_session_probe.go | ident recordCodexPull | 1
-cmd/workbench_session_probe.go | ident terminalCodexHome | 1
 cmd/workbench_session_state.go | ident CodexWatchRow | 1
 cmd/workbench_session_state.go | ident RestampCodexPromptTurn | 1
 cmd/workbench_session_state.go | ident codexBackgroundCount | 1

@@ -334,7 +334,7 @@ func TestProj11_WatchKindsArePulledKinds(t *testing.T) {
 		_, pulls := sessionagent.PullerOf(k)
 		assert.True(t, pulls, k)
 	}
-	assert.Equal(t, []string{"codex"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
+	assert.Equal(t, []string{"codex", "copilot"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
 }
 
 // The bridge mirrors the host's watch on an interrupted turn (spec §3.5):

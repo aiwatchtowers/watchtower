@@ -253,3 +253,24 @@ func TestWorkbenchWorktree_UnknownAgentIsRefusedAsNotSupported(t *testing.T) {
 	assert.NoDirExists(t, path)
 	assert.Nil(t, codexFake.ctx, "no integration install for an unsupported agent")
 }
+
+// A registered kind this version cannot launch yet (Copilot until C8) is
+// refused the same way, before anything is made: never codex's trust
+// install, which an agent with launch hooks would otherwise get.
+func TestWorkbenchWorktree_NotLaunchableAgentIsRefused(t *testing.T) {
+	f := newWorktreeFixture(t)
+	codexFake := useFakeCmdCodex(t)
+	path := filepath.Join(f.folder, ".claude", "worktrees", "pending")
+	for _, sub := range [][]string{
+		{"create", "--workbench", f.idArg, "--name", "pending"},
+		{"ensure", "--workbench", f.idArg, "--path", path, "--branch", "wt/pending"},
+	} {
+		out, err := runWorktree(t, append(sub, "--agent", "copilot", "--json")...)
+		require.Error(t, err, out)
+		assert.Contains(t, err.Error(), "--agent")
+		assert.Contains(t, err.Error(), "not available yet in this version")
+		assert.Empty(t, out, "no envelope: nothing ran")
+	}
+	assert.NoDirExists(t, path)
+	assert.Nil(t, codexFake.ctx, "no integration install for an agent not launchable yet")
+}

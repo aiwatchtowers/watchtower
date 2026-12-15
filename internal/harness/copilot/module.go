@@ -18,32 +18,33 @@ func init() { harness.Register(New()) }
 // New is the Copilot harness module. internal/harness/all registers it.
 func New() harness.Harness { return Module{} }
 
-// Module is the Copilot harness. Task C1 gives it Setup, Task C3 the feed
-// (feed_events.go); the session agent and the LLM transport come with the
-// later tasks of plan 2026-12-14-copilot-harness, each declaring its facets
+// Module is the Copilot harness. Task C1 gives it Setup, Task C2 the
+// session agent (session.go), Task C3 the feed (feed_events.go); the LLM
+// transport comes with the later tasks of plan 2026-12-14-copilot-harness, each declaring its facets
 // and caps.
 type Module struct{}
 
 // ID implements harness.Harness.
 func (Module) ID() harness.ID { return ID }
 
-// Info implements harness.Harness. No agent label or wire value yet: they
-// belong to the session agent (Task C2).
+// Info implements harness.Harness.
 func (Module) Info() harness.Info {
 	return harness.Info{
+		Label:       "copilot-cli",
 		DisplayName: "Copilot",
 		ProductName: "GitHub Copilot CLI",
 		DocsURL:     "https://github.com/github/copilot-cli",
 		Tag:         "Copilot",
 		Icon:        "chevron.left.forwardslash.chevron.right",
 		Tint:        "blue",
+		WireAgent:   adapter{}.WireAgent(),
 	}
 }
 
-// Caps implements harness.Harness: no session and no transport row yet,
-// so only the conformance setup cells run on the module.
+// Caps implements harness.Harness: the session agent's caps (Task C2), no
+// transport row yet (Task C7).
 func (Module) Caps() harness.Caps {
-	return harness.Caps{Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
 }
 
 // Setup implements harness.Harness.
@@ -60,3 +61,11 @@ var unsupported = map[string]string{
 	"setup/auth/signed_out": probeNotHome + " (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)",
 	"setup/auth/unknown":    probeNotHome,
 }
+
+// LaunchPending keeps Copilot out of every start, default agent and agent
+// flag until its session launch is wired (Task C8 removes this: the
+// terminal command and its hooks route, the MCP file, the user hook file).
+// The registry still knows the kind, so its rows, hooks and feed work.
+func (Module) LaunchPending() string { return "its terminal launch is not built yet" }
+
+var _ harness.LaunchPending = Module{}

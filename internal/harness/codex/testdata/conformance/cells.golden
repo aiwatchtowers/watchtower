@@ -152,3 +152,4 @@ setup/auth/signed_out pass
 setup/auth/unknown pass
 setup/install-recipe pass
 setup/login pass
+setup/workbench-user-install pass

@@ -149,6 +149,7 @@ func TestCopilotAuthStatusProbeCancel(t *testing.T) {
 func TestCopilotBinaryOverride(t *testing.T) {
 	pinned := copilottest.Write(t, copilottest.Fake{}, false).Path
 	onPath := copilottest.Write(t, copilottest.Fake{}, false).Path
+	isolateLookup(t, "")
 	t.Setenv("PATH", filepath.Dir(onPath))
 	cfg := func(p string) *config.Config {
 		return &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: p}}}
