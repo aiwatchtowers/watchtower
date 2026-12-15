@@ -867,22 +867,25 @@ extension WorkbenchesViewModel {
         let uuid = Self.newSessionID(for: agent)
         let row: TerminalSession?
         let replaced: TerminalSession?
+        let replacedTurns: String?
         do {
-            (row, replaced) = try await dbPool.write { db in
+            (row, replaced, replacedTurns) = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 // A marked row never starts fresh (the guard above); one the
                 // phone marked since the list read it is refused here, in the
                 // write that would reset it (codex P2-5), as reopen does.
-                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil) }
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil, nil) }
+                // The run mark Start fresh clears, for its undo (#2965).
+                let turns = try TerminalSessionQueries.agentTurns(db, id: session.id)
                 if let uuid {
                     try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
                 } else {
                     try TerminalSessionQueries.resetAgentSession(db, id: session.id)
                 }
                 try TerminalSessionQueries.touch(db, id: session.id)
-                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current)
+                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns)
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
@@ -897,18 +900,21 @@ extension WorkbenchesViewModel {
         // takes the row back and goes once more; refused again, the
         // replaced conversation returns.
         if let replaced {
-            terminalCenter?.freshStartHooks[row.id] = Self.freshStartHooks(dbPool, replaced: replaced, fresh: uuid)
+            terminalCenter?.freshStartHooks[row.id] = Self.freshStartHooks(
+                dbPool, replaced: replaced, replacedTurns: replacedTurns, fresh: uuid
+            )
         }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
         terminalCenter?.freshStartHooks[row.id] = nil
     }
 
     /// Start fresh's row hooks (#2965) for row `replaced` (as read before
-    /// Start fresh wrote `fresh`, nil for Codex): `reclaim` writes `fresh`
-    /// back over the replaced id a winning run's hook stored, `undo` puts
-    /// the replaced conversation back over `fresh`.
+    /// Start fresh wrote `fresh`, nil for Codex; `replacedTurns` is its
+    /// `agent_turns` then): `reclaim` writes `fresh` back over the replaced
+    /// id a winning run's hook stored, `undo` puts the replaced conversation
+    /// back over `fresh`, its run mark included.
     static func freshStartHooks(
-        _ dbPool: DatabasePool, replaced: TerminalSession, fresh: String?
+        _ dbPool: DatabasePool, replaced: TerminalSession, replacedTurns: String?, fresh: String?
     ) -> TerminalCenter.FreshStartHooks {
         .init(
             reclaim: {
@@ -929,7 +935,8 @@ extension WorkbenchesViewModel {
                     try await dbPool.write { db in
                         try TerminalSessionQueries.restoreConversation(
                             db, id: replaced.id, replaced: fresh,
-                            sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath
+                            sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath,
+                            agentTurns: replacedTurns
                         )
                     }
                 } catch {

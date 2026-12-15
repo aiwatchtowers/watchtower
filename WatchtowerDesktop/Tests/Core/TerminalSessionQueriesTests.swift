@@ -359,28 +359,36 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
-    /// Start fresh's undo (#2965) puts the replaced id and transcript back
-    /// only while the row holds the id Start fresh wrote: a hook's id
-    /// stored meanwhile wins.
+    /// Start fresh's undo (#2965) puts the replaced id, transcript and agent
+    /// turns (the run mark) back only while the row holds the id Start fresh
+    /// wrote: a hook's id stored meanwhile wins.
     func testRestoreConversationOnlyOverTheIdStartFreshWrote() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, claude(nil))
             let old = try XCTUnwrap(row.claudeSessionID)
+            let turns = #"{"since":"2026-12-01T10:00:00Z","turns":3}"#
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_turns = ? WHERE id = ?", arguments: [turns, row.id])
+            let before = try TerminalSessionQueries.agentTurns(db, id: row.id)
+            XCTAssertEqual(before, turns)
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "Start fresh drops the run mark")
             XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
-                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: "/tmp/acme/old.jsonl"
+                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: "/tmp/acme/old.jsonl",
+                agentTurns: before
             ))
             let restored = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
             XCTAssertEqual(restored.claudeSessionID, old)
             XCTAssertEqual(restored.transcriptPath, "/tmp/acme/old.jsonl")
+            XCTAssertEqual(try TerminalSessionQueries.agentTurns(db, id: row.id), before, "the undo keeps the run mark")
 
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
             try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
             XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
-                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: nil
+                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: nil, agentTurns: before
             ))
             XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "hook-id")
+            XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "the hook's row is left as it is")
         }
     }
 

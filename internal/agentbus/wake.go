@@ -55,7 +55,8 @@ const ReasonStaleOpenWake = "stale_open_wake"
 // keep it; ClearTerminalAgentState (a run without the hooks),
 // SetTerminalAgentSessionID (a codex row's first id) and the Desktop's
 // Start fresh (TerminalSessionQueries.conversationResetColumns: a
-// conversation no run has opened yet) clear it. A failed launch
+// conversation no run has opened yet) clear it; Start fresh's undo
+// (restoreConversation) puts the replaced mark back. A failed launch
 // (SetTerminalSessionLaunchError) never touches it: a launch that never ran
 // is no run, and a launch error after a real run keeps that run. No hook
 // races the launch error over it: the error is written before the child
@@ -66,8 +67,12 @@ const ReasonStaleOpenWake = "stale_open_wake"
 const ReasonNotStarted = "not_started"
 
 // ranSQL is loadReceiver's "the row had a run" (see ReasonNotStarted).
+// The JSON read sits under a CASE (like db.runStartExpr): SQLite does not
+// promise to short-circuit AND, and json_type on a malformed agent_turns
+// raises an error, which would fail Wakeable and with it Send before its
+// insert. A malformed value reads as no mark.
 const ranSQL = `(agent_transcript_path IS NOT NULL
-	OR (json_valid(agent_turns) IS 1 AND json_type(agent_turns, '$.since') IS 'text'))`
+	OR CASE WHEN json_valid(agent_turns) THEN json_type(agent_turns, '$.since') END IS 'text')`
 
 // stampLayout is the session_wakes timestamps' format (the column default's).
 const stampLayout = "2006-01-02T15:04:05Z"

@@ -433,3 +433,37 @@ func TestWake_FailedFirstLaunchIsNotARun(t *testing.T) {
 	require.NoError(t, b.d.SetTerminalSessionLaunchError(context.Background(), ran, "launch failed", b.now.Add(-time.Hour)))
 	assert.True(t, b.decide(ran, 0, nil).OK, "a launch error after a run keeps the run")
 }
+
+// T5 cap ruling: a malformed agent_turns never fails the read (it would fail
+// Send before its insert); it reads as no run mark.
+func TestWake_MalformedTurnsReadAsNoMark(t *testing.T) {
+	b := newWakeBench(t)
+	id := b.session("claude", 0, 0)
+	b.neverRan(id)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_turns = '{"since":' WHERE id = ?`, id)
+	require.NoError(t, err)
+	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil))
+}
+
+// T5 cap ruling: the Desktop's Start fresh clears agent_turns and its undo
+// writes back the value it read before (TerminalSessionQueries
+// .restoreConversation); the restored run mark reads as a run again.
+func TestWake_StartFreshUndoRestoresTheRun(t *testing.T) {
+	b := newWakeBench(t)
+	id := b.session("claude", 0, 0) // has run: its SessionStart left the mark
+	var turns string
+	require.NoError(t, b.d.QueryRow(`SELECT agent_turns FROM terminal_sessions WHERE id = ?`, id).Scan(&turns))
+
+	// Start fresh: a conversation no run has opened.
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET claude_session_id = 'fresh-id', agent_transcript_path = NULL,
+		agent_turns = NULL WHERE id = ?`, id)
+	require.NoError(t, err)
+	require.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil))
+
+	// The undo puts the old id and agent_turns back; no transcript path, so
+	// only the run mark can say the row ran.
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET claude_session_id = 'old-id', agent_turns = ?
+		WHERE id = ? AND claude_session_id IS 'fresh-id'`, turns, id)
+	require.NoError(t, err)
+	assert.True(t, b.decide(id, 0, nil).OK, "the restored run mark is a run")
+}

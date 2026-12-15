@@ -349,3 +349,18 @@ func folderName(t *testing.T, b *bench) string {
 	require.NoError(t, err)
 	return f.Name
 }
+
+// T5 cap ruling: a receiver whose agent_turns is malformed still gets the
+// message queued; the wake rule reads it as never run.
+func TestSend_MalformedTurnsStillQueues(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	to := b.session(t, b.wb, "claude", "Worker", 0)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_turns = '{"since":' WHERE id = ?`, to)
+	require.NoError(t, err)
+
+	res, err := Send(t.Context(), b.d, runSet(from), from, to, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateWaitingForNextRun, Reason: agentbus.ReasonNotStarted}, res)
+	assert.Equal(t, 1, messageCount(t, b.d))
+}

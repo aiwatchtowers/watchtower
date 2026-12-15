@@ -1054,6 +1054,90 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(calls.undos, 0)
     }
 
+    /// A Start fresh whose retry launch went out on its connection.
+    private func freshRetrySent() async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
+        let (session, first, calls) = try await freshSession()
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let retry = try XCTUnwrap(transports.last)
+        XCTAssertEqual(retry.sent.map(\.type), [.hello, .launch])
+        return (session, retry, calls)
+    }
+
+    /// T5 cap ruling: the retry's connection is lost after its launch went
+    /// out, before Launched; the host still runs it (PROJ-20). The pane
+    /// reattaches it and the row keeps Start fresh's conversation: no undo.
+    func testAStartFreshRetryLostBeforeLaunchedButRunningIsReattachedWithoutUndo() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        let key = try XCTUnwrap(session.key)
+        let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: false, code: nil)
+        transports[0].listed = [info]
+        retry.hangUp()
+        await session.settled()
+        let reattach = try XCTUnwrap(transports.last)
+        XCTAssertFalse(reattach === retry)
+        XCTAssertEqual(reattach.sent.map(\.type), [.hello, .attach])
+        XCTAssertEqual(try reattach.sent[1].decoded(SessionHostAttachRequest.self), key)
+        reattach.push(.json(.attached, info))
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(session.pid, 5151)
+        XCTAssertEqual(session.hostLink, .connected)
+        XCTAssertTrue(exits.isEmpty)
+        XCTAssertEqual(calls.undos, 0, "the retry's run lives: the row stays on the new conversation")
+        session.detachFromHost()
+    }
+
+    /// The retry's connection is lost after its launch went out and the
+    /// host does not list the run: it never started, the undo runs once.
+    func testAStartFreshRetryLostBeforeLaunchedAndNotListedUndoesOnce() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transports[0].listed = []
+        retry.hangUp()
+        XCTAssertEqual(calls.undos, 0, "no undo before the host answered")
+        await session.settled()
+        await waitBounded { calls.undos == 1 }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(calls.undos, 1, "exactly one undo")
+        XCTAssertEqual(transports[0].sent(.list).count, 1)
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// The pane closed while the lost retry's look-up is pending: the undo
+    /// runs once on close; the host's later answer runs it no more.
+    func testAStartFreshRetryLostThenClosedUndoesOnce() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        transports[0].listed = []
+        retry.hangUp()
+        session.detach()
+        await waitBounded { calls.undos == 1 }
+        await session.settling?.value
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(calls.undos, 1, "exactly one undo")
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// Keep Sessions and Quit while the lost retry's look-up is pending:
+    /// the host keeps any run for the next launch, so nothing is undone.
+    func testDetachFromHostWhileALostRetryIsPendingUndoesNothing() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        transports[0].listed = []
+        retry.hangUp()
+        session.detachFromHost()
+        session.detach()
+        await session.settled()
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(calls.undos, 0)
+    }
+
     // MARK: SessionHostClient
 
     func testEnsureRunningConnectsWithoutStartingAHost() async {

@@ -972,16 +972,18 @@ final class TerminalCenterReattachTests: XCTestCase {
 
     /// Start fresh's hooks (#2965): the winner's hook wrote the replaced id
     /// back, the retry's reclaim puts Start fresh's id on the row, and the
-    /// undo then returns the replaced conversation.
+    /// undo then returns the replaced conversation, its run mark included.
     func testStartFreshReclaimTakesTheRowBackFromTheWinner() async throws {
         let row = try await sessionRow()
         let old = try XCTUnwrap(row.claudeSessionID)
+        let turns = #"{"since":"2026-12-01T10:00:00Z"}"#
         try await pool.write { db in
-            try db.execute(sql: "UPDATE terminal_sessions SET agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?",
-                           arguments: [row.id])
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET agent_transcript_path = '/tmp/acme/old.jsonl', agent_turns = ? WHERE id = ?
+                """, arguments: [turns, row.id])
         }
         let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
-        let hooks = WorkbenchesViewModel.freshStartHooks(pool, replaced: replaced, fresh: "fresh-id")
+        let hooks = WorkbenchesViewModel.freshStartHooks(pool, replaced: replaced, replacedTurns: turns, fresh: "fresh-id")
         try await pool.write { db in
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
             // The winning wake's resume hook stores the replaced id again.
@@ -1001,6 +1003,8 @@ final class TerminalCenterReattachTests: XCTestCase {
         stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
         XCTAssertEqual(stored.claudeSessionID, old)
         XCTAssertEqual(stored.transcriptPath, "/tmp/acme/old.jsonl")
+        let restoredTurns = try await pool.read { db in try TerminalSessionQueries.agentTurns(db, id: row.id) }
+        XCTAssertEqual(restoredTurns, turns, "the undo keeps the run mark")
     }
 
     /// A relaunch focuses only the latest switch, asked after the host's

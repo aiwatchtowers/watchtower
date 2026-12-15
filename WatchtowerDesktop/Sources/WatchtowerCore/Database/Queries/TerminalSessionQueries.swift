@@ -390,12 +390,15 @@ package enum TerminalSessionQueries {
         try db.requireUpdated(orThrow: TerminalSessionQueryError.notFound(id))
     }
 
-    /// The per-conversation columns a conversation change clears, as Go's
-    /// `SetTerminalClaudeSessionID` and `SetTerminalAgentSessionID` clear
-    /// them: the turn order, the background agent count, the agent turns and
-    /// the chat question. The working directory (`agent_cwd`) stays. The
-    /// background shell count (migration 00186, board #1712) goes too where
-    /// the column exists.
+    /// The per-conversation columns Start fresh clears: the turn order, the
+    /// background agent count, the agent turns and the chat question. The
+    /// working directory (`agent_cwd`) stays. The background shell count
+    /// (migration 00186, board #1712) goes too where the column exists.
+    /// `agent_turns` goes whole, its run mark (`since`) included: Go's
+    /// `SetTerminalClaudeSessionID` and `SetTerminalAgentSessionID` keep the
+    /// run mark through a conversation switch (the row's run goes on), but
+    /// Start fresh hands the row a conversation no run has opened yet, so
+    /// the mark goes until that conversation's first run sets it.
     private static func conversationResetColumns(_ db: Database) throws -> String {
         let shells = try hasColumn(db, "agent_background_shells") ? "agent_background_shells = NULL, " : ""
         return """
@@ -406,10 +409,11 @@ package enum TerminalSessionQueries {
     }
 
     /// "Start fresh": a new Claude session id under the same named row. The
-    /// old conversation's columns go with it, the same write as Go's
-    /// `SetTerminalClaudeSessionID` (the old transcript path included), so the
-    /// row never shows the previous conversation's counts until the next run
-    /// mark overwrites them (board #552).
+    /// old conversation's columns go with it (the old transcript path
+    /// included), so the row never shows the previous conversation's counts
+    /// until the next run mark overwrites them (board #552). Unlike Go's
+    /// `SetTerminalClaudeSessionID`, the run mark goes too (see
+    /// `conversationResetColumns`); Start fresh's undo puts it back.
     package static func replaceClaudeSessionID(_ db: Database, id: Int64, uuid: String) throws {
         try db.execute(
             sql: """
@@ -425,8 +429,9 @@ package enum TerminalSessionQueries {
     /// "Start fresh" on a codex row: NULLs the stored session id and
     /// transcript path, so the next launch starts a new Codex session whose
     /// first SessionStart reports the new id, and clears the old
-    /// conversation's columns as `replaceClaudeSessionID` does (Go clears the
-    /// same ones when that first SessionStart stores the id). Any other kind is left
+    /// conversation's columns, run mark included, as `replaceClaudeSessionID`
+    /// does (Go clears the same ones but the run mark when that first
+    /// SessionStart stores the id). Any other kind is left
     /// untouched (a claude row keeps its id: see `replaceClaudeSessionID`).
     /// Throws `notFound` when the row is gone.
     package static func resetAgentSession(_ db: Database, id: Int64) throws {
@@ -443,21 +448,35 @@ package enum TerminalSessionQueries {
         }
     }
 
+    /// The row's raw `agent_turns` (its run mark, among the turn counts);
+    /// nil when the row has none or is gone. Start fresh reads it before it
+    /// clears the column, so its undo can put the mark back.
+    package static func agentTurns(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ?", arguments: [id])
+    }
+
     /// Undoes a Start fresh that never launched (#2965): the replaced
-    /// conversation id and transcript path come back, only while the row
-    /// still holds the id Start fresh wrote (`replaced`; nil for Codex). A
-    /// run's hook that stored an id meanwhile wins: the row is left as it
-    /// is. Returns whether the row was restored.
+    /// conversation id, transcript path and `agent_turns` (the run mark the
+    /// agent bus reads as "this conversation ran", so a message to the row
+    /// still wakes it) come back, only while the row still holds the id
+    /// Start fresh wrote (`replaced`; nil for Codex). A run's hook that
+    /// stored an id meanwhile wins: the row is left as it is. Returns
+    /// whether the row was restored.
     @discardableResult
     package static func restoreConversation(
-        _ db: Database, id: Int64, replaced: String?, sessionID: String?, transcriptPath: String?
+        _ db: Database,
+        id: Int64,
+        replaced: String?,
+        sessionID: String?,
+        transcriptPath: String?,
+        agentTurns: String?
     ) throws -> Bool {
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?, agent_turns = ?
                 WHERE id = ? AND claude_session_id IS ?
                 """,
-            arguments: [sessionID, transcriptPath, id, replaced]
+            arguments: [sessionID, transcriptPath, agentTurns, id, replaced]
         )
         return db.changesCount > 0
     }
