@@ -409,6 +409,82 @@ final class AssistantConnectorsModelTests: XCTestCase {
         XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
     }
 
+    /// A write saved under a replaced copy that kept the config key landed on
+    /// the keys today's reads use: a reload under the new copy that read the
+    /// switches before it landed and returns after is dropped, and the written
+    /// switches (tied to the old copy) are not shown either.
+    func testAWriteOnTodaysConfigKeyDropsAnOlderSwitchRead() async throws {
+        try "ai:\n  claude_ai:\n    connectors: true\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        let registry = AgentRegistry()
+        let gate = SwitchReadGate()
+        let runner = GatedWriteRunner(listed: Data(Self.listedA.utf8))
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath, makeRunner: makeRunner,
+                                             readSwitches: gate.readSwitches)
+        await model.reload()
+        XCTAssertTrue(model.connectorsOn)
+        let write = Task { await model.setAllEnabled(false) }
+        var written = runner.asked.makeAsyncIterator()
+        _ = await written.next()
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors?.serverPrefix = "other_"
+        registry.replace(snapshot)
+        gate.arm()
+        let reload = Task { await model.reload() }
+        var held = gate.asked.makeAsyncIterator()
+        _ = await held.next()
+        // `config set` lands on disk, then answers.
+        try "ai:\n  claude_ai:\n    connectors: false\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        runner.open()
+        await write.value
+        XCTAssertFalse(model.switchesKnown, "the write's switches belong to the old copy")
+        gate.open()
+        await reload.value
+        XCTAssertFalse(model.switchesKnown, "the read taken before the write landed is dropped")
+        XCTAssertFalse(model.connectorsOn, "the stale on is never shown")
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"], "the list is not dropped by the write")
+        await model.reload()
+        XCTAssertTrue(model.switchesKnown)
+        XCTAssertFalse(model.connectorsOn, "the next reload shows the written value")
+    }
+
+    /// A write saved under a replaced copy with another config key does not
+    /// touch today's keys: a reload under the new copy whose switch read is
+    /// held across that write still shows what it read.
+    func testAWriteOnTheOldConfigKeyKeepsTheNewSwitchRead() async throws {
+        try "ai:\n  claude_ai:\n    connectors: true\n  other_connectors:\n    connectors: true\n"
+            .write(toFile: configPath, atomically: true, encoding: .utf8)
+        let registry = AgentRegistry()
+        let gate = SwitchReadGate()
+        let runner = GatedWriteRunner(listed: Data(Self.listedA.utf8))
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath, makeRunner: makeRunner,
+                                             readSwitches: gate.readSwitches)
+        await model.reload()
+        XCTAssertTrue(model.connectorsOn)
+        let write = Task { await model.setAllEnabled(false) }
+        var written = runner.asked.makeAsyncIterator()
+        _ = await written.next()
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors?.configKey = "ai.other_connectors"
+        registry.replace(snapshot)
+        gate.arm()
+        let reload = Task { await model.reload() }
+        var held = gate.asked.makeAsyncIterator()
+        _ = await held.next()
+        runner.open()
+        await write.value
+        gate.open()
+        await reload.value
+        XCTAssertTrue(model.switchesKnown, "the old key's write does not make the new key's read older")
+        XCTAssertTrue(model.connectorsOn)
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+    }
+
     /// The Profile settings section reads `model.copy` in its body: a registry
     /// replace must re-render it, so the section appears or goes with no reload.
     func testReadingTheCopyObservesTheRegistry() throws {
@@ -546,54 +622,63 @@ final class AssistantConnectorsModelTests: XCTestCase {
 
     /// A reload whose switch read started before a switch was saved does not
     /// put the older values back when it resumes.
-    func testAReloadOlderThanAWriteKeepsTheWrittenSwitches() async throws {
-        /// Holds the first switch read until opened, and says when it is
-        /// held. It suspends rather than blocks: the strict one-thread pool
-        /// (`make test-swift-strict-pool`) has no second thread for the write.
-        final class Gate: @unchecked Sendable {
-            let lock = NSLock()
-            var reads = 0
-            var release: CheckedContinuation<Void, Never>?
-            var opened = false
-            let asked: AsyncStream<Void>
-            let askedContinuation: AsyncStream<Void>.Continuation
-            init() { (asked, askedContinuation) = AsyncStream.makeStream() }
-            /// True for the first read only.
-            func isFirst() -> Bool { lock.lock(); defer { lock.unlock() }; reads += 1; return reads == 1 }
-            func hold() async {
-                await withCheckedContinuation { continuation in
-                    lock.lock()
-                    if opened {
-                        lock.unlock()
-                        continuation.resume()
-                        return
-                    }
-                    release = continuation
-                    lock.unlock()
-                    askedContinuation.yield()
-                }
-            }
-            func open() {
+    /// Holds a switch read once armed, and says when it is held. It
+    /// suspends rather than blocks: the strict one-thread pool
+    /// (`make test-swift-strict-pool`) has no second thread for the write.
+    final class SwitchReadGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var armed = 0
+        private var release: CheckedContinuation<Void, Never>?
+        private var opened = false
+        let asked: AsyncStream<Void>
+        private let askedContinuation: AsyncStream<Void>.Continuation
+        init() { (asked, askedContinuation) = AsyncStream.makeStream() }
+        /// The next switch read is held.
+        func arm() { lock.lock(); defer { lock.unlock() }; armed += 1 }
+        /// Holds the read when armed (read before the write lands, returned after it).
+        func pass() async {
+            lock.lock()
+            guard armed > 0 else { lock.unlock(); return }
+            armed -= 1
+            opened = false
+            lock.unlock()
+            await withCheckedContinuation { continuation in
                 lock.lock()
-                opened = true
-                let release = self.release
-                self.release = nil
+                if opened {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                release = continuation
                 lock.unlock()
-                release?.resume()
+                askedContinuation.yield()
             }
         }
-        let gate = Gate()
+        func open() {
+            lock.lock()
+            opened = true
+            let release = self.release
+            self.release = nil
+            lock.unlock()
+            release?.resume()
+        }
+        /// Reads config.yaml now; an armed read returns only once opened.
+        var readSwitches: ReadSwitches {
+            { path, copy in
+                let switches = try AssistantConnectorSwitches.read(configPath: path, copy: copy)
+                await self.pass()
+                return switches
+            }
+        }
+    }
+
+    func testAReloadOlderThanAWriteKeepsTheWrittenSwitches() async throws {
+        let gate = SwitchReadGate()
+        gate.arm()
         let runner = ConfigSetRunner(configPath: configPath)
         let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
-        let readSwitches: ReadSwitches = { path, copy in
-            let switches = try AssistantConnectorSwitches.read(configPath: path, copy: copy)
-            guard gate.isFirst() else { return switches }
-            // Read before the write lands, returned after it.
-            await gate.hold()
-            return switches
-        }
         let model = AssistantConnectorsModel(
-            dbPath: { nil }, configPath: configPath, makeRunner: makeRunner, readSwitches: readSwitches)
+            dbPath: { nil }, configPath: configPath, makeRunner: makeRunner, readSwitches: gate.readSwitches)
         let reload = Task { await model.reload() }
         var asked = gate.asked.makeAsyncIterator()
         _ = await asked.next()

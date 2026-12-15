@@ -53,8 +53,8 @@ package final class AssistantConnectorsModel {
         -> AssistantConnectorSwitches
     /// Writes run one after another, each from the state the previous one left.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
-    /// Bumped by every reload start and every switch saved under today's
-    /// copy: a reload shows the switches it read only if nothing newer
+    /// Bumped by every reload start and every switch saved on today's
+    /// config key: a reload shows the switches it read only if nothing newer
     /// happened meanwhile.
     @ObservationIgnored private var switchesGeneration = 0
     /// Bumped by every reload start only: a saved switch does not make a
@@ -226,12 +226,16 @@ package final class AssistantConnectorsModel {
     }
 
     /// Shows the switches a write saved under `copy` only while `copy` is
-    /// still today's. After a replace they belong to the old copy's key and
-    /// would hide what a reload under the new copy showed; the next reload
-    /// reads under the new copy instead, and the write does not make that
-    /// reload's switches older.
+    /// still today's. After a replace they belong to the old copy and would
+    /// hide what a reload under the new copy showed; the next reload reads
+    /// under the new copy instead. A write on today's config key still makes
+    /// a reload's switch read older (it may have read before the write
+    /// landed); one on another key does not.
     private func adoptWritten(_ written: AssistantConnectorSwitches, under copy: AssistantConnectorsCopy) {
-        guard isCurrent(copy) else { return }
+        guard isCurrent(copy) else {
+            if self.copy?.configKey == copy.configKey { switchesGeneration += 1 }
+            return
+        }
         switchesGeneration += 1
         adopt(written, under: copy)
     }
