@@ -97,6 +97,7 @@ final class LiveSlack01GuardTests: XCTestCase {
         "IdeaChatSurface.swift": "Discuss-an-idea chat, never mined",
         "DatabaseManager.swift": "table list of the database",
         "LearnQueries.swift": "an existence signal, no text",
+        "SecretaryProfileQueries.swift": "MAX(id) for a new workspace row's ideas chat floor, a number with no text",
         "ChatModels.swift": "row types and comments",
         "CodeQuestionContext.swift": "comment only",
         "MeetingChatSurface.swift": "meeting chat surface wiring",

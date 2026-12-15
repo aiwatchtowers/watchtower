@@ -163,6 +163,7 @@ var displayOnlyReadersAt = map[string]string{
 	"workbenchfolders/merge.go:chatContextsStep": "the merge step that runs reKeyChats; reads no text",
 	"tools/chat_history.go:boundConversation":    "reads the bound conversation's context_type to refuse isolated threads; no text. The chat-history tools hand a chat its own rows for its next answer, like ActiveChatPath",
 	"db/chat_lease.go:MarkChatTurnSessionLost":   "writes the error code of a dead hub turn's reply; reads no text",
+	"db/workspace.go:ensureWorkspaceRowSQL":      "MAX(id) for a new workspace row's ideas chat floor, a number with no text (as IdeasChatFloorTop)",
 	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
