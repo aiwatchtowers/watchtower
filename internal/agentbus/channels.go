@@ -197,7 +197,7 @@ func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Chann
 		}
 	}
 	out := ReadResult{Posts: []ChannelPost{}}
-	starts := map[string]int64{}
+	starts, afters := map[string]int64{}, map[string]int64{}
 	for _, c := range chans {
 		var after, own int64
 		switch {
@@ -208,7 +208,7 @@ func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Chann
 			if err != nil {
 				return ReadResult{}, err
 			}
-			after, own, starts[c.Name] = pt.after, sessionID, pt.stored
+			after, own, starts[c.Name], afters[c.Name] = pt.after, sessionID, pt.stored, pt.after
 		}
 		posts, err := channelPosts(ctx, d, workbenchID, c.Name, after, own, limit+1)
 		if err != nil {
@@ -231,7 +231,7 @@ func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Chann
 		if afterReadSnapshot != nil {
 			afterReadSnapshot()
 		}
-		if err := moveCursors(ctx, d, sessionID, chans, out.Posts, starts); err != nil {
+		if err := moveCursors(ctx, d, sessionID, chans, out.Posts, readFrom{stored: starts, after: afters}); err != nil {
 			return ReadResult{}, err
 		}
 	}
@@ -289,16 +289,27 @@ func channelPosts(ctx context.Context, q db.Querier, workbenchID int64, channel 
 	return out, nil
 }
 
+// readFrom is where a read began, per channel: stored is the cursor row's
+// value (absent = 0, no row), after the id its unread posts followed.
+type readFrom struct{ stored, after map[string]int64 }
+
 // moveCursors moves the session's cursor of each channel in chans to the last
-// returned post of it. starts is each cursor's value when the read began
-// (absent = 0): a cursor is written only while it is still at least that, so a
+// returned post of it. from.stored is each cursor's value when the read
+// began: a cursor is written only while it is still at least that, so a
 // rewind that lowered it in between is kept; max with what is stored, so a
-// concurrent read that got further keeps its cursor. A group with no post
-// returned is still joined.
-func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel, returned []ChannelPost, starts map[string]int64) error {
-	last := map[string]int64{}
+// concurrent read that got further keeps its cursor. A session with no
+// cursor row has nothing a merge's rewind can lower, so the write also
+// checks that every post of the channel the read could have returned (after
+// from.after up to the new cursor, not the session's own) is one it
+// returned: a merge that moved older posts into the session's bench since
+// the read leaves the cursor unwritten, and they stay unread. Post ids only
+// grow, so a post made after the read is never below the new cursor. A
+// group with no post returned is still joined.
+func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel, returned []ChannelPost, from readFrom) error {
+	last, count := map[string]int64{}, map[string]int{}
 	for _, p := range returned {
 		last[p.Channel] = max(last[p.Channel], p.ID)
+		count[p.Channel]++
 	}
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
@@ -310,9 +321,12 @@ func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel
 		if !ok && !c.IsGroup() {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)
-			ON CONFLICT(session_id, channel) DO UPDATE SET last_id = max(last_id, excluded.last_id) WHERE last_id >= ?`,
-			sessionID, c.Name, id, starts[c.Name]); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id)
+			SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM channel_posts p
+				WHERE p.channel = ?2 AND p.id > ?5 AND p.id <= ?3 AND COALESCE(p.from_session_id, 0) != ?1
+					AND p.workbench_id = (SELECT project_id FROM terminal_sessions WHERE id = ?1)) = ?6
+			ON CONFLICT(session_id, channel) DO UPDATE SET last_id = max(last_id, excluded.last_id) WHERE last_id >= ?4`,
+			sessionID, c.Name, id, from.stored[c.Name], from.after[c.Name], count[c.Name]); err != nil {
 			return fmt.Errorf("moving the cursor of %s: %w", c.Name, err)
 		}
 	}

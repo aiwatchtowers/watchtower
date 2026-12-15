@@ -167,8 +167,9 @@ func TestChannel_ConcurrentReadsKeepTheFurtherCursor(t *testing.T) {
 	bench := Channel{Name: BenchChannel}
 	// The read that got further commits first; the slower one must not pull
 	// the cursor back.
-	require.NoError(t, moveCursors(t.Context(), b.d, r, []Channel{bench}, []ChannelPost{{ID: second, Channel: "bench"}}, nil))
-	require.NoError(t, moveCursors(t.Context(), b.d, r, []Channel{bench}, []ChannelPost{{ID: first, Channel: "bench"}}, nil))
+	all := []ChannelPost{{ID: first, Channel: "bench"}, {ID: second, Channel: "bench"}}
+	require.NoError(t, moveCursors(t.Context(), b.d, r, []Channel{bench}, all, readFrom{}))
+	require.NoError(t, moveCursors(t.Context(), b.d, r, []Channel{bench}, all[:1], readFrom{}))
 	assert.Equal(t, second, b.cursor(t, r, "bench"))
 }
 
@@ -420,4 +421,42 @@ func TestChannel_PostTimestampIsTheDatabaseClock(t *testing.T) {
 	second := b.post(t, 0, "bench", "y")
 	require.NoError(t, b.d.QueryRow(`SELECT created_at FROM channel_posts WHERE id = ?`, second).Scan(&later))
 	assert.GreaterOrEqual(t, later, got, "timestamp order follows id order")
+}
+
+// #2965 final review (codex): a first read has no cursor row for a merge's
+// rewind to lower. A merge that moves older posts into the reader's bench
+// between the read's snapshot and its cursor write leaves the cursor
+// unwritten, so those posts stay unread; with nothing moved in, the first
+// read writes its cursor as before.
+func TestChannel_MergeBeforeAFirstReadsWriteKeepsImportedPostsUnread(t *testing.T) {
+	b := newBench(t)
+	other, err := b.d.CreateWorkbench("acme-2", t.TempDir())
+	require.NoError(t, err)
+	o := b.session(t, other, "o", 0)
+	g := Channel{Name: "group:g"}
+	imported, err := Post(t.Context(), b.d, other, o, g, "older, on the other bench")
+	require.NoError(t, err)
+	w, r := b.session(t, b.wb, "w", 0), b.session(t, b.wb, "r", 0)
+	b.post(t, w, "group:g", "first")
+	newer := b.post(t, w, "group:g", "newer")
+	afterReadSnapshot = func() {
+		afterReadSnapshot = nil
+		// What a merge does: the other bench's posts move into r's bench
+		// (rewindChannelCursors finds no cursor of r to lower).
+		_, err := b.d.Exec(`UPDATE channel_posts SET workbench_id = ? WHERE id = ?`, b.wb, imported)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { afterReadSnapshot = nil })
+	res, err := Read(t.Context(), b.d, b.wb, r, &g, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, res.Posts, 2)
+	assert.Equal(t, newer, res.Posts[1].ID)
+	var n int
+	require.NoError(t, b.d.QueryRow(`SELECT COUNT(*) FROM channel_cursors WHERE session_id = ?`, r).Scan(&n))
+	assert.Zero(t, n, "no cursor past the imported post")
+	res, err = Read(t.Context(), b.d, b.wb, r, &g, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, res.Posts, 3, "the imported post is unread")
+	assert.Equal(t, imported, res.Posts[0].ID)
+	assert.Equal(t, newer, b.cursor(t, r, "group:g"), "a read with nothing moved in writes its cursor")
 }
