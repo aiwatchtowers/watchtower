@@ -28,9 +28,11 @@ var workbenchCleanupCmd = &cobra.Command{
 		"eligible now — only the --item keys named, when any — and saves the result on the\n" +
 		"session (result_saved / result_error). --workbench N --sweep lists every worktree and\n" +
 		"branch of the workbench repository with an owner hint; a sweep applies only named\n" +
-		"--item keys and never signals a process. git is never fetched: fetch first. It also lists\n" +
-		"the coach's pull-request scratch folders (<workspace>/coach-pr/*) older than a day; an\n" +
-		"--apply without --item, outside a terminal session, removes them.\n" +
+		"--item keys and never signals a process. --automatic (with --session) marks a cleanup no\n" +
+		"owner asked for: it keeps what the workbench's worktree cleanup mode keeps; --apply with it needs --item. git is never\n" +
+		"fetched: fetch first. It also lists the coach's pull-request scratch folders\n" +
+		"(<workspace>/coach-pr/*) older than a day; an --apply without --item, outside a\n" +
+		"terminal session, removes them.\n" +
 		"Exit codes: 0 done (kept items are not a failure), 1 could not plan, 2 usage.",
 	Args: cobra.NoArgs,
 	RunE: runWorkbenchCleanup,
@@ -40,6 +42,7 @@ var workbenchCleanupCmd = &cobra.Command{
 type cleanupFlags struct {
 	session, workbench                 int64
 	sweep, apply, noSize, json, stream bool
+	automatic                          bool
 	items, worktrees, branches         []string
 	liveSessions                       []int64
 }
@@ -59,6 +62,7 @@ func init() {
 	fs.StringArrayVar(&f.branches, "branch", nil, "a local branch the session created (repeatable)")
 	fs.Int64SliceVar(&f.liveSessions, "live-session", nil, "a terminal session that is live in the Desktop (repeatable)")
 	fs.BoolVar(&f.noSize, "no-size", false, "do not measure worktree sizes")
+	fs.BoolVar(&f.automatic, "automatic", false, "a session cleanup no owner asked for: obey the workbench's worktree cleanup mode")
 	fs.BoolVar(&f.json, "json", false, "output JSON")
 	fs.BoolVar(&f.stream, "stream", false, "with --json: one JSON line per event, then a done line with the result")
 	workbenchCmd.AddCommand(c)
@@ -172,8 +176,10 @@ const cleanupBusyTimeout = 5 * time.Second
 // openCleanupDB opens the active workspace's database without creating the
 // file or migrating it: read-only for a plan (db.OpenExisting), read-write
 // only for --apply, which saves the result (db.OpenExistingRW). A schema
-// without the 00111 cleanup columns is refused, so an older database fails
-// clearly instead of on the first query.
+// without the 00111 cleanup columns, or without the worktree cleanup
+// settings of 00235 (projects.worktree_cleanup, workbench_cache_folders —
+// the cleanup reads them too, #2987), is refused, so an older database
+// fails clearly, unchanged, instead of on the first query.
 func openCleanupDB(apply bool) (*db.DB, error) {
 	cfg, err := loadWorkbenchCLIConfig()
 	if err != nil {
@@ -193,6 +199,15 @@ func openCleanupDB(apply bool) (*db.DB, error) {
 	}
 	if err == nil && !ok {
 		err = errors.New("the database predates session cleanup (migration 00111): open the Watchtower app to upgrade it")
+	}
+	if err == nil {
+		ok, err = database.HasColumns("projects", "worktree_cleanup")
+		if err == nil && ok {
+			ok, err = database.HasTable("workbench_cache_folders")
+		}
+		if err == nil && !ok {
+			err = errors.New("the database predates the worktree cleanup settings (migration 00235): open the Watchtower app to upgrade it")
+		}
 	}
 	if err != nil {
 		database.Close()
@@ -219,6 +234,10 @@ func cleanupRequest(f cleanupFlags, sessionGiven bool, lookupEnv func(string) (s
 	req := sessioncleanup.Request{
 		WorkbenchID: f.workbench, Sweep: f.sweep, CallerSessionID: caller, LiveSessions: f.liveSessions,
 		DeclaredWorktrees: f.worktrees, DeclaredBranches: f.branches, NoSize: f.noSize,
+		// The Desktop's cleanup of a placed session whose agent exited
+		// (#2987 §3.1). The plan and the apply runs each read the mode
+		// afresh, so the apply's read wins over a switch in between.
+		Automatic: f.automatic,
 		// An apply that names no item, of an ended session, outside a
 		// terminal session, also drops the build output of the worktrees
 		// it keeps (#2131); sessioncleanup checks the rest.
@@ -280,6 +299,10 @@ func checkCleanupFlags(f cleanupFlags, sessionGiven bool) error {
 		return usageError("--session and --workbench take a positive id")
 	case len(f.items) > 0 && !f.apply:
 		return usageError("--item names what to apply: it needs --apply")
+	case f.automatic && f.apply && len(f.items) == 0:
+		// An unnamed apply also prunes builds and the coach's scratch
+		// folders: more than a placed session's own worktree and branch.
+		return usageError("--automatic --apply applies only named items: pass --item")
 	case f.sweep:
 		return checkSweepFlags(f, sessionGiven)
 	}
@@ -294,6 +317,8 @@ func checkSweepFlags(f cleanupFlags, sessionGiven bool) error {
 		return usageError("--sweep needs --workbench")
 	case sessionGiven:
 		return usageError("--sweep covers the whole workbench: drop --session")
+	case f.automatic:
+		return usageError("--automatic is a session's cleanup: the owner's sweep ignores the cleanup mode")
 	case len(f.worktrees)+len(f.branches) > 0:
 		return usageError("--worktree and --branch declare a session's work: they do not go with --sweep")
 	case f.apply && len(f.items) == 0:
