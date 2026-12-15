@@ -357,3 +357,23 @@ func TestClaim_InvalidUTF8IsRefusedAndNothingStored(t *testing.T) {
 	assert.Equal(t, CodeInvalidNote, claimCode(t, err))
 	assert.Empty(t, w.keys(t), "nothing stored")
 }
+
+// #2965 final review M5: a holder that never reported (agent_state_at NULL)
+// is judged by its created_at, stored to the second; created in the second
+// of the cutoff but before it, it is stale (the millisecond cutoff once
+// sorted it after, as text).
+func TestClaim_StaleCutoffComparesCreationInOneFormat(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48*time.Hour + 500*time.Millisecond)
+	cutoff := now.Add(-StaleAfter)
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET agent_state_at = NULL, created_at = ?, last_active_at = ? WHERE id = ?`,
+		cutoff.Truncate(time.Second).Format(claimTimeLayout), cutoff.Truncate(time.Second).Format(claimTimeLayout), s)
+	require.NoError(t, err)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", t0))
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, released)
+}

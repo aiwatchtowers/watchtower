@@ -257,6 +257,11 @@ var afterSweepRead func()
 // goes in one statement keyed on (key, holder, created_at) that re-checks
 // staleness and the launch, so a key re-taken by another session, or a
 // holder that became active or launched since the read, is spared.
+//
+// Both statements read the holder's last activity through strftime in
+// AgentStateStamp's millisecond form, so it compares as text with cutoff:
+// created_at is stored to the second, and its 'Z' would otherwise sort after
+// the cutoff's '.' within the same second.
 func SweepStaleClaims(ctx context.Context, d *db.DB, live map[int64]bool, now time.Time) (int64, error) {
 	cutoff := db.AgentStateStamp(now.Add(-StaleAfter))
 	launched := now.Add(-launchGrace).UTC().Format(claimTimeLayout)
@@ -272,7 +277,7 @@ func SweepStaleClaims(ctx context.Context, d *db.DB, live map[int64]bool, now ti
 		res, err := d.ExecContext(ctx, `DELETE FROM session_claims
 			WHERE workbench_id = ? AND key = ? AND session_id = ? AND created_at = ?
 			  AND session_id IN (SELECT id FROM terminal_sessions
-			    WHERE COALESCE(agent_state_at, created_at) < ? AND last_active_at < ?)`,
+			    WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(agent_state_at, created_at)) < ? AND last_active_at < ?)`,
 			c.wb, c.key, c.session, c.at, cutoff, launched)
 		if err != nil {
 			return released, fmt.Errorf("releasing stale claim %q: %w", c.key, err)
@@ -296,7 +301,7 @@ type staleCand struct {
 func staleCandidates(ctx context.Context, d *db.DB, cutoff, launched string, live map[int64]bool) ([]staleCand, error) {
 	rows, err := d.QueryContext(ctx, `SELECT c.workbench_id, c.key, c.session_id, c.created_at
 		FROM session_claims c JOIN terminal_sessions s ON s.id = c.session_id
-		WHERE COALESCE(s.agent_state_at, s.created_at) < ? AND s.last_active_at < ?`, cutoff, launched)
+		WHERE strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(s.agent_state_at, s.created_at)) < ? AND s.last_active_at < ?`, cutoff, launched)
 	if err != nil {
 		return nil, fmt.Errorf("reading stale claim candidates: %w", err)
 	}
