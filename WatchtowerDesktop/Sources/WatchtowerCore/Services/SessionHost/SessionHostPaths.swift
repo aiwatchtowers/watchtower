@@ -83,9 +83,12 @@ package enum SessionHostPaths {
         // binder). A path that does not resolve (a dangling link, a link
         // loop) leads to no socket; one that cannot be read otherwise may
         // still be a host (asked, and fails closed).
+        // The path first: another user's is not our host whatever it leads
+        // to (a place we cannot read included).
+        if info.st_uid != owner { return false }
         var target = stat()
-        if stat(path, &target) != 0 { return errno != ENOENT && errno != ELOOP }
-        if info.st_uid != owner || target.st_uid != owner { return false }
+        if stat(path, &target) != 0 { return ![ENOENT, ELOOP, ENOTDIR].contains(errno) }
+        if target.st_uid != owner { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }

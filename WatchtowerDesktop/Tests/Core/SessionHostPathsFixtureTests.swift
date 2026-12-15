@@ -174,6 +174,20 @@ final class SessionHostPathsFixtureTests: XCTestCase {
         let loop = dir.appendingPathComponent("loop.sock").path
         XCTAssertEqual(symlink(loop, loop), 0)
         XCTAssertFalse(SessionHostPaths.socketListens(loop), "a link loop leads to no socket")
+        let plain = dir.appendingPathComponent("plain").path
+        XCTAssertTrue(FileManager.default.createFile(atPath: plain, contents: nil))
+        let throughFile = dir.appendingPathComponent("through.sock").path
+        XCTAssertEqual(symlink(plain + "/s.sock", throughFile), 0)
+        XCTAssertFalse(SessionHostPaths.socketListens(throughFile), "a link through a plain file leads to no socket")
+        let locked = dir.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+        XCTAssertEqual(chmod(locked.path, 0), 0)
+        defer { _ = chmod(locked.path, 0o700) }
+        let unreadable = dir.appendingPathComponent("unreadable.sock").path
+        XCTAssertEqual(symlink(locked.appendingPathComponent("s.sock").path, unreadable), 0)
+        XCTAssertTrue(SessionHostPaths.socketListens(unreadable), "our link to a place we cannot read may be a host")
+        XCTAssertFalse(SessionHostPaths.socketListens(unreadable, owner: getuid() + 1),
+                       "another user's link is no host whatever it leads to")
         Darwin.close(fd)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the stale file stays")
         XCTAssertFalse(SessionHostPaths.socketListens(path), "a stale file: nothing listens")

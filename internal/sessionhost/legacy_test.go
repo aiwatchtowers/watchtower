@@ -287,31 +287,48 @@ func TestLegacyLiveOnAnUnresolvableLinkIsNone(t *testing.T) {
 	dir := t.TempDir()
 	dangling := filepath.Join(dir, "dangling.sock")
 	loop := filepath.Join(dir, "loop.sock")
+	throughFile := filepath.Join(dir, "through.sock")
 	if err := os.Symlink(filepath.Join(dir, "gone.sock"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(plain, "s.sock"), throughFile); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(loop, loop); err != nil {
 		t.Fatal(err)
 	}
-	runs, err := LegacyLive(ctxT(t), []string{dangling, loop}, "ws-a")
+	runs, err := LegacyLive(ctxT(t), []string{dangling, loop, throughFile}, "ws-a")
 	if err != nil || len(runs) != 0 {
 		t.Fatalf("legacy live on unresolvable links = %+v, %v; want none", runs, err)
 	}
 }
 
-// A link another user made is not our host even when it leads to our own
-// socket (a /tmp alias of the primary), and our link to another user's
-// socket is not either.
-func TestOwnedOnBothEnds(t *testing.T) {
-	ours, theirs := fakeInfo{uid: 1}, fakeInfo{uid: 2}
-	if !ownedOnBothEnds(ours, ours, 1) {
-		t.Fatal("ours on both ends is ours")
+// A path another user owns is no host whatever it leads to, even a place
+// we cannot read; our own path to a place we cannot read may still be a
+// host: an error, never "no run".
+func TestLegacyLiveOnAnUnreadableTarget(t *testing.T) {
+	locked := t.TempDir()
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
 	}
-	if ownedOnBothEnds(theirs, ours, 1) {
-		t.Fatal("their link to our socket is not ours")
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	link := socketPath(t)
+	if err := os.Symlink(filepath.Join(locked, "s.sock"), link); err != nil {
+		t.Fatal(err)
 	}
-	if ownedOnBothEnds(ours, theirs, 1) {
-		t.Fatal("our link to their socket is not ours")
+	if _, err := LegacyLive(ctxT(t), []string{link}, "ws-a"); err == nil || !strings.Contains(err.Error(), link) {
+		t.Fatalf("legacy live through our link to an unreadable place = %v; want an error naming the socket", err)
+	}
+
+	prev := legacyUID
+	legacyUID = func() int { return os.Getuid() + 1 }
+	t.Cleanup(func() { legacyUID = prev })
+	if runs, err := LegacyLive(ctxT(t), []string{link}, "ws-a"); err != nil || len(runs) != 0 {
+		t.Fatalf("legacy live through another user's link = %+v, %v; want none", runs, err)
 	}
 }
 
