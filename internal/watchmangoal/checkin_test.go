@@ -288,3 +288,26 @@ func TestReadCheckinDigest_SessionsOrderBelowTheSecond(t *testing.T) {
 	assert.Equal(t, newer, c.Sessions[0].ID)
 	assert.Equal(t, newer, readDigest(t, d, goal, 1).Sessions[0].ID, "the cap keeps the newer one")
 }
+
+// An answer that brought a check-in forward is in its digest even when newer
+// open asks fill the cap (#3048 codex 5): asks answered since come first.
+func TestReadCheckinDigest_AnswerSinceOutranksNewerOpenAsks(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	forgetCreation(t, d)
+	exec(t, d, `INSERT INTO owner_asks (project_id, target_id, kind, title, payload, status, answer, answered_at, created_at)
+		VALUES (?, ?, 'question', 'Which?', ?, 'answered', ?, ?, ?)`, wb, goal,
+		`{"questions":[{"id":"q1","question":"Which one?","options":[{"label":"Red"},{"label":"Blue"}]}]}`,
+		`{"answers":[{"id":"q1","labels":["Blue"],"other":""}],"note":"go on"}`,
+		at8601(digestSince.Add(time.Hour)), at8601(digestSince.Add(-time.Hour)))
+	for i := range 3 {
+		exec(t, d, `INSERT INTO owner_asks (project_id, target_id, kind, title, payload, status, created_at)
+			VALUES (?, ?, 'question', ?, '{}', 'open', ?)`, wb, goal, fmt.Sprintf("later %d", i),
+			at8601(digestSince.Add(2*time.Hour+time.Duration(i)*time.Minute)))
+	}
+	c := readDigest(t, d, goal, 2)
+	require.Len(t, c.Asks, 2)
+	assert.Equal(t, "Which?", c.Asks[0].Title)
+	assert.Contains(t, c.Asks[0].Answer, "Blue")
+	assert.Equal(t, 2, c.MoreAsks)
+}

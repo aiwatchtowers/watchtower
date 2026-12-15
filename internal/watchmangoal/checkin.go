@@ -289,11 +289,14 @@ func goalPRTargets(ctx context.Context, tx *sql.Tx, goalID int64) ([]prTarget, e
 	return all, nil
 }
 
+// digestAsks lists the goal's open asks and those asked or answered since,
+// the asks answered since first: the answer that brought an early check-in
+// forward (#3048) is in its digest whatever opened after it.
 func digestAsks(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestAsk, more int, err error) {
 	more, err = digestRows(ctx, tx, "asks", ` , `+sessCTE+` SELECT id, title, status, COALESCE(target_id, 0), COALESCE(session_id, 0), kind, payload, answer FROM owner_asks
 		WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND status != 'withdrawn'
 			AND (status = 'open' OR substr(created_at, 1, 19) >= ?2 OR substr(answered_at, 1, 19) >= ?2)
-		ORDER BY COALESCE(NULLIF(answered_at, ''), created_at) DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
+		ORDER BY substr(answered_at, 1, 19) >= ?2 DESC, COALESCE(NULLIF(answered_at, ''), created_at) DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
 		var x DigestAsk
 		var kind, payload, answer string
 		if err := r.Scan(&x.ID, &x.Title, &x.Status, &x.TargetID, &x.SessionID, &kind, &payload, &answer); err != nil {
