@@ -272,4 +272,150 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         first.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(1)]))
         _ = try await finished(regenerate)
     }
+
+    // MARK: - Edit, rereview (#3014 fix round 2)
+
+    /// A recovered edit of a message with files keeps `editKeepsFiles`: blank, it can still be sent, whether it comes
+    /// back before the sheet opens or while it is open.
+    func testRecoveredEditKeepsItsFiles() async throws {
+        let withFiles = ChatFeed.Message(id: 1, role: "user", text: "See the plan", createdAt: ChatFixture.now,
+                                         attachments: [.init(id: 30, name: "plan.md", mime: "text/markdown", size: 12)])
+        let record = Self.record(messages: [withFiles] + Self.messages().dropFirst())
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.restore(ChatDraft(editing: 1, notice: Self.staleLine), conversation: Self.chat, editApart: true)
+        let made = try await openedWatchman(center, record)
+        try await pollBounded({ made.composer.editing == 1 && made.composer.editKeepsFiles }, "the edit with its files")
+        XCTAssertTrue(made.composer.canSend, "a blank edit keeps the message's files")
+
+        made.cancelEdit()
+        XCTAssertFalse(made.composer.editKeepsFiles)
+        center.drafts.restore(ChatDraft(editing: 1, notice: Self.staleLine), conversation: Self.chat, editApart: true)
+        try await pollBounded({ made.composer.editing == 1 && made.composer.editKeepsFiles }, "back while open")
+        XCTAssertTrue(made.composer.canSend)
+    }
+
+    /// Host gone mid-send: an edit sent, the sheet closed, then refused. Its words and target are kept as a recovered
+    /// edit, apart from the follow-up it set aside; the sheet shown again still edits, and Cancel Edit gives the
+    /// follow-up back.
+    func testEditRefusedAfterTheSheetClosedIsKeptAsAnEdit() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        made.composer.draft = "And the deadline?"
+        made.keepDraft()
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first))
+        made.composer.draft = "How far now?"
+        made.send()
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        made.setVisible(false)
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "And the deadline?", "nothing kept while it is on its way")
+        refuse(center, try sentIndex(.tuneTurn), .conflict, Self.staleLine)
+        try await pollBounded({ center.drafts.draft(Self.chat).editing == 1 }, "kept as an edit")
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.text, "How far now?")
+        XCTAssertEqual(kept.beforeEdit?.text, "And the deadline?")
+        XCTAssertNotNil(kept.notice)
+
+        made.setVisible(true)
+        XCTAssertEqual(made.composer.editing, 1)
+        XCTAssertEqual(made.composer.draft, "How far now?")
+        made.cancelEdit()
+        XCTAssertEqual(made.composer.draft, "And the deadline?")
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "And the deadline?")
+        XCTAssertNil(center.drafts.draft(Self.chat).editing)
+        XCTAssertNil(center.drafts.draft(Self.chat).beforeEdit)
+    }
+
+    /// An edit closed with the sheet while not on its way is kept as a recovered edit too, never as the plain draft.
+    func testEditLeftOpenWhenTheSheetClosesIsKeptAsAnEdit() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        made.composer.draft = "And the deadline?"
+        made.keepDraft()
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first))
+        made.composer.draft = "How far now?"
+        made.setVisible(false)
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.editing, 1)
+        XCTAssertEqual(kept.text, "How far now?")
+        XCTAssertEqual(kept.beforeEdit?.text, "And the deadline?")
+    }
+
+    /// Restart: an edit refused after a relaunch while a follow-up was typed in the open sheet. The two are never
+    /// merged: the edit takes the field with its target, the follow-up is set aside, and Cancel Edit brings it back.
+    func testRecoveredEditAndAFollowUpTypedMeanwhileStayApart() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        let sleeper: TickSleeper = sleeper
+        let first = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
+        let made = try await openedWatchman(first)
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first))
+        made.composer.draft = "How far now?"
+        made.send()
+        try await pollBounded({ (try? copy.outgoing().sends.first?.turnActionID) != nil }, "kept")
+        let turn = try XCTUnwrap(try copy.outgoing().sends.first?.turnActionID)
+        let params = try XCTUnwrap(recorder.sent.first { $0.kind == .tuneTurn }).params
+        made.setVisible(false)
+
+        let relaunched = RecordingChatSender()
+        recorder = relaunched
+        let second = ChatsCenter(sender: relaunched.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
+        var queued = ChatsSnapshot()
+        queued.queued = [turn: QueuedChatAction(kind: .tuneTurn, params: params)]
+        second.apply(queued)
+        let reopened = try await openedWatchman(second)
+        reopened.composer.draft = "Also the budget?"
+        reopened.keepDraft()
+        var refused = second.snapshot
+        refused.queued = [:]
+        refused.failures[turn] = ChatActionFailure(reason: .conflict, message: Self.staleLine)
+        second.apply(refused)
+        try await pollBounded({ reopened.composer.editing == 1 }, "the edit is back")
+        XCTAssertEqual(reopened.composer.draft, "How far now?", "the edit alone, not merged")
+        XCTAssertEqual(second.drafts.draft(Self.chat).text, "How far now?")
+        XCTAssertEqual(second.drafts.draft(Self.chat).beforeEdit?.text, "Also the budget?")
+        reopened.cancelEdit()
+        XCTAssertNil(reopened.composer.editing)
+        XCTAssertEqual(reopened.composer.draft, "Also the budget?")
+        XCTAssertEqual(second.drafts.draft(Self.chat).text, "Also the budget?")
+    }
+
+    /// Cancel Edit is off while the edit is on its way (its answer settles the field): pressed anyway it does
+    /// nothing, and once the edit applied the follow-up and its quote come back whole.
+    func testCancelEditIsOffWhileTheEditIsOnItsWay() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        made.composer.draft = "Hello again"
+        made.composer.addQuote("Two criteria left")
+        made.keepDraft()
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first))
+        XCTAssertTrue(made.canCancelEdit)
+        made.composer.draft = "How far now?"
+        made.send()
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        XCTAssertFalse(made.canCancelEdit)
+        made.cancelEdit()
+        XCTAssertEqual(made.composer.editing, 1, "still the edit")
+        XCTAssertEqual(made.composer.draft, "How far now?")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        try await pollBounded({ made.composer.editing == nil }, "the edit went")
+        XCTAssertEqual(made.composer.draft, "Hello again", "the follow-up back whole")
+        XCTAssertEqual(made.composer.quotes.map(\.quote), ["Two criteria left"])
+        XCTAssertTrue(made.canCancelEdit)
+    }
+
+    /// Cancel Edit gives back the quotes the field held before the edit: none taken during the edit stays to ride
+    /// the next follow-up, and the edit carries none of the earlier ones.
+    func testCancelEditRestoresTheQuotes() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center)
+        made.composer.draft = "And the deadline?"
+        made.composer.addQuote("Two criteria left")
+        made.keepDraft()
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first))
+        XCTAssertTrue(made.composer.quotes.isEmpty, "the edit carries none of the follow-up's quotes")
+        made.composer.addQuote("A passage quoted while editing")
+        made.cancelEdit()
+        XCTAssertEqual(made.composer.draft, "And the deadline?")
+        XCTAssertEqual(made.composer.quotes.map(\.quote), ["Two criteria left"])
+        XCTAssertEqual(center.drafts.draft(Self.chat).quotes.map(\.quote), ["Two criteria left"])
+    }
 }

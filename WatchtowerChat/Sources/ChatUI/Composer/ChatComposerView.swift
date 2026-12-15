@@ -130,11 +130,13 @@ public struct ChatComposerView: View {
         return model.statusNotice.map(ChatComposerStatus.error)
     }
 
-    /// The surface's config with what the composer model adds: its quotes as pending content, its Send verdict,
+    /// The surface's config with what the composer model adds: its quotes (and an edit that keeps its message's files,
+    /// sendable blank) as pending content, its Send verdict,
     /// its queue, and whether the message Send would carry (quotes and all) is over the limit.
     static func fieldConfig(_ field: ChatComposerFieldConfig, model: ChatComposerModel) -> ChatComposerFieldConfig {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
+            || (model.editing != nil && model.editKeepsFiles)
         config.sendBlocked = config.sendBlocked || !model.canSend
         config.filesNeedText = config.filesNeedText || model.filesNeedText
         // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).

@@ -351,6 +351,29 @@ func TestQueryCompose_EditWithNothingToSendWritesNothing(t *testing.T) {
 	assert.Equal(t, int64(55), leaf)
 }
 
+// TestQueryCompose_RegenerateOfAQuotaStoppedReplyIsRefused: a regenerate of
+// a reply the provider's quota stopped (error or partial) is refused at the
+// compose with quotaStoppedMessage, not retryable; the provider never runs
+// and nothing is written (provider-fallback.md; #3014 re-review R3).
+func TestQueryCompose_RegenerateOfAQuotaStoppedReplyIsRefused(t *testing.T) {
+	for _, status := range []string{"error", "partial"} {
+		t.Run(status, func(t *testing.T) {
+			e, _ := newGoalComposeEnv(t)
+			branchedGoalChat(t, e)
+			_, err := e.d.Exec(`UPDATE chat_messages SET status = ?, error_code = 'quota_exhausted' WHERE id = 55`, status)
+			require.NoError(t, err)
+			evs := runQuery(t, query(t, "new question", nil, ""), e.goalArgs("t1", "--regenerate", "55")...)
+			assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+			ev, ok := firstOf(evs, chat.EventError)
+			require.True(t, ok, "%+v", evs)
+			assert.Equal(t, quotaStoppedMessage, ev.Message)
+			assert.False(t, ev.Retryable, "a quota-stopped turn is never replayed")
+			assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "refused at the compose: the provider never ran")
+			assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
+		})
+	}
+}
+
 // TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound: the chat is deleted
 // (its files go with it) between the precheck's read of an edit's resent
 // files and their check, with no new --attachment: the refusal is

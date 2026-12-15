@@ -43,6 +43,8 @@ final class InboxTuneSession: Identifiable {
     @ObservationIgnored private var followedQuotes: [ChatQuoteDraft] = []
     /// The unsent text an edit set aside (the Mac's `draftBeforeEdit`): back on Cancel Edit, or after the edit started.
     @ObservationIgnored private var draftBeforeEdit = ""
+    /// The quotes the field held when the edit began, set aside with `draftBeforeEdit` (an edit carries none of them).
+    @ObservationIgnored private var quotesBeforeEdit: [ChatQuoteDraft] = []
 
     init(center: ChatsCenter, folderID: Int64, client: TuneChatClient, conversation: ChatConversationModel) {
         self.center = center
@@ -86,12 +88,23 @@ final class InboxTuneSession: Identifiable {
         let typed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let keptDraft = center?.drafts.draft(id) ?? ChatDraft()
         let kept = keptDraft.text
-        if typed.isEmpty {
+        if keptDraft.editing != nil {
+            // A recovered edit (a relaunch, or a refusal after the sheet closed, gave it back) is still an edit: its
+            // text takes the field and the next Send replaces that message. What was typed meanwhile is never merged
+            // into it: it joins the text the edit set aside, which Cancel Edit brings back.
+            let aside = keptDraft.beforeEdit ?? ChatDraftAside()
+            let held = composer.quotes
+            composer.draft = kept
+            composer.quotes = keptDraft.quotes
+            takeEdit(keptDraft, aside: ChatDraftAside(
+                text: [aside.text, typed].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                quotes: aside.quotes + held.filter { quote in !aside.quotes.contains { $0.id == quote.id } }
+            ))
+        } else if typed.isEmpty {
             // Into an empty field the kept draft comes whole, with the key of a queued message that came back
             // unanswered: a Send of it repeats that key.
             composer.absorb(ChatComposerDraft(text: kept, quotes: keptDraft.quotes, clientKey: keptDraft.clientKey))
-            // A recovered edit (a relaunch gave it back) is still an edit: the next Send replaces that message.
-            composer.editing = keptDraft.editing
+            composer.editing = nil
         } else {
             if !kept.isEmpty, kept != composer.draft { composer.draft = kept + "\n\n" + composer.draft }
             let added = keptDraft.quotes.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
@@ -111,16 +124,21 @@ final class InboxTuneSession: Identifiable {
     /// following it too would cut the field twice. One remover per copy: the composer for the field, the coordinator
     /// for the kept draft.
     func draftChanged(_ id: Int64) {
-        guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
-        let keptEditing = center?.drafts.draft(id).editing
-        if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept {
+        guard id == conversation.conversationID, let keptDraft = center?.drafts.draft(id) else { return }
+        let kept = keptDraft.text
+        if composer.inFlightKey == nil, keptDraft.editing != nil, composer.editing == nil {
+            // An edit given back while the chat is open (a relaunch's) returns with its target; the field's text and
+            // quotes are set aside, never merged into it (the kept draft's own aside is that same text, kept).
+            let aside = keptDraft.beforeEdit ?? ChatDraftAside(text: composer.draft, quotes: composer.quotes)
             composer.draft = kept
-            // A send given back while the chat is open (a relaunch's) returns with its edit target.
-            if let keptEditing, composer.editing == nil { composer.editing = keptEditing }
+            composer.quotes = keptDraft.quotes
+            takeEdit(keptDraft, aside: aside)
+        } else if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept {
+            composer.draft = kept
         }
         // The Watchman chat's quotes follow the same way: a refused send's quotes restored into the kept draft come
         // back to the field while the owner has not changed its quotes since.
-        let keptQuotes = center?.drafts.draft(id).quotes ?? []
+        let keptQuotes = keptDraft.quotes
         if composer.inFlightKey == nil, composer.quotes == followedQuotes, composer.quotes != keptQuotes {
             composer.quotes = keptQuotes
         }
@@ -132,6 +150,7 @@ final class InboxTuneSession: Identifiable {
     /// The center's snapshot moved: the record, and Send's hold (a send recovered after a relaunch, or settled).
     func snapshotChanged() {
         client.snapshotChanged()
+        refreshEditKeepsFiles()
         updateHold()
     }
 
@@ -153,9 +172,18 @@ final class InboxTuneSession: Identifiable {
         }
         let editing = composer.editing
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, let editing else {
+                _ = await self?.composer.send()
+                return
+            }
             let applied = await composer.send()
-            if editing != nil, applied, composer.editing == nil { endEdit() }
+            if applied, composer.editing == nil {
+                endEdit()
+            } else if !applied, composer.hasLeft, composer.editing == editing {
+                // Refused (or unanswered) after the sheet closed: the edit is kept as a recovered edit, as a
+                // relaunch's refusal is, so a sheet opened later still has its words and its target.
+                keepEdit(notice: composer.notice)
+            }
         }
     }
 
@@ -202,6 +230,8 @@ final class InboxTuneSession: Identifiable {
             composer.rejoin()
         } else {
             composer.leave()
+            // An edit not on its way is kept as a recovered edit; one on its way is kept if it comes back (`send`).
+            if composer.editing != nil, !composer.isSending { keepEdit(notice: nil) }
             keepDraft()
         }
     }
@@ -326,20 +356,32 @@ final class InboxTuneSession: Identifiable {
 
     // MARK: - Editing (the Mac's `EmbeddedChatEngine` edit, copied)
 
-    /// Starts editing an owner message: the unsent text in the field is set aside (once, as the Mac's
+    /// Starts editing an owner message: the unsent text and quotes in the field are set aside (once, as the Mac's
     /// `draftBeforeEdit`) and the message's words take the field. Never while a turn runs (the row hides Edit then).
     func beginEdit(_ message: ChatFeed.Message) {
         guard !conversation.isTurnRunning else { return }
-        if composer.editing == nil { draftBeforeEdit = composer.draft }
+        if composer.editing == nil {
+            draftBeforeEdit = composer.draft
+            quotesBeforeEdit = composer.quotes
+            composer.quotes = []
+        }
         composer.beginEditing(message)
         composer.editKeepsFiles = !message.attachments.isEmpty
     }
 
-    /// Cancel Edit: the field gets back what was set aside, and the chat's kept draft no longer names the edit.
+    /// Cancel Edit is off while the edit is on its way: its answer settles the field (`send`), and a restore before
+    /// it would be cut by that settle.
+    var canCancelEdit: Bool { !composer.isSending }
+
+    /// Cancel Edit: the field gets back the text and quotes set aside, and the chat's kept draft no longer names the
+    /// edit.
     func cancelEdit() {
+        guard canCancelEdit else { return }
         composer.cancelEditing()
         composer.draft = draftBeforeEdit
+        composer.quotes = quotesBeforeEdit
         draftBeforeEdit = ""
+        quotesBeforeEdit = []
         forgetKeptEdit()
         keepDraft()
     }
@@ -349,13 +391,56 @@ final class InboxTuneSession: Identifiable {
         let aside = draftBeforeEdit
         draftBeforeEdit = ""
         if !aside.isEmpty { composer.draft = composer.draft.isEmpty ? aside : "\(composer.draft)\n\(aside)" }
+        composer.quotes += quotesBeforeEdit.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
+        quotesBeforeEdit = []
         forgetKeptEdit()
         keepDraft()
     }
 
+    /// A recovered edit takes the composer (its text is already in the field): its target, whether it keeps its
+    /// message's files, and what it set aside.
+    private func takeEdit(_ kept: ChatDraft, aside: ChatDraftAside) {
+        composer.editing = kept.editing
+        composer.editKeepsFiles = false
+        refreshEditKeepsFiles()
+        draftBeforeEdit = aside.text
+        quotesBeforeEdit = aside.quotes
+        keepEdit(notice: kept.notice)
+    }
+
+    /// An edit's message, once the record has it, says whether a blank edit keeps its files (a recovered edit can
+    /// come back before the record does). The record, not the shown feed: the feed follows it a step later.
+    private func refreshEditKeepsFiles() {
+        guard let id = composer.editing else { return }
+        let record = conversation.conversationID.flatMap(client.tuneFeed)?.feed.messages ?? []
+        guard let message = record.first(where: { $0.id == id }) ?? conversation.messages.first(where: { $0.id == id })
+        else { return }
+        composer.editKeepsFiles = !message.attachments.isEmpty
+    }
+
+    /// The field's edit, kept as the chat's recovered edit: its words, quotes and target, with the text and quotes it
+    /// set aside kept apart (`ChatDraft.beforeEdit`). Never the chat's plain draft.
+    private func keepEdit(notice: String?) {
+        guard let editing = composer.editing, let id = conversation.conversationID else { return }
+        let aside = ChatDraftAside(text: draftBeforeEdit, quotes: quotesBeforeEdit)
+        let text = composer.draft
+        let quotes = composer.quotes
+        center?.drafts.update(id) { draft in
+            draft.text = text
+            draft.quotes = quotes
+            draft.editing = editing
+            draft.beforeEdit = aside.isEmpty ? nil : aside
+            draft.clientKey = nil
+            if let notice { draft.notice = notice }
+        }
+    }
+
     private func forgetKeptEdit() {
         guard let id = conversation.conversationID else { return }
-        center?.drafts.update(id) { $0.editing = nil }
+        center?.drafts.update(id) { draft in
+            draft.editing = nil
+            draft.beforeEdit = nil
+        }
     }
 
     /// This chat's field: a Watchman chat's placeholder names Watchman.

@@ -123,11 +123,21 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 }
 
 // goalNotesTx are the ids among msgs of goal chat conv's Watchman notes
-// (db.NotWatchmanNoteSQL), in msgs' order; nil when none.
+// (db.NotWatchmanNoteSQL), in msgs' order; nil when none. It reads only the
+// shown window's rows (one page, PageSize at most).
 func goalNotesTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage) ([]int64, error) {
-	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause; the conversation id is bound.
+	if len(msgs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(msgs)+1)
+	args = append(args, conv)
+	for _, m := range msgs {
+		args = append(args, m.ID)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(msgs)), ",")
+	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause and marks only placeholders; every value is bound.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id FROM chat_messages m
-		WHERE m.conversation_id = ? AND NOT `+db.NotWatchmanNoteSQL, conv)
+		WHERE m.conversation_id = ? AND m.id IN (`+marks+`) AND NOT `+db.NotWatchmanNoteSQL, args...)
 	if err != nil {
 		return nil, fmt.Errorf("goal chat notes: %w", err)
 	}

@@ -235,6 +235,7 @@ struct TuneChatPane<Header: View>: View {
                     Text(ChatComposerModel.editingLine)
                     Spacer()
                     Button(InboxTuneSession.cancelEditLabel) { session.cancelEdit() }
+                        .disabled(!session.canCancelEdit)
                         .accessibilityIdentifier("tune.composer.cancelEdit")
                 }
                 .font(TypeScale.meta)

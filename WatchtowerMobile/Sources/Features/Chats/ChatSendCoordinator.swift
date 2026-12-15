@@ -15,6 +15,9 @@ struct ChatDraft: Equatable {
     var attachments: [ComposerAttachment] = []
     /// The owner message an Edit replaces (`chat_turn mode edit`).
     var editing: Int64?
+    /// The Watchman chat's unsent follow-up an edit set aside (`text` then holds the edit): Cancel Edit brings it back,
+    /// and so does the edit's start. Kept apart, never merged into the edit (#3014).
+    var beforeEdit: ChatDraftAside?
     /// Why the last send came back (shown over the composer until the next send).
     var notice: String?
     /// A new chat's model; nil is Auto.
@@ -24,6 +27,14 @@ struct ChatDraft: Equatable {
     /// The `client_key` of a send the engine may have taken, while the text and quotes are exactly that message (a
     /// queued send that came back unanswered after the screen went): the next composer sends it under that key.
     var clientKey: String?
+}
+
+/// The text and quotes an edit set aside (`ChatDraft.beforeEdit`).
+struct ChatDraftAside: Equatable {
+    var text = ""
+    var quotes: [ChatQuoteDraft] = []
+
+    var isEmpty: Bool { text.isEmpty && quotes.isEmpty }
 }
 
 /// The drafts of one hub's chats, kept in memory per conversation (0 is a new chat), so leaving a chat and coming
@@ -80,12 +91,24 @@ final class ChatDraftStore {
         }
     }
 
-    /// A refused send's text and files back, kept beside anything typed since.
-    func restore(_ sent: ChatDraft, conversation: Int64) {
+    /// A refused send's text and files back, kept beside anything typed since. With `editApart` (the Watchman chat)
+    /// a refused edit takes the text and quotes alone, and what was there is set aside (`beforeEdit`) for Cancel Edit,
+    /// never merged into the edit.
+    func restore(_ sent: ChatDraft, conversation: Int64, editApart: Bool = false) {
         update(conversation) { draft in
-            let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            draft.text = typed.isEmpty ? sent.text : sent.text + "\n\n" + draft.text
-            draft.quotes = sent.quotes + draft.quotes.filter { quote in !sent.quotes.contains { $0.id == quote.id } }
+            if editApart, sent.editing != nil {
+                if draft.editing == nil {
+                    let aside = ChatDraftAside(text: draft.text, quotes: draft.quotes)
+                    draft.beforeEdit = aside.isEmpty ? nil : aside
+                }
+                draft.text = sent.text
+                draft.quotes = sent.quotes
+                draft.clientKey = nil
+            } else {
+                let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.text = typed.isEmpty ? sent.text : sent.text + "\n\n" + draft.text
+                draft.quotes = sent.quotes + draft.quotes.filter { quote in !sent.quotes.contains { $0.id == quote.id } }
+            }
             // The sent files first, then the pills added since (a pill is the sent one by its id, or by its plaintext
             // when a relaunch gave it a fresh upload id).
             draft.attachments = sent.attachments + draft.attachments.filter { pill in
@@ -838,7 +861,7 @@ final class ChatSendCoordinator {
             text: record.draftText, quotes: record.quotes.map { ChatQuoteDraft(quote: $0, comment: "") }, attachments: files,
             editing: record.mode == ChatTurnMode.edit.rawValue ? record.messageID : nil, notice: message
         )
-        drafts.restore(draft, conversation: record.conversationID)
+        drafts.restore(draft, conversation: record.conversationID, editApart: record.tune == true)
     }
 
     private static func record(_ request: Request, clientKey: String) -> ChatOutgoingSend {
