@@ -358,7 +358,7 @@ func shutdownChat(cfg *config.Config) error {
 // (`chat shutdown --socket-timeout`) so the direct reap runs inside its
 // watchdog.
 func shutdownChatWithin(cfg *config.Config, socketBudget time.Duration) error {
-	ws, tmp := cfg.WorkspaceDir(), os.TempDir()
+	ws, tmp := cfg.WorkspaceDir(), platform.SocketTempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), socketBudget)
 	err := requestChatShutdown(ctx, chatengine.SocketPath(ws, tmp))
 	cancel()
@@ -1270,7 +1270,10 @@ const chatEngineCloseBudget = 10 * time.Second
 // then says runner_down); a socket another process serves leaves the engine
 // to the hub alone.
 func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger) (*chatengine.Engine, func()) {
-	ws, dbPath := cfg.WorkspaceDir(), cfg.DBPath()
+	// tmp is the Desktop's temp folder (also without TMPDIR, #3059): the app
+	// computes chat.sock's fallback from it, and `chat shutdown` reaps the
+	// session sockets there.
+	ws, dbPath, tmp := cfg.WorkspaceDir(), cfg.DBPath(), platform.SocketTempDir()
 	write, read, err := chatengine.OpenHandles(dbPath)
 	if err != nil {
 		logger.Printf("chat: off (%s)", chatStartClass(err))
@@ -1286,7 +1289,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	// Sessions run detached on their sockets (Workspace): a restart leaves
 	// the turns running and the next engine reattaches (D23).
 	eng := chatengine.New(chatengine.Config{Exe: exe, DBPath: dbPath, Dir: filepath.Join(ws, "chatengine"),
-		Workspace: ws, TempDir: os.TempDir(),
+		Workspace: ws, TempDir: tmp,
 		DB: write, Read: read, FilesDir: filepath.Join(ws, chatstore.FilesDirName), SkillsDir: skills.Dir(ws),
 		// The AI title after a chat's first complete answer, `watchtower chat
 		// title`'s code; the automatic routing's preferred provider is the
@@ -1311,7 +1314,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	served := make(chan struct{})
-	if l, err := chatengine.Listen(chatengine.SocketPath(ws, os.TempDir())); err != nil {
+	if l, err := chatengine.Listen(chatengine.SocketPath(ws, tmp)); err != nil {
 		logger.Printf("chat: chat.sock not served (%s)", chatStartClass(err))
 		close(served)
 	} else {
