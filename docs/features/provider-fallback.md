@@ -119,25 +119,39 @@ tag, which would leave the base64 text). Invalid base64, or bytes no Swift
 string carries (not UTF-8, or a leading BOM), refuse the write, on any key
 (`workbench.default_agent` included), unless the edit itself replaces that
 key's value; an alias copy is judged by its own key. (3) A merge key's
-operand is a mapping or a sequence of mappings; anything else is refused.
-Settings writes a merge as the values Go reads from it (Yams flattens it, own
-keys winning). (4) Sequences and mappings are otherwise free.
+operand is what yaml.v3 merges: a mapping (in place or an alias), or a
+sequence written in place whose items are mappings; anything else, an alias
+of a sequence included, is refused. Settings writes a merge as the values Go
+reads from it (Yams flattens it, own keys winning). (4) Sequences and mappings
+are otherwise free, except a `!!set`, `!!omap` or `!!pairs` one (Go reads it,
+Yams builds no dictionary or array from it), which is refused.
 
 Settings reads the background answer (`ai.background_runs`, as
 `ConfigService` and the consent screen read it) as Go's `aiconsent` does:
 a file yaml.v3 refuses to decode is unreadable, so background runs show as
-paused. That is an undecodable `!!binary` anywhere, a core tag whose text does
-not read as it (`!!int allowed`, `!!bool on`; any `!!timestamp`, failing
-closed), a key that is a sequence or mapping, a merge of something that is no
-mapping, or a `!`/`!!str` key whose meaning differs (failing closed). An `ai`
-mapping holding a key Go reads as no string (`1:`, `~:`, a custom tag) is no
-`map[string]any` to Go, so it holds no answer; `!!binary` bytes that are no
+paused. That is an undecodable `!!binary` anywhere, a core tag whose text yaml.v3's
+`resolve` does not read as it (`!!int allowed`, `!!bool on`, `!!int _1`,
+`!!float 1e999`, `!!timestamp 2001-02-30`), a key that is a sequence or
+mapping, a merge yaml.v3 refuses (an alias of a sequence, say), or a
+`!`/`!!str` key whose meaning differs (failing closed). The other reads
+(the default agent, agent paths) take the same files: a `!!timestamp` Go reads
+does not stop them. An `ai` mapping holding a key Go reads as no string (`1:`,
+`~:`, a custom tag) is no `map[string]any` to Go, so it holds no answer; only
+the `ai` value Go decodes counts, not a merged one an own key or an earlier
+operand shadows; `!!binary` bytes that are no
 text are an unknown answer; a default agent of such bytes is
-`binary <base64>`, an id no row has. Known limit: Yams resolves plain
-untagged scalars by YAML 1.1 (`on`, `off`, `yes`, `no`, `1:30`) where yaml.v3
-reads YAML 1.2 strings; the allowlist does not cover them, so an unrelated
-Settings save can still rewrite such a value as another type, and a plain
-`on:` key is refused as a boolean one.
+`binary <base64>`, an id no row has. Known limits (pre-existing, tracked in #3115):
+
+- Yams resolves plain untagged scalars by YAML 1.1 (`on`, `off`, `yes`, `no`,
+  `1:30`) where yaml.v3 reads YAML 1.2 strings: an unrelated Settings save can
+  rewrite such a value as another type, and a plain `on:` key is refused as a
+  boolean one.
+- A `!!merge`-tagged key, a root `!!binary` key, and a `! null` value are not
+  read as yaml.v3 reads them.
+- yaml.v3 refuses keys duplicated by their text (two `<<` keys included);
+  the walk does not.
+- A Settings save can write a quoted string value as plain text that
+  yaml.v3 reads as another type.
 
 Settings reads agent paths through the same walk: a path holding `!!binary`
 bytes that are no text is an error on the agent path field, as is a path key or
