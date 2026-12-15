@@ -867,11 +867,12 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     }
 
     /// The older shape's parts, with Go's state rules (`devpack.Part`,
-    /// `codex.CodexStatus.Part`). The top level is the registry's first
-    /// session agent, as the shape had it; the `codex` object is Codex's.
+    /// `codex.CodexStatus.Part`). The top level is the registry's primary
+    /// agent (`AgentKind.primary`), as the shape had it; the `codex` object
+    /// is Codex's.
     private var legacyParts: [AgentPart] {
         var parts: [AgentPart] = []
-        if let top = AgentRegistry.shared.sessionRows.first?.id { // = AgentKind.primary (lane A), merged later
+        if let top = AgentRegistry.shared.primaryAgent?.id {
             let state: AgentPart.State = claudeNeedsRepair ? .broken : claudeFound ? .ready : .absent
             parts.append(AgentPart(id: top, found: claudeFound, skill: skill != "missing",
                                    mcp: claudeFound ? mcp : nil, groupPrompt: groupPrompt, state: state))

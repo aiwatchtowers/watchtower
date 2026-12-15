@@ -238,4 +238,19 @@ final class IntegrateStatusAgentsTests: XCTestCase {
         XCTAssertEqual(status.agents.first?.state, .broken)
         XCTAssertFalse(status.agentFound(AgentKind(registryID: "codex")))
     }
+
+    /// The old shape's top level is the registry's primary agent
+    /// (`AgentKind.primary`), not whichever session row comes first.
+    @MainActor
+    func testTheOldTopLevelIsThePrimaryAgent() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        var snapshot = AgentRegistry.Snapshot.bundled(adding: "sample-agent", displayName: "Sample")
+        snapshot.primaryAgent = "sample-agent"
+        AgentRegistry.shared.replace(snapshot)
+        XCTAssertNotEqual(AgentRegistry.shared.sessionRows.first?.id, "sample-agent")
+
+        let status = try decode(#"{"skill":"unchanged","hook":true,"mcp":true,"claude_found":true}"#)
+        XCTAssertEqual(status.agents.map(\.id), ["sample-agent"])
+    }
 }
