@@ -4,7 +4,7 @@ The sessions of one workbench can find each other, post to shared channels, mark
 
 ## Why use it
 
-Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read their messages to each other in [Workchat](workchat.md#read-messages-between-agents), channel posts with `watchtower workbench channel read` and claims with `watchtower workbench claim list`, and switch the waking off with one command.
+Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read their messages to each other in [Workchat](workchat.md#read-messages-between-agents), channel posts with `watchtower workbench channel read --workbench N` and claims with `watchtower workbench claim list --workbench N`, and switch the waking off with one command.
 
 ## How it works
 

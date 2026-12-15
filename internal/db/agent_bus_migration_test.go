@@ -54,3 +54,41 @@ func TestMigration00236_BackfillsDelivererNotices(t *testing.T) {
 		}
 	}
 }
+
+// TestMigration00238_OldWakesHaveNoCause replays goose to 00237, seeds a
+// wake, applies 00238 and checks the column exists and the old wake reads a
+// NULL cause (listed as unknown); a new wake stores its cause.
+func TestMigration00238_OldWakesHaveNoCause(t *testing.T) {
+	t.Parallel()
+	raw, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	if err := gooseUpTo(raw, "migrations", 237); err != nil {
+		t.Fatalf("migrate to v237: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path) VALUES (1, 1, 'shell', 's', '/tmp/acme')`,
+		`INSERT INTO session_wakes (id, session_id, workbench_id, state) VALUES (1, 1, 1, 'resumed')`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatalf("seed: %v\n%s", err, q)
+		}
+	}
+	if err := gooseUpTo(raw, "migrations", 238); err != nil {
+		t.Fatalf("apply 00238: %v", err)
+	}
+	var cause sql.NullInt64
+	if err := raw.QueryRow(`SELECT cause_message_id FROM session_wakes WHERE id = 1`).Scan(&cause); err != nil {
+		t.Fatalf("read old wake: %v", err)
+	}
+	if cause.Valid {
+		t.Errorf("old wake cause = %d, want NULL", cause.Int64)
+	}
+	if _, err := raw.Exec(`INSERT INTO session_wakes (session_id, workbench_id, state, cause_message_id) VALUES (1, 1, 'failed', 7)`); err != nil {
+		t.Fatalf("insert with a cause: %v", err)
+	}
+}

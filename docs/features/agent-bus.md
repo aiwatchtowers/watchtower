@@ -9,11 +9,13 @@ Migration `00236_agent_bus.sql` (mirrored in `schema.sql`, `TestAllTablesExist`,
 - `channel_posts(id, workbench_id → projects CASCADE, channel, from_session_id → terminal_sessions SET NULL, text, created_at)`; index `(workbench_id, channel, id)`. Posts older than 30 days (`agentbus.RetentionDays`) are pruned hourly by the daemon (`PruneChannels`).
 - `channel_cursors(session_id → CASCADE, channel, last_id)`, primary key `(session_id, channel)`; an upsert keeps `max(last_id, new)`, so two concurrent reads of one session never re-hide a post.
 - `session_claims(workbench_id, key, session_id → CASCADE, note, created_at)`, primary key `(workbench_id, key)`: one holder per key per workbench.
-- `session_wakes(id, session_id → CASCADE, workbench_id, state IN ('waking','resumed','failed'), reason, created_at, finished_at, cause_message_id)`; a partial unique index allows one `waking` row per session, `(workbench_id, created_at)` counts the day.
+- `session_wakes(id, session_id → CASCADE, workbench_id, state IN ('waking','resumed','failed'), reason, created_at, finished_at)`; a partial unique index allows one `waking` row per session, `(workbench_id, created_at)` counts the day.
 - `workbench_bus_settings(workbench_id PK, agent_wakes IN ('on','off'), updated_at)`; no row is `on`.
 - `session_messages.notice` (0/1): marks the deliverer's own notices to a sender. A notice never wakes anyone and expires after 7 days with no run; a finish line (`finished`, a child's start `failure`) wakes and never expires. The migration backfills queued deliverer notices.
 
 Migration `00237_terminal_launch_gen.sql`: `terminal_sessions.launch_gen` (below).
+
+Migration `00238_session_wakes_cause.sql`: `session_wakes.cause_message_id` (nullable, no foreign key), the row a wake was opened for; wakes opened before it list with an unknown cause.
 
 `workbench merge` moves all five tables (`TestMergeCoversEveryWorkbenchKeyedTable`); a claim of B whose key A holds is dropped (A's wins), and the stricter wake switch (`off`) wins.
 
@@ -44,7 +46,7 @@ Migration `00237_terminal_launch_gen.sql`: `terminal_sessions.launch_gen` (below
 
 `internal/sessionmsg` (send), `internal/sessionmsg/delivery` (the daemon's deliverer), `internal/agentbus/wake.go` (`Wakeable`, wake rows), `internal/sessionstart/resume.go` (the resume).
 
-**Send.** `send_to_session` and `workbench message send` queue for a stopped peer too; still refused: `self`, `not_same_workbench`, `not_found`, and `folder_gone` when the receiver's working folder is gone. The result's state names the path: `delivering` (live), `waking` (stopped, wakeable), `waiting_for_next_run` (with the reason). The owner chat relay (`SendFromOwnerChat`) is unchanged: it refuses `not_running` and never wakes.
+**Send.** `send_to_session` and `workbench message send` queue for a stopped peer too; still refused: `self`, `not_same_workbench`, `not_found`, and `folder_gone` when the receiver's working folder is gone. The result's state names the path: `delivering` (live), `waking` (stopped, wakeable), `waiting_for_next_run` (with the reason). The owner chat relay (`SendFromOwnerChat`, and a goal chat's `SendOwnerLine`: no sender, no peer header) is unchanged: it refuses `not_running` and never wakes; a row of it whose receiver stopped after queueing fails `not_running`.
 
 **Wakeable** (`agentbus.Wakeable`) is all of: the row exists and is not deleting; its folder exists (else the row fails `folder_gone`, `[Message to #<id> not delivered: its folder is gone (<path>)]`); it belongs to a workbench; wakes are on; kind `claude` (see Codex below); it has run (see below); a finished session only for its parent; its target is not `done`, `dismissed` or archived; no other session of its armed Watchman subtree is live; no failed wake of it in the last hour; at most 3 wakes per receiver per hour and 30 per workbench per day (every wake row counts, a failed one too). Reasons, as the sender sees them: "it is gone or being deleted", "it belongs to no workbench", "agent wakes are off for this workbench", "a <kind> session is not woken by a message", `not_started`, "it finished; only its parent may wake it", "its target is <status>", "another session of its Watchman target runs (#<id>)", "a wake of it failed less than an hour ago", "it was woken 3 times in the last hour", "this workbench used its 30 wakes of the day".
 

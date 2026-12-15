@@ -134,6 +134,7 @@ func runWorkbenchWakesList(cmd *cobra.Command, _ []string) error {
 	for _, r := range rows {
 		cause := "cause unknown"
 		if r.Cause != nil {
+			// Owner lines never wake (delivery's ownerChat), so a cause without a sender lost its sender row.
 			from := "a deleted session"
 			if r.Cause.FromSessionID != 0 {
 				from = fmt.Sprintf("#%d", r.Cause.FromSessionID)

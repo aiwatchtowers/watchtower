@@ -2923,11 +2923,8 @@ CREATE TABLE IF NOT EXISTS session_wakes (
     state        TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
     reason       TEXT,
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    finished_at  TEXT,
-    -- the queued session_messages row the wake was opened for (no FK: the
-    -- row may be pruned; a NULL or missing row lists as an unknown cause)
-    cause_message_id INTEGER
-);
+    finished_at  TEXT
+, cause_message_id INTEGER);
 CREATE TABLE IF NOT EXISTS workbench_bus_settings (
     workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),

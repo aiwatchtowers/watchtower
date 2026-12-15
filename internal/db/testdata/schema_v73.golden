@@ -3306,11 +3306,8 @@ workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
 state TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
 reason TEXT,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-finished_at TEXT,
--- the queued session_messages row the wake was opened for (no FK: the
--- row may be pruned; a NULL or missing row lists as an unknown cause)
-cause_message_id INTEGER
-)
+finished_at TEXT
+, cause_message_id INTEGER)
 
 table	situation_signals
 CREATE TABLE situation_signals (

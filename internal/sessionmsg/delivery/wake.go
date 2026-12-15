@@ -24,13 +24,18 @@ func finishLine(m db.SessionMessage) bool {
 	return m.Kind == sessionmsg.KindFinished || (m.Kind == sessionmsg.KindFailure && !m.Notice)
 }
 
-// ownerChat is a row the Watchman chat relay queued (SendFromOwnerChat):
-// its text starts with sessionmsg.OwnerChatHeader. It never wakes a session
-// (spec §4.4 "The owner chat path does not change"). A peer's message whose
-// sender row was deleted (from_session_id ON DELETE SET NULL) keeps its peer
-// header and is no owner relay.
+// ownerChat is a row the Watchman chat relay queued: SendFromOwnerChat's
+// starts with sessionmsg.OwnerChatHeader, a goal chat's SendOwnerLine has no
+// sender and no peer header. It never wakes a session (spec §4.4 "The owner
+// chat path does not change"). A peer's message whose sender row was deleted
+// (from_session_id ON DELETE SET NULL) keeps its peer header and is no owner
+// relay.
 func ownerChat(m db.SessionMessage) bool {
-	return m.Kind == sessionmsg.KindMessage && strings.HasPrefix(m.Text, sessionmsg.OwnerChatHeader+"\n")
+	if m.Kind != sessionmsg.KindMessage {
+		return false
+	}
+	return strings.HasPrefix(m.Text, sessionmsg.OwnerChatHeader+"\n") ||
+		(!m.FromSessionID.Valid && !strings.HasPrefix(m.Text, sessionmsg.PeerHeaderPrefix))
 }
 
 // wakes is one tick's wake attempts: receiver → the Resume's error (nil:
@@ -153,9 +158,8 @@ func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 // lock (another open of it runs) while it holds the workbench folders lock.
 const DefaultSessionLockWait = 2 * time.Second
 
-// wakeSession wakes session id for queued row cause (recorded on the wake
-// row, so `workbench wakes list` names it) under the workbench folders lock: a merge
-// (or any folder change) that holds it defers the wake to a later tick, and
+// wakeSession wakes session id for queued row cause (stored on the wake).
+// It runs under the workbench folders lock: a merge (or any folder change) that holds it defers the wake to a later tick, and
 // the rule is read again under the lock — a merge that landed since the
 // first read may have moved the session or flipped the switch. The port's
 // Wake then takes the session's reopen lock, waiting at most

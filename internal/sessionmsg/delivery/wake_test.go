@@ -371,6 +371,20 @@ func TestOwnerChat_NeverWakesAStoppedSession(t *testing.T) {
 	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonNotRunning}, w.row(t, id))
 }
 
+// A goal chat's owner line (SendOwnerLine: no sender, no header) whose
+// receiver stopped after it was queued is the owner chat path too: it
+// fails not_running and wakes nobody, so no wake ever has a senderless cause.
+func TestOwnerLine_NeverWakesAStoppedSession(t *testing.T) {
+	w := newWorld(t)
+	to := w.session(t, "Worker", "waiting", 0)
+	id := w.queue(t, sessionmsg.KindMessage, 0, to, "the owner's own words")
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.wakeStates(t, to))
+	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonNotRunning}, w.row(t, id))
+}
+
 // Maintain runs at every tick, also when the host cannot be read.
 func TestMaintainRunsEveryTick(t *testing.T) {
 	w := newWorld(t)
