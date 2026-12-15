@@ -950,8 +950,13 @@ final class ConfigService {
         adoptBackgroundRuns(.mapping(yaml))
         lastSaveChangedPurge = purgeChanged
         diskPurgeRevokedData = purgeRevokedData
-        loadedAgentPaths = agentPaths
-        agentPathErrors = Self.agentPaths(in: yaml).errors
+        // The paths and their errors as the file just written holds them: an
+        // edit was written, an unedited path another writer changed since the
+        // load (`config set`) is what the form shows and the test passes.
+        let (paths, pathErrors) = Self.agentPaths(in: yaml)
+        agentPaths = paths
+        loadedAgentPaths = paths
+        agentPathErrors = pathErrors
         // Adopt what is on disk now, so a switch the CLI turned on behind this
         // instance also shows as on.
         adoptGoogleSyncSwitches(from: yaml)
