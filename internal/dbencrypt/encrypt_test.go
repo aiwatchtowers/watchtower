@@ -796,12 +796,18 @@ func TestRun_SourceWALRestoredAfterAbort(t *testing.T) {
 // and only the directory fsync failed. Unless the name still holds the
 // source's inode, nothing is removed: the temp may be the only plaintext.
 func TestRun_SwapErrorAfterTheExchangeKeepsBothFiles(t *testing.T) {
-	for _, statFails := range []bool{false, true} {
-		name := "another inode"
-		if statFails {
-			name = "stat fails"
-		}
-		t.Run(name, func(t *testing.T) {
+	cases := []struct {
+		name                string
+		exchanged, statFail bool
+	}{
+		{"another inode", true, false},
+		{"stat fails", true, true},
+		// Nothing was exchanged, but the stat cannot prove it: both files
+		// stay all the same, and the next run cleans the copy.
+		{"no exchange, stat fails", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			w := plainWorkspace(t)
 			prevSwap, prevStat := swapFiles, statFile
 			t.Cleanup(func() { swapFiles, statFile = prevSwap, prevStat })
@@ -809,12 +815,15 @@ func TestRun_SwapErrorAfterTheExchangeKeepsBothFiles(t *testing.T) {
 				if filepath.Base(a) == probeNames[0] {
 					return prevSwap(a, b)
 				}
-				if err := prevSwap(a, b); err != nil {
-					t.Fatalf("the real exchange: %v", err)
+				if tc.exchanged {
+					if err := prevSwap(a, b); err != nil {
+						t.Fatalf("the real exchange: %v", err)
+					}
+					return errors.New("fsutil: sync directory: input/output error")
 				}
-				return errors.New("fsutil: sync directory: input/output error")
+				return errors.New("fsutil: swap: input/output error")
 			}
-			if statFails {
+			if tc.statFail {
 				statFile = func(p string) (os.FileInfo, error) {
 					if filepath.Base(p) == Files[0] {
 						return nil, errors.New("stat: input/output error")
@@ -826,9 +835,13 @@ func TestRun_SwapErrorAfterTheExchangeKeepsBothFiles(t *testing.T) {
 			if err == nil || res.Skipped != "" || res.Failures != 1 {
 				t.Fatalf("Run = %+v, %v; want a counted failure", res, err)
 			}
-			w.assertState(Files[0], dbfile.Encrypted)
-			if s, err := dbfile.Classify(w.path(Files[0] + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
-				t.Fatalf("the plaintext at the temp: %v, %v", s, err)
+			main, temp := dbfile.Encrypted, dbfile.Plaintext
+			if !tc.exchanged {
+				main, temp = dbfile.Plaintext, dbfile.Encrypted
+			}
+			w.assertState(Files[0], main)
+			if s, err := dbfile.Classify(w.path(Files[0] + SuffixEncrypting)); err != nil || s != temp {
+				t.Fatalf("the temp is %v, %v; want %v", s, err, temp)
 			}
 			swapFiles, statFile = prevSwap, prevStat
 			w.restart()
