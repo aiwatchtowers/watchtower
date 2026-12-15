@@ -960,6 +960,7 @@ final class HostedTerminalSessionTests: XCTestCase {
     /// the winner (final review I1: the pane no longer exits while it runs).
     func testAStartFreshRefusedByANewerRunNeverStopsIt() async throws {
         let (session, first, calls) = try await freshSession(owns: false)
+        session.sleep = { _ in }
         var exits: [Int32?] = []
         session.onExit = { exits.append($0) }
         first.push(rowRunning("wake-run"))
@@ -977,7 +978,33 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(session.pid, 4242)
         XCTAssertEqual(calls.undos, 0)
         XCTAssertTrue(exits.isEmpty, "the pane stays on the running winner")
+        await waitBounded { (try? self.paneText(session).contains(HostedTerminalSession.freshRefusedLine)) == true }
         let text = try paneText(session)
+        XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+        session.detachFromHost()
+    }
+
+    /// The winner's replay clears the screen (#2965): the refusal line comes
+    /// after the replay is in, so it is still on screen, once.
+    func testAStartFreshRefusalLineSurvivesAReplayThatClearsTheScreen() async throws {
+        let (session, first, _) = try await freshSession(owns: false)
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        let live = try XCTUnwrap(transports.last)
+        live.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        live.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[2J\u{1b}[Hreplayed screen".utf8)))
+        await waitBounded { release != nil }
+        XCTAssertFalse(try paneText(session).contains(HostedTerminalSession.freshRefusedLine),
+                       "held until the replay is in")
+        release?()
+        await waitBounded { (try? self.paneText(session).contains(HostedTerminalSession.freshRefusedLine)) == true }
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains("replayed screen"), text)
         XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
         session.detachFromHost()
     }

@@ -186,6 +186,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     static let replayQuietPeriod: Duration = .milliseconds(250)
     /// A seam for tests.
     var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// A notice to show once the attached run's replay is in
+    /// (`endReplayQuiet`), or when the run ends before that.
+    private var lineAfterReplay: String?
 
     private(set) var pid: pid_t = 0
     var onExit: ((Int32?) -> Void)?
@@ -340,16 +343,25 @@ final class HostedTerminalSession: TerminalSessionProcess {
         !Task.isCancelled && key == refusedKey && !exited && transport == nil
     }
 
-    /// A Start fresh launch lost to a run newer than it: the pane keeps the
-    /// line and shows that run (`attachLive`); the conversation stays the
-    /// winner's, so nothing is undone. A pane closed meanwhile ends instead.
+    /// A Start fresh launch lost to a run newer than it: the pane shows that
+    /// run (`attachLive`) and the refusal line once its replay is in
+    /// (`lineAfterReplay`), so a replay that clears the screen cannot hide
+    /// it; the conversation stays the winner's, so nothing is undone. A
+    /// pane closed meanwhile ends instead.
     private func adoptWinner(_ start: FreshStart, winner: String) {
         guard !hangUpOnBind, let key else { return endFresh(start, line: false, undo: false) }
         fresh = nil
         freshRetry = nil
         Self.logger.info("session \(key.row): Start fresh lost to a newer run; attaching it")
+        lineAfterReplay = Self.freshRefusedLine
         attachLive(SessionHostAttachRequest(row: key.row, run: winner))
-        terminal.feed(text: "\r\n[Watchtower] \(Self.freshRefusedLine)\r\n")
+    }
+
+    /// Feeds the line held for after the replay, once.
+    private func feedLineAfterReplay() {
+        guard let line = lineAfterReplay else { return }
+        lineAfterReplay = nil
+        terminal.feed(text: "\r\n[Watchtower] \(line)\r\n")
     }
 
     /// Ends a Start fresh launch that will not run.
@@ -681,6 +693,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             await sleep(Self.replayQuietPeriod)
             guard let self, self.transport === transport else { return }
             terminal.dropsTerminalReplies = false
+            feedLineAfterReplay()
             if thenReportSize, !exited { terminal.reportHostSize() }
         }
     }
@@ -905,6 +918,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         }
         fresh = nil
         exited = true
+        feedLineAfterReplay()
         endOutage()
         closeTransport()
         terminal.dropsTerminalReplies = false
