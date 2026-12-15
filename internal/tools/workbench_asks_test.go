@@ -197,7 +197,7 @@ func TestAskOwnerSchemaTeachesTheReviewRoute(t *testing.T) {
 		"questions": "up to 4 (1-4 for kind question), each with 2-4 options; multi allows several labels. On a " +
 			"review with doc_type other they are the decision",
 		"doc_type": "review only: design (a mockup or layout to approve before the spec; a Markdown file linking it) | spec | " +
-			"plan (each needs a verdict; filed in that order, a spec or plan after an independent reviewer) | other. " +
+			"plan (each needs a verdict; filed in that order, the next only after an approval; pass design on every round; a spec or plan ask first goes to an independent reviewer, not yet to the owner) | other. " +
 			"Default from the path, " +
 			"never design: under specs/ or *-design.md is a spec, so pass other for a decision document",
 	} {

@@ -17,6 +17,10 @@ import (
 // the schema (a property called "description" stays), not keywords.
 var nameKeyed = map[string]bool{"properties": true, "patternProperties": true, "$defs": true, "definitions": true, "dependentSchemas": true}
 
+// literalKeyed keywords hold accepted input values, not schemas: their
+// content is compared untouched, a "description" key inside included.
+var literalKeyed = map[string]bool{"enum": true, "const": true, "default": true, "examples": true}
+
 // withoutDescriptions drops every "description" keyword from a decoded
 // schema, recursively; everything else (types, required, enums, bounds,
 // formats, defaults) stays.
@@ -26,6 +30,10 @@ func withoutDescriptions(v any, names bool) any {
 		out := map[string]any{}
 		for k, child := range x {
 			if !names && k == "description" {
+				continue
+			}
+			if !names && literalKeyed[k] {
+				out[k] = child // literal data: compared as is
 				continue
 			}
 			out[k] = withoutDescriptions(child, !names && nameKeyed[k])
