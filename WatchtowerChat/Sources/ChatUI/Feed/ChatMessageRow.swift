@@ -132,29 +132,48 @@ public struct ChatMessageRow: View {
     }
 
     /// What a row's actions line shows.
-    enum ActionsShown: Equatable { case none, all, switcherOnly }
+    enum ActionsShown: Equatable { case none, all, switcherOnly, rerun }
 
-    /// A row's actions show once it is no longer pending; a look that keeps them for complete replies
-    /// (`actionsOnCompleteRepliesOnly`, the Mac's embedded chats) still shows the version switcher on a reply with
-    /// siblings whatever its status: a regenerate that failed or was stopped is a version too (#3014 D7b). A look
-    /// that shows actions on every reply is unchanged.
-    static func actionsShown(status: String, isOwner: Bool, completeOnly: Bool, hasSiblings: Bool) -> ActionsShown {
+    /// A row's actions show once it is no longer pending. A look that keeps the full line for complete replies
+    /// (`actionsOnCompleteRepliesOnly`, the Mac's embedded chats) gives a failed or stopped reply its rerun line: the
+    /// version switcher when it has siblings and Regenerate while no turn runs (a regenerate that failed is a version
+    /// too, and a failed reply on an older version has no Retry: only the chat's newest does, #3014 D7b); a look
+    /// without Regenerate, or a turn running, leaves it the switcher alone. A pending reply there shows only the
+    /// switcher. A look that shows actions on every reply is unchanged.
+    static func actionsShown(
+        status: String,
+        isOwner: Bool,
+        completeOnly: Bool,
+        hasSiblings: Bool,
+        canRegenerate: Bool = false
+    ) -> ActionsShown {
         if status != ChatMessageStatus.pending, isOwner || !completeOnly || status == ChatMessageStatus.complete {
             return .all
         }
+        if canRegenerate, status == ChatMessageStatus.error || status == ChatMessageStatus.partial { return .rerun }
         return completeOnly && hasSiblings ? .switcherOnly : .none
     }
 
     @ViewBuilder private var actionsRow: some View {
         switch Self.actionsShown(status: message.status, isOwner: isOwner,
                                  completeOnly: style.actionsOnCompleteRepliesOnly,
-                                 hasSiblings: message.siblings.count > 1) {
+                                 hasSiblings: message.siblings.count > 1,
+                                 canRegenerate: !isTurnRunning && rowActions.allowsRegenerate) {
         case .none:
             EmptyView()
         case .switcherOnly:
             branchSwitcher
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        case .rerun:
+            HStack(spacing: style.actionsSpacing) {
+                if message.siblings.count > 1 {
+                    branchSwitcher
+                }
+                style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         case .all:
             HStack(spacing: style.actionsSpacing) {
                 if message.siblings.count > 1 {

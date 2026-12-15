@@ -27,4 +27,22 @@ final class ChatBranchSwitcherTests: XCTestCase {
         XCTAssertEqual(ChatMessageRow.actionsShown(status: ChatMessageStatus.pending, isOwner: false, completeOnly: false,
                                                    hasSiblings: true), .none, "the main chat's pending row is unchanged")
     }
+
+    /// A failed or stopped reply in the embedded look offers Regenerate (with the switcher when it has siblings): on
+    /// an older version it is the only rerun. No Regenerate (another surface, a turn running) leaves the old line, and
+    /// the main chat's look is unchanged.
+    func testAFailedOrStoppedReplyOffersRegenerateInTheEmbeddedLook() {
+        for status in [ChatMessageStatus.error, ChatMessageStatus.partial] {
+            for siblings in [true, false] {
+                XCTAssertEqual(ChatMessageRow.actionsShown(status: status, isOwner: false, completeOnly: true,
+                                                           hasSiblings: siblings, canRegenerate: true), .rerun, status)
+            }
+            XCTAssertEqual(ChatMessageRow.actionsShown(status: status, isOwner: false, completeOnly: true,
+                                                       hasSiblings: false, canRegenerate: false), .none, status)
+            XCTAssertEqual(ChatMessageRow.actionsShown(status: status, isOwner: false, completeOnly: false,
+                                                       hasSiblings: true, canRegenerate: true), .all, status)
+        }
+        XCTAssertEqual(ChatMessageRow.actionsShown(status: ChatMessageStatus.pending, isOwner: false, completeOnly: true,
+                                                   hasSiblings: true, canRegenerate: true), .switcherOnly)
+    }
 }

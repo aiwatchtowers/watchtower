@@ -254,9 +254,11 @@ struct EmbeddedChatFeed<Accessory: View> {
         }
         accessory(item)
         if item.message.isAssistant, let feed = engine.actionFeed {
+            // Only the newest reply takes the unattached cards: the chat's turns are read for that row alone.
+            let takesUnattached = item.id == lastAssistantID
             EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
-                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages,
-                                    chatTurnIDs: engine.chatTurnIDs)
+                                    takesUnattached: takesUnattached, messages: engine.messages,
+                                    chatTurnIDs: takesUnattached ? engine.chatTurnIDs : nil)
         }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)

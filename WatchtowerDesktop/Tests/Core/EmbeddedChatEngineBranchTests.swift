@@ -463,4 +463,19 @@ extension EmbeddedChatEngineBranchTests {
         let loose = AgentActionFeed.unattached(rows: actions, messageTurnIDs: engine.chatTurnIDs)
         XCTAssertEqual(loose.map(\.turnID), ["turn-unwritten"])
     }
+
+    /// A failed reply on an older version shown has no Retry (it is not the chat's newest) but Regenerate runs it
+    /// again as a new version.
+    func testAFailedOlderReplyOffersRegenerateNotRetry() async throws {
+        try await fail("a2", leaf: "a2")
+        let engine = makeEngine()
+        engine.refresh()
+        XCTAssertFalse(engine.canRetry)
+        engine.regenerate(replyID: id("a2"))
+        await engine.finished()
+        XCTAssertEqual(ai.calls.last?.persist?.regenerate, id("a2"))
+        ai.finish()
+        let idle = await waitIdle(engine)
+        XCTAssertTrue(idle)
+    }
 }

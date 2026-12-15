@@ -425,6 +425,9 @@ func TestQueryCompose_BlankEditOfAMessageWithFiles(t *testing.T) {
 	started, ok := firstOf(evs, chat.EventStarted)
 	require.True(t, ok, "%+v", evs)
 	assert.Equal(t, int64(51), parentOf(t, e.d, started.OwnerMessageID), "a sibling of the edited message")
+	var text string
+	require.NoError(t, e.d.QueryRow(`SELECT text FROM chat_messages WHERE id = ?`, started.OwnerMessageID).Scan(&text))
+	assert.Empty(t, text, "the new owner row keeps no words")
 	var linked int
 	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, started.OwnerMessageID).Scan(&linked))
 	assert.Equal(t, 1, linked, "the edited message's file is sent again")

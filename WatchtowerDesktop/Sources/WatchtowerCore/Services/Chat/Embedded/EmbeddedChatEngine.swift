@@ -496,16 +496,18 @@ package final class EmbeddedChatEngine {
     }
 
     /// A new answer to the owner message above `replyID`, as its sibling (`--regenerate`): no owner row, the owner's
-    /// files go again server side. Ignored while a turn is busy here or elsewhere, on a flat chat, or for a row that
-    /// is no reply. The CLI refuses a reply off the active path (`stale_retry`, nothing written).
+    /// files go again server side. Ignored while a turn is busy here or elsewhere, on a flat chat, for a row that
+    /// is no reply, or for a reply with no owner message above it. Offered on a failed or stopped reply too: on an
+    /// older version it is the only rerun (Retry is the chat's newest reply's alone). The CLI refuses a reply off the active path (`stale_retry`, nothing written).
     package func regenerate(replyID: Int64) {
         guard spec.branches, !isBusy, !turnHeldElsewhere, historyLoaded(),
               let index = messages.firstIndex(where: { $0.id == replyID }),
               messages[index].message.isAssistant, !spec.isNote(messages[index].message) else { return }
-        let owner = messages[..<index].last { $0.message.isUser }?.message
+        // A reply with no owner message before it has nothing to answer again.
+        guard let owner = messages[..<index].last(where: { $0.message.isUser })?.message else { return }
         // The surface's own check before a turn, as `send` runs it (the Watchman chat refreshes its tool access).
-        guard spec.willSend(owner?.text ?? "") else { return }
-        var request = TurnRequest(ownerText: nil, basePrompt: owner?.text ?? "", carriedFollowUps: [],
+        guard spec.willSend(owner.text) else { return }
+        var request = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
         request.regeneratesReplyID = replyID
         // A Retry after a failed regenerate of a message of files only resends those files, as send's and Retry's.
