@@ -286,7 +286,7 @@ func workbenchTarget(tool string, input json.RawMessage) string {
 		if json.Unmarshal(input, &in) != nil {
 			return ""
 		}
-		if _, ok := workbenchguide.Lookup(in.Topic); !ok {
+		if !workbenchguide.Known(in.Topic) {
 			return ""
 		}
 		return "topic:" + in.Topic

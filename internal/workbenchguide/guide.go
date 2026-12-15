@@ -51,6 +51,17 @@ func Lookup(name string) (Topic, bool) {
 	return Topic{}, false
 }
 
+// Known reports whether name is a topic; it reads the table only, never a
+// topic's text.
+func Known(name string) bool {
+	for _, e := range table {
+		if e.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // text is the embedded file of a table entry. A missing file is a build
 // defect the package's tests catch, so it panics instead of serving "".
 func text(name string) string {

@@ -37,8 +37,12 @@ func TestTopics_FixedOrderAndLookup(t *testing.T) {
 		assert.Equal(t, tp, got)
 	}
 	assert.Equal(t, []string{"setup", "asks", "review-rounds", "finishing", "images", "git"}, names)
-	_, ok := Lookup("nope")
-	assert.False(t, ok)
-	_, ok = Lookup("")
-	assert.False(t, ok)
+	for _, tp := range Topics() {
+		assert.True(t, Known(tp.Name), tp.Name)
+	}
+	for _, name := range []string{"nope", "", "Setup", "topics/setup"} {
+		_, ok := Lookup(name)
+		assert.False(t, ok, name)
+		assert.False(t, Known(name), name)
+	}
 }
