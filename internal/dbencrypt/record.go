@@ -27,9 +27,8 @@ const counterBusy = 5 * time.Second
 // be read without writing the -shm (a reader takes a read mark there, or
 // creates it), and beside a -journal an immutable read could see a torn
 // write: in those states the counter is unreadable, which is logged and read
-// as 0, not gave_up. It is checked again by the next launch, after the run's
-// checkpoint has emptied the -wal; Run itself reads it again once it holds
-// the source (read is false then). Beside a 0-byte -wal a live writer may
+// as 0, not gave_up (read is false). Run itself reads it again on a
+// read-write handle before the key (recheckCapRW) when read is false. Beside a 0-byte -wal a live writer may
 // still append and checkpoint while the immutable read runs, so that read
 // can be torn: the worst case is one misread cap (a run too many or one too
 // few), never a risk to data, since the read writes nothing. No
