@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 
 	"watchtower/internal/db"
 	"watchtower/internal/providers"
@@ -19,9 +18,25 @@ func PicksModel(contextType string) bool {
 	return contextType == db.WatchmanGoalContextType
 }
 
+// MaxModelIDBytes bounds a stored model id (#3014): the tune feed carries a
+// pick twice and cannot trim it, and every catalog id is far shorter.
+const MaxModelIDBytes = 128
+
+// ModelIDTooLong says whether model is past MaxModelIDBytes; every writer of
+// a pick (chat.new, chat.set_model, the hub's tune_turn) refuses one.
+func ModelIDTooLong(model string) bool { return len(model) > MaxModelIDBytes }
+
 // OffersPick says whether provider may be a Watchman chat's pick: a
 // registered provider whose transport is a CLI child and that the
 // organization's policy allows. Filtered on the capability, never a name.
+//
+// A provider the policy forbids is not offered, so a stored pick of it runs
+// Auto (POLICY-03: tightening stops the forbidden provider and another may
+// run); the stored columns are never rewritten, and the pick applies again
+// once the policy allows it. Whether the CLI is installed is not checked:
+// no registry-level check exists (the binary lookup lives in each
+// transport and may spawn a login shell), so a pinned CLI that is missing
+// fails its turn visibly, as a signed-out one does.
 func OffersPick(provider string) bool {
 	return knownProvider(provider) && providers.RunsChild(provider) && providers.Allowed(provider) == nil
 }
@@ -34,8 +49,9 @@ func OffersPick(provider string) bool {
 // Two writers set these columns: the Mac's chat.set_model (the tower
 // command) and the hub's tune_turn `routing` (the phone, stored before the
 // turn's spawn). Neither reads before it writes; the last write wins, and a
-// turn reads the pick once, at its start (ReadModelPick in compose), so a
-// pick written during a turn applies from the next turn.
+// turn reads the pick once, at its start under the turn lock (ReadModelPick
+// in the compose child, which decides the turn's provider and its tools from
+// that one read), so a pick written during a turn applies from the next turn.
 func SetEmbeddedModel(tx *sql.Tx, conv int64, provider, model string) error {
 	if provider == "" {
 		model = ""
@@ -69,21 +85,4 @@ func ReadModelPick(ctx context.Context, d *db.DB, conv int64) (ModelPick, error)
 		return ModelPick{Dropped: provider.String}, nil
 	}
 	return ModelPick{Provider: provider.String, Model: model.String}, nil
-}
-
-// EffectiveProvider is the provider conv's next turn runs on: its pick
-// (ReadModelPick), else configured. The tool gates (the hub's withTools,
-// the compose child's client) ask it so a pinned Codex chat gets Codex's
-// tools under a Claude config. A failed read logs its class and answers
-// configured.
-func EffectiveProvider(ctx context.Context, d *db.DB, conv int64, configured string) string {
-	pick, err := ReadModelPick(ctx, d, conv)
-	if err != nil {
-		log.Printf("chatstore: reading a chat's model pick failed (%T); the configured provider runs", err)
-		return configured
-	}
-	if pick.Provider == "" {
-		return configured
-	}
-	return pick.Provider
 }

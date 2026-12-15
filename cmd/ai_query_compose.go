@@ -387,7 +387,10 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 		// The chat can be deleted while this child waited for the lock.
 		return nil, composeNotFound(err)
 	}
-	applyModelPick(ctx, cfg, database)
+	if err := applyModelPick(ctx, cfg, database); err != nil {
+		unlock()
+		return nil, err
+	}
 	// The lock names its holder only now, past the turn-id dedupe: a
 	// refused resend never names a stopped reply of its key as running.
 	if err := chatstore.WriteTurnLockHolder(lockPath, aiFlagTurn); err != nil {
@@ -574,29 +577,44 @@ func watchmanChatTarget(ctx context.Context, d *db.DB, conv int64) (string, erro
 	return watchmangoal.ContextID(ctx, d, conv)
 }
 
+// readModelPick is chatstore.ReadModelPick; a seam for the failed-read test.
+var readModelPick = chatstore.ReadModelPick
+
 // applyModelPick pins a Watchman goal chat's turn to the chat's model pick
 // (#3014 D-M2), read once, here at the turn's start under its lock: with no
 // --provider and no --model, a stored provider (and model; none = its strong
 // tier) applies as those flags would, so the turn is pinned and never falls
-// back. A stored provider no longer offered (chatstore.OffersPick) is
-// ignored for this turn, which runs Auto; its class is logged. A failed
-// read runs Auto too. The pick reaches the child through the database only
-// (CHAT-04: argv carries ids).
-func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) {
-	if !chatstore.PicksModel(aiFlagCompose) || flagProvider != "" || aiFlagModel != "" {
-		return
+// back. A stored provider no longer offered (chatstore.OffersPick: not a
+// CLI child, unknown, or forbidden by policy) is ignored for this turn,
+// which runs Auto; its class is logged. A failed read fails the turn before
+// anything is written: a pinned chat never runs Auto unseen.
+//
+// The same read decides the turn's tools (D-M4): a Watchman chat's caller
+// (the hub, the Mac) always mounts `--tools chat`, and the turn drops them
+// here when the provider it runs on has no CLI child, as a draft-only turn.
+// One read, so the provider and the tools never disagree. The pick reaches
+// the child through the database only (CHAT-04: argv carries ids).
+func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) error {
+	if !chatstore.PicksModel(aiFlagCompose) {
+		return nil
 	}
-	pick, err := chatstore.ReadModelPick(ctx, database, aiFlagConversation)
-	switch {
-	case err != nil:
-		stderrLogf("compose: conversation %d: reading the model pick: %s; the turn runs Auto", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
-	case pick.Dropped != "":
-		stderrLogf("compose: conversation %d: the picked provider is no longer offered (%s); the turn runs Auto",
-			aiFlagConversation, providerClass(pick.Dropped))
-	case pick.Provider != "":
-		flagProvider, aiFlagModel = pick.Provider, pick.Model
-		applyProviderOverride(cfg)
+	if flagProvider == "" && aiFlagModel == "" {
+		pick, err := readModelPick(ctx, database, aiFlagConversation)
+		switch {
+		case err != nil:
+			return fmt.Errorf("--compose: reading the chat's model pick failed (%s)", diagnostics.ErrorClass(err.Error()))
+		case pick.Dropped != "":
+			stderrLogf("compose: conversation %d: the picked provider is no longer offered (%s); the turn runs Auto",
+				aiFlagConversation, providerClass(pick.Dropped))
+		case pick.Provider != "":
+			flagProvider, aiFlagModel = pick.Provider, pick.Model
+			applyProviderOverride(cfg)
+		}
 	}
+	if aiFlagTools == "chat" && !providers.RunsChild(providers.ByID(cfg.AI.Provider).ID) {
+		aiFlagTools = ""
+	}
+	return nil
 }
 
 // providerClass names a stored provider id for a log line: a registered id

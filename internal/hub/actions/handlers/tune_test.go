@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/secure"
@@ -1166,7 +1167,9 @@ func TestTuneTurn_RoutingStoredBeforeSpawn(t *testing.T) {
 		"no child": {"conversation_id": conv, "text": "Hi", "client_key": "R3", "routing": map[string]any{"mode": "pinned", "provider": "ollama"}},
 		"unknown":  {"conversation_id": conv, "text": "Hi", "client_key": "R4", "routing": map[string]any{"mode": "pinned", "provider": "gone-ai"}},
 		"bad mode": {"conversation_id": conv, "text": "Hi", "client_key": "R5", "routing": map[string]any{"mode": "fast"}},
-		"tune":     {"conversation_id": c.tuneChat("9"), "text": "Hi", "client_key": "R6", "routing": pinned},
+		"long model": {"conversation_id": conv, "text": "Hi", "client_key": "R7",
+			"routing": map[string]any{"mode": "pinned", "provider": "codex", "model": strings.Repeat("m", chatstore.MaxModelIDBytes+1)}},
+		"tune": {"conversation_id": c.tuneChat("9"), "text": "Hi", "client_key": "R6", "routing": pinned},
 	} {
 		if out := c.runTune("tune_turn", params); out.Reason != reasonInvalidParams {
 			t.Errorf("%s: %+v", name, out)

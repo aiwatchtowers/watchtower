@@ -417,7 +417,8 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
 		case !okFiles || !okRouting:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case routing != nil && (byContext || (!routing.Automatic && !chatstore.OffersPick(routing.Provider))):
+		case routing != nil && (byContext || chatstore.ModelIDTooLong(routing.Model) ||
+			(!routing.Automatic && !chatstore.OffersPick(routing.Provider))):
 			// The pick is a Watchman goal chat's (checked below), Auto or a
 			// provider that runs a child.
 			return failed(reasonInvalidParams, tuneRoutingMessage)
@@ -509,7 +510,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 }
 
 // tuneRoutingMessage refuses a tune_turn routing the chat cannot take.
-const tuneRoutingMessage = "Only a Watchman chat picks its model, from Auto or a provider that runs tools."
+var tuneRoutingMessage = fmt.Sprintf("Only a Watchman chat picks its model, from Auto or a provider that runs tools, with a model name of at most %d bytes.", chatstore.MaxModelIDBytes)
 
 // storeTunePick stores tune_turn's routing as the Watchman goal chat's model
 // pick (chatstore.SetEmbeddedModel; Auto = provider and model NULL) before

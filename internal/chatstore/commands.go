@@ -111,6 +111,9 @@ func sentenceNoToolRuntime(p string) string {
 	return fmt.Sprintf("A Watchman chat runs tools, which the AI provider %q cannot run here.", p)
 }
 
+// sentenceModelTooLong refuses a model id past MaxModelIDBytes.
+var sentenceModelTooLong = fmt.Sprintf("A model name is at most %d bytes.", MaxModelIDBytes)
+
 func sentenceUnknownProvider(p string) string {
 	return fmt.Sprintf("Watchtower doesn't know the AI provider %q.", p)
 }
@@ -212,8 +215,12 @@ func refusal(err error, gone string) error {
 }
 
 func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatNewResponse, error) {
-	if q.Routing != nil && !q.Routing.Automatic && !knownProvider(q.Routing.Provider) {
+	pinned := q.Routing != nil && !q.Routing.Automatic
+	switch {
+	case pinned && !knownProvider(q.Routing.Provider):
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Routing.Provider))
+	case pinned && ModelIDTooLong(q.Routing.Model):
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 	}
 	if q.Context == nil {
 		// A main chat is made by the chat engine (chat_new on chat.sock).
@@ -222,6 +229,11 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 	x := q.Context
 	if x.Type == "" || x.ID == "" {
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
+	}
+	if pinned && PicksModel(x.Type) && !OffersPick(q.Routing.Provider) {
+		// The third writer of a Watchman chat's pick checks it as
+		// chat.set_model does (#3014 D-M1).
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceNoToolRuntime(q.Routing.Provider))
 	}
 	// A "Not clear?" chat on an ask and a "Discuss" chat on a decision both
 	// belong to the workbench named in their context id.
@@ -267,13 +279,12 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 			}
 		}
 		id, err := insertContextChatTx(tx, x.Title, x.Type, x.ID, q.ProjectID, seconds(c.Now()))
-		if err != nil || q.Routing == nil || q.Routing.Automatic {
+		if err != nil || !pinned {
 			return api.ChatNewResponse{ConversationID: id}, err
 		}
-		// The code question's pick: provider and model only.
-		_, err = tx.Exec(`UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?`,
-			q.Routing.Provider, nullString(q.Routing.Model), id)
-		return api.ChatNewResponse{ConversationID: id}, err
+		// A code question's or a Watchman chat's pick: provider and model
+		// only, through the one store function of the pick.
+		return api.ChatNewResponse{ConversationID: id}, SetEmbeddedModel(tx, id, q.Routing.Provider, q.Routing.Model)
 	})
 }
 
@@ -368,8 +379,11 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 // registered provider, "" refused. The write is SetEmbeddedModel, the same
 // one the hub's tune_turn `routing` runs: the last write wins.
 func chatSetModel(ctx context.Context, c *tower.Ctx, q api.ChatSetModelRequest) (api.ChatDone, error) {
-	if q.Provider != "" && !knownProvider(q.Provider) {
+	switch {
+	case q.Provider != "" && !knownProvider(q.Provider):
 		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))
+	case ModelIDTooLong(q.Model):
+		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 	}
 	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
 		var contextType sql.NullString
