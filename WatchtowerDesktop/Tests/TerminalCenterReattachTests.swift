@@ -1297,4 +1297,83 @@ final class TerminalCenterReattachTests: XCTestCase {
         let prompt = try XCTUnwrap(plan.prompt, "a plain quit asks about the live session")
         XCTAssertNotNil(prompt.keepSessionsTitle, "Keep Sessions and Quit is offered: \(prompt.buttons)")
     }
+
+    // MARK: Agent bus #2965 — the delete commit stops a run it did not start
+
+    private func isMarked(_ id: Int64) throws -> Bool {
+        try pool.read { db in
+            try String.fetchOne(db, sql: "SELECT delete_requested_at FROM terminal_sessions WHERE id = ?",
+                                arguments: [id]) != nil
+        }
+    }
+
+    /// A woken agent (a run the Desktop did not start, so the delete's own
+    /// close never saw it) lives under a row in the Undo window. The commit
+    /// marks the row, then stops that run, and only then queues the cleanup:
+    /// once marked no new wake gets in, so nothing runs beside the cleanup.
+    func testProj17_TheCommitStopsARunItDidNotStartBeforeTheCleanup() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7301]
+        diesOnHangup = [7301]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7301, startedAtMs: 1, exited: false, code: nil)
+        ]
+        // The queue's worker stays idle, so the queued cleanup can be seen.
+        vm.autoCleanupStopped = true
+        var seenAtStop: (marked: Bool, queued: Bool)?
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7301, sig == SIGHUP else { return }
+            seenAtStop = ((try? isMarked(row.id)) ?? false, vm.autoCleanupTitles[row.id] != nil)
+        }
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        let atStop = try XCTUnwrap(seenAtStop, "the run is hung up")
+        XCTAssertTrue(atStop.marked, "the mark is written before the stop")
+        XCTAssertFalse(atStop.queued, "the cleanup is queued only after the stop")
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")])
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the run is gone")
+    }
+
+    /// The same order at quit: the batch is marked, then its rows' host runs
+    /// are stopped inside the quit's wait — the quit's own `closeAll` walks
+    /// only the runs the Desktop knows.
+    func testProj17_TheQuitCommitStopsARunItDidNotStartAfterTheMark() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7302]
+        diesOnHangup = [7302]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7302, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.pendingDeletes.enqueueSessionDelete(.init(sessionID: row.id, workbenchID: workbenchID, title: "s"), now: Date())
+        var markedAtStops: [Bool] = []
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7302, sig == SIGHUP else { return }
+            markedAtStops.append((try? isMarked(row.id)) ?? false)
+        }
+
+        let finished = await vm.commitPendingDeletesForQuit()
+
+        XCTAssertTrue(finished)
+        XCTAssertEqual(markedAtStops, [true], "stopped once, and only after the mark")
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")])
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "no cleanup starts at quit; the next launch runs it")
+    }
+
+    /// A host that cannot be asked: the row stays marked and hidden, and its
+    /// cleanup waits for the next launch rather than running beside a run
+    /// that may still be live.
+    func testProj17_ACommitWhoseStopFailsQueuesNoCleanup() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        control.failedLists = 1
+        vm.autoCleanupStopped = true
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID])
+    }
 }

@@ -146,15 +146,18 @@ func (d *Deliverer) markWaiting(ctx context.Context, m db.SessionMessage, reason
 }
 
 // WakeStopGrace is how long after a session stopped running no wake is
-// started for it. The Desktop's delete stops the run at once but marks the
-// row deleting (delete_requested_at) only when its Undo window
-// (PendingSessionDeletes.window, 5 s, pinned below this by
-// TestWakeStopGraceOutlastsTheUndoWindow) ends and the stop has returned;
-// Undo writes nothing. A wake inside the window would bring back a session
-// the owner just deleted, unseen; past the grace the mark is written (the
-// wake rule then refuses it) or the delete was undone. Quit writes the mark
-// at once; a Desktop crash inside the window leaves the row unmarked, read
-// as undone.
+// started for it. It only saves a needless launch; it guarantees nothing.
+// The Desktop's delete stops the run at once but marks the row deleting
+// (delete_requested_at) only when its Undo window (PendingSessionDeletes
+// .window, 5 s) ends; Undo writes nothing. The guarantee is the Desktop's
+// commit: it writes the mark, then stops every host run of the row (a
+// wake that landed in the window included), then queues the cleanup; once
+// marked, the wake rule and the touch (NotDeletingSQL) refuse any new wake.
+// The grace keeps the common case — a wake right after the delete — from
+// launching an agent the commit then kills; the window can run longer (a
+// later delete restarts it, a slow close delays the commit), and a wake
+// that lands then is stopped by the commit, or, undone, leaves the session
+// back in its list, running.
 const WakeStopGrace = 30 * time.Second
 
 // noteStops records, from the host's list this tick, which sessions

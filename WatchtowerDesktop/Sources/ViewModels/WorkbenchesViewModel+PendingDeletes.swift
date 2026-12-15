@@ -93,7 +93,10 @@ extension WorkbenchesViewModel {
             var committed = Set(standalone)
             if !rows.isEmpty {
                 let marked = try await startDeleteRequests(rows.map(\.sessionID)).value
-                enqueueAutoCleanup(rows.filter { marked.contains($0.sessionID) })
+                // Mark, then stop, then clean up (agent bus #2965): a wake can
+                // land in the Undo window, and nothing else stops that run.
+                let stopped = await stopHostRuns(of: rows.map(\.sessionID).filter(marked.contains))
+                enqueueAutoCleanup(rows.filter { stopped.contains($0.sessionID) })
                 // Not marked by this call: the hub's mark — unless the Desktop's own
                 // earlier delete of the row (in flight, queued, running or Not fully
                 // cleaned) holds it, which is left alone.
@@ -132,6 +135,9 @@ extension WorkbenchesViewModel {
     /// delete. A row still closing is committed too: the quit closes every
     /// terminal anyway. A timeout or an error is logged; the row then
     /// survives and is listed again on the next launch — the safe side.
+    /// Once marked, every host run of the rows is stopped
+    /// (`stopHostRuns`), inside the same bound: a run the Desktop did not
+    /// start (an agent-bus wake) is in no list the quit's `closeAll` walks.
     /// Whether every write finished within the bound.
     @discardableResult
     func commitPendingDeletesForQuit() async -> Bool {
@@ -139,7 +145,7 @@ extension WorkbenchesViewModel {
         autoCleanupStopped = true
         let (rows, standalone) = Self.split(pendingDeletes.takeBatch())
         if !standalone.isEmpty { startSessionDeletes(standalone) }
-        if !rows.isEmpty { startDeleteRequests(rows.map(\.sessionID)) }
+        if !rows.isEmpty { stopHostRunsOnceMarked(startDeleteRequests(rows.map(\.sessionID))) }
         let writes = deleteWrites
         let bound = quitDeleteWait
         let arm = quitDeleteTimeout
@@ -268,6 +274,48 @@ extension WorkbenchesViewModel {
                 NSLog("WorkbenchesViewModel: marking %d session(s) deleted failed: %@", ids.count, error.localizedDescription)
                 throw error
             }
+        }
+    }
+
+    /// Stops every host run of the just-marked rows `ids` before their
+    /// cleanup is queued (agent bus #2965): a run this Desktop did not start
+    /// — an agent-bus wake that landed inside the Undo window, after the
+    /// delete's own close — is in none of its lists, so the delete's close
+    /// never reached it. The order is the guarantee: the mark is written
+    /// first, and from then on `NotDeletingSQL` refuses any new wake's
+    /// touch, so nothing launches into the row after this stop. Returns the
+    /// rows left with no live run. A row whose stop failed (host
+    /// unreachable, stop cancelled) is logged and not cleaned up now: it
+    /// stays marked, and the next launch re-queues it once its run is gone.
+    func stopHostRuns(of ids: [Int64]) async -> Set<Int64> {
+        guard let center = terminalCenter else { return Set(ids) }
+        return await withTaskGroup(of: Int64?.self) { group in
+            for id in ids {
+                group.addTask { @MainActor in
+                    // A run the Desktop still shows (none, normally: the delete closed it).
+                    await center.close(sessionID: id)
+                    guard let failure = await center.stopLiveHostRuns(of: id) else { return id }
+                    NSLog("WorkbenchesViewModel: session %lld is marked deleted, but its runs could not be stopped "
+                          + "(its cleanup waits for the next launch): %@", id, failure)
+                    return nil
+                }
+            }
+            return await group.reduce(into: Set<Int64>()) { stopped, id in
+                if let id { stopped.insert(id) }
+            }
+        }
+    }
+
+    /// The quit's stop: once `marking` has marked its rows, their host runs
+    /// are stopped, tracked by `deleteWrites` so the quit's bounded wait
+    /// covers it.
+    private func stopHostRunsOnceMarked(_ marking: Task<Set<Int64>, any Error>) {
+        let writes = deleteWrites
+        writes.enter()
+        Task { [weak self] in
+            defer { writes.leave() }
+            guard let marked = try? await marking.value, let self else { return }
+            _ = await stopHostRuns(of: Array(marked))
         }
     }
 

@@ -136,9 +136,11 @@ func TestWake_StopGraceHoldsARecentStop(t *testing.T) {
 	assert.Equal(t, []int64{e}, w3.port.resumes())
 }
 
-// WakeStopGrace outlasts the Desktop's Undo window (PROJ-17), read from
-// its Swift source so the two cannot drift: the grace covers the window,
-// the wait for the stop, and the mark's write.
+// WakeStopGrace outlasts one Desktop Undo window (PROJ-17), read from its
+// Swift source so the two cannot drift, so a wake right after a single
+// delete is not launched only to be stopped. It is no guarantee (a later
+// delete restarts the window): the Desktop's commit stops any run of a
+// marked row (TerminalCenterReattachTests' testProj17_TheCommitStops…).
 func TestWakeStopGraceOutlastsTheUndoWindow(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "..", "WatchtowerDesktop", "Sources", "WatchtowerCore",
 		"Services", "PendingSessionDeletes.swift"))
