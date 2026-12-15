@@ -1339,7 +1339,7 @@ final class WorkbenchesViewModel {
         // D5: the Codex part only when codex is found (the status says so);
         // its failure never fails the Claude Code setup.
         if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair {
-            await installCodexPart(projectID: created.id, failure: "Setting up Codex failed — use Set up Codex.")
+            await setUpCodexPartAfterCreate(status, projectID: created.id)
             await refreshInstallStatus(projectID: created.id)
         }
         guard let project = selectedWorkbench else { return }
@@ -1360,6 +1360,30 @@ final class WorkbenchesViewModel {
         let agent = currentDefaultAgent()
         let part = installStatus[projectID]?.agentParts[agent]
         return part?.found == true && part?.skill == true ? agent : .defaultAgent
+    }
+
+    /// Setup's Codex step. With `agents[]` it runs only the Codex row's own
+    /// `repair_argv` when Repair may run it (`repairParts`/`setupParts`); a
+    /// row without one gets no automatic step, only its setup error. The
+    /// hard-coded `integrate codex` is for a status from a CLI without
+    /// `agents[]`.
+    private func setUpCodexPartAfterCreate(_ status: WorkbenchInstallStatus, projectID: Int64) async {
+        let failure = "Setting up Codex failed — use Set up Codex."
+        guard status.hasAgentRows else {
+            await installCodexPart(projectID: projectID, failure: failure)
+            return
+        }
+        let codexID = WorkbenchInstallStatus.codexID
+        guard let cli, let part = (status.repairParts + status.setupParts).first(where: { $0.id == codexID }) else {
+            setSetupError("Codex was not set up: this watchtower gives no setup step for it.", projectID: projectID, agent: codexID)
+            return
+        }
+        do {
+            try await cli.runRepair(argv: part.repairArgv)
+            setSetupError(nil, projectID: projectID, agent: codexID)
+        } catch {
+            setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: codexID)
+        }
     }
 
     /// `integrate codex`: Setup's, Set up Codex's and Repair's Codex step.

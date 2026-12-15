@@ -506,6 +506,44 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertNil(vm.installErrors[id])
     }
 
+    /// With `agents[]`, Setup's Codex step runs the Codex row's own
+    /// `repair_argv`, never the hard-coded `integrate codex`; a row without
+    /// one Repair may run gets no automatic step, only its setup error.
+    func testSetupRunsTheCodexRowsArgvFromAgentsRows() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        func status(codexState: String, argv: String) -> Data {
+            let claude = #"{"id":"claude","found":true,"skill":true,"group_prompt":true,"state":"ready","#
+                + #""repair_argv":["integrate","claude-code","--workbench","1"]}"#
+            let codex = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":""#
+                + codexState + #"","repair_argv":"# + argv + "}"
+            return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8) + Data("\(claude),\(codex)]}".utf8)
+        }
+        let rowArgv = #"["integrate","codex","--workbench","\#(id)","--from-row"]"#
+        let runner = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)), .success(Data()), .success(status(codexState: "not_set_up", argv: rowArgv)),
+            .success(Data()), .success(status(codexState: "ready", argv: rowArgv))
+        ])
+        await makeVM(runner).createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(runner.invocations, [
+            ["workbench", "create", "--folder", "/tmp/acme", "--json"],
+            ["integrate", "claude-code", "--workbench", String(id)],
+            ["integrate", "status", "--workbench", String(id), "--json"],
+            ["integrate", "codex", "--workbench", String(id), "--from-row"],
+            ["integrate", "status", "--workbench", String(id), "--json"]
+        ])
+
+        let noArgv = status(codexState: "not_set_up", argv: #"["integrate","codex","--remove"]"#)
+        let refused = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)), .success(Data()), .success(noArgv), .success(noArgv)
+        ])
+        let vm = makeVM(refused)
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(refused.invocations.map { Array($0.prefix(2)) }, [
+            ["workbench", "create"], ["integrate", "claude-code"], ["integrate", "status"], ["integrate", "status"]
+        ], "no argv Repair may run: no automatic step, only the status read again")
+        XCTAssertNotNil(vm.setupError(projectID: id, agent: "codex"), "the per-agent setup error shows instead")
+    }
+
     /// A failed Codex step never fails the Claude Code setup: the workbench
     /// is announced as installed, its Claude Code setup session starts, and
     /// the Codex failure is a note beside Repair.
