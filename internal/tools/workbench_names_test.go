@@ -20,14 +20,15 @@ import (
 // 2026-11-18: twenty-two, plus start_session and list_sessions since
 // 2026-11-18: twenty-four, plus suggest_workbench_folder since 2026-11-18:
 // twenty-five, plus record_decision since 2026-12-04: twenty-six, plus
-// set_cache_folder since 2026-12-14: twenty-seven). The old names are only
+// set_cache_folder since 2026-12-14: twenty-seven, plus workbench_guide since
+// #3123: twenty-eight). The old names are only
 // resolved, never registered or served.
 func TestCanonicalToolName_MapsTheRenamedWorkbenchTools(t *testing.T) {
 	var names []string
 	for _, tool := range WorkbenchTools(WorkbenchDeps{}) {
 		names = append(names, tool.Name)
 	}
-	require.Len(t, names, 27)
+	require.Len(t, names, 28)
 	require.Len(t, preRenameWorkbenchToolNames, 5)
 	for oldName, newName := range preRenameWorkbenchToolNames {
 		assert.Contains(t, names, newName)

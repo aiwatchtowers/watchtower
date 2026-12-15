@@ -1,0 +1,3 @@
+## Images
+
+When a target comes from a message in which the owner shared an image — a screenshot of the bug, a mockup, a diagram — attach that image to the target (`images` in `create_targets`, or `add_images` on an existing target), so the context travels with it. Pass the file's absolute path: a file the owner dragged in or named, or the path your agent shows for a pasted image. If the image was pasted and you have no file path for it, say so in the terminal and ask the owner for the file, rather than describing the image in the intent. PNG, JPEG, GIF and WebP up to 5 MB each; Watchtower keeps its own copy, so the original may be moved or deleted afterwards. Detach an image (`remove_image_ids`) only when the owner asks or it clearly belongs to another target.
