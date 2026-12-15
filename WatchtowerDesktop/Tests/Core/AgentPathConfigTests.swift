@@ -58,25 +58,27 @@ struct AgentPathConfigTests {
         let yaml = try #require(try GoYAMLText.load(yaml: text) as? [String: Any])
         #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml) == "/opt/bin-codex")
         let bytes = Data("/opt/x".utf8)
-        for yaml: [String: Any] in [
-            ["agents": ["codex": ["path": bytes]]],
-            ["codex_path": bytes],
-            ["codex_path": bytes, "agents": ["codex": ["path": "/opt/new"]]]
-        ] {
+        for yaml: [String: Any] in [["agents": ["codex": ["path": bytes]]], ["codex_path": bytes]] {
             #expect(throws: AgentPathConfig.Unreadable.self) {
                 try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml)
             }
+            #expect(AgentPathConfig.unreadable(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml) != nil)
         }
+        let shadowed: [String: Any] = ["codex_path": bytes, "agents": ["codex": ["path": "/opt/new"]]]
+        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: shadowed) == "/opt/new",
+                "the winning path stays known")
+        #expect(AgentPathConfig.unreadable(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: shadowed)?
+            .reason.contains("codex_path") == true, "and the shadowed key is reported")
     }
 
     /// A shadowed legacy key present twice in different cases is reported
-    /// too, not only the key the read stops at (#2850).
-    @Test("An ambiguous shadowed legacy key is unreadable")
-    func ambiguousShadowedLegacyKey() {
+    /// too, beside the winning path, not hiding it (#2850).
+    @Test("An ambiguous shadowed legacy key is reported beside the winning path")
+    func ambiguousShadowedLegacyKey() throws {
         let yaml: [String: Any] = ["codex_path": "/a", "Codex_Path": "/b", "agents": ["codex": ["path": "/opt/new"]]]
-        #expect(throws: AgentPathConfig.Unreadable.self) {
-            try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml)
-        }
+        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml) == "/opt/new")
+        #expect(AgentPathConfig.unreadable(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml)?
+            .reason.contains("more than once") == true)
     }
 
     @Test("Any other non-mapping on the way still throws")

@@ -24,12 +24,28 @@ package enum AgentPathConfig {
     /// included), else the row's `pathKey` when it names another key (an
     /// older CLI's registry), else `legacyKey`; nil when none is set. A
     /// non-mapping on the way to a key reads as absent, as viper reads it.
-    /// Every one of the keys is read, a shadowed fallback key included, so
-    /// a key no write can keep (ambiguous, or `!!binary` Go does not read
-    /// as text) is reported here, where Settings shows it, as well as when
-    /// a save refuses it (#2850).
+    /// Throws when a key read before the winner is unreadable (ambiguous,
+    /// or `!!binary` Go does not read as text): no path is known then. A
+    /// shadowed key behind the winner does not hide the winning path; it is
+    /// reported by `unreadable` (#2850).
     package static func path(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) throws -> String? {
-        try keys(id: id, pathKey: pathKey, legacyKey: legacyKey).map { try lookup($0, in: yaml) }.lazy.compactMap { $0 }.first
+        for key in keys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
+            if let found = try lookup(key, in: yaml) { return found }
+        }
+        return nil
+    }
+
+    /// The first of agent `id`'s keys, a shadowed fallback key included,
+    /// that no write can keep (ambiguous, or `!!binary` Go does not read as
+    /// text): Settings shows it beside the path, and a save that would
+    /// write over it refuses (#2850).
+    package static func unreadable(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) -> Unreadable? {
+        for key in keys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
+            do { _ = try lookup(key, in: yaml) } catch let error as Unreadable { return error } catch {
+                return Unreadable(reason: error.localizedDescription)
+            }
+        }
+        return nil
     }
 
     /// Agent `id`'s path keys, in the order they are read:

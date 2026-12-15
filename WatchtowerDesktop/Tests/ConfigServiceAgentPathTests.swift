@@ -325,6 +325,7 @@ struct ConfigServiceAgentPathTests {
         let path = makeTempConfig(original)
         let svc = ConfigService(configPath: path)
         #expect(svc.agentPathError("codex")?.contains("codex_path") == true)
+        #expect(svc.agentPath("codex") == (newKey.isEmpty ? nil : "/opt/x"), "the winning path stays known beside the error")
         svc.syncWorkers = 4
         #expect(throws: GoYAMLText.Unwritable.self) { try svc.save() }
         #expect(try String(contentsOfFile: path, encoding: .utf8) == original)

@@ -588,18 +588,17 @@ final class ConfigService {
         loadedWorkbenchDefaultAgent = workbenchDefaultAgent
     }
 
-    /// Each registry agent's path in `yaml`, and why one could not be read:
-    /// an unreadable path is an error, never an absent one (Auto-detect).
+    /// Each registry agent's path in `yaml`, and why one of its keys could
+    /// not be read: an unreadable path is an error, never an absent one
+    /// (Auto-detect). A shadowed key that is unreadable is an error beside
+    /// the winning path, which stays known (#2850).
     private static func agentPaths(in yaml: [String: Any]) -> (paths: [String: String], errors: [String: String]) {
         var paths: [String: String] = [:], errors: [String: String] = [:]
         for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
-            do {
-                paths[row.id] = try AgentPathConfig.path(
-                    id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey, in: yaml
-                )
-            } catch {
-                errors[row.id] = error.localizedDescription
-            }
+            let (pathKey, legacyKey) = (row.setup.pathKey, row.setup.legacyPathKey)
+            paths[row.id] = try? AgentPathConfig.path(id: row.id, pathKey: pathKey, legacyKey: legacyKey, in: yaml)
+            errors[row.id] = AgentPathConfig.unreadable(id: row.id, pathKey: pathKey, legacyKey: legacyKey, in: yaml)?
+                .localizedDescription
         }
         return (paths, errors)
     }
