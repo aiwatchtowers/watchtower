@@ -576,7 +576,9 @@ func (r *run) encryptFile(name string, key []byte, first bool) (err error) {
 	}
 	src, err := r.openSource(name)
 	if err != nil {
-		return r.abort(name, src, err)
+		// A SIGTERM while the source is taken (the checkpoint, the lock
+		// wait) is an interrupt, as in the export; nothing here is counted.
+		return r.abort(name, src, r.classify(err, false))
 	}
 	defer src.close()
 	srcInfo, err := os.Stat(path)

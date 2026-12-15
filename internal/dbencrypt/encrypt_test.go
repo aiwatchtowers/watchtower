@@ -841,3 +841,26 @@ func TestRun_SwapErrorAfterTheExchangeKeepsBothFiles(t *testing.T) {
 		})
 	}
 }
+
+// TestRun_InterruptWhileTakingTheSource: a SIGTERM before the export (while
+// the source is checkpointed, switched and locked) is an interrupt too.
+func TestRun_InterruptWhileTakingTheSource(t *testing.T) {
+	w := plainWorkspace(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setHook(t, func(at stage, _ string) error {
+		if at == stageDeleteMode {
+			cancel()
+		}
+		return nil
+	})
+	res, err := Run(ctx, w.dir, w.opts())
+	if !errors.Is(err, ErrInterrupted) || res.Skipped != "interrupted" || res.Error != "" {
+		t.Fatalf("Run = %+v, %v; want ErrInterrupted", res, err)
+	}
+	w.assertState(Files[0], dbfile.Plaintext)
+	assertWAL(t, w.path(Files[0]))
+	if w.failures() != 0 {
+		t.Error("counted")
+	}
+}
