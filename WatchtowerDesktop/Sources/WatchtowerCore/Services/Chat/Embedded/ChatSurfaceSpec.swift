@@ -407,6 +407,11 @@ package struct ChatSurfaceSpec {
     /// Quote-reply: a reply can be quoted into the composer's batch and the owner message carries the quotes
     /// (`ChatQuoteReply`, #3014 C1/C2). True only for the two Watchman chats.
     package let quotes: Bool
+    /// Edit, regenerate and the branch switcher (#3014 D7b): the chat is a tree (`parent_id` + the active leaf), read
+    /// along its active path, and a turn may be an edit (`--edit`) or a regenerate (`--regenerate`). True only for
+    /// the Watchman goal chat, which needs `compose` (Go refuses the two flags elsewhere); every other embedded chat
+    /// stays flat.
+    package let branches: Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -433,7 +438,8 @@ package struct ChatSurfaceSpec {
         isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
         attachments: Bool = false,
         filesNeedText: Bool = true,
-        quotes: Bool = false
+        quotes: Bool = false,
+        branches: Bool = false
     ) {
         self.key = key
         self.persistence = persistence
@@ -460,5 +466,6 @@ package struct ChatSurfaceSpec {
         self.attachments = attachments
         self.filesNeedText = filesNeedText
         self.quotes = quotes
+        self.branches = branches && compose != nil
     }
 }
