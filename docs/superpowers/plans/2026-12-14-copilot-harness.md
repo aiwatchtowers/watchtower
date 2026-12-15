@@ -246,6 +246,12 @@ Each task's tests pin its rows (spec "Writers of the same data").
   - `session.usage_checkpoint`'s `totalNanoAiu` is stored as the latest cumulative figure in native units, `agent_log_sessions.reported_nano_aiu` (agentlog migration 00005), never summed or priced (`TestCopilotImportNanoAIU`).
   - The text `agents report` prints the tokens note once per distinct note.
   - The final tool's duration adds no session time; Codex has the same gap (`TestCopilotImportFinalToolAddsNoSessionTime`).
+- Review round 2:
+  - One canonical path: the lookup returns `<resolved session-state>/<sid>/events.jsonl` only, checked with no symlink below the root; the terminal row's stored path is never followed (under the rule it could only be that file, in the raw or resolved spelling), so a stored path of another depth or folder is not read and a home behind a symlink is keyed once (`TestCopilotSessionLogStrictLocate`, `TestCopilotImportOneCanonicalPath`).
+  - The cwd goes from slice to slice in memory (`ParseResult.SessionCWD`, as Codex's `CodexCWD`); only a resumed scan's first slice reads the stored `home_cwd`, and a failed read fails the session as "reading the ledger of" with the offset unchanged (`TestSessionLogs_CWDCarriedInMemory`, `TestSessionLogs_StoredCWDReadFails`).
+  - Only the log's first `session.start` sets the cwd and branch, in the read as in the stored row (`TestCopilotImportFirstStartCWDWins`).
+  - The `analytics/import` slicing check carries the cwd between slices; the fixture's session starts in `/conformance/internal` and has a relative `view` path, so a cwd lost after slice 1 fails the cell.
+  - `COPILOT_HOME`: no Go-side environment passthrough lists `CODEX_HOME` for every agent (each use is Codex's own child environment), so nothing changes in Go; the Desktop half goes to C8.
 - Known limits: whether Copilot's `inputTokens` include the cached part is unknown; a Copilot build that writes no `usage_record` has no API calls and so no tokens note.
 - Left over: the `--agent` error text in `cmd/agents.go` and `agentreport.ErrUnknownAgent` still says "claude or codex" (C9); AGENTLOG inventory text (C9, owner approval); `TestLLMTRANSPORT01_SessionHarnessComplete` stays red for copilot until C7.
 
@@ -275,7 +281,7 @@ Each task's tests pin its rows (spec "Writers of the same data").
 
 **Launch (carried from C2's review):** C8 makes copilot launchable end to end, then removes `copilot.Module.LaunchPending` (the gate C2 added; every `ParseLaunchable` caller then accepts copilot). Before that it must: route copilot's launch through its own `LaunchRecipe` instead of `sessionstart.codexArgs` (today `LaunchHooks: true` sends every launch-hook kind to the Codex argv); call `writeMCPConfig` from the launcher and pass its path; call `InstallUser(e, <stable CLI-store path>)` / `RemoveUser` from the Desktop and the CLI install paths; wire `cmd/workbench_cleanup*.go` to `CleanupFiles`; let `providers.Allowed` accept it. Swift parity: the Kit's `AgentSessionCapabilities.rolloutWatch`, `SessionBackgroundProber` and `TerminalCenter.watchSpec` count `interrupt_signal == "pull"` as a watch, as Go's `RolloutWatch()` does since C2; the Kit `AgentSessionCapabilitiesTests` stay red until then.
 
-**Carried from C5's review:** the Swift agent report decodes and shows `tokens_note` (the CLI text report prints it since C5), and shows a Copilot session's `reported_nano_aiu` in native units, never as USD.
+**Carried from C5's review:** the Swift agent report decodes and shows `tokens_note` (the CLI text report prints it since C5), and shows a Copilot session's `reported_nano_aiu` in native units, never as USD. Forward `COPILOT_HOME` like `CODEX_HOME` in `DaemonManager.daemonEnvironment` (and the login-shell probe that reads `CODEX_HOME` in `Constants.swift`), with a test: a daemon started from the Dock otherwise misses a login-shell `COPILOT_HOME`.
 
 **Also carried from C2's review (round 3):**
 - Swift `SessionBackgroundProber` schedules `approval` rows too for kinds whose caps say `PullEndsApproval` (interrupt_signal pull, failure_signal not pull: Esc in Copilot's permission dialog fires no hook), as Go's probe does since C2; Codex's scheduling stays as it is. Test it in the scheduler's tests (an approval copilot row is probed, an approval codex row is not).

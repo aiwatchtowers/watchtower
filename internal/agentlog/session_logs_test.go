@@ -25,7 +25,8 @@ const fakeLogsID = "fakelogs"
 // fakeLogs is a SessionLogs module for the scan's own paths: lookup gives
 // each session's log, and its parser reads one row per line through a
 // 64 KiB buffer (so a slice that did not seek to its offset would read the
-// wrong bytes). A line "cwd <dir>" sets the session's working directory;
+// wrong bytes). A line "cwd <dir>" sets the session's working directory
+// (handed on as ParseResult.SessionCWD; the stored row keeps the first);
 // "fail" fails the parse. cwds records ParseOptions.SessionCWD per read.
 type fakeLogs struct {
 	harness.SessionAgent // declared by the Session caps; never called here
@@ -52,6 +53,7 @@ func (m fakeLogs) ParseSessionLog(r io.Reader, start int64, o ParseOptions) (*Pa
 	s := &agentlogdb.AgentLogSession{SessionUUID: o.SessionUUID, Agent: fakeLogsID, SourcePath: o.Path,
 		StartedAt: "2026-01-01T00:00:00Z", EndedAt: "2026-01-01T00:00:01Z"}
 	res.Sessions[o.SessionUUID] = s
+	res.SessionCWD = o.SessionCWD
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := start
 	for {
@@ -71,6 +73,7 @@ func (m fakeLogs) ParseSessionLog(r io.Reader, start int64, o ParseOptions) (*Pa
 			return nil, errors.New("synthetic parse failure")
 		case strings.HasPrefix(text, "cwd "):
 			s.HomeCWD = strings.TrimPrefix(text, "cwd ")
+			res.SessionCWD = s.HomeCWD
 		default:
 			res.Events = append(res.Events, agentlogdb.AgentLogEvent{SessionUUID: o.SessionUUID, Kind: "owner_turn",
 				Key: "fake:" + o.SessionUUID + "@" + strconv.FormatInt(lineOff, 10), TS: "2026-01-01T00:00:01Z", SrcPath: o.Path, SrcOffset: lineOff})
@@ -156,6 +159,55 @@ func TestSessionLogs_SlicesSeekAndSeedCWD(t *testing.T) {
 	assert.Equal(t, 5, f.events("s1"), "each line once")
 	assert.Equal(t, int64(len(body)), f.offset("s1"))
 	assert.Equal(t, []string{"", "/w/sub", "/w/sub"}, cwds, "the head read has none; later slices get the stored one")
+}
+
+// Within one scan the working directory goes from slice to slice in
+// memory (ParseResult.SessionCWD), not from the stored row: a cwd change in
+// slice 2 reaches slice 3 although the row keeps the first. A resumed scan
+// reads the stored one once, for its first slice.
+func TestSessionLogs_CWDCarriedInMemory(t *testing.T) {
+	var cwds []string
+	var f *logsFixture
+	f = newLogsFixture(t, fakeLogs{cwds: &cwds, lookup: func(sid, _ string) (string, bool, error) { return f.path(sid), true, nil }})
+	smallSlices(t, 1)
+	f.session("s1")
+	f.write("s1", "cwd /a\nx\ncwd /b\ny\n")
+	require.NoError(t, f.scan().FirstFailure)
+	assert.Equal(t, []string{"", "/a", "/b"}, cwds)
+
+	cwds = nil
+	f.write("s1", "z\n")
+	require.NoError(t, f.scan().FirstFailure)
+	require.NotEmpty(t, cwds)
+	assert.Equal(t, "/a", cwds[0], "a resumed scan starts from the stored row's")
+}
+
+// The stored cwd that a resumed scan reads first cannot be read: the
+// session fails as a ledger read, naming it and not the path, with its
+// offset unchanged; the next scan reads on from there.
+func TestSessionLogs_StoredCWDReadFails(t *testing.T) {
+	var f *logsFixture
+	f = newLogsFixture(t, fakeLogs{lookup: func(sid, _ string) (string, bool, error) { return f.path(sid), true, nil }})
+	f.session("s1")
+	f.write("s1", "cwd /a\nx\n")
+	require.NoError(t, f.scan().FirstFailure)
+	f.write("s1", "y\n")
+	_, err := f.al.Exec(`ALTER TABLE agent_log_sessions RENAME COLUMN home_cwd TO home_cwd_away`)
+	require.NoError(t, err)
+
+	res := f.scan()
+	require.Error(t, res.FirstFailure)
+	assert.Equal(t, 1, res.FailedFiles)
+	assert.True(t, strings.HasPrefix(res.FirstFailure.Error(), "reading the ledger of "+fakeLogsID+" session s1: "), res.FirstFailure.Error())
+	assert.NotContains(t, res.FirstFailure.Error(), f.logs)
+	assert.Equal(t, int64(len("cwd /a\nx\n")), f.offset("s1"))
+
+	_, err = f.al.Exec(`ALTER TABLE agent_log_sessions RENAME COLUMN home_cwd_away TO home_cwd`)
+	require.NoError(t, err)
+	res = f.scan()
+	require.NoError(t, res.FirstFailure)
+	assert.Equal(t, 1, res.EventsWritten)
+	assert.Equal(t, 2, f.events("s1"))
 }
 
 // A budget stop between slices leaves the scan Incomplete at the last

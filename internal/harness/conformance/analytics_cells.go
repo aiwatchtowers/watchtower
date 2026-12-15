@@ -24,8 +24,9 @@ const analyticsSession = "00000000-0000-4000-8000-000000000555"
 // where the cut read stopped yields exactly the rows the whole read did
 // not: each line imported once. Read in slices of one row (MaxRows 1, the
 // scan's batchRows cut small), each slice from the offset the last one
-// consumed to, it yields the same rows, results and unknown counts as one
-// read and ends at the same offset: a scan stopped between slices resumes
+// consumed to and the working directory the last handed on, it yields the
+// same rows, results and unknown counts as one read and ends at the same
+// offset: a scan stopped between slices resumes
 // without a gap or a duplicate.
 func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 	c := cell{id: "analytics/import"}
@@ -34,11 +35,11 @@ func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 		c.status = missing
 		return []cell{c}, nil
 	}
-	readMax := func(body []byte, start int64, maxRows int) (*agentlog.ParseResult, error) {
+	readMax := func(body []byte, start int64, maxRows int, cwd string) (*agentlog.ParseResult, error) {
 		return d.ParseSessionLog(bytes.NewReader(body), start, agentlog.ParseOptions{Path: "events.jsonl", Folder: "/conformance",
-			SessionUUID: analyticsSession, MaxRows: maxRows})
+			SessionUUID: analyticsSession, MaxRows: maxRows, SessionCWD: cwd})
 	}
-	read := func(body []byte, start int64) (*agentlog.ParseResult, error) { return readMax(body, start, 0) }
+	read := func(body []byte, start int64) (*agentlog.ParseResult, error) { return readMax(body, start, 0, "") }
 	whole, err := read(raw, 0)
 	switch {
 	case err != nil:
@@ -67,7 +68,7 @@ func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 		c.status = fmt.Sprintf("a cut last line is consumed to byte %d, want %d (the cut line's start)", first.Consumed, start)
 		return []cell{c}, gs
 	}
-	rest, err := read(raw[start:], int64(start))
+	rest, err := readMax(raw[start:], int64(start), 0, first.SessionCWD)
 	switch {
 	case err != nil:
 		c.status = "reading on from the cut fails: " + err.Error()
@@ -80,17 +81,19 @@ func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
 }
 
 // slicedMatches reads raw in slices of one row, each from the offset the
-// last consumed to, and reports how the slices differ from whole ("" when
-// they do not).
+// last consumed to with the working directory the last handed on
+// (ParseResult.SessionCWD, as the scan carries it), and reports how the
+// slices differ from whole ("" when they do not).
 func slicedMatches(raw []byte, whole *agentlog.ParseResult,
-	readMax func([]byte, int64, int) (*agentlog.ParseResult, error)) string {
+	readMax func([]byte, int64, int, string) (*agentlog.ParseResult, error)) string {
 	all := &agentlog.ParseResult{Unknown: map[string]int{}}
 	var start int64
+	var cwd string
 	for n := 0; ; n++ {
 		if n > len(raw) {
 			return "a read in slices of one row does not reach the log's end"
 		}
-		pr, err := readMax(raw[start:], start, 1)
+		pr, err := readMax(raw[start:], start, 1, cwd)
 		if err != nil {
 			return "a read in slices of one row fails: " + err.Error()
 		}
@@ -99,7 +102,7 @@ func slicedMatches(raw []byte, whole *agentlog.ParseResult,
 		for k, v := range pr.Unknown {
 			all.Unknown[k] += v
 		}
-		start += pr.Consumed
+		start, cwd = start+pr.Consumed, pr.SessionCWD
 		if !pr.More {
 			break
 		}

@@ -4,14 +4,14 @@
     "Model": "example-model",
     "StartedAt": "2026-01-01T00:00:00.000Z",
     "EndedAt": "2026-01-01T00:00:19.000Z",
-    "HomeCWD": "/conformance",
+    "HomeCWD": "/conformance/internal",
     "Branch": "main",
     "Project": true,
     "Terminal": true
   },
   "Rows": [
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@570",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@579",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -26,7 +26,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000100@769",
+      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000100@778",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -71,6 +71,21 @@
       "CostEstimated": false
     },
     {
+      "Key": "tool:copilot:00000000-0000-4000-8000-000000000100:call_rel",
+      "Kind": "tool",
+      "Name": "Read",
+      "Target": "\u003coutside\u003e",
+      "Trigger": "",
+      "Outcome": "ok",
+      "ErrorClass": "",
+      "In": 0,
+      "Out": 0,
+      "CacheRead": 0,
+      "CacheWrite": 0,
+      "Thinking": 0,
+      "CostEstimated": false
+    },
+    {
       "Key": "tool:copilot:00000000-0000-4000-8000-000000000100:call_denied",
       "Kind": "tool",
       "Name": "Bash",
@@ -86,7 +101,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@3753",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@4162",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -101,7 +116,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@3931",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@4340",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -116,7 +131,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@4082",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000100@4491",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -131,7 +146,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000100@4261",
+      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000100@4670",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",

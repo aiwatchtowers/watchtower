@@ -11,48 +11,42 @@ import (
 
 // locateSessionLog is session sessionID's events.jsonl for the analytics
 // scan, under the AGENTLOG-04 rule codex's locateCodexRollout keeps: the
-// stored path is used only when it lies under a session-state root (the
-// folder as given, or resolved) and no element below the root is a symlink;
-// else <root>/<sessionID>/events.jsonl under the same check. ok is false
-// when neither is there (or one is a symlink or no regular file); err is an
-// element that could not be checked for another reason (a folder that
-// cannot be read), so the caller fails the session instead of calling it
-// missing.
+// log is <session-state>/<sessionID>/events.jsonl, and no element below
+// session-state is a symlink. The analytics rows are a ledger keyed by the
+// path, so the path returned is one spelling only: session-state resolved
+// (a home behind a symlink is never keyed twice, which would read the log
+// again from 0).
+//
+// The stored path (terminal_sessions.agent_transcript_path) is never
+// followed: under that rule it could only name this same file, in the raw
+// or the resolved spelling, so the lookup is the canonical path whatever was
+// stored, and a stored path of another depth, folder or moved home is not
+// read. ok is false when the log is not there (or is a symlink or no
+// regular file); err is an element that could not be checked for another
+// reason (a folder that cannot be read), so the caller fails the session
+// instead of calling it missing.
 //
 // The feed keeps LocateEvents, which follows the stored path's symlinks:
 // it only renders the session's conversation for its own row and needs the
-// file a moved home still points at; the analytics rows are a ledger keyed
-// by the path, so they take the stricter rule.
-func locateSessionLog(home, sessionID, storedPath string) (string, bool, error) {
+// file a moved home still points at; it stores nothing keyed by the path.
+func locateSessionLog(home, sessionID string) (string, bool, error) {
 	if home == "" || !sessionIDRe.MatchString(sessionID) {
 		return "", false, nil
 	}
 	raw := filepath.Join(home, "session-state")
-	roots := []string{raw}
-	if r, err := filepath.EvalSymlinks(raw); err == nil && r != raw {
-		roots = append(roots, r)
+	root, err := filepath.EvalSymlinks(raw)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
 	}
-	var candidates []string
-	if p := filepath.Clean(storedPath); filepath.IsAbs(p) && filepath.Base(p) == eventsFile &&
-		filepath.Base(filepath.Dir(p)) == sessionID {
-		candidates = append(candidates, p)
+	if err != nil {
+		return "", false, fmt.Errorf("checking the session log: %w", err)
 	}
-	for _, root := range roots {
-		candidates = append(candidates, filepath.Join(root, sessionID, eventsFile))
+	p := filepath.Join(root, sessionID, eventsFile)
+	ok, err := plainBelow(root, p)
+	if !ok {
+		return "", false, err
 	}
-	var firstErr error
-	for _, p := range candidates {
-		for _, root := range roots {
-			ok, err := plainBelow(root, p)
-			if ok {
-				return p, true, nil
-			}
-			if err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	return "", false, firstErr
+	return p, true, nil
 }
 
 // plainBelow reports whether p lies under root with every element below

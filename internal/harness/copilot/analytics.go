@@ -20,8 +20,8 @@ import (
 
 // Agent analytics of a Copilot session (Decision B): agentlog.Scan lists the
 // workbench's copilot terminal sessions, finds each one's own
-// session-state/<id>/events.jsonl here (locateSessionLog: under the
-// session-state folder, no symlink followed; the folder is never walked, so a
+// session-state/<id>/events.jsonl here (locateSessionLog: the resolved
+// session-state folder, no symlink below it; the folder is never walked, so a
 // session Watchtower did not start is never read) and reads it with ParseSessionLog: the feed's line
 // reader (eventLine, knownEvents) mapped to analytics rows under agent
 // "copilot". Rows and the read offset commit in one transaction with the
@@ -34,9 +34,10 @@ import (
 const analyticsParserVersion = 3
 
 // SessionLogFile is the session's events.jsonl under the Copilot home e
-// names (agentlog.SessionLogs).
-func (Module) SessionLogFile(e harness.Env, sessionID, storedPath string) (string, bool, error) {
-	return locateSessionLog(homeDir(e), sessionID, storedPath)
+// names (agentlog.SessionLogs), in its one canonical spelling; the stored
+// path is not followed (locateSessionLog).
+func (Module) SessionLogFile(e harness.Env, sessionID, _ string) (string, bool, error) {
+	return locateSessionLog(homeDir(e), sessionID)
 }
 
 // SessionLogParserVersion is analyticsParserVersion (agentlog.SessionLogs).
@@ -67,15 +68,16 @@ func (Module) SessionLogParserVersion() int { return analyticsParserVersion }
 //     from the last session.usage_checkpoint, a running total.
 //
 // A relative file-tool path resolves against the session's working
-// directory (session.start's context.cwd, or on a read past the head the
-// stored one, o.SessionCWD), then is cut to the workbench folder.
+// directory (the first session.start's context.cwd; a read past the head
+// gets it as o.SessionCWD and hands it on as ParseResult.SessionCWD), then
+// is cut to the workbench folder.
 //
 // No message text, tool argument or output is stored (AGENTLOG-01).
 func (Module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOptions) (*agentlog.ParseResult, error) {
 	if o.SessionUUID == "" {
 		return nil, errors.New("parsing a copilot session log: no session id")
 	}
-	p := &analyticsParser{o: o, fromStart: startOffset == 0, cwd: o.SessionCWD,
+	p := &analyticsParser{o: o, fromStart: startOffset == 0, started: startOffset > 0, cwd: o.SessionCWD,
 		res: &agentlog.ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}}}
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
@@ -100,6 +102,7 @@ func (Module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 			break
 		}
 	}
+	p.res.SessionCWD = p.cwd
 	return p.res, nil
 }
 
@@ -108,7 +111,8 @@ type analyticsParser struct {
 	res       *agentlog.ParseResult
 	fromStart bool   // read from offset 0: the first line's time may start the session
 	model     string // the last model this read saw
-	cwd       string // the session's working directory: session.start's, else the stored one (ParseOptions.SessionCWD)
+	cwd       string // the session's working directory: the first session.start's, else ParseOptions.SessionCWD
+	started   bool   // the log's first session.start is behind (true from the outset for a read past the head)
 }
 
 // analyticsData is the subset of a line's data the importer reads; text is
@@ -162,10 +166,15 @@ func (p *analyticsParser) handle(raw []byte, off int64) {
 	s := p.session(l.Timestamp)
 	switch l.Type {
 	case "session.start":
-		if d.Context != nil {
+		// Only the log's first start sets the session's cwd and branch, in
+		// the read and in the stored row alike (the row keeps its first
+		// home_cwd): a later start (a resume) changes neither, and a read
+		// past the head keeps o.SessionCWD.
+		if !p.started && d.Context != nil {
+			p.cwd = d.Context.CWD
 			s.HomeCWD, s.GitBranch = d.Context.CWD, d.Context.Branch
-			p.cwd = cmp.Or(d.Context.CWD, p.cwd)
 		}
+		p.started = true
 		s.StartedAt = cmp.Or(d.StartTime, l.Timestamp, s.StartedAt)
 	case "session.model_change":
 		p.setModel(s, d.NewModel)

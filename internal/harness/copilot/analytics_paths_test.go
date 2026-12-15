@@ -156,8 +156,9 @@ func TestCopilotImportLogVanishesBeforeOpen(t *testing.T) {
 	assert.Equal(t, int64(len(raw)), f.offset(second))
 }
 
-// The analytics lookup takes the stored path only under the session-state
-// folder and never through a symlink (AGENTLOG-04, as codex's rollouts).
+// The analytics lookup reads only <session-state>/<sid>/events.jsonl, never
+// through a symlink and never the stored path's own (AGENTLOG-04, as codex's
+// rollouts).
 func TestCopilotSessionLogStrictLocate(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -201,11 +202,29 @@ func TestCopilotSessionLogStrictLocate(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "a symlinked log file")
 
-	// A stored path that climbs out of the root through ".." is refused.
-	climb := filepath.Join(state, importSession, "..", "..", "elsewhere", importSession, eventsFile)
-	_, ok, err = Module{}.SessionLogFile(env, importSession, climb)
+	// A stored path one folder deeper (<root>/<other>/<sid>/events.jsonl) is
+	// not followed: only the root's own <sid>/events.jsonl is the log.
+	require.NoError(t, os.Remove(own))
+	deeper := filepath.Join(state, "other", importSession, eventsFile)
+	require.NoError(t, os.MkdirAll(filepath.Dir(deeper), 0o755))
+	require.NoError(t, os.WriteFile(deeper, []byte("x\n"), 0o600))
+	_, ok, err = Module{}.SessionLogFile(env, importSession, deeper)
 	require.NoError(t, err)
-	assert.False(t, ok)
+	assert.False(t, ok, "a stored path of another depth")
+	require.NoError(t, os.WriteFile(own, []byte("x\n"), 0o600))
+	got, ok, err = Module{}.SessionLogFile(env, importSession, deeper)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, own, got, "the root's own log, not the deeper one")
+
+	// A stored path that climbs out of the root through ".." is not
+	// followed either: the root's own log is the answer, the outside one
+	// never.
+	climb := filepath.Join(state, importSession, "..", "..", "elsewhere", importSession, eventsFile)
+	got, ok, err = Module{}.SessionLogFile(env, importSession, climb)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, own, got)
 }
 
 // A session folder that cannot be read fails the session as "locating",
@@ -280,6 +299,95 @@ func TestCopilotImportRelativePathsUseSessionCWD(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.Equal(t, map[string]string{"c1": "sub/a.go", "c2": "sub/pkg/b.go", "c3": "<outside>"}, targets)
+}
+
+// toolTargets are the stored tool rows' targets by call id.
+func (f *importFixture) toolTargets() map[string]string {
+	f.t.Helper()
+	targets := map[string]string{}
+	rows, err := f.al.Query(`SELECT key, target FROM agent_log_events WHERE kind = 'tool'`)
+	require.NoError(f.t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var k, target string
+		require.NoError(f.t, rows.Scan(&k, &target))
+		targets[k[strings.LastIndex(k, ":")+1:]] = target
+	}
+	require.NoError(f.t, rows.Err())
+	return targets
+}
+
+// Only the log's first session.start sets the session's cwd: a later start
+// (a resume in another folder) changes neither the read's cwd nor the
+// stored home_cwd, whether it lands in the same read, a later slice or a
+// later scan, so a slice resumed from the stored row resolves paths as one
+// read does.
+func TestCopilotImportFirstStartCWDWins(t *testing.T) {
+	head := func(f *importFixture) string {
+		return startLine(filepath.Join(f.folder, "one")) +
+			evLine("tool.execution_start", `{"toolCallId":"c1","toolName":"view","arguments":{"path":"a.go"}}`, 1)
+	}
+	tail := func(f *importFixture) string {
+		return evLine("session.start", fmt.Sprintf(`{"sessionId":%q,"context":{"cwd":%q,"branch":"other"}}`,
+			importSession, filepath.Join(f.folder, "two")), 2) +
+			evLine("tool.execution_start", `{"toolCallId":"c2","toolName":"view","arguments":{"path":"b.go"}}`, 3)
+	}
+	check := func(t *testing.T, f *importFixture) {
+		t.Helper()
+		assert.Equal(t, map[string]string{"c1": "one/a.go", "c2": "one/b.go"}, f.toolTargets())
+		var cwd, branch string
+		require.NoError(t, f.al.QueryRow(`SELECT home_cwd, git_branch FROM agent_log_sessions WHERE session_uuid = ?`,
+			importSession).Scan(&cwd, &branch))
+		assert.Equal(t, filepath.Join(f.folder, "one"), cwd)
+		assert.Equal(t, "main", branch)
+	}
+	t.Run("one read", func(t *testing.T) {
+		f := newImportFixture(t)
+		f.session(f.wb, string(ID), importSession)
+		f.write(importSession, []byte(head(f)+tail(f)))
+		require.NoError(t, f.scan().FirstFailure)
+		check(t, f)
+	})
+	t.Run("two scans", func(t *testing.T) {
+		f := newImportFixture(t)
+		f.session(f.wb, string(ID), importSession)
+		f.write(importSession, []byte(head(f)))
+		require.NoError(t, f.scan().FirstFailure)
+		f.write(importSession, []byte(tail(f)))
+		require.NoError(t, f.scan().FirstFailure)
+		check(t, f)
+	})
+}
+
+// A Copilot home behind a symlink is keyed under one spelling: the log
+// found through the link and through the resolved home is one file row,
+// read once; a second scan in the other spelling, with the terminal row's
+// stored path in the first, reads nothing again.
+func TestCopilotImportOneCanonicalPath(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), importSession)
+	raw := analyticsFixture(t)
+	f.write(importSession, raw)
+	link := filepath.Join(t.TempDir(), "copilot-home")
+	require.NoError(t, os.Symlink(f.home, link))
+	linkLog := filepath.Join(link, "session-state", importSession, eventsFile)
+	_, err := f.d.Exec(`UPDATE terminal_sessions SET agent_transcript_path = ? WHERE agent_session_id = ?`, linkLog, importSession)
+	require.NoError(t, err)
+
+	resolved := f.home
+	f.home = link // the scan's Copilot home is the link
+	first := f.scan()
+	require.NoError(t, first.FirstFailure)
+	f.home = resolved
+	assert.Equal(t, int64(len(raw)), f.offset(importSession), "keyed under the resolved spelling")
+	rows := f.count(`SELECT COUNT(*) FROM agent_log_events`)
+
+	second := f.scan()
+	require.NoError(t, second.FirstFailure)
+	assert.Zero(t, second.EventsWritten)
+	assert.Equal(t, 1, second.FilesSkipped)
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_files`))
+	assert.Equal(t, rows, f.count(`SELECT COUNT(*) FROM agent_log_events`))
 }
 
 // The last tool call's run time is its own row's duration and adds no

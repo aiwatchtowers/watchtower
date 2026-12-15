@@ -137,8 +137,9 @@ func scanSessionLogs(st store, logs []sessionLog, wb *db.Workbench, stop func() 
 // leaves the last committed slice and the next scan resumes there, and a
 // second scan racing this one stops at the first slice it loses. Each slice
 // seeks to its own offset, so a module that buffers past the line it stops
-// after loses nothing; one past offset 0 starts with the stored session's
-// working directory (ParseOptions.SessionCWD).
+// after loses nothing. The session's working directory
+// (ParseOptions.SessionCWD) goes from each slice's ParseResult to the next;
+// a scan that resumes past offset 0 reads it once from the stored session.
 func scanSessionLog(st store, l sessionLog, wb *db.Workbench, stop func() bool, res *Result) error {
 	tf := l.tf
 	fail := func(op string, err error) error {
@@ -162,11 +163,14 @@ func scanSessionLog(st store, l sessionLog, wb *db.Workbench, stop func() bool, 
 	}
 	defer fh.Close()
 	o := ParseOptions{Path: tf.Path, Folder: wb.FolderPath, SessionUUID: tf.SessionUUID, MaxRows: batchRows}
+	cwdKnown := start == 0 // a read from the head finds the cwd itself
 	parse := func(start int64) (*ParseResult, error) {
-		if start > 0 { // the log's head is behind: its session row, committed by an earlier slice or scan, has the cwd
-			if o.SessionCWD, err = st.al.SessionHomeCWD(tf.SessionUUID); err != nil {
-				return nil, fail("reading the ledger of", err)
+		if !cwdKnown { // a resumed scan: the session row an earlier scan committed has it
+			cwd, cwdErr := st.al.SessionHomeCWD(tf.SessionUUID)
+			if cwdErr != nil {
+				return nil, fail("reading the ledger of", cwdErr)
 			}
+			o.SessionCWD, cwdKnown = cwd, true
 		}
 		if _, err := fh.Seek(start, io.SeekStart); err != nil {
 			return nil, fail("reading", err)
@@ -175,6 +179,7 @@ func scanSessionLog(st store, l sessionLog, wb *db.Workbench, stop func() bool, 
 		if err != nil {
 			return nil, fail("reading", err)
 		}
+		o.SessionCWD = pr.SessionCWD // the next slice's seed, as a codex read carries CodexCWD
 		return pr, nil
 	}
 	return readSlices(st, tf, wb, stop, res, start, expect, parse, func(err error) error { return fail("storing", err) })

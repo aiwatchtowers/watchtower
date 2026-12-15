@@ -7,13 +7,13 @@
   ],
   "Events": [
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@570",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@579",
       "Kind": "owner_turn",
       "TS": "2026-01-01T00:00:03.000Z",
       "Trigger": "hook"
     },
     {
-      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000555@769",
+      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000555@778",
       "Kind": "api_call",
       "TS": "2026-01-01T00:00:04.000Z",
       "Name": "example-model",
@@ -40,6 +40,14 @@
       "Outcome": "pending"
     },
     {
+      "Key": "tool:copilot:00000000-0000-4000-8000-000000000555:call_rel",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:09.000Z",
+      "Name": "Read",
+      "Target": "internal/example/b.go",
+      "Outcome": "pending"
+    },
+    {
       "Key": "tool:copilot:00000000-0000-4000-8000-000000000555:call_denied",
       "Kind": "tool",
       "TS": "2026-01-01T00:00:10.000Z",
@@ -48,25 +56,25 @@
       "Outcome": "pending"
     },
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@3753",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@4162",
       "Kind": "owner_turn",
       "TS": "2026-01-01T00:00:16.000Z",
       "Trigger": "owner"
     },
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@3931",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@4340",
       "Kind": "owner_turn",
       "TS": "2026-01-01T00:00:17.000Z",
       "Trigger": "interrupt"
     },
     {
-      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@4082",
+      "Key": "owner_turn:copilot:00000000-0000-4000-8000-000000000555@4491",
       "Kind": "owner_turn",
       "TS": "2026-01-01T00:00:18.000Z",
       "Trigger": "owner"
     },
     {
-      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000555@4261",
+      "Key": "api_call:copilot:00000000-0000-4000-8000-000000000555@4670",
       "Kind": "api_call",
       "TS": "2026-01-01T00:00:19.000Z",
       "Name": "example-model",
@@ -88,6 +96,12 @@
       "TS": "2026-01-01T00:00:09.000Z",
       "Outcome": "error",
       "ErrorClass": "other",
+      "KeepDenied": true
+    },
+    {
+      "ToolUseID": "copilot:00000000-0000-4000-8000-000000000555:call_rel",
+      "TS": "2026-01-01T00:00:09.000Z",
+      "Outcome": "ok",
       "KeepDenied": true
     },
     {
