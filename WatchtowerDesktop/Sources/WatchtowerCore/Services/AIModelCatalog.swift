@@ -107,6 +107,8 @@ package final class AIModelCatalog {
 
     @ObservationIgnored private let fetch: Fetch
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// Reads started so far; the one in `loadTask` is number `readsStarted`.
+    @ObservationIgnored private var readsStarted = 0
 
     package init(fetch: @escaping Fetch = AIModelCatalog.fetchFromCLI) {
         self.fetch = fetch
@@ -224,15 +226,22 @@ package final class AIModelCatalog {
 
     /// Fetch the registry from the CLI. Safe to call repeatedly: a call
     /// while a read runs waits for that read instead of starting another.
-    /// `fresh` waits for that read and then makes its own, so the rows it
-    /// leaves were read after the call (the consent sheet's reserve pairs
-    /// follow the config as saved when it opens).
+    /// `fresh` is satisfied only by a read that started after the call: it
+    /// waits for one that started before and then makes its own, or joins
+    /// one another fresh caller started meanwhile, so the rows it leaves
+    /// were read after the call (the consent sheet's reserve pairs follow
+    /// the config as saved when it opens).
     package func load(fresh: Bool = false) async {
+        let startedBefore = readsStarted
         while let running = loadTask {
+            let number = readsStarted
             await running.value
-            if !fresh { return }
+            if !fresh || number > startedBefore { return }
             if loadTask == running { break } // finished; its caller has not cleared it yet
         }
+        // A read that started after the call finished while this one waited.
+        if fresh, readsStarted > startedBefore, loadTask == nil { return }
+        readsStarted += 1
         let task = Task { await performLoad() }
         loadTask = task
         await task.value

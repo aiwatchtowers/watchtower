@@ -180,6 +180,26 @@ struct AIModelCatalogTests {
         await catalog.load()
         #expect(calls.count == 3, "nothing left in flight: a plain load reads again")
     }
+
+    @Test("Two fresh reads asked during one in flight share one read that started after both")
+    func twoFreshLoadsShareOneRead() async {
+        let calls = CallCounter()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let catalog = AIModelCatalog {
+            if calls.bump() == 1 { for await _ in gate { break } }
+            return ProcessOutput(exitCode: 0, stdout: #"{"active_provider": "claude", "providers": []}"#, stderr: "")
+        }
+        let running = Task { await catalog.load() }
+        while !catalog.isLoading { await Task.yield() }
+        let first = Task { await catalog.load(fresh: true) }
+        let second = Task { await catalog.load(fresh: true) }
+        for _ in 0..<10 { await Task.yield() }
+        open.yield()
+        await first.value
+        await second.value
+        await running.value
+        #expect(calls.count == 2, "one read after the in-flight one serves both fresh calls")
+    }
 }
 
 /// Counts a fetch's calls across its `@Sendable` boundary.
