@@ -81,16 +81,194 @@ func (s *Store) capability() (Kind, string, error) {
 }
 
 // Existing returns the key of the workspace in dir: a fresh copy on every
-// call. It takes no lock and never creates anything.
+// call. It never creates a key, and takes the lock only to finish a pending
+// sidecar beside an encrypted database (a run that crashed between its swap
+// and its commit): that key, when it loads, is committed and returned.
 func (s *Store) Existing(dir string) ([]byte, error) {
 	sc, err := ReadSidecar(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: encrypted database without %s", ErrKeyMissing, SidecarFile)
+		return s.existingPending(dir)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return s.keyFor(dir, sc)
+}
+
+// existingPending is Existing with no dbkey.json. Only key loss reads as
+// ErrKeyMissing; any other failure (a locked Keychain, an OSStatus) comes
+// back as it is, so no caller offers Start fresh for it.
+func (s *Store) existingPending(dir string) ([]byte, error) {
+	missing := fmt.Errorf("%w: encrypted database without %s", ErrKeyMissing, SidecarFile)
+	switch _, err := os.Lstat(filepath.Join(dir, PendingFile)); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, missing
+	case err != nil:
+		return nil, fmt.Errorf("dbkey: stat %s: %w", PendingFile, err)
+	}
+	state, err := dbfile.Classify(filepath.Join(dir, mainDatabaseFile))
+	if err != nil {
+		return nil, err
+	}
+	if state != dbfile.Encrypted {
+		// A plaintext watchtower.db: Stage 3 is mid-run, and its pending
+		// key is the run's to commit.
+		return nil, missing
+	}
+	key, err := s.promotePending(dir)
+	if errors.Is(err, ErrKeyMissing) {
+		return nil, fmt.Errorf("%w: %w", missing, err)
+	}
+	return key, err
+}
+
+// promotePending commits the pending key under the lock, after re-reading
+// the files: another process may have promoted it already. When this
+// process already holds dir's lock (Start fresh's check, an unlock open the
+// database under it) waiting would only time out on itself, so it loads the
+// pending key and leaves the commit to the next opener.
+func (s *Store) promotePending(dir string) ([]byte, error) {
+	if lockHeldHere(dir) {
+		_, key, err := s.pendingKey(dir)
+		return key, err
+	}
+	unlock, err := s.lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	switch sc, err := ReadSidecar(dir); {
+	case err == nil:
+		return s.keyFor(dir, sc)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, err
+	}
+	sc, key, err := s.pendingKey(dir)
+	if err != nil {
+		return nil, err
+	}
+	p := &Pending{store: s, dir: dir, sc: sc, key: key}
+	if err := p.Commit(); err != nil {
+		clear(key)
+		return nil, err
+	}
+	return key, nil
+}
+
+// pendingKey loads the key dbkey.json.pending names, writing nothing. No
+// pending file, or a torn one (written before any key material), is
+// ErrKeyMissing.
+func (s *Store) pendingKey(dir string) (Sidecar, []byte, error) {
+	sc, err := readSidecarFile(filepath.Join(dir, PendingFile))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrSidecarCorrupt) {
+		return Sidecar{}, nil, fmt.Errorf("%w: %w", ErrKeyMissing, err)
+	}
+	if err != nil {
+		return Sidecar{}, nil, err
+	}
+	key, err := s.load(dir, sc)
+	if err != nil {
+		return Sidecar{}, nil, err
+	}
+	return sc, key, nil
+}
+
+// LoadPending returns the workspace's key without promoting anything:
+// dbkey.json's key, else the pending key. It takes no lock and writes
+// nothing, for a check that must only read. Neither file is ErrKeyMissing
+// wrapping fs.ErrNotExist.
+func (s *Store) LoadPending(dir string) ([]byte, error) {
+	sc, err := ReadSidecar(dir)
+	switch {
+	case err == nil:
+		return s.keyFor(dir, sc)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, err
+	}
+	_, key, err := s.pendingKey(dir)
+	return key, err
+}
+
+// Resume returns, under the lock and uncommitted, the pending key a crashed
+// run minted. A dbkey.json is fs.ErrExist (the caller uses Existing). No
+// pending key is fs.ErrNotExist (the caller mints); so is a torn pending
+// file or a pending key that is gone, once its leftovers are deleted — which
+// it refuses beside an encrypted database (ErrKeyMissing). Any other
+// failure is returned as it is, with nothing deleted.
+func (s *Store) Resume(dir string) (*Pending, error) {
+	unlock, err := s.lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	switch _, err := os.Lstat(filepath.Join(dir, SidecarFile)); {
+	case err == nil:
+		return nil, fmt.Errorf("dbkey: %s: %w", SidecarFile, fs.ErrExist)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("dbkey: stat %s: %w", SidecarFile, err)
+	}
+	sc, err := readSidecarFile(filepath.Join(dir, PendingFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("dbkey: no %s: %w", PendingFile, fs.ErrNotExist)
+	case errors.Is(err, ErrSidecarCorrupt):
+		if err := s.dropPending(dir, nil); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("dbkey: dropped a torn %s: %w", PendingFile, fs.ErrNotExist)
+	case err != nil:
+		return nil, err
+	}
+	key, err := s.load(dir, sc)
+	switch {
+	case err == nil:
+		return &Pending{store: s, dir: dir, sc: sc, key: key}, nil
+	case errors.Is(err, ErrKeyMissing):
+		if err := s.dropPending(dir, &sc); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("dbkey: dropped %s, its key is gone: %w", PendingFile, fs.ErrNotExist)
+	}
+	return nil, err
+}
+
+// DropPending clears the pending key keyID under the lock: its SE key and
+// wrapped item (already gone is fine) and dbkey.json.pending. No pending
+// file is nil (nothing to clear). It refuses beside a dbkey.json
+// (fs.ErrExist), a pending file that names another key, and while an
+// encrypted watchtower.db or agentlog.db exists: data may need that key.
+func (s *Store) DropPending(dir, keyID string) error {
+	unlock, err := s.lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	switch _, err := os.Lstat(filepath.Join(dir, SidecarFile)); {
+	case err == nil:
+		return fmt.Errorf("dbkey: drop %s: %s exists: %w", PendingFile, SidecarFile, fs.ErrExist)
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("dbkey: stat %s: %w", SidecarFile, err)
+	}
+	sc, err := readSidecarFile(filepath.Join(dir, PendingFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case sc.KeyID != keyID:
+		return fmt.Errorf("dbkey: drop %s: it names key %s, not %s", PendingFile, sc.KeyID, keyID)
+	}
+	encrypted, err := encryptedPresent(dir)
+	if err != nil {
+		return err
+	}
+	if encrypted {
+		return fmt.Errorf("dbkey: drop %s: an encrypted database exists, and it may need key %s", PendingFile, keyID)
+	}
+	if sc.Kind == KindMac && s.kc == nil {
+		return ErrUnsupported
+	}
+	return s.dropPending(dir, &sc)
 }
 
 // keyFor returns a copy of sc's key, from the cache or loaded and cached.
@@ -355,12 +533,34 @@ func (p *Pending) Key() []byte { return slices.Clone(p.key) }
 func (p *Pending) Sidecar() Sidecar { return p.sc }
 
 // Commit renames the pending file to dbkey.json and fsyncs the directory.
+// With the pending file gone and dbkey.json naming this key, another
+// process promoted it first, and Commit is nil; any other dbkey.json is an
+// error naming both key ids.
 func (p *Pending) Commit() error {
-	if err := os.Rename(filepath.Join(p.dir, PendingFile), filepath.Join(p.dir, SidecarFile)); err != nil {
+	err := os.Rename(filepath.Join(p.dir, PendingFile), filepath.Join(p.dir, SidecarFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return p.promotedElsewhere(err)
+	}
+	if err != nil {
 		return fmt.Errorf("dbkey: commit %s: %w", PendingFile, err)
 	}
 	if err := syncDir(p.dir); err != nil {
 		return err
+	}
+	p.store.remember(p.dir, p.sc.KeyID, p.key)
+	return nil
+}
+
+// promotedElsewhere is Commit with no pending file (renameErr): nil when
+// dbkey.json already names p's key.
+func (p *Pending) promotedElsewhere(renameErr error) error {
+	sc, err := ReadSidecar(p.dir)
+	if err != nil {
+		return fmt.Errorf("dbkey: commit %s: %w (%s: %w)", PendingFile, renameErr, SidecarFile, err)
+	}
+	if sc.KeyID != p.sc.KeyID {
+		return fmt.Errorf("dbkey: commit %s: it is gone and %s names key %s, not %s",
+			PendingFile, SidecarFile, sc.KeyID, p.sc.KeyID)
 	}
 	p.store.remember(p.dir, p.sc.KeyID, p.key)
 	return nil
