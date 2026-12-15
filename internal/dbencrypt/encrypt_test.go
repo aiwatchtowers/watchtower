@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -721,6 +722,52 @@ func TestRun_RestoringMarkerIsTheRestoresToFinish(t *testing.T) {
 		w.assertNoLeftovers()
 		w.assertRowsIntact()
 	})
+	// A resume that cannot finish returns its error and changes nothing
+	// but giving the encrypted file back the -wal a crash left set aside;
+	// the plaintext at the temp stays as it was.
+	const stamp = "20261201T000000Z"
+	walAside := dbkey.SetAsideName(Files[0]+"-wal", stamp)
+	for name, tc := range map[string]struct {
+		setup func(w *ws)
+		want  string
+	}{
+		"key unavailable": {
+			setup: func(w *ws) { w.kc.Fail("GetWrapped", dbkey.ErrLocked) },
+			want:  ErrKeyUnavailable.Error(),
+		},
+		"set-aside name taken": {
+			setup: func(w *ws) {
+				w.kc.Wipe()
+				if err := os.WriteFile(w.path(dbkey.SetAsideName(Files[0], stamp)), []byte("taken"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: dbkey.SetAsideName(Files[0], stamp) + " already exists",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := plainWorkspace(t)
+			w.crashAt(stageSwapped, Files[0])
+			writeMarker(t, w.dir, marker)
+			if err := os.WriteFile(w.path(walAside), []byte("encrypted wal"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w.restart()
+			tc.setup(w)
+			want := snapshot(t, w.dir)
+			want[Files[0]+"-wal"] = want[walAside]
+			delete(want, walAside)
+			_, err := w.run()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Run: %v; want %q", err, tc.want)
+			}
+			assertSnapshot(t, w.dir, want)
+			w.assertState(Files[0]+SuffixEncrypting, dbfile.Plaintext)
+			if m, err := ReadRestore(w.dir); err != nil || m == nil || m.State != RestoreRestoring {
+				t.Errorf("marker %+v, %v; want restoring", m, err)
+			}
+		})
+	}
 }
 
 func TestRun_NeverMintsBesideAnEncryptedFile(t *testing.T) {
