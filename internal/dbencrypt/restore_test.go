@@ -1096,3 +1096,33 @@ func damagePage2(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+// TestRestore_ResumeRefusesADamagedCopyAfterTheProof: under a "restoring"
+// marker with the key gone for good, quick_check runs after the locks and
+// the proof; a damaged spare copy is ErrCopyDamaged, the marker stays, the
+// -shm the lock created is removed, and nothing else changes.
+func TestRestore_ResumeRefusesADamagedCopyAfterTheProof(t *testing.T) {
+	w := lostKeyWorkspace(t)
+	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
+	damagePage2(t, w.path(Files[0]+SuffixEncrypting))
+	assertNotExist(t, w.path(Files[0]+"-shm"))
+	proved := false
+	setHook(t, func(at stage, _ string) error {
+		if at == stageRestoreProve {
+			proved = true
+		}
+		return nil
+	})
+	before := snapshot(t, w.dir)
+	if _, err := w.restore(); !errors.Is(err, ErrCopyDamaged) {
+		t.Fatalf("RestorePlaintext: %v; want ErrCopyDamaged", err)
+	}
+	if !proved {
+		t.Error("quick_check ran before the locks and the proof")
+	}
+	assertSnapshot(t, w.dir, before)
+	assertNotExist(t, w.path(Files[0]+"-shm"))
+	if m := w.marker(); m == nil || m.State != RestoreRestoring {
+		t.Errorf("marker %+v; want restoring", m)
+	}
+}

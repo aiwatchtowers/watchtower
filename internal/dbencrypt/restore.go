@@ -170,7 +170,7 @@ func swappedFiles(states []FileState) []string {
 // resume finishes a restore a "restoring" marker says is under way, from
 // the files (spec §6.3.1's last paragraph). A file whose swap back is done
 // (plaintext, the encrypted file at the temp) has its encrypted file set
-// aside first. A file whose swap is not done gets back the -wal/-shm the
+// aside first. A file whose swap is not done gets back the -wal the
 // restore set aside before its swap, so it is whole again, and runs steps
 // 2–3 again before its swap. A database with no temp beside it, encrypted
 // or plaintext, is left alone: only the marker is finished (an encrypted
@@ -204,10 +204,11 @@ func (rs *restorer) resume(states []FileState) error {
 // A first restore runs quick_check of every plaintext temp before them (it
 // needs neither, and it keeps the locked window short); a resume runs it
 // after them, so a key that works again gives the restore up even beside a
-// damaged spare copy, instead of ErrCopyDamaged at every launch. Any refusal up to the marker changes nothing: a
-// -shm this call created is removed before its lock is released. Under a
-// marker, ErrKeyWorks also removes the marker, as the restore is given up
-// and the run's own §6.3 rows finish the encryption.
+// damaged spare copy, instead of ErrCopyDamaged at every launch. Any
+// refusal up to the marker changes nothing: a -shm this call created is
+// removed before its lock is released. Under a marker, ErrKeyWorks also
+// removes the marker, as the restore is given up and the run's own §6.3
+// rows finish the encryption.
 func (rs *restorer) restore(swapped []string, marked bool) error {
 	if !marked {
 		if err := rs.quickCheckAll(swapped); err != nil {
