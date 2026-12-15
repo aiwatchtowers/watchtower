@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/workbenchfolders"
@@ -572,13 +573,14 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 // are written only at its SessionStart (MarkTerminalAgentRun, the Codex
 // hook), so Wakeable refuses it as never run (ReasonNotStarted, ranSQL). A
 // failed read is false and never fails list_sessions: the field is a hint,
-// the deliverer decides on its own tick.
+// the deliverer decides on its own tick. Background AI paused reads false
+// (agentbus.HeldByConsent), as the deliverer then holds the wake.
 func wakeable(ctx context.Context, d *db.DB, v sessionView, sender int64, runs map[int64]bool, now time.Time) bool {
 	if v.Live {
 		return false
 	}
 	dec, err := agentbus.Wakeable(ctx, d, v.SessionID, sender, runs, now)
-	return err == nil && dec.OK
+	return err == nil && agentbus.HeldByConsent(dec, aiconsent.Current()).OK
 }
 
 // sessionMatches reports whether the lower-cased needle is a substring of the

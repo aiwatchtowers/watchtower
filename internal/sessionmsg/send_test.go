@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/db"
 	"watchtower/internal/workbenchfolders"
 )
@@ -149,6 +151,21 @@ func TestSend_ResultNamesWakingOrWaiting(t *testing.T) {
 	_, err = Send(t.Context(), b.d, func(context.Context) (map[int64]bool, error) { return nil, errors.New("down") }, from, claude, "hi")
 	require.Error(t, err)
 	assert.Equal(t, 2, messageCount(t, b.d))
+}
+
+// BGAI-01: while background AI is paused the deliverer holds every wake, so
+// a send to a stopped session it would wake answers waiting_for_next_run
+// with the pause as its reason (agentbus.HeldByConsent), not waking.
+func TestBGAI01_SendWhilePausedWaitsWithThePause(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	to := b.session(t, b.wb, "claude", "Worker", 0)
+	aiconsenttest.Use(t, "", nil, false)
+
+	res, err := Send(t.Context(), b.d, runSet(from), from, to, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateWaitingForNextRun, Reason: aiconsent.ErrPaused.Error()}, res)
+	assert.Equal(t, 1, messageCount(t, b.d), "queued all the same: a later tick wakes it")
 }
 
 // A stopped receiver whose folder is gone can never run again: Send

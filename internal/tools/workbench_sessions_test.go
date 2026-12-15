@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchfiles"
@@ -698,6 +699,18 @@ func TestListSessions_StartingRowThatRanIsWakeableAsInDelivery(t *testing.T) {
 	listed, delivery := startingRowWakeable(t, fx, id)
 	assert.True(t, delivery, "agentbus.Wakeable: ran, no live run")
 	assert.True(t, listed)
+}
+
+// BGAI-01: while background AI is paused the deliverer holds every wake, so
+// list_sessions reads a row it would otherwise wake as not wakeable.
+func TestBGAI01_ListSessionsPausedReadsNotWakeable(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, id, t.TempDir())
+	aiconsenttest.Use(t, "", nil, false)
+	listed, delivery := startingRowWakeable(t, fx, id)
+	assert.True(t, delivery, "agentbus.Wakeable alone: ran, no live run")
+	assert.False(t, listed, "paused: the deliverer would hold it")
 }
 
 // A chat whose process inherited a terminal's WATCHTOWER_TERMINAL_SESSION_ID

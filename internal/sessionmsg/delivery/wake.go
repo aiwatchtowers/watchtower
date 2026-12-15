@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"watchtower/internal/agentbus"
-	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/sessionstart"
@@ -101,15 +100,15 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 		d.logf("message %d: %v", m.ID, err)
 		return
 	}
+	// Background AI paused (BGAI-01) holds a wake the rule allows: no wake,
+	// no wake row, nothing charged; the row waits and a later tick wakes
+	// once it resumes.
+	dec = agentbus.HeldByConsent(dec, d.consent())
 	switch {
 	case dec.FolderGone:
 		d.failLine(ctx, m, sessionmsg.ReasonFolderGone, false, sessionmsg.FolderGoneLine(to, dec.Path))
 	case !dec.OK:
 		d.markWaiting(ctx, m, dec.Reason)
-	case !d.consent().Allowed():
-		// Background AI is paused (BGAI-01): no wake, no wake row, nothing
-		// charged; the row waits and a later tick wakes once it resumes.
-		d.markWaiting(ctx, m, aiconsent.ErrPaused.Error())
 	case d.stoppedRecently(to):
 		// Stopped moments ago (a Desktop delete's Undo window may be open,
 		// PROJ-17): a later tick decides; nothing is written or charged.

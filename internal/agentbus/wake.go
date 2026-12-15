@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 )
@@ -94,6 +95,19 @@ type WakeDecision struct {
 }
 
 func wait(reason string) WakeDecision { return WakeDecision{Reason: reason} }
+
+// HeldByConsent is dec under the owner's Background AI consent (BGAI-01):
+// while background AI is paused, a wake the rule allows waits instead, with
+// the pause as its reason. list_sessions' wakeable, send_to_session's answer
+// and the deliverer all apply it to Wakeable's answer, so they agree.
+func HeldByConsent(dec WakeDecision, consent aiconsent.State) WakeDecision {
+	if !dec.OK || consent.Allowed() {
+		return dec
+	}
+	held := wait(aiconsent.ErrPaused.Error())
+	held.Workbench = dec.Workbench
+	return held
+}
 
 // receiverRow is what Wakeable reads of the receiving session.
 type receiverRow struct {
