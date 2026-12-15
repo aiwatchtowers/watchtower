@@ -48,6 +48,8 @@ goal chat; the phone gets a push while the owner is away. The only new UI is one
 - `checkin_failures INTEGER NOT NULL DEFAULT 0` — failed runs of the current slot (§2 step 5).
 - `checkin_at TEXT` — the last check-in's digest time, at most when its turn read the digest (the next digest's "since", the push's stamp); see §2 step 3.
 - `checkin_ask_id INTEGER` — the ask the last check-in filed (§5), NULL when none.
+- `checkin_reply_id INTEGER` — the chat message of the last check-in's reply; the finish of a slot writes it, and the hub's work alert reads it to show that reply.
+- `checkin_armed_at TEXT` — the hand-over the schedule belongs to (the digest's floor); the claim writes it (and clears it when the goal is reached or disarmed), and a changed hand-over starts a fresh schedule.
 
 No daily cap: the interval bounds the count (at most 24 a day at 1h), and a slot is retried at most three times.
 
