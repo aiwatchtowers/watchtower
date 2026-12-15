@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/harness"
 )
 
 // runChatConnectorsRaw runs `chat connectors --json` for dbPath and returns
@@ -147,4 +148,29 @@ func TestChatConnectors_SkipsRootSchemaFormatPreRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(configBytes), string(after), "chat connectors rewrote the config")
 	require.Equal(t, gooseBefore, compactTableRows(t, cfg.DBPath(), "goose_db_version"))
+}
+
+// TestConnectorsCopyConfigKeysAreKnown ties every harness's assistant
+// connectors copy to `config set`: the Desktop writes
+// `<config_key>.connectors` and `<config_key>.disabled_connectors` through
+// it, so both must be known keys that it types (a bool, a name list).
+func TestConnectorsCopyConfigKeysAreKnown(t *testing.T) {
+	found := 0
+	for _, h := range harness.All() {
+		p, ok := harness.As[harness.Presenter](h)
+		if !ok || p.Presentation().Connectors == nil {
+			continue
+		}
+		found++
+		key := p.Presentation().Connectors.ConfigKey
+		require.True(t, knownConfigKeys[key+".connectors"], "%s: %s.connectors is not a known config key", h.ID(), key)
+		require.True(t, knownConfigKeys[key+".disabled_connectors"],
+			"%s: %s.disabled_connectors is not a known config key", h.ID(), key)
+		_, err := claudeAIConfigValue(key+".connectors", "maybe", "maybe")
+		require.Error(t, err, "%s: %s.connectors is not typed as a bool", h.ID(), key)
+		names, err := claudeAIConfigValue(key+".disabled_connectors", "A,B", "A,B")
+		require.NoError(t, err)
+		require.Equal(t, []string{"A", "B"}, names, "%s: %s.disabled_connectors is not typed as a list", h.ID(), key)
+	}
+	require.Positive(t, found, "no harness has an assistant connectors copy")
 }
