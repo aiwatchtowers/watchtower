@@ -16,10 +16,6 @@ import (
 	"watchtower/internal/db"
 )
 
-// fixedNoon is noon, local time, of 2026-12-01 plus days: the feed folds by
-// the local day.
-func fixedNoon(days int) time.Time { return time.Date(2026, 12, 1+days, 12, 0, 0, 0, time.Local) }
-
 func at(days, hour, minute, second int) time.Time {
 	return time.Date(2026, 12, 1+days, hour, minute, second, 0, time.Local)
 }

@@ -400,11 +400,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// Before the config/DB work below, so a writer feeding a large prompt on
 	// stdin is not kept waiting (the Desktop tolerates a CLI that exits
 	// before reading — see WatchtowerAIService.feedStdin).
-	if err := checkQueryPersist(); err != nil {
-		emitError(enc, err.Error())
-		return nil
-	}
-	if err := checkQueryCompose(cmd); err != nil {
+	if err := checkQueryPersistCompose(cmd); err != nil {
 		emitError(enc, err.Error())
 		return nil
 	}
@@ -562,11 +558,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 				emitComposeError(enc, composeNotFound(err))
 				return nil
 			}
-			if errors.Is(err, chatstore.ErrConsoleRetired) {
-				return refuseQuery(enc, err)
-			}
-			emitError(enc, err.Error())
-			return nil
+			return failQueryStart(enc, err)
 		}
 		defer persisted.close()
 	}
@@ -876,6 +868,24 @@ func queryErrorClass(err error) (code, reason string, retryable bool) {
 		return code, "quota_wait", false
 	}
 	return code, reason, retryable
+}
+
+// checkQueryPersistCompose runs the persist check, then the compose check.
+func checkQueryPersistCompose(cmd *cobra.Command) error {
+	if err := checkQueryPersist(); err != nil {
+		return err
+	}
+	return checkQueryCompose(cmd)
+}
+
+// failQueryStart reports a failed persist start: a retired console chat is a
+// refused (failed) command, anything else a setup error (exit 0).
+func failQueryStart(enc *json.Encoder, err error) error {
+	if errors.Is(err, chatstore.ErrConsoleRetired) {
+		return refuseQuery(enc, err)
+	}
+	emitError(enc, err.Error())
+	return nil
 }
 
 // refuseQuery ends a query refused before any model call: the error as the

@@ -18,11 +18,7 @@ import (
 )
 
 var (
-	cmdDesktop  = tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return nil }}
-	cmdAgent    = tower.Origin{Transport: "socket"} // a terminal's CLI: not the signed Desktop
-	cmdUnsigned = tower.Origin{Transport: "socket", Desktop: func(context.Context) error {
-		return fmt.Errorf("not signed")
-	}}
+	cmdDesktop = tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return nil }}
 )
 
 func cmdPhone(grants ...string) tower.Origin {
