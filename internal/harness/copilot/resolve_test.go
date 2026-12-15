@@ -3,6 +3,7 @@ package copilot
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"watchtower/internal/harness"
@@ -133,5 +134,18 @@ func TestCopilotReadLoginPATH(t *testing.T) {
 				t.Fatalf("readLoginPATH = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// richPATH's newest-first order of nvm folders, part by part: numbers
+// compare as numbers, and at the same position a part that is no number
+// sorts after a numeric one ("0-rc" after "0", "x" after "9", "system"
+// after "v20"), so it is tried last among its peers.
+func TestCopilotCompareNodeVersions(t *testing.T) {
+	names := []string{"v22.9.0", "system", "v22.x", "v22.10.0", "v20.18.1", "v22.10.0-rc"}
+	slices.SortFunc(names, func(a, b string) int { return compareNodeVersions(b, a) })
+	want := []string{"v22.10.0", "v22.10.0-rc", "v22.9.0", "v22.x", "v20.18.1", "system"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("newest first = %v; want %v", names, want)
 	}
 }

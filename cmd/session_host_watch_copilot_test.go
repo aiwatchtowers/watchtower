@@ -121,20 +121,25 @@ func TestCopilotAbortClearsApproval(t *testing.T) {
 
 // TestCopilotAbortAfterHookMovedToApproval: the watch read the row as
 // `working`, then a PermissionRequest hook moved it to `approval` before
-// the pulled abort's write. The write goes by the stored state, not the
-// snapshot: an approval older than the abort ends waiting, a newer one
-// (the hook after the abort) stays.
+// the pulled abort's write. The write admits either stored state in one
+// UPDATE (db.AgentOrder.OrFromApproval), whatever the snapshot said: an
+// approval older than the abort ends waiting, a newer one (the hook after
+// the abort) stays.
 func TestCopilotAbortAfterHookMovedToApproval(t *testing.T) {
 	for name, c := range map[string]struct {
-		approvalAt time.Time
-		want       string
+		snapshot, stored string
+		storedAt         time.Time
+		want             string
 	}{
-		"approval older than the abort": {copilotAbortAt.Add(-time.Second), agentStateWaiting},
-		"approval newer than the abort": {copilotAbortAt.Add(time.Second), agentStateApproval},
+		"approval older than the abort": {agentStateWorking, agentStateApproval, copilotAbortAt.Add(-time.Second), agentStateWaiting},
+		"approval newer than the abort": {agentStateWorking, agentStateApproval, copilotAbortAt.Add(time.Second), agentStateApproval},
+		// The other way round: the snapshot said approval, an older hook
+		// (the permission answered) moved it back to working.
+		"working by an older hook": {agentStateApproval, agentStateWorking, copilotAbortAt.Add(-time.Second), agentStateWaiting},
 	} {
 		t.Run(name, func(t *testing.T) {
-			database, pull, _ := copilotPull(t, agentStateApproval, c.approvalAt)
-			pull.State = agentStateWorking // the watch's snapshot, before the hook
+			database, pull, _ := copilotPull(t, c.stored, c.storedAt)
+			pull.State = c.snapshot // the watch's snapshot, before the hook
 			p, ok := sessionagent.PullerOf(pull.Kind)
 			require.True(t, ok)
 			path, ok := p.Locate(os.Getenv("COPILOT_HOME"), copilotSession, "")

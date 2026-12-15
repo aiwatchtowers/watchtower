@@ -77,3 +77,45 @@ func TestCopilotWatch_ApprovalGiveUpDoesNotRearm(t *testing.T) {
 	tick(1)
 	assert.Equal(t, 2, locates)
 }
+
+// A transcript that recovers after the give-up re-arms the watch without
+// any state change: the file that appears (and gains the abort line) is
+// read, and its abort goes to the store, which ends the approval
+// (recordCodexPull, cmd's TestCopilotAbortClearsApproval). While it still
+// cannot be stat'ed, the give-up holds.
+func TestCopilotWatch_ApprovalGiveUpEndsWhenTheTranscriptRecovers(t *testing.T) {
+	w, store := copilotWatch(t, "approval", copilotAbortAt.Add(-time.Minute))
+	path := store.row.TranscriptPath
+	src, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	w.locate = func(string, string, string) (string, bool) { return "", false }
+	now := copilotAbortAt
+	tick := func(n int) {
+		for range n {
+			now = now.Add(CodexWatchEvery)
+			require.False(t, w.Tick(now))
+		}
+	}
+	tick(20) // past CodexMissingGiveUp
+	require.True(t, w.approvalGaveUp.set, "gave up on the missing transcript")
+	tick(5)
+	_, turns := store.snapshot()
+	require.Empty(t, turns)
+
+	require.NoError(t, os.WriteFile(path, src, 0o600))
+	tick(1)
+	_, turns = store.snapshot()
+	require.Len(t, turns, 1)
+	assert.True(t, turns[0].Aborted)
+}
+
+// A row whose agent_state_at is NULL (zero) is read on its first tick: the
+// give-up is a flag, never a zero-time sentinel that matches it.
+func TestCopilotWatch_NullStateAtApprovalReadOnFirstTick(t *testing.T) {
+	w, store := copilotWatch(t, "approval", time.Time{})
+	require.False(t, w.Tick(copilotAbortAt.Add(time.Minute)))
+	_, turns := store.snapshot()
+	require.Len(t, turns, 1)
+	assert.True(t, turns[0].Aborted)
+}

@@ -491,7 +491,10 @@ type hookTurn struct {
 	// approval" (board #988, ask #525): only a tool that ran — PostToolUse
 	// or PostToolUseFailure — says the dialog was answered.
 	notOverApproval bool
-	stop            bool // the sync Stop hook
+	// orFromApproval: onlyFrom also admits a stored `approval`
+	// (db.AgentOrder.OrFromApproval).
+	orFromApproval bool
+	stop           bool // the sync Stop hook
 	// interrupt marks a main-thread tool the owner interrupted: its
 	// `waiting` also ends the turn (board #1019, writeAgentState).
 	interrupt                 bool
@@ -701,7 +704,8 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 			reportErr = writeBackgroundReport(database, rowID, workbenchID, sessionID, at, nil, nil, turn.lock)
 		}
 		return errors.Join(reportErr, recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock))
-	case onlyFrom != "" && row.AgentState.String != onlyFrom,
+	case onlyFrom != "" && row.AgentState.String != onlyFrom &&
+		!(turn.orFromApproval && row.AgentState.String == agentStateApproval),
 		turn.notOverApproval && row.AgentState.String == agentStateApproval,
 		!row.AgentStateAt.IsZero() && !at.After(row.AgentStateAt) && !stopEndsToolRun(row, turn):
 		return recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock)
@@ -715,7 +719,7 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 func writeAgentState(database *db.DB, row *db.TerminalSession, workbenchID int64, sessionID, state, onlyFrom string,
 	failure *db.AgentFailure, prompt bool, at time.Time, turn hookTurn) error {
 	order := db.AgentOrder{Stop: turn.stop, Background: turn.background, Shells: turn.shells, KeepShells: turn.idle, Cwd: turn.cwd, NotOverApproval: turn.notOverApproval,
-		ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
+		OrFromApproval: turn.orFromApproval, ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
 	var noteErr error
 	if turn.toolRun || turn.interrupt {
 		order.SeenTurnEnd = row.TurnEnd

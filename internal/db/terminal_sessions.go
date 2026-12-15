@@ -554,6 +554,11 @@ type AgentOrder struct {
 	// permission dialog and says nothing about it being answered (board
 	// #988, ask #525).
 	NotOverApproval bool
+	// OrFromApproval widens onlyFrom to a stored `approval` too, in the
+	// same UPDATE: a pulled abort of an agent whose Esc in the permission
+	// dialog fires no hook (Caps.PullEndsApproval) ends either state, with
+	// no read-then-write window between them.
+	OrFromApproval bool
 	// Stop marks the sync Stop hook's write. It replaces a `working` a
 	// main-thread PostToolUse wrote whatever that write's time: no main-thread
 	// tool of a later turn runs before the Stop hook returns, so that
@@ -603,7 +608,7 @@ type AgentOrder struct {
 // at is later than the stored time (a late async hook never overwrites a
 // newer state; order.Stop over a tool run's `working` is the one exception,
 // and keeps the later stored time), with onlyFrom set the stored state is
-// onlyFrom, with order.NotOverApproval the stored state is not `approval`,
+// onlyFrom (or `approval` with order.OrFromApproval), with order.NotOverApproval the stored state is not `approval`,
 // and order's turn guard holds. The background agent count
 // (board #411) follows the state: a `working` NULLs agent_background and
 // agent_background_at (a main turn began, or a subagent's tool result
@@ -623,7 +628,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 	failure *AgentFailure, prompt bool, order AgentOrder) (bool, error) {
 	stamp := at.UTC().Format(agentStateAtLayout)
 	var failedAt sql.NullString
-	agentError, failed, fromPrompt, toolRun, stop, notOverApproval := "", 0, 0, 0, 0, 0
+	agentError, failed, fromPrompt, toolRun, stop, notOverApproval, orFromApproval := "", 0, 0, 0, 0, 0, 0
 	if prompt {
 		fromPrompt = 1
 	}
@@ -646,6 +651,9 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 	}
 	if order.NotOverApproval {
 		notOverApproval = 1
+	}
+	if order.OrFromApproval {
+		orFromApproval = 1
 	}
 	// keepBackground: an `approval` keeps the count; otherwise the write
 	// stores background (NULL unless the Stop counted some) stamped at.
@@ -706,7 +714,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		       OR (? = 'approval' AND COALESCE(`+approvalTurnExpr+`, '') != ?))
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`'
 		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1))
-		  AND (? = '' OR agent_state = ?)
+		  AND (? = '' OR agent_state = ? OR (? = 1 AND agent_state = 'approval'))
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)
 		  AND (? = '' OR (agent_state = 'approval' AND finished_at IS NULL AND agent_failed_at IS NULL
@@ -718,7 +726,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, orFromApproval, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}

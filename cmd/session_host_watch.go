@@ -65,22 +65,12 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 	write := agentStateWrite{state: agentStateWaiting, onlyFrom: agentStateWorking, at: turn.At}
 	if turn.Aborted && sessionagent.CapsOf(row.Kind).PullEndsApproval() {
 		// Esc, in the agent's permission dialog too: the abort is the only
-		// signal, so it ends a `working` or an `approval` row. The state is
-		// the stored one, not the caller's snapshot: a hook may have moved
-		// working → approval since the watch read the row, and a missed
-		// write here would leave the approval stuck (the watch takes the
-		// abort as handled). recordAgentState's time guard keeps the order:
-		// a hook newer than the abort wins.
-		cur, err := sessionagent.LoadSession(database, row.ID)
-		if err != nil {
-			return err
-		}
-		switch cur.AgentState.String {
-		case agentStateWorking, agentStateApproval:
-			write.onlyFrom = cur.AgentState.String
-			return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
-		}
-		return nil
+		// signal, so it ends a stored `working` or `approval` — whatever
+		// the watch's snapshot said (a hook may have moved working →
+		// approval since), in one guarded UPDATE. recordAgentState's time
+		// guard keeps the order: a hook newer than the abort wins.
+		write.turn.orFromApproval = true
+		return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
 	}
 	if row.State == agentStateApproval {
 		if !turn.Failed || row.ApprovalTurnID == "" || row.ApprovalTurnID != turn.TurnID {

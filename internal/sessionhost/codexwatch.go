@@ -77,10 +77,10 @@ type CodexWatch struct {
 	launchAt      time.Time
 	// abortEndsApproval is the kind's Caps.PullEndsApproval.
 	abortEndsApproval bool
-	// approvalGaveUpAt is the agent_state_at of the approval row this
-	// watch gave up on (no not-watched mark lands on an approval row):
-	// the watch reads that approval no more until its state changes.
-	approvalGaveUpAt time.Time
+	// approvalGaveUp is the approval row this watch gave up on (no
+	// not-watched mark lands on an approval row): it is read no more until
+	// its state changes or its transcript does.
+	approvalGaveUp approvalGiveUp
 
 	// seen is the row as this tick read it: a give-up's verdict is about it.
 	seen db.CodexWatchRow
@@ -111,6 +111,33 @@ type codexArm struct {
 	clean        bool      // the last read was complete: an unchanged file is not read again
 	undecodable  int       // ticks in a row with an undecodable tail or a failed read
 	lastTurnAt   time.Time // the newest failed/aborted turn the store took
+}
+
+// approvalGiveUp is a give-up over an approval row: its agent_state_at,
+// and the transcript as it stood then (statOK false when it could not be
+// stat'ed).
+type approvalGiveUp struct {
+	set     bool
+	stateAt time.Time
+	path    string
+	statOK  bool
+	file    fileStamp
+}
+
+// holds reports whether the give-up still covers a row in state, stamped
+// stateAt, at this tick: the
+// same approval, and a transcript that cannot be stat'ed or is unchanged.
+// A transcript that appeared or changed (a recovered file that gained the
+// abort line) ends it, as does any state change.
+func (g approvalGiveUp) holds(state string, stateAt time.Time) bool {
+	if !g.set || state != "approval" || !stateAt.Equal(g.stateAt) {
+		return false
+	}
+	st, err := os.Stat(g.path)
+	if err != nil {
+		return true
+	}
+	return g.statOK && stampOf(st) == g.file
 }
 
 // fileStamp is what tells a rollout changed between two ticks.
@@ -207,8 +234,11 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 	// A kind whose pulled abort ends an approval (PullEndsApproval: Esc in
 	// the permission dialog fires no hook) reads an approval row like a
 	// working one; RecordTurn sees the row's own state. An approval it gave
-	// up on (approvalGaveUpAt) is left alone until its state changes.
-	pulled := r.State == "working" || r.State == "approval" && w.abortEndsApproval && !r.StateAt.Equal(w.approvalGaveUpAt)
+	// up on is left alone while the give-up holds.
+	if w.approvalGaveUp.set && !w.approvalGaveUp.holds(r.State, r.StateAt) {
+		w.approvalGaveUp = approvalGiveUp{}
+	}
+	pulled := r.State == "working" || r.State == "approval" && w.abortEndsApproval && !w.approvalGaveUp.set
 	if r.State == "approval" && !pulled && !w.abortEndsApproval {
 		w.disarm()
 		w.checkFailedApproval(r, now)
@@ -350,8 +380,15 @@ func (w *CodexWatch) giveUp(issue string, now time.Time) {
 	if w.seen.State == "approval" {
 		// No mark lands on an approval row (SetAgentWatchIssue writes over
 		// `working` only): without this the next tick would arm and fail
-		// again, forever. The next hook's state change re-arms it.
-		w.approvalGaveUpAt = w.seen.StateAt
+		// again, forever. A state change or a changed transcript re-arms.
+		g := approvalGiveUp{set: true, stateAt: w.seen.StateAt, path: w.arm.path}
+		if g.path == "" {
+			g.path = w.seen.TranscriptPath
+		}
+		if st, err := os.Stat(g.path); err == nil {
+			g.statOK, g.file = true, stampOf(st)
+		}
+		w.approvalGaveUp = g
 	}
 	w.disarm()
 	w.logNotWatched(ok, issue)
