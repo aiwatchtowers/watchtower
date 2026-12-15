@@ -19,7 +19,7 @@ since: next
 -->
 Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A message can be files alone.
 
-The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone the same controls show once your Mac is updated; the phone shows up to the last 60 messages, so an older message can be edited only on the Mac.
+The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone the same controls show once your Mac is updated; the phone shows the last 60 messages and says "Earlier messages are on your Mac" above them, so an older message can be edited only on the Mac.
 
 The pill under the message field picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. The pick is saved for this chat at once and applies from the next message, also one sent from the phone. If it can't be saved, the pill keeps the old pick and a line says why.
 

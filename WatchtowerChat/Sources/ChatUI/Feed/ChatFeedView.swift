@@ -61,6 +61,9 @@ public struct ChatFeedContext {
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
     public var hasEarlier: Bool
+    /// A quiet line at the top, in place of "Load earlier messages", for a feed with earlier messages this surface
+    /// cannot load (the phone's goal chat: the tower keeps them on the Mac); nil draws none.
+    public var earlierLine: String?
     /// A subtle line while the feed is stale (events were lost; the fresh snapshot is on its way).
     public var staleLine: String?
     public var notice: String?
@@ -301,6 +304,8 @@ public struct ChatFeedRows: View {
         // Every item publishes its frame to the feed's blank probe (`chatFeedItemFrame`; only inside a ChatFeedView).
         if context.hasEarlier {
             SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier)).chatFeedItemFrame()
+        } else if let line = context.earlierLine {
+            SystemRow(kind: .line(line)).chatFeedItemFrame()
         }
         if let header = context.header {
             header.chatFeedItemFrame()

@@ -174,7 +174,9 @@ final class TuneChatClient: ChatClient {
             actualModel: c.actualModel, routingReason: c.routingReason, liveSlackSince: c.liveSlackSince,
             lease: tune.running ? ChatFeed.Lease(owner: own == nil ? "desktop" : "hub", turnID: own ?? "") : nil
         )
-        return ChatFeed(conversation: conversation, messages: messages, hasMore: false, artifacts: feed.artifacts, actions: feed.actions)
+        // `more`: the record holds earlier messages than its window; the phone pages none, so the sheet says where they are.
+        return ChatFeed(conversation: conversation, messages: messages, hasMore: tune.more, artifacts: feed.artifacts,
+                        actions: feed.actions)
     }
 
     private static func restated(

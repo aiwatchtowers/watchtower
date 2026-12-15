@@ -104,9 +104,12 @@ final class InboxTuneSession: Identifiable {
             var aside = keptDraft.beforeEdit ?? ChatDraftAside()
             let held = composer.quotes
             if !typed.isEmpty || !held.isEmpty {
+                // The follow-up's own files and the keyed message it holds stay with it (#3014).
                 aside = ChatDraftAside(
                     text: [aside.text, typed].filter { !$0.isEmpty }.joined(separator: "\n\n"),
-                    quotes: aside.quotes + held.filter { quote in !aside.quotes.contains { $0.id == quote.id } }
+                    quotes: aside.quotes + held.filter { quote in !aside.quotes.contains { $0.id == quote.id } },
+                    attachments: aside.attachments,
+                    carried: aside.held
                 )
             }
             composer.draft = kept
@@ -255,8 +258,14 @@ final class InboxTuneSession: Identifiable {
         if center.drafts.draft(id).editing != nil {
             // A kept edit this field let go (or one given back while this field's send is on its way): the field is
             // its follow-up, with the key of an unanswered message it is exactly, and the edit's words stay.
-            let aside = ChatDraftAside(text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
-            center.drafts.update(id) { $0.followUp = aside }
+            // The follow-up's own files (kept apart from the edit's tray) and the keyed message it holds stay (#3014).
+            let key = composer.keptDraft.clientKey
+            center.drafts.update(id) { draft in
+                let kept = draft.followUp
+                draft.followUp = ChatDraftAside(text: composer.draft, quotes: composer.quotes,
+                                                attachments: kept.attachments, clientKey: key,
+                                                carried: key == nil ? kept.carried : nil)
+            }
         } else {
             center.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
         }
@@ -380,6 +389,8 @@ final class InboxTuneSession: Identifiable {
             runningTurnID: conversation.runningTurnID
         )
         context.provisional = conversation.provisional(of: composer)
+        // The record's window holds the newest messages; the older ones (and a fork above them) are read on the Mac.
+        if conversation.feed?.hasMore == true { context.earlierLine = TuneText.earlierOnMac }
         return context
     }
 
@@ -404,7 +415,9 @@ final class InboxTuneSession: Identifiable {
     /// Mac's `draftBeforeEdit`, kept in the store so every session of the chat shares one) and the message's words take
     /// the field. Never while a turn runs (the row hides Edit then).
     func beginEdit(_ message: ChatFeed.Message) {
-        guard !conversation.isTurnRunning else { return }
+        // Nor while a send of this field is on its way: its answer settles the field (`send`), and an edit started
+        // under it would be cut by that settle, as Cancel Edit would (`canCancelEdit`).
+        guard !conversation.isTurnRunning, !composer.isSending else { return }
         if composer.editing != message.id { takenEdit = nil }
         if composer.editing == nil {
             keepDraft()
@@ -524,6 +537,7 @@ final class InboxTuneSession: Identifiable {
             draft.quotes = quotes
             draft.editing = editing
             draft.clientKey = nil
+            draft.carried = nil
             if let notice { draft.notice = notice }
         }
     }

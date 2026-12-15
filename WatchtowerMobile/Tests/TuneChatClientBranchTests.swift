@@ -56,12 +56,13 @@ class WatchmanBranchHarness: XCTestCase {
         messages: [ChatFeed.Message] = messages(),
         running: Bool = false,
         runningMessageID: Int64? = nil,
-        notes: Set<Int64> = []
+        notes: Set<Int64> = [],
+        more: Bool = false
     ) -> TuneFeed {
         TuneFeed(
             feed: ChatFeed(conversation: .init(id: chat, title: "Goal"), messages: messages),
             running: running, stoppable: running, turnID: running ? "hub-K" : nil, startedBy: nil, proposals: [],
-            notice: nil, more: false, branches: branches, runningMessageID: runningMessageID, notes: notes
+            notice: nil, more: more, branches: branches, runningMessageID: runningMessageID, notes: notes
         )
     }
 
