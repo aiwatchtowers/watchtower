@@ -87,6 +87,20 @@ final class ActionStripTests: XCTestCase {
         await waits.load()
         XCTAssertThrowsError(try WatchmanJournalContent(model: waits, scrolls: false).inspect()
             .find(text: WatchmanJournalCopy.nothingWaiting))
+        // The newest night has nothing waiting, an older one does: no line.
+        let older = WatchmanItem(id: 31, workbenchID: 1, workbenchName: "acme-web", sessionID: 62, kind: "ask",
+                                 state: "parked", outcome: "parked", question: "Ship the billing migration?",
+                                 parkReason: "needs your call", createdAt: Self.date("2026-12-08T12:00:00Z"))
+        let mixed = WatchmanJournalViewModel(
+            read: {
+                .init(nights: [WatchmanNight(date: night, waiting: [], decided: [decided]),
+                               WatchmanNight(date: Self.date("2026-12-08T12:00:00Z"), waiting: [older], decided: [])],
+                      deciding: [])
+            },
+            now: { Self.date("2026-12-10T09:00:00Z") })
+        await mixed.load()
+        XCTAssertThrowsError(try WatchmanJournalContent(model: mixed, scrolls: false).inspect()
+            .find(text: WatchmanJournalCopy.nothingWaiting), "something waits on an older night")
     }
 
     func testReadFailureOffersRetryAndActionErrorShows() async throws {

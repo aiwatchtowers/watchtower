@@ -329,8 +329,8 @@ private struct WatchmanJournalSection<Content: View>: View {
 }
 
 /// Waiting for you: the merges that wait for the owner first (any night's),
-/// then the shown night's cards; "Nothing waits for you." when both
-/// are empty (a read said so: the journal phase only).
+/// then the shown night's cards; "Nothing waits for you." only when nothing
+/// waits on any night in scope (a read said so: the journal phase only).
 private struct WatchmanWaitingSection: View {
     let model: WatchmanJournalViewModel
     let cards: [WatchmanJournalViewModel.Card]
@@ -343,7 +343,8 @@ private struct WatchmanWaitingSection: View {
                 ForEach(merges) { WatchmanMergeCard(model: model, merge: $0, pullRequestURL: pullRequestURL) }
                 ForEach(cards) { WatchmanWaitingCard(card: $0, model: model) }
             }
-        } else {
+        } else if model.allWaiting.isEmpty {
+            // As before #3058: only when nothing waits on any night in scope.
             Text(WatchmanJournalCopy.nothingWaiting).font(.callout).foregroundStyle(.secondary)
         }
     }

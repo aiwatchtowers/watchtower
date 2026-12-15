@@ -142,6 +142,72 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         XCTAssertEqual(vm.merges.map(\.itemID), [50])
     }
 
+    /// The scope's workbench leaves the read (its only merge settled): the
+    /// scope ends, so the title and the filter agree on every workbench.
+    func testScopeEndsWhenItsWorkbenchLeavesTheRead() async {
+        let item = WatchmanItem(id: 7, workbenchID: 1, workbenchName: "acme-web", sessionID: 3, state: "parked",
+                                outcome: "parked", question: "Store the window per workbench?",
+                                createdAt: date("2026-11-17T02:14:00Z"))
+        let nights = [night(waiting: [item])]
+        let vm = model(Replies([.success(snapshot(nights: nights, merges: [merge(50, workbench: 2, name: "acme-api")])),
+                                .success(snapshot(nights: nights, merges: []))]))
+        await vm.load()
+        vm.pick(scope: 2)
+        XCTAssertEqual(vm.scopeTitle, "acme-api")
+        await vm.load()
+        XCTAssertNil(vm.scope)
+        XCTAssertEqual(vm.scopeTitle, WatchmanJournalCopy.scopeAll)
+        XCTAssertEqual(ids(vm.allWaiting), ["card-7"])
+    }
+
+    /// A failed press whose reread failed proves nothing: the line stays.
+    func testMergedFailureWithFailedRereadKeepsLine() async {
+        let vm = model(Replies([.success(snapshot(merges: [merge(50)])), .failure(ReadError.broken)])) { _, _ in
+            throw Self.changed
+        }
+        await vm.load()
+        await vm.merged(itemID: 50, anyway: false)
+        XCTAssertEqual(vm.actionError, Self.changed.sentence)
+    }
+
+    /// The press's reread is superseded by a newer one that fails: the line
+    /// stays (its stale "gone" answer is dropped); the next read that no
+    /// longer lists the merge clears it.
+    func testSupersededRereadKeepsLineUntilAReadDropsTheMerge() async {
+        final class Calls: @unchecked Sendable { var count = 0 }
+        let calls = Calls()
+        let (started, startedOut) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseIn) = AsyncStream.makeStream(of: Void.self)
+        let waits = snapshot(merges: [merge(50)])
+        let gone = snapshot(merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in throw Self.changed }
+        let vm = WatchmanJournalViewModel(read: {
+            calls.count += 1
+            switch calls.count {
+            case 1: return waits
+            case 2:
+                startedOut.yield()
+                for await _ in release { break }
+                return gone
+            case 3: throw ReadError.broken
+            default: return gone
+            }
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        await vm.load()
+        let press = Task { await vm.merged(itemID: 50, anyway: false) }
+        for await _ in started { break }
+        await vm.load()
+        releaseIn.yield()
+        await press.value
+        XCTAssertEqual(vm.actionError, Self.changed.sentence, "no read after the press applied")
+        XCTAssertEqual(ids(vm.allWaiting), ["merge-50"])
+
+        await vm.load()
+        XCTAssertNil(vm.actionError, "a later read without the merge clears the line")
+        XCTAssertEqual(vm.allWaiting.count, 0)
+    }
+
     /// Settled on the phone or by Go before the tap: Go refuses the late tap
     /// `changed`, the reread drops the card, and no error line shows.
     func testSettledElsewhereLeavesAndLateTapIsQuiet() async {
