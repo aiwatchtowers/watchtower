@@ -25,7 +25,8 @@ Drawn from the app's `analytics-statistics` design shot. Every existing block st
 - **Tiles.** Agents' cost, Watchtower's own AI, the average per bucket and the work share.
 - **Type toggles.** Each type in the chart legend (Work, Instructions, Tooling, Output, Watchtower's own AI) switches on and off; the chart, the tooltip, the tiles and the scale follow what is shown.
 - **Chart.** Stacked columns per bucket, in the same four groups plus Watchtower's own AI, with a hover tooltip.
-- **Table.** One row per bucket, newest first.
+- **Cost per session.** A line of spend divided by sessions per bucket, so a cheaper way of working shows even when the amount of work changes.
+- **Did the tuning help?** Each change to CLAUDE.md, rules or skills, and each accepted coach edit, is a numbered marker on both charts. A table gives the cost per session in the 7 days before and after it, with the effect in %. With fewer than 5 sessions on either side the row says "too early to tell". This replaces the plain per-bucket table, which only repeated the chart's tooltip.
 - **Storage.** The data is kept for good:
   - the daemon writes one row per finished day;
   - today is counted live;
