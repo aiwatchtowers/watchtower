@@ -46,103 +46,102 @@ td{text-align:right;padding:4px 6px;border-bottom:1px solid #313135}th:first-chi
 .tip .tr{display:flex;gap:6px;align-items:center}.tip .tr b{margin-left:auto;padding-left:12px;font-variant-numeric:tabular-nums}
 .hidden{display:none}
 a.back{color:var(--acc);text-decoration:none;font-size:12px}
+.add{outline:1px dashed #d28e05;outline-offset:3px;border-radius:8px}.block{padding:8px;margin:8px 0}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:2px 40px;margin-top:4px}.pr{display:flex;justify-content:space-between}.pr span:last-child{color:var(--dim);font-variant-numeric:tabular-nums}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
+em.cost{font-style:normal;color:#f0c36b}.n.cost{color:#f0c36b}
+.gr{display:grid;grid-template-columns:200px 1fr 60px 48px 40px;gap:8px;align-items:center;padding:2px 0;font-variant-numeric:tabular-nums}.gr .n{text-align:right}
+.gr .t{height:6px;background:#34343a;border-radius:3px;overflow:hidden}.gr .t i{display:block;height:100%;background:#2f6fd6}.gr.sub{color:var(--dim);font-size:12px}.gr.sub>span:first-child{padding-left:10px}
+.hint{padding:6px 0}.ind{padding-left:12px;margin-top:2px}
 </style></head><body><div class="wrap">
 
 <div class="note">Mockup for target #3124 · every number here is made up · dark theme like the app · width = the Analytics pane's 900 pt column.
-Screen 1 is the existing Analytics pane with the new block; screen 2 is the new History screen.</div>
+Screen 1 is today's Analytics pane, drawn from the app's design shot, with nothing removed: additions have a NEW badge and a dashed outline; $ figures in amber are new columns. Screen 2 is the new History screen.</div>
 
 <div class="screens seg" role="tablist"><button id="s1b" class="on" onclick="show(1)">1 · Analytics pane</button><button id="s2b" onclick="show(2)">2 · History screen</button></div>
 
 <!-- ================= SCREEN 1 ================= -->
 <section id="screen1">
-<div class="row"><span class="hl">Dec 8 – Dec 14</span><span class="cap">against Dec 1 – Dec 7</span><span class="sp"></span>
-<span class="seg"><button>All</button><button class="on">Claude Code</button><button>Codex</button></span>
-<span class="seg"><button>1 day</button><button class="on">7 days</button><button>30 days</button></span></div>
+<div class="cap" style="margin-bottom:10px">ⓘ Loading history — 2 files so far</div>
+<div class="row"><span class="hl">Oct 1 – Oct 8</span><span class="cap">against Sep 24 – Oct 1</span><span class="sp"></span>
+<span class="seg"><button>1 day</button><button class="on">7 days</button><button>30 days</button></span><span style="width:7px;height:7px;border-radius:50%;background:#30d158;display:inline-block"></span><button class="btn">☰ Tune</button></div>
 
-<div class="sh">▥ Statistics<span class="sp"></span><a class="btn" href="#" onclick="show(2);return false">History…</a></div>
-<div class="tiles">
-<div class="tile"><div class="k">Cost</div><div class="v">$412</div></div>
-<div class="tile"><div class="k">Sessions</div><div class="v">64</div></div>
-<div class="tile"><div class="k">Active</div><div class="v">31h 20m</div></div>
-<div class="tile"><div class="k">Cache hit</div><div class="v">93%</div></div>
-<div class="tile"><div class="k">Subagents</div><div class="v">3.1</div><div class="cap">avg · peak 9</div></div>
-</div>
+<div class="card" style="margin-top:14px"><div class="row" style="align-items:flex-start;gap:26px">
+<div><div class="k cap">Cost</div><div class="v" style="font-size:20px;font-weight:600">$412.00</div><div class="cap">12 calls with no price</div></div>
+<div><div class="cap">Sessions</div><div style="font-size:20px;font-weight:600">42</div></div>
+<div><div class="cap">Active</div><div style="font-size:20px;font-weight:600">37h 8m</div></div>
+<div><div class="cap">Cache hit</div><div style="font-size:20px;font-weight:600">97%</div></div>
+<div><div class="cap">Subagents</div><div><span style="font-size:20px;font-weight:600">2.2</span> <span class="cap">avg · peak 20</span></div></div>
+<span class="sp"></span><span class="add"><a class="btn" href="#" onclick="show(2);return false">History…</a><span class="new">NEW</span></span></div></div>
 
-<div class="card" style="margin-top:10px">
-<div class="bt">Where the tokens go <span class="new">NEW</span></div>
-<div class="lead">$412 in 7 days. Only <b>41%</b> paid for the work itself — the rest is instructions, tooling and output. Reading code with bash is the biggest single item.</div>
-<div class="stack" role="img" aria-label="Work 41%, Instructions 19%, Tooling 15%, Output 25%">
-<i style="width:41%;background:var(--c-work)"></i><i style="width:19%;background:var(--c-instr)"></i><i style="width:15%;background:var(--c-tool)"></i><i style="width:25%;background:var(--c-out)"></i></div>
-<div class="legend"><span><i class="sw" style="background:var(--c-work)"></i>Work $169 · 41%</span><span><i class="sw" style="background:var(--c-instr)"></i>Instructions $78 · 19%</span><span><i class="sw" style="background:var(--c-tool)"></i>Tooling $62 · 15%</span><span><i class="sw" style="background:var(--c-out)"></i>Output $103 · 25%</span></div>
+<div class="card"><div class="row"><span class="bt">The main thing</span><span class="sp"></span><span class="cap">30m</span></div>
+<div style="font-weight:600;margin:4px 0">Waiting for you took over 30% of active time in 1 session and 2 tasks, 30m 0s in all</div>
+<div class="row"><span class="cap">Answer asks sooner: turn on ask notifications on the Mac or the phone, or let agents use Quick asks.</span><span class="sp"></span><button class="btn">Open Waiting for You</button></div>
+<div style="margin-top:8px">› Where</div></div>
 
-<div class="rows">
-<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Code read with bash <small>cat · sed · grep</small></span><span class="t"><i style="width:100%;background:var(--c-work)"></i></span><span class="n">$82</span><span class="p">20%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Code read with Read</span><span class="t"><i style="width:39%;background:var(--c-work)"></i></span><span class="n">$32</span><span class="p">8%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Subagent results</span><span class="t"><i style="width:24%;background:var(--c-work)"></i></span><span class="n">$20</span><span class="p">5%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-instr)"></i><span class="lbl">CLAUDE.md and memory</span><span class="t"><i style="width:41%;background:var(--c-instr)"></i></span><span class="n">$34</span><span class="p">8%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-instr)"></i><span class="lbl">System notes mid-session</span><span class="t"><i style="width:40%;background:var(--c-instr)"></i></span><span class="n">$33</span><span class="p">8%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-tool)"></i><span class="lbl">Tool schemas loaded mid-session</span><span class="t"><i style="width:29%;background:var(--c-tool)"></i></span><span class="n">$24</span><span class="p">6%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-tool)"></i><span class="lbl">Tool schemas at start</span><span class="t"><i style="width:27%;background:var(--c-tool)"></i></span><span class="n">$22</span><span class="p">5%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Thinking</span><span class="t"><i style="width:44%;background:var(--c-out)"></i></span><span class="n">$36</span><span class="p">9%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Tool calls written</span><span class="t"><i style="width:21%;background:var(--c-out)"></i></span><span class="n">$17</span><span class="p">4%</span></div>
-</div>
-<details><summary>9 more categories · $112</summary><div class="rows">
-<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Code written <small>Edit · Write</small></span><span class="t"><i style="width:18%;background:var(--c-out)"></i></span><span class="n">$15</span><span class="p">4%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-out)"></i><span class="lbl">Subagent briefs</span><span class="t"><i style="width:12%;background:var(--c-out)"></i></span><span class="n">$10</span><span class="p">2%</span></div>
-<div class="r"><i class="sw" style="background:var(--c-work)"></i><span class="lbl">Not matched to a message</span><span class="t"><i style="width:16%;background:#6b6b72"></i></span><span class="n">$13</span><span class="p">3%</span></div>
-</div></details>
-<div class="cap" style="margin-top:8px">Cost of each part = its tokens × the price they were billed at (cache read first, then cache write, then fresh input). Estimated from the transcripts; the totals match the Cost tile.</div>
-</div>
+<div class="card"><div class="bt">Context</div>
+<div class="lead">Every session starts with 80.4k tokens; a third of that is tool schemas, another third your CLAUDE.md and rules.</div>
+<div class="cap">At session start · 80.4k</div>
+<div class="stack"><i style="width:36%;background:#338ced"></i><i style="width:32%;background:#c94fe0"></i><i style="width:13%;background:#5ac8fa"></i><i style="width:6%;background:#30d158"></i><i style="width:4%;background:#f09a3a"></i><i style="width:9%;background:#8e8e93"></i></div>
+<div class="g2">
+<div class="pr"><span><i class="dot" style="background:#338ced"></i>Tool schemas</span><span>28.6k · 36% <em class="cost">· $22</em></span></div>
+<div class="pr"><span><i class="dot" style="background:#c94fe0"></i>CLAUDE.md &amp; rules</span><span>25.6k · 32% <em class="cost">· $34</em></span></div>
+<div class="pr"><span><i class="dot" style="background:#5ac8fa"></i>Skill list</span><span>10.1k · 13% <em class="cost">· $9</em></span></div>
+<div class="pr"><span><i class="dot" style="background:#30d158"></i>System prompt</span><span>5.0k · 6% <em class="cost">· $4</em></span></div>
+<div class="pr"><span><i class="dot" style="background:#f09a3a"></i>Hooks</span><span>3.4k · 4% <em class="cost">· $3</em></span></div>
+<div class="pr"><span><i class="dot" style="background:#8e8e93"></i>4 more</span><span>7.7k · 9% <em class="cost">· $6</em></span></div></div>
+<div class="cap" style="margin-top:10px">Growth during sessions · 99.2M <em class="cost">· $268</em></div>
+<div class="gr"><span>Bash</span><span class="t"><i style="width:100%"></i></span><span class="n">45.6M</span><span class="n cost">$119</span><span class="n"><b>46%</b></span></div>
+<div class="gr sub"><span>↳ code read with cat · sed · grep <span class="new">NEW</span></span><span class="t"><i style="width:69%;background:#5a8fd6"></i></span><span class="n">31.4M</span><span class="n cost">$82</span><span class="n">32%</span></div>
+<div class="gr sub"><span>↳ tests, builds, git <span class="new">NEW</span></span><span class="t"><i style="width:31%;background:#5a8fd6"></i></span><span class="n">14.2M</span><span class="n cost">$37</span><span class="n">14%</span></div>
+<div class="gr"><span>System reminders &amp; other</span><span class="t"><i style="width:74%"></i></span><span class="n">33.7M</span><span class="n cost">$88</span><span class="n"><b>34%</b></span></div>
+<div class="gr"><span>Model output</span><span class="t"><i style="width:25%"></i></span><span class="n">11.2M</span><span class="n cost">$29</span><span class="n"><b>11%</b></span></div>
+<div class="gr"><span>Read</span><span class="t"><i style="width:16%"></i></span><span class="n">7.2M</span><span class="n cost">$19</span><span class="n"><b>7%</b></span></div>
+<div class="gr"><span>Agent</span><span class="t"><i style="width:1%"></i></span><span class="n">494.0k</span><span class="n cost">$1</span><span class="n"><b>&lt;1%</b></span></div>
+<div class="gr"><span>Grep</span><span class="t"><i style="width:1%"></i></span><span class="n">400.0k</span><span class="n cost">$1</span><span class="n"><b>&lt;1%</b></span></div>
+<div style="margin:8px 0">› 3 more sources · 594.8k</div>
 
-<div class="two">
-<div class="card"><div class="bt">Why the cache was written again</div>
-<div class="cap" style="margin-bottom:6px">Cache writes cost 12.5× a cache read. $96 of writes this week.</div>
-<table><tr><th>Reason</th><th>Cost</th><th>Writes</th></tr>
-<tr><td>New content (normal)</td><td>$41</td><td>9,820</td></tr>
-<tr><td>After a compaction</td><td>$22</td><td>48</td></tr>
-<tr><td>Pause over 5 min</td><td>$18</td><td>311</td></tr>
-<tr><td>Subagent start</td><td>$8</td><td>204</td></tr>
-<tr><td>Pause over 1 h</td><td>$7</td><td>39</td></tr></table></div>
-<div class="card"><div class="bt">Subagents by role</div>
-<div class="cap" style="margin-bottom:6px">$238 of $412 went on subagents.</div>
+<div class="add block"><div class="cap">Cost by kind · $412 <span class="new">NEW</span></div>
+<div class="stack" role="img" aria-label="Work 41%, Instructions 19%, Tooling 15%, Output 25%"><i style="width:41%;background:var(--c-work)"></i><i style="width:19%;background:var(--c-instr)"></i><i style="width:15%;background:var(--c-tool)"></i><i style="width:25%;background:var(--c-out)"></i></div>
+<div class="legend"><span><i class="sw" style="background:var(--c-work)"></i>Work — code, results, your turns · $169 · 41%</span><span><i class="sw" style="background:var(--c-instr)"></i>Instructions · $78 · 19%</span><span><i class="sw" style="background:var(--c-tool)"></i>Tooling · $62 · 15%</span><span><i class="sw" style="background:var(--c-out)"></i>Output · $103 · 25%</span></div>
+<div class="cap" style="margin-top:6px">Each token is billed at the rate it was charged: cache read first, then cache write, then fresh input. Adds up to the Cost tile.</div>
+<details style="margin-top:6px"><summary>Cache written again · $96</summary>
+<table style="margin-top:6px"><tr><th>Reason</th><th>Cost</th><th>Writes</th></tr>
+<tr><td>New content (normal)</td><td>$41</td><td>9,820</td></tr><tr><td>After a compaction</td><td>$22</td><td>48</td></tr><tr><td>Pause over 5 min</td><td>$18</td><td>311</td></tr><tr><td>Subagent start</td><td>$8</td><td>204</td></tr><tr><td>Pause over 1 h</td><td>$7</td><td>39</td></tr></table></details></div>
+
+<div style="margin:8px 0">› Top sources</div><div style="margin:8px 0">› Read again and again</div>
+<div>Compactions: 3 in 2 sessions · median 150.0k → 20.0k tokens</div>
+<div class="cap">CLAUDE.md: 160 lines, 6 KB · rules 2 KB</div></div>
+
+<div class="card add"><div class="bt">Subagents <span class="new">NEW</span></div>
+<div class="lead">$238 of $412 went on subagents; implementers cost the most per agent.</div>
 <table><tr><th>Role</th><th>Agents</th><th>Cost</th><th>Each</th></tr>
-<tr><td>Implementer</td><td>21</td><td>$128</td><td>$6.10</td></tr>
-<tr><td>Fix round</td><td>44</td><td>$51</td><td>$1.16</td></tr>
-<tr><td>Reviewer</td><td>38</td><td>$40</td><td>$1.05</td></tr>
-<tr><td>Codex wrapper</td><td>70</td><td>$8</td><td>$0.11</td></tr>
-<tr><td>Explore · research</td><td>12</td><td>$7</td><td>$0.58</td></tr>
-<tr><td>Other</td><td>9</td><td>$4</td><td>$0.44</td></tr></table></div>
-</div>
+<tr><td>Implementer</td><td>21</td><td>$128</td><td>$6.10</td></tr><tr><td>Fix round</td><td>44</td><td>$51</td><td>$1.16</td></tr><tr><td>Reviewer</td><td>38</td><td>$40</td><td>$1.05</td></tr><tr><td>Codex wrapper</td><td>70</td><td>$8</td><td>$0.11</td></tr><tr><td>Explore · research</td><td>12</td><td>$7</td><td>$0.58</td></tr><tr><td>Other</td><td>9</td><td>$4</td><td>$0.44</td></tr></table></div>
 
-<div class="card wt"><div class="bt">What Watchtower itself costs</div>
+<div class="card"><div class="bt">Skills</div><div class="lead">The skill list costs 10.1k tokens in every session; 14 of 38 skills were not called in this period.</div><div>› Used (1)</div><div style="margin-top:6px">› Never used (2)</div></div>
+
+<div class="card"><div class="bt">Trouble</div><div class="lead">63 failed calls and 12 permission denials; most often go test.</div><div>› Details</div></div>
+
+<div class="card add"><div class="bt">What Watchtower itself costs <span class="new">NEW</span></div>
 <div class="row" style="align-items:flex-start;gap:24px;margin-top:4px">
-<div><div class="big">$37 · 8%</div><div class="cap">of all AI spend this week ($449)</div></div>
+<div><div style="font-size:20px;font-weight:600">$37 · 8%</div><div class="cap">of all AI spend this week ($449)</div></div>
 <table style="flex:1"><tr><th>Part</th><th>Cost</th><th>Share</th></tr>
 <tr><td>Workbench tool results and schemas in agent sessions</td><td>$14</td><td>3%</td></tr>
 <tr><td>Session brief, hooks and Watchtower skills in agent sessions</td><td>$9</td><td>2%</td></tr>
 <tr><td>Watchtower's own AI calls <span class="cap">(digests, inbox, coach…)</span></td><td>$14</td><td>3%</td></tr></table></div>
-<div class="cap" style="margin-top:6px">The first two rows are inside the $412 above; the last one is from the AI usage ledger and is added on top.</div>
-</div>
+<div class="cap" style="margin-top:6px">The first two rows are inside the Cost tile; the last one comes from the AI usage ledger and is added on top.</div></div>
 
-<div class="card"><div class="bt">What would save the most</div>
-<div class="fix"><div class="h"><b>Read files with Read and a range, not cat/sed in bash</b><span class="save">≈ $35 / week</span></div>
-<div>Bash output stays in context whole and is read again on every later call. 1,240 bash reads of source files this week, 46 KB on average.</div>
-<div class="ev">Basis: the bash reads' cost × the share a ranged Read saved in sessions that used one · <a href="#">see sessions</a></div></div>
-<div class="fix"><div class="h"><b>Trim CLAUDE.md and the memory index</b><span class="save">≈ $17 / week</span></div>
-<div>Instruction files are 21K tokens and ride in every call of every session and subagent; half of it is feature lists rarely used.</div>
-<div class="ev">Basis: half the instruction files' cost · <a href="#">files on disk</a></div></div>
-<div class="fix"><div class="h"><b>Load tool schemas at the start instead of mid-session</b><span class="save">≈ $12 / week</span></div>
-<div>Tool lookups mid-session rewrite the cache after them: 610 loads this week.</div>
-<div class="ev">Basis: the cache writes that followed a schema load</div></div>
-<div class="fix"><div class="h"><b>Keep pauses under 5 minutes in long sessions, or use the 1-hour cache</b><span class="save">≈ $11 / week</span></div>
-<div>311 times the cache expired during a pause and the whole prefix was written again.</div>
-<div class="ev">Basis: the "Pause over 5 min" writes, less what a 1-hour write would cost</div></div>
-<div class="fix"><div class="h"><b>Give implementer subagents a narrower brief</b><span class="save">≈ $9 / week</span></div>
-<div>An implementer costs $6.10 on average; the most expensive third read 3× more code than the others.</div>
-<div class="ev">Basis: the gap between the top third and the median · <a href="#">see agents</a></div></div>
-</div>
+<div class="card"><div class="bt">What else would save</div>
+<div class="hint"><div class="row"><span>› make test ran 3 times in target #1, 6m 0s in all; the runs after the first took 4m 0s</span><span class="sp"></span><span class="cap">4m</span></div><div class="cap ind">Run only the tests of the package you changed; run the full suite once before the PR.</div></div>
+<div class="hint"><div class="row"><span>› Session 11111111 cost $15.00 with a 5% cache read share; its context was expensive</span><span class="sp"></span><span class="cap">$15.00</span></div><div class="row ind"><span class="cap">Start a new session per task, or /clear between tasks; long sessions re-read their whole context.</span><span class="sp"></span><button class="btn">Open Session</button></div></div>
+<div class="hint"><div class="row"><span>› Permission prompts held cheap commands</span><span class="sp"></span><span class="cap">1h</span></div><div class="row ind"><span class="cap">Allow them</span><span class="sp"></span><button class="btn">Copy Allow Rules</button></div></div>
+<div class="hint add"><div class="row"><span>› Code read with cat/sed in bash cost $82; every later call pays for it again <span class="new">NEW</span></span><span class="sp"></span><span class="cap">≈ $35/wk</span></div><div class="cap ind">Read files with Read and a line range; bash output stays in context whole.</div></div>
+<div class="hint add"><div class="row"><span>› Tool schemas loaded mid-session rewrote the cache 610 times <span class="new">NEW</span></span><span class="sp"></span><span class="cap">≈ $12/wk</span></div><div class="cap ind">Load the tools a session needs at its start.</div></div>
+<div class="hint add"><div class="row"><span>› The cache expired during 311 pauses over 5 minutes <span class="new">NEW</span></span><span class="sp"></span><span class="cap">≈ $11/wk</span></div><div class="cap ind">Keep long sessions moving, or use the 1-hour cache.</div></div>
+<div class="hint add"><div class="row"><span>› Implementer subagents cost $6.10 each; the top third read 3× more code <span class="new">NEW</span></span><span class="sp"></span><span class="cap">≈ $9/wk</span></div><div class="cap ind">Give implementers a narrower brief: name the files to touch.</div></div>
+<div class="cap" style="margin-top:6px">New hints rank with the old ones by their estimate; the top one becomes “The main thing” as today.</div></div>
 
-<div class="cap">… the existing blocks follow unchanged: the main thing, Context, Skills, Trouble, What else would save, Time.</div>
+<div class="bt" style="margin-top:6px">› Time</div>
 </section>
 
 <!-- ================= SCREEN 2 ================= -->
