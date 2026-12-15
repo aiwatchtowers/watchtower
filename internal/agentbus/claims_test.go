@@ -28,9 +28,12 @@ func newWorld(t *testing.T) world {
 	return world{d: d, wb: wb}
 }
 
+// session seeds a codex row last launched (last_active_at) two days before
+// t0, so no sweep reads it as just launched unless a test touches it.
 func (w world) session(t *testing.T, title string) int64 {
 	t.Helper()
-	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'codex', ?, '/tmp/x')`, w.wb, title)
+	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, last_active_at) VALUES (?, 'codex', ?, '/tmp/x', ?)`,
+		w.wb, title, t0.Add(-48*time.Hour).Format(claimTimeLayout))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -183,7 +186,8 @@ func TestClaim_StaleIgnoresResumeBump(t *testing.T) {
 	ctx := context.Background()
 	now := t0.Add(48 * time.Hour)
 	w.setState(t, s, now.Add(-25*time.Hour))
-	_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, now.Format(claimTimeLayout), s)
+	// Resumed an hour ago, past the launch grace: no activity of its own.
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, now.Add(-time.Hour).Format(claimTimeLayout), s)
 	require.NoError(t, err)
 	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", now.Add(-time.Minute)))
 
@@ -195,6 +199,49 @@ func TestClaim_StaleIgnoresResumeBump(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, released)
 	assert.Empty(t, w.keys(t))
+}
+
+// A holder launched after the live read (its row touched between the read
+// and the delete, the run not yet in live) keeps its claim: a Codex row
+// writes nothing else before its first SessionStart.
+func TestClaim_StaleSweepSparesAHolderLaunchedAfterTheLiveRead(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s, t0)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", t0))
+	afterSweepRead = func() {
+		_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, now.Add(time.Second).Format(claimTimeLayout), s)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { afterSweepRead = nil })
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+	assert.Equal(t, map[int64][]string{s: {"x"}}, w.keys(t))
+}
+
+// A launch touched just before the sweep's clock (its run may reach the
+// host only after live is read) keeps the claim for launchGrace; a later
+// sweep that still finds no run releases it.
+func TestClaim_StaleSweepSparesALaunchWithinTheGrace(t *testing.T) {
+	w := newWorld(t)
+	s := w.session(t, "s")
+	ctx := context.Background()
+	now := t0.Add(48 * time.Hour)
+	w.setState(t, s, t0)
+	require.NoError(t, Take(ctx, w.d, w.wb, s, "x", "", t0))
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`, now.Add(-time.Second).Format(claimTimeLayout), s)
+	require.NoError(t, err)
+
+	released, err := SweepStaleClaims(ctx, w.d, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, released, "launched within the grace")
+
+	released, err = SweepStaleClaims(ctx, w.d, nil, now.Add(launchGrace))
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, released, "no run a grace later")
 }
 
 func TestClaim_LongClaimOfActiveSessionStays(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"encoding/json"
+	"watchtower/internal/agentbus"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
@@ -1080,7 +1081,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// folder-membership lock (lockFolders), so a workbench mid-merge waits.
 	folderLock := workbenchfolders.LockPath(cfg.WorkspaceDir())
 	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf,
-		Maintain:   agentBusUpkeep(),
+		Maintain:   agentBusUpkeep(database, orchestratorLive(messagePort), logger.Printf),
 		FolderLock: func() (func(), bool, error) { return fsutil.TryLockFile(folderLock) }})
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
@@ -2615,17 +2616,31 @@ func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 }
 
 // agentBusUpkeep is the agent bus's upkeep on the deliverer's tick (spec
-// 2026-12-13 §4.3, §6): a per-minute step and an hourly one.
-func agentBusUpkeep() func(ctx context.Context, now time.Time) {
+// 2026-12-13 §4.3, §6): once a minute the stale-claim sweep, read against
+// live (the host's runs, the source the Watchman brief reads), and once an
+// hour the channel retention. A failed step logs one line and is retried at
+// its next turn (a minute or an hour later, not on every deliverer tick, so
+// a lasting fault logs once per turn); it never stops the deliverer. When
+// the live runs cannot be read the sweep is skipped: an unknown run must
+// not lose its claims. The sweep's clock is the tick's now, taken before
+// live is read, so a holder a launch touched since (its run missing from
+// the read) is spared (agentbus.SweepStaleClaims, launchGrace).
+func agentBusUpkeep(d *db.DB, live orchestrator.Live, logf func(string, ...any)) func(ctx context.Context, now time.Time) {
 	var minute, hour time.Time
-	return func(_ context.Context, now time.Time) {
+	return func(ctx context.Context, now time.Time) {
 		if now.Sub(minute) >= time.Minute {
 			minute = now
-			// TODO(#2965 T4): agentbus.SweepStaleClaims here once that lane merges.
+			if runs, err := live(ctx); err != nil {
+				logf("agent bus: stale claim sweep skipped, the live sessions cannot be read: %v", err)
+			} else if _, err := agentbus.SweepStaleClaims(ctx, d, runs, now); err != nil {
+				logf("agent bus: stale claim sweep: %v", err)
+			}
 		}
 		if now.Sub(hour) >= time.Hour {
 			hour = now
-			// TODO(#2965 T3): agentbus.PruneChannels here once that lane merges.
+			if _, err := agentbus.PruneChannels(ctx, d, now); err != nil {
+				logf("agent bus: channel retention: %v", err)
+			}
 		}
 	}
 }

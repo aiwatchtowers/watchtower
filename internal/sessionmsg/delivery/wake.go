@@ -227,7 +227,8 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		case errors.Is(err, sessionstart.ErrNoRowGuard):
 			d.oldHost(id, err)
 			return errWakeOldHost
-		case err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped):
+		case err == nil || errors.Is(err, sessionstart.ErrReopenBusy) || errors.Is(err, sessionstart.ErrWakeSkipped),
+			errors.Is(err, sessionstart.ErrWakeReplaced): // a row marked deleting since: no wake row, no charge
 			return errWakeDeferred // a later tick reads the rule again
 		}
 		// Failed before the row was opened (the host, the agent's policy):
@@ -250,6 +251,15 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 			}
 			return errWakeDeferred
 		}
+	}
+	if errors.Is(err, sessionstart.ErrWakeReplaced) {
+		// Start fresh replaced the conversation the admission judged, or the
+		// row was marked deleting or deleted since: no launch, no charge;
+		// the message stays queued and a later tick reads the rule again.
+		if derr := agentbus.DropWake(context.WithoutCancel(ctx), d.DB, wake); derr != nil {
+			d.logf("%v", derr)
+		}
+		return errWakeDeferred
 	}
 	if errors.Is(err, sessionstart.ErrWakeRaced) {
 		// Another launch won the row: no wake, no charge, no woke line.

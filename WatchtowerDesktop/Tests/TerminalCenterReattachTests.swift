@@ -972,18 +972,25 @@ final class TerminalCenterReattachTests: XCTestCase {
 
     /// Start fresh's hooks (#2965): the winner's hook wrote the replaced id
     /// back, the retry's reclaim puts Start fresh's id on the row, and the
-    /// undo then returns the replaced conversation.
+    /// undo then returns the replaced conversation, its run mark included.
     func testStartFreshReclaimTakesTheRowBackFromTheWinner() async throws {
         let row = try await sessionRow()
         let old = try XCTUnwrap(row.claudeSessionID)
+        let turns = #"{"since":"2026-12-01T10:00:00Z"}"#
         try await pool.write { db in
-            try db.execute(sql: "UPDATE terminal_sessions SET agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?",
-                           arguments: [row.id])
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET agent_transcript_path = '/tmp/acme/old.jsonl', agent_turns = ? WHERE id = ?
+                """, arguments: [turns, row.id])
         }
         let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
-        let hooks = WorkbenchesViewModel.freshStartHooks(pool, replaced: replaced, fresh: "fresh-id")
-        try await pool.write { db in
+        let launchGen = try await pool.write { db in
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            return try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
+        }
+        let hooks = WorkbenchesViewModel.freshStartHooks(
+            pool, replaced: replaced, replacedTurns: turns, fresh: "fresh-id", launchGen: launchGen
+        )
+        try await pool.write { db in
             // The winning wake's resume hook stores the replaced id again.
             try db.execute(sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?
@@ -1001,6 +1008,208 @@ final class TerminalCenterReattachTests: XCTestCase {
         stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
         XCTAssertEqual(stored.claudeSessionID, old)
         XCTAssertEqual(stored.transcriptPath, "/tmp/acme/old.jsonl")
+        let restoredTurns = try await pool.read { db in try TerminalSessionQueries.agentTurns(db, id: row.id) }
+        XCTAssertEqual(restoredTurns, turns, "the undo keeps the run mark")
+    }
+
+    /// codex r2-1 (#2965): the reclaim is the retry's own relaunch: it bumps
+    /// the launch generation and hands it to the pending undo. The retry
+    /// then fails before a child starts, and the undo still restores.
+    func testAnUndoAfterTheRetrysReclaimRestores() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        let before = try await launchGen(of: row.id)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?", arguments: [old, row.id])
+        }
+
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed)
+        let after = try await launchGen(of: row.id)
+        XCTAssertEqual(after, before + 1, "the reclaim is a launch")
+        await hooks.undo() // the retry failed before a child started
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old)
+    }
+
+    /// A launch by anyone else after the retry's reclaim still refuses the
+    /// undo: only the reclaim's own generation is handed over.
+    func testALaunchAfterTheReclaimRefusesTheUndo() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?", arguments: [old, row.id])
+        }
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed)
+        try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen, say
+
+        await hooks.undo()
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, "fresh-id", "the other launch decides the id")
+    }
+
+    /// Round 4 (#2965): a launch by anyone else between Start fresh and the
+    /// retry's reclaim — the Desktop's reopen, or Go's (the same bump) —
+    /// owns the row: the reclaim is refused, the undo restores nothing and
+    /// the row keeps what the newer launch launched.
+    func testADesktopReopenBeforeTheReclaimRefusesItAndTheUndo() async throws {
+        try await assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: true)
+    }
+
+    func testAGoReopenBeforeTheReclaimRefusesItAndTheUndo() async throws {
+        try await assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: false)
+    }
+
+    private func assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: Bool) async throws {
+        let row = try await endedRow()
+        let fresh = UUID().uuidString.lowercased()
+        let hooks = try await startFreshHooks(row, fresh: fresh)
+        if desktop {
+            await vm.open(row)
+        } else {
+            try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
+        }
+        let before = try await launchGen(of: row.id)
+
+        let reclaimed = await hooks.reclaim()
+        await hooks.undo()
+
+        XCTAssertFalse(reclaimed, "desktop: \(desktop)")
+        let after = try await launchGen(of: row.id)
+        XCTAssertEqual(after, before, "a refused reclaim bumps nothing (desktop: \(desktop))")
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, fresh, "the newer launch keeps the row (desktop: \(desktop))")
+    }
+
+    /// Round 5 (#2965): an open of a row whose pane this Desktop holds live
+    /// — Start fresh's retry waiting on the winner's stop — only focuses it:
+    /// `last_active_at` moves, the generation does not, so the retry still
+    /// owns the row, its reclaim succeeds (the retry launches) with the
+    /// generation it hands the undo, and the undo still restores.
+    func testAFocusOnlyOpenKeepsTheRetrysGeneration() async throws {
+        let row = try await sessionRow()
+        center.start(row, fresh: false) // the pane, live while the retry waits
+        XCTAssertEqual(center.states[row.id], .running)
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        let started = try await launchGen(of: row.id)
+        try await pool.write { db in
+            // The winner's hook stores the replaced id; the clock is set back to see the focus's touch.
+            try db.execute(sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?
+                """, arguments: [old, row.id])
+        }
+
+        await vm.open(row, placement: .inPlace)
+        _ = try await vm.resume(row, placement: .inPlace)
+
+        XCTAssertEqual(factoryCalls, 1, "focused, not launched")
+        let focused = try await launchGen(of: row.id)
+        XCTAssertEqual(focused, started, "a focus is not a launch")
+        let active = try await pool.read { db in
+            try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [row.id])
+        }
+        XCTAssertNotEqual(active, "2000-01-01T00:00:00Z", "the focus still marks the row active")
+        let owns = await hooks.stillOwns()
+        XCTAssertTrue(owns)
+        let reclaimed = await hooks.reclaim()
+        XCTAssertTrue(reclaimed, "the retry still takes the row back and launches")
+        let reclaimedGen = try await launchGen(of: row.id)
+        XCTAssertEqual(reclaimedGen, started + 1, "the reclaim's own generation")
+
+        await hooks.undo()
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old, "the undo still holds its token")
+    }
+
+    /// Round 5 (#2965): `stillOwns` holds only until anyone else launches
+    /// the row (Go's reopen here): from then on the run the host refused
+    /// Start fresh for may be that newer launch's.
+    func testStillOwnsEndsWithANewerLaunch() async throws {
+        let row = try await endedRow()
+        let hooks = try await startFreshHooks(row, fresh: "fresh-id")
+        var owns = await hooks.stillOwns()
+        XCTAssertTrue(owns)
+        try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
+        owns = await hooks.stillOwns()
+        XCTAssertFalse(owns)
+    }
+
+    /// Round 5 (#2965): Start fresh's retry stops only the run the host's
+    /// refusal named; the row's other live run is left running and tracked.
+    func testAStopOfOneNamedRunLeavesTheOthers() async throws {
+        let row = try await endedRow()
+        alive = [7710, 7711]
+        diesOnHangup = [7710, 7711]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "run-named", pid: 7710, startedAtMs: 1, exited: false, code: nil),
+            SessionHostSessionInfo(row: row.id, run: "run-newer", pid: 7711, startedAtMs: 2, exited: false, code: nil)
+        ]
+
+        let failure = await center.stopLiveHostRuns(of: row.id, only: "run-named")
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(signals.map(\.0), [7710])
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "run-named")])
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["run-newer"], "still live, still tracked")
+    }
+
+    private func launchGen(of id: Int64) async throws -> Int64 {
+        try await pool.read { db in
+            try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]))
+        }
+    }
+
+    /// Start fresh on `row` as its write does it (#2965): Start fresh's id
+    /// and touch, and the hooks built from the replaced row.
+    private func startFreshHooks(_ row: TerminalSession, fresh: String) async throws -> TerminalCenter.FreshStartHooks {
+        let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        let launchGen = try await pool.write { db in
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: fresh)
+            return try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
+        }
+        return WorkbenchesViewModel.freshStartHooks(
+            pool, replaced: replaced, replacedTurns: nil, fresh: fresh, launchGen: launchGen
+        )
+    }
+
+    /// A pane closed with Start fresh's undo pending and reopened before the
+    /// undo ran: the late undo leaves the row on the id the reopen launched.
+    func testALateStartFreshUndoAfterAReopenLeavesTheRow() async throws {
+        let row = try await endedRow()
+        let fresh = UUID().uuidString.lowercased()
+        let hooks = try await startFreshHooks(row, fresh: fresh)
+
+        await vm.open(row)
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 2, "the reopen launched")
+        await hooks.undo()
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, fresh, "the reopen's launch decides the id")
+    }
+
+    /// With no reopen the undo restores the replaced conversation once; a
+    /// second call finds nothing to undo.
+    func testAStartFreshUndoWithNoReopenRestoresOnce() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: UUID().uuidString.lowercased())
+
+        await hooks.undo()
+        var stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
+        }
+        await hooks.undo()
+        stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, "hook-id", "undone once")
     }
 
     /// A relaunch focuses only the latest switch, asked after the host's

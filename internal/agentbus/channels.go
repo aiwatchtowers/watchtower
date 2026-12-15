@@ -19,7 +19,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/sessionhost"
-	"watchtower/internal/sessionmsg"
+	"watchtower/internal/sessionmsg/msgtext"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -125,7 +125,7 @@ func ParseChannel(ctx context.Context, q db.Querier, workbenchID int64, name str
 // write lock, so timestamp order follows id order (the cursorless floor of a
 // new session relies on it).
 func Post(ctx context.Context, d *db.DB, workbenchID, fromSession int64, ch Channel, text string) (int64, error) {
-	body, err := sessionmsg.Clean(text)
+	body, err := msgtext.Clean(text)
 	if err != nil {
 		return 0, err //nolint:wrapcheck // a refusal the caller shows as is
 	}

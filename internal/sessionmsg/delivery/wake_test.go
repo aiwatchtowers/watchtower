@@ -641,6 +641,34 @@ func TestWake_RacedWakeIsNotCharged(t *testing.T) {
 	assert.Equal(t, text, got[0].Text)
 }
 
+// #2965: a wake whose conversation Start fresh replaced after the admission
+// judged it launches nothing and is no wake: its row is dropped (no charge,
+// no cool-down), the sender is told nothing, and the message stays queued
+// for a later tick to decide.
+func TestWake_ReplacedConversationIsNotChargedAndStaysQueued(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(w *world, to int64)
+	}{
+		{"replaced after Admit", func(w *world, to int64) { w.port.replaced = to }},
+		// The row was marked deleting before Admit: no wake row is opened.
+		{"refused before Admit", func(w *world, _ int64) { w.port.preErr = sessionstart.ErrWakeReplaced }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+			tc.set(w, to)
+			id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+			w.del.Tick(t.Context())
+			assert.Empty(t, w.port.resumes(), "no resume")
+			assert.Empty(t, w.wakeStates(t, to), "no wake row: no hourly charge, no cool-down")
+			assert.Equal(t, "queued", w.row(t, id).state)
+			assert.Empty(t, w.toSession(t, from), "no line to the sender")
+		})
+	}
+}
+
 // Round 3, item 3: a session the guarded wake finds running (a live run
 // listed under its reopen lock, or a launch that lost the row) counts live
 // for the rest of the tick: no other session of its armed subtree is woken.

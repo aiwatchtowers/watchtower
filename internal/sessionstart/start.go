@@ -1479,7 +1479,21 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		// wake waits for a host that refuses it. Before Admit: no row.
 		return handlers.StartResult{}, &NoRowGuardError{HostPid: c.Pid()}
 	}
+	// judged is the conversation a wake's Admit judges (read just before
+	// it, under the reopen lock): the launch below must resume that one. A
+	// row marked deleting (or gone) since is not woken: nothing is charged
+	// and the message stays queued until the cascade removes it.
+	judged, bindWake := "", false
 	if d.wake != nil && d.wake.Admit != nil {
+		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(claude_session_id, '') FROM terminal_sessions
+			WHERE id = ? AND `+db.NotDeletingSQL, r.id).Scan(&judged)
+		if errors.Is(err, sql.ErrNoRows) {
+			return handlers.StartResult{}, ErrWakeReplaced
+		}
+		if err != nil {
+			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
+		}
+		bindWake = true
 		ok, err := d.wake.Admit(ctx)
 		if err != nil {
 			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
@@ -1491,8 +1505,36 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}
 	}
-	if _, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-		WHERE id = ?`, r.id); err != nil {
+	// The launch's touch bumps launch_gen and reads the conversation id in
+	// one statement (#2965). Writers of the id meanwhile: the Desktop's
+	// Start fresh (a new id, its own launch_gen bump), its undo (writes
+	// only while launch_gen is still Start fresh's, so after this bump it
+	// is refused; an undo that committed first is read here), the agent's
+	// SessionStart hooks, and another reopen (serialised by the reopen
+	// lock). Whatever committed before this statement is the id launched.
+	// A wake is bound to the conversation its Admit judged: its touch
+	// matches only while the row still holds that id and is not marked
+	// deleting. No row matched means Start fresh (or its undo) replaced
+	// the id, or a delete marked the row, after the judgement: the wake
+	// stops before the launch with no launch_gen bump and no
+	// last_active_at touch (ErrWakeReplaced), so a pending Start fresh undo
+	// still holds its generation, and the deliverer drops its row
+	// uncharged and keeps the message queued.
+	var stored string
+	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+		launch_gen = launch_gen + 1
+		WHERE id = ?`, []any{r.id}
+	if bindWake {
+		touch += ` AND COALESCE(claude_session_id, '') = ? AND ` + db.NotDeletingSQL
+		args = append(args, judged)
+	}
+	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(claude_session_id, '')`, args...).Scan(&stored)
+	switch {
+	case err == nil:
+		r.agentSessionID = stored
+	case bindWake && errors.Is(err, sql.ErrNoRows):
+		return handlers.StartResult{}, ErrWakeReplaced
+	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
 		return handlers.StartResult{}, fmt.Errorf("opening session %d: %w", r.id, err)
 	}
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on

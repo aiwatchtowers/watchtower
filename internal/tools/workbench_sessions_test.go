@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchfiles"
@@ -589,4 +591,138 @@ func TestListSessions_SmallLimitKeepsTheLiveRow(t *testing.T) {
 	stoppedAt(t, fx.d, fx.a, recentTS(t, time.Minute))
 	w.runs[live] = true
 	assert.Equal(t, []int64{live}, dirIDs(listDir(t, reg, fx.a, `{"include_stopped":true,"limit":1}`)))
+}
+
+// ranAt makes session id a stopped row that has run (its last SessionStart
+// left the run mark) in an existing folder.
+func ranAt(t *testing.T, d *db.DB, id int64, folder string) {
+	t.Helper()
+	_, err := d.Exec(`UPDATE terminal_sessions SET folder_path = ?, agent_turns = json_object('since', agent_state_at) WHERE id = ?`,
+		folder, id)
+	require.NoError(t, err)
+}
+
+func wakeableByID(rows []dirRow) map[int64]bool {
+	out := map[int64]bool{}
+	for _, r := range rows {
+		out[r.SessionID] = r.Wakeable
+	}
+	return out
+}
+
+// wakeable is agentbus.Wakeable read for a message from the caller: a
+// stopped session that ran is wakeable, a never-run one and a live one are
+// not, a finished child only for its parent, a missing folder never.
+func TestListSessions_WakeableFollowsTheWakeRule(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	dir := t.TempDir()
+	parent := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Minute))
+	ran := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, ran, dir)
+	never := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	live := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, live, dir)
+	gone := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, gone, filepath.Join(dir, "removed"))
+	child := childOf(t, fx.d, fx.a, parent)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_state_at = ?, finished_at = ? WHERE id = ?`,
+		recentTS(t, time.Hour), recentTS(t, time.Hour), child)
+	require.NoError(t, err)
+	ranAt(t, fx.d, child, dir)
+
+	w := newStartWorld()
+	w.runs[live] = true
+	want := map[int64]bool{parent: false, ran: true, never: false, live: false, gone: false, child: true}
+	got := wakeableByID(listDir(t, startRegistry(t, fx.d, parent, w.deps()), fx.a, `{"include_stopped":true}`))
+	assert.Equal(t, want, got, "read for the child's parent")
+
+	want[child] = false
+	got = wakeableByID(listDir(t, startRegistry(t, fx.d, ran, w.deps()), fx.a, `{"include_stopped":true}`))
+	assert.Equal(t, want, got, "read for another session")
+	got = wakeableByID(listDir(t, startRegistry(t, fx.d, 0, w.deps()), fx.a, `{"include_stopped":true}`))
+	assert.Equal(t, want, got, "read outside a session")
+}
+
+// A failed wake read is false and never fails list_sessions.
+func TestListSessions_WakeableReadErrorIsFalse(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, id, t.TempDir())
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	require.True(t, wakeableByID(listDir(t, reg, fx.a, `{"include_stopped":true}`))[id])
+
+	_, err := fx.d.Exec(`DROP TABLE session_wakes`)
+	require.NoError(t, err)
+	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
+	require.Len(t, rows, 1)
+	assert.False(t, rows[0].Wakeable)
+}
+
+// startingRowWakeable makes id a row that reads "starting" (no agent state,
+// created a second ago, no live run) and returns list_sessions' wakeable
+// and agentbus.Wakeable's answer for it, both with no sender and no runs.
+func startingRowWakeable(t *testing.T, fx workbenchFixture, id int64) (listed, delivery bool) {
+	t.Helper()
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, created_at = ? WHERE id = ?`,
+		recentTS(t, time.Second), id)
+	require.NoError(t, err)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
+	require.Len(t, rows, 1)
+	require.Equal(t, "starting", rows[0].State)
+	dec, err := agentbus.Wakeable(context.Background(), fx.d, id, 0, map[int64]bool{}, time.Now())
+	require.NoError(t, err)
+	return rows[0].Wakeable, dec.OK
+}
+
+// A pending first launch (no run mark, no transcript path yet) is not
+// wakeable in the directory, and delivery would not wake it either.
+func TestListSessions_PendingFirstLaunchIsNotWakeableAsInDelivery(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET folder_path = ?, agent_turns = NULL, agent_transcript_path = NULL WHERE id = ?`,
+		t.TempDir(), id)
+	require.NoError(t, err)
+	listed, delivery := startingRowWakeable(t, fx, id)
+	assert.False(t, delivery, "agentbus.Wakeable: never ran")
+	assert.False(t, listed)
+}
+
+// A row that still reads "starting" but already reported a run (a Claude
+// run that ended within minutes of its SessionStart) and has no live run is
+// wakeable in the directory exactly as delivery would wake it.
+func TestListSessions_StartingRowThatRanIsWakeableAsInDelivery(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, id, t.TempDir())
+	listed, delivery := startingRowWakeable(t, fx, id)
+	assert.True(t, delivery, "agentbus.Wakeable: ran, no live run")
+	assert.True(t, listed)
+}
+
+// A chat whose process inherited a terminal's WATCHTOWER_TERMINAL_SESSION_ID
+// is not that terminal: list_sessions reads its wakeable with no sender, so
+// the terminal's finished child is not wakeable for it.
+func TestListSessions_ChatCallerIsNotTheInheritedTerminal(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	parent := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Minute))
+	child := childOf(t, fx.d, fx.a, parent)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_state_at = ?, finished_at = ? WHERE id = ?`,
+		recentTS(t, time.Hour), recentTS(t, time.Hour), child)
+	require.NoError(t, err)
+	ranAt(t, fx.d, child, t.TempDir())
+	reg := startRegistry(t, fx.d, parent, newStartWorld().deps())
+
+	read := func(b Binding) bool {
+		t.Helper()
+		data, err := reg.CallRead(context.Background(), "list_sessions", json.RawMessage(`{"include_stopped":true}`), b)
+		require.NoError(t, err)
+		raw, err := json.Marshal(data)
+		require.NoError(t, err)
+		var rows []dirRow
+		require.NoError(t, json.Unmarshal(raw, &rows))
+		return wakeableByID(rows)[child]
+	}
+	assert.True(t, read(directBinding(fx.a)), "the terminal itself is the child's parent")
+	assert.False(t, read(Binding{Surface: "main", WorkbenchID: fx.a}), "a chat is no terminal session")
 }

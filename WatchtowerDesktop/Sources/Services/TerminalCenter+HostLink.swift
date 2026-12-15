@@ -78,8 +78,10 @@ extension TerminalCenter {
     /// Cancelled before the host's list arrives, it signals nothing and
     /// returns `stopCancelledReason`; cancelled later, each stop leaves its
     /// run alone from then on (`stopStray`), and it returns that reason too,
-    /// the runs still tracked.
-    func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil) async -> String? {
+    /// the runs still tracked. `only`: stop just that run (Start fresh's
+    /// retry, the run the host's refusal named); the row's others stay
+    /// live and tracked.
+    func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil, only: String? = nil) async -> String? {
         switch await liveHostRuns(of: id) {
         case .noClient:
             setExtraHostRuns([], row: id)
@@ -93,8 +95,9 @@ extension TerminalCenter {
             if Task.isCancelled { return Self.stopCancelledReason }
             // Tracked while they stop, so a quit meanwhile waits for them.
             if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
+            let stopping = only.map { run in runs.filter { $0.run == run } } ?? runs
             let left = await withTaskGroup(of: SessionHostSessionInfo?.self) { group in
-                for info in runs {
+                for info in stopping {
                     group.addTask { @MainActor in await self.stopStray(info, host: host) ? nil : info }
                 }
                 return await group.reduce(into: [SessionHostSessionInfo]()) { left, info in
@@ -104,7 +107,9 @@ extension TerminalCenter {
             // Only now: until the kills are done the runs stay tracked, so
             // a quit meanwhile (`closeAll`) still waits for them. A run a
             // cancel left alone stays tracked: it is still live.
-            setExtraHostRuns(runs.filter { run in left.contains { $0.run == run.run } }, row: id, session: session)
+            setExtraHostRuns(runs.filter { run in
+                left.contains { $0.run == run.run } || !stopping.contains { $0.run == run.run }
+            }, row: id, session: session)
             return left.isEmpty ? nil : Self.stopCancelledReason
         }
     }
