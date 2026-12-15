@@ -31,6 +31,13 @@ const (
 	RestoreRestored  = "restored"
 )
 
+// ErrOrphanTemp is returned by Inspect when a plaintext temp sits beside a
+// missing or zero-byte database: the temp is the only copy of the data. It is
+// never read as "nothing to do": a later open would create a fresh encrypted
+// database beside it, and the next Inspect would read that pair as the
+// swapped state and retire (delete) the data.
+var ErrOrphanTemp = errors.New("dbencrypt: plaintext temp beside no database")
+
 // Files are the databases the step encrypts, in the order it handles them.
 var Files = []string{"watchtower.db", "agentlog.db"}
 
@@ -66,9 +73,9 @@ const (
 	// plaintext (the retired, zeroed file, a zero-byte file or a copy):
 	// crashed during the retire.
 	ActionCleanTemp
-	// ActionFinishRestore: under a "restoring" marker, a plaintext database
-	// beside the encrypted file the restore swapped back: the restore must
-	// finish and set the encrypted file aside, never delete it.
+	// ActionFinishRestore: any present database under a "restoring" marker:
+	// the restore's resume finishes it from the files (spec §6.3.1) and sets
+	// the encrypted file aside, never deletes it.
 	ActionFinishRestore
 )
 
@@ -91,20 +98,32 @@ func (a Action) String() string {
 	return fmt.Sprintf("Action(%d)", int(a))
 }
 
-// Action maps the file's state to what a run does with it. A missing or
-// zero-byte database is a new one (a fresh install, or no agent log yet), so
-// nothing is due whatever sits beside it.
+// Action maps the file's state to what a run does with it.
+//
+// A missing or zero-byte database is a new one (a fresh install, or no agent
+// log yet), so nothing is due beside an encrypted or zero-byte temp. A
+// plaintext temp beside it never gets here: Inspect fails with ErrOrphanTemp.
+//
+// Under a "restoring" marker every present database returns
+// ActionFinishRestore, whatever its temp: the restore's resume (spec §6.3.1)
+// reads the files and decides the step itself (the proof and swap-back while
+// the swap is not done, the set-aside after it, only the marker when nothing
+// is left beside the database). Action never hands a restore in progress a
+// retire, a clean-up or an encrypt, any of which could delete the encrypted
+// file the restore keeps.
 func (f FileState) Action() Action {
+	if f.Main == dbfile.Absent {
+		return ActionNone
+	}
+	if f.Restoring {
+		return ActionFinishRestore
+	}
 	switch f.Main {
 	case dbfile.Plaintext:
-		switch {
-		case !f.TempExists:
+		if !f.TempExists {
 			return ActionEncrypt
-		case f.Restoring && f.Temp == dbfile.Encrypted:
-			return ActionFinishRestore
-		default:
-			return ActionCleanThenEncrypt
 		}
+		return ActionCleanThenEncrypt
 	case dbfile.Encrypted:
 		switch {
 		case !f.TempExists:
@@ -121,7 +140,8 @@ func (f FileState) Action() Action {
 
 // Inspect reads the state of every file in Files under dir, in Files' order,
 // and the restore marker. Any file it cannot read, a torn marker included,
-// is an error: a guess here could delete the only good copy.
+// is an error, and so is a plaintext temp beside a missing or zero-byte
+// database (ErrOrphanTemp): a guess here could delete the only good copy.
 func Inspect(dir string) ([]FileState, error) {
 	restore, err := ReadRestore(dir)
 	if err != nil {
@@ -146,6 +166,10 @@ func Inspect(dir string) ([]FileState, error) {
 			if s.Temp, err = dbfile.Classify(temp); err != nil {
 				return nil, fmt.Errorf("dbencrypt: inspect: %w", err)
 			}
+		}
+		if s.Main == dbfile.Absent && s.Temp == dbfile.Plaintext {
+			return nil, fmt.Errorf("%w: %s is plaintext and %s is missing or empty",
+				ErrOrphanTemp, temp, filepath.Join(dir, name))
 		}
 		states = append(states, s)
 	}

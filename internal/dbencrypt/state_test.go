@@ -73,9 +73,10 @@ func TestInspect_Actions(t *testing.T) {
 	all := []fileKind{kindNone, kindZero, kindPlaintext, kindEncrypted, kindRetired}
 	want := map[fileKind]map[fileKind]Action{
 		// A missing or zero-byte main is a new database: nothing to do,
-		// whatever sits beside it.
-		kindNone: {kindNone: ActionNone, kindZero: ActionNone, kindPlaintext: ActionNone, kindEncrypted: ActionNone, kindRetired: ActionNone},
-		kindZero: {kindNone: ActionNone, kindZero: ActionNone, kindPlaintext: ActionNone, kindEncrypted: ActionNone, kindRetired: ActionNone},
+		// unless a plaintext temp beside it holds the only copy of the data
+		// (actOrphan: Inspect fails with ErrOrphanTemp).
+		kindNone: {kindNone: ActionNone, kindZero: ActionNone, kindPlaintext: actOrphan, kindEncrypted: ActionNone, kindRetired: ActionNone},
+		kindZero: {kindNone: ActionNone, kindZero: ActionNone, kindPlaintext: actOrphan, kindEncrypted: ActionNone, kindRetired: ActionNone},
 		// Plaintext main: crashed before the swap when a temp exists, of
 		// any content (a zero-byte one included).
 		kindPlaintext: {kindNone: ActionEncrypt, kindZero: ActionCleanThenEncrypt, kindPlaintext: ActionCleanThenEncrypt, kindEncrypted: ActionCleanThenEncrypt, kindRetired: ActionCleanThenEncrypt},
@@ -95,6 +96,17 @@ func TestInspect_Actions(t *testing.T) {
 					layFile(t, filepath.Join(dir, name+SuffixEncrypting), tempKind)
 
 					states, err := Inspect(dir)
+					if want[mainKind][tempKind] == actOrphan {
+						if !errors.Is(err, ErrOrphanTemp) || states != nil {
+							t.Fatalf("Inspect = %v, %v; want nil, ErrOrphanTemp", states, err)
+						}
+						for _, n := range []string{name, name + SuffixEncrypting} {
+							if !strings.Contains(err.Error(), n) {
+								t.Errorf("error %q does not name %s", err, n)
+							}
+						}
+						return
+					}
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -120,6 +132,52 @@ func TestInspect_Actions(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// actOrphan marks a table cell where Inspect must fail with ErrOrphanTemp.
+// A var, not a const: it is no member of the Action enum.
+var actOrphan = Action(-1)
+
+func TestInspect_OrphanTempNeverRetired(t *testing.T) {
+	// A plaintext temp beside no database is the only copy of the data. If
+	// Inspect let it through, a later open would create a fresh encrypted
+	// main, and the next Inspect would read that pair as ActionRetire and
+	// delete the data. Inspect fails instead, under any marker, and gives
+	// the caller no state to act on.
+	for _, marker := range []string{"", `{"state":"restoring","version":"1.2.3","stamp":"20261215-101500"}`, `{"state":"restored","version":"1.2.3","stamp":"20261215-101500"}`} {
+		for _, name := range Files {
+			dir := t.TempDir()
+			layFile(t, filepath.Join(dir, name+SuffixEncrypting), kindPlaintext)
+			if marker != "" {
+				writeMarker(t, dir, marker)
+			}
+			states, err := Inspect(dir)
+			if !errors.Is(err, ErrOrphanTemp) {
+				t.Fatalf("%s, marker %q: err = %v, want ErrOrphanTemp", name, marker, err)
+			}
+			for _, s := range states {
+				if s.Action() == ActionRetire {
+					t.Errorf("%s: a retire follows an orphan temp", s.Name)
+				}
+			}
+			if states != nil {
+				t.Errorf("%s: Inspect returned states beside ErrOrphanTemp: %+v", name, states)
+			}
+			// The temp is untouched.
+			if st, err := dbfile.Classify(filepath.Join(dir, name+SuffixEncrypting)); err != nil || st != dbfile.Plaintext {
+				t.Errorf("%s: temp = %s, %v after Inspect", name, st, err)
+			}
+		}
+	}
+
+	// Beside the orphan of one file, the other file's state cannot
+	// slip through either: the whole Inspect fails.
+	dir := t.TempDir()
+	layFile(t, filepath.Join(dir, "watchtower.db"), kindEncrypted)
+	layFile(t, filepath.Join(dir, "agentlog.db"+SuffixEncrypting), kindPlaintext)
+	if _, err := Inspect(dir); !errors.Is(err, ErrOrphanTemp) {
+		t.Fatalf("err = %v, want ErrOrphanTemp", err)
 	}
 }
 
@@ -183,16 +241,28 @@ func TestInspect_RestoringMarkerNeverCleans(t *testing.T) {
 		}
 	})
 
-	t.Run("other states under a restoring marker keep their action", func(t *testing.T) {
+	t.Run("every present database under a restoring marker finishes the restore", func(t *testing.T) {
+		// The restore's resume (Task 4b) decides the step from the files;
+		// Action never hands it a retire, a clean-up or an encrypt.
 		cases := []struct {
 			main, temp fileKind
 			want       Action
 		}{
-			{kindEncrypted, kindPlaintext, ActionRetire}, // swap-back not done yet: Task 4b reads the marker first
-			{kindPlaintext, kindNone, ActionEncrypt},     // set aside already
-			{kindPlaintext, kindPlaintext, ActionCleanThenEncrypt},
-			{kindPlaintext, kindZero, ActionCleanThenEncrypt},
+			{kindEncrypted, kindPlaintext, ActionFinishRestore}, // swap-back not done yet
+			{kindEncrypted, kindEncrypted, ActionFinishRestore},
+			{kindEncrypted, kindZero, ActionFinishRestore},
+			{kindEncrypted, kindRetired, ActionFinishRestore},
+			{kindEncrypted, kindNone, ActionFinishRestore},
+			{kindPlaintext, kindEncrypted, ActionFinishRestore}, // swapped back, not set aside yet
+			{kindPlaintext, kindNone, ActionFinishRestore},      // set aside already: finish the marker
+			{kindPlaintext, kindPlaintext, ActionFinishRestore},
+			{kindPlaintext, kindZero, ActionFinishRestore},
+			{kindPlaintext, kindRetired, ActionFinishRestore},
+			// No database: nothing to restore for this file.
+			{kindNone, kindNone, ActionNone},
 			{kindNone, kindEncrypted, ActionNone},
+			{kindNone, kindZero, ActionNone},
+			{kindZero, kindEncrypted, ActionNone},
 		}
 		for _, c := range cases {
 			dir := t.TempDir()
