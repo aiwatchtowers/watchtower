@@ -1113,7 +1113,10 @@ final class TerminalCenter {
     /// stop (Start fresh's retry under Keep Sessions and Quit, PROJ-20)
     /// leaves a live run alone: cancelled before the hang-up it signals
     /// nothing, and cancelled during the grace it never kills; it forgets
-    /// only a run that is gone. False when it left the run alone.
+    /// only a run that is gone. A run still alive after the kill and its
+    /// reap polls is not forgotten either. True only when the run is
+    /// confirmed gone (exited, or no pid to signal); false when it left the
+    /// run alone or the run outlived the kill.
     @discardableResult
     func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async -> Bool {
         let pid = pid_t(info.pid)
@@ -1131,6 +1134,10 @@ final class TerminalCenter {
                 for _ in 0..<Self.reapPolls where signaller.isAlive(pid) {
                     await signaller.sleep(Self.pollStep)
                 }
+            }
+            if signaller.isAlive(pid) {
+                NSLog("TerminalCenter: run %@ of session %lld is still alive after the kill", info.run, info.row)
+                return false
             }
         }
         await forgetReaped(info, host: host)

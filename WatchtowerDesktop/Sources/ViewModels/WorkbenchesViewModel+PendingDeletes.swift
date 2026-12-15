@@ -92,6 +92,10 @@ extension WorkbenchesViewModel {
             if !standalone.isEmpty { try await startSessionDeletes(standalone).value }
             var committed = Set(standalone)
             if !rows.isEmpty {
+                // Held from the mark to the cleanup's queueing, so a quit
+                // meanwhile waits for the whole commit, the stop included.
+                deleteWrites.enter()
+                defer { deleteWrites.leave() }
                 let marked = try await startDeleteRequests(rows.map(\.sessionID)).value
                 // Mark, then stop, then clean up (agent bus #2965): a wake can
                 // land in the Undo window, and nothing else stops that run.
@@ -285,11 +289,20 @@ extension WorkbenchesViewModel {
     /// first, and from then on `NotDeletingSQL` refuses any new wake's
     /// touch, so nothing launches into the row after this stop. Returns the
     /// rows left with no live run. A row whose stop failed (host
-    /// unreachable, stop cancelled) is logged and not cleaned up now: it
-    /// stays marked, and the next launch re-queues it once its run is gone.
+    /// unreachable, a run that outlived its kill) is logged and not cleaned
+    /// up now: it stays marked, and the next launch re-queues it once its
+    /// run is gone. The stop runs in its own task, which no cancel reaches:
+    /// a window action meanwhile (the next delete re-arming the timer, Undo,
+    /// the quit) cancels `deleteCommitTask`, and a cancelled stop would leave
+    /// the run alone. Callers hold `deleteWrites` across it, so the quit's
+    /// bounded wait covers it.
     func stopHostRuns(of ids: [Int64]) async -> Set<Int64> {
-        guard let center = terminalCenter else { return Set(ids) }
-        return await withTaskGroup(of: Int64?.self) { group in
+        guard let center = terminalCenter, !ids.isEmpty else { return Set(ids) }
+        return await Task { @MainActor in await Self.stopHostRuns(of: ids, center: center) }.value
+    }
+
+    private static func stopHostRuns(of ids: [Int64], center: TerminalCenter) async -> Set<Int64> {
+        await withTaskGroup(of: Int64?.self) { group in
             for id in ids {
                 group.addTask { @MainActor in
                     // A run the Desktop still shows (none, normally: the delete closed it).
@@ -307,8 +320,8 @@ extension WorkbenchesViewModel {
     }
 
     /// The quit's stop: once `marking` has marked its rows, their host runs
-    /// are stopped, tracked by `deleteWrites` so the quit's bounded wait
-    /// covers it.
+    /// are stopped, tracked by `deleteWrites` (held from now, before the mark
+    /// settles) so the quit's bounded wait covers it.
     private func stopHostRunsOnceMarked(_ marking: Task<Set<Int64>, any Error>) {
         let writes = deleteWrites
         writes.enter()
