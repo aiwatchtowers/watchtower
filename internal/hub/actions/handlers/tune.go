@@ -69,6 +69,9 @@ const (
 	// tuneNoOwnerMessage answers a regenerate of a reply with no message of
 	// the owner's above it (chatstore.ErrNoOwner).
 	tuneNoOwnerMessage = "This reply answers no message of yours, so it cannot be regenerated"
+	// tuneQuotaStoppedMessage answers a regenerate or a retry of a reply
+	// the provider's quota stopped (chatstore.ErrQuotaStopped).
+	tuneQuotaStoppedMessage = "This reply stopped at the provider's usage limit, so it cannot be regenerated — send a new message instead"
 	// tuneOwnerGoneMessage answers a resend of a regenerate whose owner
 	// message is gone since (errTuneOwnerGone).
 	tuneOwnerGoneMessage = "The message this reply answered is no longer in the chat"
@@ -938,6 +941,8 @@ func (h *Handlers) tuneFormPrecheck(ctx context.Context, conv int64, mode string
 		return refuse(reasonNotFound, chatGoneMessage)
 	case errors.Is(err, chatstore.ErrNoOwner):
 		return refuse(reasonInvalidParams, tuneNoOwnerMessage)
+	case errors.Is(err, chatstore.ErrQuotaStopped):
+		return refuse(reasonInvalidParams, tuneQuotaStoppedMessage)
 	case errors.Is(err, chatstore.ErrNotOnBranch):
 		return refuse(reasonConflict, tuneFormStaleMessage)
 	case errors.Is(err, chatstore.ErrEditEmpty):

@@ -19,6 +19,10 @@ public struct ChatRowActions {
     /// Workchat) turns them off.
     public var allowsEdit = true
     public var allowsRegenerate = true
+    /// Per-row gates on top of `allowsEdit`/`allowsRegenerate`: nil offers the action on every row (a Watchman chat
+    /// keeps Edit off a cut message and Regenerate off a note or a reply the provider's quota stopped).
+    public var canEdit: ((ChatFeed.Message) -> Bool)?
+    public var canRegenerate: ((ChatFeed.Message) -> Bool)?
     /// Whether a row offers Copy; off for a feed whose rows only show (Workchat).
     public var allowsCopy = true
 

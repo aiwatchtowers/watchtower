@@ -220,8 +220,9 @@ final class ChatsCenter {
         .chatManage, .chatActionAnswer, .chatEntitySearch, .chatSkillsList,
         // The Inbox Tune kinds go through the same sender, echoes and refusals (`TuneChatClient`).
         .tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest,
-        // A session's Watchman chat opens with its own kind and then runs on the Tune kinds.
-        .watchmanChatStart
+        // A session's Watchman chat opens with its own kind and then runs on the Tune kinds; its branch switcher
+        // sends `tune_branch_select` (#3014).
+        .watchmanChatStart, .tuneBranchSelect
     ]
 
     private(set) var snapshot = ChatsSnapshot()
@@ -450,6 +451,8 @@ final class ChatsCenter {
         }
         drafts.update(conversation) { draft in
             if let key = sent.clientKey, draft.clientKey == key { draft.clientKey = nil }
+            // A Watchman follow-up set aside by a kept edit keeps its key there (#3014).
+            if let key = sent.clientKey, draft.beforeEdit?.clientKey == key { draft.beforeEdit?.clientKey = nil }
         }
     }
 

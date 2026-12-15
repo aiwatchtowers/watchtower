@@ -201,9 +201,9 @@ public struct ChatMessageRow: View {
                     ChatQuoteRowAction(text: message.text, onQuote: quote)
                 }
                 if !isTurnRunning {
-                    if isOwner, rowActions.allowsEdit {
+                    if isOwner, rowActions.allowsEdit, rowActions.canEdit?(message) ?? true {
                         style.secondaryButton(Self.editLabel) { rowActions.edit(message) }
-                    } else if !isOwner, rowActions.allowsRegenerate {
+                    } else if !isOwner, rowActions.allowsRegenerate, rowActions.canRegenerate?(message) ?? true {
                         style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
                     }
                 }
