@@ -75,6 +75,15 @@ final class WatchmanSessionChatTests: XCTestCase {
         XCTAssertEqual(draft.composeArgs, ["--turn-origin", "mac"], "a turn without tools names itself too")
     }
 
+    /// The goal chat is the one surface with versions; a spec that does not ask for them has none (#3014 D7b).
+    func testOnlyTheGoalSpecHasVersions() {
+        XCTAssertTrue(WatchmanChatSurface.spec(target: 4, conversationID: 1, tools: true) {}.branches)
+        XCTAssertFalse(ChatSurfaceSpec(key: EmbeddedChatKey(contextType: "idea", contextID: "1", conversationID: 1),
+                                       persistence: .database(conversationID: 1), toolAccess: .draftOnly,
+                                       ownerInstructions: false, systemPrompt: { "" }, compose: "x",
+                                       emptyHint: "").branches)
+    }
+
     func testApproveGoesToTheDaemonNeverTheCLI() async throws {
         let chat = try chat()
         let id = try pending()
@@ -125,6 +134,28 @@ final class WatchmanSessionChatTests: XCTestCase {
         XCTAssertEqual(chat.message(ofItem: 7), 1)
         XCTAssertNil(chat.message(ofItem: 8))
         XCTAssertEqual(chat.reachedMessage, 3, "only the newest report draws as the card")
+    }
+
+    /// A decision note on a version of the chat not shown has no line to scroll to: none is offered (#3014 D7b).
+    func testANoteOnAnotherVersionIsNotOffered() async throws {
+        let chat = try chat()
+        try await pool.write { db in
+            let rows: [(Int64, String, Int64?, String?)] = [
+                (10, "user", nil, nil), (11, "assistant", 10, nil),
+                (12, "user", 11, nil), (13, "assistant", 12, "watchman:item:7"),
+                (14, "user", 11, nil), (15, "assistant", 14, "watchman:item:8")
+            ]
+            for (id, role, parent, key) in rows {
+                try db.execute(sql: """
+                    INSERT INTO chat_messages (id, conversation_id, role, text, created_at, parent_id, client_key)
+                    VALUES (?, 1, ?, 'note', '2026-12-10T09:00:00Z', ?, ?)
+                    """, arguments: [id, role, parent, key])
+            }
+            try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = 15 WHERE id = 1")
+        }
+        await chat.follow()
+        XCTAssertEqual(chat.message(ofItem: 8), 15)
+        XCTAssertNil(chat.message(ofItem: 7), "its line sits on the version not shown")
     }
 
     /// #2732 S6: two looks overlap and the older read answers last: its older notes are not shown over the newer.

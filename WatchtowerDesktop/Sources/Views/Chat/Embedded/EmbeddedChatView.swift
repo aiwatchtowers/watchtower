@@ -173,12 +173,19 @@ struct EmbeddedChatFeed<Accessory: View> {
         return context
     }
 
-    /// Copy, and quoting on the Watchman chats (a selected passage of a reply, through the feed's quote chip); no
-    /// Edit, Regenerate or branches.
+    /// Copy, and quoting on the Watchman chats (a selected passage of a reply, through the feed's quote chip). Edit,
+    /// Regenerate and the version switcher only where the chat branches (`spec.branches`: the Watchman goal chat,
+    /// #3014 D7b); the row hides Edit and Regenerate while a turn runs and turns the switcher off.
     private var rowActions: ChatRowActions {
+        let engine = engine
         var actions = ChatRowActions(copy: Self.copy)
-        actions.allowsEdit = false
-        actions.allowsRegenerate = false
+        actions.allowsEdit = engine.spec.branches
+        actions.allowsRegenerate = engine.spec.branches
+        if engine.spec.branches {
+            actions.edit = { engine.beginEditing(messageID: $0.id) }
+            actions.regenerate = { engine.regenerate(replyID: $0) }
+            actions.selectBranch = { id in Task { await engine.selectBranch(messageID: id) } }
+        }
         if engine.spec.quotes {
             let engine = engine
             actions.quote = { engine.addQuote($0) }
@@ -247,8 +254,11 @@ struct EmbeddedChatFeed<Accessory: View> {
         }
         accessory(item)
         if item.message.isAssistant, let feed = engine.actionFeed {
+            // Only the newest reply takes the unattached cards: the chat's turns are read for that row alone.
+            let takesUnattached = item.id == lastAssistantID
             EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
-                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages)
+                                    takesUnattached: takesUnattached, messages: engine.messages,
+                                    chatTurnIDs: takesUnattached ? engine.chatTurnIDs : nil)
         }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)
@@ -343,6 +353,9 @@ struct EmbeddedChatComposer: View {
                     onRemove: { engine.removeQuote(id: $0) }
                 )
             }
+            if engine.editing != nil {
+                editingLine
+            }
             composerBar
             if let line = engine.builtinsNeedClaudeLine {
                 Text(line)
@@ -352,6 +365,20 @@ struct EmbeddedChatComposer: View {
                     .accessibilityIdentifier("chat.composer.builtinsNeedClaude")
             }
         }
+    }
+
+    /// "Editing your message" with Cancel (Esc too): the next Send replaces that message with a new version.
+    private var editingLine: some View {
+        HStack(spacing: Spacing.small) {
+            Text(ChatComposerModel.editingLine)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Cancel") { engine.cancelEditing() }
+                .buttonStyle(.kitQuiet)
+                .font(.caption)
+        }
+        .padding(.horizontal, Spacing.medium)
+        .accessibilityIdentifier("chat.composer.editing")
     }
 
     private var composerBar: some View {
@@ -370,8 +397,9 @@ struct EmbeddedChatComposer: View {
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
                     // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
-                    // Quotes alone are a message (the main chat's Send rule).
-                    hasPendingContent: !engine.visibleQuotes.isEmpty,
+                    // Quotes alone are a message (the main chat's Send rule), and so is an edit of a message with
+                    // files, which keeps them (#3014 D7b).
+                    hasPendingContent: !engine.visibleQuotes.isEmpty || engine.editKeepsFiles,
                     filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).
@@ -422,8 +450,9 @@ struct EmbeddedChatComposer: View {
         }
     }
 
-    /// Esc: the surface's own (close the ⌘/ panel), else Stop.
+    /// Esc: leaves an edit first, else the surface's own (close the ⌘/ panel), else Stop.
     private func escape() {
+        if engine.editing != nil { engine.cancelEditing(); return }
         if let onEscape { onEscape() } else { engine.stop() }
     }
 
@@ -491,10 +520,14 @@ struct EmbeddedChatActionCards: View {
     /// Every card of the chat, settled ones too, in their order: a surface whose rows carry no turn to hang a card
     /// under (the spec review thread) still shows past decisions and their rule lines on reopen.
     var takesAll = false
+    /// The turns of the chat's rows on every version (`EmbeddedChatEngine.chatTurnIDs`, #3014 D7b): a proposal of
+    /// none of them has no row yet and hangs under the newest reply; one of a version not shown stays with it. Nil
+    /// reads the turns of `messages`.
+    var chatTurnIDs: Set<String>?
 
     var body: some View {
         let unattached = takesUnattached
-            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
+            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: chatTurnIDs ?? Set(messages.map(\.message.turnID)))
             : []
         let cards = takesAll ? feed.rows : (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
         ForEach(cards) { action in
