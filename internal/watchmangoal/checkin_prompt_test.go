@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/chat"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,4 +101,26 @@ func TestComposeCheckin_ToolRulesAreTheCheckinsOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, owner, chatToolRules)
 	assert.NotContains(t, owner, checkinToolRules)
+}
+
+// TestComposeCheckin_NoQuestionCard: a check-in turn (the daemon's, or the
+// owner's rerun of one) never teaches the watchtower-question card, since
+// only the owner-ask fence is filed as an ask (#3048 D5); an owner turn
+// keeps the card.
+func TestComposeCheckin_NoQuestionCard(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	conv := goalChat(t, d, target)
+	card := chat.QuestionsContract()
+	ctx := context.Background()
+	daemon, _, _, _, err := ComposeCheckin(ctx, d, conv, "c1", 0, true, nil, nil, t.Logf)
+	require.NoError(t, err)
+	assert.NotContains(t, daemon, card)
+	rerun, _, _, _, err := ComposeCheckinRerun(ctx, d, conv, "c2", 0, true, nil, nil, t.Logf)
+	require.NoError(t, err)
+	assert.NotContains(t, rerun, card)
+	assert.Contains(t, rerun, chatToolRules)
+	owner, _, _, _, err := Compose(ctx, d, conv, "t1", "Hi", 0, false, true, nil, nil, t.Logf)
+	require.NoError(t, err)
+	assert.Contains(t, owner, card)
 }

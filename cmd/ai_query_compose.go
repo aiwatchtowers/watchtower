@@ -247,8 +247,8 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	var anchor db.ChatAnchor
 	activity := sessionActivity(d, os.Stderr)
 	if ownerRerun {
-		system, prompt, workbench, anchor, err = watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, trigger,
-			false, withTools, activity, composeLive, logf)
+		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckinRerun(ctx, d, conv, turnID, trigger,
+			withTools, activity, composeLive, logf)
 	} else {
 		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckin(ctx, d, conv, turnID, trigger, withTools,
 			activity, composeLive, logf)
