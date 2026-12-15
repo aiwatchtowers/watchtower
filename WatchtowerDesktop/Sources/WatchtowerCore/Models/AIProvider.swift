@@ -21,6 +21,10 @@ package struct AIProvider: RawRepresentable, Hashable, Identifiable, Sendable {
 
     package var id: String { rawValue }
 
+    /// What a turn pinned to an id no LLM row has says when it is refused
+    /// (the wording of `AgentKind.unknownLabel`).
+    package static func unknownLabel(_ id: String) -> String { "unknown provider \(id)" }
+
     /// Every LLM row's provider, in the registry's order.
     package static var allCases: [Self] {
         AgentRegistry.shared.llmRows.map { Self(registryID: $0.id) }

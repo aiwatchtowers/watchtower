@@ -365,6 +365,31 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.conversationID, 3)
         XCTAssertFalse(vm.isOnLanding)
     }
+
+    /// The catalog lists a provider the registry has no LLM row for yet; a
+    /// later registry answer that adds it puts it in the menu, with no new
+    /// catalog read (#2850).
+    func testTheMenuFollowsARegistryReplace() throws {
+        let savedRegistry = AgentRegistry.shared.snapshot
+        let savedProviders = AIModelCatalog.shared.providers
+        defer {
+            AgentRegistry.shared.replace(savedRegistry)
+            AIModelCatalog.shared.replaceProviders(savedProviders)
+        }
+        let json = Data(#"""
+            {"id": "sample-agent", "display_name": "Sample", "kind": "cli", "default_light": "s",
+             "default_strong": "s", "live_models": false, "resolved_light": "s", "resolved_strong": "s"}
+            """#.utf8)
+        let sample = try JSONDecoder().decode(AIModelCatalog.Provider.self, from: json)
+        AIModelCatalog.shared.replaceProviders(ProviderCatalogFixture.providers() + [sample])
+        AgentRegistry.shared.replace(AgentRegistry.bundled)
+        let menu = ChatViewModel(client: client, dbPool: pool, provider: .claude)
+        defer { menu.conversation.stop() }
+        XCTAssertFalse(menu.routing.catalog?.providers.map(\.id).contains("sample-agent") ?? true)
+
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample"))
+        XCTAssertEqual(menu.routing.catalog?.providers.last?.id, "sample-agent")
+    }
 }
 
 /// The Mac's behaviours kept through the move (T8 review I1, I3, I4).
