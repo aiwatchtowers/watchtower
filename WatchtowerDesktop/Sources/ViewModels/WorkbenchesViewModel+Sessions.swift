@@ -926,9 +926,15 @@ extension WorkbenchesViewModel {
     ///   transaction that reads the id they launch) and Go's reopen
     ///   (`UPDATE … launch_gen + 1 … RETURNING claude_session_id`): each
     ///   bumps the generation, so a later undo is refused; an undo that
-    ///   committed first is the id that launch reads.
-    /// - `reclaim` (this retry's relaunch after the winner stopped): bumps
-    ///   the generation and hands it to the undo, which still owns the row.
+    ///   committed first is the id that launch reads. A wake's reopen
+    ///   matches only the id its Admit judged (not marked deleting): a wake
+    ///   that finds Start fresh's id instead stops with no bump, so the
+    ///   undo still holds its token.
+    /// - `reclaim` (this retry's relaunch after the winner stopped): writes
+    ///   only while `launch_gen` is still the token, bumps it and hands the
+    ///   new one to the undo, which still owns the row. A launch by anyone
+    ///   else between Start fresh and the reclaim refuses it: the retry ends
+    ///   with no undo, and the newer launch keeps the row.
     /// - the agent's SessionStart hooks (`SetTerminalClaudeSessionID`,
     ///   `SetTerminalAgentSessionID`): store an id without a launch; the
     ///   undo's `claude_session_id IS fresh` refuses after another id.
@@ -944,9 +950,10 @@ extension WorkbenchesViewModel {
         return .init(
             reclaim: {
                 do {
+                    let held = token.launchGen
                     let gen = try await dbPool.write { db in
                         try TerminalSessionQueries.reclaimFreshConversation(
-                            db, id: replaced.id, fresh: fresh, winner: replaced.claudeSessionID
+                            db, id: replaced.id, fresh: fresh, winner: replaced.claudeSessionID, launchGen: held
                         )
                     }
                     guard let gen else { return false }

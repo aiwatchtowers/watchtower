@@ -65,7 +65,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// it once the host lists the run stopped or gone, never while it runs
     /// (`detach`). A pane closed during the stop ends the run with the
     /// `undo`; a row `reclaim` cannot take back (deleted, marked deleting,
-    /// or on another conversation) ends it with the line and no `undo`;
+    /// on another conversation, or launched since Start fresh: the newer
+    /// launch owns it) ends it with the line and no `undo`;
     /// `detachFromHost` cancels the stop and runs no `undo` (the host keeps
     /// any run for the next launch to reattach).
     ///

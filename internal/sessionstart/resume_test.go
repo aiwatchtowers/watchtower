@@ -73,21 +73,48 @@ func TestResume_BumpsTheLaunchGeneration(t *testing.T) {
 // A wake is bound to the conversation its Admit judged: Start fresh
 // replacing it between Admit and the launch's touch stops the wake before
 // any launch (ErrWakeReplaced), so the new, never-run id is not resumed.
+// The aborted wake neither bumps launch_gen nor touches last_active_at:
+// Start fresh's pending undo still holds its generation and restores.
 func TestWake_ConversationReplacedAfterAdmitLaunchesNothing(t *testing.T) {
 	w := newWorld(t)
 	row := w.existingSession(w.target("Ship it"))
+	var old string
+	require.NoError(t, w.db.QueryRow(`SELECT claude_session_id FROM terminal_sessions WHERE id = ?`, row).Scan(&old))
+	const fresh = "00000000-0000-4000-8000-0000000000f1"
+	type stamp struct {
+		gen    int64
+		active string
+	}
+	read := func() (s stamp) {
+		require.NoError(t, w.db.QueryRow(`SELECT launch_gen, COALESCE(last_active_at, '') FROM terminal_sessions WHERE id = ?`,
+			row).Scan(&s.gen, &s.active))
+		return s
+	}
+	var started stamp
 	// No launch watch: a launch that slipped through returns at once and
 	// the assertions below catch it, instead of a watch on a live run.
 	err := w.resumePort(-1).Wake(context.Background(), row, WakeGuard{
 		Admit: func(context.Context) (bool, error) {
-			_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`,
-				"00000000-0000-4000-8000-0000000000f1", row)
+			// The Desktop's Start fresh, as its write does it: a new id, a
+			// launch (its own bump), and a stamp this test can tell apart.
+			_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, launch_gen = launch_gen + 1,
+				last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, fresh, row)
+			started = read()
 			return err == nil, err
 		},
 	})
 	require.ErrorIs(t, err, ErrWakeReplaced)
 	_, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 	assert.False(t, ok, "nothing launched")
+	assert.Equal(t, started, read(), "no launch_gen bump, no last_active_at touch")
+
+	// Start fresh's undo (TerminalSessionQueries.restoreConversation).
+	res, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?
+		WHERE id = ? AND claude_session_id IS ? AND launch_gen = ?`, old, row, fresh, started.gen)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, n, "the pending undo still restores")
 }
 
 // A run that is live is answered as is: no second launch.

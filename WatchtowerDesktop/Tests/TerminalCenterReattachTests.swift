@@ -1053,6 +1053,39 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(stored, "fresh-id", "the other launch decides the id")
     }
 
+    /// Round 4 (#2965): a launch by anyone else between Start fresh and the
+    /// retry's reclaim — the Desktop's reopen, or Go's (the same bump) —
+    /// owns the row: the reclaim is refused, the undo restores nothing and
+    /// the row keeps what the newer launch launched.
+    func testADesktopReopenBeforeTheReclaimRefusesItAndTheUndo() async throws {
+        try await assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: true)
+    }
+
+    func testAGoReopenBeforeTheReclaimRefusesItAndTheUndo() async throws {
+        try await assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: false)
+    }
+
+    private func assertALaunchBeforeTheReclaimRefusesItAndTheUndo(desktop: Bool) async throws {
+        let row = try await endedRow()
+        let fresh = UUID().uuidString.lowercased()
+        let hooks = try await startFreshHooks(row, fresh: fresh)
+        if desktop {
+            await vm.open(row)
+        } else {
+            try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
+        }
+        let before = try await launchGen(of: row.id)
+
+        let reclaimed = await hooks.reclaim()
+        await hooks.undo()
+
+        XCTAssertFalse(reclaimed, "desktop: \(desktop)")
+        let after = try await launchGen(of: row.id)
+        XCTAssertEqual(after, before, "a refused reclaim bumps nothing (desktop: \(desktop))")
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, fresh, "the newer launch keeps the row (desktop: \(desktop))")
+    }
+
     private func launchGen(of id: Int64) async throws -> Int64 {
         try await pool.read { db in
             try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]))

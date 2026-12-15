@@ -457,41 +457,54 @@ final class TerminalSessionQueriesTests: XCTestCase {
     }
 
     /// Start fresh's retry (#2965) takes the row back from the id the
-    /// winning run's hook wrote, never from a third id, a row marked
-    /// deleting or a deleted row.
+    /// winning run's hook wrote, never from a third id, a row launched
+    /// since the generation it holds, a row marked deleting or a deleted row.
     func testReclaimFreshConversationOnlyOverTheWinnersOrItsOwnID() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, claude(nil))
             let old = try XCTUnwrap(row.claudeSessionID)
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            let started = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             // The winner's hook writes the replaced id back, with its run's state.
             try db.execute(sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl',
                 agent_turns = json_object('since', 'x') WHERE id = ?
                 """, arguments: [old, row.id])
             let reclaimedGen = try XCTUnwrap(
-                TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old)
+                TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: started)
             )
+            XCTAssertEqual(reclaimedGen, started + 1, "the retry is a launch")
             let reclaimed = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
             XCTAssertEqual(reclaimed.claudeSessionID, "fresh-id")
             XCTAssertNil(reclaimed.transcriptPath)
             XCTAssertNil(try String.fetchOne(db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ?", arguments: [row.id]))
-            let again = try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old)
+            let again = try TerminalSessionQueries.reclaimFreshConversation(
+                db, id: row.id, fresh: "fresh-id", winner: old, launchGen: reclaimedGen
+            )
             XCTAssertEqual(again, reclaimedGen + 1, "already on its own id; each relaunch bumps the generation")
+            let held = try XCTUnwrap(again)
+
+            // A launch since the held generation (a reopen) owns the row.
+            XCTAssertNotNil(try TerminalSessionQueries.touch(db, id: row.id))
+            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(
+                db, id: row.id, fresh: "fresh-id", winner: old, launchGen: held
+            ))
+            let current = try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [row.id]))
+            XCTAssertEqual(current, held + 1, "a refused reclaim bumps nothing")
 
             try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'third-id' WHERE id = ?", arguments: [row.id])
-            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: current))
             XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "third-id")
 
             try db.execute(sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, delete_requested_at = '2026-12-13T10:00:00Z' WHERE id = ?
                 """, arguments: [old, row.id])
-            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: current))
             XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, old)
 
             try TerminalSessionQueries.delete(db, id: row.id)
-            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old))
+            XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: current))
         }
     }
 

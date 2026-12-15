@@ -502,13 +502,18 @@ package enum TerminalSessionQueries {
     /// and its hook may have stored that id (`winner`) back. `fresh` (nil
     /// for Codex) is written, with the old conversation's columns cleared as
     /// `replaceClaudeSessionID` clears them, only while the row exists, is
-    /// not marked deleting and holds `winner` or `fresh`. The retry is a
-    /// launch: `last_active_at` is touched and `launch_gen` bumped in the
-    /// same statement, and the new generation is returned — the token of
-    /// Start fresh's pending undo from then on. Nil otherwise: the retry
-    /// then launches nothing.
+    /// not marked deleting, holds `winner` or `fresh`, and was not launched
+    /// since the generation the pending undo holds (`launchGen`, Start
+    /// fresh's own). The winner launched before Start fresh (it resumed the
+    /// replaced id), so its launch is older; any launch since (a Desktop
+    /// open, Go's reopen, Start fresh again) owns the row and refuses the
+    /// reclaim, and the undo is dropped. The retry is a launch:
+    /// `last_active_at` is touched and `launch_gen` bumped in the same
+    /// statement, and the new generation is returned — the token of Start
+    /// fresh's pending undo from then on. Nil otherwise: the retry then
+    /// launches nothing.
     package static func reclaimFreshConversation(
-        _ db: Database, id: Int64, fresh: String?, winner: String?
+        _ db: Database, id: Int64, fresh: String?, winner: String?, launchGen: Int64
     ) throws -> Int64? {
         try Int64.fetchOne(
             db,
@@ -516,10 +521,11 @@ package enum TerminalSessionQueries {
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db)),
                 last_active_at = \(now), launch_gen = launch_gen + 1
-                WHERE id = ? AND delete_requested_at IS NULL AND (claude_session_id IS ? OR claude_session_id IS ?)
+                WHERE id = ? AND delete_requested_at IS NULL AND launch_gen = ?
+                AND (claude_session_id IS ? OR claude_session_id IS ?)
                 RETURNING launch_gen
                 """,
-            arguments: [fresh, id, winner, fresh]
+            arguments: [fresh, id, launchGen, winner, fresh]
         )
     }
 

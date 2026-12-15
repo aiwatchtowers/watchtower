@@ -1512,22 +1512,30 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	// is refused; an undo that committed first is read here), the agent's
 	// SessionStart hooks, and another reopen (serialised by the reopen
 	// lock). Whatever committed before this statement is the id launched.
-	// A wake is bound to the conversation its Admit judged: a different id
-	// here means Start fresh (or its undo) replaced it after the judgement,
-	// so the wake stops before the launch (ErrWakeReplaced) and the
-	// deliverer drops its row uncharged and keeps the message queued.
+	// A wake is bound to the conversation its Admit judged: its touch
+	// matches only while the row still holds that id and is not marked
+	// deleting. No row matched means Start fresh (or its undo) replaced
+	// the id, or a delete marked the row, after the judgement: the wake
+	// stops before the launch with no launch_gen bump and no
+	// last_active_at touch (ErrWakeReplaced), so a pending Start fresh undo
+	// still holds its generation, and the deliverer drops its row
+	// uncharged and keeps the message queued.
 	var stored string
-	err = d.DB.QueryRowContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
 		launch_gen = launch_gen + 1
-		WHERE id = ? RETURNING COALESCE(claude_session_id, '')`, r.id).Scan(&stored)
+		WHERE id = ?`, []any{r.id}
+	if bindWake {
+		touch += ` AND COALESCE(claude_session_id, '') = ? AND ` + db.NotDeletingSQL
+		args = append(args, judged)
+	}
+	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(claude_session_id, '')`, args...).Scan(&stored)
 	switch {
 	case err == nil:
 		r.agentSessionID = stored
+	case bindWake && errors.Is(err, sql.ErrNoRows):
+		return handlers.StartResult{}, ErrWakeReplaced
 	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
 		return handlers.StartResult{}, fmt.Errorf("opening session %d: %w", r.id, err)
-	}
-	if bindWake && r.agentSessionID != judged {
-		return handlers.StartResult{}, ErrWakeReplaced
 	}
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	m := Mode{Agent: r.kind, SessionID: r.agentSessionID, Resume: r.agentSessionID != ""}
