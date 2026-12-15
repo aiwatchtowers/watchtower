@@ -55,19 +55,20 @@ func TestRun_OpenedBeforeTheSwap(t *testing.T) {
 		if name != Files[0] {
 			return nil
 		}
-		switch at {
-		case stageDeleteMode:
+		if at == stageDeleteMode {
 			h = startHelper(t, "writer", w.path(Files[0]))
 			if got := h.waitLine(t); got != "ready" {
 				t.Fatalf("helper said %q", got)
 			}
-		case stageExported:
+		}
+		if at == stageExported {
 			// The exclusive lock is held: the helper's INSERT waits on it.
 			if _, err := h.stdin.Write([]byte("go\n")); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(300 * time.Millisecond)
-		case stageSwapped:
+		}
+		if at == stageSwapped {
 			select {
 			case err := <-h.done:
 				h.done <- err

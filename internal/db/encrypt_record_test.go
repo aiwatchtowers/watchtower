@@ -34,19 +34,7 @@ func TestWriteCopyRecord_RecordsAndClearsTheCounter(t *testing.T) {
 	if err := c.QueryRowContext(context.Background(), `SELECT max(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&want); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
-	rows, err := c.QueryContext(context.Background(), `SELECT key, value FROM db_maintenance`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			t.Fatal(err)
-		}
-		got[k] = v
-	}
-	_ = rows.Close()
+	got := maintenanceRows(t, c)
 	if got[maintLastCompactedVersion] != strconv.FormatInt(want, 10) {
 		t.Errorf("last_compacted_version = %q, want %d", got[maintLastCompactedVersion], want)
 	}
@@ -58,6 +46,27 @@ func TestWriteCopyRecord_RecordsAndClearsTheCounter(t *testing.T) {
 			t.Errorf("%s still present", k)
 		}
 	}
+}
+
+func maintenanceRows(t *testing.T, c *sql.Conn) map[string]string {
+	t.Helper()
+	rows, err := c.QueryContext(context.Background(), `SELECT key, value FROM db_maintenance`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			t.Fatal(err)
+		}
+		got[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func TestWriteCopyRecord_NoMaintenanceTableIsAnError(t *testing.T) {

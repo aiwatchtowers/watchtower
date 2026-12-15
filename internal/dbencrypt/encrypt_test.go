@@ -221,7 +221,7 @@ func TestRun_CrashStates(t *testing.T) {
 			t.Run(name+"/"+string(at), func(t *testing.T) {
 				w := plainWorkspace(t)
 				w.crashAt(at, name)
-				firstID := ""
+				var firstID string
 				if w.exists(dbkey.SidecarFile) {
 					firstID = w.sidecar().KeyID
 				} else {

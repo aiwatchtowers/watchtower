@@ -26,7 +26,7 @@ func swappedWorkspace(t *testing.T, name string) (*ws, string) {
 	if s, err := dbfile.Classify(w.path(name + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
 		t.Fatalf("temp is %v, %v; want plaintext", s, err)
 	}
-	id := ""
+	var id string
 	if name == Files[0] {
 		id = w.pendingSidecar().KeyID
 	} else {
@@ -113,41 +113,49 @@ func (l stageLog) leftoverRetires() int {
 	n := 0
 	exported := map[string]bool{}
 	for _, e := range l {
-		switch e.at {
-		case stageExported:
+		if e.at == stageExported {
 			exported[e.name] = true
-		case stageRetire:
-			if !exported[e.name] {
-				n++
-			}
+		}
+		if e.at == stageRetire && !exported[e.name] {
+			n++
 		}
 	}
 	return n
 }
 
-// runSwappedRow sets up row for file, runs, and returns the run's error, the
-// stages it passed and the snapshot before it.
-func runSwappedRow(t *testing.T, row swappedRow, file string) (*ws, string, error, stageLog, map[string]string) {
+// rowRun is one swapped row's run: the workspace, the key id that names the
+// swapped file, the run's error, the stages it passed and the snapshot
+// before it.
+type rowRun struct {
+	w      *ws
+	id     string
+	err    error
+	log    stageLog
+	before map[string]string
+}
+
+// runSwappedRow sets up row for file and runs.
+func runSwappedRow(t *testing.T, row swappedRow, file string) rowRun {
 	t.Helper()
 	w, id := swappedWorkspace(t, file)
 	row.setup(t, w, file, id)
-	before := snapshot(t, w.dir)
+	r := rowRun{w: w, id: id, before: snapshot(t, w.dir)}
 	created := w.seCreated()
-	var log stageLog
-	log.record(t)
-	_, err := w.run()
+	r.log.record(t)
+	_, r.err = w.run()
 	hook = nil
 	if row.outcome == "unchanged" && w.seCreated() != created {
 		t.Errorf("a key was minted")
 	}
-	return w, id, err, log, before
+	return r
 }
 
 func TestRun_SwappedStateTable(t *testing.T) {
 	for _, file := range Files {
 		for _, row := range swappedRows() {
 			t.Run(file+"/"+row.name, func(t *testing.T) {
-				w, id, err, _, before := runSwappedRow(t, row, file)
+				r := runSwappedRow(t, row, file)
+				w, id, err, before := r.w, r.id, r.err, r.before
 				tmp := w.path(file + SuffixEncrypting)
 				switch row.outcome {
 				case "retire":
@@ -208,7 +216,7 @@ func TestRun_NeverRetiresWithoutVerifiedKey(t *testing.T) {
 	for _, file := range Files {
 		for _, row := range swappedRows() {
 			t.Run(file+"/"+row.name, func(t *testing.T) {
-				_, _, _, log, before := runSwappedRow(t, row, file)
+				log := runSwappedRow(t, row, file).log
 				want := 0
 				if row.outcome == "retire" {
 					want = 1
@@ -216,7 +224,6 @@ func TestRun_NeverRetiresWithoutVerifiedKey(t *testing.T) {
 				if got := log.leftoverRetires(); got != want {
 					t.Errorf("%d retires of the crashed run's plaintext, want %d (%v)", got, want, log)
 				}
-				_ = before
 			})
 		}
 		classes := map[string]error{
