@@ -6,8 +6,8 @@ import ViewInspector
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// Project setup (#2731 §4.3): the page screen behind the Watchman tab's
-/// gear that replaced Agent Settings — Workflow, Board, Watchman.
+/// Project setup (#2731 §4.3): the page screen behind the ⋯ menu's Project
+/// Setup… that replaced Agent Settings — Workflow, Board, Watchman.
 @MainActor
 final class ProjectSetupScreenTests: XCTestCase {
     private var pool: DatabasePool!
@@ -54,6 +54,46 @@ final class ProjectSetupScreenTests: XCTestCase {
         XCTAssertNoThrow(try sut.find(WatchmanProjectSettingsSection.self), "#2730's section, as is")
         for section in ProjectSetupSection.allCases {
             XCTAssertNoThrow(try sut.find(viewWithId: section), "\(section)'s scroll anchor")
+        }
+    }
+
+    /// The first-run "Three things for <name>" card left with the console
+    /// (#3058): the hand-over asks who merges, the goal is in the Watchman
+    /// section. With a wired center and the project's rows read, the screen
+    /// draws the Watchman controls and never the card, with or without the
+    /// project's own merge choice.
+    func testWatchmanSectionWithoutTheFirstRunCard() async throws {
+        let (vm, project) = try await loaded()
+        let center = WatchmanCenter(runner: FakeCLIRunner())
+        let rowsPool: DatabasePool = pool
+        center.readProjectRows = { workbench in
+            try await rowsPool.read { try WatchmanProjectSettingsQueries.rows($0, workbenchID: workbench) }
+        }
+        appState.watchmanCenter = center
+        for (stored, shown) in [(nil, nil), ("off", WatchmanMergeChoice.off)] as [(String?, WatchmanMergeChoice?)] {
+            if let stored {
+                try await pool.write { db in
+                    try db.execute(
+                        sql: """
+                            INSERT INTO watchman_project_settings(workbench_id, key, value, updated_at)
+                            VALUES (?, 'auto_merge', ?, '2026-12-15T09:00:00.000000000Z')
+                            """,
+                        arguments: [project.id, stored])
+                }
+            }
+            let model = center.setup(workbench: project.id)
+            await model.load()
+            XCTAssertEqual(model.rows?.name, "acme-web", "the rows are read")
+            XCTAssertEqual(model.rows?.autoMerge, stored)
+
+            let label = "choice \(stored ?? "unset")"
+            let sut = try screen(vm, project).inspect()
+            XCTAssertNoThrow(try sut.find(WatchmanProjectSettingsContent.self), label)
+            XCTAssertEqual(try sut.find(WatchmanMergeMenu.self).actualView().choice, shown, label)
+            XCTAssertNoThrow(try sut.find(text: WatchmanSetupCopy.whoMerges), label)
+            XCTAssertNoThrow(try sut.find(text: WatchmanSetupCopy.whoApproves), label)
+            XCTAssertThrowsError(try sut.find(text: "Three things for acme-web"), label)
+            XCTAssertThrowsError(try sut.find(text: "Who merges finished work?"), label)
         }
     }
 

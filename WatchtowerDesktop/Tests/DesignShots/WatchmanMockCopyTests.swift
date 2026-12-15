@@ -102,7 +102,7 @@ final class WatchmanMockCopyTests: XCTestCase {
     /// pinned by `WatchmanSetupCopyTests`.
     func testProjectSetupFrames() {
         let names = Set(WatchmanShotFixtures.shots.map(\.name))
-        for name in ["watchman-setup-card", "watchman-setup-card-armed", "watchman-setup-section"] {
+        for name in ["watchman-setup-section"] {
             XCTAssertTrue(names.contains(name), name)
         }
     }

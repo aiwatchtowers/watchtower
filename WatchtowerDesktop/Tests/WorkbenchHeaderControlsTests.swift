@@ -653,6 +653,17 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertTrue(vm.layout(projectID: s.project.id).isShowing(.board))
     }
 
+    /// Project setup's home on the Mac is the ⋯ menu (#3058: the console's
+    /// strip gear went with the tab): its Project Setup… opens the screen.
+    func testMoreMenuHasProjectSetup() async throws {
+        let s = try await seed()
+        let vm = makeVM()
+        let more = try controls(vm, s.project).inspect()
+            .find(ViewType.Menu.self) { try $0.help().string() == "Workbench actions" }
+        try more.find(button: "Project Setup…").tap()
+        XCTAssertEqual(vm.pageScreen(projectID: s.project.id), .projectSetup)
+    }
+
     /// The file tab (#2731 §4.1): there only while a file is open, titled
     /// with the active file; it shows Files, and its ✕ closes every open
     /// file and gives the pane's place back.

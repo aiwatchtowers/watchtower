@@ -34,7 +34,7 @@ struct WatchmanProjectSettingsSection: View {
             .task(id: center.needsPolling) { await center.watch() }
             // Again when a learning pass or a backtest ends: its line changed.
             .task(id: Self.isBusy(row, phase)) { await model.load() }
-            // Without the status (no CLI) too, and after the card saved one.
+            // Without the status (no CLI) too, and after a reread changed the goal.
             .task(id: model.rows?.goal) { await center.loadGoal(workbench: workbenchID) }
             .id(workbenchID)
         }
@@ -155,7 +155,7 @@ struct WatchmanProjectSettingsContent: View {
                 ) { saved in
                     editsGoal = false
                     actions.clearError(.goal(workbench: model.workbenchID))
-                    // The setup card pre-fills from these rows.
+                    // The rows carry the goal too: read them again.
                     if saved { Task { await model.load() } }
                 }
             } control: {
@@ -295,5 +295,31 @@ struct WatchmanSetupRow<Detail: View, Control: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Spacing.regular) { control }
         }
+    }
+}
+
+/// Who merges, as a menu pill. Picking the checked one is a pick too: it
+/// gives a project on the default its own value.
+struct WatchmanMergeMenu: View {
+    let choice: WatchmanMergeChoice?
+    let onPick: (WatchmanMergeChoice) -> Void
+
+    private typealias Copy = WatchmanSetupCopy
+
+    var body: some View {
+        Menu {
+            ForEach(WatchmanMergeChoice.allCases, id: \.self) { item in
+                Toggle(Copy.choice(item), isOn: Binding(get: { choice == item }, set: { _ in onPick(item) }))
+            }
+        } label: {
+            MenuLabel(text: choice.map(Copy.pill) ?? "—",
+                      systemImage: "arrow.triangle.merge", color: Tone.status("gray"))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Copy.whoMerges)
+        .accessibilityValue(choice.map(Copy.choice) ?? "")
     }
 }

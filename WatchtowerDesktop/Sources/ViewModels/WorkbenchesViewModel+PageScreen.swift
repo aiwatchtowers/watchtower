@@ -51,9 +51,10 @@ extension WorkbenchesViewModel {
         pageScreen(projectID: projectID) != nil
     }
 
-    /// The ⋯ menus' Project Setup…, the Watchman strip's gear and the
-    /// Board's Columns…: the screen covers the workspace, in place of
-    /// another page screen; `section` is where it scrolls to.
+    /// The ⋯ menus' Project Setup…, the Watchman's Project links (a
+    /// `.watchman` route too) and the Board's Columns…: the screen covers
+    /// the workspace, in place of another page screen; `section` is where
+    /// it scrolls to.
     func openProjectSetup(projectID: Int64, section: ProjectSetupSection? = nil) {
         closeCleanupScreen(projectID: projectID)
         decisionsScreens.remove(projectID)

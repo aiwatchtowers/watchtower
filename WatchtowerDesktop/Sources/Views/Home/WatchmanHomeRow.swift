@@ -8,7 +8,7 @@ import WatchtowerCore
 /// so. A failed read says so with Retry (C11), never the quiet line and
 /// never Turn On. With Watchman off (on for no workbench) it says what
 /// Watchman does, with **Turn On** — Home's only `.kitPrimary` (C7) — which
-/// opens the most recently used workbench's Watchman pane; Journal › hides.
+/// opens Project setup at Watchman of the most recently used workbench; Journal › hides.
 struct WatchmanHomeRow: View {
     /// nil: nothing decided or parked last night (or tonight).
     let counts: WatchmanNightCounts?
