@@ -41,7 +41,9 @@ type Applier struct {
 	// CodexHome is Codex's home ($CODEX_HOME when the owner set one); ""
 	// means <Home>/.codex.
 	CodexHome string
-	Now       func() time.Time
+	// Getenv is Env.Getenv: the environment the modules' facets read.
+	Getenv func(string) string
+	Now    func() time.Time
 	// RepoState reads the git state of one workbench repository file
 	// (folder, its relative path); RepoBranch the branch checked out in a
 	// workbench folder ("detached:<short sha>" for a detached HEAD). Both are
@@ -70,7 +72,7 @@ type Applier struct {
 
 // env is where a's file destinations live.
 func (a *Applier) env() Env {
-	return Env{Home: a.Home, CodexHome: a.CodexHome, RepoState: a.RepoState}
+	return Env{Home: a.Home, CodexHome: a.CodexHome, Getenv: a.Getenv, RepoState: a.RepoState}
 }
 
 func (a *Applier) now() time.Time {

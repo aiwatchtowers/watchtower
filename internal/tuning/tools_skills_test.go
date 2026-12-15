@@ -644,7 +644,6 @@ func TestGetAgentInstructions_SymlinkedFolderMissingFile(t *testing.T) {
 // and its instruction file come from its Coach facet, and propose to the
 // module's generic destinations.
 func TestSkills_ModuleAgent(t *testing.T) {
-	t.Setenv("COPILOT_HOME", "")
 	f := newFixture(t)
 	put(t, filepath.Join(f.home, ".copilot", "skills", "acme", "SKILL.md"), "Copilot home copy.\n")
 	dir := f.repoWorkbench(t, map[string]string{
@@ -689,12 +688,18 @@ func TestSkills_ModuleAgent(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(dir, ".github"))
 }
 
-// An absolute COPILOT_HOME moves the home skills; a skill in no folder is
-// a refusal naming it.
+// An absolute COPILOT_HOME (from Deps.CoachEnv, never the process's own)
+// moves the home skills; a skill in no folder is a refusal naming it.
 func TestSkills_ModuleAgentHomeEnv(t *testing.T) {
 	alt := t.TempDir()
-	t.Setenv("COPILOT_HOME", alt)
+	t.Setenv("COPILOT_HOME", t.TempDir())
 	f := newFixture(t)
+	f.getenv = func(k string) string {
+		if k == "COPILOT_HOME" {
+			return alt
+		}
+		return ""
+	}
 	put(t, filepath.Join(alt, "skills", "acme", "SKILL.md"), "Alt home.\n")
 	put(t, filepath.Join(f.home, ".copilot", "skills", "stale", "SKILL.md"), "Not read.\n")
 	rows := f.rows(t, "list_skills", `{}`)

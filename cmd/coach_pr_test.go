@@ -559,6 +559,7 @@ func TestCoachGitHubErr(t *testing.T) {
 		{fmt.Errorf("%w: x", workbenchgit.ErrNoGH), coach.ErrNoGH},
 		{fmt.Errorf("%w: x", workbenchgit.ErrPushFailed), coach.ErrPushFailed},
 		{fmt.Errorf("%w: x", workbenchgit.ErrPRFailed), coach.ErrPRFailed},
+		{fmt.Errorf("%w: x", workbenchgit.ErrParentMissing), coach.ErrParentMissing},
 		{&workbenchgit.BaseDiffersError{Current: "x"}, coach.ErrBaseDiffers},
 		{errors.New("other"), coach.ErrPRUnreadable},
 	} {
@@ -571,4 +572,35 @@ func TestCoachGitHubErr(t *testing.T) {
 	plain := errors.New("plain")
 	assert.Equal(t, plain, coachGitHubErr(plain, nil))
 	assert.False(t, strings.Contains(coachGitHubErr(&workbenchgit.BaseDiffersError{Current: "Theirs."}, nil).Error(), "Theirs"))
+}
+
+// A module's repository instruction file (.github/copilot-instructions.md)
+// asks Publish to refuse a base without its folder; that refusal fails the
+// Accept with the not-found sentence and leaves the proposal open, and a
+// base with the folder gets the pull request.
+func TestCoachAcceptPR_ModuleInstructionsNeedTheFolder(t *testing.T) {
+	d := coachSetup(t)
+	f := installFakeGitHub(t)
+	id, err := d.InsertChatCoachProposal(db.CoachProposal{Fingerprint: "pr-copilot", Kind: "add",
+		Destination: "instructions_repo:copilot", WorkbenchID: prWorkbench(t, d), Title: "Use the board",
+		Why: "Asked twice.", Metric: "corrections", AfterText: "Use the board.\n", Sources: 1}, nil, time.Now())
+	require.NoError(t, err)
+
+	f.publishErr = fmt.Errorf("%w: .github on the base", workbenchgit.ErrParentMissing)
+	out, err := runCoach(t, "", "accept", strconv.FormatInt(id, 10), "--json")
+	require.Error(t, err)
+	top := coachJSONObject(t, out)
+	assert.JSONEq(t, `"failed"`, string(top["code"]))
+	assert.Contains(t, string(top["error"]), ".github/copilot-instructions.md not found")
+	p, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Equal(t, "open", p.Status)
+
+	f.publishErr = nil
+	out, err = runCoach(t, "", "accept", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	require.Len(t, f.published, 1)
+	assert.Equal(t, ".github/copilot-instructions.md", f.published[0].Rel)
+	assert.True(t, f.published[0].MayCreate)
+	assert.True(t, f.published[0].ParentMustExist)
 }

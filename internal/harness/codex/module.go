@@ -109,7 +109,7 @@ func home(e harness.Env) string {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		return o.Home()
 	}
-	if v := os.Getenv("CODEX_HOME"); filepath.IsAbs(v) {
+	if v := harness.AbsEnv(os.Getenv, "CODEX_HOME"); v != "" {
 		return v
 	}
 	return codexHomeIn("")

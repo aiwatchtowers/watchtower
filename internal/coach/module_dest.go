@@ -3,11 +3,13 @@ package coach
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/harness"
 )
@@ -20,9 +22,10 @@ import (
 // whose rules are those of the built-in of its class: the user skill (a
 // global chat destination under the home, never created), the workbench
 // skill and the workbench instruction file (repository files, the latter
-// created when absent in an existing folder). A module destination is never
-// a weekly one: only a tuning chat names it, and only the owner's Accept
-// writes it (COACH-01).
+// created when absent in an existing folder). The weekly run never proposes
+// to one from scratch: a tuning chat names it; the judge may file a weekly
+// cut of an accepted user skill edit with a no_effect verdict (writeCut),
+// and only the owner's Accept writes either (COACH-01).
 const (
 	moduleSkillUser        = "skill_user"
 	moduleSkillRepo        = "skill_repo"
@@ -32,7 +35,11 @@ const (
 // errSkillInTwoFolders refuses a module user skill present in more than one
 // of the module's home skill folders: the agent loads both, so neither copy
 // is the one to edit (the rule ask #1202 set for Codex).
-var errSkillInTwoFolders = errors.New("the agent sees this skill in two folders — remove one copy first")
+var errSkillInTwoFolders = errors.New(SkillInTwoFoldersLine)
+
+// SkillInTwoFoldersLine is errSkillInTwoFolders' sentence, for a reader that
+// lists such a skill without reading it (the tuning chat's list_skills).
+const SkillInTwoFoldersLine = "the agent sees this skill in two folders — remove one copy first"
 
 // builtinDestination is a destination name the coach's own tables hold.
 func builtinDestination(name string) bool {
@@ -53,6 +60,12 @@ func moduleDestOf(name string) (class, harnessID string, ok bool) {
 		return dest, h, true
 	}
 	return "", "", false
+}
+
+// isModuleDest is whether name is a module destination.
+func isModuleDest(name string) bool {
+	_, _, ok := moduleDestOf(name)
+	return ok
 }
 
 // destClass is what the coach's switches dispatch on: a built-in name is
@@ -116,7 +129,7 @@ func moduleRepoSkillDir(harnessID string) string {
 	if !ok {
 		return ""
 	}
-	for _, f := range c.SkillFolders() {
+	for _, f := range c.SkillFolders(nil) { // the relative entries depend on no variable
 		if !strings.HasPrefix(f, "~/") && !filepath.IsAbs(f) {
 			return f
 		}
@@ -142,7 +155,7 @@ func ModuleUserSkillDirs(e Env, harnessID string) []string {
 		return nil
 	}
 	var out []string
-	for _, f := range c.SkillFolders() {
+	for _, f := range c.SkillFolders(e.Getenv) {
 		switch {
 		case strings.HasPrefix(f, "~/"):
 			if e.Home != "" {
@@ -155,24 +168,41 @@ func ModuleUserSkillDirs(e Env, harnessID string) []string {
 	return out
 }
 
+// errSkillFolderUnreadable refuses a module user skill when one of the
+// module's home skill folders could not be looked in (no permission, an I/O
+// error): a copy hidden there would make the edit land beside the one the
+// agent loads, so the coach edits none until it sees every folder.
+var errSkillFolderUnreadable = errors.New("a skills folder of the agent could not be read — the coach edits the skill once it can see every folder")
+
 // moduleSkillCopies are the copies of a module user skill that exist (any
-// kind of entry: the read refuses a symlink or special file).
-func moduleSkillCopies(e Env, harnessID, name string) []string {
+// kind of entry: the read refuses a symlink or special file). A folder that
+// is missing (or not a folder) holds none; any other lookup failure is
+// errSkillFolderUnreadable naming the folder.
+func moduleSkillCopies(e Env, harnessID, name string) ([]string, error) {
 	var out []string
 	for _, dir := range ModuleUserSkillDirs(e, harnessID) {
 		p := filepath.Join(dir, name, "SKILL.md")
-		if _, err := os.Lstat(p); err == nil {
+		_, err := os.Lstat(p)
+		switch {
+		case err == nil:
 			out = append(out, p)
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		default:
+			return nil, fmt.Errorf("%s: %w", dir, errSkillFolderUnreadable)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // ModuleSkillPath is the one copy of a module user skill; ok is false when
-// it is in none of the module's home folders or in more than one.
+// it is in none of the module's home folders or in more than one, when the
+// name is not a skill name, or when a folder could not be looked in.
 func ModuleSkillPath(e Env, harnessID, name string) (string, bool) {
-	copies := moduleSkillCopies(e, harnessID, name)
-	if len(copies) != 1 {
+	if checkSkillName(name) != nil {
+		return "", false
+	}
+	copies, err := moduleSkillCopies(e, harnessID, name)
+	if err != nil || len(copies) != 1 {
 		return "", false
 	}
 	return copies[0], true
@@ -186,8 +216,13 @@ func moduleUserSkillFile(e Env, harnessID, skill string) (userFile, error) {
 	if len(dirs) == 0 {
 		return userFile{}, errNotSupported
 	}
-	copies := moduleSkillCopies(e, harnessID, skill)
+	if err := checkSkillName(skill); err != nil {
+		return userFile{}, err
+	}
+	copies, err := moduleSkillCopies(e, harnessID, skill)
 	switch {
+	case err != nil:
+		return userFile{}, err
 	case len(copies) == 0:
 		return userFile{}, errSkillNotFound
 	case len(copies) > 1:

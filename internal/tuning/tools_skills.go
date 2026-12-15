@@ -81,11 +81,9 @@ const unreadableSkills = "this skills folder could not be read (a symlink, or no
 
 // codexTwoFolders is the note of a Codex skill in both folders when the
 // coach's own sentence is not at hand (a copy went between the listing and
-// the read).
+// the read, so the read succeeded). A module's skill falls back to the
+// coach's sentence, coach.SkillInTwoFoldersLine, which names no folder.
 const codexTwoFolders = "Codex sees this skill in two folders — remove one copy first."
-
-// moduleTwoFolders is that note for a module's skill.
-const moduleTwoFolders = "The agent sees this skill in two folders — remove one copy first."
 
 // repoFolderGone is the note and the row error of a workbench folder that
 // is gone (or is not a folder).
@@ -191,51 +189,40 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 		out = append(out, skillRow{Agent: string(claude.agent), Scope: scopeHome, Name: name,
 			Path: homePath(env.Home, coach.ClaudeSkillPath(env, name)), Destination: claude.home})
 	}
-	in := map[string][]string{}
-	for _, top := range []string{filepath.Join(env.Home, ".agents"), codexHomeOf(env.Home, env.CodexHome)} {
-		names, ok := skillNames(top, "skills")
-		if !ok {
-			unreadable(codex, scopeHome, homePath(env.Home, filepath.Join(top, "skills")))
-		}
-		for _, name := range names {
-			in[name] = append(in[name], filepath.Join(top, "skills", name, "SKILL.md"))
-		}
+	// The agents whose user skills live in more than one home folder: Codex
+	// (~/.agents/skills and its home's) and each module with a user skill
+	// destination. A skill in two of them is loaded twice, so the coach edits
+	// neither copy (ask #1202).
+	type homeSkills struct {
+		k          skillKind
+		dirs       []string
+		twoFolders string
 	}
-	for _, name := range slices.Sorted(maps.Keys(in)) {
-		row := skillRow{Agent: string(codex.agent), Scope: scopeHome, Name: name, Destination: codex.home}
-		if len(in[name]) > 1 {
-			// Codex loads both copies; the coach refuses to edit either (ask #1202).
-			row.Destination, row.Note = "", codexTwoFolders
-			if _, err := coach.ReadText(d, env, codex.home, 0, "", name); err != nil {
-				row.Note = err.Error() // the coach's sentence, naming the real Codex home
-			}
-		}
-		for _, p := range in[name] {
-			row.Path = homePath(env.Home, p)
-			out = append(out, row)
-		}
-	}
+	homes := []homeSkills{{k: codex, twoFolders: codexTwoFolders, dirs: []string{
+		filepath.Join(env.Home, ".agents", "skills"), filepath.Join(codexHomeOf(env.Home, env.CodexHome), "skills")}}}
 	for _, k := range moduleSkillKinds(kinds) {
-		if k.home == "" {
-			continue
+		if k.home != "" {
+			homes = append(homes, homeSkills{k: k, twoFolders: coach.SkillInTwoFoldersLine,
+				dirs: coach.ModuleUserSkillDirs(env, string(k.agent))})
 		}
+	}
+	for _, h := range homes {
 		in := map[string][]string{}
-		for _, dir := range coach.ModuleUserSkillDirs(env, string(k.agent)) {
+		for _, dir := range h.dirs {
 			names, ok := skillNames(filepath.Dir(dir), filepath.Base(dir))
 			if !ok {
-				unreadable(k, scopeHome, homePath(env.Home, dir))
+				unreadable(h.k, scopeHome, homePath(env.Home, dir))
 			}
 			for _, name := range names {
 				in[name] = append(in[name], filepath.Join(dir, name, "SKILL.md"))
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(in)) {
-			row := skillRow{Agent: string(k.agent), Scope: scopeHome, Name: name, Destination: k.home}
+			row := skillRow{Agent: string(h.k.agent), Scope: scopeHome, Name: name, Destination: h.k.home}
 			if len(in[name]) > 1 {
-				// The agent loads both copies; the coach edits neither.
-				row.Destination, row.Note = "", moduleTwoFolders
-				if _, err := coach.ReadText(d, env, k.home, 0, "", name); err != nil {
-					row.Note = err.Error()
+				row.Destination, row.Note = "", h.twoFolders
+				if _, err := coach.ReadText(d, env, h.k.home, 0, "", name); err != nil {
+					row.Note = err.Error() // the coach's sentence (Codex's names its real home)
 				}
 			}
 			for _, p := range in[name] {

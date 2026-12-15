@@ -7,12 +7,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
+	"watchtower/internal/coach"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -89,5 +92,77 @@ func TestNoModule_CopilotIsNotRegistered(t *testing.T) {
 	cfg.Workbench.DefaultAgent = string(id)
 	if h, err := harness.Resolve("", cfg); !errors.Is(err, harness.ErrUnknown) || h != nil {
 		t.Fatalf("Resolve(\"\", default copilot) = %v, %v; want nil, ErrUnknown", h, err)
+	}
+}
+
+// A coach_proposals row the copilot module wrote (skill_user owned by
+// copilot), read by a build without that module: the row still lists, under
+// the "<destination>:<harness>" name, but no destination has that name, and
+// the read and the Accept refuse it — nothing is written, neither in
+// ~/.copilot nor in any other agent's skill folder, and the proposal stays
+// open.
+func TestNoModule_StoredCopilotCoachRowIsRefused(t *testing.T) {
+	const name = "skill_user:copilot"
+	// The codec a build with the copilot module had when it stored the row.
+	db.RegisterCoachDestinationCodec(db.CoachDestinationCodec{
+		Encode: func(n string) (string, string, bool) { return "skill_user", "copilot", n == name },
+	})
+	d, err := db.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	id, err := d.InsertChatCoachProposal(db.CoachProposal{Fingerprint: "copilot-row", Kind: "add", Destination: name,
+		Skill: "a", Title: "t", Why: "w", Metric: "corrections", Signal: "none",
+		BeforeText: "Read the plan.\n", AfterText: "Read the plan.\nCheck the board.\n"}, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This build's codec: the coach's, which knows no copilot (as
+	// internal/harness/all installs it).
+	db.RegisterCoachDestinationCodec(coach.DestinationCodec())
+	t.Cleanup(func() { db.RegisterCoachDestinationCodec(db.CoachDestinationCodec{}) })
+
+	p, err := d.GetCoachProposal(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Destination != name {
+		t.Fatalf("stored row reads as %q, want %q", p.Destination, name)
+	}
+	if dest, h, ok := coach.LegacyDestination(p.Destination); ok {
+		t.Fatalf("LegacyDestination(%q) = %q, %q, true; want unknown", p.Destination, dest, h)
+	}
+
+	home := t.TempDir()
+	skills := map[string]string{}
+	for _, dir := range []string{".copilot", ".claude", ".agents"} {
+		path := filepath.Join(home, dir, "skills", "a", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("Read the plan.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		skills[path] = "Read the plan.\n"
+	}
+	env := coach.Env{Home: home, Getenv: func(string) string { return "" }}
+	if _, err := coach.ReadText(d, env, p.Destination, 0, "", "a"); err == nil {
+		t.Fatal("ReadText of the copilot row succeeded without the module")
+	}
+	if _, ok := coach.ModuleSkillPath(env, "copilot", "a"); ok {
+		t.Fatal("ModuleSkillPath found a copilot skill without the module")
+	}
+	a := &coach.Applier{DB: d, Home: home, Now: time.Now}
+	if _, err := a.Accept(id, ""); err == nil {
+		t.Fatal("Accept of the copilot row succeeded without the module")
+	}
+	if p, err := d.GetCoachProposal(id); err != nil || p.Status != "open" {
+		t.Fatalf("after Accept: %+v, %v; want status open", p.Status, err)
+	}
+	for path, want := range skills {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v; want untouched", path, got, err)
+		}
 	}
 }

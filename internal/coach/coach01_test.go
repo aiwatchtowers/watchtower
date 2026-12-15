@@ -59,7 +59,6 @@ func TestCOACH01_NothingAppliedWithoutAccept(t *testing.T) {
 	require.NoError(t, err)
 	// A Copilot user skill with a chat proposal stored for it (C4): a module
 	// destination is as inert as a built-in one until its own Accept.
-	t.Setenv("COPILOT_HOME", "")
 	copilotSkill := filepath.Join(home, ".copilot", "skills", "a", "SKILL.md")
 	writeFile(t, copilotSkill, "Read the plan.\n")
 	edit := chatEdit()
@@ -229,10 +228,9 @@ func TestCOACH01_HomeDestinationsStayUnderHome(t *testing.T) {
 	}
 	own := t.TempDir()
 	for env, root := range map[string]string{"": filepath.Join(hdir, ".copilot"), own: own} {
-		t.Setenv("COPILOT_HOME", env)
 		p := filepath.Join(root, "skills", "x", "SKILL.md")
 		writeFile(t, p, "x")
-		u, err := userFileOf(Env{Home: hdir}, "skill_user:copilot", "x")
+		u, err := userFileOf(Env{Home: hdir, Getenv: envOf("COPILOT_HOME", env)}, "skill_user:copilot", "x")
 		require.NoError(t, err)
 		assert.True(t, under(u.path, root), u.path)
 		require.NoError(t, os.Remove(p))
@@ -540,7 +538,7 @@ var prHelpers = map[string]bool{
 	"workbenchgit.PublishRequest": true, "workbenchgit.PublishResult": true,
 	"workbenchgit.ErrNoGH": true, "workbenchgit.ErrBaseDiffers": true, "workbenchgit.ErrPushFailed": true,
 	"workbenchgit.ErrPRFailed": true, "workbenchgit.ErrTimeout": true, "workbenchgit.BaseDiffersError": true,
-	"workbenchgit.ErrUnreachable": true,
+	"workbenchgit.ErrUnreachable": true, "workbenchgit.ErrParentMissing": true,
 }
 
 // prHelperProblems is COACH-01 (b)'s pull-request rule over files of any

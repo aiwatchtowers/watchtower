@@ -246,7 +246,8 @@ func readRefusal(err error, skill string) error {
 	case errors.Is(err, errPackSkill):
 		return refuse("%s is a Watchtower pack skill: propose a pack_overlay", skill)
 	case errors.Is(err, errUnsafeFile), errors.Is(err, errCodexRulesMissing), errors.Is(err, errCodexSkillTwice),
-		errors.Is(err, errSkillInTwoFolders), errors.Is(err, errInstructionsFolderMissing), errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
+		errors.Is(err, errSkillInTwoFolders), errors.Is(err, errSkillFolderUnreadable), errors.Is(err, errInstructionsFolderMissing),
+		errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
 		errors.Is(err, errSettingsNotRegular), errors.Is(err, errSettingsInvalid),
 		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound):
 		return refusal(err.Error())
@@ -296,7 +297,7 @@ func chatEvidence(cited []string) ([]db.CoachEvidence, int) {
 
 // ReadText is the destination's current text, read the way Accept reads it.
 func ReadText(d *db.DB, env Env, dest string, wb int64, prompt, skill string) (CurrentText, error) {
-	a := &Applier{DB: d, Home: env.Home, CodexHome: env.CodexHome, RepoState: env.RepoState}
+	a := &Applier{DB: d, Home: env.Home, CodexHome: env.CodexHome, Getenv: env.Getenv, RepoState: env.RepoState}
 	return a.readCurrent(db.CoachProposal{Destination: dest, WorkbenchID: wb, PromptID: prompt, Skill: skill})
 }
 

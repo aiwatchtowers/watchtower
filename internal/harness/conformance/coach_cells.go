@@ -21,7 +21,7 @@ var coachDestinations = []string{"instructions_user", "instructions_repo", "skil
 func coachCells(c harness.Coach) []cell {
 	return []cell{
 		{id: "coach/instruction-files", status: instructionFilesStatus(c.InstructionFiles())},
-		{id: "coach/skill-folders", status: skillFoldersStatus(c.SkillFolders())},
+		{id: "coach/skill-folders", status: skillFoldersStatus(c.SkillFolders(nil))},
 		{id: "coach/destinations", status: destinationsStatus(c)},
 	}
 }
@@ -77,7 +77,7 @@ func destinationsStatus(c harness.Coach) string {
 		seen[name] = dest
 	}
 	var repo, home bool
-	for _, f := range c.SkillFolders() {
+	for _, f := range c.SkillFolders(nil) {
 		if strings.HasPrefix(f, "~/") || filepath.IsAbs(f) {
 			home = true
 		} else {

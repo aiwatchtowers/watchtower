@@ -67,9 +67,20 @@ func TestModuleDest_Classes(t *testing.T) {
 	}
 }
 
+// envOf is a Getenv holding one variable.
+func envOf(name, value string) func(string) string {
+	return func(k string) string {
+		if k == name {
+			return value
+		}
+		return ""
+	}
+}
+
 func TestModuleDest_UserSkillPaths(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COPILOT_HOME", "")
+	// The process's own variable never reaches a facet: only Env.Getenv does.
+	t.Setenv("COPILOT_HOME", t.TempDir())
 	e := Env{Home: home}
 	assert.Equal(t, []string{filepath.Join(home, ".copilot", "skills")}, ModuleUserSkillDirs(e, "copilot"))
 	_, err := userFileOf(e, copilotSkillUser, "a")
@@ -94,13 +105,14 @@ func TestModuleDest_UserSkillPaths(t *testing.T) {
 
 	// An absolute $COPILOT_HOME is the Copilot home; a relative one is not.
 	own := t.TempDir()
-	t.Setenv("COPILOT_HOME", own)
-	assert.Equal(t, []string{filepath.Join(own, "skills")}, ModuleUserSkillDirs(e, "copilot"))
-	_, err = userFileOf(e, copilotSkillUser, "a")
+	ownHome := Env{Home: home, Getenv: envOf("COPILOT_HOME", own)}
+	assert.Equal(t, []string{filepath.Join(own, "skills")}, ModuleUserSkillDirs(ownHome, "copilot"))
+	_, err = userFileOf(ownHome, copilotSkillUser, "a")
 	require.ErrorIs(t, err, errSkillNotFound, "the ~/.copilot copy is not Copilot's under its own home")
-	t.Setenv("COPILOT_HOME", "rel")
-	assert.Equal(t, []string{filepath.Join(home, ".copilot", "skills")}, ModuleUserSkillDirs(e, "copilot"))
-	t.Setenv("COPILOT_HOME", "")
+	_, err = (&Applier{Home: home, Getenv: ownHome.Getenv}).readCurrent(db.CoachProposal{Destination: copilotSkillUser, Skill: "a"})
+	require.ErrorIs(t, err, errSkillNotFound, "the Applier reads the same seam")
+	rel := Env{Home: home, Getenv: envOf("COPILOT_HOME", "rel")}
+	assert.Equal(t, []string{filepath.Join(home, ".copilot", "skills")}, ModuleUserSkillDirs(rel, "copilot"))
 
 	// A symlinked ~/.copilot (dotfiles) is followed; a symlinked skills
 	// folder below it is refused.
@@ -126,7 +138,6 @@ func TestModuleDest_UserSkillPaths(t *testing.T) {
 // A Copilot user skill: proposed from the chat, written only by Accept, put
 // back by Rollback; an edit by the owner in between makes either refuse.
 func TestModuleDest_UserSkillAcceptRollback(t *testing.T) {
-	t.Setenv("COPILOT_HOME", "")
 	d := openDBs(t)
 	a := newApplier(t, d)
 	p := filepath.Join(a.Home, ".copilot", "skills", "a", "SKILL.md")
@@ -178,12 +189,12 @@ func TestModuleDest_UserSkillAcceptRollback(t *testing.T) {
 // twoHomes is a fake module with two home skill folders.
 type twoHomes struct{}
 
-func (twoHomes) ID() harness.ID             { return "twohomes" }
-func (twoHomes) Info() harness.Info         { return harness.Info{} }
-func (twoHomes) Caps() harness.Caps         { return harness.Caps{} }
-func (twoHomes) Setup() harness.Setup       { return nil }
-func (twoHomes) InstructionFiles() []string { return nil }
-func (twoHomes) SkillFolders() []string     { return []string{"~/.two/a", "~/.two/b"} }
+func (twoHomes) ID() harness.ID                            { return "twohomes" }
+func (twoHomes) Info() harness.Info                        { return harness.Info{} }
+func (twoHomes) Caps() harness.Caps                        { return harness.Caps{} }
+func (twoHomes) Setup() harness.Setup                      { return nil }
+func (twoHomes) InstructionFiles() []string                { return nil }
+func (twoHomes) SkillFolders(func(string) string) []string { return []string{"~/.two/a", "~/.two/b"} }
 func (twoHomes) CoachDestinations() map[string]string {
 	return map[string]string{"skill_user": harness.CoachDestinationName("skill_user", "twohomes")}
 }
@@ -297,4 +308,43 @@ func TestModuleDest_RepoFiles(t *testing.T) {
 	assert.Equal(t, "open", proposal(t, d, id).Status)
 	_, err = os.Lstat(filepath.Join(ghFolder, ".github"))
 	require.True(t, errors.Is(err, os.ErrNotExist), "the coach made no folder")
+}
+
+// A module home skill folder that cannot be looked in (no permission) is a
+// refusal, never "not found" and never a write beside a hidden copy.
+func TestModuleDest_UnreadableSkillFolderRefuses(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 000 folder")
+	}
+	d := openDBs(t)
+	a := newApplier(t, d)
+	skills := filepath.Join(a.Home, ".copilot", "skills")
+	writeFile(t, filepath.Join(skills, "a", "SKILL.md"), "Read the plan.\n")
+	require.NoError(t, os.Chmod(skills, 0))
+	t.Cleanup(func() { _ = os.Chmod(skills, 0o755) })
+
+	_, err := userFileOf(a.env(), copilotSkillUser, "a")
+	require.ErrorIs(t, err, errSkillFolderUnreadable)
+	assert.NotErrorIs(t, err, errSkillNotFound)
+	_, ok := ModuleSkillPath(a.env(), "copilot", "a")
+	assert.False(t, ok)
+
+	edit := chatEdit()
+	edit.Destination = copilotSkillUser
+	_, err = ValidateChatProposal(context.Background(), d.DB, edit, a.env())
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "could not be read")
+
+	// A proposal stored while the folder was readable: Accept writes nothing
+	// and leaves it open.
+	require.NoError(t, os.Chmod(skills, 0o755))
+	prop, err := ValidateChatProposal(context.Background(), d.DB, edit, a.env())
+	require.NoError(t, err)
+	id, err := d.InsertChatCoachProposal(prop, nil, applyNow)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(skills, 0))
+	require.ErrorIs(t, a.acceptErr(id, ""), errSkillFolderUnreadable)
+	assert.Equal(t, "open", proposal(t, d, id).Status)
+	require.NoError(t, os.Chmod(skills, 0o755))
+	assert.Equal(t, "Read the plan.\n", readFile(t, filepath.Join(skills, "a", "SKILL.md")))
 }

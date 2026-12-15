@@ -49,9 +49,9 @@ func (module) InstructionFiles() []string { return []string{"AGENTS.md"} }
 // SkillFolders are the folders Codex loads skills from: the folder's
 // .agents/skills, the owner's ~/.agents/skills and the deprecated
 // <CODEX_HOME>/skills (an absolute $CODEX_HOME, else ~/.codex).
-func (module) SkillFolders() []string {
+func (module) SkillFolders(getenv func(string) string) []string {
 	legacy := "~/.codex/skills"
-	if v := os.Getenv("CODEX_HOME"); filepath.IsAbs(v) {
+	if v := harness.AbsEnv(getenv, "CODEX_HOME"); v != "" {
 		legacy = filepath.Join(v, "skills")
 	}
 	return []string{".agents/skills", "~/.agents/skills", legacy}

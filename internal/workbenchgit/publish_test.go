@@ -268,6 +268,62 @@ func TestPublish_NewFile(t *testing.T) {
 	}
 }
 
+// A request that may create its file only in a folder the base has
+// (ParentMustExist: a harness module's instruction file) is refused while
+// the base lacks the folder — the working copy having it does not count —
+// or holds a file there; once the base has the folder, the PR adds only
+// the file.
+func TestPublish_ParentMustExist(t *testing.T) {
+	f := newPublishFixture(t)
+	const rel = ".github/copilot-instructions.md"
+	if err := os.Mkdir(filepath.Join(f.dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f.dir, ".github/notes.md", "not committed\n")
+	req := f.request(8)
+	req.Rel, req.Before, req.After, req.MayCreate, req.ParentMustExist = rel, "", "Use the board.\n", true, true
+	if _, err := Publish(context.Background(), f.options(nil), req); !errors.Is(err, ErrParentMissing) {
+		t.Fatalf("base without .github: err = %v, want ErrParentMissing", err)
+	}
+	if got := refs(t, f.origin); len(got) != 2 {
+		t.Errorf("origin refs = %q, want main and feature only", got)
+	}
+	if calls := f.ghCalls(t); len(calls) != 0 {
+		t.Errorf("gh ran: %q", calls)
+	}
+	f.assertScratchGone(t, 8)
+
+	// .github is a file on the base: not a folder, refused too.
+	if err := os.RemoveAll(filepath.Join(f.dir, ".github")); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, f.dir, "checkout", "-q", "main")
+	commit(t, f.dir, ".github", "a file\n", "github file")
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	req.BaseSHA = gitIn(t, f.origin, "rev-parse", "refs/heads/main")
+	if _, err := Publish(context.Background(), f.options(nil), req); !errors.Is(err, ErrParentMissing) {
+		t.Fatalf("base with a .github file: err = %v, want ErrParentMissing", err)
+	}
+
+	gitIn(t, f.dir, "rm", "-q", ".github")
+	if err := os.Mkdir(filepath.Join(f.dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, f.dir, ".github/notes.md", "notes\n", "github folder")
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	req.BaseSHA = gitIn(t, f.origin, "rev-parse", "refs/heads/main")
+	if _, err := Publish(context.Background(), f.options(nil), req); err != nil {
+		t.Fatal(err)
+	}
+	tip := gitIn(t, f.origin, "rev-parse", "refs/heads/coach/0a1b2c3d/proposal-8")
+	if got := gitIn(t, f.origin, "diff-tree", "--no-commit-id", "--name-only", "-r", tip); got != rel {
+		t.Errorf("the commit changes %q, want only %s", got, rel)
+	}
+	if got := gitIn(t, f.origin, "show", tip+":"+rel); got != "Use the board." {
+		t.Errorf("%s on the branch = %q", rel, got)
+	}
+}
+
 // A revert of an edit that created the file deletes it again; the base must
 // still hold the text the deletion removes.
 func TestPublish_DeletesTheFile(t *testing.T) {

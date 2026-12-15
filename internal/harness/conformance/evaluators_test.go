@@ -128,9 +128,9 @@ type badCoach struct {
 	dests          map[string]string
 }
 
-func (b badCoach) InstructionFiles() []string           { return b.files }
-func (b badCoach) SkillFolders() []string               { return b.folders }
-func (b badCoach) CoachDestinations() map[string]string { return b.dests }
+func (b badCoach) InstructionFiles() []string                { return b.files }
+func (b badCoach) SkillFolders(func(string) string) []string { return b.folders }
+func (b badCoach) CoachDestinations() map[string]string      { return b.dests }
 
 func TestConformance_CoachCellsCatchABadTable(t *testing.T) {
 	good := badCoach{files: []string{".github/x.md"}, folders: []string{".x/skills", "~/.x/skills"},

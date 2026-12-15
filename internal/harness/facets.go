@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"watchtower/internal/providers"
@@ -128,8 +129,10 @@ type Coach interface {
 	// <name>/SKILL.md: a relative path is inside the workbench folder (the
 	// first relative one is the skill_repo folder), a "~/" path is under the
 	// owner's home, an absolute path (a home the owner moved through the
-	// agent's own variable) is used as is.
-	SkillFolders() []string
+	// agent's own variable) is used as is. getenv is the environment those
+	// variables are read from (the caller's seam: os.Getenv in production);
+	// nil reads none, so the module's defaults apply.
+	SkillFolders(getenv func(string) string) []string
 	// CoachDestinations are the coach destinations the agent has, each
 	// neutral destination (instructions_user, instructions_repo, skill_user,
 	// skill_repo, settings_allow, rules_allow) to the name the coach's LLM
@@ -170,4 +173,17 @@ type WorkbenchSetup interface {
 type SlackLive interface {
 	// SlackLiveBinary is the CLI the Slack Live probe runs.
 	SlackLiveBinary(e Env) string
+}
+
+// AbsEnv is the variable name read through getenv when it holds an absolute
+// path, else "" (a nil getenv reads nothing): how a module honours a home
+// the owner moved ($CODEX_HOME, $COPILOT_HOME) — a relative value is not one.
+func AbsEnv(getenv func(string) string, name string) string {
+	if getenv == nil {
+		return ""
+	}
+	if v := getenv(name); filepath.IsAbs(v) {
+		return v
+	}
+	return ""
 }

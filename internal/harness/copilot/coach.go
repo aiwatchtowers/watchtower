@@ -1,7 +1,6 @@
 package copilot
 
 import (
-	"os"
 	"path/filepath"
 
 	"watchtower/internal/harness"
@@ -15,10 +14,10 @@ func (Module) InstructionFiles() []string {
 
 // SkillFolders are the folders Copilot CLI loads skills from: the folder's
 // .github/skills and the owner's skills under the Copilot home (an absolute
-// $COPILOT_HOME, else ~/.copilot).
-func (Module) SkillFolders() []string {
+// $COPILOT_HOME read through getenv, else ~/.copilot).
+func (Module) SkillFolders(getenv func(string) string) []string {
 	user := "~/.copilot/skills"
-	if v := os.Getenv("COPILOT_HOME"); filepath.IsAbs(v) {
+	if v := harness.AbsEnv(getenv, "COPILOT_HOME"); v != "" {
 		user = filepath.Join(v, "skills")
 	}
 	return []string{".github/skills", user}

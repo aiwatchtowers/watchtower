@@ -629,3 +629,43 @@ func TestSyncPRs_VerdictAlreadyDecided(t *testing.T) {
 	assert.Equal(t, 1, f.stateCalls)
 	assert.Equal(t, "no_effect", proposal(t, d, id).Verdict)
 }
+
+// A module's repository instruction file on the pull-request route: the
+// file may be created but its folder never is. A base without .github is the
+// same refusal as on the working copy (IsMissing, proposal open); a base with
+// it gets a pull request adding only the file. A built-in file never asks
+// for its folder.
+func TestAcceptPR_ModuleInstructionsNeedTheFolderOnTheBase(t *testing.T) {
+	d := openDBs(t)
+	a, f, folder, wb := prApplier(t, d)
+	before := folderFiles(t, folder)
+
+	id := propose(t, d, repoProposal(copilotInstructions, wb, "", "", "Use the board.\n"))
+	f.publishErr = fmt.Errorf("%w: .github on the base", ErrParentMissing)
+	_, err := a.Accept(id, "")
+	require.Error(t, err)
+	assert.True(t, IsMissing(err), "%v", err)
+	assert.ErrorIs(t, err, ErrParentMissing)
+	assert.Contains(t, err.Error(), ".github/copilot-instructions.md not found")
+	assert.Contains(t, err.Error(), "its folder does not exist in the workbench folder")
+	assert.Equal(t, "open", proposal(t, d, id).Status)
+	assert.Empty(t, proposal(t, d, id).PRURL)
+
+	f.publishErr = nil
+	r, err := a.Accept(id, "")
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/acme/repo/pull/1", r.PRURL)
+	require.Len(t, f.published, 1)
+	req := f.published[0]
+	assert.Equal(t, ".github/copilot-instructions.md", req.Rel)
+	assert.True(t, req.MayCreate)
+	assert.True(t, req.ParentMustExist, "the folder is never created by the pull request")
+	assert.Equal(t, "accepted", proposal(t, d, id).Status)
+	assert.Equal(t, before, folderFiles(t, folder), "the working copy is never written")
+
+	id = propose(t, d, repoProposal(DestRepoClaudeMD, wb, "", "Run tests.\n", "Run tests.\nKeep diffs small.\n"))
+	_, err = a.Accept(id, "")
+	require.NoError(t, err)
+	require.Len(t, f.published, 2)
+	assert.False(t, f.published[1].ParentMustExist, "CLAUDE.md's folder is the repository root")
+}

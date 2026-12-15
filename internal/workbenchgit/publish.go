@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -50,6 +51,9 @@ var (
 	// ErrUnreachable: gh could not tell whether the owner is logged in —
 	// offline, GitHub down — so nothing was tried.
 	ErrUnreachable = errors.New("gh could not reach GitHub")
+	// ErrParentMissing: the file is missing from the base and so is its
+	// folder, for a request that must not create the folder (ParentMustExist).
+	ErrParentMissing = errors.New("the file's folder is missing on the default branch")
 )
 
 // BaseDiffersError is ErrBaseDiffers (errors.Is) with what the base holds
@@ -77,6 +81,10 @@ type PublishRequest struct {
 	// (an Accept creating CLAUDE.md or AGENTS.md). Otherwise a file missing
 	// there is ErrBaseDiffers, however empty Before is.
 	MayCreate bool
+	// ParentMustExist: a file the request creates goes only into a folder
+	// the base already has (a harness module's instruction file: the coach
+	// never creates .github); otherwise ErrParentMissing.
+	ParentMustExist bool
 	// Delete removes Rel instead of writing After (which must be ""): a
 	// revert of an edit that created the file. The base must still hold
 	// Before.
@@ -571,6 +579,11 @@ func commitInScratch(ctx context.Context, r *repo, p paths, dir string, req Publ
 	if current != req.Before || !exists && !req.MayCreate {
 		return &BaseDiffersError{Rel: rel, Base: req.BaseBranch, Current: current}
 	}
+	if !exists && req.ParentMustExist {
+		if err := treeAt(ctx, s, path.Dir(rel)); err != nil {
+			return err
+		}
+	}
 	if req.Delete {
 		if _, err := s.git(ctx, "update-index", "--force-remove", "--", rel); err != nil {
 			return failure(nil, err)
@@ -617,6 +630,22 @@ func blobAt(ctx context.Context, r *repo, rel string) (content, mode string, exi
 	}
 	out, err := r.git(ctx, "cat-file", "blob", "HEAD:"+rel)
 	return string(out), mode, err == nil, err
+}
+
+// treeAt is nil when dir is a folder (a tree) in the commit: "." always is,
+// a missing path or one that is not a tree is ErrParentMissing.
+func treeAt(ctx context.Context, r *repo, dir string) error {
+	if dir == "." {
+		return nil
+	}
+	entry, err := r.git(ctx, "ls-tree", "-z", "HEAD", "--", dir)
+	if err != nil {
+		return failure(nil, err)
+	}
+	if mode, _, _ := strings.Cut(string(entry), " "); mode != "040000" {
+		return fmt.Errorf("%w: %s on the base", ErrParentMissing, dir)
+	}
+	return nil
 }
 
 // push sends the scratch worktree's HEAD to refs/heads/<branch> on url —

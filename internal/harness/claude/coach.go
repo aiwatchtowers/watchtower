@@ -7,7 +7,9 @@ func (module) InstructionFiles() []string { return []string{"CLAUDE.md"} }
 
 // SkillFolders are the folders Claude Code loads skills from: the folder's
 // .claude/skills and the owner's ~/.claude/skills.
-func (module) SkillFolders() []string { return []string{".claude/skills", "~/.claude/skills"} }
+func (module) SkillFolders(func(string) string) []string {
+	return []string{".claude/skills", "~/.claude/skills"}
+}
 
 // CoachDestinations are Claude Code's coach destinations under their legacy
 // names (coach_proposals keeps the neutral destination plus the harness id).
