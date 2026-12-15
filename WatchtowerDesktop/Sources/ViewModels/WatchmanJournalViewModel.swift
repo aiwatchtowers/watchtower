@@ -615,6 +615,9 @@ final class WatchmanJournalViewModel {
     func merged(itemID: Int64, anyway: Bool) async {
         actionError = nil
         mergeErrorItem = nil
+        // A read that starts once the press is under way is fresh: one that
+        // applies while the request is in flight and shows the card gone counts.
+        let pressRead = readToken + 1
         var line: String?
         do {
             try await actions.merged(itemID, anyway)
@@ -622,7 +625,6 @@ final class WatchmanJournalViewModel {
             NSLog("WatchmanJournal: settling merge %lld: %@", itemID, error.localizedDescription)
             line = Self.reason(error)
         }
-        let pressRead = readToken + 1
         await load()
         guard let line else { return }
         let fresh = appliedToken >= pressRead
@@ -964,10 +966,16 @@ final class WatchmanJournalViewModel {
         } catch {
             NSLog("WatchmanJournal: saving feedback: %@", error.localizedDescription)
             line = WatchmanJournalCopy.saveFailed(Self.reason(error))
+            // This write's line now: a merge failure that landed meanwhile
+            // must not let a read that drops its merge clear it.
             actionError = line
+            mergeErrorItem = nil
             return (false, line)
         }
-        if let line { actionError = line }
+        if let line {
+            actionError = line
+            mergeErrorItem = nil
+        }
         beforeReread()
         await load()
         return (true, line)

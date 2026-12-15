@@ -208,6 +208,78 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         XCTAssertEqual(vm.allWaiting.count, 0)
     }
 
+    /// A feedback write fails after a merge press failed meanwhile: the
+    /// write's line is the action line now, and a read that drops the merge
+    /// does not clear it.
+    func testFeedbackFailureOutlivesAMergeLineCleared() async {
+        final class Calls: @unchecked Sendable { var count = 0 }
+        struct WriteBroke: LocalizedError { var errorDescription: String? { "disk I/O error" } }
+        let calls = Calls()
+        let (started, startedOut) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseIn) = AsyncStream.makeStream(of: Void.self)
+        let nights = [night(waiting: [waiting(7)])]
+        let waits = snapshot(nights: nights, merges: [merge(50)])
+        let gone = snapshot(nights: nights, merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in throw Self.changed }
+        actions.write = { _ in
+            startedOut.yield()
+            for await _ in release { break }
+            throw WriteBroke()
+        }
+        let vm = WatchmanJournalViewModel(read: {
+            calls.count += 1
+            return calls.count <= 2 ? waits : gone
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        await vm.load()
+        let write = Task { await vm.markDone(7) }
+        for await _ in started { break }
+        await vm.merged(itemID: 50, anyway: false)
+        XCTAssertEqual(vm.actionError, Self.changed.sentence, "the merge still waits: its line shows")
+        releaseIn.yield()
+        await write.value
+        let saveLine = WatchmanJournalCopy.saveFailed("disk I/O error")
+        XCTAssertEqual(vm.actionError, saveLine)
+
+        await vm.load()
+        XCTAssertEqual(ids(vm.allWaiting), ["card-7"])
+        XCTAssertEqual(vm.actionError, saveLine, "the feedback failure stays after the merge leaves")
+    }
+
+    /// A read that applies while the request is in flight shows the card
+    /// gone; the request then fails and its own reread fails: the merge is
+    /// settled, so no line.
+    func testReadDuringThePressCountsAsFresh() async {
+        final class Calls: @unchecked Sendable { var count = 0 }
+        let calls = Calls()
+        let (started, startedOut) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseIn) = AsyncStream.makeStream(of: Void.self)
+        let waits = snapshot(merges: [merge(50)])
+        let gone = snapshot(merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in
+            startedOut.yield()
+            for await _ in release { break }
+            throw Self.changed
+        }
+        let vm = WatchmanJournalViewModel(read: {
+            calls.count += 1
+            switch calls.count {
+            case 1: return waits
+            case 2: return gone
+            default: throw ReadError.broken
+            }
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        await vm.load()
+        let press = Task { await vm.merged(itemID: 50, anyway: false) }
+        for await _ in started { break }
+        await vm.load()
+        XCTAssertEqual(vm.allWaiting.count, 0)
+        releaseIn.yield()
+        await press.value
+        XCTAssertNil(vm.actionError, "a read during the press already showed the merge settled")
+    }
+
     /// Settled on the phone or by Go before the tap: Go refuses the late tap
     /// `changed`, the reread drops the card, and no error line shows.
     func testSettledElsewhereLeavesAndLateTapIsQuiet() async {
