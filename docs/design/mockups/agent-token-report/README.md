@@ -23,6 +23,7 @@ Drawn from the app's `analytics-statistics` design shot. Every existing block st
 
 - **Pickers.** Day / Week / Month, plus the existing agent picker.
 - **Tiles.** Agents' cost, Watchtower's own AI, the average per bucket and the work share.
+- **Type toggles.** Each type in the chart legend (Work, Instructions, Tooling, Output, Watchtower's own AI) switches on and off; the chart, the tooltip, the tiles and the scale follow what is shown.
 - **Chart.** Stacked columns per bucket, in the same four groups plus Watchtower's own AI, with a hover tooltip.
 - **Table.** One row per bucket, newest first.
 - **Storage.** The data is kept for good:
