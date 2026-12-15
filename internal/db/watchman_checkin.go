@@ -227,41 +227,30 @@ func (db *DB) ClaimWatchmanCheckins(ctx context.Context, now time.Time) ([]Watch
 }
 
 // watchmanCheckinIntervalsOf is checkin_every of every workbench with a
-// candidate goal (0 while off).
+// candidate goal (0 while off), read in one query: a project's stored row
+// wins, else the default, as WatchmanEffectiveSettings resolves it.
 func watchmanCheckinIntervalsOf(ctx context.Context, q Querier) (map[int64]time.Duration, error) {
-	wbs, err := watchmanCheckinWorkbenches(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[int64]time.Duration, len(wbs))
-	for _, wb := range wbs {
-		if out[wb], err = watchmanCheckinIntervalOf(q, wb); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-// watchmanCheckinWorkbenches are the workbenches with a candidate goal.
-func watchmanCheckinWorkbenches(ctx context.Context, q Querier) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.project_id FROM watchman_goals g JOIN targets t ON t.id = g.target_id
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.project_id, COALESCE(s.value, '')
+		FROM watchman_goals g JOIN targets t ON t.id = g.target_id
+		LEFT JOIN watchman_project_settings s ON s.workbench_id = t.project_id AND s.key = 'checkin_every'
 		WHERE `+watchmanCheckinCandidatesWhere)
 	if err != nil {
-		return nil, fmt.Errorf("reading the workbenches to check in on: %w", err)
+		return nil, fmt.Errorf("reading the check-in intervals: %w", err)
 	}
 	defer rows.Close()
-	var wbs []int64
+	out := map[int64]time.Duration{}
 	for rows.Next() {
 		var wb int64
-		if err := rows.Scan(&wb); err != nil {
-			return nil, fmt.Errorf("reading the workbenches to check in on: %w", err)
+		var stored string
+		if err := rows.Scan(&wb, &stored); err != nil {
+			return nil, fmt.Errorf("reading the check-in intervals: %w", err)
 		}
-		wbs = append(wbs, wb)
+		out[wb] = watchmanCheckinEvery(stored)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading the workbenches to check in on: %w", err)
+		return nil, fmt.Errorf("reading the check-in intervals: %w", err)
 	}
-	return wbs, nil
+	return out, nil
 }
 
 // watchmanCheckinCandidates reads the candidate goals, the longest due first.
