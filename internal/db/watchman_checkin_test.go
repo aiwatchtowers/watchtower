@@ -949,7 +949,7 @@ func TestFinishWatchmanCheckin_IntervalSavedMidFlightIsUsed(t *testing.T) {
 // TestWatchmanCheckinIntervalsOf_OneReadMatchesEffectiveSettings: the claim's
 // one-query interval read gives each workbench what WatchmanEffectiveSettings
 // does: the default with no row, a stored value, and the default's
-// first listed value for an unlisted stored one.
+// first listed value for an unlisted stored one, "" included.
 func TestWatchmanCheckinIntervalsOf_OneReadMatchesEffectiveSettings(t *testing.T) {
 	d := openTestDB(t)
 	wbDefault, _ := checkinGoal(t, d)
@@ -961,10 +961,14 @@ func TestWatchmanCheckinIntervalsOf_OneReadMatchesEffectiveSettings(t *testing.T
 	_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, 'checkin_every', '7h', ?)`,
 		wbJunk, wmTime(checkinT0))
 	require.NoError(t, err)
+	wbEmpty, _ := checkinGoal(t, d) // a stored "" (no API writes one) reads as an unlisted value
+	_, err = d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, 'checkin_every', '', ?)`,
+		wbEmpty, wmTime(checkinT0))
+	require.NoError(t, err)
 
 	got, err := watchmanCheckinIntervalsOf(context.Background(), d)
 	require.NoError(t, err)
-	assert.Equal(t, map[int64]time.Duration{wbDefault: 2 * time.Hour, wbHourly: time.Hour, wbOff: 0, wbJunk: 0}, got)
+	assert.Equal(t, map[int64]time.Duration{wbDefault: 2 * time.Hour, wbHourly: time.Hour, wbOff: 0, wbJunk: 0, wbEmpty: 0}, got)
 	for wb, want := range got {
 		viaSettings, err := watchmanCheckinIntervalOf(d, wb)
 		require.NoError(t, err)

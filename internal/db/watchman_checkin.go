@@ -230,7 +230,7 @@ func (db *DB) ClaimWatchmanCheckins(ctx context.Context, now time.Time) ([]Watch
 // candidate goal (0 while off), read in one query: a project's stored row
 // wins, else the default, as WatchmanEffectiveSettings resolves it.
 func watchmanCheckinIntervalsOf(ctx context.Context, q Querier) (map[int64]time.Duration, error) {
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.project_id, COALESCE(s.value, '')
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.project_id, s.value
 		FROM watchman_goals g JOIN targets t ON t.id = g.target_id
 		LEFT JOIN watchman_project_settings s ON s.workbench_id = t.project_id AND s.key = 'checkin_every'
 		WHERE `+watchmanCheckinCandidatesWhere)
@@ -241,11 +241,15 @@ func watchmanCheckinIntervalsOf(ctx context.Context, q Querier) (map[int64]time.
 	out := map[int64]time.Duration{}
 	for rows.Next() {
 		var wb int64
-		var stored string
+		var stored sql.NullString
 		if err := rows.Scan(&wb, &stored); err != nil {
 			return nil, fmt.Errorf("reading the check-in intervals: %w", err)
 		}
-		out[wb] = watchmanCheckinEvery(stored)
+		if stored.Valid { // a stored row, "" too, reads as WatchmanEffectiveSettings reads it
+			out[wb], _ = WatchmanCheckinInterval(effectiveWatchmanValue("checkin_every", stored.String))
+		} else {
+			out[wb] = watchmanCheckinEvery("")
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading the check-in intervals: %w", err)
