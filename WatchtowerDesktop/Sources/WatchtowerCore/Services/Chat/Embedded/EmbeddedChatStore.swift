@@ -11,9 +11,10 @@ import WatchtowerChatText
 package protocol EmbeddedChatStore: AnyObject {
     /// The chat's rows; a deleted context throws `ChatContextGoneError`.
     func loadMessages() throws -> [ChatMessageRecord]
-    /// A branching chat's active path with each row's siblings, steps and files (`spec.branches`, #3014 D6b); nil
-    /// for a flat chat, whose rows `loadMessages` reads. A deleted context throws `ChatContextGoneError`.
-    func loadBranchThread() throws -> [ChatThreadItem]?
+    /// A branching chat's active path with each row's siblings, steps and files, plus every reply of the chat
+    /// (`spec.branches`, #3014 D6b); nil for a flat chat, whose rows `loadMessages` reads. A deleted context throws
+    /// `ChatContextGoneError`.
+    func loadBranchThread() throws -> ChatBranchRead?
     /// Moves a branching chat to the variant `messageID` and its newest leaf (`chat.select_branch`, #3014 D5b).
     func selectBranch(messageID: Int64) async throws
     /// The owner row (nil for a follow-up or hidden prompt) plus the reply's
@@ -60,7 +61,7 @@ extension EmbeddedChatStore {
     package func saveUsage(messageID: Int64, usage: ChatUsage) async throws {}
     package func steps(messageIDs: [Int64]) throws -> [Int64: [ChatTurnStep]] { [:] }
     package func hasFiles(messageID: Int64) throws -> Bool { false }
-    package func loadBranchThread() throws -> [ChatThreadItem]? { nil }
+    package func loadBranchThread() throws -> ChatBranchRead? { nil }
     package func selectBranch(messageID: Int64) async throws {
         throw ChatWriteError(sentence: "This chat has no other versions.")
     }
@@ -152,12 +153,12 @@ package final class DatabaseEmbeddedChatStore: EmbeddedChatStore {
         }
     }
 
-    package func loadBranchThread() throws -> [ChatThreadItem]? {
+    package func loadBranchThread() throws -> ChatBranchRead? {
         guard branches else { return nil }
         let id = conversationID
         return try dbPool.read { db in
             guard try ChatConversationQueries.fetchByID(db, id: id) != nil else { throw ChatContextGoneError() }
-            return try ChatTreeQueries.branchThread(db, conversationID: id)
+            return try ChatTreeQueries.branchRead(db, conversationID: id)
         }
     }
 

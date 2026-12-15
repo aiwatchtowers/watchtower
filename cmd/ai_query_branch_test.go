@@ -409,3 +409,24 @@ func TestPrecheckQueryFiles_FailedChatLookupIsAnError(t *testing.T) {
 	assert.False(t, errors.As(err, &refusal), "a failed lookup is no refusal: %v", err)
 	assert.Contains(t, err.Error(), "rechecking the chat")
 }
+
+// TestQueryCompose_BlankEditOfAMessageWithFiles: an edit that blanks the
+// text of a message with files is accepted (the Mac's composer sends it, #3014
+// D7b fix round 1): it runs, its owner row is a sibling of the edited one
+// with no text and the edited message's file goes with it.
+func TestQueryCompose_BlankEditOfAMessageWithFiles(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	e.useProvider(t, "codex", filesCodexStub(t, e.capture))
+	branchedGoalChat(t, e)
+	img, _ := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	_, err := e.d.Exec(`UPDATE chat_attachments SET message_id = 54 WHERE id = ?`, img)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "", ptr(""), ""), e.goalArgs("t1", "--edit", "54")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, int64(51), parentOf(t, e.d, started.OwnerMessageID), "a sibling of the edited message")
+	var linked int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, started.OwnerMessageID).Scan(&linked))
+	assert.Equal(t, 1, linked, "the edited message's file is sent again")
+	assert.FileExists(t, filepath.Join(e.capture, "image-1"))
+}

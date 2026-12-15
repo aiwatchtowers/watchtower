@@ -47,20 +47,28 @@ final class EmbeddedChatEngineBranchTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func goalSpec(branches: Bool = true, compose: String? = "watchman_goal") -> ChatSurfaceSpec {
-        ChatSurfaceSpec(
-            key: EmbeddedChatKey(contextType: "watchman_goal", contextID: "1", conversationID: conversationID),
-            persistence: .database(conversationID: conversationID), toolAccess: .draftOnly, ownerInstructions: true,
-            systemPrompt: { "" }, historyInPrompt: false, compose: compose, emptyHint: "", quotes: true,
-            branches: branches)
+    private func goalSpec(
+        branches: Bool = true,
+        compose: String? = "watchman_goal",
+        conversation: Int64? = nil,
+        willSend: @escaping @MainActor (String) -> Bool = { _ in true }
+    ) -> ChatSurfaceSpec {
+        let conv = conversation ?? conversationID
+        return ChatSurfaceSpec(
+            key: EmbeddedChatKey(contextType: "watchman_goal", contextID: "\(conv)", conversationID: conv),
+            persistence: .database(conversationID: conv), toolAccess: .draftOnly, ownerInstructions: true,
+            systemPrompt: { "" }, historyInPrompt: false, compose: compose, willSend: willSend,
+            emptyHint: "", filesNeedText: false, quotes: true, branches: branches)
     }
 
-    private func makeEngine(spec: ChatSurfaceSpec? = nil) -> EmbeddedChatEngine {
+    private func makeEngine(spec: ChatSurfaceSpec? = nil, gate: EmbeddedStreamGate? = nil) -> EmbeddedChatEngine {
+        let gate = gate ?? EmbeddedStreamGate(limit: 3)
         let spec = spec ?? goalSpec()
         let clock = self.clock
-        let store = DatabaseEmbeddedChatStore(dbPool: pool, writes: .fake(pool), conversationID: conversationID,
+        let store = DatabaseEmbeddedChatStore(dbPool: pool, writes: .fake(pool),
+                                              conversationID: spec.key.conversationID ?? conversationID,
                                               branches: spec.branches)
-        return EmbeddedChatEngine(spec: spec, store: store, aiService: ai, gate: EmbeddedStreamGate(limit: 3),
+        return EmbeddedChatEngine(spec: spec, store: store, aiService: ai, gate: gate,
                                   draftMirror: nil) { clock.now }
     }
 
@@ -282,5 +290,177 @@ final class EmbeddedChatEngineBranchTests: XCTestCase {
         }
         await engine.selectBranch(messageID: id("u2b"))
         XCTAssertEqual(engine.messages.map(\.id), [id("u1"), id("a1"), id("u2b"), id("a2b")])
+    }
+}
+
+// MARK: - Fix round 1 (#3014 D7b)
+
+extension EmbeddedChatEngineBranchTests {
+    private func fail(_ name: String, leaf: String) async throws {
+        let conv = conversationID
+        let reply = id(name), leafID = id(leaf)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE chat_messages SET status = 'error', error_code = 'rate_limit' WHERE id = ?",
+                           arguments: [reply])
+            try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?",
+                           arguments: [leafID, conv])
+        }
+    }
+
+    private func attachFile(to message: Int64) async throws {
+        let conv = conversationID
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+                VALUES (?, ?, 'plan.png', 'image/png', 2048, 'f', 'x', 0)
+                """, arguments: [conv, message])
+        }
+    }
+
+    /// A failed reply on an older version shown is not the chat's newest: the CLI would refuse its Retry
+    /// (`--expect-reply` reads the whole chat), so none is offered. The chat's newest failed reply has one.
+    func testOnlyTheChatsNewestFailedReplyOffersRetry() async throws {
+        try await fail("a2", leaf: "a2")
+        let older = makeEngine()
+        older.refresh()
+        XCTAssertEqual(older.messages.last?.id, id("a2"), "the older version is shown")
+        XCTAssertFalse(older.canRetry, "a newer reply sits on another version")
+        older.offerRetryOfStoredReply(hiddenPrompt: "")
+        XCTAssertFalse(older.canRetry)
+
+        try await fail("a2b", leaf: "a2b")
+        let newest = makeEngine()
+        newest.refresh()
+        XCTAssertTrue(newest.canRetry)
+    }
+
+    /// A Retry the CLI still refuses as stale (a newer reply landed on another version meanwhile) says why.
+    func testAStaleRetryShowsWhy() async throws {
+        try await fail("a2b", leaf: "a2b")
+        let engine = makeEngine()
+        engine.refresh()
+        XCTAssertTrue(engine.canRetry)
+        ai.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "stale",
+                                                       retryable: false, reason: "stale_retry")
+        engine.retry()
+        await engine.finished()
+        XCTAssertEqual(ai.calls.last?.persist?.expectReply, id("a2b"))
+        XCTAssertEqual(engine.bannerError, EmbeddedChatErrorClassifier.staleRetrySentence)
+    }
+
+    /// An edit of a message with files may drop its words: Send is on, the edit goes with blank text and no
+    /// `--attachment` (the CLI sends the message's files again). A message with no files still needs words.
+    func testABlankEditOfAMessageWithFilesSends() async throws {
+        try await attachFile(to: id("u2b"))
+        let engine = makeEngine()
+        engine.refresh()
+        engine.beginEditing(messageID: id("u1"))
+        engine.draft = " "
+        XCTAssertFalse(engine.editKeepsFiles)
+        XCTAssertFalse(engine.sendDraft(), "no words and no files: nothing to send")
+        engine.beginEditing(messageID: id("u2b"))
+        engine.draft = ""
+        XCTAssertTrue(engine.editKeepsFiles)
+        XCTAssertTrue(engine.sendDraft())
+        await engine.finished()
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(persist.edit, id("u2b"))
+        XCTAssertEqual(persist.ownerText, "")
+        XCTAssertEqual(persist.attachmentIDs, [])
+        XCTAssertFalse(WatchtowerAIService.persistArgs(persist).contains("--attachment"))
+        ai.finish()
+        let idle = await waitIdle(engine)
+        XCTAssertTrue(idle)
+    }
+
+    /// A regenerate runs the surface's check first, as a send does (the Watchman chat refreshes its tool access
+    /// there); a refusal sends nothing.
+    func testRegenerateRunsTheSurfacesCheck() async throws {
+        var checked: [String] = []
+        var allow = false
+        let engine = makeEngine(spec: goalSpec { checked.append($0); return allow })
+        engine.refresh()
+        engine.regenerate(replyID: id("a2b"))
+        await engine.finished()
+        XCTAssertEqual(checked, ["second, edited"])
+        XCTAssertTrue(ai.calls.isEmpty)
+        allow = true
+        engine.regenerate(replyID: id("a2b"))
+        await engine.finished()
+        XCTAssertEqual(ai.calls.last?.persist?.regenerate, id("a2b"))
+        ai.finish()
+        let idle = await waitIdle(engine)
+        XCTAssertTrue(idle)
+    }
+
+    /// A failed regenerate of a message of files only offers a Retry that runs: it resends those files.
+    func testRetryAfterAFailedRegenerateOfFilesOnlyRuns() async throws {
+        let owner = id("u2b")
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE chat_messages SET text = '' WHERE id = ?", arguments: [owner])
+        }
+        try await attachFile(to: owner)
+        let engine = makeEngine()
+        engine.refresh()
+        engine.regenerate(replyID: id("a2b"))
+        await engine.finished()
+        XCTAssertEqual(ai.calls.count, 1)
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "boom"))
+        let idle = await waitIdle(engine)
+        XCTAssertTrue(idle)
+        XCTAssertTrue(engine.canRetry)
+        engine.retry()
+        await engine.started()
+        XCTAssertEqual(ai.calls.count, 2, "the Retry runs")
+        XCTAssertNil(ai.calls.last?.persist?.ownerText)
+        ai.finish()
+        let done = await waitIdle(engine)
+        XCTAssertTrue(done)
+    }
+
+    /// Esc or Cancel while the edit waits in the queue withdraws it with the edit mode; the draft typed before
+    /// comes back and the slot is given up.
+    func testCancelWithdrawsAQueuedEdit() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let other = try await pool.write { db in try TestDatabase.insertChatConversation(db, contextType: "watchman_goal") }
+        let busy = makeEngine(spec: goalSpec(conversation: other), gate: gate)
+        XCTAssertTrue(busy.send("busy"))
+        await busy.started()
+        let engine = makeEngine(gate: gate)
+        engine.refresh()
+        engine.draft = "half typed"
+        engine.beginEditing(messageID: id("u2b"))
+        engine.draft = "edited words"
+        XCTAssertTrue(engine.sendDraft())
+        await engine.finished()
+        XCTAssertTrue(engine.isQueued)
+        engine.cancelEditing()
+        XCTAssertFalse(engine.isQueued)
+        XCTAssertNil(engine.editing)
+        XCTAssertEqual(engine.draft, "half typed")
+        XCTAssertEqual(gate.waiting, 0)
+        XCTAssertEqual(ai.calls.count, 1, "only the other chat's turn ran")
+        ai.finish()
+        let idle = await waitIdle(busy)
+        XCTAssertTrue(idle)
+    }
+
+    /// A proposal of a turn whose reply sits on a version not shown is no unattached card under the newest reply;
+    /// one of a turn with no row yet still is.
+    func testAProposalOfAnotherVersionStaysWithIt() async throws {
+        let conv = conversationID
+        let older = id("a2")
+        let actions = try await pool.write { db -> [AgentAction] in
+            try db.execute(sql: "UPDATE chat_messages SET turn_id = 'turn-old' WHERE id = ?", arguments: [older])
+            _ = try TestDatabase.insertAgentAction(db, conversationID: conv, turnID: "turn-old")
+            _ = try TestDatabase.insertAgentAction(db, conversationID: conv, turnID: "turn-unwritten")
+            return try AgentAction.fetchAll(db, sql: "SELECT * FROM agent_actions ORDER BY id")
+        }
+        let engine = makeEngine()
+        engine.refresh()
+        XCTAssertFalse(engine.messages.contains { $0.id == older })
+        XCTAssertTrue(engine.chatTurnIDs.contains("turn-old"))
+        let loose = AgentActionFeed.unattached(rows: actions, messageTurnIDs: engine.chatTurnIDs)
+        XCTAssertEqual(loose.map(\.turnID), ["turn-unwritten"])
     }
 }

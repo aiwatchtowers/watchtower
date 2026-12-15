@@ -131,9 +131,31 @@ public struct ChatMessageRow: View {
         return style.ownerBubble(AnyView(content))
     }
 
+    /// What a row's actions line shows.
+    enum ActionsShown: Equatable { case none, all, switcherOnly }
+
+    /// A row's actions show once it is no longer pending; a look that keeps them for complete replies
+    /// (`actionsOnCompleteRepliesOnly`, the Mac's embedded chats) still shows the version switcher on a reply with
+    /// siblings whatever its status: a regenerate that failed or was stopped is a version too (#3014 D7b). A look
+    /// that shows actions on every reply is unchanged.
+    static func actionsShown(status: String, isOwner: Bool, completeOnly: Bool, hasSiblings: Bool) -> ActionsShown {
+        if status != ChatMessageStatus.pending, isOwner || !completeOnly || status == ChatMessageStatus.complete {
+            return .all
+        }
+        return completeOnly && hasSiblings ? .switcherOnly : .none
+    }
+
     @ViewBuilder private var actionsRow: some View {
-        if message.status != ChatMessageStatus.pending,
-           isOwner || !style.actionsOnCompleteRepliesOnly || message.status == ChatMessageStatus.complete {
+        switch Self.actionsShown(status: message.status, isOwner: isOwner,
+                                 completeOnly: style.actionsOnCompleteRepliesOnly,
+                                 hasSiblings: message.siblings.count > 1) {
+        case .none:
+            EmptyView()
+        case .switcherOnly:
+            branchSwitcher
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .all:
             HStack(spacing: style.actionsSpacing) {
                 if message.siblings.count > 1 {
                     branchSwitcher

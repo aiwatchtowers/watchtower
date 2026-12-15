@@ -31,6 +31,12 @@ package enum ChatTreeQueries {
     /// unlinked tail and read as chained under the base in id order. Each row on the base's chain carries its
     /// siblings (ids too, for ‹ and ›); a tail row has none.
     package static func branchThread(_ db: Database, conversationID: Int64) throws -> [ChatThreadItem] {
+        try branchRead(db, conversationID: conversationID).thread
+    }
+
+    /// `branchThread` plus every reply of the chat, on any branch, from the same read: the CLI's Retry rule
+    /// (`--expect-reply`) compares against the newest reply of the whole chat, not of the path shown.
+    package static func branchRead(_ db: Database, conversationID: Int64) throws -> ChatBranchRead {
         let all = try allMessages(db, conversationID: conversationID)
         let row = try Row.fetchOne(
             db, sql: "SELECT active_leaf_message_id, tail_floor FROM chat_conversations WHERE id = ?",
@@ -50,7 +56,7 @@ package enum ChatTreeQueries {
         let steps = try ChatStepQueries.fetch(db, messageIDs: path.map(\.id))
         let attachments = try ChatAttachmentQueries.fetchByMessages(db, messageIDs: path.map(\.id))
         let onChain = Set(chain.map(\.id))
-        return path.map { message in
+        let thread = path.map { message in
             let sibs = onChain.contains(message.id) ? tree.siblings(of: message.id) : [message.id]
             return ChatThreadItem(
                 message: message,
@@ -61,6 +67,7 @@ package enum ChatTreeQueries {
                 siblingIDs: sibs.count > 1 ? sibs : []
             )
         }
+        return ChatBranchRead(thread: thread, replies: all.filter(\.isAssistant))
     }
 
     // MARK: - Private
@@ -88,4 +95,10 @@ package enum ChatTreeQueries {
         let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
         return (ids.compactMap { byID[$0] }, tree)
     }
+}
+
+/// A branching chat's read: the active path (`thread`) and every reply of the chat on any branch (`replies`).
+package struct ChatBranchRead: Sendable {
+    package let thread: [ChatThreadItem]
+    package let replies: [ChatMessageRecord]
 }

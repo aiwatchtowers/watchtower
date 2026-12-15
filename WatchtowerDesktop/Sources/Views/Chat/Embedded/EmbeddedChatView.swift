@@ -255,7 +255,8 @@ struct EmbeddedChatFeed<Accessory: View> {
         accessory(item)
         if item.message.isAssistant, let feed = engine.actionFeed {
             EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
-                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages)
+                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages,
+                                    chatTurnIDs: engine.chatTurnIDs)
         }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)
@@ -394,8 +395,9 @@ struct EmbeddedChatComposer: View {
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
                     // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
-                    // Quotes alone are a message (the main chat's Send rule).
-                    hasPendingContent: !engine.visibleQuotes.isEmpty,
+                    // Quotes alone are a message (the main chat's Send rule), and so is an edit of a message with
+                    // files, which keeps them (#3014 D7b).
+                    hasPendingContent: !engine.visibleQuotes.isEmpty || engine.editKeepsFiles,
                     filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
                     // A file attaching or being removed holds Send (the engine refuses it meanwhile).
@@ -516,10 +518,14 @@ struct EmbeddedChatActionCards: View {
     /// Every card of the chat, settled ones too, in their order: a surface whose rows carry no turn to hang a card
     /// under (the spec review thread) still shows past decisions and their rule lines on reopen.
     var takesAll = false
+    /// The turns of the chat's rows on every version (`EmbeddedChatEngine.chatTurnIDs`, #3014 D7b): a proposal of
+    /// none of them has no row yet and hangs under the newest reply; one of a version not shown stays with it. Nil
+    /// reads the turns of `messages`.
+    var chatTurnIDs: Set<String>?
 
     var body: some View {
         let unattached = takesUnattached
-            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
+            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: chatTurnIDs ?? Set(messages.map(\.message.turnID)))
             : []
         let cards = takesAll ? feed.rows : (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
         ForEach(cards) { action in

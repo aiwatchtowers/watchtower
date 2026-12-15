@@ -138,9 +138,12 @@ final class WatchmanChat {
 
     @ObservationIgnored private let willSend: WillSend
 
-    /// The decision line of journal item `item` in this chat, if Watchman wrote one.
+    /// The decision line of journal item `item` in this chat, if Watchman wrote one and the version shown holds it
+    /// (#3014 D7b): a line on another branch has no row to focus, so "In chat" is not offered, as for a missing one.
     func message(ofItem item: Int64) -> Int64? {
-        marks.first { $0.value == .decision(item: item) }?.key
+        guard let id = marks.first(where: { $0.value == .decision(item: item) })?.key,
+              engine.messages.contains(where: { $0.id == id }) else { return nil }
+        return id
     }
 
     /// The newest goal-reached report: only that one draws as the report card.

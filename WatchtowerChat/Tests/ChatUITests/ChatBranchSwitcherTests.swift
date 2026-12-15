@@ -10,4 +10,21 @@ final class ChatBranchSwitcherTests: XCTestCase {
         XCTAssertNil(ChatBranchSwitcher.target(1, from: 3, count: 3), "› is off on the last version")
         XCTAssertNil(ChatBranchSwitcher.target(1, from: 1, count: 0), "no versions, no step")
     }
+
+    /// The Mac's embedded look keeps a reply's actions for complete replies, but a failed, stopped or running
+    /// version still shows its switcher; the main chat's look (actions on every reply) is unchanged.
+    func testAReplyWithVersionsShowsTheSwitcherWhateverItsStatus() {
+        for status in [ChatMessageStatus.error, ChatMessageStatus.partial, ChatMessageStatus.pending] {
+            XCTAssertEqual(ChatMessageRow.actionsShown(status: status, isOwner: false, completeOnly: true, hasSiblings: true),
+                           .switcherOnly, status)
+            XCTAssertEqual(ChatMessageRow.actionsShown(status: status, isOwner: false, completeOnly: true, hasSiblings: false),
+                           .none, status)
+        }
+        XCTAssertEqual(ChatMessageRow.actionsShown(status: ChatMessageStatus.complete, isOwner: false, completeOnly: true,
+                                                   hasSiblings: true), .all)
+        XCTAssertEqual(ChatMessageRow.actionsShown(status: ChatMessageStatus.error, isOwner: false, completeOnly: false,
+                                                   hasSiblings: true), .all, "the main chat's look shows every action")
+        XCTAssertEqual(ChatMessageRow.actionsShown(status: ChatMessageStatus.pending, isOwner: false, completeOnly: false,
+                                                   hasSiblings: true), .none, "the main chat's pending row is unchanged")
+    }
 }
