@@ -262,9 +262,10 @@ final class InboxTuneSession: Identifiable {
             let key = composer.keptDraft.clientKey
             center.drafts.update(id) { draft in
                 let kept = draft.followUp
+                // The message it carries keeps its place only while the text is the same (`Carried.kept`).
+                let carried = key == nil ? kept.carried?.kept(from: kept.text, as: composer.draft) : nil
                 draft.followUp = ChatDraftAside(text: composer.draft, quotes: composer.quotes,
-                                                attachments: kept.attachments, clientKey: key,
-                                                carried: key == nil ? kept.carried : nil)
+                                                attachments: kept.attachments, clientKey: key, carried: carried)
             }
         } else {
             center.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)

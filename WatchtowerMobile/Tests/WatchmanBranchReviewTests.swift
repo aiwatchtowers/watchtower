@@ -864,14 +864,51 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         draft.settleFollowUp(sent: "yes", quoteIDs: [], clientKey: "k-1")
         XCTAssertEqual(draft.text, "yes, please")
 
-        // Words merged behind it move it: the keyed "yes" is the second line, never the first.
+        // Words merged around it move its place: the keyed "yes" is the third line. Two lines read "yes", so neither
+        // a first match ("maybe" would lose its "yes" line above) nor a lone whole line can find it; only the place.
         var moved = ChatDraft()
         moved.followUp = ChatDraftAside(text: "no")
             .after(ChatDraftAside(text: "yes", clientKey: "k-2"))
-            .after(ChatDraftAside(text: "yes"))
-        XCTAssertEqual(moved.text, "yes\nyes\nno")
+            .after(ChatDraftAside(text: "yes\nmaybe"))
+        XCTAssertEqual(moved.text, "yes\nmaybe\nyes\nno")
         moved.settleFollowUp(sent: "yes", quoteIDs: [], clientKey: "k-2")
-        XCTAssertEqual(moved.text, "yes\nno")
+        XCTAssertEqual(moved.text, "yes\nmaybe\nno")
+    }
+
+    /// The owner typed on the keyed message's line after the draft was kept (round 3): the message is no longer a
+    /// line of its own, so its echo cuts nothing and the owner's words stay whole (CHAT-01).
+    func testAKeyHeldMessageTheOwnerTypedOnStaysWhole() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.followUp = ChatDraftAside(text: "ok", clientKey: "k-1").after(ChatDraftAside(text: "Ping?"))
+        }
+        center.keepDraft(Self.chat, text: "Ping?\nok then look", quotes: [])
+        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "ok", quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "Ping?\nok then look")
+        XCTAssertNil(center.drafts.draft(Self.chat).carried)
+    }
+
+    /// Words typed behind the kept message move it: the sent "OK" leaves, the owner's "Not OK" stays whole.
+    func testAKeyHeldMessageLeavesWhenTheOwnerTypedBehindIt() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.followUp = ChatDraftAside(text: "OK", clientKey: "k-1").after(ChatDraftAside(text: "Earlier"))
+        }
+        center.keepDraft(Self.chat, text: "Earlier\nOK\nNot OK", quotes: [])
+        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "Earlier\nNot OK")
+    }
+
+    /// A changed kept text loses the recorded place: with two lines that read as the message, none is cut, never the
+    /// owner's own line the stale place would point at.
+    func testAChangedKeptTextLosesThePlaceAndCutsNothingAmbiguous() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.followUp = ChatDraftAside(text: "OK", clientKey: "k-1").after(ChatDraftAside(text: "A"))
+        }
+        center.keepDraft(Self.chat, text: "A\nOK\nB\nOK", quotes: [])
+        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "A\nOK\nB\nOK")
     }
 
     /// A main chat's recovered edit has no follow-up apart (C5): a message back after its screen went joins the

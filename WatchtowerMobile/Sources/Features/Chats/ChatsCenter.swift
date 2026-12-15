@@ -521,6 +521,8 @@ final class ChatsCenter {
     func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft], clientKey: String? = nil) {
         drafts.update(conversation) { draft in
             if draft.text != text || draft.quotes != quotes { draft.notice = nil }
+            // A message the draft carries keeps its place only while the text is the same (`Carried.kept`).
+            draft.carried = draft.carried?.kept(from: draft.text, as: text)
             draft.text = text
             draft.quotes = quotes
             draft.clientKey = clientKey

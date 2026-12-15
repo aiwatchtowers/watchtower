@@ -153,15 +153,25 @@ struct ChatDraftAside: Equatable {
         let text: String
         let quoteIDs: [UUID]
         /// Where it sits: the characters after it in the text that holds it. Every merge that puts words behind it
-        /// moves it (`behind`), so its echo takes out exactly this segment, never an equal text elsewhere.
-        var endOffset = 0
+        /// moves it (`behind`), so its echo takes out exactly this segment, never an equal text elsewhere. Nil once
+        /// the owner changed that text (`kept(from:as:)`): the place is unknown then.
+        var endOffset: Int? = 0
 
         /// It, with `tail` joined behind the text holding it by `separator` (none when either side is empty).
         func behind(_ tail: String, of holder: String, separator: String) -> Self {
-            guard !holder.isEmpty, !tail.isEmpty else { return self }
+            guard !holder.isEmpty, !tail.isEmpty, let offset = endOffset else { return self }
             var moved = self
-            moved.endOffset += separator.count + tail.count
+            moved.endOffset = offset + separator.count + tail.count
             return moved
+        }
+
+        /// It, while the text holding it went from `old` to `new` (the owner's field kept over it): the same place
+        /// for the same text, no place once the owner changed it, so its echo falls back to a whole line of its own.
+        func kept(from old: String, as new: String) -> Self {
+            guard old != new else { return self }
+            var unplaced = self
+            unplaced.endOffset = nil
+            return unplaced
         }
     }
 
@@ -200,23 +210,30 @@ struct ChatDraftAside: Equatable {
         return [before, after].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    /// The recorded place, while it still holds the message as whole lines of its own (owner words beside it on a
+    /// line mean the place is stale).
     private static func segment(_ carried: Carried, in text: String) -> Range<String.Index>? {
-        guard carried.endOffset >= 0, text.count >= carried.text.count + carried.endOffset else { return nil }
-        let end = text.index(text.endIndex, offsetBy: -carried.endOffset)
+        guard let offset = carried.endOffset, offset >= 0, text.count >= carried.text.count + offset else { return nil }
+        let end = text.index(text.endIndex, offsetBy: -offset)
         let start = text.index(end, offsetBy: -carried.text.count)
-        return text[start..<end] == carried.text ? start..<end : nil
+        guard text[start..<end] == carried.text, isWholeLines(start..<end, in: text) else { return nil }
+        return start..<end
     }
 
     private static func onlyWholeLines(_ part: String, in text: String) -> Range<String.Index>? {
         var found: [Range<String.Index>] = []
         var from = text.startIndex
         while let range = text.range(of: part, range: from..<text.endIndex) {
-            let opens = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)] == "\n"
-            let closes = range.upperBound == text.endIndex || text[range.upperBound] == "\n"
-            if opens, closes { found.append(range) }
+            if isWholeLines(range, in: text) { found.append(range) }
             from = text.index(after: range.lowerBound)
         }
         return found.count == 1 ? found[0] : nil
+    }
+
+    private static func isWholeLines(_ range: Range<String.Index>, in text: String) -> Bool {
+        let opens = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)] == "\n"
+        let closes = range.upperBound == text.endIndex || text[range.upperBound] == "\n"
+        return opens && closes
     }
 }
 
