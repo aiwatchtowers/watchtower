@@ -15,7 +15,7 @@ struct WorkbenchInstallStatusIcons: View {
         if let status = vm.installStatus[project.id] {
             if !status.claudeFound && !status.mcp { claudeNotFoundIcon }
             if let notice = status.codexSetupNotice(failure: vm.setupError(projectID: project.id, agent: WorkbenchInstallStatus.codexID)) {
-                codexSetupMenu(notice)
+                codexSetupMenu(notice, canSetUp: status.canSetUpCodex)
             }
             if status.needsRepair {
                 Image(systemName: "exclamationmark.circle")
@@ -42,11 +42,11 @@ struct WorkbenchInstallStatusIcons: View {
     /// Codex is installed but the folder's Codex part was never set up
     /// (board #399): a neutral item, orange only after a failed setup, whose
     /// menu runs the same Codex install as Repair.
-    private func codexSetupMenu(_ notice: CodexSetupNotice) -> some View {
+    private func codexSetupMenu(_ notice: CodexSetupNotice, canSetUp: Bool) -> some View {
         Menu {
             Text(notice.title)
             Button("Set up Codex") { Task { await vm.setUpCodex(projectID: project.id) } }
-                .disabled(vm.isInstalling(projectID: project.id))
+                .disabled(vm.isInstalling(projectID: project.id) || !canSetUp)
         } label: {
             Label(notice.title, systemImage: notice.isWarning ? "exclamationmark.triangle" : "plus.circle")
                 .font(.caption)

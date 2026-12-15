@@ -726,6 +726,28 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         codexPart?.state == .notSetUp
     }
 
+    /// The Codex row's own step from `agents[]`: its `repair_argv` when
+    /// Repair may run it and the part is broken or never set up
+    /// (`repairParts`/`setupParts`). nil without one, and from a CLI that
+    /// predates `agents[]` (the legacy `integrate codex` applies there).
+    var codexRowStep: AgentPart? {
+        (repairParts + setupParts).first { $0.id == Self.codexID }
+    }
+
+    /// Whether "Set up Codex" is offered: the part was never set up, and
+    /// with `agents[]` its row gives a step Repair may run.
+    var canSetUpCodex: Bool {
+        codexNeedsSetup && (!hasAgentRows || codexRowStep != nil)
+    }
+
+    /// The setup error of a Codex row that gives no step this build may
+    /// run: a repair for a broken part, a setup for one never set up.
+    var codexNoStepError: String {
+        codexNeedsRepair
+            ? "Codex needs repair: this watchtower gives no repair step for it."
+            : "Codex was not set up: this watchtower gives no setup step for it."
+    }
+
     /// Codex's registry id: the part "Set up Codex" and its notice are for.
     static let codexID = "codex"
 
@@ -883,8 +905,12 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// The header's Codex setup control (board #399): nil unless codex is
     /// found and this folder's Codex part was never set up. Neutral by
     /// default; a warning only after a setup that failed (`failure`).
+    /// A row with no step to run shows its setup error, and no "tries again".
     func codexSetupNotice(failure: String?) -> CodexSetupNotice? {
         guard codexNeedsSetup else { return nil }
+        guard canSetUpCodex else {
+            return CodexSetupNotice(title: "Codex setup failed", help: failure ?? codexNoStepError, isWarning: true)
+        }
         guard let failure else {
             return CodexSetupNotice(
                 title: "Codex: not set up",

@@ -534,14 +534,70 @@ final class WorkbenchesViewModelTests: XCTestCase {
 
         let noArgv = status(codexState: "not_set_up", argv: #"["integrate","codex","--remove"]"#)
         let refused = ScriptedCLIRunner(results: [
-            .success(createdJSON(id)), .success(Data()), .success(noArgv), .success(noArgv)
+            .success(createdJSON(id)), .success(Data()), .success(noArgv)
         ])
         let vm = makeVM(refused)
         await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
         XCTAssertEqual(refused.invocations.map { Array($0.prefix(2)) }, [
-            ["workbench", "create"], ["integrate", "claude-code"], ["integrate", "status"], ["integrate", "status"]
-        ], "no argv Repair may run: no automatic step, only the status read again")
-        XCTAssertNotNil(vm.setupError(projectID: id, agent: "codex"), "the per-agent setup error shows instead")
+            ["workbench", "create"], ["integrate", "claude-code"], ["integrate", "status"]
+        ], "no argv Repair may run: no automatic step, and nothing ran, so no second status read")
+        XCTAssertEqual(vm.setupError(projectID: id, agent: "codex"),
+                       "Codex was not set up: this watchtower gives no setup step for it.",
+                       "the per-agent setup error shows instead")
+    }
+
+    /// A broken Codex row with no argv Repair may run is a repair the
+    /// watchtower gives no step for, never "not set up".
+    func testSetupNamesABrokenCodexRowWithoutAStepAsARepair() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let codex = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"broken","repair_argv":[]}"#
+        let broken = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":[\#(codex)]}"#.utf8)
+        let runner = ScriptedCLIRunner(results: [.success(createdJSON(id)), .success(Data()), .success(broken)])
+        let vm = makeVM(runner)
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(runner.invocations.count, 3, "nothing ran: \(runner.invocations)")
+        XCTAssertEqual(vm.setupError(projectID: id, agent: "codex"),
+                       "Codex needs repair: this watchtower gives no repair step for it.")
+    }
+
+    /// With `agents[]`, the header's Set up Codex runs the Codex row's own
+    /// `repair_argv`, never the hard-coded `integrate codex`; a row without
+    /// one it may run is not offered, and a call runs nothing and leaves the
+    /// same setup error as Setup's.
+    func testSetUpCodexRunsTheCodexRowsArgvFromAgentsRows() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        func status(codexState: String, argv: String) -> Data {
+            let codex = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":""#
+                + codexState + #"","repair_argv":"# + argv + "}"
+            return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8) + Data("\(codex)]}".utf8)
+        }
+        let rowArgv = #"["integrate","codex","--workbench","\#(id)","--from-row"]"#
+        let runner = ScriptedCLIRunner(results: [
+            .success(status(codexState: "not_set_up", argv: rowArgv)),
+            .success(Data()),
+            .success(status(codexState: "ready", argv: rowArgv))
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshInstallStatus(projectID: id)
+        XCTAssertEqual(vm.installStatus[id]?.canSetUpCodex, true)
+        await vm.setUpCodex(projectID: id)
+        XCTAssertEqual(runner.invocations, [
+            ["integrate", "status", "--workbench", String(id), "--json"],
+            ["integrate", "codex", "--workbench", String(id), "--from-row"],
+            ["integrate", "status", "--workbench", String(id), "--json"]
+        ])
+
+        let noArgv = status(codexState: "not_set_up", argv: #"["integrate","codex","--remove"]"#)
+        let refused = ScriptedCLIRunner(results: [.success(noArgv)])
+        let vm2 = makeVM(refused)
+        await vm2.refreshInstallStatus(projectID: id)
+        let noStep = "Codex was not set up: this watchtower gives no setup step for it."
+        XCTAssertEqual(vm2.installStatus[id]?.canSetUpCodex, false, "the button is not offered")
+        XCTAssertEqual(vm2.installStatus[id]?.codexSetupNotice(failure: nil)?.help, noStep,
+                       "the row shows the setup error, with no Set up Codex to try again")
+        await vm2.setUpCodex(projectID: id)
+        XCTAssertEqual(refused.invocations.count, 1, "nothing ran: \(refused.invocations)")
+        XCTAssertEqual(vm2.setupError(projectID: id, agent: "codex"), noStep)
     }
 
     /// A failed Codex step never fails the Claude Code setup: the workbench

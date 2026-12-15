@@ -227,7 +227,7 @@ struct WorkbenchHeaderControls: View {
                 } label: {
                     Label("Set up Codex", systemImage: "plus.circle")
                 }
-                .disabled(installing)
+                .disabled(installing || status?.canSetUpCodex != true)
                 .help("Set this folder up for Codex sessions: the skill for Codex and the trust of Watchtower's hooks")
             }
             Button {

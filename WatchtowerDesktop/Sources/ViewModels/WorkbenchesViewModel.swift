@@ -1338,8 +1338,8 @@ final class WorkbenchesViewModel {
         await refreshInstallStatus(projectID: created.id)
         // D5: the Codex part only when codex is found (the status says so);
         // its failure never fails the Claude Code setup.
-        if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair {
-            await setUpCodexPartAfterCreate(status, projectID: created.id)
+        if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair,
+           await setUpCodexPartAfterCreate(status, projectID: created.id) {
             await refreshInstallStatus(projectID: created.id)
         }
         guard let project = selectedWorkbench else { return }
@@ -1362,21 +1362,31 @@ final class WorkbenchesViewModel {
         return part?.found == true && part?.skill == true ? agent : .defaultAgent
     }
 
-    /// Setup's Codex step. With `agents[]` it runs only the Codex row's own
-    /// `repair_argv` when Repair may run it (`repairParts`/`setupParts`); a
-    /// row without one gets no automatic step, only its setup error. The
-    /// hard-coded `integrate codex` is for a status from a CLI without
-    /// `agents[]`.
-    private func setUpCodexPartAfterCreate(_ status: WorkbenchInstallStatus, projectID: Int64) async {
-        let failure = "Setting up Codex failed — use Set up Codex."
+    /// Setup's Codex step (`setUpCodexPart`). A failure points at the
+    /// control that runs the same step again: Set up Codex for a part never
+    /// set up, Repair install for a broken one. Returns whether a step ran.
+    private func setUpCodexPartAfterCreate(_ status: WorkbenchInstallStatus, projectID: Int64) async -> Bool {
+        let failure = status.codexNeedsRepair
+            ? "Repairing Codex failed — use Repair install."
+            : "Setting up Codex failed — use Set up Codex."
+        return await setUpCodexPart(status, projectID: projectID, failure: failure)
+    }
+
+    /// The Codex step of Setup and Set up Codex. With `agents[]` it runs only
+    /// the Codex row's own `repair_argv` when Repair may run it
+    /// (`codexRowStep`); a row without one gets no step, only its setup
+    /// error (`codexNoStepError`). The hard-coded `integrate codex` is for a
+    /// status from a CLI without `agents[]`. Returns whether a step ran.
+    private func setUpCodexPart(_ status: WorkbenchInstallStatus, projectID: Int64, failure: String) async -> Bool {
+        guard let cli else { return false }
         guard status.hasAgentRows else {
             await installCodexPart(projectID: projectID, failure: failure)
-            return
+            return true
         }
         let codexID = WorkbenchInstallStatus.codexID
-        guard let cli, let part = (status.repairParts + status.setupParts).first(where: { $0.id == codexID }) else {
-            setSetupError("Codex was not set up: this watchtower gives no setup step for it.", projectID: projectID, agent: codexID)
-            return
+        guard let part = status.codexRowStep else {
+            setSetupError(status.codexNoStepError, projectID: projectID, agent: codexID)
+            return false
         }
         do {
             try await cli.runRepair(argv: part.repairArgv)
@@ -1384,6 +1394,7 @@ final class WorkbenchesViewModel {
         } catch {
             setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: codexID)
         }
+        return true
     }
 
     /// `integrate codex`: Setup's, Set up Codex's and Repair's Codex step.
@@ -1409,13 +1420,21 @@ final class WorkbenchesViewModel {
     }
 
     /// The header's "Set up Codex" (a workbench whose Codex part was never
-    /// set up — `codexNeedsSetup`): the same `integrate codex` as Repair.
+    /// set up — `canSetUpCodex`): Setup's Codex step (`setUpCodexPart`) —
+    /// the row's own argv with `agents[]`, else `integrate codex`. Nothing
+    /// ran, no status read.
     func setUpCodex(projectID: Int64) async {
         guard !isInstalling(projectID: projectID) else { return }
         repairing.insert(projectID)
         defer { repairing.remove(projectID) }
-        await installCodexPart(projectID: projectID, failure: "Setting up Codex failed:")
-        await refreshInstallStatus(projectID: projectID)
+        guard let status = installStatus[projectID], status.hasAgentRows else {
+            await installCodexPart(projectID: projectID, failure: "Setting up Codex failed:")
+            await refreshInstallStatus(projectID: projectID)
+            return
+        }
+        if await setUpCodexPart(status, projectID: projectID, failure: "Setting up Codex failed:") {
+            await refreshInstallStatus(projectID: projectID)
+        }
     }
 
     /// Whether the skill the agent's session reads knows the group first
