@@ -55,6 +55,14 @@ different from the work chat (the main AI chat):
   model pill: the hub creates the console chat with that first message, so there is no chat to hang files or a pick
   on before it. My call: creating an empty chat on the first tap of the paperclip would leave empty consoles behind.
   From the second message on the console is like the goal chat. The Mac creates the chat itself, so it has no limit.
+- D12 — Retry leaves the Watchman notes written after a failed reply on the hidden branch (D1b): they are not replayed
+  into the rerun and are not copied. Source: ask #2589.
+- D13 — The Watchman project console (the Watchman tab's console chat, the phone segment, Now, `orchestrator.*`
+  commands) is removed by session #488 / target #3058; this work keeps no console-only feature alive. Console code
+  already merged here stays until that removal, which wins any modify/delete conflict. The goal chat
+  (`watchman_goal`) and `internal/orchestrator` stay. Source: ask #2622.
+- D14 — The model pill offers Claude, Codex and Auto. A NULL provider follows the global provider setting; a provider
+  that managed preferences (MDM) do not offer is shown as Auto and the stored columns are left alone (POLICY-03). Source: ask #2574.
 - D10 — The phone console composer becomes the shared ChatUI composer (the one the phone goal chat and the work chat
   use), so it gets the paperclip, quotes and Send rules from one place. My call: the alternative, growing the bare
   `TextField` into a second composer, is the copy D2 rules out. No mockup: it is the work chat's existing control
@@ -218,7 +226,8 @@ alone (`TestOrchestratorRetention_DeletedLeafMovesToTheNewestSurvivor`). An anch
 binary left the whole chat unlinked) still holds when a note chained the tail meanwhile: its first row is then the
 root of the active path (`TestChatLeafUnderTx_UnlinkedChatChainedByANote`, `TestQueryCompose_WatchmanLegacyTail`
 "a note chains an unlinked chat"). An older binary's own sweep sets no floor, so its re-rooted siblings read as a
-tail and the next link or sweep chains them.
+tail, and the next link or sweep chains them under the base: the gap is permanent for such siblings (they become one
+chain, not siblings), not closed by a later binary.
 `ActiveChatPath` reads the path's bounds and its rows in one read-only transaction.
 
 **D4b. Two more turn forms of `ai query --persist --compose`.**
@@ -283,6 +292,9 @@ function: tower command `chat.select_branch` (Mac; `refuseMainChatTx` like `chat
   be the signal: released towers (v0.29.12 and later) already send `siblings {1,1}` on every Watchman row. Without
   the flag the phone shows no Edit, Regenerate or switcher (an old tower would ignore `mode` and run an edit as a new
   message). The console part is dropped by ask #2622.
+- Phone window limit: the record carries the newest 60 messages of the active path (`more` says there are older
+  ones) and the phone does not page. A fork or an edit of a message beyond the window cannot be made from the phone;
+  the owner does it on the Mac.
 - Mac goal chat: `EmbeddedChatStore.loadMessages` reads a Watchman chat through `ChatTreeQueries.thread` (the main
   chat's tree read, siblings included); every other embedded chat keeps `fetchByConversation`.
 - Mac console: `OrchestratorFeedQueries.messages` reads the active path through the same tree read.
@@ -326,6 +338,10 @@ fallback, as the work chat's pinned pick. A provider only = that provider's stro
 included. The reply row records the provider and model that ran (today: `cfg.AI.Provider`). A stored provider the
 registry no longer offers (uninstalled, renamed) is ignored for that turn (Auto), the class logged; the pill shows
 Auto. Mac and phone pass nothing: one reader, in Go.
+
+*Amendment (Task 7, ask #2574):* a pinned provider whose CLI is not installed fails visibly on that turn instead of
+falling back to Auto. There is no cheap installed check that does not name a provider (LLMTRANSPORT-01); the owner
+switches the pill to Auto. A provider the registry or policy no longer offers still runs Auto, as above.
 
 **D-M3. Mac.** The goal pane's and the console's composer show ChatUI's `ChatRoutingAccessory` (the work chat's pill),
 built with `ChatRoutingModel` from `AIModelCatalog` filtered to tool-running providers, with Auto. A pick writes
@@ -386,7 +402,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | B3 hub | blank text, no files | refused as today | `TestTuneTurn_BlankTextNeedsFiles` |
 | B5 replay | a file-only owner row | replayed as `[files: …]` | `TestChatHistory_FileOnlyRowNamesItsFiles` (goal, console) |
 | C1 | send refused (host gone) | quotes and text stay in the composer | `EmbeddedChatEngineQuoteTests.testRefusedSendKeepsQuotes` |
-| F1–F3 | folder removal fails | logged by class, delete stands, the next turn's orphan sweep removes it | `TestTargetsDelete_RemovesGoalChatFiles`, `TestWorkbenchDelete_RemovesConsoleFiles`, `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles` |
+| F1–F3 | folder removal fails | logged by class, delete stands, the next turn's orphan sweep removes it | no test makes removal fail. `TestTargetsDelete_RemovesGoalChatFiles`, `TestWorkbenchDelete_RemovesConsoleFiles` and `TestOrchestratorUndo_FirstGoalClearRemovesItsFiles` cover the removal that works |
 | F4 | crash after commit, before the file removal | rows gone, files left in the live chat's folder with no row; they go with the folder when the chat goes (F3) — a known window of one crash, not swept earlier | `TestOrchestratorClear_RemovesSentFilesKeepsPending` |
 | D4b edit/regenerate | the target message left the active path (another device switched branch, a newer edit) | `stale_retry`, nothing written, the composer keeps the edit text | `TestQueryCompose_EditOffThePathWritesNothing`, `…RegenerateOffThePathWritesNothing` |
 | D4b | a select moves the edited message off the branch between the compose and the start | `branch_moved`, nothing written, the select stands | `TestQueryCompose_EditLeafMovedBeforeStart` |
@@ -448,7 +464,7 @@ A folder removal that fails is logged by class only and never undoes the delete;
 | CHAT-01 `TestEmbeddedTurn_MainChatIsRefusedAndWritesNothing`, `TestQueryPersist_MainChatIsRefusedAndWritesNothing`, `TestQueryCompose_SecondTurnInOneConversationIsBusy`, `TestQueryCompose_StaleRetryWritesNothing`, `TestChatstore_MatchesSwiftFixture`, `TestChat01_RegenerateAndEditRowsBeforeTheTurnIsSent` | no | untouched paths |
 | `testHostGoneMidSendKeepsDraftQuotesAndChips` | no | main chat; C1 mirrors it for the engine |
 | AGENT-04 `testBuildArgsWithoutToolModeNeverEmitsToolsFlag`, `testBuildArgsEmitsChatToolModeFlags`, `TestAgent04_Orchestrator*` | no | no tool change (D9) |
-| LIVE01 `internal/db/live01_test.go` | no | no new reader of live tables |
+| LIVE01 `internal/db/live01_test.go` | list grows, no assertion changes | the tree (`db/chat_tree.go`), the form and select readers and the feed readers join `displayOnlyReadersAt` with reasons: ids, roles and existence probes, no text (listed in `docs/inventory/chat.md`) |
 | PROJ-02 `TestProj02_DeleteProjectLeavesNoRows`, `TestDeleteWorkbenchDropsAskExplainChats` | no | F3 adds file removal after the same deletes |
 | `TestConversationOps_MainChatsOnly` (`attachments_test.go:181`) | yes, by intent | its console row moves to the "takes files" side; every other embedded type stays refused |
 | `TestEmbeddedTurn_AttachmentMissingWritesNothing` (`embedded_files_test.go:57`) | yes, by intent | its console case (`ErrNotAttachable`, `:74`) becomes a case with a missing id (`ErrInvalid`); the "writes nothing" assertion stays |
@@ -499,7 +515,7 @@ D-M3, D-M4 Swift part), phone (A7, B4, C3, D8b, D-M5) after the Go lane merges.
 | D5b–D6b select + feeds | one select function, siblings in both feeds | `TestSelectEmbeddedBranch_*`, `TestTuneFeed_SiblingsOnTheActivePath`, `TestFeed_MessagesOnTheActivePathWithSiblings`, `TestTuneBranchSelect_*` |
 | D7b Mac | edit, regenerate, switcher in both chats | `EmbeddedChatEngineBranchTests`, `ProjectConsoleBranchTests`, `ChatBranchSwitcherTests` |
 | D8b phone | modes over the hub, feed-gated controls | `TestTuneTurn_ModesMapToFlags`, `TestTuneTurn_EditResendIsOneTurn`, `TestTuneTurn_RegenerateResendIsOneTurn`, `TuneChatClientBranchTests`, `InboxTuneSessionBranchTests`, `WatchmanChatClientBranchTests` |
-| D-M1–M4 model, Go + Mac | Auto/pinned per chat, read by compose, tool gates on the effective provider | `TestChatSetModel_AutoAndToolRuntimesOnly`, `TestQueryCompose_StoredPickPinsTheTurn`, `…UnknownStoredProviderRunsAuto`, `…PinnedPickHasNoFallback`, `TestEffectiveProvider`, `WatchmanChatToolsTests.testDecideToolsReadsThePick`, `WatchmanModelPillTests` |
+| D-M1–M4 model, Go + Mac | Auto/pinned per chat, read by compose, tool gates on the effective provider | `TestChatSetModel_AutoAndToolRuntimesOnly`, `TestQueryCompose_StoredPickPinsTheTurn`, `…UnknownStoredProviderRunsAuto`, `…PinnedPickHasNoFallback`, `TestEffectiveProvider`, `WatchmanChatToolsTests.testGoalChatAlwaysMountsChatTools`, `WatchmanModelPillTests` |
 | D-M5 model, phone | feed carries routing + models, pick with the turn | `TestTuneFeed_CarriesRoutingAndModels`, `TestTuneTurn_RoutingStoredBeforeSpawn`, `TuneChatPaneRoutingTests` |
 | Docs | `watchman.md`, `watchman-orchestrator.md`, `unified-chat.md`, `chat-redesign.md`, `iphone-chat.md`, `docs/guide` Watchman and phone pages, `docs/inventory/chat.md` (#3014 entry), `docs/features/README.md` summary | `go test ./docs/guide` |
 
