@@ -1,6 +1,9 @@
 package chatengine
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,7 +30,7 @@ func TestEngineTempDirDefaultsToTheDesktops(t *testing.T) {
 
 // After the upgrade a session an engine before #3059 started without TMPDIR
 // still has its socket under /tmp's fallback: it is listed (reattached or
-// reaped), and a conversation in both folders keeps the current one.
+// reaped), and a conversation in both folders keeps both, current first.
 func TestListSessionSocketsReadsTheLegacyTmpFallback(t *testing.T) {
 	ws := "/Users/acme/wt-3059-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	tmp := shortDir(t)
@@ -40,11 +43,48 @@ func TestListSessionSocketsReadsTheLegacyTmpFallback(t *testing.T) {
 	for _, f := range []string{filepath.Join(legacy, "7.sock"), filepath.Join(legacy, "8.sock"), filepath.Join(current, "8.sock")} {
 		require.NoError(t, os.WriteFile(f, nil, 0o600))
 	}
-	assert.Equal(t, map[int64]string{
-		7: filepath.Join(legacy, "7.sock"),
-		8: filepath.Join(current, "8.sock"),
+	assert.Equal(t, map[int64][]string{
+		7: {filepath.Join(legacy, "7.sock")},
+		8: {filepath.Join(current, "8.sock"), filepath.Join(legacy, "8.sock")},
 	}, listSessionSockets(ws, tmp))
 	assert.Len(t, sessionSocketDirs(ws, legacyTempDir), 2, "no second listing of /tmp when it is the fallback")
+
+	e := New(Config{Workspace: ws, TempDir: tmp})
+	assert.Equal(t, []string{e.sessionSocket(9), filepath.Join(legacy, "9.sock")}, e.boundSockets(9),
+		"a still-starting session of an engine before #3059 is waited for under /tmp too")
+}
+
+// A stale socket left in one folder does not hide the live one in the
+// next: dialFirst goes on, removing the stale file on a reattach; it says
+// stale only when every path was, and a dial failure wins over stale.
+func TestDialFirstGoesPastAStaleSocket(t *testing.T) {
+	dir := t.TempDir()
+	stale, live, broken := filepath.Join(dir, "stale.sock"), filepath.Join(dir, "live.sock"), filepath.Join(dir, "broken.sock")
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
+	proc := newReplayProc("", nil)
+	e := New(Config{dialSession: func(_ context.Context, path string) (Process, error) {
+		switch path {
+		case live:
+			return proc, nil
+		case broken:
+			return nil, errors.New("dial: permission denied")
+		}
+		return nil, fmt.Errorf("%w: refused", errStaleSocket)
+	}})
+	ctx := context.Background()
+
+	p, err := e.dialFirst(ctx, []string{stale, live}, false)
+	require.NoError(t, err)
+	assert.Same(t, proc, p)
+	assert.FileExists(t, stale, "the bind wait removes nothing")
+
+	_, err = e.dialFirst(ctx, []string{stale, filepath.Join(dir, "gone.sock")}, true)
+	require.ErrorIs(t, err, errStaleSocket)
+	assert.NoFileExists(t, stale, "a reattach removes a stale socket")
+
+	_, err = e.dialFirst(ctx, []string{broken, filepath.Join(dir, "gone.sock")}, false)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errStaleSocket, "a session that may be live is not waited for as stale")
 }
 
 // /tmp is shared: a legacy fallback folder another user could enter, or a

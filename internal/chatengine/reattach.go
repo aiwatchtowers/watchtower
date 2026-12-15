@@ -57,6 +57,17 @@ func (e *Engine) sessionSocket(conv int64) string {
 	return SessionSocketPath(e.c.Workspace, e.tempDir(), conv)
 }
 
+// boundSockets are the paths a still-starting session of conv may bind:
+// its session socket, and the legacy /tmp one when that folder is listed
+// (an engine before #3059 started it without TMPDIR).
+func (e *Engine) boundSockets(conv int64) []string {
+	paths := []string{e.sessionSocket(conv)}
+	if dirs := sessionSocketDirs(e.c.Workspace, e.tempDir()); len(dirs) == 3 {
+		paths = append(paths, filepath.Join(dirs[2], strconv.FormatInt(conv, 10)+".sock"))
+	}
+	return paths
+}
+
 // legacyTempDir is where an engine before #3059 put the fallback when it
 // ran without TMPDIR (os.TempDir() said /tmp; the Desktop never looked
 // there). Its session sockets are still listed, so a turn such an engine
@@ -91,10 +102,11 @@ func privateDir(dir string) bool {
 	return ok && int(st.Uid) == os.Getuid()
 }
 
-// listSessionSockets is every <conv>.sock in the session socket folders; a
-// conversation found in two keeps the first folder's (the legacy one last).
-func listSessionSockets(workspaceDir, tempDir string) map[int64]string {
-	out := map[int64]string{}
+// listSessionSockets is every <conv>.sock in the session socket folders,
+// each conversation's in folder order (the legacy one last): one found in
+// two (a stale socket left in one) keeps both, so the live one is dialled.
+func listSessionSockets(workspaceDir, tempDir string) map[int64][]string {
+	out := map[int64][]string{}
 	for _, dir := range sessionSocketDirs(workspaceDir, tempDir) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -103,10 +115,10 @@ func listSessionSockets(workspaceDir, tempDir string) map[int64]string {
 		for _, de := range entries {
 			name := de.Name()
 			conv, err := strconv.ParseInt(strings.TrimSuffix(name, ".sock"), 10, 64)
-			if _, seen := out[conv]; seen || !strings.HasSuffix(name, ".sock") || err != nil || conv <= 0 {
+			if !strings.HasSuffix(name, ".sock") || err != nil || conv <= 0 {
 				continue
 			}
-			out[conv] = filepath.Join(dir, name)
+			out[conv] = append(out[conv], filepath.Join(dir, name))
 		}
 	}
 	return out
@@ -123,13 +135,9 @@ func (e *Engine) reattach(ctx context.Context) map[int64]bool {
 	if !e.listening() {
 		return adopted
 	}
-	sockets := listSessionSockets(e.c.Workspace, e.tempDir())
-	for conv, path := range sockets {
-		p, err := e.c.dialSession(ctx, path)
+	for conv, paths := range listSessionSockets(e.c.Workspace, e.tempDir()) {
+		p, err := e.dialFirst(ctx, paths, true)
 		if err != nil {
-			if errors.Is(err, errStaleSocket) {
-				_ = os.Remove(path)
-			}
 			continue
 		}
 		if err := e.adopt(conv, p); err != nil {
@@ -165,11 +173,11 @@ func (e *Engine) reattach(ctx context.Context) map[int64]bool {
 // listens is killed and its turn ends session_lost.
 func (e *Engine) adoptWhenBound(g sessionGroup) {
 	defer e.wg.Done()
-	path := e.sessionSocket(g.conv)
+	paths := e.boundSockets(g.conv)
 	deadline := time.NewTimer(bindTimeout)
 	defer deadline.Stop()
 	for {
-		p, err := e.c.dialSession(e.stopCtx, path)
+		p, err := e.dialFirst(e.stopCtx, paths, false)
 		if err == nil {
 			if err := e.adopt(g.conv, p); err == nil {
 				return
@@ -198,6 +206,28 @@ func (e *Engine) adoptWhenBound(g sessionGroup) {
 		e.changed(g.conv)
 		return
 	}
+}
+
+// dialFirst dials paths in order and returns the first session that
+// answers; removeStale removes each socket nobody serves. The error is
+// errStaleSocket only when every path was stale (a session may still bind).
+func (e *Engine) dialFirst(ctx context.Context, paths []string, removeStale bool) (Process, error) {
+	var failed error
+	for _, path := range paths {
+		p, err := e.c.dialSession(ctx, path)
+		switch {
+		case err == nil:
+			return p, nil
+		case !errors.Is(err, errStaleSocket):
+			failed = err
+		case removeStale:
+			_ = os.Remove(path)
+		}
+	}
+	if failed != nil {
+		return nil, failed
+	}
+	return nil, errStaleSocket
 }
 
 // loseLease ends conv's turn the engine's lease holds as session_lost (its
