@@ -956,20 +956,30 @@ final class HostedTerminalSessionTests: XCTestCase {
     /// #2965 round 5: the row was launched since Start fresh (a Go wake's
     /// reopen bumped the generation), so the run the host refused for is
     /// newer than Start fresh. It is never stopped: nothing is reclaimed or
-    /// relaunched, nothing is undone, and the run ends with the line.
+    /// relaunched, nothing is undone; the pane shows the line and attaches
+    /// the winner (final review I1: the pane no longer exits while it runs).
     func testAStartFreshRefusedByANewerRunNeverStopsIt() async throws {
         let (session, first, calls) = try await freshSession(owns: false)
         var exits: [Int32?] = []
         session.onExit = { exits.append($0) }
         first.push(rowRunning("wake-run"))
-        await waitBounded { !exits.isEmpty }
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
         XCTAssertEqual(calls.stops, 0, "the newer run is not stopped")
         XCTAssertTrue(calls.transportsAtReclaim.isEmpty, "the row is not taken back")
-        XCTAssertEqual(transports.count, 2, "no relaunch, no attach")
+        let live = try XCTUnwrap(transports.last)
+        XCTAssertEqual(live.sent.map(\.type), [.hello, .attach], "the winner is attached, never relaunched")
+        XCTAssertEqual(try live.sent[1].decoded(SessionHostAttachRequest.self),
+                       SessionHostAttachRequest(row: 7, run: "wake-run"))
+        live.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        XCTAssertEqual(session.pid, 4242)
         XCTAssertEqual(calls.undos, 0)
-        XCTAssertEqual(exits, [nil])
+        XCTAssertTrue(exits.isEmpty, "the pane stays on the running winner")
         let text = try paneText(session)
         XCTAssertEqual(text.components(separatedBy: HostedTerminalSession.freshRefusedLine).count - 1, 1, text)
+        session.detachFromHost()
     }
 
     /// Refused again after the stop: one line in the pane, the replaced
