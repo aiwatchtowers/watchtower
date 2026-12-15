@@ -480,8 +480,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
     /// older phone's request.
     func testSessionChatRequestLastOpenRelaunchFixture() throws {
         let timing = SessionChatOpenTiming(
-            tapToRecordMs: 32074, firstFrameMs: 32100, source: .kept, processAgeMs: 1800, carriedOver: true,
-            requestsSkipped: 1, sinceActiveMs: 1500, wakeSocket: .retired
+            tapToRecordMs: 32074, firstFrameMs: 32100, source: .kept, processAgeMs: 1800, launchAgeMs: 1700,
+            carriedOver: true, requestsSkipped: 1, sinceActiveMs: 1500, wakeRead: .running, wakeSocket: .retired
         )
         let params = SessionChatRequestParams(sessionID: 7, lastOpen: timing)
         let data = try fixture("session_chat_request_last_open_relaunch")
@@ -497,9 +497,10 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(carried.tapToRecordMs, 640)
         XCTAssertNil(older.lastOpen?.processAgeMs, "an older phone's request has none of the new keys")
         XCTAssertEqual(
-            try SessionChatRequestParams(sessionID: 7, lastOpen: SessionChatOpenTiming(source: .replica, wakeSocket: .noSocket))
-                .wireParams()["last_open"],
-            .object(["source": .string("replica"), "wake_socket": .string("no_socket")])
+            try SessionChatRequestParams(
+                sessionID: 7, lastOpen: SessionChatOpenTiming(source: .replica, wakeRead: .skippedRecent, wakeSocket: .noSocket)
+            ).wireParams()["last_open"],
+            .object(["source": .string("replica"), "wake_read": .string("skipped_recent"), "wake_socket": .string("no_socket")])
         )
     }
 

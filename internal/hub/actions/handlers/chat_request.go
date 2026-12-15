@@ -60,15 +60,23 @@ type ChatOpenTiming struct {
 	// ("" when not sent).
 	Source string
 	// Where the open's time went (board #3119), each optional: the app
-	// process's age at the tap, requests the phone skipped because one still
-	// waited in its outbox, the last return to the foreground before the tap
+	// process's age at the tap (iOS may prewarm a process long before the
+	// user opens the app), the time from the process's first return to the
+	// foreground to the tap, requests for this chat the phone did not queue
+	// between the open and its first frame because its own earlier one still
+	// waited in its outbox, the return to the foreground in effect at the tap
 	// (at most a minute before) and that return's read of every zone.
-	ProcessAgeMS, RequestsSkipped, SinceActiveMS, WakeMS *int64
+	ProcessAgeMS, LaunchAgeMS, RequestsSkipped, SinceActiveMS, WakeMS *int64
 	// CarriedOver: an earlier app process measured these numbers and died
 	// before its next request; a later one sent them.
 	CarriedOver *bool
-	// WakeSocket is that return's socket check: "pong", "retired" or
-	// "no_socket" ("" when not sent).
+	// WakeRead is how that return's read of every zone stood when the open
+	// was recorded: "done", "running", "failed", "skipped_recent" (no read,
+	// the last sync was recent) or "left" (the app left first); "" when not
+	// sent.
+	WakeRead string
+	// WakeSocket is that return's socket check: "pong", "retired",
+	// "replaced" or "no_socket" ("" when not sent).
 	WakeSocket string
 }
 
@@ -95,6 +103,9 @@ func (t *ChatOpenTiming) Fields() string {
 	if t.CarriedOver != nil {
 		out += fmt.Sprintf(" last_open_carried_over=%t", *t.CarriedOver)
 	}
+	if t.WakeRead != "" {
+		out += " last_open_wake_read=" + t.WakeRead
+	}
 	if t.WakeSocket != "" {
 		out += " last_open_wake_socket=" + t.WakeSocket
 	}
@@ -112,7 +123,8 @@ func (t *ChatOpenTiming) numbers() []struct {
 	}{
 		{"tap_to_record_ms", &t.TapToRecordMS}, {"decode_ms", &t.DecodeMS},
 		{"first_frame_ms", &t.FirstFrameMS}, {"abandoned_ms", &t.AbandonedMS},
-		{"process_age_ms", &t.ProcessAgeMS}, {"requests_skipped", &t.RequestsSkipped},
+		{"process_age_ms", &t.ProcessAgeMS}, {"launch_age_ms", &t.LaunchAgeMS},
+		{"requests_skipped", &t.RequestsSkipped},
 		{"since_active_ms", &t.SinceActiveMS}, {"wake_ms", &t.WakeMS},
 	}
 }
@@ -120,8 +132,11 @@ func (t *ChatOpenTiming) numbers() []struct {
 // lastOpenSources is ChatOpenTiming.Source's enum.
 var lastOpenSources = []string{"replica", "kept"}
 
+// lastOpenWakeReads is ChatOpenTiming.WakeRead's enum.
+var lastOpenWakeReads = []string{"done", "running", "failed", "skipped_recent", "left"}
+
 // lastOpenWakeSockets is ChatOpenTiming.WakeSocket's enum.
-var lastOpenWakeSockets = []string{"pong", "retired", "no_socket"}
+var lastOpenWakeSockets = []string{"pong", "retired", "replaced", "no_socket"}
 
 // Why a `last_open` param was dropped, logged once per class.
 const (
@@ -130,20 +145,29 @@ const (
 	lastOpenBadSource = "bad_source"
 	lastOpenBadFlag   = "bad_flag"
 	lastOpenBadWake   = "bad_wake_socket"
+	lastOpenBadRead   = "bad_wake_read"
 )
 
-// lastOpenParam is params.last_open: nil when missing, null or empty; a
-// malformed value is nil with the class it failed on. Unknown keys are
-// ignored (a newer phone may add one).
-func lastOpenParam(r actions.Request) (*ChatOpenTiming, string) {
+// lastOpenParam is params.last_open: nil when missing, null or empty. A
+// value that is not an object is nil; a malformed field is dropped on its
+// own, the fields that parse are kept (board #3119: one bad field never
+// costs the valid timings). The classes that failed are returned, in field
+// order. Unknown keys are ignored (a newer phone may add one).
+func lastOpenParam(r actions.Request) (*ChatOpenTiming, []string) {
 	if isNull(r, "last_open") {
-		return nil, ""
+		return nil, nil
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(r.Action.Params["last_open"], &raw); err != nil || raw == nil {
-		return nil, lastOpenNotObject
+		return nil, []string{lastOpenNotObject}
 	}
 	var t ChatOpenTiming
+	var bad []string
+	fail := func(class string) {
+		if !slices.Contains(bad, class) {
+			bad = append(bad, class)
+		}
+	}
 	for _, f := range t.numbers() {
 		v, ok := raw[f.name]
 		if !ok || string(v) == "null" {
@@ -151,27 +175,35 @@ func lastOpenParam(r actions.Request) (*ChatOpenTiming, string) {
 		}
 		var n int64
 		if err := json.Unmarshal(v, &n); err != nil || n < 0 {
-			return nil, lastOpenBadNumber
+			fail(lastOpenBadNumber)
+			continue
 		}
 		*f.v = &n
 	}
 	if !enumParam(raw, "source", &t.Source, lastOpenSources) {
-		return nil, lastOpenBadSource
+		t.Source = ""
+		fail(lastOpenBadSource)
 	}
 	if v, ok := raw["carried_over"]; ok && string(v) != "null" {
 		var b bool
 		if err := json.Unmarshal(v, &b); err != nil {
-			return nil, lastOpenBadFlag
+			fail(lastOpenBadFlag)
+		} else {
+			t.CarriedOver = &b
 		}
-		t.CarriedOver = &b
+	}
+	if !enumParam(raw, "wake_read", &t.WakeRead, lastOpenWakeReads) {
+		t.WakeRead = ""
+		fail(lastOpenBadRead)
 	}
 	if !enumParam(raw, "wake_socket", &t.WakeSocket, lastOpenWakeSockets) {
-		return nil, lastOpenBadWake
+		t.WakeSocket = ""
+		fail(lastOpenBadWake)
 	}
 	if t == (ChatOpenTiming{}) {
-		return nil, ""
+		return nil, bad
 	}
-	return &t, ""
+	return &t, bad
 }
 
 // enumParam reads raw[name] into dst when sent and not null; false when it
@@ -184,8 +216,8 @@ func enumParam(raw map[string]json.RawMessage, name string, dst *string, allowed
 	return json.Unmarshal(v, dst) == nil && slices.Contains(allowed, *dst)
 }
 
-// dropLastOpen logs a malformed `last_open` once per class for the hub's
-// life: the request goes on without it.
+// dropLastOpen logs a malformed `last_open` (or one of its fields) once per
+// class for the hub's life: the request goes on without it.
 func (h *Handlers) dropLastOpen(class string) {
 	h.mu.Lock()
 	first := !h.lastOpenDropped[class]
@@ -309,8 +341,8 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 		return failed(reasonInvalidParams, "subagent_id and tool_use_id come together")
 	}
 	lastOpen, malformed := lastOpenParam(r)
-	if malformed != "" {
-		h.dropLastOpen(malformed)
+	for _, class := range malformed {
+		h.dropLastOpen(class)
 	}
 	known := false
 	if h.d.Windows != nil {

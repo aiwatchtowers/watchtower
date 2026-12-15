@@ -564,20 +564,20 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
 
         let woke = OSAllocatedUnfairLock(initialState: false)
         let wake = Task {
-            await session.wake()
+            let verdict = await session.wake()
             woke.withLock { $0 = true }
+            return verdict
         }
         _ = await until { woke.withLock { $0 } }
         XCTAssertNil(connection.liveGeneration, "the silent socket is dropped: reads go over HTTPS")
         _ = await until { gate.waiting == 1 }
         relay.setPongs(true)
         gate.release()
-        await wake.value
+        let verdict = await wake.value
         _ = await until { owner.events.filter { $0 == .connected }.count == 2 }
 
         XCTAssertEqual(connection.liveGeneration, 2)
-        let verdict = await session.lastWakeVerdict()
-        XCTAssertEqual(verdict, .retired)
+        XCTAssertEqual(verdict, .retired, "#3119: the wake returns what it found")
         XCTAssertFalse(owner.events.contains(.disconnected), "a handover, not a disconnect")
         XCTAssertEqual(tally.dials, 2, "no third dial")
         XCTAssertTrue(connection.isLive)
@@ -598,8 +598,9 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
 
         let returned = OSAllocatedUnfairLock(initialState: 0)
         let first = Task {
-            await session.wake()
+            let verdict = await session.wake()
             returned.withLock { $0 += 1 }
+            return verdict
         }
         for _ in 0..<1_000 { await Task.yield() }
         first.cancel()
@@ -613,15 +614,16 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         XCTAssertEqual(connection.liveGeneration, 1, "the wake itself was not cancelled: still waiting for its pong")
 
         let second = Task {
-            await session.wake()
+            let verdict = await session.wake()
             returned.withLock { $0 += 1 }
+            return verdict
         }
         _ = await until { returned.withLock { $0 } == 2 }
-        await first.value
-        await second.value
+        let abandoned = await first.value
+        let joined = await second.value
         XCTAssertNil(connection.liveGeneration, "the shared wake ran to its end: the silent socket is dropped")
-        let verdict = await session.lastWakeVerdict()
-        XCTAssertEqual(verdict, .retired, "#3119: the joined wake's verdict is kept for the open numbers")
+        XCTAssertNil(abandoned, "#3119: a caller that left has no verdict, so none lands on a later return")
+        XCTAssertEqual(joined, .retired, "#3119: a caller that joined the wake gets that wake's verdict")
     }
 
     /// A pull that joins one its caller cancelled is not lost with it: it waits for the cancelled pull to end and

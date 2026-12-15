@@ -80,8 +80,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// when the pull has ended (`drainPulls`); the failed lane itself never.
     var eventOwedZones: Set<CloudZoneID> = []
     /// Since when a socket event has owed each zone a read not yet started (board #3119: a lane that ends a second or
-    /// more after its event logs the wait). Set by `pullForEvent`, taken when the zone's lane starts.
+    /// more after its event logs the wait). Set by `pullForEvent` (the earliest event wins), taken when the zone's lane
+    /// starts; kept through a failed pull's rescue and while the zone waits for a cancelled pull to end.
     var eventOwedSince: [CloudZoneID: ContinuousClock.Instant] = [:]
+    /// Tests: a lane started for a zone an event owed, with that event's time.
+    var laneTookEvent: (@Sendable (CloudZoneID, ContinuousClock.Instant) -> Void)?
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).
@@ -245,14 +248,15 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// The device's one socket is checked before the return's fetch (live link R6, `HostedRelaySession.wake`);
     /// nothing while this transport does not want the socket.
     public func wake() async {
-        guard wantsSocket else { return }
-        await session.wake()
+        await wakeReporting()
     }
 
-    /// The device socket's last wake verdict (board #3119); nil while this transport does not want the socket.
-    public func lastWakeVerdict() async -> RelayWakeVerdict? {
+    /// `wake`, returning what this wake found (board #3119): nil while this transport does not want the socket, with
+    /// no connection, or when the caller was cancelled before the wake ended.
+    @discardableResult
+    public func wakeReporting() async -> RelayWakeVerdict? {
         guard wantsSocket else { return nil }
-        return await session.lastWakeVerdict()
+        return await session.wake()
     }
 
     /// Flushes the plain queue; a stopped flush re-reads its zone.
@@ -304,6 +308,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     }
 
     /// Fired after a pull that buffered anything.
+    /// Tests: sees each lane started for an event's zone, with the event's time.
+    func observeLaneEvents(_ observer: (@Sendable (CloudZoneID, ContinuousClock.Instant) -> Void)?) {
+        laneTookEvent = observer
+    }
+
     public func setEngineFetchedHandler(_ handler: (@Sendable () -> Void)?) async {
         engineFetchedHandler = handler
     }

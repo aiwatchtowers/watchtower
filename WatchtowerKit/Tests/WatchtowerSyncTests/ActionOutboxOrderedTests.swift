@@ -133,6 +133,39 @@ final class ActionOutboxOrderedTests: XCTestCase {
         }
     }
 
+    /// Board #3119: `alongside` commits with the row or not at all, on both paths. The phone forgets the chat open
+    /// numbers a request carries this way, only while the kept copy still holds them; a throw rolls the row back.
+    func testAlongsideCommitsWithTheRowOrNotAtAll() async throws {
+        struct Refused: Error {}
+        for ordered in [true, false] {
+            let phone = try await makePhone(ordered: ordered)
+            try phone.store.setLastChatOpen("sent")
+            _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-1") { db in
+                try ReplicaStore.forgetLastChatOpen(db, ifStill: "sent")
+            }
+            XCTAssertNil(try phone.store.lastChatOpen(), "ordered: \(ordered)")
+            XCTAssertEqual(try phone.store.pendingActions().count, 1)
+
+            // A newer copy stored since is kept.
+            try phone.store.setLastChatOpen("newer")
+            _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-2") { db in
+                try ReplicaStore.forgetLastChatOpen(db, ifStill: "sent")
+            }
+            XCTAssertEqual(try phone.store.lastChatOpen(), "newer", "ordered: \(ordered)")
+
+            do {
+                _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-3") { db in
+                    try ReplicaStore.forgetLastChatOpen(db, ifStill: "newer")
+                    throw Refused()
+                }
+                XCTFail("the throw must reach the caller")
+            } catch is Refused {}
+            XCTAssertEqual(try phone.store.lastChatOpen(), "newer", "rolled back with the row, ordered: \(ordered)")
+            XCTAssertEqual(try phone.store.pendingActions().count, 2, "no row, ordered: \(ordered)")
+            if ordered { XCTAssertEqual(try phone.store.nextActionSeq(), 3, "the seq was not drawn") }
+        }
+    }
+
     func testALegacyHubKeepsTodaysPath() async throws {
         let phone = try await makePhone(ordered: false)
         let id = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-42")

@@ -14,6 +14,14 @@ extension ReplicaStore {
         }
     }
 
+    /// Forgets the stored numbers inside `db`'s transaction, only while they still read `raw`: a newer copy stored
+    /// since is kept. The phone runs it alongside the insert of the request that carries `raw`'s numbers
+    /// (`ActionOutbox.enqueue(alongside:)`), so a process that dies after that commit cannot send them twice.
+    public static func forgetLastChatOpen(_ db: Database, ifStill raw: String) throws {
+        try db.execute(
+            sql: "DELETE FROM replica_meta WHERE key = ? AND value = ?", arguments: [lastChatOpenKey, raw])
+    }
+
     /// Stores `value`, or forgets the stored numbers for nil.
     public func setLastChatOpen(_ value: String?) throws {
         try writer.write { db in

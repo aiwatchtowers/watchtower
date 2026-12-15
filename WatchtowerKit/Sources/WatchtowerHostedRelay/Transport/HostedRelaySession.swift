@@ -62,8 +62,14 @@ public actor HostedRelaySession {
     /// The open connection's last `.connected` / `.disconnected`: nil before its first `connected`.
     private var socketState: HostedRelayClientEvent?
     /// The wake in flight, fired when it ends: every hub's return to the foreground joins it.
-    private var waking: Latch?
-    private var lastWake: RelayWakeVerdict?
+    private var waking: WakeRun?
+
+    /// One wake and, once it ended, what it found.
+    private final class WakeRun: @unchecked Sendable {
+        let done = Latch()
+        /// Set on the session's actor before `done` fires; read only after it fired.
+        var verdict: RelayWakeVerdict?
+    }
 
     public init(client: HostedRelayClient) {
         self.init(client: client, mirror: nil)
@@ -196,26 +202,32 @@ public actor HostedRelaySession {
     /// `HostedRelayConnection.wakePingDeadline` it is dropped at once (the reads go over HTTPS) and a second socket is
     /// dialled in the background; a connection waiting out a reconnect backoff dials at once. Returns at most the ping
     /// deadline later; a wake already in flight is joined. Nothing without a connection (nobody wants the socket).
-    public func wake() async {
+    ///
+    /// Returns what the wake this call ran or joined found (board #3119): nil without a connection, or when this
+    /// caller's wait was cancelled before it ended. Each caller gets its own wake's answer, never a later one's.
+    @discardableResult
+    public func wake() async -> RelayWakeVerdict? {
         // Each caller's wait is cancellable on its own (the app left): the shared wake goes on for the others.
-        if let waking { return await waking.wait() }
-        guard let connection else { return }
-        let done = Latch()
-        waking = done
+        if let waking { return await Self.outcome(of: waking) }
+        guard let connection else { return nil }
+        let run = WakeRun()
+        waking = run
         Task {
             let verdict = await connection.wake()
-            await self.wakeEnded(done, verdict)
+            await self.wakeEnded(run, verdict)
         }
-        await done.wait()
+        return await Self.outcome(of: run)
     }
 
-    /// The last finished wake's verdict (board #3119); nil before the first.
-    public func lastWakeVerdict() -> RelayWakeVerdict? { lastWake }
+    private static func outcome(of run: WakeRun) async -> RelayWakeVerdict? {
+        await run.done.wait()
+        return Task.isCancelled ? nil : run.verdict
+    }
 
-    private func wakeEnded(_ done: Latch, _ verdict: RelayWakeVerdict) {
-        lastWake = verdict
-        if waking === done { waking = nil }
-        done.fire()
+    private func wakeEnded(_ run: WakeRun, _ verdict: RelayWakeVerdict) {
+        run.verdict = verdict
+        if waking === run { waking = nil }
+        run.done.fire()
     }
 
     // MARK: - The socket

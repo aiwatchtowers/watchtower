@@ -11,8 +11,29 @@ enum AppProcess {
     /// Unique to this process.
     static let id = UUID().uuidString
 
-    /// How long this process has been running.
+    /// How long this process has been running. iOS may start ("prewarm") a process long before the user opens the
+    /// app, so this is not the time since the launch the user saw (`launchAge`).
     static func age() -> TimeInterval { max(0, Date().timeIntervalSince(launchedAt)) }
+
+    /// Seconds on a monotonic clock that keeps counting while the device sleeps (`ContinuousClock`), from an
+    /// arbitrary origin: spans measured on it never go negative, whatever the wall clock does.
+    static func elapsed() -> TimeInterval {
+        let span = ContinuousClock.now - origin
+        return TimeInterval(span.components.seconds) + TimeInterval(span.components.attoseconds) / 1e18
+    }
+
+    private static let origin = ContinuousClock.now
+
+    /// The process's first return to the foreground (`elapsed()`), the launch the user saw; nil before it.
+    @MainActor private static var firstActivation: TimeInterval?
+
+    /// The app became active (AppEnvironment.setActive): the first call marks the launch the user saw.
+    @MainActor static func noteActivated() {
+        if firstActivation == nil { firstActivation = elapsed() }
+    }
+
+    /// Time since the process's first return to the foreground; nil before it (a background launch).
+    @MainActor static func launchAge() -> TimeInterval? { firstActivation.map { max(0, elapsed() - $0) } }
 
     private static func kernelStartTime() -> Date? {
         var info = kinfo_proc()

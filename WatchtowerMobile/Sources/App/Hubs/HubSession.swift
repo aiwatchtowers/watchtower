@@ -376,7 +376,7 @@ final class HubSession {
     @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?
     /// Brings the live transport's socket up on the return to the foreground, before its fetch reads (live
     /// link R6); nil for a transport without one.
-    @ObservationIgnored private let wake: (@Sendable () async -> Void)?
+    @ObservationIgnored private let wake: (@Sendable () async -> RelayWakeVerdict?)?
     /// When the app last became active: the start of the next `wake_ms` sample (live link R7).
     @ObservationIgnored var activatedAt: Date?
     /// The serial of the last fetch begun for a return to the foreground: cancelled when the app leaves again.
@@ -476,7 +476,7 @@ final class HubSession {
     /// of the foreground-return rule. `remoteFetch` replaces the CloudKit
     /// reach of each fetch (tests); nil derives it from a
     /// `CloudKitTransport` (none for any other transport). `wake` replaces
-    /// the live transport's wake on the return to the foreground (tests). `linkedDevice`
+    /// the live transport's wake on the return to the foreground (tests); it returns the socket's verdict, nil when it has none. `linkedDevice`
     /// is the saved link (the demo kind is always `DemoSeed.device`). `keys` is the phone's
     /// E2E key material; nil: the demo pairing on the demo kind, none on
     /// the live backend. Keys whose store holds no device id yet, or whose
@@ -524,7 +524,7 @@ final class HubSession {
         makeRecorder: ((RecordingUploader) throws -> PhoneRecorderController)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)? = nil,
-        wake: (@Sendable () async -> Void)? = nil,
+        wake: (@Sendable () async -> RelayWakeVerdict?)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         energy: EnergyCounter? = nil,
         startWork: BackgroundWork.Starter? = nil
@@ -567,8 +567,8 @@ final class HubSession {
         // the feed then read what that buffered, so neither pulls on its own.
         // An in-memory stand-in has no engine and gets nil.
         // The chat opens' numbers carry this process's wake (board #3119); kept in the replica until sent.
-        let (openTimings, keyboxSignal) = (SessionChatOpenTimings(store: store, processAge: AppProcess.age), KeyboxSignal())
-        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map { Self.wake($0, noting: openTimings) })
+        let (openTimings, keyboxSignal) = (SessionChatOpenTimings.app(store: store), KeyboxSignal())
+        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map(Self.wake))
         self.keyboxSignal = keyboxSignal
         // Labelled: a trailing closure would bind to `pull`, the first closure parameter.
         try Self.restartPendingLoad(transport, store)
@@ -1136,17 +1136,20 @@ final class HubSession {
         var remoteError: (any Error)?
         fetchesAwaitingRemote += 1
         let pageAppliedBefore = pageApplied
+        // The return this fetch reads for: its wake's verdict and read go to it, never to a later one.
+        let activation = trigger == .foreground ? chatRequests.timings.activation : nil
         if trigger == .foreground {
             // The socket is checked first (at most the 300 ms ping; a silent one is dropped, the reads go over HTTPS).
-            if let wake { await Self.untilCancelled(wake) }
+            if let wake { await wakeNoting(wake, for: activation) }
         }
         do {
             // The app left during the wake (`setActive(false)` cancelled this fetch): nothing is read.
             try Task.checkCancellation()
             try await remoteFetch?(depth)
-            if trigger == .foreground { recordWake() }
+            if trigger == .foreground { recordWake(activation) }
         } catch {
             remoteError = error
+            if let activation, !(error is CancellationError) { chatRequests.timings.noteWakeFailed(activation) }
         }
         fetchesAwaitingRemote -= 1
         // The last fetch off CloudKit settles a skipped engine-run apply:
@@ -1270,6 +1273,7 @@ final class HubSession {
             // The return's wake and reads stop with the app (live link R6): the next return reads again from the
             // stored cursors.
             activatedAt = nil
+            chatRequests.timings.noteLeft()
             if let foreground = foregroundFetch, runningFetch?.serial == foreground {
                 runningFetch?.task.cancel()
                 // The return's full fetch did not finish: it stays owed, so the next return reads in full
@@ -1280,7 +1284,7 @@ final class HubSession {
             return
         }
         activatedAt = now()
-        chatRequests.timings.noteActivated()
+        let activation = chatRequests.timings.noteActivated()
         noteForegroundLoad()
         startOwedRelay()
         // A relay feed parked while away reads again on the return (relay client Phase 5).
@@ -1296,10 +1300,12 @@ final class HubSession {
         }
         let recent = !fullFetchOwed && (lastSyncAt.map { now().timeIntervalSince($0) < SessionCadence.foregroundRefetchAfter(role: role) } ?? false)
         restartLoop(firstCycle: recent ? nil : .foreground)
+        // No fetch, so no read for the chat opens' numbers: marked, never left looking like one still running.
+        if recent { chatRequests.timings.noteWakeSkipped(activation) }
         if recent, isBootstrapped {
             Task { await applyBuffered() }
-            // No fetch: the socket is still checked, so live events keep coming.
-            if let wake { Task { await wake() } }
+            // The socket is still checked, so live events keep coming.
+            if let wake { Task { await wakeNoting(wake, for: activation) } }
         }
     }
 

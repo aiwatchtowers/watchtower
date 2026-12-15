@@ -112,73 +112,152 @@ final class SessionChatWiringTests: XCTestCase {
 
     /// #3119 F0: a request an earlier app process left in the outbox (its socket died with it) does not cover the
     /// relaunched app's first ask: the new process queues its own at once, then its repeats find that one waiting.
+    /// The earlier row is told apart by identity, not time: one stamped later than now (the wall clock went back
+    /// since) still does not cover the ask.
     func testARequestAnEarlierProcessLeftQueuedDoesNotCoverTheFirstAsk() async throws {
-        let store = try makePoolStore()
-        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let earlier = SessionChatRequester.sending(through: outbox, store: store, launchedAt: .distantPast) {
-            AsyncStream { _ in }
-        }
-        earlier.start(sessionID: 11, agentID: nil)
-        try await poll({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
-        earlier.stop(sessionID: 11, agentID: nil)
+        for stamp in [Date().addingTimeInterval(-60), Date().addingTimeInterval(3_600)] {
+            let store = try makePoolStore()
+            let earlierOutbox = ActionOutbox(
+                transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID
+            ) { stamp }
+            let earlier = SessionChatRequester.sending(through: earlierOutbox, store: store) { AsyncStream { _ in } }
+            earlier.start(sessionID: 11, agentID: nil)
+            try await pollBounded({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
+            earlier.stop(sessionID: 11, agentID: nil)
 
-        let ticks = PulledTicks()
-        let relaunched = SessionChatRequester.sending(through: outbox, store: store, launchedAt: Date()) {
-            AsyncStream { await ticks.pull() }
+            let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+            let ticks = PulledTicks()
+            let relaunched = SessionChatRequester.sending(through: outbox, store: store) { AsyncStream { await ticks.pull() } }
+            relaunched.start(sessionID: 11, agentID: nil)
+            try await pollBounded({ ((try? store.pendingActions()) ?? []).count == 2 }, "the relaunched app did not ask at once (\(stamp))")
+            await ticks.tick()
+            await ticks.untilPulls(2)
+            XCTAssertEqual(try store.pendingActions().count, 2, "its own request covers its repeat")
+            relaunched.stop(sessionID: 11, agentID: nil)
         }
-        relaunched.start(sessionID: 11, agentID: nil)
-        try await poll({ ((try? store.pendingActions()) ?? []).count == 2 }, "the relaunched app did not ask at once")
-        await ticks.tick()
-        await ticks.untilPulls(2)
-        XCTAssertEqual(try store.pendingActions().count, 2, "its own request covers its repeat")
-        relaunched.stop(sessionID: 11, agentID: nil)
     }
 
-    /// #3119: the repeats skipped because their request still waited ride on the next open's numbers as
-    /// `requests_skipped`, once.
-    func testSkippedRepeatsAreCountedOnTheNextOpen() async throws {
+    /// #3119: this process's own queued request covers its repeats whatever its row's wall-clock stamp says (a clock
+    /// stepped either way since); only the monotonic clock ages it out, after `queuedRequestFreshness`.
+    func testOwnQueuedRequestCoversRepeatsWhateverTheWallClockSays() async throws {
+        for stamp in [Date().addingTimeInterval(-3_600), Date().addingTimeInterval(3_600)] {
+            let store = try makePoolStore()
+            let outbox = ActionOutbox(
+                transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID
+            ) { stamp }
+            let ticks = PulledTicks()
+            var elapsed: TimeInterval = 1_000
+            let requester = SessionChatRequester.sending(
+                through: outbox, store: store, elapsed: { elapsed }, ticks: { AsyncStream { await ticks.pull() } })
+            requester.start(sessionID: 11, agentID: nil)
+            // The first send is over (its row noted at 1 000) once the loop asks for a tick.
+            await ticks.untilPulls(1)
+            XCTAssertEqual(try store.pendingActions().count, 1)
+            elapsed += SessionChatRequester.queuedRequestFreshness - 1
+            await ticks.tick()
+            await ticks.untilPulls(2)
+            XCTAssertEqual(try store.pendingActions().count, 1, "covered, stamp \(stamp)")
+            elapsed += 2
+            await ticks.tick()
+            await ticks.untilPulls(3)
+            XCTAssertEqual(try store.pendingActions().count, 2, "aged out on the monotonic clock, stamp \(stamp)")
+            requester.stop(sessionID: 11, agentID: nil)
+        }
+    }
+
+    /// #3119: the requests skipped for a chat between its open's tap and its record ride on that open's numbers as
+    /// `requests_skipped`: not the ones before the tap, not another chat's.
+    func testSkippedRepeatsAreCountedOnTheOpenTheyHappenedIn() async throws {
         let store = try makePoolStore()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
         let ticks = PulledTicks()
         let requester = SessionChatRequester.sending(through: outbox, store: store) { AsyncStream { await ticks.pull() } }
+        let eleven = SessionChatRoute(sessionID: 11, agentID: nil)
         requester.start(sessionID: 11, agentID: nil)
-        try await poll({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
+        try await pollBounded({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
+        await ticks.tick()
+        await ticks.untilPulls(2)
+        // One skip before the tap: an earlier open's.
+        let tap = requester.timings.tapped(eleven)
+        let otherChat = requester.timings.tapped(SessionChatRoute(sessionID: 12, agentID: nil))
         await ticks.tick()
         await ticks.tick()
-        await ticks.untilPulls(3)
-        requester.timings.record(SessionChatOpenTiming(abandonedMs: 80, source: .replica))
+        await ticks.untilPulls(4)
+        requester.timings.record(SessionChatOpenTiming(abandonedMs: 80, source: .replica), tap: tap)
         XCTAssertEqual(requester.timings.last?.requestsSkipped, 2)
-        requester.timings.record(SessionChatOpenTiming(abandonedMs: 90, source: .replica))
-        XCTAssertNil(requester.timings.last?.requestsSkipped, "counted once")
+        requester.timings.record(SessionChatOpenTiming(abandonedMs: 85, source: .replica), tap: otherChat)
+        XCTAssertNil(requester.timings.last?.requestsSkipped, "another chat's skips are not its")
+        requester.timings.record(SessionChatOpenTiming(abandonedMs: 90, source: .replica), tap: requester.timings.tapped(eleven))
+        XCTAssertNil(requester.timings.last?.requestsSkipped, "a new open starts from zero")
         requester.stop(sessionID: 11, agentID: nil)
     }
 
-    /// #3119: numbers the outbox took are no longer kept for a later process; numbers a failed enqueue gave back
-    /// stay kept, so a process that dies now still leaves them to the next one.
+    /// #3119: numbers a failed enqueue gave back stay in memory and kept, so a process that dies now still leaves
+    /// them to the next one; numbers the outbox took leave the kept copy in the row's own transaction.
     func testKeptNumbersGoOnceQueuedAndStayWhenTheEnqueueFails() async throws {
         let store = try makePoolStore()
         let timing = SessionChatOpenTiming(tapToRecordMs: 640, source: .replica)
+        let ticks = PulledTicks()
         let refused = SessionChatRequester.sending(
             through: ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: nil), store: store,
             timings: SessionChatOpenTimings(store: store, process: "p1")
-        ) { AsyncStream { _ in } }
+        ) { AsyncStream { await ticks.pull() } }
         refused.timings.record(timing)
         refused.start(sessionID: 11, agentID: nil)
-        try await poll({ refused.timings.last != nil }, "the numbers were not given back")
-        refused.stop(sessionID: 11, agentID: nil)
+        // The loop asks for its next tick only after the first send failed.
+        await ticks.untilPulls(1)
+        XCTAssertEqual(refused.timings.last, timing, "the failed send gave the numbers back")
+        await refused.timings.flushed()
         XCTAssertNotNil(try store.lastChatOpen(), "a failed enqueue leaves the kept copy")
+        refused.stop(sessionID: 11, agentID: nil)
 
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
         let next = SessionChatRequester.sending(
             through: outbox, store: store, timings: SessionChatOpenTimings(store: store, process: "p2")
         ) { AsyncStream { _ in } }
         next.start(sessionID: 11, agentID: nil)
-        try await poll({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
+        try await pollBounded({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
         var carried = timing
         carried.carriedOver = true
         XCTAssertEqual(try SessionChatRequestParams(wireParams: XCTUnwrap(store.pendingActions().first).action.params).lastOpen, carried)
-        try await poll({ (try? store.lastChatOpen()) == nil }, "the queued numbers stayed kept")
+        // No window: the row and the kept copy's delete commit together, so a process dying right after the row
+        // leaves nothing to send twice.
+        XCTAssertNil(try store.lastChatOpen(), "the queued numbers stayed kept")
+        XCTAssertNil(SessionChatOpenTimings(store: store, process: "p3").last, "a later process finds nothing to send")
         next.stop(sessionID: 11, agentID: nil)
+    }
+
+    /// #3119: an open recorded between the send's `take` and its row's commit is kept (in memory and in the replica)
+    /// for the next send; the sent numbers' delete leaves it alone.
+    func testAnOpenRecordedDuringTheSendStaysKept() async throws {
+        let store = try makePoolStore()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        let timings = SessionChatOpenTimings(store: store, process: "p1")
+        let sent = SessionChatOpenTiming(abandonedMs: 5, source: .replica)
+        let newer = SessionChatOpenTiming(abandonedMs: 9, source: .replica)
+        timings.record(sent)
+        let taken = try XCTUnwrap(timings.take())
+        timings.record(newer)
+        await timings.flushed()
+        let raw = try XCTUnwrap(taken.raw)
+        try await outbox.enqueue(kind: .sessionChatRequest, entityRecordName: "terminal_session-11") { db in
+            try ReplicaStore.forgetLastChatOpen(db, ifStill: raw)
+        }
+        XCTAssertEqual(timings.last, newer)
+        var carried = newer
+        carried.carriedOver = true
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p2").last, carried, "the newer copy is still kept")
+    }
+
+    /// #3119: the kept copy is written off the main actor, in record order: the last one wins.
+    func testKeptCopiesAreWrittenInRecordOrder() async throws {
+        let store = try makePoolStore()
+        let timings = SessionChatOpenTimings(store: store, process: "p1")
+        for abandoned in 1...20 {
+            timings.record(SessionChatOpenTiming(abandonedMs: abandoned, source: .replica))
+        }
+        await timings.flushed()
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p1").last?.abandonedMs, 20)
     }
 
     func testAFailedEnqueueGivesTheNumbersBack() async throws {
@@ -740,7 +819,7 @@ private actor PulledTicks {
     private var pulls = 0
     private var queued = 0
     private var tickWaiter: CheckedContinuation<Void?, Never>?
-    private var pullWaiters: [(count: Int, waiter: CheckedContinuation<Void, Never>)] = []
+    private var pullWaiters: [(id: UUID, count: Int, waiter: CheckedContinuation<Void, Never>)] = []
 
     /// The consumer's ask for the next tick; nil (the stream ends) when its task is cancelled.
     func pull() async -> Void? {
@@ -768,10 +847,26 @@ private actor PulledTicks {
         }
     }
 
-    /// Returns once the consumer asked for its `count`-th tick.
-    func untilPulls(_ count: Int) async {
+    /// Returns once the consumer asked for its `count`-th tick, or fails the test after `deadline` (a regression
+    /// that never asks fails instead of hanging the run).
+    func untilPulls(_ count: Int, file: StaticString = #filePath, line: UInt = #line) async {
         guard pulls < count else { return }
-        await withCheckedContinuation { pullWaiters.append((count, $0)) }
+        let id = UUID()
+        let expiry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.deadline) } catch { return }
+            await self?.expire(id, count: count, file: file, line: line)
+        }
+        await withCheckedContinuation { pullWaiters.append((id, count, $0)) }
+        expiry.cancel()
+    }
+
+    private static let deadline: Duration = .seconds(30)
+
+    private func expire(_ id: UUID, count: Int, file: StaticString, line: UInt) {
+        guard let index = pullWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = pullWaiters.remove(at: index).waiter
+        XCTFail("the consumer never asked for tick \(count) (it asked for \(pulls))", file: file, line: line)
+        waiter.resume()
     }
 
     private func endWait() {

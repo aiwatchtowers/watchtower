@@ -830,6 +830,26 @@ final class HostedRelayConnectionTests: XCTestCase {
         XCTAssertNil(connection.liveGeneration)
     }
 
+    /// #3119: two wakes on one silent socket: the first retires it and redials, the second finds it already being
+    /// replaced and only says so (`replaced`), never `retired` for a socket it did not drop.
+    func testASecondWakeOnAReplacedSocketSaysReplaced() async throws {
+        let harness = try RelayClientHarness()
+        let old = ScriptedRelaySocket(pongs: false)
+        let new = ScriptedRelaySocket(hello: .silent)
+        harness.sockets.script([.socket(old), .socket(new)])
+        let connection = await harness.client.connect(zones: [])
+        let events = EventProbe(connection)
+        _ = await events.next()
+
+        let first = Task { await connection.wake() }
+        let second = Task { await connection.wake() }
+        await harness.clock.waitForSleeps(.milliseconds(300), count: 2)
+        harness.clock.manual.advance(by: .milliseconds(300))
+        let verdicts = [await first.value, await second.value]
+        XCTAssertEqual(verdicts.sorted { "\($0)" < "\($1)" }, [.replaced, .retired])
+        await connection.close()
+    }
+
     // MARK: - Helpers
 
     /// Whether `condition` comes to hold within a bounded number of yields: false, never a hang, when it does not.

@@ -27,7 +27,10 @@ final class FetchCadenceWiringTests: XCTestCase {
     }
 
     /// A booted demo environment whose safety poll waits on its first sleep.
-    private func makeWired(wake: (@Sendable () async -> Void)? = nil) async throws -> Wired {
+    /// `wake` stands in for the live transport's wake, answering `verdict`.
+    private func makeWired(
+        verdict: RelayWakeVerdict? = nil, wake: (@Sendable () async -> Void)? = nil
+    ) async throws -> Wired {
         let sleeper = TickSleeper()
         let clock = MutableClock()
         let remote = RemoteFetchRecorder()
@@ -42,7 +45,7 @@ final class FetchCadenceWiringTests: XCTestCase {
             recordingsDirectory: try makeRecordingsDirectory(),
             now: { clock.now },
             remoteFetch: { try await remote.fetch($0) },
-            wake: wake,
+            wake: wake.map { wake in { await wake(); return verdict } },
             sleep: { try await sleeper.sleep($0) },
             energy: counter
         )
@@ -180,6 +183,48 @@ final class FetchCadenceWiringTests: XCTestCase {
         let sample = try XCTUnwrap(try wired.env.store.wakeSamples(since: .distantPast).first)
         XCTAssertEqual(sample.wakeMs, 800)
         XCTAssertEqual(sample.transport, .cloudKit)
+    }
+
+    /// #3119: the return's wake reaches the chat opens' numbers through the session: `setActive` starts a return,
+    /// the wake's socket verdict and its read land on that return, a recent return marks its read skipped, and leaving
+    /// marks a read that never ended.
+    func testTheReturnsWakeReachesTheChatOpenNumbers() async throws {
+        let wired = try await makeWired(verdict: .retired) {}
+        let timings = wired.env.chatRequests.timings
+
+        // Back at once: the launch fetch is recent, no read runs; the socket is still checked.
+        wired.env.setActive(false)
+        XCTAssertNil(timings.activation, "away: no return in effect")
+        wired.env.setActive(true)
+        let recent = try XCTUnwrap(timings.activation, "setActive starts a return")
+        XCTAssertEqual(recent.wakeRead, .skippedRecent)
+        try await pollBounded({ recent.wakeSocket == .retired }, "the recent return's socket check did not reach it")
+        XCTAssertNil(recent.wakeMs)
+
+        // A full return: the verdict comes back from the wake itself, the read's end lands on the same return.
+        wired.env.setActive(false)
+        wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
+        wired.remote.holding = true
+        wired.env.setActive(true)
+        let full = try XCTUnwrap(timings.activation)
+        XCTAssertFalse(full === recent)
+        try await pollBounded({ wired.remote.heldCount == 1 }, "the return did not fetch")
+        XCTAssertEqual(full.wakeSocket, .retired)
+        XCTAssertEqual(full.wakeRead, .running)
+
+        // Leaving while the read runs marks it; its late end changes nothing.
+        wired.env.setActive(false)
+        XCTAssertEqual(full.wakeRead, .left)
+        XCTAssertNil(timings.activation)
+        wired.remote.release()
+
+        // Back once more after the interval: this read ends while the app stays, and says so.
+        wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
+        wired.env.setActive(true)
+        let done = try XCTUnwrap(timings.activation)
+        try await pollBounded({ done.wakeRead == .done }, "the read's end did not reach the return")
+        XCTAssertNotNil(done.wakeMs)
+        XCTAssertEqual(full.wakeRead, .left)
     }
 
     /// The app leaves again while the return's wake still runs, and that wake does not stop on cancel: the fetch is

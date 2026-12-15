@@ -13,6 +13,19 @@ extension HostedRelayClient {
     }
 }
 
+/// What `HostedRelayConnection.wake` found (board #3119).
+public enum RelayWakeVerdict: Sendable, Equatable {
+    /// The live socket answered the ping and stays.
+    case pong
+    /// No pong in time: this wake dropped the socket and dialled a second one.
+    case retired
+    /// No pong in time, but the socket was already replaced or being replaced (another wake's redial, the loop's
+    /// own reconnect): this wake only cut the loop's backoff short.
+    case replaced
+    /// No live socket (a backoff or a dial in flight): the loop dials now.
+    case noSocket
+}
+
 /// The client's WebSocket that survives drops (the Go `client.Conn`; relay
 /// `proto/README.md` "WebSocket"):
 /// - HTTP 401 at the upgrade or close 4001 after `Hello` → one login, one redial at once;
@@ -35,16 +48,6 @@ extension HostedRelayClient {
 ///
 /// A connection must be closed: its loop keeps it alive (and keeps reconnecting) until
 /// `close()` or a `.stopped` event, whether or not anyone still holds it.
-/// What `HostedRelayConnection.wake` found (board #3119).
-public enum RelayWakeVerdict: Sendable, Equatable {
-    /// The live socket answered the ping and stays.
-    case pong
-    /// No pong in time: the socket was dropped and a second one dialled.
-    case retired
-    /// No live socket (a backoff or a dial in flight): the loop dials now.
-    case noSocket
-}
-
 public final class HostedRelayConnection: Sendable {
     static let handshakeTimeout = Duration.seconds(10)
     static let pingInterval = Duration.seconds(30)
@@ -200,39 +203,62 @@ public final class HostedRelayConnection: Sendable {
 
     /// `send`, its lost answers as `SocketLoss`.
     func request(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response {
-        try await HostedRelayClient.retryingUnavailable(op, clock: clock) {
-            guard let live = state.withLock({ $0.live }) else {
-                Self.logger.debug("relay socket: \(HostedRelayClient.name(op), privacy: .public) not sent, no live socket")
-                throw SocketLoss.notSent
+        do {
+            return try await HostedRelayClient.retryingUnavailable(op, clock: clock) {
+                guard let live = state.withLock({ $0.live }) else {
+                    Self.logger.debug("relay socket: \(HostedRelayClient.name(op), privacy: .public) not sent, no live socket")
+                    throw SocketLoss.notSent
+                }
+                let started = ContinuousClock.now
+                do {
+                    let response = try await roundTrip(op, on: live.socket, generation: live.generation)
+                    Self.logAttempt(op, live.generation, since: started, failure: nil)
+                    return response
+                } catch {
+                    Self.logAttempt(op, live.generation, since: started, failure: error)
+                    throw error
+                }
             }
-            let started = ContinuousClock.now
-            do {
-                let response = try await roundTrip(op, on: live.socket, generation: live.generation)
-                Self.logRequest(op, live.generation, since: started, verdict: "answered")
-                return response
-            } catch {
-                Self.logRequest(op, live.generation, since: started, verdict: String(describing: error))
-                throw error
-            }
+        } catch {
+            Self.logFinal(op, error)
+            throw error
         }
     }
 
-    /// Requests slower than this are logged at info, a failure always at error (board #3119); the rest at debug.
+    /// Answers slower than this are logged at info (board #3119); the rest at debug.
     static let slowRequest: Duration = .seconds(1)
 
-    private static func logRequest(_ op: Relay_V1_Request.OneOf_Op, _ generation: Int, since started: ContinuousClock.Instant, verdict: String) {
+    /// One attempt on the socket: an answer at debug (info when slow), a failure at info with its wait, since the
+    /// request may still be retried (`.unavailable`) or go over HTTPS (`SocketLoss`); `logFinal` says how it ended.
+    private static func logAttempt(
+        _ op: Relay_V1_Request.OneOf_Op, _ generation: Int, since started: ContinuousClock.Instant, failure: (any Error)?
+    ) {
         let took = ContinuousClock.now - started
         let name = HostedRelayClient.name(op)
         let ms = ms(took)
-        if verdict != "answered" {
-            logger.error("""
+        if let failure {
+            logger.info("""
                 relay socket: \(name, privacy: .public) generation \(generation, privacy: .public) \
-                \(ms, privacy: .public) ms: \(verdict, privacy: .public)
+                \(ms, privacy: .public) ms: \(String(describing: failure), privacy: .public)
                 """)
         } else if took >= slowRequest {
             logger.info("relay socket: \(name, privacy: .public) generation \(generation, privacy: .public) answered in \(ms, privacy: .public) ms")
         } else {
             logger.debug("relay socket: \(name, privacy: .public) generation \(generation, privacy: .public) answered in \(ms, privacy: .public) ms")
+        }
+    }
+
+    /// How a socket request ended without an answer: a cancellation at debug, a loss at info (the session sends
+    /// it over HTTPS), anything else (a refusal, `.unavailable` past its budget) at error.
+    private static func logFinal(_ op: Relay_V1_Request.OneOf_Op, _ error: any Error) {
+        let name = HostedRelayClient.name(op)
+        switch error {
+        case is CancellationError:
+            logger.debug("relay socket: \(name, privacy: .public) cancelled")
+        case let loss as SocketLoss:
+            logger.info("relay socket: \(name, privacy: .public) \(String(describing: loss), privacy: .public), over HTTPS next")
+        default:
+            logger.error("relay socket: \(name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
         }
     }
 
@@ -638,7 +664,7 @@ public final class HostedRelayConnection: Sendable {
         guard let retired else {
             Self.logger.error("relay socket: wake, no pong in \(waitedMs, privacy: .public) ms, socket already replaced")
             dialNow()
-            return .retired
+            return .replaced
         }
         Self.logger.error("""
             relay socket: wake, no pong in \(waitedMs, privacy: .public) ms, \

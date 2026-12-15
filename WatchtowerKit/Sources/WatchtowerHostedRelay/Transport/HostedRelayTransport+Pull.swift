@@ -39,6 +39,9 @@ extension HostedRelayTransport {
     /// reader awaited it. A cancelled pull still ending is not waited on here either: the zones wait aside, and its
     /// watcher pulls them once it has ended (unless the socket went meanwhile).
     func pullForEvent(_ lanes: [CloudZoneID]) {
+        // The earliest event still owed counts, through a deferral and a rescue alike (board #3119).
+        let now = ContinuousClock.now
+        for lane in lanes where eventOwedSince[lane] == nil { eventOwedSince[lane] = now }
         if let ending = pullTask, ending.isCancelled {
             zonesAfterCancelledPull.formUnion(lanes)
             guard afterCancelledPullWatcher == nil else { return }
@@ -51,8 +54,6 @@ extension HostedRelayTransport {
         }
         zonesToPull.formUnion(lanes)
         eventOwedZones.formUnion(lanes)
-        let now = ContinuousClock.now
-        for lane in lanes where eventOwedSince[lane] == nil { eventOwedSince[lane] = now }
         let task: Task<Void, any Error>
         if let running = pullTask {
             wakeLanes()
@@ -154,13 +155,14 @@ extension HostedRelayTransport {
             failure = round.failure
         } while failure == nil && !zonesToPull.isEmpty
         if failure != nil { zonesToPull.removeAll() }
-        let rescued = eventOwedZones
+        let rescued = failure != nil && !Task.isCancelled ? eventOwedZones : []
         eventOwedZones = []
-        eventOwedSince = [:]
+        // A zone read again below, or waiting aside for a cancelled pull to end, keeps its event's time.
+        eventOwedSince = eventOwedSince.filter { rescued.contains($0.key) || zonesAfterCancelledPull.contains($0.key) }
         pullTask = nil
         traffic.logPass(to: Self.logger)
         if buffered { engineFetchedHandler?() }
-        if failure != nil, !Task.isCancelled, !rescued.isEmpty {
+        if !rescued.isEmpty {
             pullForEvent(CloudZoneID.allCases.filter(rescued.contains))
         }
         if let failure { throw failure }
@@ -193,6 +195,7 @@ extension HostedRelayTransport {
                     zonesToPull.remove(zone)
                     eventOwedZones.remove(zone)
                     eventSince[zone] = eventOwedSince.removeValue(forKey: zone)
+                    if let since = eventSince[zone] { laneTookEvent?(zone, since) }
                     running.insert(zone)
                     let started = Latch()
                     group.addTask {
