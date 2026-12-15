@@ -384,10 +384,10 @@ final class ConfigService {
     }
 
     /// The provider an `ai.provider` value names: absent or empty is the
-    /// default provider, as Go reads it (never an `ai.providers.""` bucket).
+    /// registry's primary provider, as Go reads it (never an
+    /// `ai.providers.""` bucket); any other id is kept, an unknown one too.
     private static func providerID(_ raw: String?) -> String {
-        guard let raw, !raw.isEmpty else { return "claude" }
-        return raw
+        AIProvider.fromConfig(raw).rawValue
     }
 
     /// The flat `ai.model` / `ai.models.<tier>` fields as the file holds

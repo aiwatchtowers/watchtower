@@ -137,6 +137,24 @@ final class AgentPrimarySitesTests: XCTestCase {
         XCTAssertFalse(try String(contentsOfFile: path, encoding: .utf8).contains("sample"))
     }
 
+    /// An unset or empty `ai.provider` is the registry's primary provider,
+    /// as Go reads it, never a literal Claude; any other id is kept as
+    /// written, an unknown one too (never another harness — HARNESS-02).
+    func testSettingsReadAnUnsetProviderAsTheRegistrysPrimary() throws {
+        var snapshot = AgentRegistry.Snapshot.bundled(defaultAgent: "codex")
+        snapshot.primaryProvider = "codex"
+        AgentRegistry.shared.replace(snapshot)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-provider-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        for (yaml, want) in [("{}\n", "codex"), ("ai:\n  provider: \"\"\n", "codex"),
+                             ("ai:\n  provider: sample-agent\n", "sample-agent")] {
+            try yaml.write(toFile: path, atomically: true, encoding: .utf8)
+            XCTAssertEqual(ConfigService(configPath: path).effectiveAIProvider, want, yaml)
+        }
+    }
+
     func testAConfigWithoutADefaultAgentReadsClaudeCodeAndWritesNothing() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-primary-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
