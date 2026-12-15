@@ -188,6 +188,34 @@ final class IntegrateStatusAgentsTests: XCTestCase {
         XCTAssertTrue(try decode(oldShape(codex: bareCodex)).codexNeedsSetup, "an older CLI: the codex object")
     }
 
+    /// A Codex row with no step this build may run reads as a state, not a
+    /// failed run: a neutral title, the no-step help, and the menu's
+    /// disabled Set up Codex names that reason. A real failed run keeps
+    /// "Codex setup failed".
+    func testACodexRowWithoutAStepIsNotAFailedSetup() throws {
+        let bareCodex = #"{"found":true,"skill":false,"hooks_trusted":false,"imported_duplicates":false}"#
+        let noStepRow = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":"not_set_up","#
+            + #""repair_argv":["integrate","codex","--remove"]}"#
+        let status = try decode(newShape(codex: bareCodex, agents: "[\(claudePart),\(noStepRow)]"))
+        XCTAssertFalse(status.canSetUpCodex)
+
+        for failure in [nil, status.codexNoStepError] {
+            let notice = try XCTUnwrap(status.codexSetupNotice(failure: failure))
+            XCTAssertEqual(notice.title, "Codex: not set up", failure ?? "no failure")
+            XCTAssertEqual(notice.help, status.codexNoStepError)
+        }
+        let failed = try XCTUnwrap(status.codexSetupNotice(failure: "Setting up Codex failed: timed out"))
+        XCTAssertEqual(failed.title, "Codex setup failed")
+        XCTAssertEqual(failed.help, "Setting up Codex failed: timed out")
+
+        XCTAssertEqual(status.codexSetUpHelp, status.codexNoStepError, "the disabled button carries its reason")
+        let bareRow = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":"not_set_up","#
+            + #""repair_argv":["integrate","codex","--workbench","7"]}"#
+        let offered = try decode(newShape(codex: bareCodex, agents: "[\(claudePart),\(bareRow)]"))
+        XCTAssertEqual(offered.codexSetUpHelp,
+                       "Set this folder up for Codex sessions: the skill for Codex and the trust of Watchtower's hooks")
+    }
+
     /// The install help reads each other agent's summary and notice from
     /// `agents[]`, not the older `codex` object.
     func testRepairHelpReadsTheAgentsRows() throws {

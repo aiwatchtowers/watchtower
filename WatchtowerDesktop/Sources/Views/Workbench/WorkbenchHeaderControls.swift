@@ -228,7 +228,7 @@ struct WorkbenchHeaderControls: View {
                     Label("Set up Codex", systemImage: "plus.circle")
                 }
                 .disabled(installing || status?.canSetUpCodex != true)
-                .help("Set this folder up for Codex sessions: the skill for Codex and the trust of Watchtower's hooks")
+                .help(status?.codexSetUpHelp ?? "")
             }
             Button {
                 Task { await vm.resync(projectID: project.id) }

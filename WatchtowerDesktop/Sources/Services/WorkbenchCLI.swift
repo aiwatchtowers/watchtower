@@ -748,6 +748,14 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
             : "Codex was not set up: this watchtower gives no setup step for it."
     }
 
+    /// The ⋯ menu's Set up Codex help: what it does, or why it is disabled
+    /// (`codexNoStepError`).
+    var codexSetUpHelp: String {
+        canSetUpCodex
+            ? "Set this folder up for Codex sessions: the skill for Codex and the trust of Watchtower's hooks"
+            : codexNoStepError
+    }
+
     /// Codex's registry id: the part "Set up Codex" and its notice are for.
     static let codexID = "codex"
 
@@ -905,11 +913,16 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// The header's Codex setup control (board #399): nil unless codex is
     /// found and this folder's Codex part was never set up. Neutral by
     /// default; a warning only after a setup that failed (`failure`).
-    /// A row with no step to run shows its setup error, and no "tries again".
+    /// A row with no step to run is a state, not a failed run: a neutral
+    /// title over its setup error, and no "tries again".
     func codexSetupNotice(failure: String?) -> CodexSetupNotice? {
         guard codexNeedsSetup else { return nil }
         guard canSetUpCodex else {
-            return CodexSetupNotice(title: "Codex setup failed", help: failure ?? codexNoStepError, isWarning: true)
+            if let failure, failure != codexNoStepError {
+                return CodexSetupNotice(title: "Codex setup failed", help: failure, isWarning: true)
+            }
+            let title = codexNeedsRepair ? "Codex needs repair" : "Codex: not set up"
+            return CodexSetupNotice(title: title, help: codexNoStepError, isWarning: true)
         }
         guard let failure else {
             return CodexSetupNotice(

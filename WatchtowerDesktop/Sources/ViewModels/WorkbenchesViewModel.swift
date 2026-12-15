@@ -1421,17 +1421,15 @@ final class WorkbenchesViewModel {
 
     /// The header's "Set up Codex" (a workbench whose Codex part was never
     /// set up — `canSetUpCodex`): Setup's Codex step (`setUpCodexPart`) —
-    /// the row's own argv with `agents[]`, else `integrate codex`. Nothing
-    /// ran, no status read.
+    /// the row's own argv with `agents[]`, else `integrate codex`. Re-checked
+    /// at click time: no status read, or a Codex part that no longer needs
+    /// setup or repair, runs nothing. Nothing ran, no status read.
     func setUpCodex(projectID: Int64) async {
-        guard !isInstalling(projectID: projectID) else { return }
+        guard !isInstalling(projectID: projectID),
+              let status = installStatus[projectID],
+              status.codexNeedsSetup || status.codexNeedsRepair else { return }
         repairing.insert(projectID)
         defer { repairing.remove(projectID) }
-        guard let status = installStatus[projectID], status.hasAgentRows else {
-            await installCodexPart(projectID: projectID, failure: "Setting up Codex failed:")
-            await refreshInstallStatus(projectID: projectID)
-            return
-        }
         if await setUpCodexPart(status, projectID: projectID, failure: "Setting up Codex failed:") {
             await refreshInstallStatus(projectID: projectID)
         }

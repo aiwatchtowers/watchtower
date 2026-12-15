@@ -600,6 +600,32 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(vm2.setupError(projectID: id, agent: "codex"), noStep)
     }
 
+    /// Set up Codex re-checks at click time: with no status read nothing
+    /// runs (no legacy fallback without a status saying it has no
+    /// `agents[]`), and a Codex part that no longer needs setup or repair
+    /// runs nothing and leaves no error, from either status shape.
+    func testSetUpCodexRunsNothingWithoutANeedAtClickTime() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let unread = ScriptedCLIRunner(results: [])
+        let vm = makeVM(unread)
+        await vm.setUpCodex(projectID: id)
+        XCTAssertEqual(unread.invocations, [], "no status: nothing runs")
+        XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
+
+        let readyRow = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"ready","#
+            + #""repair_argv":["integrate","codex","--workbench","1"]}"#
+        let rowStatus = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":[\#(readyRow)]}"#.utf8)
+        for ready in [rowStatus, statusJSON(codex: codexReady)] {
+            let runner = ScriptedCLIRunner(results: [.success(ready)])
+            let vm = makeVM(runner)
+            await vm.refreshInstallStatus(projectID: id)
+            await vm.setUpCodex(projectID: id)
+            XCTAssertEqual(runner.invocations.map { Array($0.prefix(2)) }, [["integrate", "status"]],
+                           "a whole Codex part: nothing runs")
+            XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
+        }
+    }
+
     /// A failed Codex step never fails the Claude Code setup: the workbench
     /// is announced as installed, its Claude Code setup session starts, and
     /// the Codex failure is a note beside Repair.
