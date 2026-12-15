@@ -43,6 +43,7 @@ package enum AgentFixtures {
     package static let rows: [AgentFixtureRow] = [
         AgentFixtureRow(
             id: "claude",
+            label: "claude-code",
             displayName: "Claude Code",
             productName: "Claude Code",
             tag: "Claude",
@@ -83,6 +84,7 @@ package enum AgentFixtures {
         ),
         AgentFixtureRow(
             id: "codex",
+            label: "codex-cli",
             displayName: "Codex",
             productName: "Codex CLI",
             tag: "Codex",
@@ -123,6 +125,7 @@ package enum AgentFixtures {
         ),
         AgentFixtureRow(
             id: "ollama",
+            label: "",
             displayName: "Ollama / Local",
             productName: "Ollama",
             tag: "",
@@ -171,6 +174,7 @@ package enum AgentFixtures {
 /// session.
 package struct AgentFixtureRow: Sendable {
     package let id: String
+    package let label: String
     package let displayName: String
     package let productName: String
     package let tag: String

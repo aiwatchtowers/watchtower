@@ -127,6 +127,7 @@ package enum AgentFixtures {
 /// session.
 package struct AgentFixtureRow: Sendable {
     package let id: String
+    package let label: String
     package let displayName: String
     package let productName: String
     package let tag: String
@@ -240,6 +241,7 @@ func writeFixtureRow(b *strings.Builder, r Row) {
 	field := func(name, value string) { fmt.Fprintf(b, "            %s: %s,\n", name, value) }
 	b.WriteString("        AgentFixtureRow(\n")
 	field("id", swiftString(r.ID))
+	field("label", swiftString(r.Label))
 	field("displayName", swiftString(r.DisplayName))
 	field("productName", swiftString(r.ProductName))
 	field("tag", swiftString(r.Tag))
