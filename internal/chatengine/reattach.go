@@ -65,16 +65,30 @@ const legacyTempDir = "/tmp"
 
 // sessionSocketDirs are the folders session sockets live in: the
 // workspace's, and the temp fallback's (the rule is decided per path, so a
-// workspace may use both), plus the legacy /tmp fallback when it differs.
+// workspace may use both), plus the legacy /tmp fallback when it differs
+// and is this user's private folder (/tmp is shared: a folder another user
+// made there, or a symlink, never decides which sockets are removed).
 func sessionSocketDirs(workspaceDir, tempDir string) []string {
 	dirs := []string{
 		filepath.Join(workspaceDir, "chatengine", "sessions"),
 		filepath.Join(fallbackDir(workspaceDir, tempDir), "sessions"),
 	}
-	if legacy := filepath.Join(fallbackDir(workspaceDir, legacyTempDir), "sessions"); legacy != dirs[1] {
+	base := fallbackDir(workspaceDir, legacyTempDir)
+	if legacy := filepath.Join(base, "sessions"); legacy != dirs[1] && privateDir(base) && privateDir(legacy) {
 		dirs = append(dirs, legacy)
 	}
 	return dirs
+}
+
+// privateDir: dir is a real folder (no symlink) of this user that no one
+// else may enter, as Listen and the session start make it (0700).
+func privateDir(dir string) bool {
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
 }
 
 // listSessionSockets is every <conv>.sock in the session socket folders; a

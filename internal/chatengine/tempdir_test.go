@@ -46,3 +46,29 @@ func TestListSessionSocketsReadsTheLegacyTmpFallback(t *testing.T) {
 	}, listSessionSockets(ws, tmp))
 	assert.Len(t, sessionSocketDirs(ws, legacyTempDir), 2, "no second listing of /tmp when it is the fallback")
 }
+
+// /tmp is shared: a legacy fallback folder another user could enter, or a
+// symlink in its place, is not listed, so it never decides which sockets
+// the engine dials or removes.
+func TestListSessionSocketsSkipsALegacyFolderThatIsNotPrivate(t *testing.T) {
+	ws := "/Users/acme/wt-3059-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	tmp := shortDir(t)
+	base := fallbackDir(ws, legacyTempDir)
+	legacy := filepath.Join(base, "sessions")
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	require.NoError(t, os.MkdirAll(legacy, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(legacy, "7.sock"), nil, 0o600))
+	require.Len(t, listSessionSockets(ws, tmp), 1, "a private legacy folder is listed")
+
+	require.NoError(t, os.Chmod(base, 0o777))
+	assert.Empty(t, listSessionSockets(ws, tmp), "a world-writable legacy folder")
+	require.NoError(t, os.Chmod(base, 0o700))
+	require.NoError(t, os.Chmod(legacy, 0o755))
+	assert.Empty(t, listSessionSockets(ws, tmp), "a legacy sessions folder others may enter")
+
+	require.NoError(t, os.RemoveAll(legacy))
+	elsewhere := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "9.sock"), nil, 0o600))
+	require.NoError(t, os.Symlink(elsewhere, legacy))
+	assert.Empty(t, listSessionSockets(ws, tmp), "a symlinked legacy sessions folder")
+}
