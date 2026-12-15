@@ -56,7 +56,9 @@ enum WatchmanShotFixtures {
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
-            case .homeRow, .homeMerges: NSSize(width: 420, height: 0)
+            case .homeRow: NSSize(width: 420, height: 0)
+            // Home's narrowest column is 820 pt wide: the merges part fits on one line there.
+            case .homeMerges: NSSize(width: 600, height: 0)
             case .legacyJournal: NSSize(width: 420, height: 240)
             case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
@@ -372,7 +374,7 @@ private struct HomeRowShot: View {
 /// to the Inbox's journal (#3058).
 private struct LegacyJournalShot: View {
     var body: some View {
-        WatchmanLegacyPane(state: WatchmanArmedState(arming: .direct(since: JournalFixture.morning), ownRow: true),
+        WatchmanLegacyPane(state: WatchmanArmedState(arming: .viaTarget(since: JournalFixture.morning), targets: [412]),
                            openJournal: {}, showTarget: { _ in })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .detailBackground()

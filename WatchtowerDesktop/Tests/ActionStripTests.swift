@@ -39,11 +39,23 @@ final class ActionStripTests: XCTestCase {
         let view = WatchmanJournalContent(model: model, scrolls: false)
         let text = OrchestratorMergeCardText(Self.merge(card))
         XCTAssertNoThrow(try view.inspect().find(text: text.line))
-        XCTAssertNoThrow(try view.inspect().find(button: WatchmanMergeCard.openPRTitle))
+        XCTAssertNoThrow(try view.inspect().find(text: WatchmanMergeCard.openPRTitle), "Open PR is a link")
         XCTAssertNoThrow(try view.inspect().find(button: WatchmanMergeCard.mergedTitle))
         XCTAssertNoThrow(try view.inspect().find(text: "Ship the billing migration?"))
         XCTAssertNoThrow(try view.inspect().find(text: "Use EUR for the invoice total?"),
                          "the twin's decisions are back in the Inbox")
+    }
+
+    /// The card's PR form: its line, Open PR as a link to the card's URL, I merged it.
+    func testMergeCardOffersOpenPRAndIMergedIt() throws {
+        let card = WatchmanOwnerMerge.Card(pr: 12, prURL: "https://github.com/acme/acme-web/pull/12", base: "main",
+                                           branch: "feature/billing", title: "Billing", hasCI: true, notLandedAt: nil)
+        let model = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
+        let view = WatchmanMergeCard(model: model, merge: Self.merge(card))
+        XCTAssertNoThrow(try view.inspect().find(text: "PR #12 is approved and green. Merging into main is yours on this project."))
+        XCTAssertEqual(try view.inspect().find(ViewType.Link.self).url().absoluteString,
+                       "https://github.com/acme/acme-web/pull/12")
+        XCTAssertNoThrow(try view.inspect().find(button: WatchmanMergeCard.mergedTitle))
     }
 
     func testMergeWithoutNightStillShows() async throws {

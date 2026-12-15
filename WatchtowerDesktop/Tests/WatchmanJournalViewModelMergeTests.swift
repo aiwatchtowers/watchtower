@@ -51,13 +51,13 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
     }
 
     private func waiting(_ id: Int64) -> WatchmanItem {
-        WatchmanItem(id: id, workbenchName: "acme-web", sessionID: 3, state: "done", outcome: "",
-                     question: "Store the window per workbench?", category: "design",
+        WatchmanItem(id: id, workbenchName: "acme-web", sessionID: 3, state: "parked", outcome: "parked",
+                     question: "Store the window per workbench?", category: "design", parkReason: "needs your call",
                      createdAt: date("2026-11-17T02:14:00Z"))
     }
 
-    private func night(pending: [WatchmanItem]) -> WatchmanNight {
-        WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [], pending: pending, costUSD: 0)
+    private func night(waiting: [WatchmanItem]) -> WatchmanNight {
+        WatchmanNight(date: date("2026-11-16T12:00:00Z"), waiting: waiting, decided: [], costUSD: 0)
     }
 
     private func snapshot(nights: [WatchmanNight] = [], merges: [WatchmanOwnerMerge]) -> WatchmanJournalViewModel.Snapshot {
@@ -97,7 +97,7 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
     /// Merges first, then the nights' Waiting for you cards; a night-less
     /// journal with a merge is a journal, not the empty state.
     func testMergesListedFirst() async {
-        let vm = model(Replies([.success(snapshot(nights: [night(pending: [waiting(7)])], merges: [merge(50)]))]))
+        let vm = model(Replies([.success(snapshot(nights: [night(waiting: [waiting(7)])], merges: [merge(50)]))]))
         await vm.load()
         XCTAssertEqual(ids(vm.allWaiting), ["merge-50", "card-7"])
 
