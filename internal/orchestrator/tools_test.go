@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -43,14 +46,18 @@ type fakeSessions struct {
 	launch   map[int64]uint64            // the host's current launch, when it moved since Run
 	stopErr  error
 	startErr error
-	delivery string // the answer's delivery; "" = as the Answerer said
-	starts   []StartRequest
-	startIns []watchmanact.StartPlace
-	stops    [][2]int64
-	answers  int
-	wakes    int
-	probe    func(where string) // called inside every effect
-	seq      int
+	runErr   error // every Run read fails with it (the host cannot be read)
+	// folderErr is CheckFolder's answer; folderChecks its calls' sub flags.
+	folderErr    error
+	folderChecks []bool
+	delivery     string // the answer's delivery; "" = as the Answerer said
+	starts       []StartRequest
+	startIns     []watchmanact.StartPlace
+	stops        [][2]int64
+	answers      int
+	wakes        int
+	probe        func(where string) // called inside every effect
+	seq          int
 
 	// The hand-over's effects: handOvers counts HandOver calls (its
 	// ArmedRoots), learnerWakes WakeLearner; beforeWrite and inWrite are
@@ -63,6 +70,20 @@ type fakeSessions struct {
 	git          watchman.GitRunner // nil = a repository with 7 commits
 	workspace    string             // ToolDeps.Workspace: the limits sidecar's home
 	now          func() time.Time   // nil = the wall clock
+
+	// close_session's effects: closeFn is Close's answer (nil = a clean
+	// cleanup); closes its calls; notifyErr NotifyClosed's answer,
+	// notifyPanic makes it panic, notified its calls.
+	// stopExits makes a stop end the run, as the port's StopLaunch waits
+	// for the exit (close_session re-reads the run before its delete).
+	stopExits   bool
+	closeFn     func(ctx context.Context, wb, id int64) (CloseOutcome, error)
+	closes      [][2]int64
+	notifyErr   error
+	notifyPanic bool
+	// runPanic makes Run panic (close_session's re-checks past its mark).
+	runPanic bool
+	notified [][2]int64
 }
 
 func (f *fakeSessions) gitRunner() watchman.GitRunner {
@@ -95,6 +116,17 @@ func (f *fakeSessions) newSessionRowIn(wb, target int64, dir string) int64 {
 	return id
 }
 
+// setParent records the start's parent on its row, as sessionstart's
+// insert does.
+func (f *fakeSessions) setParent(id, parent int64) {
+	if parent == 0 {
+		return
+	}
+	if _, err := f.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id); err != nil {
+		panic(err)
+	}
+}
+
 // clock reads f.now at each call, so a test may set it after the tools are
 // built.
 func (f *fakeSessions) clock() func() time.Time {
@@ -113,6 +145,12 @@ func (f *fakeSessions) deps() ToolDeps {
 		Now:       f.clock(),
 		Run: func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 			f.hit("run")
+			if f.runPanic {
+				panic("host reader bug")
+			}
+			if f.runErr != nil {
+				return askanswer.LiveRun{}, false, f.runErr
+			}
 			r, ok := f.runs[id]
 			return r, ok, nil
 		},
@@ -120,6 +158,7 @@ func (f *fakeSessions) deps() ToolDeps {
 			f.hit("start")
 			f.starts = append(f.starts, r)
 			id := f.newSessionRow(r.WorkbenchID, r.TargetID)
+			f.setParent(id, r.ParentSessionID)
 			if f.startErr != nil {
 				// sessionstart's own recovery: the row it made is settled failed.
 				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, f.startErr.Error(), time.Now()); err != nil {
@@ -135,7 +174,14 @@ func (f *fakeSessions) deps() ToolDeps {
 			if f.startErr != nil {
 				return 0, f.startErr
 			}
-			return f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir), nil
+			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
+			f.setParent(id, p.ParentSessionID)
+			return id, nil
+		},
+		CheckFolder: func(_ context.Context, _, _ int64, sub bool) error {
+			f.hit("check_folder")
+			f.folderChecks = append(f.folderChecks, sub)
+			return f.folderErr
 		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")
@@ -146,6 +192,9 @@ func (f *fakeSessions) deps() ToolDeps {
 				return f.stopErr
 			}
 			f.stops = append(f.stops, [2]int64{id, int64(launch)})
+			if f.stopExits {
+				delete(f.runs, id)
+			}
 			return nil
 		},
 		Answer: func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error) {
@@ -158,6 +207,22 @@ func (f *fakeSessions) deps() ToolDeps {
 			return res, err
 		},
 		WakeMessages: func() { f.wakes++ },
+		Close: func(ctx context.Context, wb, id int64) (CloseOutcome, error) {
+			f.hit("close")
+			f.closes = append(f.closes, [2]int64{wb, id})
+			if f.closeFn != nil {
+				return f.closeFn(ctx, wb, id)
+			}
+			return CloseOutcome{Summary: "removed the worktree and the branch"}, nil
+		},
+		NotifyClosed: func(_ context.Context, wb, id int64) error {
+			f.hit("notify_closed")
+			f.notified = append(f.notified, [2]int64{wb, id})
+			if f.notifyPanic {
+				panic("notice bug")
+			}
+			return f.notifyErr
+		},
 		HandOver: watchmangoal.Deps{
 			ArmedRoots: func(context.Context) (map[string]bool, error) {
 				f.handOvers++
@@ -206,7 +271,7 @@ func newToolFx(t *testing.T) *toolFx {
 	newOwnerTurn(t, d, fx.conv, "do it", "t1", time.Now())
 	fx.fake = &fakeSessions{d: d, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}, workspace: t.TempDir()}
 	fx.reg = tools.New(d)
-	for _, tl := range WriteTools(fx.fake.deps()) {
+	for _, tl := range append(WriteTools(fx.fake.deps()), GoalTools(fx.fake.deps())...) {
 		require.NoError(t, fx.reg.Register(tl))
 	}
 	return fx
@@ -439,6 +504,43 @@ func TestOrchestratorRestart_NotRunningIsNotStopped(t *testing.T) {
 	res := resultOf(t, rc)
 	assert.Zero(t, res.Stopped, "nothing was stopped")
 	assert.Equal(t, fmt.Sprintf("#%d was not running; started #%d", s, res.SessionID), res.Line)
+}
+
+// TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText: a
+// restart whose worktree hand-over fails (the new session's folder holds a
+// ".git" that is neither a git directory nor a gitdir file) says so in a
+// fixed phrase; the error's path never reaches the phone's line.
+func TestOrchestratorRestart_WorktreeHandOverFailureLineOmitsErrorText(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	s := newSession(t, fx.d, fx.wb, "billing", target)
+	fx.running(s, 2)
+	bad := filepath.Join(t.TempDir(), "My Project")
+	require.NoError(t, os.MkdirAll(bad, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bad, ".git"), []byte("denied\n"), 0o600))
+	// The replacement starts in the stopped session's folder.
+	exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, bad, s)
+	logs := logcanary.Capture(t)
+	rc, err := fx.call("restart_session", map[string]any{"session_id": s})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := resultOf(t, rc)
+	assert.Equal(t, fmt.Sprintf("Restarted session #%d as #%d; its worktree stays with #%d: the worktree could not be handed over",
+		s, res.SessionID, s), res.Line)
+	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
+	assert.NotContains(t, res.Line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: restart_session: #%d's worktree not handed over to #%d (", s, res.SessionID), bad)
+}
+
+// assertFailureLogged: the failure is logged once, under its fixed prefix,
+// and the seeded error text (a path in "My Project") never reaches the log
+// (FILES-01).
+func assertFailureLogged(t *testing.T, logs *logcanary.Sink, prefix, path string) {
+	t.Helper()
+	out := logs.String()
+	assert.Equal(t, 1, strings.Count(out, prefix), "logged once: %s", out)
+	assert.NotContains(t, out, "Project")
+	assert.NotContains(t, out, path)
 }
 
 // TestOrchestratorRestart_InTheAgentsWorktree: the new session starts where
@@ -674,6 +776,28 @@ func TestOrchestratorAnswer_HeldLineIsQueued(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, next))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, s), "nothing more to the stopped one")
 	assert.Equal(t, next, resultOf(t, rc).SessionID)
+}
+
+// TestOrchestratorAnswer_QueueFailureLineOmitsErrorText: a held line that
+// cannot be queued says so in a fixed phrase; the error's path never reaches
+// the phone's line.
+func TestOrchestratorAnswer_QueueFailureLineOmitsErrorText(t *testing.T) {
+	fx := newToolFx(t)
+	s := newSession(t, fx.d, fx.wb, "billing", 0)
+	fx.running(s, 1)
+	ask := newAsk(t, fx.d, fx.wb, s, "Which?", "pick")
+	exec(t, fx.d, `CREATE TRIGGER queue_fails BEFORE INSERT ON session_messages
+		BEGIN SELECT RAISE(ABORT, 'open /Users/x/My Project/.git: denied'); END`)
+	fx.fake.delivery = askanswer.DeliveryHeld
+	logs := logcanary.Capture(t)
+	rc, err := fx.call("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "ship it"}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	line := resultOf(t, rc).Line
+	assert.Contains(t, line, fmt.Sprintf("the line for #%d was not queued", s))
+	assert.NotContains(t, line, "/")
+	assert.NotContains(t, line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: answer_ask: ask #%d's line for #%d was not queued (", ask, s), "/Users/x/My Project")
 }
 
 // TestOrchestratorAnswer_OwnerWasFirst: an ask the owner answered first is

@@ -541,7 +541,7 @@ func TestProj18_IgnoredListingOverTheBudgetKeepsTheWorktree(t *testing.T) {
 	writeFile(t, filepath.Join(root, ".DS_Store"), "x")
 	bin, _ := gitbin.Locate()
 	b := &builder{repo: &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: f.repo}}
-	if _, err := b.ignoredWork(context.Background(), root, -time.Second); err == nil || !strings.Contains(err.Error(), "budget") {
+	if _, err := b.ignoredWork(context.Background(), worktree{Root: root}, -time.Second); err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("err = %v, want the budget", err)
 	}
 }
@@ -564,8 +564,8 @@ func TestIgnoredJudge_CacheName(t *testing.T) {
 		"buildnotes.md":                false,
 		".superpowers/sdd":             false,
 	} {
-		if got := j.cacheName(rel); got != want {
-			t.Errorf("cacheName(%q) = %v, want %v", rel, got, want)
+		if got, err := j.cacheName(rel); err != nil || got != want {
+			t.Errorf("cacheName(%q) = %v, %v, want %v", rel, got, err, want)
 		}
 	}
 }

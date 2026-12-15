@@ -81,6 +81,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_watch_issue.go:DB.ClearAgentWatchIssue":              {1, "one row by id"},
 	"internal/db/terminal_watch_issue.go:DB.GetCodexWatchRow":                  {1, "one row by id"},
 	"internal/db/watchman_stalls.go:handOverWorktreeTx":                        {2, "a restart's hand-over (the stall restart's and the chat's restart_session): the replaced session's worktree columns and folder by id, in the hand-over's transaction; a deleting replaced row still hands its worktree to the replacement working in it"},
+	"internal/db/goal_session_tree.go:goalSessionTreeCTE":                      {1, "the goal session tree: a row being deleted stays in the walk so its unmarked children are reached; the selects that list it filter with NotDeletingSQL"},
 	"internal/db/watchman_drive.go:watchmanTargetItemsSQL":                     {1, "Watchman items history: a deleting row's merge and handover items still belong to the target until the cascade"},
 	"internal/db/workbench_agent_analytics.go:DB.ClaudeTerminalSessionIDs":     {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.CodexTerminalSessionIDs":      {1, "agent analytics: a transcript uuid to its row (spec §4)"},
@@ -89,7 +90,13 @@ var lookupByID = map[string]allowedRead{
 	// session report: by id, and summaries the Desktop shows on a Not fully
 	// cleaned row; the phone joins them only to the sessions its filtered
 	// terminal_session slice publishes.
-	"internal/sessionreport/scope.go:loadSession":     {1, "one row by id"},
+	"internal/sessionreport/scope.go:loadSession": {1, "one row by id"},
+	// orchestrator: the goal chat's close_session.
+	"internal/orchestrator/tools_close.go:startedWithin":                       {1, "one sub-session's created_at by its id, read only for a starting row of the goal's tree"},
+	"internal/db/terminal_sessions.go:DB.DeleteMarkedChildlessTerminalSession": {1, "close_session's delete of its own marked row: a child row, deleting ones included, keeps the parent (deleting it would null their parent, ON DELETE SET NULL)"},
+	"internal/orchestrator/tools_close.go:childRows":                           {1, "the closed session's child rows by its id, deleting ones included: deleting the parent would null their parent (ON DELETE SET NULL) while a child's own close may still keep its row"},
+	// tuning: the goal chat's report read.
+	"internal/tuning/tools_read.go:sessionIDsOf":      {1, "goal chat's ownership check of a shared agent uuid: rows being deleted still own analytics events the report reads, so leaving them out leaks scope (a deleting row refuses the read, fail closed)"},
 	"internal/sessionreport/scope.go:workbenchLinks":  {1, "target links of sessions chosen elsewhere"},
 	"internal/sessionreport/summary.go:agentSessions": {1, "summaries keyed by session id; the Desktop's finished group shows a Not fully cleaned row's"},
 }

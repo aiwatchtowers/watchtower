@@ -392,6 +392,8 @@ package enum SessionCleanupReason: Equatable, Hashable, Sendable {
         case sessionRecent = "session_recent"
         case checkFailed = "check_failed"
         case containsWorktree = "contains_worktree"
+        // The workbench's cleanup mode (plan.go, #2987).
+        case cleanupSetting = "cleanup_setting"
         // Ownership (ownership.go).
         case notThisSession = "not_this_session"
         case existedBeforeSession = "existed_before_session"

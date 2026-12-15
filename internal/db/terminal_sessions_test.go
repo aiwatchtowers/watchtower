@@ -2572,3 +2572,57 @@ func TestDeleteMarkedTerminalSession_OnlyItsOwnStamp(t *testing.T) {
 		t.Fatalf("the row stayed: %v", err)
 	}
 }
+
+// close_session's DELETE keeps a parent that gained an agent sub-session
+// (one being deleted included) after its own check; a shell row does not
+// hold it, and the plain phone-close DELETE ignores children as before.
+func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	id := closeRow(t, d)
+	if _, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampA); err != nil {
+		t.Fatal(err)
+	}
+	child := func(kind string) int64 {
+		t.Helper()
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, parent_session_id, delete_requested_at, claude_session_id)
+			SELECT project_id, ?, 'Sub', folder_path, id, ?, CASE WHEN ? = 'shell' THEN NULL ELSE 'sess-child-' || ? END
+			FROM terminal_sessions WHERE id = ?`, kind, closeStampB, kind, id, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := res.LastInsertId()
+		return c
+	}
+	child("shell")
+	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA); err != nil || !ok {
+		t.Fatalf("delete with only a shell child = %v, %v; want true", ok, err)
+	}
+
+	id = closeRow(t, d)
+	if _, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampA); err != nil {
+		t.Fatal(err)
+	}
+	agent := child("claude")
+	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA); err != nil || ok {
+		t.Fatalf("delete with an agent child = %v, %v; want false", ok, err)
+	}
+	if at, _ := d.TerminalDeleteRequestedAt(ctx, id); at != closeStampA {
+		t.Fatalf("the held row's mark = %q, want %q", at, closeStampA)
+	}
+	if _, err := d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, agent); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA); err != nil || !ok {
+		t.Fatalf("delete once the child is gone = %v, %v; want true", ok, err)
+	}
+
+	id = closeRow(t, d)
+	if _, err := d.MarkTerminalDeleteRequested(ctx, id, closeStampA); err != nil {
+		t.Fatal(err)
+	}
+	child("claude")
+	if ok, err := d.DeleteMarkedTerminalSession(ctx, id, closeStampA); err != nil || !ok {
+		t.Fatalf("the phone close's delete with a child = %v, %v; want true (unchanged)", ok, err)
+	}
+}

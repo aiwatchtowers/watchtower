@@ -210,13 +210,14 @@ func NewestOrchestratorTurn(q Querier, conv int64) (string, error) {
 	return id, nil
 }
 
-// DeleteOrchestratorHistoryBefore is the retention sweep, one transaction: the
-// messages of orchestrator conversations older than cutoff, then the turn keys
-// older than cutoff. chat_messages.parent_id cascades, and real messages form a
+// DeleteOrchestratorHistoryBefore is the retention sweep, one transaction:
+// the messages of orchestrator conversations older than cutoff, then their
+// turn keys older than cutoff (a goal chat's keys stay with their
+// conversation). chat_messages.parent_id cascades, and real messages form a
 // chain (each reply's parent is the message before it), so the children that
-// stay are re-rooted (parent_id NULL) before their old parent goes. agent_actions
-// rows (the audit) and every other chat stay. It returns the number of messages
-// deleted.
+// stay are re-rooted (parent_id NULL) before their old parent goes.
+// agent_actions rows (the audit) and every other chat stay. It returns the
+// number of messages deleted.
 func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	const old = `SELECT id FROM chat_messages WHERE created_at < ?
 		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`
@@ -237,8 +238,11 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE id IN (`+old+`)`, at, OrchestratorContextType); err != nil {
 			return fmt.Errorf("deleting old orchestrator messages: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE julianday(created_at) < julianday(?)`,
-			cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
+		// Console keys only: a Watchman goal chat's keys (its turns record
+		// here too) live as long as its conversation, whose delete cascades.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM orchestrator_turns WHERE julianday(created_at) < julianday(?)
+			AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`,
+			cutoff.UTC().Format(time.RFC3339Nano), OrchestratorContextType); err != nil {
 			return fmt.Errorf("deleting old orchestrator turns: %w", err)
 		}
 		return nil

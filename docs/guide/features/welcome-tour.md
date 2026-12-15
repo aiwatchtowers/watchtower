@@ -41,7 +41,7 @@ text: Choose **Help → Welcome to Watchtower** to see how the modules fit and w
 area: setup
 level: basics
 kind: feature
-since: next
+since: 0.32.0
 -->
 
 1. Choose **Help → Welcome to Watchtower**.

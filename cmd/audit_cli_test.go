@@ -529,6 +529,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench show":                   true,
 	"workbench target add":             true,
 	"workbench watchman-guard":         true, // PreToolUse hook: a deny line only
+	"workbench worktree-cleanup":       true, // the workbench's cleanup settings, folder paths, session names and sizes: no synced content
 	"workbench worktree create":        true,
 	"workbench worktree ensure":        true,
 	"workbench worktree forget":        true,

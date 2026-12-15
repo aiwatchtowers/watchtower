@@ -474,23 +474,32 @@ func TestProj18_CallerSessionEmptyVariableIsRefused(t *testing.T) {
 	assert.False(t, f.storedResult().Valid)
 }
 
-// A database without the 00111 cleanup schema is refused before any git
-// work: exit 1, nothing removed or saved.
+// A database without the 00111 cleanup schema, or without the 00235
+// worktree cleanup settings the cleanup reads (#2987), is refused before
+// any git work: exit 1, nothing removed or saved.
 func TestCleanupCmd_DatabaseWithoutCleanupSchemaIsExit1(t *testing.T) {
-	f := newCleanupFixture(t)
-	root := f.pushedWorktree("wt", "feat/x")
-	_, err := f.database.Exec(`DROP TABLE terminal_session_worktrees`)
-	require.NoError(t, err)
+	for _, tc := range []struct{ drop, want string }{
+		{`DROP TABLE terminal_session_worktrees`, "predates session cleanup"},
+		{`DROP TABLE workbench_cache_folders`, "migration 00235): open the Watchtower app to upgrade it"},
+		{`ALTER TABLE projects DROP COLUMN worktree_cleanup`, "migration 00235): open the Watchtower app to upgrade it"},
+	} {
+		t.Run(tc.drop, func(t *testing.T) {
+			f := newCleanupFixture(t)
+			root := f.pushedWorktree("wt", "feat/x")
+			_, err := f.database.Exec(tc.drop)
+			require.NoError(t, err)
 
-	for _, args := range [][]string{{"--session", f.sessionArg()}, {"--session", f.sessionArg(), "--apply", "--json"}} {
-		out, err := runCleanupCmd(t, args...)
-		requireNotUsage(t, err)
-		assert.Contains(t, err.Error(), "predates session cleanup")
-		assert.Empty(t, out)
+			for _, args := range [][]string{{"--session", f.sessionArg()}, {"--session", f.sessionArg(), "--apply", "--json"}} {
+				out, err := runCleanupCmd(t, args...)
+				requireNotUsage(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+				assert.Empty(t, out)
+			}
+			assert.DirExists(t, root)
+			f.requireBranch("feat/x")
+			assert.False(t, f.storedResult().Valid)
+		})
 	}
-	assert.DirExists(t, root)
-	f.requireBranch("feat/x")
-	assert.False(t, f.storedResult().Valid)
 }
 
 func (f *cleanupFixture) requireBranch(name string) {

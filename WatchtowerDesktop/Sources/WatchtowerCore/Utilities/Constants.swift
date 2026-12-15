@@ -247,7 +247,15 @@ package enum Constants {
     /// prewarm), else the app's own environment. Never runs the login
     /// shell, so the MainActor can call it without blocking.
     package nonisolated static func resolvedEnvironmentIfReady() -> [String: String] {
-        resolvedEnvironmentBox.get() ?? ProcessInfo.processInfo.environment
+        resolvedEnvironmentBox.get() ?? appEnvironment()
+    }
+
+    /// The app's own environment without any AI agent's marker: the base of
+    /// every child the app starts. Each child runs for the owner, and an app
+    /// launched from an agent's shell must not hand that shell's marker on —
+    /// the CLI would refuse the owner's own turn as an agent's (#3057).
+    package nonisolated static func appEnvironment() -> [String: String] {
+        withoutAgentMarkers(ProcessInfo.processInfo.environment)
     }
 
     /// `resolvedEnvironment()` without blocking the caller: the resolved
@@ -281,10 +289,11 @@ package enum Constants {
     /// with the shell's PATH and CODEX_HOME; answered is false when the shell
     /// timed out or printed no probe line.
     nonisolated private static func probeLoginShell() -> (env: [String: String], answered: Bool) {
-        var env = ProcessInfo.processInfo.environment
+        var env = appEnvironment()
         let shell = env["SHELL"] ?? "/bin/zsh"
         let pathProc = Process()
         pathProc.executableURL = URL(fileURLWithPath: shell)
+        pathProc.environment = env // the login scripts see no agent marker either
         let configDir = NSString("~/.config/watchtower").expandingTildeInPath
         try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
         pathProc.currentDirectoryURL = URL(fileURLWithPath: configDir)
@@ -305,7 +314,6 @@ package enum Constants {
         )
         if let fullPath = probed.path { env["PATH"] = fullPath }
         if let codexHome = probed.codexHome { env["CODEX_HOME"] = codexHome }
-        env = withoutAgentMarkers(env)
         // Ensure claude's nvm/fnm dir is in PATH (login-only shell may miss .zshrc).
         let nvmDirs = [
             NSHomeDirectory() + "/.nvm/versions/node",
@@ -331,9 +339,10 @@ package enum Constants {
     }
 
     /// The variables an AI coding agent's shell carries — keep in sync with
-    /// `agentEnvMarkers` in cmd/actions.go. The CLI refuses an approve or an
-    /// apply while any is set (AGENT-07), so the app, when launched from such
-    /// a shell, must not hand them to the `watchtower` it runs for the owner.
+    /// `aiconsent.AgentEnvMarkers` (internal/aiconsent). The CLI refuses an
+    /// approve, an apply or an owner's chat turn while any is set (AGENT-07),
+    /// so the app, when launched from such a shell, must not hand them to the
+    /// `watchtower` it runs for the owner.
     /// WATCHTOWER_AUTOMATION_RUN_ID marks a child an automation run started.
     package nonisolated static let agentEnvMarkers = [
         "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "WATCHTOWER_TERMINAL_SESSION_ID",

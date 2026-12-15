@@ -88,7 +88,7 @@ func TestOrchestratorTools_NoWorkbenchArgument(t *testing.T) {
 	got, err := d.GetAgentAction(row.ActionID)
 	require.NoError(t, err)
 	assert.NotContains(t, got.ArgsJSON, workbenchIDArg, "no workbench pinned into the row's args")
-	assert.Equal(t, wb, bindingOf(got).WorkbenchID, "a later Apply rebinds the row to its workbench")
+	assert.Equal(t, wb, bindingOf(d, got).WorkbenchID, "a later Apply rebinds the row to its workbench")
 
 	require.NoError(t, d.DeleteWorkbench(wb))
 	_, err = reg.CallRead(ctx, "list_targets", json.RawMessage(`{"text":"x"}`), b)

@@ -78,10 +78,24 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 // its own access: retryReply is the reply it retries (`--expect-reply`,
 // checked to be the newest under the turn lock; 0 = not given), see
 // copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount.
+// and its tools do not mount. A Watchman goal chat's turn is keyed the same
+// way (its tools' write gate reads the key); BeginEmbedded still starts one
+// with no key, whose session tools then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, nil)
+	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, retryReply, nil)
+}
+
+// BeginOrchestratorTurnWithFiles is BeginOrchestratorTurn for a keyed
+// Watchman goal chat turn that sends the owner's pending files, under
+// BeginEmbeddedWithFiles' rules (#3001): a Retry sends no new files
+// (ErrInvalid), and only a goal chat takes them (ErrNotAttachable).
+func (s *Store) BeginOrchestratorTurnWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	access db.OrchestratorTurnAccess, retryReply int64, attachmentIDs []int64) (*EmbeddedTurn, error) {
+	if len(attachmentIDs) > 0 && ownerText == nil {
+		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
+	}
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, attachmentIDs)
 }
 
 // consoleTurn is a console chat turn's key material: the access of a new
@@ -109,7 +123,8 @@ var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start on
 // a Watchman goal chat's turns send files (#3001).
 var ErrNotAttachable = errors.New("this chat takes no files")
 
-// ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
+// ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
+// project console or a Watchman goal chat.
 var ErrNotConsole = errors.New("not a project console chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
@@ -141,9 +156,13 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	switch {
 	case console && ct == nil:
 		return nil, ErrConsoleNeedsCompose
-	case !console && ct != nil:
+	case ct != nil && !console && !goal:
 		return nil, ErrNotConsole
 	}
+	// A keyed turn records its key with its access: the console's, and a
+	// Watchman goal chat's (spec 2026-12-13-watchman-chat-session-control
+	// §4), whose session tools read it the same way.
+	keyed := ct != nil
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -157,19 +176,22 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 			return nil, err
 		}
 		et.Attachments = files
-		if console {
+		if keyed {
 			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
 			}
 		}
-	} else if goal {
-		// A Retry resends the newest owner message's files.
-		if et.Attachments, err = newestOwnerAttachmentsTx(tx, conv); err != nil {
-			return nil, err
+	} else {
+		if goal {
+			// A Retry resends the newest owner message's files.
+			if et.Attachments, err = newestOwnerAttachmentsTx(tx, conv); err != nil {
+				return nil, err
+			}
 		}
-	} else if console {
-		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
-			return nil, err
+		if keyed {
+			if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var swept []string

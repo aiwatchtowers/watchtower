@@ -57,7 +57,9 @@ func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage
 		return orchestratorWorkbench(ctx, d, args, b)
 	}
 	if !t.AcceptsWorkbenchArg {
-		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) {
+		// A goal chat's tools run on its target's workbench (GoalTargetID):
+		// the session tools scope to it, as on the console.
+		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) && b.GoalTargetID == 0 {
 			b.WorkbenchID = 0
 		}
 		return args, b, nil
