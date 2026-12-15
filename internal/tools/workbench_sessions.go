@@ -247,8 +247,26 @@ func startAnswer(out []byte, runErr error) (any, error) {
 // nesting level too deep under its root, or MaxLiveSubSessions live under
 // the root already. The tree is counted through every level: a
 // grandchild's sub-sessions count under the root, and a session whose
-// parent was deleted is a root of its own.
+// parent was deleted is a root of its own. The host's runs are read once,
+// after the depth check.
 func checkSubSessionLimits(ctx context.Context, d *db.DB, deps SessionDeps, parent int64) error {
+	return subSessionLimits(ctx, d, parent, func(ctx context.Context) (sessionmsg.LiveFunc, error) {
+		runs, err := deps.runs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return func(_ context.Context, id int64) (bool, error) { return runs[id], nil }, nil
+	})
+}
+
+// SubSessionLimits is start_session's limit check for a sub-session of
+// parent started from outside a session (the Watchman goal chat's
+// start_project_session): live answers whether a session runs in the host.
+func SubSessionLimits(ctx context.Context, d *db.DB, live sessionmsg.LiveFunc, parent int64) error {
+	return subSessionLimits(ctx, d, parent, func(context.Context) (sessionmsg.LiveFunc, error) { return live, nil })
+}
+
+func subSessionLimits(ctx context.Context, d *db.DB, parent int64, host func(context.Context) (sessionmsg.LiveFunc, error)) error {
 	root, depth, err := rootOf(ctx, d, parent)
 	if err != nil {
 		return err
@@ -257,11 +275,11 @@ func checkSubSessionLimits(ctx context.Context, d *db.DB, deps SessionDeps, pare
 		return &ValidationError{Msg: fmt.Sprintf("%s: sub-sessions nest at most %d deep; #%d is %d deep under #%d.",
 			CodeLimit, MaxSubSessionDepth, parent, depth, root)}
 	}
-	runs, err := deps.runs(ctx)
+	live, err := host(ctx)
 	if err != nil {
 		return err
 	}
-	n, err := liveUnder(ctx, d, runs, root)
+	n, err := liveUnder(ctx, d, live, root)
 	if err != nil {
 		return err
 	}
@@ -294,8 +312,9 @@ func rootOf(ctx context.Context, d *db.DB, id int64) (root int64, depth int, err
 }
 
 // liveUnder counts the live sessions below root at every depth: running in
-// the host (runs) or still starting.
-func liveUnder(ctx context.Context, d *db.DB, runs map[int64]bool, root int64) (int, error) {
+// the host (live) or still starting. The rows are read first, the host
+// asked after, so no host read runs with the rows open.
+func liveUnder(ctx context.Context, d *db.DB, live sessionmsg.LiveFunc, root int64) (int, error) {
 	rows, err := d.QueryContext(ctx, `WITH RECURSIVE tree(id, depth) AS (
 			SELECT id, 0 FROM terminal_sessions WHERE id = ?
 			UNION ALL
@@ -308,18 +327,31 @@ func liveUnder(ctx context.Context, d *db.DB, runs map[int64]bool, root int64) (
 	}
 	defer rows.Close()
 	n := 0
+	var ask []int64
 	for rows.Next() {
 		var id int64
 		var starting bool
 		if err := rows.Scan(&id, &starting); err != nil {
 			return 0, fmt.Errorf("reading the sub-sessions of #%d: %w", root, err)
 		}
-		if runs[id] || starting {
+		if starting {
 			n++
+		} else {
+			ask = append(ask, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("reading the sub-sessions of #%d: %w", root, err)
+	}
+	_ = rows.Close()
+	for _, id := range ask {
+		ok, err := live(ctx, id)
+		if err != nil {
+			return 0, fmt.Errorf("reading which sub-sessions of #%d run: %w", root, err)
+		}
+		if ok {
+			n++
+		}
 	}
 	return n, nil
 }

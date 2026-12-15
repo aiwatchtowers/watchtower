@@ -66,9 +66,12 @@ type BuiltinCall struct {
 	// Cwd is the chat's folder the call runs in ("" when it has none).
 	Cwd string
 	// AlwaysKey and AlwaysLabel are the Allow always rule the card offers
-	// (connectorpolicy.AlwaysKey; "" = none); TouchesCredentials marks a
-	// call naming Watchtower's or the assistant's credentials.
+	// (connectorpolicy.AlwaysKey; "" = none); AlwaysKeys is every rule it
+	// offers (several for a compound Bash line, AlwaysKey its first), all
+	// saved on one Allow always press; TouchesCredentials marks a call naming
+	// Watchtower's or the assistant's credentials.
 	AlwaysKey, AlwaysLabel string
+	AlwaysKeys             []string
 	TouchesCredentials     bool
 	// Reason is the policy's line for the card ("runs a command").
 	Reason string
@@ -474,8 +477,9 @@ func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connecto
 	if g.builtinCall(req.policyCall()) {
 		id, err = g.opts.Sink.ProposeBuiltinCall(context.Background(), BuiltinCall{
 			TurnID: turn, Tool: req.ToolName, Input: req.Input, Cwd: g.workDir(),
-			AlwaysKey: d.AlwaysKey, AlwaysLabel: d.AlwaysLabel, TouchesCredentials: d.TouchesCredentials,
-			Reason: builtinCallReason(d),
+			AlwaysKey: d.AlwaysKey, AlwaysKeys: d.AlwaysKeys, AlwaysLabel: d.AlwaysLabel,
+			TouchesCredentials: d.TouchesCredentials,
+			Reason:             builtinCallReason(d),
 		})
 	} else {
 		id, err = g.opts.Sink.ProposeConnectorCall(context.Background(), connectorCall(turn, req))

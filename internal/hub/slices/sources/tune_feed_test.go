@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/tower/api"
 )
 
 // tuneSeed writes Inbox Tune rows as a composed `ai query --persist` turn
@@ -128,6 +129,9 @@ type tuneFeedWire struct {
 		Tool      string `json:"tool"`
 		Status    string `json:"status"`
 		MessageID int64  `json:"message_id"`
+		Line      string `json:"line"`
+		Previous  string `json:"previous"`
+		Card      string `json:"card"`
 	} `json:"proposals"`
 	Notice string `json:"notice"`
 	More   bool   `json:"more"`
@@ -285,6 +289,82 @@ func TestTuneFeed_ProposalsOfTheConversation(t *testing.T) {
 		if _, ok := partOf(m, chatengine.PartApproval); ok {
 			t.Fatal("a proposal is drawn in the strip, never as a message part")
 		}
+	}
+}
+
+// A pending proposal carries its Needs approval card (#2985): the phone
+// approves a Watchman chat's proposal in the chat while its Inbox has no
+// record of the card yet. A decided one carries none, and only the newest
+// MaxTuneProposalCards pending ones carry it.
+func TestTuneFeed_PendingProposalCarriesItsCard(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	r.seed.turn(conv, "hub-K1", "Tell it to wrap up", "Proposed", "complete")
+	pending := execID(t, r.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, context_type, context_id,
+		conversation_id, turn_id, status) VALUES ('watchman_agent_line', '{"session_id":12,"text":"wrap up"}', 'Owner asks',
+		'watchman', 'watchman_goal', '31', ?, 'hub-K1', 'pending')`, conv)
+	decided := r.seed.proposal(conv, "hub-K1", "watchman_goal_set", "applied")
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	cards := map[int64]string{}
+	for _, p := range got.Proposals {
+		cards[p.ActionID] = p.Card
+	}
+	if cards[decided] != "" {
+		t.Fatal("a decided proposal carries a card")
+	}
+	var card api.Card
+	if err := json.Unmarshal([]byte(cards[pending]), &card); err != nil {
+		t.Fatalf("the pending proposal's card %q: %v", cards[pending], err)
+	}
+	if card.ID != "a"+idStr(pending) || card.CardKind != api.CardApprovalNative || card.Approval == nil ||
+		card.Approval.Title != "Send a line to the agent" || card.Approval.ArgsSHA256 != card.ContentHash || card.ContentHash == "" {
+		t.Fatalf("card %+v", card)
+	}
+
+	for range MaxTuneProposalCards + 2 {
+		r.seed.proposal(conv, "hub-K1", "watchman_goal_set", "pending")
+	}
+	got, carried := r.records(t)[idStr(conv)], 0
+	for i, p := range got.Proposals {
+		if p.Card != "" {
+			carried++
+		} else if p.Status == "pending" && i >= len(got.Proposals)-MaxTuneProposalCards {
+			t.Fatalf("newest pending proposal %d has no card", p.ActionID)
+		}
+	}
+	if carried != MaxTuneProposalCards {
+		t.Fatalf("%d cards, want %d", carried, MaxTuneProposalCards)
+	}
+}
+
+// Past the budget the proposals' cards go first, oldest first, before any
+// of the chat's own text: the Inbox's record brings them too.
+func TestTuneFeed_CardsDropBeforeTheChat(t *testing.T) {
+	card := strings.Repeat("c", MaxTuneFeedBytes/3)
+	reply := strings.Repeat("r", MaxTuneFeedBytes/3)
+	p := TuneFeedPayload{Feed: chatengine.Feed{Messages: []chatengine.FeedMessage{
+		{ID: 1, Role: "user", Text: "hi"}, {ID: 2, Role: "assistant", Text: reply}}}}
+	for i := range 3 {
+		p.Proposals = append(p.Proposals, TuneProposal{TuneProposal: chatengine.TuneProposal{ActionID: int64(i + 1)}, Card: card})
+	}
+	b, err := encodeTuneFeed(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got tuneFeedWire
+	if err := json.Unmarshal(b, &got); err != nil || len(b) > MaxTuneFeedBytes {
+		t.Fatalf("%d bytes, %v", len(b), err)
+	}
+	if len(got.Proposals) != 3 || got.Proposals[0].Card != "" || got.Proposals[2].Card == "" {
+		t.Fatal("the oldest cards go first, the newest stays")
+	}
+	if got.More || len(got.Feed.Messages) != 2 || got.Feed.Messages[1].Text != reply {
+		t.Fatal("the chat lost text while a card was left to drop")
+	}
+	if p.Proposals[0].Card == "" {
+		t.Fatal("the caller's payload was changed")
 	}
 }
 
@@ -456,7 +536,19 @@ func TestTuneFeed_PayloadMatchesTheKitFixture(t *testing.T) {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
 	fixture := kitFixture(t, "chat/tune.json")["tune_feed"].(map[string]any)
-	assertWireShape(t, decode(t, items[0].Payload), fixture)
+	payload := decode(t, items[0].Payload)
+	assertWireShape(t, payload, fixture)
+	// The carried card is a string on the wire; the phone decodes its inside
+	// as the interface's Card, so that shape is pinned too.
+	card := func(m map[string]any) map[string]any {
+		s := m["proposals"].([]any)[0].(map[string]any)["card"].(string)
+		var c map[string]any
+		if err := json.Unmarshal([]byte(s), &c); err != nil {
+			t.Fatalf("card %q: %v", s, err)
+		}
+		return c
+	}
+	assertWireShape(t, card(payload), card(fixture))
 }
 
 // TestTuneFeed_MultiByteTitleStillFits: a title within the grapheme cap can
@@ -493,6 +585,79 @@ func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
 	for i := 1; i < len(msgs); i++ {
 		if msgs[i].ID <= msgs[i-1].ID || msgs[i].Siblings.Count != 1 {
 			t.Fatalf("message %d out of order or branched", i)
+		}
+	}
+}
+
+// TestTuneFeed_GoalChatProposalCarriesItsLine: the phone's goal chat reads
+// this feed (no approval parts), so an applied Watchman session tool's
+// result line rides on its proposal; a pending row, another tool or another
+// surface carries none (#2986).
+func TestTuneFeed_GoalChatProposalCarriesItsLine(t *testing.T) {
+	r := newTuneRig(t)
+	conv := execID(t, r.seed.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
+	r.seed.turn(conv, "hub-a", "Close it", "Closed", "complete")
+	row := func(tool, surface, status, result string) int64 {
+		return execID(t, r.seed.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
+			VALUES (?, '{}', ?, ?, 'hub-a', ?, ?)`, tool, surface, conv, status, result)
+	}
+	closed := row("close_session", "watchman", "applied", `{"line":"Closed #12: worktree removed"}`)
+	pending := row("close_session", "watchman", "pending", `{"line":"never"}`)
+	other := row("create_jira_issue", "main", "applied", `{"line":"Closed #99"}`)
+	wrongSurface := row("close_session", "main", "applied", `{"line":"Closed #98"}`)
+	r.watch(conv)
+	got := map[int64]string{}
+	for _, p := range r.records(t)[idStr(conv)].Proposals {
+		got[p.ActionID] = p.Line
+	}
+	want := map[int64]string{closed: "Closed #12: worktree removed", pending: "", other: "", wrongSurface: ""}
+	for id, line := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("proposal %d is missing from the feed", id)
+		}
+		if got[id] != line {
+			t.Errorf("proposal %d line = %q, want %q", id, got[id], line)
+		}
+	}
+}
+
+// TestTuneFeed_GoalChatProposalCarriesWhatItReplaced: an applied goal chat
+// watchman_goal_set or watchman_instruction_set carries what it replaced, as
+// the Mac card's "Was:" row (a goal with its criteria as one line, clipped
+// to 512 bytes ending "…"); a pending row, another tool, another surface or
+// an empty previous carries none (#2986).
+func TestTuneFeed_GoalChatProposalCarriesWhatItReplaced(t *testing.T) {
+	r := newTuneRig(t)
+	conv := execID(t, r.seed.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
+	r.seed.turn(conv, "hub-a", "Change it", "Changed", "complete")
+	row := func(tool, surface, status, result string) int64 {
+		return execID(t, r.seed.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
+			VALUES (?, '{}', ?, ?, 'hub-a', ?, ?)`, tool, surface, conv, status, result)
+	}
+	long := strings.Repeat("a", 600)
+	goal := row("watchman_goal_set", "watchman", "applied", `{"target_id":7,"previous":{"goal":"Ship v1","criteria":["tests pass","lint clean"]}}`)
+	instr := row("watchman_instruction_set", "watchman", "applied", `{"scope":"target","ref_id":7,"previous":"`+long+`"}`)
+	pending := row("watchman_instruction_set", "watchman", "pending", `{"previous":"never"}`)
+	empty := row("watchman_instruction_set", "watchman", "applied", `{"scope":"target","ref_id":7,"previous":""}`)
+	other := row("close_session", "watchman", "applied", `{"line":"Closed #12","previous":"never"}`)
+	wrongSurface := row("watchman_goal_set", "main", "applied", `{"previous":"never"}`)
+	r.watch(conv)
+	got := map[int64]string{}
+	for _, p := range r.records(t)[idStr(conv)].Proposals {
+		got[p.ActionID] = p.Previous
+	}
+	want := map[int64]string{
+		goal: "Ship v1 — done when: tests pass; lint clean", instr: strings.Repeat("a", 512-len("…")) + "…",
+		pending: "", empty: "", other: "", wrongSurface: "",
+	}
+	for id, previous := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("proposal %d is missing from the feed", id)
+		}
+		if got[id] != previous {
+			t.Errorf("proposal %d previous = %q, want %q", id, got[id], previous)
 		}
 	}
 }

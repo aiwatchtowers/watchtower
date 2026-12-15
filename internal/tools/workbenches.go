@@ -53,6 +53,9 @@ type WorkbenchDeps struct {
 	// OwnerTurns reads the owner's messages of a session for
 	// record_decision's owner_quote; nil = an owner_quote is refused.
 	OwnerTurns OwnerTurnsFunc
+	// CacheFolders is the worktree cleanup's cache folder rules for
+	// set_cache_folder; incomplete = every call refused.
+	CacheFolders CacheFolderRules
 }
 
 // WorkbenchTools returns every workbench tool (surface "project"), in the order
@@ -75,7 +78,7 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 		NewListAsks(sessionEnv), NewWithdrawAsk(),
 		NewFinishSession(sessionEnv, wake, sessions), NewRecordDecision(sessionEnv, deps.OwnerTurns), NewSetSessionTarget(sessionEnv),
 		NewSendToSession(sessionEnv, sessions), NewStartSession(sessionEnv, sessions), NewListSessions(sessionEnv, sessions),
-		NewSuggestWorkbenchFolder(sessionEnv), NewClaim(sessionEnv),
+		NewSuggestWorkbenchFolder(sessionEnv), NewSetCacheFolder(deps.CacheFolders), NewClaim(sessionEnv),
 		NewPostToChannel(sessionEnv), NewReadChannel(sessionEnv),
 	}
 	for _, t := range ts {

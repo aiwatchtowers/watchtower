@@ -2663,7 +2663,27 @@ CREATE TABLE IF NOT EXISTS projects (
     ask_guard_carried_at TEXT NULL, -- when ask_guard_mode was carried over from the folder file; NULL = the owner's pick, or never carried (00133)
     finish_check_carried_at TEXT NULL, -- when finish_check was carried over from the folder file; NULL = the owner's pick, or never carried (00133)
     session_instructions TEXT NULL, -- the owner's instructions for sessions in this workbench; NULL = none (00137)
-    target_procedure TEXT NULL -- the owner's procedure for working a target in this workbench; NULL = none (00137)
+    target_procedure TEXT NULL, -- the owner's procedure for working a target in this workbench; NULL = none (00137)
+    worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')) -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00235)
+);
+
+-- The cache folders of a workbench's worktree cleanup (00235, #2987). One row
+-- per path: state 'added' = a folder an owner or an agent named as a cache
+-- (a relative path from the worktree root, pruned like a detected cache);
+-- state 'off' = a detected cache kind (path is its name, e.g. node_modules)
+-- the owner switched off, so it is never pruned and counts as work. UNIQUE
+-- keeps the first writer's row, its added_by and its date. session_label is a
+-- snapshot of the agent session's title, not a key; NULL = the owner's row or
+-- an agent with no session. The workbench's delete cascades the rows.
+CREATE TABLE IF NOT EXISTS workbench_cache_folders (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path          TEXT NOT NULL COLLATE NOCASE, -- added: relative path; off: a cacheKinds name (NOCASE: APFS, so UNIQUE and lookups ignore case)
+    state         TEXT NOT NULL CHECK (state IN ('added','off')),
+    added_by      TEXT NOT NULL CHECK (added_by IN ('owner','agent')),
+    session_label TEXT NULL,                    -- agent rows: the session's title when it was added
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE (workbench_id, path)
 );
 
 -- The folders of a workbench (00209, multi-folder workbench): all equal; the
@@ -2832,7 +2852,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     delete_requested_at TEXT, -- the owner confirmed the delete and its background cleanup has not finished (Desktop only, 00192); NULL = not deleting
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
-    launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00233)
+    launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
     CHECK (title != '' AND folder_path != ''),
     CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
 );
@@ -2885,7 +2905,10 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- why (typed_not_submitted, not_running, unknown_after_restart, …).
 -- prompt_cleared_at: on a typed_not_submitted row, when the text left the
 -- receiver's prompt; NULL while it may still sit there. The text is never
--- indexed and never leaves the Mac.
+-- indexed and never leaves the Mac. goal_target_id (00234): a Watchman goal
+-- chat's line, typed only while the receiver is still the goal's — handed
+-- over when goal_armed = 1, else in the goal's session tree; NULL for every
+-- other sender.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2898,7 +2921,9 @@ CREATE TABLE IF NOT EXISTS session_messages (
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT, -- when it was delivered (RFC 3339 UTC); NULL otherwise
     prompt_cleared_at TEXT,
-    notice            INTEGER NOT NULL DEFAULT 0 -- 1 = the deliverer's notice to a sender: never wakes (00232)
+    goal_target_id    INTEGER,
+    goal_armed        INTEGER NOT NULL DEFAULT 0,
+    notice            INTEGER NOT NULL DEFAULT 0 -- 1 = the deliverer's notice to a sender: never wakes (00236)
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -3834,9 +3859,12 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
+-- A Watchman goal chat's files are that turn's input, not knowledge (00233, #3001).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
+ AND NOT EXISTS (SELECT 1 FROM chat_conversations c
+                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)

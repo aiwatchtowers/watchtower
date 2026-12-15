@@ -140,7 +140,7 @@ A session's **home channels** are `bench`, `target:<id>` for its target and each
 
 ## 5. Data
 
-Migration `00232_agent_bus.sql` (number taken at implementation time), mirrored in `schema.sql`, `TestAllTablesExist`, the schema golden and the Swift test schema:
+Migration `00236_agent_bus.sql` (number taken at implementation time), mirrored in `schema.sql`, `TestAllTablesExist`, the schema golden and the Swift test schema:
 
 - `channel_posts(id INTEGER PK, workbench_id FK projects ON DELETE CASCADE, channel TEXT NOT NULL, from_session_id FK terminal_sessions ON DELETE SET NULL, text TEXT NOT NULL, created_at)`; index `(workbench_id, channel, id)`.
 - `channel_cursors(session_id FK terminal_sessions ON DELETE CASCADE, channel TEXT, last_id INTEGER NOT NULL, PRIMARY KEY(session_id, channel))`.

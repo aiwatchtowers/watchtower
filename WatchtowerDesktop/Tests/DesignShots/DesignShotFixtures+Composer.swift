@@ -112,7 +112,13 @@ enum ComposerShotFixtures {
             DesignShot(name: "composer-help-panel", size: NSSize(width: 420, height: 0)) { helpPanel() },
             DesignShot(name: "composer-target-brief", size: NSSize(width: 560, height: 0)) { targetBrief() },
             DesignShot(name: "composer-workchat-attachments", size: wide) { workchatAttachments() },
-            DesignShot(name: "composer-workchat-paste-tokens", size: wide) { workchatPasteTokens() }
+            DesignShot(name: "composer-workchat-paste-tokens", size: wide) { workchatPasteTokens() },
+            DesignShot(name: "composer-list-items", size: wide) { composerListItems() },
+            DesignShot(name: "composer-link-chip", size: wide) { composerLinkChip() },
+            DesignShot(name: "composer-paste-chip-popover", size: NSSize(width: 460, height: 0)) {
+                composerPasteChipPopover()
+            },
+            DesignShot(name: "composer-over-limit", size: wide) { composerOverLimit() }
         ]
     }
 
@@ -368,7 +374,8 @@ private final class ShotWorkchatControl: WorkchatControl {
 }
 
 /// The composer shots' engine: attaches files, answers the pickers, and holds or refuses what a shot asks.
-private final class ComposerShotClient: ChatClient, @unchecked Sendable {
+/// The Watchman chat's files shot attaches through it too.
+final class ComposerShotClient: ChatClient, @unchecked Sendable {
     private let holdsAttach: Bool
     private let refusesTurns: Bool
     private let lock = NSLock()

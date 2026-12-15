@@ -59,6 +59,11 @@ final class ChatViewModel {
     /// The conversation on screen (nil id: the landing or a project page, whose first send creates one).
     private(set) var conversation: ChatConversationModel
     private(set) var composer: ChatComposerModel
+    /// The draft `composer` shows, for the field's chips and undo stack (#2833 I1): a saved chat's id, or the
+    /// landing's own key. It changes only when another draft takes the composer (`show`), never on the landing's first
+    /// keystroke making its chat, so the owner keeps typing in the same draft; a landing after that chat is a new one.
+    private(set) var composerDraftKey = "new.0"
+    @ObservationIgnored private var landingDrafts = 0
     /// The open chat's agent actions (approvals stay on the Mac's `actions approve|reject`, D12).
     let actionFeed: AgentActionFeed
     @ObservationIgnored let artifactWriter: ChatArtifactWriter
@@ -516,24 +521,14 @@ final class ChatViewModel {
         }
     }
 
-    /// A paste (or an Inbox card) as a file: written to a private temp file the engine copies (`attach` takes a
-    /// path, spec §5.2), then removed. Whether the engine took it.
+    /// A paste (or an Inbox card) as a file (`ChatAttachmentTray.attachPasted`). Whether the engine took it.
     func attachPasted(_ data: Data, name: String) async -> Bool {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-chat-paste-\(UUID().uuidString)")
-        let file = dir.appendingPathComponent(name.isEmpty ? "pasted.txt" : name)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return try await composer.tray.attachPasted(data, name: name)
         } catch {
-            errorMessage = "Couldn't attach the pasted text: \(error.localizedDescription)"
+            errorMessage = ChatAttachmentTray.pasteFailedLine(error)
             return false
         }
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let before = composer.attachments.count
-        await composer.attach(.path(file.path))
-        return composer.attachments.count > before
     }
 
     // MARK: - Projects
@@ -755,6 +750,9 @@ final class ChatViewModel {
             landingDraftText = composer.draft
         }
         let routing = composer.routing
+        // The landing's draft became a chat (its first keystroke): the next landing is another draft.
+        if conversationID != nil, composerDraftKey.hasPrefix("new.") { landingDrafts += 1 }
+        composerDraftKey = id.map(String.init) ?? "new.\(landingDrafts)"
         conversation.stop()
         let next = ChatConversationModel(client: client, conversationID: id, clock: uiClock)
         conversation = next

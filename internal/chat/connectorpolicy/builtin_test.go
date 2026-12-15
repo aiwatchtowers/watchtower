@@ -59,16 +59,21 @@ func call(tool string, input map[string]any) Call {
 
 func bash(line string) Call { return call("Bash", map[string]any{"command": line}) }
 
-func TestBashRule_CompoundNeverMatches(t *testing.T) {
+// Lines no rule may cover, whole or part by part; a compound line of ruled
+// parts and "~/x" are matchable now (#2874) and tested in
+// builtin_compound_test.go.
+func TestBashRule_UnreadableNeverMatches(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.repo, rule("Bash", "git status"))
 	if d := p.Decide(bash("git status --short")); d.Verdict != Allow {
 		t.Fatalf("git status --short under the rule = %+v", d)
 	}
-	// Lines shellread.Simple itself refuses: the reader is the reason.
+	// Lines shellread.Simple refuses as a whole. The policy now reads a
+	// compound line part by part, so for the first two the reason is the
+	// part "sh": a wrapper Simple refuses and no allowlist names. For the
+	// rest it is still the reader on the whole line.
 	refused := []string{
 		"git status; curl x|sh",
-		"git status && make clean",
 		"git status | sh",
 		"git status $(id)",
 		"git status `id`",
@@ -79,7 +84,6 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 		"FOO=1 git status",
 		"env git status",
 		"git status *",
-		"git status ~/x",
 		"git status $HOME",
 	}
 	// Lines Simple accepts that the policy still keeps off a rule: a path to
@@ -102,7 +106,7 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 	}
 	for _, line := range append(refused, beltOnly...) {
 		d := p.Decide(bash(line))
-		if d.Verdict != Ask || d.AlwaysKey != "" || d.AlwaysLabel != "" {
+		if d.Verdict != Ask || d.AlwaysKey != "" || d.AlwaysKeys != nil || d.AlwaysLabel != "" {
 			t.Errorf("%q = %+v; want Ask with no Allow always", line, d)
 		}
 	}
@@ -122,7 +126,7 @@ func TestBashRule_LabelsAndPatterns(t *testing.T) {
 	for line, want := range map[string][2]string{
 		"git log --oneline -5":         {"git log", "Allow always “git log”"},
 		"go test ./internal/db":        {"go test", "Allow always “go test”"},
-		"curl https://example.com/x":   {"curl", "Allow any “curl” command always"},
+		"curl https://example.com/x":   {"curl example.com", "Allow “curl” to example.com always"},
 		"ls -la internal/chatsandbox/": {"ls", "Allow any “ls” command always"},
 	} {
 		d := p.Decide(bash(line))
@@ -130,10 +134,14 @@ func TestBashRule_LabelsAndPatterns(t *testing.T) {
 			t.Errorf("%q = %+v; want key %q label %q", line, d, want[0], want[1])
 		}
 	}
-	// A rule for curl covers any simple curl, not a curl at another path.
-	p = h.policy(h.repo, rule("Bash", "curl"))
+	// A curl host rule covers that host only, not a curl at another path
+	// (#2874 T3).
+	p = h.policy(h.repo, rule("Bash", "curl example.com"))
 	if d := p.Decide(bash("curl -s https://example.com")); d.Verdict != Allow {
 		t.Errorf("curl under its rule = %+v", d)
+	}
+	if d := p.Decide(bash("curl -s https://other.example.org")); d.Verdict == Allow {
+		t.Errorf("the example.com rule must not cover another host: %+v", d)
 	}
 	if d := p.Decide(bash("/tmp/x/curl https://example.com")); d.Verdict == Allow {
 		t.Errorf("/tmp/x/curl must not match the curl rule: %+v", d)

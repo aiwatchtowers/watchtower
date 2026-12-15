@@ -30,17 +30,37 @@ The assistant needs no card for searching the web, planning steps, reading files
 Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `gh` and Docker logins) are blocked outright, and macOS never shows a stray permission prompt for Documents, Desktop or Downloads. The assistant's file tools can't read or edit the default locations of Watchtower's settings and data (`~/.config/watchtower`, `~/.local/share/watchtower`, `~/Library/Application Support/Watchtower`) or the assistants' logins (`~/.claude/.credentials*`, `~/.claude.json`, `~/.codex/auth.json`, the Keychains folder). Data you moved elsewhere isn't covered. If you approve a command that names one, the card marks it "touches Watchtower's or the assistant's credentials" and offers no **Allow always**.
 
 ## Using it
+<!-- learn
+id: chat-permissions-compound-always
+title: Allow a command chain always
+text: A chained command like `git status && git log` offers one **Allow always** that saves a rule for each program.
+area: assistant
+level: power
+kind: tip
+since: 0.32.0
+action: nav:chat
+-->
 
 1. When the assistant needs a call approved, a card at the bottom of the reply names it in the assistant's own words, then shows the whole call, the folder it runs in and, for an edit, the change (**Show diff**). A long command shows three lines and **Show all ▸**.
 2. **Allow** runs it once. **Deny** tells the assistant you said no. An unanswered card expires after 15 minutes.
-3. **Allow always “…”** also saves a rule. Its label says what it covers: **Allow any “curl” command always**, **Allow always “git log”**, **Allow reads in ~/notes always**, **Allow edits in repo always**, **Allow example.com always**, **Allow skill “name” always**.
+3. **Allow always “…”** also saves a rule. Its label says what it covers: **Allow any “rg” command always**, **Allow always “git log”**, **Allow reads in ~/notes always**, **Allow edits in repo always**, **Allow example.com always**, **Allow skill “name” always**.
 4. Manage rules in **Settings → Profile → Allowed without asking**. **Remove** makes the chat ask again from its next call.
 5. On your iPhone the same card shows **Allow**, **Allow always** and **Deny**. Without the permission grant it says "Approve on the Mac". A call too long for the phone is answered on the Mac.
 6. Once the reply ends, its answered cards fold into the reply's **Worked** list (**Worked · 9 steps · 5 actions**). Each is one line: what the call did and how it ended (for example **Allowed**, **Allowed always**, **Denied**, **Expired**, **Stopped**, **Failed**). Click a line to see the whole call; **Retry** or **Dismiss**, where they apply, sit there. A failed or interrupted call starts open.
 
 A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. Every rule applies in every chat, not only the one where you pressed it. A command rule is not tied to a folder. A rule for an edit or a read covers one folder, from any chat. Add a rule only for programs and folders you trust. Edits to `.git`, `.claude` and similar folders always ask.
 
-A command with several parts (`a && b`, a pipe, a redirect, `$(…)`), a program you can run code with (`python`, `node`, `go run`), `cd` and Watchtower's own command line never get **Allow always**: each run asks. Reads never get it for `/`, a folder directly under `/`, your home folder, Documents, Desktop, Downloads or a folder holding credentials. Programs outside Watchtower's built-in list ask every time too.
+A command with several parts (`a && b`, `a; b`, `a || b`, a pipe) gets one **Allow always**, and its label names each program that has no rule yet (**Allow always “git log”, “grep”**); all of them are saved together. A leading `cd` into the chat's folder, `~/` paths and `2>/dev/null` are fine, but `&&` must follow that `cd` and later only `&&` or a pipe (`cd sub; git status` asks). After a pipe only simple filters such as `grep` or `head` are covered, so `ls | sort` always asks.
+
+The card offers **Allow always** only when every part can get a rule.
+
+A `curl` or `wget` rule covers one site (**Allow “curl” to example.com always**), including sending data to it and saving its reply to a file in the chat's folder. Only common options count: `curl -L` asks every time, and `wget` needs `--max-redirect=0` first and asks again once its file exists unless `-O` names it.
+
+Commands that read files, such as `cat` and `grep`, can also look into folders where you already allowed reads. If such a folder is a git repository, `git` there runs under that repository's own settings, which can run programs, so allow reads only in repositories you trust.
+
+Some commands never get **Allow always**: `rm`, `mv`, `cp`, `chmod`, `ln`, `tar`, `zip`, `unzip` and `rmdir`; a line where one part can change files and another has an argument (not a subcommand such as `status`, a leading `cd` folder or a `tail -5` count); programs that run code (`python`, `node`, `go run`); `cd` alone; and Watchtower's own command line. A web address with `?`, `&` or `#`, a `$(…)`, a redirect into a file (`> out.txt`; `2>/dev/null` is fine) and quoted `|`, `;` or `$` always ask, because the assistant cannot tell what such text will do.
+
+Rules you saved earlier for `curl`, `wget`, `rm` and the others are removed, so those commands ask again. Reads never get a rule for `/`, a folder directly under `/`, your home folder, Documents, Desktop, Downloads or a folder holding credentials. Programs outside Watchtower's built-in list ask every time too.
 
 The same card appears in the main chat, a target's chat, the automation editor, Inbox Tune and the idea, track, meeting, review and **Not clear?** chats. In the Inbox, a built-in call's row has **View full call** with the whole command or path.
 

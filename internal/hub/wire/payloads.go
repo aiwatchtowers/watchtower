@@ -287,6 +287,10 @@ type DevicePayload struct {
 	// WorkAlertsOff is the phone's "When work stops" switch being off (true or
 	// absent, protocol §5.5): the hub sends this phone no relay alert.
 	WorkAlertsOff *bool `json:"work_alerts_off,omitempty"`
+	// NotificationsOff is the phone's iOS notification permission being off
+	// (true; absent means on or unknown): the hub stores it and serves it
+	// through `hub phones`, it never gates a push on it.
+	NotificationsOff *bool `json:"notifications_off,omitempty"`
 }
 
 // DeviceHello is the plain payload of a hello, sealed to the hub's key.

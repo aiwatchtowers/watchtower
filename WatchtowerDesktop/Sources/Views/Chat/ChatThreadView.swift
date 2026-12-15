@@ -16,7 +16,10 @@ struct ChatThreadView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if chatVM.messages.isEmpty, chatVM.conversation.feed != nil {
+            // A first send's bubble is drawn by the feed: the empty state gives way to it once it is drawn (the
+            // feed context's own value: due, unmatched), never before.
+            if chatVM.messages.isEmpty, chatVM.conversation.feed != nil,
+               chatVM.conversation.provisional(of: chatVM.composer) == nil {
                 ChatEmptyState(ownerName: ownerName, onPrompt: usePrompt)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

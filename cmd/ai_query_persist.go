@@ -30,6 +30,9 @@ const (
 // protocol-v2 turn, named by its conversation and turn.
 func checkQueryPersist() error {
 	if !aiFlagPersist {
+		if len(aiFlagAttachments) > 0 {
+			return errors.New("--attachment needs --persist")
+		}
 		return nil
 	}
 	switch {
@@ -39,6 +42,8 @@ func checkQueryPersist() error {
 		return errors.New("--persist needs --conversation")
 	case aiFlagTurn == "":
 		return errors.New("--persist needs --turn")
+	case len(aiFlagAttachments) > 0 && aiFlagCompose == db.OrchestratorContextType:
+		return errors.New("--attachment: the Watchman console takes no files")
 	}
 	return nil
 }
@@ -51,6 +56,8 @@ type queryPersist struct {
 	// stdout: the stream's writer calls observer under its lock, and its
 	// lines are whole (one Write each), so the two never interleave.
 	out *chat.EventWriter
+	// attachments are the turn's bound files (files).
+	attachments []chat.Attachment
 }
 
 // queryTurn is what queryPersist needs of a *chatstore.EmbeddedTurn (a seam
@@ -67,7 +74,7 @@ type queryTurn interface {
 // key: the Store keeps the real clock for the streamed rows' flush cadence,
 // step durations and updated_at.
 func orchestratorStoreOptions() []chatstore.Option {
-	if aiFlagCompose != db.OrchestratorContextType || orchestratorTurnClock.IsZero() {
+	if !ownerTurnCompose(aiFlagCompose) || orchestratorTurnClock.IsZero() {
 		return nil
 	}
 	return []chatstore.Option{chatstore.WithOrchestratorTurnTime(orchestratorTurnClock)}
@@ -81,11 +88,11 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	}
 	store := chatstore.New(database, db.ChatLeaseDesktop, "", orchestratorStoreOptions()...)
 	var et *chatstore.EmbeddedTurn
-	if aiFlagCompose == db.OrchestratorContextType {
-		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
-			orchestratorTurnAccess(), aiFlagExpectReply)
+	if ownerTurnCompose(aiFlagCompose) {
+		et, err = store.BeginOrchestratorTurnWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
+			orchestratorTurnAccess(), aiFlagExpectReply, aiFlagAttachments)
 	} else {
-		et, err = store.BeginEmbedded(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider)
+		et, err = store.BeginEmbeddedWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider, aiFlagAttachments)
 	}
 	if err != nil {
 		_ = database.Close()
@@ -104,7 +111,16 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	out := chat.NewEventWriter(w)
 	_ = out.Emit(chat.Event{Type: chat.EventStarted, ConversationID: aiFlagConversation,
 		OwnerMessageID: et.OwnerID, AssistantMessageID: et.MessageID, TurnID: aiFlagTurn})
-	return &queryPersist{database: database, turn: et, out: out}, nil
+	return &queryPersist{database: database, turn: et, out: out, attachments: et.Attachments}, nil
+}
+
+// files are the turn's bound files: the owner's new message's, or on a
+// Retry the newest owner message's; none without --persist.
+func (q *queryPersist) files() []chat.Attachment {
+	if q == nil {
+		return nil
+	}
+	return q.attachments
 }
 
 // saveError tells the Mac a write of the turn failed ("Couldn't save the

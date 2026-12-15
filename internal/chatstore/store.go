@@ -683,6 +683,19 @@ func setPrefixTitleTx(tx *sql.Tx, conv int64, text string) error {
 	return nil
 }
 
+// PendingAttachments is pendingAttachmentsTx in a read-only transaction:
+// the files a turn would bind, read before it is written so a file its
+// provider cannot take is refused with nothing written (`ai query
+// --attachment`, #3001). ErrAttachmentMissing as the turn's start would.
+func PendingAttachments(ctx context.Context, d *db.DB, conv int64, ids []int64) ([]chat.Attachment, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("reading chat attachments: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return pendingAttachmentsTx(tx, conv, ids)
+}
+
 // pendingAttachmentsTx returns the requested files in request order; every
 // id must be a pending (not yet linked) file of this conversation, as the
 // Mac's composer only ever holds those.

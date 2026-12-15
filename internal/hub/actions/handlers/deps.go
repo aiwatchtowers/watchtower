@@ -241,6 +241,11 @@ type Deps struct {
 	// SessionClosed (nil = none) is told the workbench and the session a
 	// session_close deleted: the Desktop drops the row from memory.
 	SessionClosed func(workbenchID, sessionID int64)
+	// OnSessionInputApplied (nil = none) is told the session a phone line
+	// was submitted or typed into, first try or held retry: the session
+	// chat reads that session's feed soon. Called on the try's goroutine;
+	// it must not block.
+	OnSessionInputApplied func(sessionID int64)
 }
 
 // CloseRequest is one session_close's cleanup. Live is the session host's

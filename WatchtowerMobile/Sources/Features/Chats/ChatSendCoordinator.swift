@@ -35,6 +35,9 @@ final class ChatDraftStore {
     /// Hears every conversation whose draft changed (the Tune sheet follows a draft a relaunch restores or an applied
     /// send settles while it is open).
     @ObservationIgnored var onChange: ((Int64) -> Void)?
+    /// Hears every conversation whose files changed, with its files now: the center keeps them in the hub's copy, so a
+    /// relaunch finds the pills (#3015).
+    @ObservationIgnored var onFilesChange: ((Int64, [ComposerAttachment]) -> Void)?
     /// The staged files of messages queued behind a running answer, by key (`freezeStagedFiles`).
     private(set) var frozen: [String: FrozenFiles] = [:]
 
@@ -48,9 +51,18 @@ final class ChatDraftStore {
     func update(_ conversation: Int64, _ change: (inout ChatDraft) -> Void) {
         var draft = draft(conversation)
         change(&draft)
-        guard draft != drafts[conversation] ?? ChatDraft() else { return }
+        let before = drafts[conversation] ?? ChatDraft()
+        guard draft != before else { return }
         drafts[conversation] = draft
+        if draft.attachments != before.attachments { onFilesChange?(conversation, draft.attachments) }
         onChange?(conversation)
+    }
+
+    /// The files a relaunch found kept, ahead of any the draft holds already (none at launch).
+    func load(_ files: [Int64: [ComposerAttachment]]) {
+        for (conversation, kept) in files where !kept.isEmpty {
+            update(conversation) { $0.attachments = kept + $0.attachments }
+        }
     }
 
     /// An applied send's text and its quotes (by their ids) leave the kept draft; what was typed after it stays, and
@@ -74,7 +86,11 @@ final class ChatDraftStore {
             let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
             draft.text = typed.isEmpty ? sent.text : sent.text + "\n\n" + draft.text
             draft.quotes = sent.quotes + draft.quotes.filter { quote in !sent.quotes.contains { $0.id == quote.id } }
-            draft.attachments = sent.attachments
+            // The sent files first, then the pills added since (a pill is the sent one by its id, or by its plaintext
+            // when a relaunch gave it a fresh upload id).
+            draft.attachments = sent.attachments + draft.attachments.filter { pill in
+                !sent.attachments.contains { $0.id == pill.id || $0.file == pill.file }
+            }
             draft.editing = sent.editing
             draft.notice = sent.notice
         }
@@ -133,10 +149,45 @@ final class ChatDraftStore {
         update(conversation) { $0.attachments = [] }
     }
 
+    /// An applied send's files leave the draft; a pill added while it was on its way stays (#3015).
+    func removeSent(_ sent: [ComposerAttachment], conversation: Int64) {
+        let ids = Set(sent.map(\.id))
+        update(conversation) { $0.attachments.removeAll { ids.contains($0.id) } }
+    }
+
+    /// `attachment_missing`: a file of the turn is gone on the tower (swept or discarded elsewhere). The refusal names
+    /// no ids, so every file the turn carried goes and the text stays: a queued message's frozen files (the field
+    /// holds the next message's draft, whose pills stay), else the field's pills that went with the send (one added
+    /// while it was on its way stays), in whichever chat holds them now (a new chat's draft moved to its id).
+    func dropSent(_ sent: [ComposerAttachment], frozenKey: String?) {
+        if let frozenKey {
+            discardFrozenFiles(frozenKey)
+            return
+        }
+        let ids = Set(sent.map(\.id))
+        for conversation in drafts.keys where drafts[conversation]?.attachments.contains(where: { ids.contains($0.id) }) == true {
+            draft(conversation).attachments.filter { ids.contains($0.id) }.forEach { ChatAttachmentPrep.discard($0.file) }
+            removeSent(sent, conversation: conversation)
+        }
+    }
+
+    /// A kept send from a previous run turned out applied: its files leave the draft the relaunch brought back (a pill
+    /// is one of them by its id, or by its plaintext when it came back under a fresh upload id); newer pills stay.
+    func removeDelivered(_ files: [ChatOutgoingSend.File], conversation: Int64) {
+        let ids = Set(files.map(\.id)), paths = Set(files.map(\.path))
+        let delivered = { (pill: ComposerAttachment) in ids.contains(pill.id) || paths.contains(pill.file.path) }
+        draft(conversation).attachments.filter(delivered).forEach { ChatAttachmentPrep.discard($0.file) }
+        update(conversation) { $0.attachments.removeAll(where: delivered) }
+    }
+
     /// A new chat's draft becomes its conversation's.
     func move(from old: Int64, to new: Int64) {
         guard let draft = drafts.removeValue(forKey: old) else { return }
         drafts[new] = draft
+        if !draft.attachments.isEmpty {
+            onFilesChange?(old, [])
+            onFilesChange?(new, draft.attachments)
+        }
         onChange?(old)
         onChange?(new)
     }
@@ -149,6 +200,8 @@ typealias ChatWithdraw = @MainActor (String) async -> OutboxWithdrawal
 struct QueuedChatAction: Equatable, Sendable {
     let kind: ActionKind
     let params: [String: JSONValue]
+    /// The tower's word on the queued row (`received`: the hub has it, `ChatsCenter.stage(clientKey:)`).
+    var echoStatus: ActionStatus?
 }
 
 /// How one attachment reaches the hub: sealed once and sent, the same record again on a retry of a lost send. The
@@ -243,14 +296,18 @@ actor ChatUploadLedger: ChatAttachmentAcking {
 @MainActor
 @Observable
 final class ChatSendCoordinator {
-    /// A send on its way, shown as the owner's pending bubble.
+    /// A send on its way: it holds Send (`ChatsCenter.hold`) and gives the provisional bubble its stage
+    /// (`ChatsCenter.stage(clientKey:)`).
     struct PendingTurn: Equatable {
         let conversationID: Int64
         let mode: ChatTurnMode
         /// The owner's text as sent (empty for a regenerate).
         let text: String
         let attachments: [String]
-        /// Set once the `chat_turn` echo is applied: the bubble stops dimming until the feed has the message.
+        /// The composer's client key of the send (the provisional bubble's, `ChatsCenter.stage(clientKey:)`).
+        var clientKey: String?
+        /// Set once the `chat_turn` echo is applied: the send is in, and its bubble (still dimmed) reads "picked up"
+        /// until the feed has the message.
         var userMessageID: Int64?
         /// The patience ran out but the action could not be taken back (the hub may have it): the bubble says it
         /// waits for the hub, and the echo settles it whenever it comes.
@@ -390,7 +447,9 @@ final class ChatSendCoordinator {
         keep(record)
         var conversation = request.conversationID
         let names = request.attachments.map(\.name)
-        pending[conversation] = PendingTurn(conversationID: conversation, mode: request.mode, text: request.text, attachments: names)
+        pending[conversation] = PendingTurn(
+            conversationID: conversation, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+        )
         if conversation == 0 {
             let created: Int64
             switch await create(request, record: &record) {
@@ -398,7 +457,9 @@ final class ChatSendCoordinator {
             case let .failure(refusal): return refusal.lost ? .lost : .refused(refusal.reason, refusal.message)
             }
             pending[0] = nil
-            pending[created] = PendingTurn(conversationID: created, mode: request.mode, text: request.text, attachments: names)
+            pending[created] = PendingTurn(
+                conversationID: created, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
+            )
             drafts.move(from: 0, to: created)
             self.created[clientKey] = created
             conversation = created
@@ -413,7 +474,10 @@ final class ChatSendCoordinator {
         }
         let echo: Echo
         if request.tune {
-            echo = await run(TuneTurnParams(conversationID: conversation, text: request.text, clientKey: clientKey), record: &record, \.turnActionID)
+            let turn = TuneTurnParams(
+                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded
+            )
+            echo = await run(turn, record: &record, \.turnActionID)
         } else {
             let turn = ChatTurnParams(
                 conversationID: conversation, mode: request.mode, messageID: request.messageID, text: request.text,
@@ -425,7 +489,8 @@ final class ChatSendCoordinator {
         case let .applied(result):
             forget(record)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
-            if !request.attachments.isEmpty, !request.queued { drafts.clearAttachments(conversation: conversation) }
+            // Only its own files go: a pill added while it was on its way stays (#3015).
+            if !request.attachments.isEmpty, !request.queued { drafts.removeSent(request.attachments, conversation: conversation) }
             if case let .integer(id)? = result?["user_message_id"] {
                 pending[conversation]?.userMessageID = id
             } else {
@@ -484,10 +549,24 @@ final class ChatSendCoordinator {
         return echo
     }
 
+    /// One sealed file from `ChatUI`'s composer (`.attach(.sealedUpload)`) as a chat answers it: the main chat's and
+    /// the Watchman chat's client both send it here.
+    func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
+        let payload = ChatAttachmentUploadPayload(
+            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
+        )
+        guard let echo = await self.upload(payload, file: upload.file) else {
+            return .refused(code: "unreachable", message: Self.couldNotSend)
+        }
+        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
+        return .refused(code: "invalid", message: echo.errorMessage ?? Self.couldNotSend)
+    }
+
     /// An applied echo of a chat action. Only the kinds a send waits for are kept for a waiter still on its way.
     func receiveApplied(_ action: ActionRequestPayload) {
         if let index = recovered.firstIndex(where: { $0.turnActionID == action.id }) {
             let record = recovered.remove(at: index)
+            drafts.removeDelivered(record.files, conversation: record.conversationID)
             forget(record)
             pending[record.conversationID] = nil
             onPendingChange?()
@@ -539,7 +618,7 @@ final class ChatSendCoordinator {
                 guard pending[record.conversationID] == nil else { continue }
                 pending[record.conversationID] = PendingTurn(
                     conversationID: record.conversationID, mode: ChatTurnMode(rawValue: record.mode) ?? .send, text: record.text,
-                    attachments: record.files.map(\.name), isRecovered: true
+                    attachments: record.files.map(\.name), clientKey: record.clientKey, isRecovered: true
                 )
                 waitRecovered(turn, conversation: record.conversationID)
                 continue
@@ -547,10 +626,18 @@ final class ChatSendCoordinator {
             recovered.removeAll { $0.clientKey == record.clientKey }
             pending[record.conversationID] = nil
             if let turn = record.turnActionID, failures[turn] == nil {
+                drafts.removeDelivered(record.files, conversation: record.conversationID)
                 forget(record)
                 continue
             }
-            let message = record.turnActionID.flatMap { failures[$0]?.message }.flatMap { $0.isEmpty ? nil : $0 } ?? Self.couldNotSend
+            let failure = record.turnActionID.flatMap { failures[$0] }
+            if failure?.reason == .attachmentMissing {
+                // Its files are gone on the tower: the text comes back without them (they would be refused again).
+                drafts.removeDelivered(record.files, conversation: record.conversationID)
+                restore(record, message: TuneChatClient.filesExpiredLine, keepsFiles: false)
+                continue
+            }
+            let message = failure.map(\.message).flatMap { $0.isEmpty ? nil : $0 } ?? Self.couldNotSend
             restore(record, message: message)
         }
     }
@@ -730,13 +817,13 @@ final class ChatSendCoordinator {
     }
 
     /// A kept send from a previous run, back in its composer.
-    private func restore(_ record: ChatOutgoingSend, message: String) {
+    private func restore(_ record: ChatOutgoingSend, message: String, keepsFiles: Bool = true) {
         forget(record)
         guard record.mode != ChatTurnMode.regenerate.rawValue else {
             drafts.setNotice(message, conversation: record.conversationID)
             return
         }
-        let files = record.files.compactMap { file -> ComposerAttachment? in
+        let files = !keepsFiles ? [] : record.files.compactMap { file -> ComposerAttachment? in
             let url = URL(fileURLWithPath: file.path)
             if let id = file.attachmentID {
                 return ComposerAttachment(id: file.id, name: file.name, mime: file.mime, size: file.size, file: url, state: .uploaded(id))

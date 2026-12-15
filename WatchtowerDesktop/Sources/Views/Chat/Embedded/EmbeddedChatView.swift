@@ -316,6 +316,9 @@ struct EmbeddedChatComposer: View {
     @Bindable var engine: EmbeddedChatEngine
     let placeholder: String
     var dictationTargetID: String?
+    /// Where the field keeps its pasted-text chips across a rebuild (#2833 D8); nil: the dictation target, else
+    /// this engine.
+    var chipsKey: String?
     var density: ChatDensity = .regular
     var onEscape: (() -> Void)?
     var autoFocus = false
@@ -323,6 +326,8 @@ struct EmbeddedChatComposer: View {
     /// (the "Not clear?" chat's first turn that never started): the status
     /// line leaves it out, so it shows once.
     var hidesError = false
+    /// A pasted file that could not be written to a temp file (a surface that takes files).
+    @State private var pasteError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -338,7 +343,9 @@ struct EmbeddedChatComposer: View {
     }
 
     private var composerBar: some View {
-        ChatComposerBar(
+        let tray = engine.chatAttachmentTray
+        let caps = tray == nil ? nil : Self.capabilities(for: engine)
+        return ChatComposerBar(
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
@@ -348,15 +355,57 @@ struct EmbeddedChatComposer: View {
                     placeholder: placeholder,
                     maxHeight: density.composerMaxHeight,
                     dictationTargetID: dictationTargetID,
-                    autoFocus: autoFocus
+                    attachUnavailableReason: caps?.attachUnavailableReason,
+                    pdfUnavailableReason: caps?.pdfUnavailableReason,
+                    // The engine's turn is the owner's words: files alone are no message here (#3001).
+                    filesNeedText: true,
+                    autoFocus: autoFocus,
+                    // A file attaching or being removed holds Send (the engine refuses it meanwhile).
+                    sendBlocked: tray?.isBusy ?? false,
+                    chipsKey: chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
                 // Nothing stops a turn whose rows or end are being written.
                 onStop: engine.isFinishing ? nil : { engine.stop() },
-                onEscape: escape
+                onEscape: escape,
+                attachments: tray?.attachments ?? [],
+                attachmentProgress: tray.map {
+                    AttachmentProgress(importing: $0.importing, removing: $0.removing,
+                                       sendWaits: $0.isWaitingForAttachments)
+                } ?? AttachmentProgress(),
+                attachmentError: tray == nil ? nil : pasteError,
+                onAttachFiles: tray.map { tray in { urls in Self.attach(urls, to: tray) } },
+                onPasteData: tray.map { tray in { data, name in await attachPasted(data, name: name, to: tray) } },
+                onRemoveAttachment: tray.map { tray in { id in Task { await tray.removeAttachment(id) } } }
             )
         )
         .macComposerStyle()
+    }
+
+    /// What the next turn's provider takes, once `ai models` was read (nil before: every file is offered, the
+    /// turn's own refusal names what it cannot take, as the main chat does).
+    private static func capabilities(for engine: EmbeddedChatEngine) -> ProviderCapabilities? {
+        let catalog = AIModelCatalog.shared
+        guard catalog.isLoaded else { return nil }
+        return catalog.capabilities(for: engine.nextTurnProvider)
+    }
+
+    private static func attach(_ urls: [URL], to tray: ChatAttachmentTray) {
+        Task {
+            for url in urls { await tray.attach(.path(url.path)) }
+        }
+    }
+
+    /// A pasted image or long text becomes a file, as in the main chat (`ChatAttachmentTray.attachPasted`).
+    private func attachPasted(_ data: Data, name: String, to tray: ChatAttachmentTray) async -> Bool {
+        do {
+            let taken = try await tray.attachPasted(data, name: name)
+            pasteError = nil
+            return taken
+        } catch {
+            pasteError = ChatAttachmentTray.pasteFailedLine(error)
+            return false
+        }
     }
 
     /// Esc: the surface's own (close the ⌘/ panel), else Stop.
@@ -368,7 +417,8 @@ struct EmbeddedChatComposer: View {
         if engine.isQueued { return .queued }
         if engine.isApplyingChanges { return .finishing }
         if hidesError { return nil }
-        return engine.bannerError.map { .error($0) }
+        // The tray's line (a refused file, files that expired) when no failure of the chat itself shows.
+        return (engine.bannerError ?? engine.chatAttachmentTray?.notice).map { .error($0) }
     }
 }
 

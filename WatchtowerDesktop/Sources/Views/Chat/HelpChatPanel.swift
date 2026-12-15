@@ -19,8 +19,8 @@ struct HelpChatPanel: View {
                 ChatStateLineView(content: line) { chatVM.conversation.performStateAction() }
                     .padding(.horizontal, Spacing.medium)
             }
-            if !chatVM.composer.queued.isEmpty {
-                QueuedMessagesView(messages: chatVM.composer.queued, caption: chatVM.composer.queueCaption,
+            if !chatVM.composer.visibleQueued.isEmpty {
+                QueuedMessagesView(messages: chatVM.composer.visibleQueued, caption: chatVM.composer.queueCaption,
                                    onEdit: { chatVM.composer.editQueued($0) },
                                    onRemove: { chatVM.composer.removeQueued($0) })
             }
@@ -34,7 +34,10 @@ struct HelpChatPanel: View {
                     autoFocus: true,
                     // Sent while the assistant answers, a message queues behind the turn (`ChatComposerModel`).
                     sendBlocked: !chatVM.composer.canSend,
-                    sendWhileStreaming: true
+                    sendWhileStreaming: true,
+                    // The main chat's composer, its draft on screen: New (the landing) is another draft (#2833 I1).
+                    chipsKey: "chat.help.\(chatVM.composerDraftKey)",
+                    overLimit: !chatVM.composer.fits
                 ),
                 onSend: send,
                 onStop: chatVM.conversation.canStop ? { chatVM.stop() } : nil,

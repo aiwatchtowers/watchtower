@@ -220,6 +220,8 @@ type Client struct {
 	// streamHooks drive it (SetStreamJSONHooks).
 	streamJSON  bool
 	streamHooks StreamJSONHooks
+	// userBlocks (SetUserBlocks) are the next Query's file content blocks.
+	userBlocks []json.RawMessage
 	// mcpEnvVars name process environment variables copied into the
 	// watchtower server's env in the mcp-config (SetMCPEnvVars).
 	mcpEnvVars []string
@@ -258,7 +260,11 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // childEnviron is the child's environment: os.Environ() plus the rich PATH,
 // or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
 // rich PATH; a gated chat run (chatGated) also keeps its shell in the start
-// folder (claude.KeepStartFolderEnv).
+// folder (claude.KeepStartFolderEnv), gets only the absolute PATH entries
+// (a relative one would run a file of a cd folder) and none of
+// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
+// so a leading `cd` and the programs after it run as the Bash gate read them,
+// and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
 func (c *Client) childEnviron() []string {
 	base := os.Environ()
 	if c.childEnvSet {
@@ -269,11 +275,11 @@ func (c *Client) childEnviron() []string {
 			}
 		}
 	}
-	env := append(base, "PATH="+claude.RichPATH())
 	if c.chatGated() {
-		env = append(env, claude.KeepStartFolderEnv)
+		return append(claude.WithoutEnv(base, slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})),
+			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
 	}
-	return env
+	return append(base, "PATH="+claude.RichPATH())
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an
@@ -1016,6 +1022,12 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 	textCh := make(chan StreamChunk, 64)
 	errCh := make(chan error, 1)
 	sidCh := make(chan string, 1)
+	blocks := c.userBlocks
+	if blocks != nil {
+		// This run's only (SetUserBlocks). Written only when set: a Client
+		// shared by concurrent queries without files only reads it.
+		c.userBlocks = nil
+	}
 
 	go func() {
 		defer close(textCh)
@@ -1023,6 +1035,11 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		defer close(sidCh)
 
 		args, promptStdin, payloads := c.buildArgs(systemPrompt, userMessage, "stream-json")
+		if len(blocks) > 0 && !c.streamJSON {
+			// Files go as content blocks of one stream-json input line; only
+			// the input format changes (no connectors, no permission prompts).
+			args, promptStdin = append(args, "--input-format", "stream-json"), ""
+		}
 		name, argv, err := c.queryProgram(args)
 		if err != nil {
 			errCh <- err
@@ -1070,7 +1087,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		cmd.Dir = c.workDir()
 		cmd.Env = c.childEnviron()
 		var in *streamInput
-		if c.streamJSON {
+		if c.streamJSON || len(blocks) > 0 {
 			if in, err = newStreamInput(cmd); err != nil {
 				fail(err)
 				return
@@ -1099,7 +1116,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		if in != nil {
 			// The message goes as a stream-json line; the input stays open
 			// for the permission answers until the result event.
-			if err := in.write(streamUserLine(userMessage)); err != nil {
+			if err := in.write(streamUserLine(userMessage, blocks...)); err != nil {
 				cancelRun()
 				_ = cmd.Wait()
 				fail(classifyError(err, stderrBuf.String()))

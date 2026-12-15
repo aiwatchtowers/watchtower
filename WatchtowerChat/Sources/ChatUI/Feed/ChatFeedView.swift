@@ -47,6 +47,8 @@ public struct ChatFeedContext {
     /// The feed's flat actions; the ones no approval part shows are drawn after the last message.
     public var actions: [ChatFeed.Action]
     public var isTurnRunning: Bool
+    /// The running hub turn waits for a free session: no reply shows "Thinking…" meanwhile (v1 draws no slot label).
+    public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
     public var hasEarlier: Bool
@@ -61,6 +63,9 @@ public struct ChatFeedContext {
     public var messageHeader: ((ChatFeed.Message) -> AnyView?)?
     /// What the app draws after the last message (the Mac's cards of an interrupted turn).
     public var footer: AnyView?
+    /// The composer's own send whose message is not in the feed yet, drawn after the messages as a dimmed owner
+    /// bubble with its stage; nil draws none. It is not a message: it never takes the newest message's place.
+    public var provisional: ChatFeedProvisional?
     /// What the app draws before the first message (the tuning chat's figures line); nil draws nothing.
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
@@ -126,6 +131,18 @@ public struct ChatFeedContext {
     }
 }
 
+/// A provisional owner bubble as the feed draws it (`ChatFeedContext.provisional`).
+public struct ChatFeedProvisional: Equatable {
+    public let turn: ChatProvisionalTurn
+    /// The send's stage: "Sending…", "Tower picked it up", or the shell's waiting line.
+    public let caption: String
+
+    public init(turn: ChatProvisionalTurn, caption: String) {
+        self.turn = turn
+        self.caption = caption
+    }
+}
+
 /// What the feed follows (`ChatFeedContext.follow`): the conversation (a switch lands at the bottom) and the message a
 /// running turn streams into (its start pins the feed to the bottom again).
 public struct ChatFeedFollow {
@@ -178,17 +195,30 @@ public struct ChatFeedView: View {
         .accessibilityIdentifier("chat.feed")
     }
 
+    private static let bottomID = "chat-feed-plain-bottom"
+
     private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                ChatFeedColumn(context: context) {
-                    ChatFeedRows(rows: rows, messages: messages, context: context)
+                VStack(spacing: 0) {
+                    ChatFeedColumn(context: context) {
+                        ChatFeedRows(rows: rows, messages: messages, context: context)
+                    }
+                    // Below the column's padding, so the plain feed keeps its old bottom gap (the following feed's
+                    // marker, `ChatFeedColumn.bottomID`, carries its own): scrolling to it lands at the true bottom.
+                    Color.clear.frame(height: 0).id(Self.bottomID)
                 }
             }
-            .defaultScrollAnchor(.bottom)
+            // A focused message (a search hit) is the reader's place: a growth does not pull the feed away from it.
+            .bottomAnchoredScroll(followsGrowth: context.focusMessageID == nil)
             .onChange(of: rows.last?.id) { _, last in
-                guard let last, focusRow(in: rows) == nil else { return }
-                proxy.scrollTo(last, anchor: .bottom)
+                guard last != nil, focusRow(in: rows) == nil else { return }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom.
+            .onChange(of: context.provisional?.turn.clientKey) { _, key in
+                guard key != nil, focusRow(in: rows) == nil else { return }
+                proxy.scrollTo(ChatProvisionalBubble.rowID, anchor: .bottom)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }
@@ -208,18 +238,26 @@ public struct ChatFeedView: View {
 /// The feed's column: the rows' spacing and margins, at most `columnMaxWidth` wide and centred.
 struct ChatFeedColumn<Content: View>: View {
     let context: ChatFeedContext
+    /// A marker closing the rows, with the column's bottom margin inside it: scrolling to it lands at the content's
+    /// true bottom.
+    var bottomID: String?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
-            content()
-        }
-        .padding(context.margins ?? EdgeInsets(
+        let margins = context.margins ?? EdgeInsets(
             top: context.compact ? Spacing.regular : Spacing.medium,
             leading: context.compact ? Spacing.cozy : Spacing.large,
             bottom: context.compact ? Spacing.regular : Spacing.medium,
             trailing: context.compact ? Spacing.cozy : Spacing.large
-        ))
+        )
+        LazyVStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
+            content()
+            if let bottomID {
+                Color.clear.frame(height: Spacing.tight + margins.bottom).id(bottomID)
+            }
+        }
+        .padding(EdgeInsets(top: margins.top, leading: margins.leading, bottom: bottomID == nil ? margins.bottom : 0,
+                            trailing: margins.trailing))
         .frame(maxWidth: context.columnMaxWidth ?? .infinity)
         .frame(maxWidth: .infinity)
     }
@@ -258,18 +296,29 @@ public struct ChatFeedRows: View {
         if let header = context.header {
             header.chatFeedItemFrame()
         }
+        // One view per row: a ForEach element that yields a varying number of views makes the lazy stack build and
+        // measure rows off screen on every scroll step (about 30% of the feed's scroll cost).
         ForEach(rows) { row in
-            if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
-                heading.chatFeedItemFrame()
+            VStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
+                if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
+                    heading
+                }
+                rowView(row)
+                if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
+                   let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
+                    ApproveAllRow(turnID: turn, approveAll: approveAll)
+                }
+                if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
+                    accessory
+                }
             }
-            rowView(row).id(row.id).chatFeedItemFrame()
-            if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
-               let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
-                ApproveAllRow(turnID: turn, approveAll: approveAll).chatFeedItemFrame()
-            }
-            if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
-                accessory.chatFeedItemFrame()
-            }
+            .id(row.id)
+            .chatFeedItemFrame()
+        }
+        if let provisional = context.provisional {
+            ChatProvisionalBubble(provisional: provisional,
+                                  context: partContext(Self.provisionalMessage(provisional.turn)))
+                .id(ChatProvisionalBubble.rowID).chatFeedItemFrame()
         }
         if let footer = context.footer {
             footer.chatFeedItemFrame()
@@ -308,6 +357,21 @@ public struct ChatFeedRows: View {
         }
     }
 
+    /// The one reply of `messages` that may show "Thinking…": the newest message, an assistant reply that follows the
+    /// last owner message, while a turn runs and is not waiting for a slot. A reply before the owner's latest message
+    /// (a stopped one) never; none when the live reply is drawn outside `messages` (`liveOutsideID` names a message
+    /// not in them). Messages carry no turn id, so position decides. Pure.
+    static func thinkingMessageID(
+        messages: [ChatFeed.Message],
+        isTurnRunning: Bool,
+        isWaitingForSlot: Bool,
+        liveOutsideID: Int64?
+    ) -> Int64? {
+        guard isTurnRunning, !isWaitingForSlot, let newest = messages.last, newest.role == "assistant" else { return nil }
+        if let liveOutsideID, liveOutsideID != newest.id { return nil }
+        return newest.id
+    }
+
     func partContext(_ message: ChatFeed.Message, settled: [ChatFeedLayout.SettledAction] = []) -> ChatPartContext {
         var partContext = ChatPartContext(
             message: message,
@@ -320,6 +384,10 @@ public struct ChatFeedRows: View {
             agentTextHighlighting: context.agentTextHighlighting
         )
         partContext.settledActions = settled
+        let thinkingID = Self.thinkingMessageID(messages: messages, isTurnRunning: context.isTurnRunning,
+                                                isWaitingForSlot: context.isWaitingForSlot,
+                                                liveOutsideID: context.lastMessageID)
+        partContext.isTurnRunning = message.id == thinkingID
         return partContext
     }
 
@@ -334,4 +402,10 @@ public struct ChatFeedRows: View {
     }
 
     private static let placeholder = ChatFeed.Message(id: 0, role: "assistant", text: "", createdAt: .distantPast)
+
+    /// The provisional send as a message, for its text part's context only (never put in `messages`; the context
+    /// reads no date).
+    private static func provisionalMessage(_ turn: ChatProvisionalTurn) -> ChatFeed.Message {
+        ChatFeed.Message(id: 0, role: "user", text: turn.text, createdAt: .distantPast)
+    }
 }

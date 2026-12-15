@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessioncleanup"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/tools"
 	"watchtower/internal/tuning"
@@ -187,13 +188,6 @@ func slackSenderFactory(cfg *config.Config, database *db.DB) tools.SlackSenderFa
 // about what exists. It also installs the approval hook on database
 // (installApprovalHook): every approval write goes through a registry.
 func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
-	return buildDeliveringRegistry(cfg, database, nil)
-}
-
-// buildDeliveringRegistry is buildToolRegistry for a process that types an
-// approved watchman_agent_line into its session through lines: the daemon's
-// inbox.act only. nil: the line cannot be approved or run from here.
-func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchmangoal.LineDelivery) *tools.Registry {
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
 	regTools := []*tools.Tool{
@@ -264,14 +258,18 @@ func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchma
 	regTools = append(regTools, tools.WorkbenchTools(tools.WorkbenchDeps{
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
-		OwnerTurns: sessionOwnerTurns(database),
+		OwnerTurns: sessionOwnerTurns(database), CacheFolders: cacheFolderRules(sessioncleanup.SystemGit{}),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
-	// The Watchman chat's three proposals (ask #2332): that chat's only tools.
-	regTools = append(regTools, watchmangoal.ChatTools(lines)...)
-	// The project's Watchman chat's writes (spec 2026-12-09 §6.2): the
-	// orchestrator surface only, run without a card inside an owner's turn.
-	regTools = append(regTools, orchestrator.WriteTools(orchestratorToolDeps(cfg, database))...)
+	// The project's Watchman chat's writes (spec 2026-12-09 §6.2), run without
+	// a card inside an owner's turn. Its session tools are the goal chat's too,
+	// scoped to the goal's session tree (spec 2026-12-13 §3); GoalTools and
+	// the three watchman_* tools (ask #2332, without a card since ask #2543)
+	// are the goal chat's own.
+	orchDeps := orchestratorToolDeps(cfg, database)
+	regTools = append(regTools, watchmangoal.ChatTools(orchDeps.GoalChatDeps())...)
+	regTools = append(regTools, orchestrator.WriteTools(orchDeps)...)
+	regTools = append(regTools, orchestrator.GoalTools(orchDeps)...)
 	// Every migrated read tool. Chat mode dispatches these through the registry's
 	// read branch; the runtime-B loop calls them in-process. Dev-mode MCP mounts
 	// the same list via tools.NewReadRegistry.
@@ -297,4 +295,29 @@ func buildDeliveringRegistry(cfg *config.Config, database *db.DB, lines *watchma
 		}
 	}
 	return reg
+}
+
+// cacheFolderRules is the worktree cleanup engine's cache folder rules for
+// set_cache_folder, its git checks run through git (internal/tools cannot
+// import internal/sessioncleanup: it imports tools through sessionstart).
+func cacheFolderRules(git sessioncleanup.GitRunner) tools.CacheFolderRules {
+	refusal := func(r *sessioncleanup.CacheFolderRefusal) *tools.CacheFolderRefusal {
+		if r == nil {
+			return nil
+		}
+		return &tools.CacheFolderRefusal{Code: r.Code, Message: r.Message}
+	}
+	return tools.CacheFolderRules{
+		Clean: func(raw string) (string, *tools.CacheFolderRefusal) {
+			p, r := sessioncleanup.CleanCacheFolderPath(raw)
+			return p, refusal(r)
+		},
+		CheckAdd: func(ctx context.Context, folders []string, raw string) *tools.CacheFolderRefusal {
+			return refusal(sessioncleanup.CheckCacheFolderAdd(ctx, git, folders, raw))
+		},
+		IsKind:                sessioncleanup.IsCacheKind,
+		SamePath:              sessioncleanup.SameCacheFolderPath,
+		DetectedRemoveRefusal: sessioncleanup.DetectedRemoveRefusal,
+		OwnerRowRemoveRefusal: sessioncleanup.OwnerRowRemoveRefusal,
+	}
 }

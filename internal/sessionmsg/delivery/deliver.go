@@ -83,6 +83,8 @@ type Deliverer struct {
 	// oldHostLogged is session → the pid of the host without the row guard
 	// whose refusal of its wake was logged (oldHost).
 	oldHostLogged map[int64]int
+
+	beforeClaim func() // test seam: runs right before a row's claim
 }
 
 func (d *Deliverer) init() {
@@ -238,7 +240,17 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		d.noteHold(m.ID, hold)
 		return
 	}
+	if d.beforeClaim != nil {
+		d.beforeClaim()
+	}
+	// The claim re-checks a goal chat's line against its goal in the same
+	// transaction: taken back, closed, moved to another goal or deleted
+	// since it was queued fails it, nothing typed.
 	claimed, err := d.DB.ClaimSessionMessage(ctx, m.ID)
+	if errors.Is(err, db.ErrSessionLeftGoal) {
+		d.fail(ctx, m, sessionmsg.ReasonLeftGoal, false)
+		return
+	}
 	if err != nil || !claimed {
 		if err != nil {
 			d.logf("%v", err)
@@ -250,10 +262,26 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		Check: func(ctx context.Context) handlers.CheckAnswer {
 			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, d.now())
 			fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, err == nil)
+			// The paste's pause: a goal line whose session left the goal
+			// meanwhile stays typed, never submitted.
+			if in, err := d.inGoal(ctx, m); err != nil || !in {
+				if err != nil { // fail-closed: typed, not submitted
+					d.logf("message %d: re-checking its goal at the paste: %v", m.ID, err)
+				}
+				fresh = false
+			}
 			return handlers.CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog}
 		},
 	})
 	d.settle(context.WithoutCancel(ctx), m, res, err)
+}
+
+// inGoal: m is no goal chat's line, or its receiver is still the goal's.
+func (d *Deliverer) inGoal(ctx context.Context, m db.SessionMessage) (bool, error) {
+	if !m.GoalTargetID.Valid {
+		return true, nil
+	}
+	return d.DB.SessionInGoalScope(ctx, m.GoalTargetID.Int64, m.ToSessionID.Int64, m.GoalArmed)
 }
 
 // settle maps Deliver's outcome onto the claimed row (spec §6.6 "At most
@@ -343,7 +371,7 @@ func (d *Deliverer) failLine(ctx context.Context, m db.SessionMessage, reason st
 	}
 	to := m.ToSessionID.Int64
 	switch {
-	case m.Kind != sessionmsg.KindMessage || reason == sessionmsg.ReasonNotAPeer:
+	case m.Kind != sessionmsg.KindMessage || reason == sessionmsg.ReasonNotAPeer || reason == sessionmsg.ReasonLeftGoal:
 		d.logf("%s message %d to session %d dropped: %s", m.Kind, m.ID, to, reason)
 	case line != "":
 		d.tellSender(ctx, m, line)

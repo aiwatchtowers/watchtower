@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + OrchestratorConsoleShotFixtures.shots + [
+        PlansShotFixtures.shots + OrchestratorConsoleShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -635,7 +635,7 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Project setup as a page screen (#2731, Agent Settings before it, #1150).
-            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2200)) {
+            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2700)) {
                 AgentSettingsShotFixtures.screen()
             },
             // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
@@ -826,6 +826,7 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
     }
 }
 
@@ -865,6 +866,7 @@ enum DesignShotFixtures {
         CleanupShotFixtures.cleanUp()
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
+        WorktreeCleanupShotFixtures.cleanUp()
         ConsoleShotFixtures.cleanUp()
         OrchestratorConsoleShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()

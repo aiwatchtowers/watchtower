@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// TestMigration00232_BackfillsDelivererNotices replays goose to 00231, seeds a
+// TestMigration00236_BackfillsDelivererNotices replays goose to 00235, seeds a
 // child's start failure (child -> parent) and a deliverer notice (receiver ->
-// sender) among the queued rows, applies 00232 and checks that only the
+// sender) among the queued rows, applies 00236 and checks that only the
 // notices are flagged, told apart from a start failure by its text.
-func TestMigration00232_BackfillsDelivererNotices(t *testing.T) {
+func TestMigration00236_BackfillsDelivererNotices(t *testing.T) {
 	t.Parallel()
 	raw, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -17,8 +17,8 @@ func TestMigration00232_BackfillsDelivererNotices(t *testing.T) {
 	}
 	defer raw.Close()
 	raw.SetMaxOpenConns(1)
-	if err := gooseUpTo(raw, "migrations", 231); err != nil {
-		t.Fatalf("migrate to v231: %v", err)
+	if err := gooseUpTo(raw, "migrations", 235); err != nil {
+		t.Fatalf("migrate to v235: %v", err)
 	}
 	for _, q := range []string{
 		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
@@ -40,8 +40,8 @@ func TestMigration00232_BackfillsDelivererNotices(t *testing.T) {
 			t.Fatalf("seed: %v\n%s", err, q)
 		}
 	}
-	if err := gooseUpTo(raw, "migrations", 232); err != nil {
-		t.Fatalf("apply 00232: %v", err)
+	if err := gooseUpTo(raw, "migrations", 236); err != nil {
+		t.Fatalf("apply 00236: %v", err)
 	}
 	want := map[int64]int{1: 0, 2: 1, 3: 0, 4: 0, 5: 1, 6: 0}
 	for id, w := range want {

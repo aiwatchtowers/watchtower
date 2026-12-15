@@ -43,6 +43,8 @@ extension AppState {
     /// followed in the database from here on (spec 2026-12-09-watchman-mode §4).
     func wireWatchmanSheets(dbPool: DatabasePool) {
         watchmanCenter?.observeArming(pool: dbPool)
+        // The Watchman goal chat takes files through chat.sock (#3001).
+        embeddedChats.chatClient = { [weak self] in self?.chatClient }
         watchmanCenter?.openJournal = { [weak self] session in
             Task { await self?.openWatchmanConsole(session: session) }
         }

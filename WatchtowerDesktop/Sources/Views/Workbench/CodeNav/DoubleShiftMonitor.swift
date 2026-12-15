@@ -69,10 +69,12 @@ struct OpenQuicklyHostView: NSViewRepresentable {
         view.center = center
         view.project = project
         view.root = root
+        view.isEnabled = context.environment.isEnabled
         return view
     }
 
     func updateNSView(_ view: OpenQuicklyHostNSView, context: Context) {
+        view.isEnabled = context.environment.isEnabled
         guard view.project?.id != project.id || view.root != root else { return }
         if let old = view.project { center.pageDisappeared(workbenchID: old.id) }
         view.project = project
@@ -89,8 +91,12 @@ final class OpenQuicklyHostNSView: NSView {
     weak var center: OpenQuicklyCenter?
     var project: Workbench?
     var root: CodeRoot?
+    /// The SwiftUI enabled state the page sits in: off (the welcome tour
+    /// covers it), double Shift opens nothing.
+    var isEnabled = true
     private lazy var doubleShift = DoubleShiftMonitor { [weak self] in
-        self?.center?.present(scope: .all)
+        guard let self, isEnabled else { return }
+        center?.present(scope: .all)
     }
 
     override func viewDidMoveToWindow() {

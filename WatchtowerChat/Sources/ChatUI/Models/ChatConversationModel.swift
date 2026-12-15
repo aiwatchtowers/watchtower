@@ -64,7 +64,7 @@ public final class ChatConversationModel {
     /// A send waiting for a lost answer: it is shown as "Reconnecting…".
     public private(set) var isReconnecting = false
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
-    @ObservationIgnored private let clock: any ChatUIClock
+    @ObservationIgnored let clock: any ChatUIClock
     @ObservationIgnored private var running = false
     /// What the composer's queue hears (`ChatComposerModel` sets it): every feed change, the owner's Stop, and the
     /// chat's reachability.
@@ -339,7 +339,8 @@ public final class ChatConversationModel {
         while true {
             do {
                 let echo = try await client.send(.turn(request))
-                if case .applied(.turn(let started)) = echo { ownTurnID = started.turnID }
+                // An echo with no turn id (the Tune chat's) names no turn: Stop stays the feed's.
+                if case .applied(.turn(let started)) = echo, !started.turnID.isEmpty { ownTurnID = started.turnID }
                 return echo
             } catch is ChatConnectionError {
                 if resendNow {

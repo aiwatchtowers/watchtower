@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +35,10 @@ type EmbeddedTurn struct {
 	// (TuningChatSurface.setTitleIfEmpty's rule; the Mac panel titled after
 	// every turn).
 	TitleIfEmpty bool
+	// Attachments are the files the turn sends (a Watchman goal chat only,
+	// #3001): the owner's new files, linked to OwnerID in the start
+	// transaction, or on a Retry the newest owner message's files.
+	Attachments []chat.Attachment
 
 	text      strings.Builder
 	steps     []string // tool ids in start order: a step's seq is its place
@@ -47,7 +54,21 @@ type EmbeddedTurn struct {
 // main chat, ErrConsoleNeedsCompose when it is a project console chat (its
 // turns start through BeginOrchestratorTurn only).
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil)
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, nil)
+}
+
+// BeginEmbeddedWithFiles is BeginEmbedded for a Watchman goal chat turn that
+// sends the owner's pending files (`ai query --attachment`, #3001): in the
+// start transaction each id must be a pending file of conv
+// (ErrAttachmentMissing otherwise, nothing written) and is linked to the
+// owner row. Files need a new owner message (ErrInvalid on a Retry) and a
+// chat that takes them (ErrNotAttachable). et.Attachments carries them.
+func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	attachmentIDs []int64) (*EmbeddedTurn, error) {
+	if len(attachmentIDs) > 0 && ownerText == nil {
+		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
+	}
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, attachmentIDs)
 }
 
 // BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
@@ -57,10 +78,24 @@ func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string
 // its own access: retryReply is the reply it retries (`--expect-reply`,
 // checked to be the newest under the turn lock; 0 = not given), see
 // copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount.
+// and its tools do not mount. A Watchman goal chat's turn is keyed the same
+// way (its tools' write gate reads the key); BeginEmbedded still starts one
+// with no key, whose session tools then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply})
+	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, retryReply, nil)
+}
+
+// BeginOrchestratorTurnWithFiles is BeginOrchestratorTurn for a keyed
+// Watchman goal chat turn that sends the owner's pending files, under
+// BeginEmbeddedWithFiles' rules (#3001): a Retry sends no new files
+// (ErrInvalid), and only a goal chat takes them (ErrNotAttachable).
+func (s *Store) BeginOrchestratorTurnWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
+	access db.OrchestratorTurnAccess, retryReply int64, attachmentIDs []int64) (*EmbeddedTurn, error) {
+	if len(attachmentIDs) > 0 && ownerText == nil {
+		return nil, fmt.Errorf("%w: a Retry sends no new files", ErrInvalid)
+	}
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, attachmentIDs)
 }
 
 // consoleTurn is a console chat turn's key material: the access of a new
@@ -84,11 +119,16 @@ func (s *Store) orchestratorTurnTime() time.Time {
 // would be replayed as the owner's words.
 var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
 
-// ErrNotConsole refuses BeginOrchestratorTurn on any other chat.
+// ErrNotAttachable refuses files for a turn of a chat that takes none: only
+// a Watchman goal chat's turns send files (#3001).
+var ErrNotAttachable = errors.New("this chat takes no files")
+
+// ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
+// project console or a Watchman goal chat.
 var ErrNotConsole = errors.New("not a project console chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	ct *consoleTurn) (*EmbeddedTurn, error) {
+	ct *consoleTurn, attachmentIDs []int64) (*EmbeddedTurn, error) {
 	now := seconds(s.now())
 	et := &EmbeddedTurn{s: s, conv: conv, turnID: turnID}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -101,16 +141,28 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := requireEmbeddedTx(tx, conv); err != nil {
 		return nil, err
 	}
-	console, err := isConsoleTx(tx, conv)
+	contextType, err := contextTypeTx(tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	console, goal := contextType == db.OrchestratorContextType, contextType == db.WatchmanGoalContextType
+	if len(attachmentIDs) > 0 && !goal {
+		return nil, ErrNotAttachable
+	}
+	files, err := pendingAttachmentsTx(tx, conv, attachmentIDs)
 	if err != nil {
 		return nil, err
 	}
 	switch {
 	case console && ct == nil:
 		return nil, ErrConsoleNeedsCompose
-	case !console && ct != nil:
+	case ct != nil && !console && !goal:
 		return nil, ErrNotConsole
 	}
+	// A keyed turn records its key with its access: the console's, and a
+	// Watchman goal chat's (spec 2026-12-13-watchman-chat-session-control
+	// §4), whose session tools read it the same way.
+	keyed := ct != nil
 	if ownerText != nil {
 		res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, ?, ?)`,
 			conv, *ownerText, now, turnID)
@@ -120,13 +172,32 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		if et.OwnerID, err = res.LastInsertId(); err != nil {
 			return nil, err
 		}
-		if console {
+		if err := linkAttachmentsTx(tx, attachmentIDs, et.OwnerID); err != nil {
+			return nil, err
+		}
+		et.Attachments = files
+		if keyed {
 			if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
 				return nil, err
 			}
 		}
-	} else if console {
-		if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
+	} else {
+		if goal {
+			// A Retry resends the newest owner message's files.
+			if et.Attachments, err = newestOwnerAttachmentsTx(tx, conv); err != nil {
+				return nil, err
+			}
+		}
+		if keyed {
+			if err := copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime()); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var swept []string
+	if goal {
+		// After the link: the files this turn binds are no longer pending.
+		if swept, err = sweepStalePendingTx(tx, conv, now-stalePendingAge.Seconds()); err != nil {
 			return nil, err
 		}
 	}
@@ -141,16 +212,139 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("starting embedded chat turn: %w", err)
 	}
+	removeUnreferenced(swept)
+	if goal {
+		removeOrphanConversationDirs(ctx, s.db, filesRoot(ctx, s.db))
+	}
 	return et, nil
 }
 
-// isConsoleTx reports whether conv is a project console chat.
-func isConsoleTx(tx *sql.Tx, conv int64) (bool, error) {
+// removeOrphanConversationDirs removes every <root>/conversations/<id>
+// folder whose chat is gone: a file saved while its chat was being deleted
+// (the Mac's tray, a hub upload) lands after chatDelete removed the
+// folder, and a Watchman chat cleared with its target (watchmangoal.ClearTx,
+// in a package that cannot reach the files root) leaves its folder behind.
+// Run after a Watchman turn's sweep committed; that is the only sweep.
+// Only a folder named by a plain id no greater than the highest id ever
+// given (sqlite_sequence; AUTOINCREMENT never reuses one) and with no row
+// goes; any other name, a link (never followed) or a file stays. Best
+// effort: a failure is logged, the turn goes on.
+func removeOrphanConversationDirs(ctx context.Context, d *db.DB, root string) {
+	if root == "" {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "conversations"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("chatstore: listing chat file folders (%T)", err)
+		}
+		return
+	}
+	var top int64
+	if err := d.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'chat_conversations'), 0)`).
+		Scan(&top); err != nil {
+		log.Printf("chatstore: reading the chat id sequence (%T)", err)
+		return
+	}
+	for _, e := range entries {
+		id, err := strconv.ParseInt(e.Name(), 10, 64)
+		if !e.IsDir() || err != nil || id <= 0 || id > top || strconv.FormatInt(id, 10) != e.Name() {
+			continue
+		}
+		var live bool
+		if err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_conversations WHERE id = ?)`, id).Scan(&live); err != nil {
+			log.Printf("chatstore: reading chat %d for its folder (%T)", id, err)
+			return
+		}
+		if live {
+			continue
+		}
+		if err := RemoveConversationFiles(root, id); err != nil {
+			log.Printf("chatstore: a gone chat's file folder stayed on disk (%T)", err)
+		}
+	}
+}
+
+// stalePendingAge is how long a file attached and never sent stays
+// pending in a Watchman chat: a Mac tray is memory only, so an app quit
+// (or an abandoned phone draft) leaves its rows behind.
+const stalePendingAge = 7 * 24 * time.Hour
+
+// sweepStalePendingTx deletes conv's pending files attached before cutoff
+// and answers the paths no row points at any more: the caller removes them
+// after its commit (a crash in between leaves the file until the chat is
+// deleted, RemoveConversationFiles).
+func sweepStalePendingTx(tx *sql.Tx, conv int64, cutoff float64) ([]string, error) {
+	const stale = `conversation_id = ? AND message_id IS NULL AND created_at < ?`
+	rows, err := tx.Query(`SELECT path FROM chat_attachments WHERE `+stale, conv, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+		}
+		paths = append(paths, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_attachments WHERE `+stale, conv, cutoff); err != nil {
+		return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+	}
+	var orphans []string
+	for _, p := range paths {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE path = ?`, p).Scan(&n); err != nil {
+			return nil, fmt.Errorf("sweeping stale chat attachments: %w", err)
+		}
+		if n == 0 && !slices.Contains(orphans, p) {
+			orphans = append(orphans, p)
+		}
+	}
+	return orphans, nil
+}
+
+// removeUnreferenced removes swept files; a failure leaves the file to the
+// chat's delete and is only logged, by class (never the path).
+func removeUnreferenced(paths []string) {
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("chatstore: a swept chat attachment stayed on disk (%T)", err)
+		}
+	}
+}
+
+// contextTypeTx is conv's context_type ("" for a main chat).
+func contextTypeTx(tx *sql.Tx, conv int64) (string, error) {
 	var contextType sql.NullString
 	if err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, conv).Scan(&contextType); err != nil {
-		return false, fmt.Errorf("reading chat conversation %d: %w", conv, err)
+		return "", fmt.Errorf("reading chat conversation %d: %w", conv, err)
 	}
-	return contextType.String == db.OrchestratorContextType, nil
+	return contextType.String, nil
+}
+
+// newestOwnerAttachmentsTx is the files of conv's newest owner message
+// (none when it has no owner message).
+func newestOwnerAttachmentsTx(tx *sql.Tx, conv int64) ([]chat.Attachment, error) {
+	var owner int64
+	err := tx.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`, conv).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the newest owner message: %w", err)
+	}
+	return messageAttachmentsTx(tx, owner)
 }
 
 // copyRetriedTurnTx records a console Retry's turn key. A Retry that names

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +27,15 @@ import (
 
 // StartRequest is a session start the chat asks for: a target of the
 // workbench, or none with Brief as the session's prompt; Agent "" is the
-// default agent, FolderID 0 the home folder. (cmd maps it onto the session
-// port's own request: this package cannot import the hub's handlers.)
+// default agent, FolderID 0 the home folder, ParentSessionID 0 no parent
+// (else the new session is that session's sub-session). (cmd maps it onto
+// the session port's own request: this package cannot import the hub's
+// handlers.)
 type StartRequest struct {
 	WorkbenchID, TargetID int64
 	Brief, Agent          string
 	FolderID              int64
+	ParentSessionID       int64
 }
 
 // StartResult is the started row and its state; a failed start may still
@@ -54,6 +58,20 @@ type ToolDeps struct {
 	// watchmanact.ErrRunChanged, nothing stopped.
 	Stop   func(ctx context.Context, sessionID int64, launch uint64) error
 	Answer func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error)
+	// CheckFolder is the start's own folder check (sessionstart.CheckFolder:
+	// on disk, Watchtower installed; sub = with a parent session).
+	// restart_session runs it before its stop, so a start that would be
+	// refused stops nothing. nil = no pre-check; the start still checks.
+	CheckFolder func(ctx context.Context, wb, folderID int64, sub bool) error
+	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
+	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
+	// a stopped session this close has marked. The tool takes the mark and
+	// decides (steps 2 and 4), so they run the same over any cleanup.
+	Close func(ctx context.Context, workbenchID, sessionID int64) (CloseOutcome, error)
+	// NotifyClosed tells the Desktop a closed row is gone (hub.sock's
+	// session_closed, step 5): best effort, bounded at 1 s; its error is
+	// logged, never the action's.
+	NotifyClosed func(ctx context.Context, workbenchID, sessionID int64) error
 	// HandOver arms a started session (Task 6).
 	HandOver watchmangoal.Deps
 	// WakeLearner, WakeMessages and WakeAutomations nudge the daemon's
@@ -79,6 +97,21 @@ func (d ToolDeps) liveFunc() sessionmsg.LiveFunc {
 		}
 		run, ok, err := d.Run(ctx, id)
 		return ok && !run.Exited, err
+	}
+}
+
+// GoalChatDeps are the goal chat's own tools' deps (watchmangoal.ChatTools):
+// a line queued as message_session queues one, but as the owner's own words
+// (sessionmsg.SendOwnerLine, no header), and the conversation's apply lock.
+func (d ToolDeps) GoalChatDeps() watchmangoal.ChatDeps {
+	return watchmangoal.ChatDeps{
+		SendLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string) (int64, error) {
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, sessionmsg.SendOwnerLine)
+		},
+		CheckText: checkHardLimit,
+		ApplyLock: func(ctx context.Context, database *db.DB, row *db.AgentAction) (func(), error) {
+			return lockApply(ctx, database, row.ConversationID)
+		},
 	}
 }
 
@@ -159,6 +192,41 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 	return unlock, nil
 }
 
+// GoalTools are the Watchman goal chat's own write tools (spec
+// 2026-12-13-watchman-chat-session-control §3.1): the watchman surface only,
+// their phone grants in GoalToolGrants. The session tools it shares with the
+// console are WriteTools (goalWriteTool).
+func GoalTools(deps ToolDeps) []*tools.Tool {
+	return []*tools.Tool{closeSessionTool(deps)}
+}
+
+// goalScope is a session tool's scope on a Watchman goal chat (spec
+// 2026-12-13-watchman-chat-session-control §3.3): the session must be in the
+// goal's session tree. A binding with no goal (the console's) passes.
+func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	if b.GoalTargetID == 0 {
+		return nil
+	}
+	in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, sessionID)
+	if err != nil {
+		return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal
+	}
+	if !in {
+		return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not in this goal's sessions", sessionID)}
+	}
+	return nil
+}
+
+// goalSessionIn is goalScope in its own read-only transaction.
+func goalSessionIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("reading the goal's sessions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return goalScope(tx, b, sessionID)
+}
+
 // writeTool builds one orchestrator write: decode reads the args strictly
 // (unknown fields refused) and checks them alone; scope checks them against
 // the chat's workbench, when proposed and again before the run (a refusal
@@ -166,6 +234,36 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 func writeTool[T any](name, description string, deps ToolDeps, check func(*T) error,
 	scope func(context.Context, *db.DB, T, int64) error,
 	run func(context.Context, *db.DB, ToolDeps, T, tools.Call) (any, error)) *tools.Tool {
+	return goalWriteTool(name, description, deps, check, scope, nil, run)
+}
+
+// goalWriteTool is writeTool for a tool the Watchman goal chat shares with
+// the console (spec 2026-12-13-watchman-chat-session-control §3.1): on both
+// surfaces, and on a goal chat (GoalTargetID != 0) goal checks the args
+// against the goal's tree after the workbench scope, at the proposal and
+// again under the apply lock. A nil goal is the console's alone.
+func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T) error,
+	scope func(context.Context, *db.DB, T, int64) error,
+	goal func(context.Context, *db.DB, T, tools.Binding) error,
+	run func(context.Context, *db.DB, ToolDeps, T, tools.Call) (any, error)) *tools.Tool {
+	surfaces := []string{tools.SurfaceOrchestrator}
+	if goal != nil {
+		surfaces = append(surfaces, tools.SurfaceWatchman)
+	}
+	// bound is the whole scope: the workbench, then a goal chat's tree. A
+	// tool the goal chat does not share refuses its binding outright.
+	bound := func(ctx context.Context, d *db.DB, in T, b tools.Binding) error {
+		if err := scope(ctx, d, in, b.WorkbenchID); err != nil {
+			return err
+		}
+		if b.GoalTargetID == 0 {
+			return nil
+		}
+		if goal == nil {
+			return &tools.ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", name, b.Surface)}
+		}
+		return goal(ctx, d, in, b)
+	}
 	schema, err := jsonschema.For[T](nil)
 	if err != nil {
 		panic(name + " schema: " + err.Error())
@@ -183,7 +281,7 @@ func writeTool[T any](name, description string, deps ToolDeps, check func(*T) er
 	}
 	return &tools.Tool{
 		Name: name, Description: description, InputSchema: schema,
-		Access: tools.AccessWrite, NoRetry: true, Surfaces: []string{tools.SurfaceOrchestrator},
+		Access: tools.AccessWrite, NoRetry: true, Surfaces: surfaces,
 		ApplyLock: func(ctx context.Context, d *db.DB, row *db.AgentAction) (func(), error) {
 			return lockApply(ctx, d, row.ConversationID)
 		},
@@ -206,7 +304,7 @@ func writeTool[T any](name, description string, deps ToolDeps, check func(*T) er
 			if b.WorkbenchID == 0 {
 				return &tools.ValidationError{Msg: "this chat has no project"}
 			}
-			if err := scope(ctx, d, in, b.WorkbenchID); err != nil {
+			if err := bound(ctx, d, in, b); err != nil {
 				var verr *tools.ValidationError
 				if errors.As(err, &verr) {
 					return err
@@ -228,8 +326,21 @@ func writeTool[T any](name, description string, deps ToolDeps, check func(*T) er
 			}
 			// Apply holds the apply lock (ApplyLock) around this run. The
 			// scope again under it: what was true at the proposal may have
-			// moved while it waited.
-			if err := scope(ctx, d, in, call.Binding.WorkbenchID); err != nil {
+			// moved while it waited (a session left the goal's tree).
+			//
+			// The window left: the lock is this conversation's alone, so
+			// between this check and the run's own write the owner can still
+			// move the session's target (move_target from the console, the
+			// Desktop's board) or delete the session. Nothing orders those
+			// writers against this one: the last write wins, and the run acts
+			// on the session it was checked for. A deleted session then
+			// fails the run's own reads (its row is gone); stop_session
+			// refuses one that is no longer running ("is not running") and
+			// leaves a launch that changed meanwhile running
+			// (watchmanact.ErrRunChanged). answer_ask closes the window: it
+			// checks the tree again inside the answer's transaction
+			// (runAnswer).
+			if err := bound(ctx, d, in, call.Binding); err != nil {
 				return nil, err
 			}
 			return run(ctx, d, deps, in, call)

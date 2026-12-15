@@ -397,6 +397,10 @@ extension DesignKitChatStyle {
             .padding(.horizontal, Spacing.medium)
         )
     }
+
+    func chipPopoverSurface(_ content: AnyView) -> AnyView {
+        AnyView(content.popoverSurface())
+    }
 }
 
 // MARK: - The routing pill (#1822 T17): the Mac's look from before the pill moved into ChatUI, on every look.

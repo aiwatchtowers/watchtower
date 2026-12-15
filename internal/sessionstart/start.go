@@ -277,6 +277,19 @@ func (w workbenchRow) onDisk() error {
 	return nil
 }
 
+// CheckFolder is the start's folder check (loadWorkbench, then
+// checkFolder) for workbench wb's folder folderID (0 = home), run by a
+// caller that must refuse before an effect a start would not undo (the
+// Watchman chat's restart_session checks it before its stop). sub is a
+// start with a parent session.
+func CheckFolder(ctx context.Context, q *db.DB, wb, folderID int64, sub bool) error {
+	w, err := loadWorkbench(ctx, q, wb, folderID)
+	if err != nil {
+		return err
+	}
+	return w.checkFolder(sub)
+}
+
 // checkFolder refuses a start in a folder that is not on disk
 // (folder_missing) or has no Watchtower install for the workbench
 // (not_installed). An ordinary start in the home folder starts as it always

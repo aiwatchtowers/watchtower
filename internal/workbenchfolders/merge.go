@@ -113,7 +113,7 @@ var mergeTables = []mergeTable{
 	{table: "permission_requests", column: "workbench_id", op: opMove},
 	{table: "session_messages", column: "workbench_id", op: opMove},
 	{table: "agent_log_sessions", column: "project_id", op: opMove},
-	// The agent bus (00232): posts and wakes re-key; a claim whose key the
+	// The agent bus (00236): posts and wakes re-key; a claim whose key the
 	// surviving bench already holds is dropped (its holder wins); the wake
 	// switch keeps the stricter. channel_cursors is session-keyed and moves
 	// with the sessions.
@@ -137,6 +137,11 @@ var mergeTables = []mergeTable{
 	// the surviving bench first (stricterWatchmanSettings), so its row stays;
 	// a lone review left to Watchman is gone by now.
 	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
+	// Worktree cleanup cache folders (00235): B's rows move; on a path both
+	// store (without case) the owner's row wins, else the surviving bench's
+	// (ownerCacheFoldersThenDedupe). The stricter cleanup mode was written
+	// onto the survivor first (stricterWorktreeCleanup).
+	{table: "workbench_cache_folders", column: "workbench_id", op: opCustom, apply: ownerCacheFoldersThenDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
 	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
@@ -243,6 +248,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 		}
 		if err := stricterWatchmanSettings(ctx, tx, from, into); err != nil {
 			return fmt.Errorf("merging the Watchman settings of workbench %d: %w", from, err)
+		}
+		if err := stricterWorktreeCleanup(ctx, tx, from, into); err != nil {
+			return fmt.Errorf("merging the worktree cleanup mode of workbench %d: %w", from, err)
 		}
 		// Before anything moves: each session still names its own bench.
 		if err := rewindChannelCursors(ctx, tx, m); err != nil {
@@ -377,6 +385,36 @@ func stricterBusSettings(ctx context.Context, tx *sql.Tx, m *merger) error {
 		return err //nolint:wrapcheck // Merge names the table
 	}
 	return mergeTable{table: "workbench_bus_settings", column: "workbench_id", op: opDedupe}.run(ctx, tx, m)
+}
+
+// stricterWorktreeCleanup writes from's worktree cleanup mode onto into when
+// it removes less (leave > caches_only > remove_merged, NULL read as
+// remove_merged): a merge never lets the cleanup remove more than either
+// bench allowed. A merge is not a save, so updated_at stays.
+func stricterWorktreeCleanup(ctx context.Context, tx *sql.Tx, from, into int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE projects
+		SET worktree_cleanup = (SELECT f.worktree_cleanup FROM projects f WHERE f.id = ?1)
+		WHERE id = ?2
+			AND (SELECT CASE f.worktree_cleanup WHEN 'leave' THEN 2 WHEN 'caches_only' THEN 1 ELSE 0 END
+				FROM projects f WHERE f.id = ?1)
+			> CASE worktree_cleanup WHEN 'leave' THEN 2 WHEN 'caches_only' THEN 1 ELSE 0 END`, from, into)
+	return err //nolint:wrapcheck // Merge names the step
+}
+
+// ownerCacheFoldersThenDedupe merges the cache folder rows. On a path both
+// benches store, an owner's row beats an agent's, so an agent's remove can
+// never take a path the owner added (or switched off); with the same writer
+// the surviving bench's row stays. The survivor's clashing agent rows go
+// first, then the plain dedupe keeps what is left of the survivor's.
+func ownerCacheFoldersThenDedupe(ctx context.Context, tx *sql.Tx, m *merger) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workbench_cache_folders
+		WHERE workbench_id = ?1 AND added_by = 'agent'
+			AND EXISTS (SELECT 1 FROM workbench_cache_folders f
+				WHERE f.workbench_id = ?2 AND f.path = workbench_cache_folders.path AND f.added_by = 'owner')`,
+		m.into, m.from); err != nil {
+		return err //nolint:wrapcheck // Merge names the table
+	}
+	return mergeTable{table: "workbench_cache_folders", column: "workbench_id", op: opDedupe}.run(ctx, tx, m)
 }
 
 // run applies t to the merged bench's rows.
