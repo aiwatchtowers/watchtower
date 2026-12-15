@@ -1,15 +1,19 @@
 package dbencrypt
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/dbkey/dbkeytest"
+	"watchtower/internal/sqlcipher"
 )
 
 // checkReadsOnly runs CheckDir and fails when it changed the directory: a
@@ -214,4 +218,66 @@ func TestCheck_JSONKeys(t *testing.T) {
 	if !slices.Equal(keys, want) {
 		t.Errorf("keys %v, want %v", keys, want)
 	}
+}
+
+// walWriter opens watchtower.db with no checkpoint, so a write stays in the
+// -wal, and writes the encryption failure counter there.
+func walWriter(t *testing.T, w *ws, failures int) *sql.DB {
+	t.Helper()
+	d := sql.OpenDB(&sqlcipher.Connector{
+		Path:                "file:" + w.path(Files[0]),
+		Params:              "mode=rw&_busy_timeout=2000",
+		NoCheckpointOnClose: true,
+	})
+	d.SetMaxOpenConns(1)
+	if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('encrypt_failures', ?), ('encrypt_failures_version', ?)`,
+		strconv.Itoa(failures), testVersion); err != nil {
+		t.Fatal(err)
+	}
+	if size(t, w.path(Files[0]+"-wal")) == 0 {
+		t.Fatal("the write did not stay in the -wal")
+	}
+	return d
+}
+
+// TestCheckDir_WritesNothingBesideAWAL: a -wal with frames (a live writer,
+// or a crashed one whose -shm is gone) cannot be read without touching the
+// -shm, so the check reads no counter then (not gave_up) and writes nothing.
+func TestCheckDir_WritesNothingBesideAWAL(t *testing.T) {
+	t.Run("live -wal", func(t *testing.T) {
+		w := plainWorkspace(t)
+		d := walWriter(t, w, db.EncryptMaxFailures)
+		defer d.Close()
+		c := checkReadsOnly(t, w, w.opts())
+		if !c.Due || c.Skipped != "" {
+			t.Errorf("CheckDir = %+v; want due, the counter unread", c)
+		}
+	})
+	t.Run("-wal without -shm", func(t *testing.T) {
+		w := plainWorkspace(t)
+		d := walWriter(t, w, db.EncryptMaxFailures)
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(w.path(Files[0] + "-shm")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if size(t, w.path(Files[0]+"-wal")) == 0 {
+			t.Fatal("no frames left in the -wal")
+		}
+		c := checkReadsOnly(t, w, w.opts())
+		if !c.Due || c.Skipped != "" {
+			t.Errorf("CheckDir = %+v; want due, the counter unread", c)
+		}
+	})
+	t.Run("-journal", func(t *testing.T) {
+		w := plainWorkspace(t)
+		if err := os.WriteFile(w.path(Files[0]+"-journal"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := checkReadsOnly(t, w, w.opts())
+		if !c.Due || c.Skipped != "" {
+			t.Errorf("CheckDir = %+v", c)
+		}
+	})
 }

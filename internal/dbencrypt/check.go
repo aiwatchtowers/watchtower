@@ -36,9 +36,9 @@ type Check struct {
 
 // CheckDir reports whether Run has work in dir, by reads only: file headers
 // and sizes, the volume's free space, the Keychain's capability, and the
-// failure counter read through a private read-only connection keyed with
-// Store.LoadPending (which promotes nothing). It takes no lock and creates
-// no file.
+// failure counter (readFailures: an immutable read-only connection keyed
+// with Store.LoadPending, which promotes nothing; unread, as 0, beside a
+// -wal with frames or a -journal). It takes no lock and creates no file.
 func CheckDir(dir string, opts Options) (Check, error) {
 	c := Check{Files: []string{}}
 	states, err := Inspect(dir)

@@ -19,15 +19,34 @@ import (
 const counterBusy = 5 * time.Second
 
 // readFailures reads the encryption failure counter in dir's watchtower.db
-// under version, writing nothing: it opens the file read-only on a private
-// connection (immutable when it has no -wal, so not even a -wal/-shm is
-// created) keyed, for an encrypted file, with Store.LoadPending's key, which
-// promotes nothing. No watchtower.db reads 0.
+// under version, writing nothing. It reads only when the main file alone
+// holds the database: no -wal with frames and no -journal. Then it opens the
+// file read-only and immutable on a private connection, so SQLite takes no
+// lock and creates or touches no -wal/-shm, keyed for an encrypted file with
+// Store.LoadPending's key, which promotes nothing. A -wal with frames cannot
+// be read without writing the -shm (a reader takes a read mark there, or
+// creates it), and beside a -journal an immutable read could see a torn
+// write: in those states the counter is unreadable, which is logged and read
+// as 0, not gave_up. It is checked again by the next launch, after the run's
+// checkpoint has emptied the -wal. No watchtower.db reads 0.
 func readFailures(dir string, store *dbkey.Store, version string) (failures int, gaveUp bool, err error) {
 	path := filepath.Join(dir, Files[0])
 	state, err := dbfile.Classify(path)
 	if err != nil || state == dbfile.Absent {
 		return 0, false, err
+	}
+	walBytes, err := fileSize(path + "-wal")
+	if err != nil {
+		return 0, false, err
+	}
+	journal, err := exists(path + "-journal")
+	if err != nil {
+		return 0, false, err
+	}
+	if walBytes > 0 || journal {
+		slog.Info("dbencrypt: the failure counter is unreadable without writing; read as 0",
+			"wal_bytes", walBytes, "journal", journal)
+		return 0, false, nil
 	}
 	var key []byte
 	if state == dbfile.Encrypted {
@@ -39,13 +58,7 @@ func readFailures(dir string, store *dbkey.Store, version string) (failures int,
 		}
 		defer clear(key)
 	}
-	params := "mode=ro&_query_only=1"
-	if wal, err := exists(path + "-wal"); err != nil {
-		return 0, false, err
-	} else if !wal {
-		params += "&immutable=1"
-	}
-	d := openPrivate(path, params, key)
+	d := openPrivate(path, "mode=ro&_query_only=1&immutable=1", key)
 	defer func() { _ = d.Close() }()
 	if failures, err = db.EncryptFailures(d, version); err != nil {
 		return 0, false, fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
