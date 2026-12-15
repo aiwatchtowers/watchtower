@@ -109,6 +109,17 @@ EOF
 expect 2 "a regex with groups is refused" '(TestA|TestB)' 0 <<'EOF'
 EOF
 
+# awk ERE reads escapes differently from Go's RE2, so the wrapper refuses them.
+expect 2 "a regex with a backslash is refused" 'TestA\d|TestB' 0 <<'EOF'
+EOF
+
+expect 1 "a package with no test files" 'TestA' 0 <<'EOF'
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+ok  	watchtower/internal/a	0.1s
+?   	watchtower/internal/b	[no test files]
+EOF
+
 # The Linux job's steps. The brief's names, verbatim, plus the restore tests.
 job="$(awk '/^  go-linux-arm64:$/ { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$CI")"
 [ -n "$job" ] || note_fail "no go-linux-arm64 job in ci.yml"

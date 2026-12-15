@@ -523,16 +523,22 @@ jobs:
           scripts/ci-go-test-run.sh '^TestSwapFiles_Exchanges$' ./internal/fsutil
 
       # The off-darwin database-key tests (spec §5.6) and the Stage 3
-      # engine (swap, crash-state reader, run, restore, copies): the one job
-      # always on Linux, where internal/dbkey has no Keychain. The last line
-      # pins Capability() there: a store with no Keychain is no_keychain.
+      # engine on the one job always on Linux, where internal/dbkey has no
+      # Keychain. One step per line, so one failure does not hide the next.
       # scripts/ci-go-test-run.sh fails when a package, or an alternative of
       # the regex, runs no test, so a renamed test cannot drop out silently.
       - name: Test (database key off darwin)
-        run: |
-          scripts/ci-go-test-run.sh 'OffDarwin|TestClassify|TestAttrs_|TestECIESFixture_ItemNames|TestReadSidecar|TestForNew_NoKeychain|TestExisting_MacSidecarWithoutKeychain' ./internal/dbfile ./internal/db ./internal/dbkey
-          scripts/ci-go-test-run.sh 'TestSwapFiles|TestInspect|TestDue|TestReadRestore|TestRun_|TestCheckDir|TestFindCopies|TestDeleteCopies|TestRestore|TestClassifyRestoreKey|TestLockSHMDeadMan|TestCheck_' ./internal/fsutil ./internal/dbencrypt
-          scripts/ci-go-test-run.sh 'TestRun_KeyOrigin/unsupported' ./internal/dbencrypt
+        run: scripts/ci-go-test-run.sh 'OffDarwin|TestClassify|TestAttrs_|TestECIESFixture_ItemNames|TestReadSidecar|TestForNew_NoKeychain|TestExisting_MacSidecarWithoutKeychain' ./internal/dbfile ./internal/db ./internal/dbkey
+
+      # Stage 3: the swap, the crash-state reader, Run, restore, the copies.
+      - name: Test (database encryption off darwin)
+        if: ${{ !cancelled() }}
+        run: scripts/ci-go-test-run.sh 'TestSwapFiles|TestInspect|TestDue|TestReadRestore|TestRun_|TestCheckDir|TestFindCopies|TestDeleteCopies|TestRestore|TestClassifyRestoreKey|TestLockSHMDeadMan|TestCheck_' ./internal/fsutil ./internal/dbencrypt
+
+      # Pins Capability() off darwin: a store with no Keychain is no_keychain.
+      - name: Test (no_keychain off darwin)
+        if: ${{ !cancelled() }}
+        run: scripts/ci-go-test-run.sh 'TestRun_KeyOrigin/unsupported' ./internal/dbencrypt
 
       # The headless hub smoke test, live mode on linux/arm64.
       - name: Hub smoke test

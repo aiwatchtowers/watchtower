@@ -6,13 +6,15 @@
 # package has no matching test, or when one alternative of `A|B|C` matches
 # nothing (a renamed test), or when the parent of `Top/sub` runs but the
 # subtest is gone, so a CI step could keep passing while testing nothing.
-# Here every package must run a test, and every alternative must have a
+# Here every package must have test files and run a test, and every alternative must have a
 # test (or, for `Top/sub`, a subtest) that PASSED: a skipped one counts as
 # not run, since a skip on one OS is what such a step is there to catch.
 #
 # The regex follows go test's levels: split on `/` (at most two levels),
-# each level an alternation split on `|`. Groups are refused: the split
-# would read them wrongly. Tested by scripts/tests/test-ci-go-test-run.sh.
+# each level an alternation split on `|`. Groups are refused (the split
+# would read them wrongly), and so are backslash escapes: the check matches
+# with awk ERE, which reads them differently from Go's RE2.
+# Tested by scripts/tests/test-ci-go-test-run.sh.
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
@@ -23,6 +25,7 @@ re="$1"
 shift
 case "$re" in
     *'('* | *')'*) echo "ci-go-test-run: no groups in the regex, got: $re" >&2; exit 2 ;;
+    *\\*) echo "ci-go-test-run: no backslash escapes in the regex (awk ERE is not RE2), got: $re" >&2; exit 2 ;;
     */*/*) echo "ci-go-test-run: at most two levels (Top/sub), got: $re" >&2; exit 2 ;;
 esac
 
@@ -36,6 +39,11 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 fail=0
+if grep -qF '[no test files]' "$log"; then
+    echo "::error::ci-go-test-run: a listed package has no test files for -run '$re':"
+    grep -F '[no test files]' "$log" || true
+    fail=1
+fi
 if grep -q 'no tests to run' "$log"; then
     echo "::error::ci-go-test-run: a package ran no test for -run '$re':"
     grep 'no tests to run' "$log" | grep -v '^testing: warning' || true
