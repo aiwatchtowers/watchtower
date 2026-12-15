@@ -112,16 +112,18 @@ extension WorkbenchesViewModel {
             }
             // Gone, or unmarked again: the hub decided it. Known meanwhile: another pass queued it.
             guard state.exists, let mark = state.mark, !knowsDeletingRow(row.id) else { continue }
-            requeuedMarks[row.id] = mark
-            // Read after the awaits: a terminal that ended meanwhile is cleaned up now.
             if checkingHost, terminalCenter?.liveIDs.contains(row.id) != true,
                await terminalCenter?.hasLiveHostRuns(of: row.id) == true {
                 // Not queued beside a live run: the next launch or reconnect decides it.
-                requeuedMarks[row.id] = nil
                 NSLog("WorkbenchesViewModel: session %lld is marked deleted but still runs in the session host; "
                       + "its cleanup waits", row.id)
                 continue
             }
+            // From here to the queueing nothing suspends: an overlapping pass
+            // that queued the row during the host check owns it (and its mark).
+            guard !knowsDeletingRow(row.id) else { continue }
+            requeuedMarks[row.id] = mark
+            // Read after the awaits: a terminal that ended meanwhile is cleaned up now.
             if terminalCenter?.liveIDs.contains(row.id) == true {
                 // Its terminal ends later: then it is cleaned up
                 // (`deletedRowExited`).

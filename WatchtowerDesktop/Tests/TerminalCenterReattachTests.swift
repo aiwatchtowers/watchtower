@@ -1473,11 +1473,13 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertNil(vm.autoCleanupQueue[workbenchID], "not queued beside a live run")
         XCTAssertTrue(signals.isEmpty)
         XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.requeuedMarks[row.id], "the mark is remembered only with the queueing (round 4)")
 
         control.listed = []
         await vm.requeueDeletingRows(checkingHost: true)
 
         XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the host runs nothing")
+        XCTAssertEqual(vm.requeuedMarks[row.id], "2026-12-15T00:00:00Z")
     }
 
     private func markDeleted(_ id: Int64) async throws {
