@@ -983,9 +983,14 @@ final class TerminalCenterReattachTests: XCTestCase {
                 """, arguments: [turns, row.id])
         }
         let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
-        let hooks = WorkbenchesViewModel.freshStartHooks(pool, replaced: replaced, replacedTurns: turns, fresh: "fresh-id")
-        try await pool.write { db in
+        let launchedAt = try await pool.write { db in
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            return try XCTUnwrap(TerminalSessionQueries.touchForStartFresh(db, id: row.id))
+        }
+        let hooks = WorkbenchesViewModel.freshStartHooks(
+            pool, replaced: replaced, replacedTurns: turns, fresh: "fresh-id", launchedAt: launchedAt
+        )
+        try await pool.write { db in
             // The winning wake's resume hook stores the replaced id again.
             try db.execute(sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl' WHERE id = ?
@@ -1005,6 +1010,53 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(stored.transcriptPath, "/tmp/acme/old.jsonl")
         let restoredTurns = try await pool.read { db in try TerminalSessionQueries.agentTurns(db, id: row.id) }
         XCTAssertEqual(restoredTurns, turns, "the undo keeps the run mark")
+    }
+
+    /// Start fresh on `row` as its write does it (#2965): Start fresh's id
+    /// and touch, and the hooks built from the replaced row.
+    private func startFreshHooks(_ row: TerminalSession, fresh: String) async throws -> TerminalCenter.FreshStartHooks {
+        let replaced = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
+        let launchedAt = try await pool.write { db in
+            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: fresh)
+            return try XCTUnwrap(TerminalSessionQueries.touchForStartFresh(db, id: row.id))
+        }
+        return WorkbenchesViewModel.freshStartHooks(
+            pool, replaced: replaced, replacedTurns: nil, fresh: fresh, launchedAt: launchedAt
+        )
+    }
+
+    /// A pane closed with Start fresh's undo pending and reopened before the
+    /// undo ran: the late undo leaves the row on the id the reopen launched.
+    func testALateStartFreshUndoAfterAReopenLeavesTheRow() async throws {
+        let row = try await endedRow()
+        let fresh = UUID().uuidString.lowercased()
+        let hooks = try await startFreshHooks(row, fresh: fresh)
+
+        await vm.open(row)
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 2, "the reopen launched")
+        await hooks.undo()
+
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, fresh, "the reopen's launch decides the id")
+    }
+
+    /// With no reopen the undo restores the replaced conversation once; a
+    /// second call finds nothing to undo.
+    func testAStartFreshUndoWithNoReopenRestoresOnce() async throws {
+        let row = try await endedRow()
+        let old = try XCTUnwrap(row.claudeSessionID)
+        let hooks = try await startFreshHooks(row, fresh: UUID().uuidString.lowercased())
+
+        await hooks.undo()
+        var stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, old)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
+        }
+        await hooks.undo()
+        stored = try await pool.read { db in try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID }
+        XCTAssertEqual(stored, "hook-id", "undone once")
     }
 
     /// A relaunch focuses only the latest switch, asked after the host's

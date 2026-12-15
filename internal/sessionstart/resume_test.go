@@ -37,6 +37,24 @@ func TestResume_StoppedClaudeSessionReopensWithItsConversation(t *testing.T) {
 	assert.Equal(t, realPath(t, w.folder), w.stubFile("cwd", row))
 }
 
+// The conversation id a writer stored after the row was picked (the
+// Desktop's Start fresh undo, a hook) is the one reopen launches: the
+// touch reads it in the same statement (#2965).
+func TestResume_LaunchesTheIDStoredSinceTheRowWasRead(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	const later = "00000000-0000-4000-8000-0000000000e2"
+	reopenLocked = func(id int64) {
+		_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`, later, id)
+		assert.NoError(t, err)
+	}
+	t.Cleanup(func() { reopenLocked = nil })
+
+	require.NoError(t, w.resumePort(time.Nanosecond).Resume(context.Background(), row))
+	w.launched(row)
+	assert.Equal(t, "--resume\n"+later, w.stubFile("argv", row))
+}
+
 // A run that is live is answered as is: no second launch.
 func TestResume_LiveRunAnsweredAsIs(t *testing.T) {
 	w := newWorld(t)

@@ -868,15 +868,16 @@ extension WorkbenchesViewModel {
         let row: TerminalSession?
         let replaced: TerminalSession?
         let replacedTurns: String?
+        let launchedAt: String?
         do {
-            (row, replaced, replacedTurns) = try await dbPool.write { db in
+            (row, replaced, replacedTurns, launchedAt) = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 // A marked row never starts fresh (the guard above); one the
                 // phone marked since the list read it is refused here, in the
                 // write that would reset it (codex P2-5), as reopen does.
-                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil, nil) }
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil, nil, nil) }
                 // The run mark Start fresh clears, for its undo (#2965).
                 let turns = try TerminalSessionQueries.agentTurns(db, id: session.id)
                 if let uuid {
@@ -884,8 +885,9 @@ extension WorkbenchesViewModel {
                 } else {
                     try TerminalSessionQueries.resetAgentSession(db, id: session.id)
                 }
-                try TerminalSessionQueries.touch(db, id: session.id)
-                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns)
+                // Its undo checks this value: any launch since moves it (#2965).
+                let touched = try TerminalSessionQueries.touchForStartFresh(db, id: session.id)
+                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns, touched)
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
@@ -899,9 +901,9 @@ extension WorkbenchesViewModel {
         // Another run won the row (a wake, #2965): the launch stops it,
         // takes the row back and goes once more; refused again, the
         // replaced conversation returns.
-        if let replaced {
+        if let replaced, let launchedAt {
             terminalCenter?.freshStartHooks[row.id] = Self.freshStartHooks(
-                dbPool, replaced: replaced, replacedTurns: replacedTurns, fresh: uuid
+                dbPool, replaced: replaced, replacedTurns: replacedTurns, fresh: uuid, launchedAt: launchedAt
             )
         }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
@@ -912,9 +914,10 @@ extension WorkbenchesViewModel {
     /// Start fresh wrote `fresh`, nil for Codex; `replacedTurns` is its
     /// `agent_turns` then): `reclaim` writes `fresh` back over the replaced
     /// id a winning run's hook stored, `undo` puts the replaced conversation
-    /// back over `fresh`, its run mark included.
+    /// back over `fresh`, its run mark included, only while the row was not
+    /// launched since Start fresh touched it to `launchedAt`.
     static func freshStartHooks(
-        _ dbPool: DatabasePool, replaced: TerminalSession, replacedTurns: String?, fresh: String?
+        _ dbPool: DatabasePool, replaced: TerminalSession, replacedTurns: String?, fresh: String?, launchedAt: String
     ) -> TerminalCenter.FreshStartHooks {
         .init(
             reclaim: {
@@ -934,7 +937,7 @@ extension WorkbenchesViewModel {
                 do {
                     try await dbPool.write { db in
                         try TerminalSessionQueries.restoreConversation(
-                            db, id: replaced.id, replaced: fresh,
+                            db, id: replaced.id, replaced: fresh, launchedAt: launchedAt,
                             sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath,
                             agentTurns: replacedTurns
                         )

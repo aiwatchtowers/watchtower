@@ -78,6 +78,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// `undo` writes only over Start fresh's id, so any other id a hook
     /// stored wins; the retry's own Claude hook stores that same id, which
     /// is why `undo` waits for the host's answer rather than run at once.
+    /// A launch of the row after Start fresh — a reopen in the Desktop or
+    /// in Go, or Start fresh again — touches `last_active_at` before it
+    /// reads the id; `undo` writes only while it still holds the value
+    /// Start fresh wrote (`TerminalSessionQueries.touchForStartFresh`), so
+    /// a late `undo` never lands under a reopened run.
     /// The Claude hook's guard is only "not already this id", so a late
     /// SessionStart of a retry run that started after all moves the row
     /// back onto Start fresh's id after an `undo`: the row then names the
@@ -766,18 +771,29 @@ final class HostedTerminalSession: TerminalSessionProcess {
             guard isRecovering(key) else { return }
             guard let info = sessions.first(where: { $0.row == key.row && $0.run == key.run }) else {
                 // A pending Start fresh undo runs here: its retry never
-                // reached the host (`finishRun`). The absence is final, not
-                // a launch still in flight: the host reads a connection's
-                // frames one at a time and closes it only once its read loop
-                // ends (internal/sessionhost/server.go `handle`, :301-:320),
-                // and `launch` puts the run in the list before Launched is
-                // queued (:441, :451), so a close seen here came after the
-                // Launch was handled. The host's other closes come after
-                // the run is listed (a full queue, a failed write: `send`,
-                // `writeLoop`, :807, :846) or at its shutdown (:285-:288),
-                // which closes the listener first: this list then reaches a
-                // new host, and the old host's runs end with it (their PTYs
-                // close).
+                // reached the host (`finishRun`). What the host's order
+                // guarantees: a close the host made comes after its read
+                // loop handled the Launch or failed before it — it reads a
+                // connection's frames one at a time and closes it only once
+                // that loop ends (internal/sessionhost/server.go `handle`,
+                // :301-:320), and `launch` lists the run before Launched is
+                // queued (:441, :451); its other closes come after the run
+                // is listed (a full queue, a failed write: `send`,
+                // `writeLoop`) or at its shutdown, which closes the listener
+                // first, so this list reaches a new host and the old host's
+                // runs end with it (their PTYs close). A close the client
+                // made (`UnixSocketTransport.finish` on a decode or send
+                // error) guarantees nothing: a Launch still buffered on the
+                // host would start after this list, on the undone row. It
+                // does not happen here: the decoder fails only on a payload
+                // over `maxPayload`, which the host never writes (its
+                // `WriteFrame` refuses one, frame.go `MaxPayload`, the same
+                // 1 MiB); a send error on a Unix socket is the host's end
+                // gone (EPIPE, ECONNRESET: a host-side close, above) or the
+                // kernel out of buffers (ENOBUFS), the one case left, where
+                // a late child runs detached and the row names the replaced
+                // conversation (Claude's SessionStart hook takes the row
+                // back to the run's id; Codex's ignores it).
                 terminal.feed(text: "\r\n[Watchtower] \(lostReason)\r\n")
                 finishRun(code: nil, forget: false)
                 return

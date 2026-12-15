@@ -1166,7 +1166,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         for _ in 0..<1000 { await Task.yield() }
         XCTAssertEqual(undosAtStop, 0, "no undo while the retry's run goes")
         XCTAssertEqual(calls.undos, 1, "the undo lands once the run stopped")
-        await waitUntil { !control.sent(.forget).isEmpty }
+        await waitBounded { !control.sent(.forget).isEmpty }
         XCTAssertEqual(transports.count, 3, "no attach")
     }
 
@@ -1201,7 +1201,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         for _ in 0..<1000 { await Task.yield() }
         XCTAssertEqual(exits, [3])
         XCTAssertEqual(calls.undos, 0)
-        await waitUntil { !control.sent(.forget).isEmpty }
+        await waitBounded { !control.sent(.forget).isEmpty }
         XCTAssertEqual(transports.count, 3, "no attach")
     }
 

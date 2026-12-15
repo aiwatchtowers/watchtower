@@ -380,6 +380,20 @@ package enum TerminalSessionQueries {
         try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = \(now) WHERE id = ?", arguments: [id])
     }
 
+    /// Start fresh's touch (#2965): `last_active_at` one second back, and
+    /// that value, which Start fresh's undo checks (`restoreConversation`).
+    /// Every later launch touches the row to the current second (`touch`,
+    /// Go's reopen), never to this value, so the undo sees any launch since
+    /// Start fresh, one in the same second included (a clock stepped back
+    /// a second or more aside). Nil when the row is gone.
+    package static func touchForStartFresh(_ db: Database, id: Int64) throws -> String? {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 second') WHERE id = ?",
+            arguments: [id]
+        )
+        return try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [id])
+    }
+
     package static func rename(_ db: Database, id: Int64, title: String) throws {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TerminalSessionQueryError.emptyTitle }
@@ -460,14 +474,19 @@ package enum TerminalSessionQueries {
     /// conversation id, transcript path and `agent_turns` (the run mark the
     /// agent bus reads as "this conversation ran", so a message to the row
     /// still wakes it) come back, only while the row still holds the id
-    /// Start fresh wrote (`replaced`; nil for Codex). A run's hook that
-    /// stored an id meanwhile wins: the row is left as it is. Returns
+    /// Start fresh wrote (`replaced`; nil for Codex) and has not been
+    /// launched since (`last_active_at` still `launchedAt`, Start fresh's
+    /// `touchForStartFresh`). A run's hook that stored an id meanwhile wins,
+    /// and so does any launch since (the Desktop's open, another Start
+    /// fresh, Go's reopen: each touches the row in the statement or
+    /// transaction that reads its id): the row is left as it is. Returns
     /// whether the row was restored.
     @discardableResult
     package static func restoreConversation(
         _ db: Database,
         id: Int64,
         replaced: String?,
+        launchedAt: String,
         sessionID: String?,
         transcriptPath: String?,
         agentTurns: String?
@@ -475,9 +494,9 @@ package enum TerminalSessionQueries {
         try db.execute(
             sql: """
                 UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?, agent_turns = ?
-                WHERE id = ? AND claude_session_id IS ?
+                WHERE id = ? AND claude_session_id IS ? AND last_active_at = ?
                 """,
-            arguments: [sessionID, transcriptPath, agentTurns, id, replaced]
+            arguments: [sessionID, transcriptPath, agentTurns, id, replaced, launchedAt]
         )
         return db.changesCount > 0
     }

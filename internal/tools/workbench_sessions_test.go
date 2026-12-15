@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchfiles"
@@ -657,22 +658,46 @@ func TestListSessions_WakeableReadErrorIsFalse(t *testing.T) {
 	assert.False(t, rows[0].Wakeable)
 }
 
-// A starting row (its launch not yet in the host's runs) is never wakeable,
-// even when it ran before: its message waits for the launch, no wake.
-func TestListSessions_StartingRowIsNotWakeable(t *testing.T) {
-	fx := newWorkbenchFixture(t)
-	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
-	ranAt(t, fx.d, id, t.TempDir())
-	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
-	require.True(t, wakeableByID(listDir(t, reg, fx.a, `{"include_stopped":true}`))[id], "stopped and ran")
-
+// startingRowWakeable makes id a row that reads "starting" (no agent state,
+// created a second ago, no live run) and returns list_sessions' wakeable
+// and agentbus.Wakeable's answer for it, both with no sender and no runs.
+func startingRowWakeable(t *testing.T, fx workbenchFixture, id int64) (listed, delivery bool) {
+	t.Helper()
 	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, created_at = ? WHERE id = ?`,
 		recentTS(t, time.Second), id)
 	require.NoError(t, err)
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
 	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
 	require.Len(t, rows, 1)
-	assert.Equal(t, "starting", rows[0].State)
-	assert.False(t, rows[0].Wakeable)
+	require.Equal(t, "starting", rows[0].State)
+	dec, err := agentbus.Wakeable(context.Background(), fx.d, id, 0, map[int64]bool{}, time.Now())
+	require.NoError(t, err)
+	return rows[0].Wakeable, dec.OK
+}
+
+// A pending first launch (no run mark, no transcript path yet) is not
+// wakeable in the directory, and delivery would not wake it either.
+func TestListSessions_PendingFirstLaunchIsNotWakeableAsInDelivery(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET folder_path = ?, agent_turns = NULL, agent_transcript_path = NULL WHERE id = ?`,
+		t.TempDir(), id)
+	require.NoError(t, err)
+	listed, delivery := startingRowWakeable(t, fx, id)
+	assert.False(t, delivery, "agentbus.Wakeable: never ran")
+	assert.False(t, listed)
+}
+
+// A row that still reads "starting" but already reported a run (a Claude
+// run that ended within minutes of its SessionStart) and has no live run is
+// wakeable in the directory exactly as delivery would wake it.
+func TestListSessions_StartingRowThatRanIsWakeableAsInDelivery(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, id, t.TempDir())
+	listed, delivery := startingRowWakeable(t, fx, id)
+	assert.True(t, delivery, "agentbus.Wakeable: ran, no live run")
+	assert.True(t, listed)
 }
 
 // A chat whose process inherited a terminal's WATCHTOWER_TERMINAL_SESSION_ID

@@ -1491,8 +1491,18 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}
 	}
-	if _, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-		WHERE id = ?`, r.id); err != nil {
+	// The touch reads the conversation id in the same statement: an id
+	// written since latestTargetSession read the row (the Desktop's Start
+	// fresh undo, a hook) is the one launched, and a writer that checks
+	// last_active_at (restoreConversation, #2965) sees this launch first or
+	// not at all.
+	var stored string
+	err = d.DB.QueryRowContext(ctx, `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+		WHERE id = ? RETURNING COALESCE(claude_session_id, '')`, r.id).Scan(&stored)
+	switch {
+	case err == nil:
+		r.agentSessionID = stored
+	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
 		return handlers.StartResult{}, fmt.Errorf("opening session %d: %w", r.id, err)
 	}
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on

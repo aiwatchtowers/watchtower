@@ -533,12 +533,16 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 // wakeable is a row's wakeable: a message from sender to it would wake it
 // now (agentbus.Wakeable answers OK), read with the same running set
 // send_to_session hands Send (SessionDeps.Runs, the host's live runs). A
-// live or starting row (v.active) is never woken: a live one gets its
-// message as is, a starting one once its launch lands, so false. A
+// row with a live run is never woken (it gets its message as is), the rule
+// Send and the deliverer apply; every other row, a starting one included,
+// is agentbus.Wakeable's to decide, so the directory and delivery agree. A
+// pending first launch reads false there: its run mark and transcript path
+// are written only at its SessionStart (MarkTerminalAgentRun, the Codex
+// hook), so Wakeable refuses it as never run (ReasonNotStarted, ranSQL). A
 // failed read is false and never fails list_sessions: the field is a hint,
 // the deliverer decides on its own tick.
 func wakeable(ctx context.Context, d *db.DB, v sessionView, sender int64, runs map[int64]bool, now time.Time) bool {
-	if v.active {
+	if v.Live {
 		return false
 	}
 	dec, err := agentbus.Wakeable(ctx, d, v.SessionID, sender, runs, now)

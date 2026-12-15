@@ -372,9 +372,10 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let before = try TerminalSessionQueries.agentTurns(db, id: row.id)
             XCTAssertEqual(before, turns)
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            var launchedAt = try XCTUnwrap(TerminalSessionQueries.touchForStartFresh(db, id: row.id))
             XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "Start fresh drops the run mark")
             XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
-                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: "/tmp/acme/old.jsonl",
+                db, id: row.id, replaced: "fresh-id", launchedAt: launchedAt, sessionID: old, transcriptPath: "/tmp/acme/old.jsonl",
                 agentTurns: before
             ))
             let restored = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
@@ -383,12 +384,31 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertEqual(try TerminalSessionQueries.agentTurns(db, id: row.id), before, "the undo keeps the run mark")
 
             try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            launchedAt = try XCTUnwrap(TerminalSessionQueries.touchForStartFresh(db, id: row.id))
             try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
             XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
-                db, id: row.id, replaced: "fresh-id", sessionID: old, transcriptPath: nil, agentTurns: before
+                db, id: row.id, replaced: "fresh-id", launchedAt: launchedAt, sessionID: old, transcriptPath: nil, agentTurns: before
             ))
             XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "hook-id")
             XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "the hook's row is left as it is")
+        }
+    }
+
+    /// Start fresh's undo (#2965) is refused once the row was launched
+    /// since: a reopen's touch, even in the same second as Start fresh's,
+    /// moves `last_active_at` off the value the undo checks.
+    func testRestoreConversationRefusedAfterALaunchSinceStartFresh() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let row = try TerminalSessionQueries.create(db, codex(nil))
+            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
+            try TerminalSessionQueries.resetAgentSession(db, id: row.id)
+            let launchedAt = try XCTUnwrap(TerminalSessionQueries.touchForStartFresh(db, id: row.id))
+            try TerminalSessionQueries.touch(db, id: row.id) // the reopen, before its launch
+            XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
+                db, id: row.id, replaced: nil, launchedAt: launchedAt, sessionID: "old-id", transcriptPath: nil, agentTurns: nil
+            ))
+            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "the reopen's launch decides the id")
         }
     }
 
