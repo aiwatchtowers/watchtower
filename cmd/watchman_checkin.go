@@ -62,6 +62,10 @@ const checkinStdin = `{"prompt":""}`
 // errCheckinNoReply is a check-in run that ended without its reply.
 var errCheckinNoReply = errors.New("the check-in ended without a reply")
 
+// errCheckinLeaseRanOut is a claim whose lease ended before its turn could
+// start: no child is spawned, another pass may hold the slot by now.
+var errCheckinLeaseRanOut = errors.New("the check-in's lease ran out before its turn")
+
 // checkinSlotRows is what runCheckin reads of a slot before and after its turn:
 // the goal chat, the trigger row and its turn id, and the slot's done reply.
 type checkinSlotRows struct {
@@ -103,7 +107,13 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 	// the turn's digest time (a change after it comes again next report,
 	// never goes missing).
 	digestAt := h.now()
-	runCtx, cancel := context.WithTimeout(ctx, db.WatchmanCheckinLease)
+	// The child gets what is left of the claim's lease: a late goal in a
+	// serial pass cannot outlive it while another pass takes the slot.
+	left := c.Lease.Sub(digestAt)
+	if left <= 0 {
+		return daemon.CheckinResult{}, fmt.Errorf("the check-in of goal %d: %w", c.TargetID, errCheckinLeaseRanOut)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
 	code, reason, spawnErr := h.spawn(runCtx, checkinArgv(s.conv, turn, c, h.withTools()), checkinEnv(ctx))
 	// A reply that landed counts whatever the child said after it, and

@@ -503,19 +503,7 @@ func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	ready := make(chan struct{})
-	go func() {
-		// Blocks until the subshell is up; the cleanup's open releases it
-		// when the stub never got there.
-		if b, err := os.ReadFile(fifo); err == nil && len(b) > 0 {
-			close(ready)
-		}
-	}()
-	t.Cleanup(func() {
-		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-			_ = w.Close()
-		}
-	})
+	ready, _ := watchCheckinFifo(t, fifo)
 	run := startCheckinStub(t, ctx, stub, 0)
 	deadline := checkinTestDeadline(t)
 
@@ -636,6 +624,28 @@ func TestExecCheckinSpawner_FailedExitWatchKillsTheGroup(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// watchCheckinFifo closes ready once a line is written to fifo. It holds
+// the fifo open read-write, so neither its reader nor a stub's writer ever
+// blocks in an open; its cleanup closes the fifo, which ends a read still
+// waiting (a stub that failed before it was up), and waits for the reader.
+func watchCheckinFifo(t *testing.T, fifo string) (ready, done <-chan struct{}) {
+	t.Helper()
+	f, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	require.NoError(t, err)
+	up, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		if n, err := f.Read(make([]byte, 16)); err == nil && n > 0 {
+			close(up)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = f.Close()
+		<-gone
+	})
+	return up, gone
+}
 
 // newCheckinGate makes a fifo the test holds open read-write. A stub's
 // `read x < gate` then opens it at once (a writer exists) and waits for a
@@ -858,5 +868,56 @@ func fillAsks(t *testing.T, f *checkinFixture) {
 				Payload: `{"questions":[{"id":"1","question":"q","options":[{"label":"a"},{"label":"b"}]}]}`, Level: "quick", Origin: asks.OriginAgent})
 			return err
 		}))
+	}
+}
+
+// A late goal in a serial pass gets only what is left of its lease
+// (#3048 codex 7): the child cannot outlive the claim.
+func TestRunCheckin_ChildTimeoutIsTheLeaseLeft(t *testing.T) {
+	f := newCheckinFixture(t)
+	f.clock = f.claim.Lease.Add(-3 * time.Minute)
+	var left time.Duration
+	c := &fakeCompose{d: f.d, reply: "All on track."}
+	res, err := f.run(t, func(ctx context.Context, argv, env []string) (int, string, error) {
+		dl, ok := ctx.Deadline()
+		require.True(t, ok)
+		left = time.Until(dl)
+		return c.spawn(ctx, argv, env)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, daemon.CheckinDone, res.Outcome)
+	assert.LessOrEqual(t, left, 3*time.Minute)
+	assert.Greater(t, left, 2*time.Minute)
+}
+
+// A claim whose lease ran out before its turn spawns nothing: another pass
+// may hold the slot by now.
+func TestRunCheckin_LeaseRanOutSpawnsNothing(t *testing.T) {
+	f := newCheckinFixture(t)
+	f.clock = f.claim.Lease
+	c := &fakeCompose{d: f.d, reply: "All on track."}
+	_, err := f.run(t, c.spawn)
+	require.ErrorIs(t, err, errCheckinLeaseRanOut)
+	assert.Equal(t, 0, c.calls)
+}
+
+// A stub that fails before it says it is up leaves no reader blocked on the
+// fifo: the cleanup releases it (#3048 T4/Y2).
+func TestWatchCheckinFifo_CleanupReleasesTheReader(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "ready")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	var ready, done <-chan struct{}
+	t.Run("nothing writes", func(t *testing.T) {
+		ready, done = watchCheckinFifo(t, fifo)
+	})
+	select {
+	case <-done:
+	case <-checkinTestDeadline(t):
+		t.Fatal("the fifo reader is still blocked after its cleanup")
+	}
+	select {
+	case <-ready:
+		t.Fatal("ready without a line")
+	default:
 	}
 }
