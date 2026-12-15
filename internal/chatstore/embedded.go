@@ -51,7 +51,8 @@ type EmbeddedTurn struct {
 // transaction, the owner row (nil ownerText: none) and the reply's empty
 // `partial` row recording provider ("" = NULL). ErrConversationGone when the
 // conversation does not exist, ErrNotEmbedded (nothing written) when it is a
-// main chat.
+// main chat, ErrConsoleRetired (nothing written) when it is an old project
+// console chat.
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, nil)
 }
@@ -117,6 +118,11 @@ func (s *Store) orchestratorTurnTime() time.Time {
 // a Watchman goal chat's turns send files (#3001).
 var ErrNotAttachable = errors.New("this chat takes no files")
 
+// ErrConsoleRetired refuses any new turn in a project console chat: the
+// console went in #3058; its old chats stay readable, but an owner row
+// written there would start a turn nothing composes.
+var ErrConsoleRetired = errors.New("the project console was removed (#3058); talk to Watchman in a session's goal chat")
+
 // ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
 // Watchman goal chat (the project console went in #3058).
 var ErrNotConsole = errors.New("not a Watchman goal chat")
@@ -138,6 +144,9 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	contextType, err := contextTypeTx(tx, conv)
 	if err != nil {
 		return nil, err
+	}
+	if contextType == db.OrchestratorContextType {
+		return nil, ErrConsoleRetired
 	}
 	goal := contextType == db.WatchmanGoalContextType
 	if len(attachmentIDs) > 0 && !goal {

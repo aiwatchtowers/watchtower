@@ -283,7 +283,8 @@ func (r *Registry) dismissSessionCall(id int64) (bool, error) {
 }
 
 // DismissFailed is the owner's acknowledgement of a failed row of a NoRetry
-// tool (propose_inbox_route): nothing runs such a row again, so this stamps
+// tool (propose_inbox_route), or of a tool this build no longer registers
+// (a removed tool's leftover row, which Apply refuses): nothing runs such a row again, so this stamps
 // its dismissed_at and it leaves what waits on the owner. The status and
 // error stay. A row already dismissed is a no-op; any other row (a tool
 // that retries, a row not failed) is ErrBadTransition, ErrNotFound when it
@@ -303,8 +304,10 @@ func (r *Registry) dismissFailed(id int64) (bool, error) {
 	if row == nil {
 		return false, ErrNotFound
 	}
+	// A tool this build no longer registers (the project console's, #3058)
+	// is never retried either: nothing can run it.
 	t, ok := r.Get(row.Tool)
-	if !ok || !t.NoRetry || row.Status != "failed" {
+	if (ok && !t.NoRetry) || row.Status != "failed" {
 		return false, fmt.Errorf("%w: #%d is not a failed row of a tool that is never retried", ErrBadTransition, id)
 	}
 	if row.DismissedAt != "" {
@@ -318,7 +321,7 @@ func (r *Registry) dismissFailed(id int64) (bool, error) {
 }
 
 // Dismiss is the owner's one Dismiss of an approval row: a failed NoRetry
-// row (DismissFailed), else a session call whose outcome is unknown
+// row or a removed tool's failed row (DismissFailed), else a session call whose outcome is unknown
 // (DismissSessionCall), which refuses any other row. True when this call
 // stamped dismissed_at; false when it was already dismissed (a concurrent
 // Dismiss included, or a row that moved on meanwhile: the caller re-reads).
@@ -330,7 +333,7 @@ func (r *Registry) Dismiss(id int64) (bool, error) {
 	if row == nil {
 		return false, ErrNotFound
 	}
-	if t, ok := r.Get(row.Tool); ok && t.NoRetry {
+	if t, ok := r.Get(row.Tool); !ok || t.NoRetry {
 		return r.dismissFailed(id)
 	}
 	return r.dismissSessionCall(id)

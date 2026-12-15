@@ -62,7 +62,7 @@ var composeKinds = map[string]composeKind{
 // errConsoleRemoved answers `--compose orchestrator`: the project console
 // chat and its turn path are gone (#3058), and a turn written into it would
 // run with no tools and no brief.
-var errConsoleRemoved = errors.New("the project console was removed (#3058); talk to Watchman in a session's goal chat")
+var errConsoleRemoved = chatstore.ErrConsoleRetired
 
 // The origin of a Watchman goal turn (--turn-origin,
 // --turn-grants, --turn-sent-at): what its tools may write

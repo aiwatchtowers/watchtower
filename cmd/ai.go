@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
@@ -561,6 +562,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 				emitComposeError(enc, composeNotFound(err))
 				return nil
 			}
+			if errors.Is(err, chatstore.ErrConsoleRetired) {
+				return refuseQuery(enc, err)
+			}
 			emitError(enc, err.Error())
 			return nil
 		}
@@ -863,6 +867,9 @@ func queryErrorClass(err error) (code, reason string, retryable bool) {
 	var refused *chat.AttachmentError
 	if errors.As(err, &refused) {
 		return chat.CodeAttachmentUnsupported, "", false // a file this provider cannot take: retrying the same turn fails again
+	}
+	if errors.Is(err, chatstore.ErrConsoleRetired) {
+		return chat.CodeInternal, "", false // an old console chat takes no turn, now or on a retry (#3058)
 	}
 	code, reason, retryable = chat.ClassifyFailure(err)
 	if errors.Is(err, providerrouting.ErrDeferred) {

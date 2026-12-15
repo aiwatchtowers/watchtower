@@ -160,3 +160,58 @@ ai:
 	assert.Contains(t, types, "error", "the refusal is an error line: %v", types)
 	assert.Empty(t, persistedRows(t, d, conv), "no row is written into a main chat")
 }
+
+// TestQueryPersist_RetiredConsoleStartsNoTurn: `ai query --persist` without
+// a compose into an old project console chat (#3058) is refused with the
+// removal copy, not as a retryable save failure: no row is written and the
+// provider never runs.
+func TestQueryPersist_RetiredConsoleStartsNoTurn(t *testing.T) {
+	policytest.Set(t, nil)
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wt.db")
+	d, err := db.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('old console', ?, '7', 1, 1)`, db.OrchestratorContextType)
+	require.NoError(t, err)
+	conv, err := res.LastInsertId()
+	require.NoError(t, err)
+	ran := filepath.Join(dir, "provider-ran")
+	stub := filepath.Join(dir, "claude")
+	require.NoError(t, os.WriteFile(stub, fmt.Appendf(nil, "#!/bin/sh\ntouch %q\ncat > /dev/null\n", ran), 0o755))
+	cfg := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, fmt.Appendf(nil, `active_workspace: test-ws
+workspaces:
+  test-ws:
+    slack_token: "xoxp-test-token"
+claude_path: %q
+ai:
+  provider: claude
+`, stub), 0o600))
+	p := startCLI(t, "ai", "query", "--config", cfg, "--db-path", dbPath, "--events", "v2", "--prompt-stdin",
+		"--persist", "--conversation", fmt.Sprint(conv), "--turn", "q1")
+	query, err := json.Marshal(map[string]any{"prompt": "hi", "owner_text": "hi"})
+	require.NoError(t, err)
+	_, err = p.stdin.Write(query)
+	require.NoError(t, err)
+	require.NoError(t, p.stdin.Close())
+	var errs []chat.Event
+	var types []string
+	for line := range p.lines {
+		var e chat.Event
+		require.NoError(t, json.Unmarshal([]byte(line), &e), line)
+		types = append(types, e.Type)
+		if e.Type == chat.EventError {
+			errs = append(errs, e)
+		}
+	}
+	_ = p.wait()
+	assert.NotContains(t, types, chat.EventStarted)
+	require.Len(t, errs, 1, "%v", types)
+	assert.Equal(t, "the project console was removed (#3058); talk to Watchman in a session's goal chat", errs[0].Message)
+	assert.False(t, errs[0].Retryable, "a retired chat is never retried")
+	assert.Empty(t, persistedRows(t, d, conv))
+	assert.NoFileExists(t, ran, "the provider never runs")
+}

@@ -94,6 +94,9 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	}
 	if err != nil {
 		_ = database.Close()
+		if errors.Is(err, chatstore.ErrConsoleRetired) {
+			return nil, err // no save failure: the chat takes no turns (#3058)
+		}
 		return nil, fmt.Errorf("--persist: your message wasn't sent because it couldn't be saved: %w", err)
 	}
 	if aiFlagCompose != "" {

@@ -121,6 +121,42 @@ func TestDismissFailed_OnlyAFailedNoRetryRow(t *testing.T) {
 	assert.ErrorIs(t, reg.DismissFailed(999999), ErrNotFound)
 }
 
+// TestDismiss_FailedRowOfARemovedTool: a failed row of a tool this build no
+// longer registers (the project console's, gone in #3058) is the owner's to
+// dismiss — no Retry can clear it — while the tool stays uncallable: Apply
+// still refuses the row. A pending row of such a tool is not dismissed.
+func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
+	database := openDB(t)
+	reg := New(database)
+	insert := func(status string) int64 {
+		res, err := database.Exec(`INSERT INTO agent_actions (tool, args_json, status, error, surface)
+			VALUES ('set_project_goal', '{}', ?, ?, 'orchestrator')`,
+			status, map[bool]string{true: "the host closed"}[status == "failed"])
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	failed := insert("failed")
+	stamped, err := reg.Dismiss(failed)
+	require.NoError(t, err)
+	assert.True(t, stamped)
+	row, err := database.GetAgentAction(failed)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "the host closed", row.Error)
+	assert.NotEmpty(t, row.DismissedAt)
+	stamped, err = reg.Dismiss(failed)
+	require.NoError(t, err)
+	assert.False(t, stamped, "a second dismiss is a no-op")
+	_, err = reg.Apply(context.Background(), failed)
+	require.Error(t, err, "the removed tool never runs")
+
+	pending := insert("pending")
+	_, err = reg.Dismiss(pending)
+	require.ErrorIs(t, err, ErrBadTransition)
+}
+
 // testdata/no_retry_tools.json lists the NoRetry tools, sorted. cmd's
 // TestBuildToolRegistry_NoRetryToolsMatchFixture checks it against the real
 // registry; the Swift sets (ChatWire ChatAgentAction.noRetryTools,

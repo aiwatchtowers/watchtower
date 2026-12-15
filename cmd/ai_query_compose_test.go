@@ -1117,8 +1117,8 @@ func TestComposeOrchestrator_RemovedSaysSo(t *testing.T) {
 	args := e.args(conv, "t1")
 	args[len(args)-1] = db.OrchestratorContextType
 	p := startCLI(t, args...)
-	_, err := p.stdin.Write(query(t, "Hi", ptr("Hi"), ""))
-	require.NoError(t, err)
+	// The refusal comes before stdin is read: no payload, so a write never
+	// races the child's exit (EPIPE).
 	require.NoError(t, p.stdin.Close())
 	for line := range p.lines {
 		var ev chat.Event

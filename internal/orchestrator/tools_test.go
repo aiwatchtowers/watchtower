@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -418,19 +417,34 @@ func TestOrchestratorTools_ApplyLock(t *testing.T) {
 	path, err := ApplyLockPath(fx.file, fx.conv)
 	require.NoError(t, err)
 	// The goal chat's scope reads the host (start_project_session counts the
-	// tree's live sessions) at the proposal, before any lock exists; only the
-	// apply's own probe of each kind has to find the lock held.
+	// tree's live sessions) at the proposal, outside any lock; every probe
+	// made while a write's body runs must find the lock held.
+	applying := false
+	for _, tl := range WriteTools(ToolDeps{}) {
+		rt, ok := fx.reg.Get(tl.Name)
+		require.True(t, ok, tl.Name)
+		run := rt.Execute
+		rt.Execute = func(ctx context.Context, d *db.DB, c tools.Call) (any, error) {
+			applying = true
+			defer func() { applying = false }()
+			return run(ctx, d, c)
+		}
+	}
 	held := map[string]bool{}
 	fx.fake.probe = func(where string) {
-		unlock, ok, err := fsutil.TryLockFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		if !applying {
 			return
 		}
+		unlock, ok, err := fsutil.TryLockFile(path)
 		require.NoError(t, err)
 		if ok {
 			unlock()
+			assert.Failf(t, "ran without the lock", "%s", where)
 		}
-		held[where] = held[where] || !ok
+		if _, seen := held[where]; !seen {
+			held[where] = true
+		}
+		held[where] = held[where] && !ok
 	}
 	target := fx.target("feature/billing", "in_progress")
 	s := newSession(t, fx.d, fx.wb, "billing", target)
