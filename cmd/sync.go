@@ -882,15 +882,15 @@ const daemonKeyWaitOver = "Watchtower's database key is available; opening the d
 
 // daemonKeyStopHint follows a permanent key failure in the daemon's log. It
 // names a command that starts the stopped service: after a clean exit the
-// LaunchAgent stays loaded but not running, and `service install` leaves a
-// loaded agent as it is, so on a Mac only a kickstart (or the app) brings it
-// back.
-func daemonKeyStopHint(goos string, uid int) string {
-	restart := "`systemctl --user restart " + service.SystemdUnitName + "`"
+// LaunchAgent stays loaded but not running, and `service install` kickstarts
+// such an agent (O14 (a)); on Linux the systemd unit is restarted.
+func daemonKeyStopHint(goos string) string {
 	if goos == "darwin" {
-		restart = fmt.Sprintf("`launchctl kickstart gui/%d/%s`, or open the Watchtower app", uid, service.LaunchdLabel)
+		return "The background sync stays stopped. Once the database key is fixed, run " +
+			"`watchtower service install`, or open the Watchtower app."
 	}
-	return "The background sync stays stopped. Once the database key is fixed, restart it with " + restart + "."
+	return "The background sync stays stopped. Once the database key is fixed, restart it with " +
+		"`systemctl --user restart " + service.SystemdUnitName + "`."
 }
 
 // daemonOpenFailed is the daemon's answer to a failed open. A key failure's
@@ -907,7 +907,7 @@ func daemonOpenFailed(logger *log.Logger, err error) error {
 	logger.Println(ke.msg)
 	switch ke.code {
 	case "key_missing", "wrong_key", "no_entitlement", "no_key_source":
-		logger.Println(daemonKeyStopHint(runtime.GOOS, os.Getuid()))
+		logger.Println(daemonKeyStopHint(runtime.GOOS))
 		return nil
 	}
 	return fmt.Errorf("opening database: %w", err)

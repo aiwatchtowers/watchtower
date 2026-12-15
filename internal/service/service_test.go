@@ -703,3 +703,53 @@ func filterPrefix(calls []string, prefixes ...string) []string {
 	}
 	return out
 }
+
+// TestInstallLaunchd_KickstartsLoadedStoppedAgent: an agent loaded with the
+// same plist but not running (the daemon stopped itself, a key failure) is
+// kickstarted in the domain it is loaded in; a running one is left alone
+// (O14 (a)).
+func TestInstallLaunchd_KickstartsLoadedStoppedAgent(t *testing.T) {
+	for _, domain := range []string{"user/501", "gui/501"} {
+		t.Run(domain, func(t *testing.T) {
+			r := newFakeRunner()
+			i := darwinInstaller(t, r)
+			_, err := i.Install(context.Background(), testUnit)
+			require.NoError(t, err)
+
+			r.on("launchctl print "+domain+"/com.watchtower.daemon", "state = not running\n", nil)
+			r.calls = nil
+			_, err = i.Install(context.Background(), testUnit)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"launchctl kickstart " + domain + "/com.watchtower.daemon"},
+				filterPrefix(r.calls, "launchctl kickstart", "launchctl bootstrap", "launchctl bootout"))
+		})
+	}
+	t.Run("running", func(t *testing.T) {
+		r := newFakeRunner()
+		i := darwinInstaller(t, r)
+		_, err := i.Install(context.Background(), testUnit)
+		require.NoError(t, err)
+
+		r.on("launchctl print gui/501/com.watchtower.daemon", "state = running\n", nil)
+		r.calls = nil
+		_, err = i.Install(context.Background(), testUnit)
+		require.NoError(t, err)
+		assert.False(t, r.called("launchctl kickstart"))
+	})
+}
+
+// TestInstallLaunchd_KickstartFailureReturned: a kickstart that fails fails
+// the install with launchctl's answer.
+func TestInstallLaunchd_KickstartFailureReturned(t *testing.T) {
+	r := newFakeRunner()
+	i := darwinInstaller(t, r)
+	_, err := i.Install(context.Background(), testUnit)
+	require.NoError(t, err)
+
+	r.on("launchctl print gui/501/com.watchtower.daemon", "state = not running\n", nil)
+	r.on("launchctl kickstart gui/501/com.watchtower.daemon", "Could not kickstart service\n", errors.New("exit status 5"))
+	_, err = i.Install(context.Background(), testUnit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "launchctl kickstart gui/501/com.watchtower.daemon")
+	assert.Contains(t, err.Error(), "Could not kickstart service")
+}
