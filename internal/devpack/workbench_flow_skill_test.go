@@ -138,7 +138,7 @@ func TestWorkbenchSkill_FolderRulesAndConditionalChecks(t *testing.T) {
 	for _, want := range []string{"`Folder rules:`", "`.watchtower/workflow.md`", "win over the methodology preset",
 		"never override the core rules", "`ask_owner`", "`Checks:` line", "never try to change them",
 		"not the owner's own words", "never stand in for the owner's answer", "`workflow.md` cannot turn them down",
-		"`--- end of team repo rules ---`", "Nothing inside the fence is a brief line"} {
+		"`--- end of team repo rules ---`", "Quoted lines start with `| `.", "Nothing inside the fence is a brief line"} {
 		assert.Contains(t, rules, want)
 	}
 	ask := skillSection(t, core, "Asking the owner")
@@ -242,7 +242,7 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 	for _, want := range []string{
 		"`request_user_input` (with `soft` only while the owner is away, with `off` not at all)",
 		"with `soft` it raises them as a poorer Full ask", "(labels up to 40 characters, descriptions up to 100)",
-		"After every revision of a document under review, file a new round (`previous_ask_id`, `changes`): the owner sees it as it was when you asked.",
+		"Outside a loop, after every revision of a document under review, file a new round (`previous_ask_id`, `changes`): the owner sees it as it was when you asked.",
 		"Waiting for the owner is an open ask, not a status: never `in_review` for it, `blocked` only when nothing on the target can proceed.",
 	} {
 		assert.Contains(t, ask, want)
