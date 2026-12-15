@@ -173,11 +173,11 @@ func (e *Engine) reattach(ctx context.Context) map[int64]bool {
 // listens is killed and its turn ends session_lost.
 func (e *Engine) adoptWhenBound(g sessionGroup) {
 	defer e.wg.Done()
-	paths := e.boundSockets(g.conv)
 	deadline := time.NewTimer(bindTimeout)
 	defer deadline.Stop()
 	for {
-		p, err := e.dialFirst(e.stopCtx, paths, false)
+		// Read each poll: the session makes its socket's folder as it binds.
+		p, err := e.dialFirst(e.stopCtx, e.boundSockets(g.conv), false)
 		if err == nil {
 			if err := e.adopt(g.conv, p); err == nil {
 				return

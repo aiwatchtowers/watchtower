@@ -54,6 +54,19 @@ func TestListSessionSocketsReadsTheLegacyTmpFallback(t *testing.T) {
 		"a still-starting session of an engine before #3059 is waited for under /tmp too")
 }
 
+// The legacy path joins the bind wait once its folder appears: a session
+// makes that folder as it binds, so adoptWhenBound reads boundSockets on
+// every poll.
+func TestBoundSocketsFollowsTheLegacyFolderAppearing(t *testing.T) {
+	ws := "/Users/acme/wt-3059-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	e := New(Config{Workspace: ws, TempDir: shortDir(t)})
+	legacy := filepath.Join(fallbackDir(ws, legacyTempDir), "sessions")
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(legacy)) })
+	assert.Equal(t, []string{e.sessionSocket(9)}, e.boundSockets(9), "no legacy folder yet")
+	require.NoError(t, os.MkdirAll(legacy, 0o700))
+	assert.Equal(t, []string{e.sessionSocket(9), filepath.Join(legacy, "9.sock")}, e.boundSockets(9))
+}
+
 // A stale socket left in one folder does not hide the live one in the
 // next: dialFirst goes on, removing the stale file on a reattach; it says
 // stale only when every path was, and a dial failure wins over stale.
