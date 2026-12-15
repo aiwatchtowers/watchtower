@@ -1589,6 +1589,26 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		}
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
 	}
+	if err == nil && d.wake != nil {
+		// A delete can mark the row between the touch and the launch (agent
+		// bus #2965): the Desktop's commit writes the mark, then lists the
+		// host's runs to stop them, and this launch can land after that list.
+		// Read again now the run is up: a marked (or gone) row's run is
+		// stopped at once, so no automatic run outlives a delete. Writers:
+		// the Desktop's commit and the hub's session_close mark the row; the
+		// touch refuses a row marked first; a mark after the touch is seen
+		// here, after the launch, or by the Desktop's stop. A read that
+		// fails stops the run too (fail closed).
+		if gone, rerr := deletingSince(ctx, d, r.id); gone || rerr != nil {
+			if serr := stopOn(context.WithoutCancel(ctx), c, d.scope(), r.id); serr != nil {
+				log.Printf("sessionstart: session %d: the wake's run of a deleting row could not be stopped (%s)", r.id, errClass(serr))
+			}
+			if rerr != nil {
+				return handlers.StartResult{}, fmt.Errorf("waking session %d: reading the row after the launch: %w", r.id, rerr)
+			}
+			return handlers.StartResult{}, ErrWakeReplaced
+		}
+	}
 	if err == nil {
 		err = watchLaunch(ctx, d, c, r.id, run, agent)
 	}
@@ -1597,6 +1617,21 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+}
+
+// deletingSince says row is marked deleting or gone, read past a cancelled
+// ctx (the wake's post-launch check must not skip on a cancel).
+func deletingSince(ctx context.Context, d Deps, row int64) (bool, error) {
+	var one int
+	err := d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
+		row).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading session %d: %w", row, err)
+	}
+	return false, nil
 }
 
 // launchError records on row a launch that never ran. A wake's launch

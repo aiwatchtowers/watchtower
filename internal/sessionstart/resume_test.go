@@ -330,6 +330,27 @@ func TestWake_RacingADesktopLaunchIsRaced(t *testing.T) {
 	assert.Empty(t, agentErr)
 }
 
+// A delete marks the row after the wake's touch and before its launch
+// (agent bus #2965, PROJ-17): the Desktop's commit may have listed the
+// host's runs before this launch, so the wake reads the row again once the
+// run is up, stops it, and answers ErrWakeReplaced. Nothing stays live.
+func TestWake_ADeleteMarkBetweenTheTouchAndTheLaunchStopsTheRun(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	launched := false
+	beforeReopenLaunch = func(id int64) { launched = true; w.markDeleting(id) }
+	t.Cleanup(func() { beforeReopenLaunch = nil })
+
+	err := w.resumePort(time.Hour).Wake(context.Background(), row, WakeGuard{
+		Admit: func(context.Context, map[int64]bool) (bool, error) { return true, nil },
+	})
+
+	require.ErrorIs(t, err, ErrWakeReplaced)
+	assert.True(t, launched, "the mark landed after the touch")
+	info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	assert.True(t, !ok || info.Exited, "the wake's run of a deleting row is stopped")
+}
+
 // A host without FeatureRowGuard (an older one alive across an update)
 // would launch a wake beside a racing open: the wake is refused before
 // Admit (no wake row) and nothing launches. Resume (the open) is unchanged.

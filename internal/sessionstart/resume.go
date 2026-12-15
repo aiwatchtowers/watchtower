@@ -58,7 +58,9 @@ var ErrWakeRaced = errors.New("another launch of the session won the row")
 // launched and the row was not touched; the caller drops the admitted
 // wake uncharged and decides again on a later tick. Returned before Admit
 // too, for a row marked deleting or gone since the wake was planned (no
-// wake row is opened then).
+// wake row is opened then). Returned after the launch too, for a row a
+// delete marked between the touch and the launch: the run just launched
+// is stopped first (the row's touch did happen then).
 var ErrWakeReplaced = errors.New("the session's conversation was replaced while the wake was admitted")
 
 // ErrNoRowGuard is Wake's answer when the session host does not advertise
