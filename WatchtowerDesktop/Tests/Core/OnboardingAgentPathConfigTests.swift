@@ -116,6 +116,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
             ("~: x\n", "~"),
             ("? [a, b]\n: x\n", "config.yaml"),
             ("base: &c {background_runs: paused}\nai:\n  <<: [*c, x]\n", "ai.<<"),
+            ("base: &x\n  - background_runs: allowed\nai:\n  <<: *x\n", "ai.<<"),
+            ("a: !!set {x, y}\n", "a"),
+            ("a: !!omap [{x: 1}]\n", "a"),
+            ("a: !!pairs [{x: 1}]\n", "a"),
             ("!!binary YWk=:\n  background_runs: paused\n", "YWk=")
         ] {
             XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in

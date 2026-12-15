@@ -18,9 +18,13 @@ import Yams
 /// 2. A scalar value is untagged, `!!str`, or `!!binary` whose bytes are
 ///    text Go and Swift read alike (written as that plain text). Any other
 ///    explicit tag, the non-specific `!` included, is refused.
-/// 3. A plain `<<` (the merge tag) merges a mapping or a sequence of
-///    mappings; any other operand is refused.
-/// 4. Sequences and mappings are otherwise free.
+/// 3. A plain `<<` (the merge tag) merges what yaml.v3 merges: a mapping
+///    (in place or an alias), or a sequence written in place whose items
+///    are mappings; any other operand (an alias of a sequence included) is
+///    refused.
+/// 4. Sequences and mappings are otherwise free, unless tagged `!!set`,
+///    `!!omap` or `!!pairs` (Yams constructs them as no dictionary or
+///    array, so no write keeps them).
 package enum GoYAMLText {
     /// A node outside the allowlist: nothing is written.
     package struct Unwritable: LocalizedError, Equatable {
@@ -31,10 +35,10 @@ package enum GoYAMLText {
 
     /// The file holds a construct yaml.v3 refuses to decode, so Go reads
     /// no config from it at all: undecodable `!!binary`, a core tag its
-    /// text does not read as (`!!int allowed`; any `!!timestamp`, fail
-    /// closed), a key that is a sequence or mapping, a `<<` merging
-    /// something that is no mapping, or an ambiguous key (`! 1`, `!!str <<`:
-    /// fail closed).
+    /// text does not resolve to as yaml.v3 resolves it (`!!int allowed`,
+    /// `!!timestamp 2001-02-30`), a key that is a sequence or mapping, a
+    /// `<<` merging something yaml.v3 does not merge, or an ambiguous key
+    /// (`! 1`, `!!str <<`: fail closed).
     package struct GoRejects: LocalizedError, Equatable {
         package let key: String
         package let reason: String
@@ -47,7 +51,8 @@ package enum GoYAMLText {
         package let value: Any?
         /// Key paths of the mappings below the root holding a key Go reads
         /// as no string: yaml.v3 decodes such a mapping as `map[any]any`,
-        /// so Go's `ai.(map[string]any)` finds nothing in it.
+        /// so Go's `ai.(map[string]any)` finds nothing in it. Only the value
+        /// Go decodes at a path counts, never a merged one it shadows.
         package let anyKeyed: Set<String>
     }
 
@@ -148,15 +153,18 @@ package enum GoYAMLText {
         }
     }
 
-    /// An integer spelling as Go yaml.v3 reads it (`resolve`): underscores
-    /// dropped, then `strconv.ParseInt` with base 0 — a sign, `0x` / `0o` /
-    /// `0b` (either case), a leading `0` octal. Nil when Go would not read
-    /// `text` as an int64.
-    private static func goInt(_ text: String) -> Int64? {
-        var digits = Substring(text.replacingOccurrences(of: "_", with: ""))
-        var negative = false
-        if let sign = digits.first, sign == "-" || sign == "+" {
-            negative = sign == "-"
+    /// How yaml.v3 keeps an int: `ParseInt` reads it, or only `ParseUint`.
+    private enum GoInt { case int64, uint64 }
+
+    /// `plain` (underscores dropped) as Go's `strconv.ParseInt(plain, 0,
+    /// 64)` reads it or, failing that, `ParseUint`; nil when neither reads
+    /// it. Base 0: a sign (ParseInt only), `0x` / `0o` / `0b` (either case),
+    /// a leading `0` octal.
+    private static func goInt(_ plain: String) -> GoInt? {
+        var digits = Substring(plain)
+        var sign: Character?
+        if let first = digits.first, first == "-" || first == "+" {
+            sign = first
             digits = digits.dropFirst()
         }
         var radix = 10
@@ -174,10 +182,9 @@ package enum GoYAMLText {
         }
         guard let first = digits.first, first != "+", first != "-",
               let magnitude = UInt64(digits, radix: radix) else { return nil }
-        if negative {
-            return magnitude <= UInt64(Int64.max) + 1 ? Int64(truncatingIfNeeded: 0 &- magnitude) : nil
-        }
-        return magnitude <= UInt64(Int64.max) ? Int64(magnitude) : nil
+        if sign == "-" { return magnitude <= UInt64(Int64.max) + 1 ? .int64 : nil }
+        if magnitude <= UInt64(Int64.max) { return .int64 }
+        return sign == nil ? .uint64 : nil
     }
 
     private static let defaultAgentKey = "workbench.default_agent"
@@ -218,6 +225,11 @@ package enum GoYAMLText {
     /// an empty `Data`. Yams composes an alias as a copy of its anchored
     /// value, so each copy is judged by its own key; a merge operand's keys
     /// belong to the mapping that merges them.
+    ///
+    /// yaml.v3 decodes a mapping's own keys before its merge and never
+    /// decodes a merged value whose key is taken: an own key shadows a
+    /// merged one, the first operand holding a key the later ones. A
+    /// shadowed value marks no mapping `anyKeyed`.
     private struct Walk {
         /// A read: a `!!binary` default agent that is no text becomes its
         /// "binary <base64>" placeholder, an id no row has.
@@ -228,14 +240,23 @@ package enum GoYAMLText {
         var binary: Unwritable?
         var rejects: GoRejects?
         var anyKeyed: Set<String> = []
+        /// Inside a value yaml.v3 does not decode: a shadowed merged one.
+        private var shadowed = false
 
-        mutating func node(_ node: Node, keyPath: String, operand: Bool = false) -> Node {
+        mutating func node(_ node: Node, keyPath: String, shadowed hide: Bool = false) -> Node {
+            let outer = shadowed
+            shadowed = outer || hide
+            defer { shadowed = outer }
+            let key = keyPath.isEmpty ? "config.yaml" : keyPath
             switch node {
             case let .scalar(scalar):
                 return value(scalar, keyPath: keyPath)
             case let .mapping(map):
-                return .mapping(mapping(map, keyPath: keyPath, operand: operand))
+                unkept(map.tag, at: key)
+                var claimed: Set<String> = []
+                return .mapping(mapping(map, keyPath: keyPath, operand: false, claimed: &claimed))
             case var .sequence(seq):
+                unkept(seq.tag, at: key)
                 for index in seq.indices {
                     seq[index] = self.node(seq[index], keyPath: "\(keyPath)[\(index)]")
                 }
@@ -245,18 +266,25 @@ package enum GoYAMLText {
             }
         }
 
-        private mutating func mapping(_ map: Node.Mapping, keyPath: String, operand: Bool) -> Node.Mapping {
+        /// `claimed`: the keys a merging mapping (and its earlier operands)
+        /// already hold when `operand`; this mapping's own keys join it.
+        private mutating func mapping(
+            _ map: Node.Mapping, keyPath: String, operand: Bool, claimed: inout Set<String>
+        ) -> Node.Mapping {
             var map = map
             let parent = keyPath.isEmpty ? "config.yaml" : keyPath
+            let taken = claimed
+            claimed.formUnion(map.compactMap { GoYAMLText.keyKind($0.key) == .merge ? nil : $0.key.string })
             for index in map.indices {
                 let key = map[index].key
                 let path = key.string.map { keyPath.isEmpty ? $0 : "\(keyPath).\($0)" } ?? parent
+                let hidden = operand && key.string.map(taken.contains) == true
                 switch GoYAMLText.keyKind(key) {
                 case .string:
-                    map[index].value = node(map[index].value, keyPath: path)
+                    map[index].value = node(map[index].value, keyPath: path, shadowed: hidden)
                     continue
                 case .merge:
-                    map[index].value = merged(map[index].value, keyPath: keyPath, at: path)
+                    map[index].value = merged(map[index].value, key: key, keyPath: keyPath, at: path, claimed: &claimed)
                     continue
                 case .complex:
                     refuse(parent, "has a key that is a sequence or mapping", rejects: true)
@@ -272,25 +300,30 @@ package enum GoYAMLText {
                         check(tag: scalar, at: path)
                     }
                     refuse(path, "is not a plain string key", rejects: false)
-                    if !keyPath.isEmpty, !operand { anyKeyed.insert(keyPath) }
+                    if !keyPath.isEmpty, !operand, !shadowed { anyKeyed.insert(keyPath) }
                 }
-                map[index].value = node(map[index].value, keyPath: path)
+                map[index].value = node(map[index].value, keyPath: path, shadowed: hidden)
             }
             return map
         }
 
-        /// A merge key's operand (rule 3): a mapping, or a sequence of them.
-        private mutating func merged(_ value: Node, keyPath: String, at path: String) -> Node {
+        /// A merge key's operand (rule 3), as yaml.v3's `merge` takes it: a
+        /// mapping, or a sequence written in place (never an alias of one)
+        /// whose items are mappings, merged in order.
+        private mutating func merged(
+            _ value: Node, key: Node, keyPath: String, at path: String, claimed: inout Set<String>
+        ) -> Node {
             switch value {
-            case .mapping:
-                return node(value, keyPath: keyPath, operand: true)
-            case var .sequence(seq) where seq.allSatisfy { $0.mapping != nil }:
+            case let .mapping(map):
+                return .mapping(mapping(map, keyPath: keyPath, operand: true, claimed: &claimed))
+            case var .sequence(seq) where !seq.map(\.mapping).contains(nil) && !GoYAMLText.isAlias(value, of: key):
                 for index in seq.indices {
-                    seq[index] = node(seq[index], keyPath: keyPath, operand: true)
+                    guard case let .mapping(map) = seq[index] else { continue }
+                    seq[index] = .mapping(mapping(map, keyPath: keyPath, operand: true, claimed: &claimed))
                 }
                 return .sequence(seq)
             default:
-                refuse(path, "merges something that is not a mapping or a list of mappings", rejects: true)
+                refuse(path, "merges something that is not a mapping or a list of mappings written in place", rejects: true)
                 return value
             }
         }
@@ -336,26 +369,91 @@ package enum GoYAMLText {
             }
         }
 
+        /// A `!!set`, `!!omap` or `!!pairs` collection: Yams constructs no
+        /// dictionary or array from it, so no write keeps it (Go reads it).
+        private mutating func unkept(_ tag: Tag, at key: String) {
+            let name = GoYAMLText.short(tag.rawValue)
+            if ["!!set", "!!omap", "!!pairs"].contains(name) { refuse(key, "has an explicit \(name) tag", rejects: false) }
+        }
+
         private mutating func refuse(_ key: String, _ reason: String, rejects goRejects: Bool) {
             unwritable = unwritable ?? Unwritable(key: key, reason: reason + ", which no write keeps")
             if goRejects { rejects = rejects ?? GoRejects(key: key, reason: reason) }
         }
     }
 
-    /// Whether yaml.v3's `resolve` reads `text` as the core `tag`. A
-    /// `!!timestamp` is never taken as read (fail closed).
+    /// Whether yaml.v3's `resolve` reads `text` as the core `tag`: the tag
+    /// it resolves `text` to under that explicit tag, or an int that fits
+    /// int64 under `!!float` (a uint64 one does not).
     private static func goReads(_ text: String, as tag: String) -> Bool {
-        switch tag {
-        case Tag.Name.null.rawValue: return ["", "~", "null", "Null", "NULL"].contains(text)
-        case Tag.Name.bool.rawValue: return ["true", "True", "TRUE", "false", "False", "FALSE"].contains(text)
-        case Tag.Name.int.rawValue: return goInt(text) != nil
-        case Tag.Name.float.rawValue:
-            let unsigned = text.first == "+" || text.first == "-" ? String(text.dropFirst()) : text
-            return goInt(text) != nil || [".nan", ".NaN", ".NAN"].contains(text) || [".inf", ".Inf", ".INF"].contains(unsigned)
-                || text.replacingOccurrences(of: "_", with: "")
-                    .range(of: #"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$"#, options: .regularExpression) != nil
-        default: return false
+        let resolved = goResolve(text, as: tag)
+        return resolved.tag == tag || (tag == Tag.Name.float.rawValue && resolved.tag == Tag.Name.int.rawValue && resolved.int64)
+    }
+
+    /// yaml.v3's `resolve` of `text` under an explicit core `tag`: the
+    /// fixed spellings first; then by the first character a `.` float, or
+    /// for a digit or sign a timestamp (only under `!!timestamp`), an int
+    /// (underscores dropped), a finite float; anything else is a string.
+    private static func goResolve(_ text: String, as tag: String) -> (tag: String, int64: Bool) {
+        if let fixed = goFixed[text] { return (fixed, false) }
+        let string = (Tag.Name.str.rawValue, false)
+        guard let first = text.first else { return string }
+        let plain = text.replacingOccurrences(of: "_", with: "")
+        if first == "." {
+            // Go's ParseFloat: underscores only between digits.
+            return text.range(of: goDotFloat, options: .regularExpression) != nil && Double(plain)?.isFinite == true
+                ? (Tag.Name.float.rawValue, false) : string
         }
+        guard "0123456789+-".contains(first) else { return string }
+        if tag == Tag.Name.timestamp.rawValue, goTimestamp(text) { return (tag, false) }
+        if let int = goInt(plain) { return (Tag.Name.int.rawValue, int == .int64) }
+        if plain.range(of: goStyleFloat, options: .regularExpression) != nil, Double(plain)?.isFinite == true {
+            return (Tag.Name.float.rawValue, false)
+        }
+        return string
+    }
+
+    /// yaml.v3's `resolveMap`: the spellings resolved before anything else.
+    private static let goFixed: [String: String] = {
+        var fixed: [String: String] = [:]
+        for text in ["", "~", "null", "Null", "NULL"] { fixed[text] = Tag.Name.null.rawValue }
+        for text in ["true", "True", "TRUE", "false", "False", "FALSE"] { fixed[text] = Tag.Name.bool.rawValue }
+        for text in [".nan", ".NaN", ".NAN"] + ["", "+", "-"].flatMap({ [$0 + ".inf", $0 + ".Inf", $0 + ".INF"] }) {
+            fixed[text] = Tag.Name.float.rawValue
+        }
+        return fixed
+    }()
+
+    /// yaml.v3's `yamlStyleFloat`.
+    private static let goStyleFloat = #"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$"#
+    /// A float Go's `ParseFloat` reads that starts with `.`.
+    private static let goDotFloat = #"^\.[0-9]+(_[0-9]+)*([eE][-+]?[0-9]+(_[0-9]+)*)?$"#
+    /// yaml.v3's timestamp layouts: `2006-1-2T15:4:5.999999999Z07:00` (`T`
+    /// or `t`), `2006-1-2 15:4:5.999999999`, `2006-1-2`.
+    private static let goTimestampLayouts =
+        #"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:[Tt]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:[.,][0-9]+)?"#
+            + #"(?:Z|[+-]([0-9]{2}):([0-9]{2}))| +([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:[.,][0-9]+)?)?"#
+
+    /// Whether Go's `time.Parse` reads `text` in one of yaml.v3's layouts:
+    /// the layout matches and every field is in range (the day within its
+    /// month, a zone offset up to 24:60).
+    private static func goTimestamp(_ text: String) -> Bool {
+        guard let match = try? Regex(goTimestampLayouts).wholeMatch(in: text) else { return false }
+        let field = { (index: Int) -> Int? in match.output[index].substring.flatMap { Int($0) } }
+        guard let year = field(1), let month = field(2), let day = field(3), (1...12).contains(month) else { return false }
+        let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+        guard (1...days).contains(day) else { return false }
+        let hour = field(4) ?? field(9) ?? 0, minute = field(5) ?? field(10) ?? 0, second = field(6) ?? field(11) ?? 0
+        return hour < 24 && minute < 60 && second < 60 && (field(7) ?? 0) <= 24 && (field(8) ?? 0) <= 60
+    }
+
+    /// Whether `value`, composed as `key`'s value, is an alias: Yams
+    /// composes an alias as its anchored node, defined (so starting) before
+    /// the key; a value written in place starts after it.
+    private static func isAlias(_ value: Node, of key: Node) -> Bool {
+        guard let start = value.mark, let keyStart = key.mark else { return false }
+        return (start.line, start.column) < (keyStart.line, keyStart.column)
     }
 
     /// `tag:yaml.org,2002:int` as `!!int`; any other tag as written.

@@ -246,6 +246,10 @@ struct ConfigServiceAgentPathTests {
         ("~: x\n", "~"),
         ("? [a, b]\n: x\n", "config.yaml"),
         ("base: &c {background_runs: paused}\nai:\n  <<: [*c, x]\n", "ai.<<"),
+        ("base: &x\n  - background_runs: allowed\nai:\n  <<: *x\n", "ai.<<"),
+        ("a: !!set {x, y}\n", "a"),
+        ("a: !!omap [{x: 1}]\n", "a"),
+        ("a: !!pairs [{x: 1}]\n", "a"),
         ("!!binary YWk=:\n  background_runs: paused\n", "YWk="),
         ("ai:\n  background_runs: !!binary /w==\n", "ai.background_runs")
     ])
@@ -277,12 +281,133 @@ struct ConfigServiceAgentPathTests {
         ("~: x\nai: {background_runs: allowed}\n", "allowed", false),
         ("ai:\n  background_runs: ! on\n", "on", false),
         ("ai:\n  background_runs: !!binary /w==\n", "binary /w==", false),
-        ("base: &c {background_runs: paused}\nai:\n  <<: *c\n", "paused", false)
+        ("base: &c {background_runs: paused}\nai:\n  <<: *c\n", "paused", false),
+        // A merge of an alias of a list: yaml.v3 refuses the file.
+        ("base: &x\n  - background_runs: allowed\nai:\n  <<: *x\n", nil, true),
+        ("x: &x\n  - {k: 1}\nb:\n  <<: *x\nai:\n  background_runs: allowed\n", nil, true),
+        ("x: &x [{k: 1}]\nb:\n  <<: [*x]\nai: {background_runs: allowed}\n", nil, true),
+        ("ai:\n  <<: [{background_runs: paused}]\n", "paused", false),
+        // Only the value Go decodes counts: the own `ai` shadows a merged one.
+        ("<<: {ai: {1: x}}\nai:\n  background_runs: allowed\n", "allowed", false),
+        ("<<: {ai: {1: x}}\nai: {background_runs: paused}\n", "paused", false),
+        ("<<: [{ai: {background_runs: paused}}, {ai: {1: x}}]\n", "paused", false),
+        ("<<: [{ai: {1: x}}, {ai: {background_runs: paused}}]\n", nil, false),
+        // Explicit core tags as yaml.v3 resolves them.
+        ("x: !!timestamp 2001-12-14\nai: {background_runs: allowed}\n", "allowed", false),
+        ("x: !!timestamp 2001-02-30\nai: {background_runs: allowed}\n", nil, true),
+        ("x: !!int 9223372036854775808\nai: {background_runs: allowed}\n", "allowed", false),
+        ("x: !!int _1\nai: {background_runs: allowed}\n", nil, true),
+        ("x: !!float 1e999\nai: {background_runs: allowed}\n", nil, true)
     ] as [(String, String?, Bool)])
     func backgroundAnswerReadsAsGoReadsIt(_ text: String, _ answer: String?, _ unreadable: Bool) {
         let svc = ConfigService(configPath: makeTempConfig(text))
         #expect(svc.backgroundRuns == answer)
         #expect(svc.backgroundRunsUnreadable == unreadable)
+    }
+
+    /// What the writers' allowlist keeps, written exactly so by each writer
+    /// (Settings' unrelated save, the onboarding path patch); `go` is
+    /// yaml.v3's reading of the input (`yamlchk`, keys sorted), which the
+    /// written file still reads as once each writer's own keys (`agents`;
+    /// Settings' `calendar`, `sync`, `transcripts` defaults) are set aside.
+    /// Plain YAML 1.1 scalars (`on`, `1:30`) are a known pre-existing gap of
+    /// the Settings writer (#3115), not in this table (#2850).
+    @Test("A write keeps what fits the allowlist, exactly, in both writers", arguments: [
+        (
+            "c: ~\n",
+            "c: null\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "c: ~\nagents:\n  claude:\n    path: /c\n",
+            "{\"c\":null}"
+        ),
+        (
+            "\"1\": x\n'~': y\n",
+            "'1': x\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n'~': y\n",
+            "\"1\": x\n'~': y\nagents:\n  claude:\n    path: /c\n",
+            "{\"1\":\"x\",\"~\":\"y\"}"
+        ),
+        (
+            "!!str a: x\n",
+            "a: x\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "a: x\nagents:\n  claude:\n    path: /c\n",
+            "{\"a\":\"x\"}"
+        ),
+        (
+            "a: !!str 12\nb: \"x\"\n",
+            "a: '12'\nb: x\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "a: '12'\nb: \"x\"\nagents:\n  claude:\n    path: /c\n",
+            "{\"a\":\"12\",\"b\":\"x\"}"
+        ),
+        (
+            "a: !!binary Y29kZXg=\n",
+            "a: codex\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "a: \"codex\"\nagents:\n  claude:\n    path: /c\n",
+            "{\"a\":\"codex\"}"
+        ),
+        (
+            "base: &c {x: 1}\nai:\n  <<: *c\n",
+            "ai:\n  x: 1\nbase:\n  x: 1\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "base: &c\n  x: 1\nai:\n  <<: &c\n    x: 1\nagents:\n  claude:\n    path: /c\n",
+            "{\"ai\":{\"x\":1},\"base\":{\"x\":1}}"
+        ),
+        (
+            "b1: &c {x: 1}\nb2: &d {y: 2}\nai:\n  <<: [*c, *d]\n",
+            "ai:\n  x: 1\n  y: 2\nb1:\n  x: 1\nb2:\n  y: 2\n"
+                + "calendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "b1: &c\n  x: 1\nb2: &d\n  y: 2\nai:\n  <<:\n  - &c\n    x: 1\n  - &d\n    y: 2\nagents:\n  claude:\n    path: /c\n",
+            "{\"ai\":{\"x\":1,\"y\":2},\"b1\":{\"x\":1},\"b2\":{\"y\":2}}"
+        ),
+        (
+            "ai:\n  <<: [{x: 1}]\n  x: 2\n",
+            "ai:\n  x: 2\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "ai:\n  <<:\n  - x: 1\n  x: 2\nagents:\n  claude:\n    path: /c\n",
+            "{\"ai\":{\"x\":2}}"
+        ),
+        (
+            "\"<<\": x\n",
+            "'<<': x\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "\"<<\": x\nagents:\n  claude:\n    path: /c\n",
+            "{\"<<\":\"x\"}"
+        ),
+        (
+            "a: [1, {b: c}]\n",
+            "a:\n- 1\n- b: c\ncalendar:\n  sync_days_ahead: 7\nsync:\n  sync_threads: true\ntranscripts:\n  audio_retention_days: 30\n",
+            "a:\n- 1\n- b: c\nagents:\n  claude:\n    path: /c\n",
+            "{\"a\":[1,{\"b\":\"c\"}]}"
+        )
+    ] as [(String, String, String, String)])
+    func writeKeepsTheAllowlist(_ input: String, _ settings: String, _ onboarding: String, _ go: String) throws {
+        let path = makeTempConfig(input)
+        try ConfigService(configPath: path).save()
+        let saved = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(saved == settings, "Settings wrote:\n\(saved)")
+        let patched = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: input)
+        #expect(patched == onboarding, "onboarding wrote:\n\(patched)")
+        for written in [saved, patched] {
+            var yaml = try #require(try GoYAMLText.read(yaml: written).value as? [String: Any])
+            for own in ["agents", "calendar", "sync", "transcripts"] { yaml.removeValue(forKey: own) }
+            #expect(canonical(yaml) == go, "\(written)")
+        }
+    }
+
+    /// A config value in `yamlchk`'s canonical form: sorted keys, quoted
+    /// strings.
+    private func canonical(_ value: Any) -> String {
+        switch value {
+        case let map as [String: Any]:
+            "{" + map.sorted { $0.key < $1.key }.map { "\"\($0.key)\":\(canonical($0.value))" }.joined(separator: ",") + "}"
+        case let seq as [Any]: "[" + seq.map(canonical).joined(separator: ",") + "]"
+        case let text as String: "\"\(text)\""
+        case is NSNull: "null"
+        default: "\(value)"
+        }
+    }
+
+    /// A read outside the consent fails only where yaml.v3 fails: a
+    /// `!!timestamp` Go decodes keeps the default agent readable (#2850).
+    @Test("A !!timestamp Go reads keeps the default agent readable")
+    func timestampKeepsTheDefaultAgentReadable() {
+        let path = makeTempConfig("workbench:\n  default_agent: codex\nx: !!timestamp 2001-12-14\n")
+        #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == .codex)
     }
 
     /// A plain `<<` is flattened into the values Go reads (#2850).

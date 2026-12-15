@@ -52,6 +52,12 @@ struct GoYAMLTextTests {
         ("ai:\n  ? {a: b}\n  : x\n", "ai"),
         ("base: &c {x: 1}\nai:\n  <<: [*c, x]\n", "ai.<<"),
         ("ai:\n  <<: x\n", "ai.<<"),
+        ("base: &x\n  - background_runs: allowed\nai:\n  <<: *x\n", "ai.<<"),
+        ("x: &x\n  - {k: 1}\nb:\n  <<: *x\n", "b.<<"),
+        ("x: &x [{k: 1}]\nb:\n  <<: [*x]\n", "b.<<"),
+        ("a: !!set {x, y}\n", "a"),
+        ("a: !!omap [{x: 1}]\n", "a"),
+        ("ai:\n  b: !!pairs [{x: 1}]\n", "ai.b"),
         ("!!binary YWk=:\n  background_runs: paused\n", "YWk="),
         ("ai:\n  !!binary YmFja2dyb3VuZF9ydW5z: paused\n", "ai.YmFja2dyb3VuZF9ydW5z")
     ])
@@ -59,25 +65,6 @@ struct GoYAMLTextTests {
         #expect { try GoYAMLText.load(yaml: text, forWrite: true) } throws: { error in
             (error as? GoYAMLText.Unwritable)?.key == key
         }
-    }
-
-    /// What the allowlist keeps: string keys (quoted ones included, `!!str`
-    /// on text that reads as a string anyway), untagged and `!!str`
-    /// values, `!!binary` text, a plain `<<` over a mapping or a list of
-    /// them; collections are free.
-    @Test("A write keeps what fits the allowlist", arguments: [
-        "a: on\nb: 1:30\nc: ~\n",
-        "\"1\": x\n'~': y\n",
-        "!!str a: x\n",
-        "a: !!str 12\nb: \"x\"\n",
-        "a: !!binary Y29kZXg=\n",
-        "base: &c {x: 1}\nai:\n  <<: *c\n",
-        "b1: &c {x: 1}\nb2: &d {y: 2}\nai:\n  <<: [*c, *d]\n",
-        "\"<<\": x\n",
-        "a: [1, {b: c}]\n"
-    ])
-    func writeKeepsTheAllowlist(_ text: String) throws {
-        #expect(try GoYAMLText.load(yaml: text, forWrite: true) != nil)
     }
 
     /// A read refuses only what yaml.v3 refuses (or a `<<` whose meaning
@@ -88,13 +75,17 @@ struct GoYAMLTextTests {
         ("ai:\n  background_runs: !!int allowed\n", "ai.background_runs"),
         ("a: !!bool on\n", "a"),
         ("a: !!int 1.0\n", "a"),
-        ("a: !!timestamp 2001-12-14\n", "a"),
+        ("a: !!timestamp 2001-02-30\n", "a"),
         ("workbench:\n  default_agent: !!binary Y29k!ZXg=\n", "workbench.default_agent"),
         ("!!binary a!: x\n", "a!"),
         ("base: &c {background_runs: paused}\nai:\n  !!str <<: *c\n", "ai.<<"),
         ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\n", "ai.<<"),
         ("base: &c {x: 1}\nai:\n  <<: [*c, x]\n", "ai.<<"),
         ("ai:\n  <<: x\n", "ai.<<"),
+        // yaml.v3 merges an alias only of a mapping, never of a list.
+        ("base: &x\n  - background_runs: allowed\nai:\n  <<: *x\n", "ai.<<"),
+        ("x: &x\n  - {k: 1}\nb:\n  <<: *x\nai:\n  background_runs: allowed\n", "b.<<"),
+        ("x: &x [{k: 1}]\nb:\n  <<: [*x]\n", "b.<<"),
         ("ai: {! 1: x, background_runs: allowed}\n", "ai.1"),
         ("ai:\n  !!str 1: x\n", "ai.1"),
         ("? [a, b]\n: x\n", "config.yaml"),
@@ -113,9 +104,68 @@ struct GoYAMLTextTests {
         ("ai:\n  !foo a: x\n", ["ai"]),
         ("a: ! on\nb: ! 1:30\nc: !!int 12\nd: !!float 1\ne: !foo x\n", []),
         ("base: &c {1: x}\nai:\n  <<: *c\n  background_runs: allowed\n", ["base"]),
-        ("\"<<\": x\n!!str a: y\n", [])
+        ("\"<<\": x\n!!str a: y\n", []),
+        // Only the value Go decodes counts: a mapping's own key shadows a
+        // merged one, the first operand holding a key the later ones.
+        ("<<: {ai: {1: x}}\nai:\n  background_runs: allowed\n", []),
+        ("<<: [{ai: {background_runs: paused}}, {ai: {1: x}}]\n", []),
+        ("<<: [{ai: {1: x}}, {ai: {background_runs: paused}}]\n", ["ai"]),
+        ("<<: {ai: {1: x}}\nzz: {<<: {ai: {background_runs: paused}}}\n", ["ai"]),
+        // The merge operands yaml.v3 takes: a mapping written in place or
+        // aliased, a list of them written in place (anchored or not).
+        ("<<: [{a: 1}]\n", []),
+        ("<<: &s [{a: 1}]\n", []),
+        ("b1: &c {x: 1}\nb2: &d {y: 2}\nai:\n  <<: [*c, *d]\n", []),
+        ("a: !!timestamp 2001-12-14\nb: !!set {x, y}\n", [])
     ] as [(String, [String])])
     func readTakes(_ text: String, _ anyKeyed: [String]) throws {
         #expect(try GoYAMLText.read(yaml: text).anyKeyed == Set(anyKeyed))
+    }
+    /// An explicitly tagged core scalar reads exactly as yaml.v3's `resolve`
+    /// takes it (each row checked against yaml.v3 v3.0.1): an int past
+    /// int64 falls back to uint64, a leading `_` is never a number, a float
+    /// out of range or a uint64 under `!!float` is refused, a timestamp is
+    /// one of Go's four layouts with its fields in range (#2850).
+    @Test("An explicit core tag reads as yaml.v3 resolves it", arguments: [
+        ("!!int 9223372036854775807", true), ("!!int 9223372036854775808", true),
+        ("!!int 18446744073709551615", true), ("!!int 18446744073709551616", false),
+        ("!!int -9223372036854775808", true), ("!!int -9223372036854775809", false),
+        ("!!int +9223372036854775808", false), ("!!int +12", true), ("!!int _1", false), ("!!int 1_0", true),
+        ("!!int +_1", true), ("!!int 0x_1F", true), ("!!int 0xFFFFFFFFFFFFFFFF", true), ("!!int 0b101", true),
+        ("!!int -0b101", true), ("!!int 0o17", true), ("!!int 0O17", true), ("!!int 017", true), ("!!int 08", false),
+        ("!!int 0", true), ("!!int 0x", false), ("!!int .5", false), ("!!int 1.0", false), ("!!int 2001-12-14", false),
+        ("!!int <<", false), ("!!int \"12\"", true), ("!!int ._5", false),
+        ("!!float _1.5", false), ("!!float 1e999", false), ("!!float -1e999", false), ("!!float 1e-999", true),
+        ("!!float 1_0.5", true), ("!!float 1", true), ("!!float 9223372036854775808", false), ("!!float 0x1F", true),
+        ("!!float .5", true), ("!!float .5e3", true), ("!!float .5_0", true), ("!!float .5e999", false),
+        ("!!float -.5", true), ("!!float +.inf", true), ("!!float -.nan", false), ("!!float .NaN", true),
+        ("!!float 1.", true), ("!!float 1e5", true), ("!!float 1E+5", true), ("!!float abc", false),
+        ("!!float ._5", false), ("!!float .5e1_0", true), ("!!float .5__0", false), ("!!float .5_", false),
+        ("!!null ~", true), ("!!null", true), ("!!null \"\"", true), ("!!bool yes", false), ("!!bool True", true),
+        ("!!timestamp 2001-12-14", true), ("!!timestamp 2001-1-4", true), ("!!timestamp 2001-02-30", false),
+        ("!!timestamp 2001-13-01", false), ("!!timestamp 2001-12-14T21:59:43.10Z", true),
+        ("!!timestamp 2001-12-14t21:59:43.10-05:00", true), ("!!timestamp 2001-12-14 21:59:43.10", true),
+        ("!!timestamp 2001-12-14 21:59:43", true), ("!!timestamp 2001-12-14T21:59:43", false),
+        ("!!timestamp 2001-12-14T25:59:43Z", false), ("!!timestamp 2001-12-14T1:2:3Z", true),
+        ("!!timestamp 2001-12-14T21:59:43,10Z", true), ("!!timestamp 2001-12-14T21:59:43.10+0500", false),
+        ("!!timestamp 2001-12-14 21:59:43.10 -5", false), ("!!timestamp 12", false), ("!!timestamp foo", false),
+        ("!!timestamp 02001-12-14", false), ("!!timestamp 2001-12-14x", false), ("!!timestamp 2000-02-29", true),
+        ("!!timestamp 2001-02-29", false), ("!!timestamp 2001-12-14T21:59:60Z", false),
+        ("!!timestamp 2001-12-14T21:59:43+24:00", true), ("!!timestamp 2001-12-14T21:59:43+05:60", true),
+        ("!!timestamp 2001-12-14T21:59:43+25:00", false), ("!!timestamp 2001-12-14T21:59:43+05:61", false),
+        ("!!timestamp 2001-12-14T24:00:00Z", false), ("!!timestamp 2001-12-14T21:59:43.1234567891234Z", true),
+        ("!!timestamp 2001-12-14T21:59:43.Z", false), ("!!timestamp 2001-12-14T21:59:43z", false),
+        ("!!timestamp 2001-12-14T21:59:43+5:00", false), ("!!timestamp 2001-12-14  21:59:43", true),
+        ("!!timestamp 2001-12-0", false), ("!!timestamp 2001-0-1", false), ("!!timestamp 2001-12-14T21:059:43Z", false),
+        ("!!timestamp 0000-01-01", true), ("!!timestamp 2001-12-14T21:59:43-00:00", true),
+        ("!!timestamp \"2001-12-14\"", true), ("!!timestamp 2001-12-14T21:59Z", false)
+    ] as [(String, Bool)])
+    func explicitCoreTagReadsAsGoResolves(_ scalar: String, _ goReads: Bool) {
+        let text = "a: \(scalar)\n"
+        if goReads {
+            #expect(throws: Never.self, "\(scalar)") { try GoYAMLText.read(yaml: text) }
+        } else {
+            #expect(throws: GoYAMLText.GoRejects.self, "\(scalar)") { try GoYAMLText.read(yaml: text) }
+        }
     }
 }
