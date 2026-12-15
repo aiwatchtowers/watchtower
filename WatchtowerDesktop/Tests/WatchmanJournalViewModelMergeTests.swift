@@ -42,13 +42,17 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
                                         actions: actions)
     }
 
-    private func merge(_ id: Int64, workbench: Int64 = 1) -> WatchmanOwnerMerge {
+    private func merge(_ id: Int64, workbench: Int64 = 1, name: String = "") -> WatchmanOwnerMerge {
         WatchmanOwnerMerge(itemID: id, sessionID: 62, targetID: 0, workbenchID: workbench, folder: "/repo/acme-web",
                            since: date("2026-11-17T02:00:00Z"),
                            card: .init(pr: 12, prURL: nil, base: "main", branch: "feature/billing", title: "Billing",
                                        hasCI: true, notLandedAt: nil),
-                           ask: "")
+                           ask: "", workbenchName: name)
     }
+
+    /// Go's answer to a tap on a merge already settled elsewhere (watchman.merged's `changed`).
+    private static let changed = TowerWriteError(
+        "Couldn't tell Watchman about the merge: it is no longer waiting for you.", code: .changed)
 
     private func waiting(_ id: Int64) -> WatchmanItem {
         WatchmanItem(id: id, workbenchName: "acme-web", sessionID: 3, state: "parked", outcome: "parked",
@@ -84,7 +88,8 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         XCTAssertEqual(vm.allWaiting.count, 0)
     }
 
-    /// A tower failure keeps the card and says why on the card's line.
+    /// A real refusal (the item still waits after the reread) keeps the card
+    /// and says why on the action line.
     func testMergedFailureKeepsCard() async {
         let still = snapshot(merges: [merge(50)])
         let vm = model(Replies([.success(still), .success(still)])) { _, _ in throw TowerSaid() }
@@ -92,6 +97,12 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         await vm.merged(itemID: 50, anyway: false)
         XCTAssertEqual(vm.actionError, "The Mac didn't confirm. Try again.")
         XCTAssertEqual(ids(vm.allWaiting), ["merge-50"])
+
+        let refused = model(Replies([.success(still), .success(still)])) { _, _ in throw Self.changed }
+        await refused.load()
+        await refused.merged(itemID: 50, anyway: false)
+        XCTAssertEqual(refused.actionError, Self.changed.sentence, "a refusal on a card that still waits shows")
+        XCTAssertEqual(ids(refused.allWaiting), ["merge-50"])
     }
 
     /// Merges first, then the nights' Waiting for you cards; a night-less
@@ -115,12 +126,29 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         XCTAssertEqual(vm.merges.map(\.itemID), [51])
     }
 
-    /// Settled on the phone or by Go before the tap: the tower says nothing
-    /// is wrong, the reread drops the card, and no error line shows.
+    /// A workbench whose only merge has no night in the read is a scope
+    /// option too, by the merge's workbench name.
+    func testScopeOffersAMergeOnlyWorkbench() async {
+        let item = WatchmanItem(id: 7, workbenchID: 1, workbenchName: "acme-web", sessionID: 3, state: "parked",
+                                outcome: "parked", question: "Store the window per workbench?",
+                                createdAt: date("2026-11-17T02:14:00Z"))
+        let vm = model(Replies([.success(snapshot(nights: [night(waiting: [item])],
+                                                  merges: [merge(50, workbench: 2, name: "acme-api")]))]))
+        await vm.load()
+        XCTAssertEqual(vm.scopeOptions.map(\.id), [2, 1])
+        XCTAssertEqual(vm.scopeOptions.map(\.name), ["acme-api", "acme-web"])
+        vm.pick(scope: 2)
+        XCTAssertEqual(vm.scopeTitle, "acme-api")
+        XCTAssertEqual(vm.merges.map(\.itemID), [50])
+    }
+
+    /// Settled on the phone or by Go before the tap: Go refuses the late tap
+    /// `changed`, the reread drops the card, and no error line shows.
     func testSettledElsewhereLeavesAndLateTapIsQuiet() async {
         let presses = Presses()
         let vm = model(Replies([.success(snapshot(merges: [merge(50)])), .success(snapshot(merges: []))])) { id, anyway in
             presses.calls.append((id, anyway))
+            throw Self.changed
         }
         await vm.load()
         await vm.merged(itemID: 50, anyway: true)

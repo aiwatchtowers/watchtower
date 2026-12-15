@@ -89,6 +89,7 @@ extension WatchmanJournalQueriesTests {
         let merge = try XCTUnwrap(merges.first { $0.itemID == 50 })
         XCTAssertEqual(merge.sessionID, 62)
         XCTAssertEqual(merge.workbenchID, 1)
+        XCTAssertEqual(merge.workbenchName, "acme-web", "the scope menu's name for a merge-only workbench")
         XCTAssertEqual(merge.ask, "")
         XCTAssertEqual(merge.since, AutomationDates.parse("2026-12-10T10:30:00Z"))
         XCTAssertEqual(merge.card, WatchmanOwnerMerge.Card(pr: 12, prURL: nil, base: "main", branch: "feature/billing",

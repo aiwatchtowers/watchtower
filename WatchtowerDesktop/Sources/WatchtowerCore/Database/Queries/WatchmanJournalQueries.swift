@@ -287,7 +287,8 @@ package enum WatchmanJournalQueries {
     package static func ownerMerges(_ db: Database, workbench: Int64?, session: Int64?) throws -> [WatchmanOwnerMerge] {
         guard try db.tableExists("watchman_items") else { return [] }
         let rows = try Row.fetchAll(db, sql: """
-            SELECT w.id, w.workbench_id, COALESCE(w.session_id, 0) AS session_id, COALESCE(w.target_id, 0) AS target_id,
+            SELECT w.id, w.workbench_id, COALESCE(p.name, '') AS workbench_name,
+                COALESCE(w.session_id, 0) AS session_id, COALESCE(w.target_id, 0) AS target_id,
                 w.owner_merge_since, w.owner_merge_card, COALESCE(w.owner_merge_ask, '') AS owner_ask,
                 COALESCE(CASE WHEN w.workbench_folder_id IS NULL THEN p.folder_path ELSE f.folder_path END, '') AS folder
             FROM watchman_items w
@@ -306,7 +307,8 @@ package enum WatchmanJournalQueries {
             let card: String? = row["owner_merge_card"]
             return WatchmanOwnerMerge(itemID: row["id"], sessionID: session, targetID: target,
                                       workbenchID: row["workbench_id"], folder: row["folder"], since: since,
-                                      card: card.flatMap(WatchmanOwnerMerge.Card.parse), ask: row["owner_ask"])
+                                      card: card.flatMap(WatchmanOwnerMerge.Card.parse), ask: row["owner_ask"],
+                                      workbenchName: row["workbench_name"])
         }
     }
 

@@ -71,9 +71,12 @@ struct WatchmanHomeRow: View {
                     Image(systemName: WatchmanStyle.icon)
                         .foregroundStyle(WatchmanJournalStyle.tone)
                         .accessibilityHidden(true)
+                    // Wraps in Home's narrow column (~352 pt) rather than
+                    // cutting off the merges part.
                     Text(Self.nightLine(counts))
                         .font(.callout)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .buttonStyle(.plain)

@@ -57,8 +57,8 @@ enum WatchmanShotFixtures {
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
             case .homeRow: NSSize(width: 420, height: 0)
-            // Home's narrowest column is 820 pt wide: the merges part fits on one line there.
-            case .homeMerges: NSSize(width: 600, height: 0)
+            // Home's narrow column at the 900 pt two-column breakpoint: the line wraps.
+            case .homeMerges: NSSize(width: 352, height: 0)
             case .legacyJournal: NSSize(width: 420, height: 240)
             case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)

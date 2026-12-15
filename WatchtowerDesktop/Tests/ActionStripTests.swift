@@ -68,6 +68,26 @@ final class ActionStripTests: XCTestCase {
         XCTAssertNoThrow(try WatchmanJournalContent(model: model, scrolls: false).inspect().find(text: text.line))
     }
 
+    /// A night with nothing waiting says so under the night, as before #3058.
+    func testNothingWaitingLineShows() async throws {
+        let night = Self.date("2026-12-09T12:00:00Z")
+        let decided = WatchmanItem(id: 30, workbenchID: 1, workbenchName: "acme-web", sessionID: 62, kind: "check",
+                                   question: "Use EUR for the invoice total?", choice: "yes", createdAt: night)
+        let model = WatchmanJournalViewModel(
+            read: { .init(nights: [WatchmanNight(date: night, waiting: [], decided: [decided])], deciding: []) },
+            now: { Self.date("2026-12-10T09:00:00Z") })
+        await model.load()
+        let view = WatchmanJournalContent(model: model, scrolls: false)
+        XCTAssertNoThrow(try view.inspect().find(text: WatchmanJournalCopy.nothingWaiting))
+
+        let waits = WatchmanJournalViewModel(
+            read: { .init(nights: [], deciding: [], merges: [Self.merge(nil)]) },
+            now: { Self.date("2026-12-10T09:00:00Z") })
+        await waits.load()
+        XCTAssertThrowsError(try WatchmanJournalContent(model: waits, scrolls: false).inspect()
+            .find(text: WatchmanJournalCopy.nothingWaiting))
+    }
+
     func testReadFailureOffersRetryAndActionErrorShows() async throws {
         struct ReadError: Error {}
         let failed = WatchmanJournalViewModel { throw ReadError() }

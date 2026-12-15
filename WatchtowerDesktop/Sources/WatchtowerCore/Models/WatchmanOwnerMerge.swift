@@ -61,6 +61,8 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
     package let sessionID: Int64
     package let targetID: Int64
     package let workbenchID: Int64
+    /// The workbench's name (the scope menu's option when no recent night has it).
+    package let workbenchName: String
     package let folder: String
     package let since: Date
     package let card: Card?
@@ -74,12 +76,14 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
         folder: String,
         since: Date,
         card: Card?,
-        ask: String
+        ask: String,
+        workbenchName: String = ""
     ) {
         self.itemID = itemID
         self.sessionID = sessionID
         self.targetID = targetID
         self.workbenchID = workbenchID
+        self.workbenchName = workbenchName
         self.folder = folder
         self.since = since
         self.card = card

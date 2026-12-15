@@ -502,11 +502,14 @@ final class WatchmanJournalViewModel {
         return scope.flatMap { id in scopeOptions.first { $0.id == id }?.name } ?? WatchmanJournalCopy.scopeAll
     }
 
-    /// Every workbench with an item in the nights read, by name.
+    /// Every workbench with an item in the nights read or a merge that
+    /// waits (a merge has no night limit), by name.
     var scopeOptions: [(id: Int64, name: String)] {
         var names: [Int64: String] = [:]
-        for item in snapshot.nights.flatMap(\.items) where names[item.workbenchID] == nil {
-            names[item.workbenchID] = item.workbenchName.isEmpty ? "#\(item.workbenchID)" : item.workbenchName
+        let entries = snapshot.nights.flatMap(\.items).map { ($0.workbenchID, $0.workbenchName) }
+            + snapshot.merges.map { ($0.workbenchID, $0.workbenchName) }
+        for (id, name) in entries where names[id] == nil {
+            names[id] = name.isEmpty ? "#\(id)" : name
         }
         return names.map { (id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
     }
@@ -589,19 +592,21 @@ final class WatchmanJournalViewModel {
     }
 
     /// A merge card's I merged it / Check again (`anyway` false: Go checks
-    /// the base) or Settle anyway (true), through `watchman.merged`. A
-    /// failure is the action line and the card stays; a success rereads, so
-    /// a merge settled elsewhere (the phone, Go) leaves quietly.
+    /// the base) or Settle anyway (true), through `watchman.merged`. Every
+    /// press rereads: a merge settled elsewhere (the phone, Go — whose late
+    /// tap Go refuses as changed) leaves quietly; a failure is the action
+    /// line only while its card still waits after the reread.
     func merged(itemID: Int64, anyway: Bool) async {
         actionError = nil
+        var line: String?
         do {
             try await actions.merged(itemID, anyway)
         } catch {
             NSLog("WatchmanJournal: settling merge %lld: %@", itemID, error.localizedDescription)
-            actionError = Self.reason(error)
-            return
+            line = Self.reason(error)
         }
         await load()
+        if let line, snapshot.merges.contains(where: { $0.itemID == itemID }) { actionError = line }
     }
 
     /// Undo: reopens a task Watchman closed, through Go. A close that no

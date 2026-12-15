@@ -33,6 +33,20 @@ final class WatchmanHomeRowTests: XCTestCase {
         XCTAssertNil(journal.session)
     }
 
+    /// Home's Journal › clears a workbench scope picked before (no session
+    /// filter was on), so the journal shows every merge Home counted.
+    func testHomeJournalClearsAPickedScope() async {
+        let appState = AppState.isolated()
+        let journal = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
+        appState.watchmanJournal = journal
+        journal.pick(scope: 2)
+        XCTAssertEqual(journal.scope, 2)
+        await appState.openWatchmanJournal(session: nil)
+        XCTAssertNil(journal.scope)
+        XCTAssertNil(journal.session)
+        XCTAssertEqual(appState.selectedDestination, .inbox)
+    }
+
     /// The merges part is amber like the unsure part, after it.
     func testMergesPartFollowsTheNight() {
         var counts = WatchmanNightCounts(start: .distantPast, decided: 4, unsure: 1, waiting: 0)

@@ -7,12 +7,16 @@ extension AppState {
     /// The one way to the Watchman's journal: the Inbox's Watchman entry
     /// (the project console is gone, #3058). Home's "Journal ›" (nil: every
     /// session), the strip menu's Journal and a goal-less session's Journal ›
-    /// (its session: the journal narrows to it) come here.
+    /// (its session: the journal narrows to it) come here. Home's opens it
+    /// whole: no session filter and no workbench scope left from before, so
+    /// it shows every merge Home counted.
     func openWatchmanJournal(session: Int64?) async {
-        watchmanJournal?.filter(session: session.map {
-            WatchmanJournalViewModel.SessionFilter(id: $0, title: Self.journalSessionTitle(
-                $0, title: workbenchesViewModel?.sessionTitle($0)))
-        })
+        if let session {
+            watchmanJournal?.filter(session: WatchmanJournalViewModel.SessionFilter(
+                id: session, title: Self.journalSessionTitle(session, title: workbenchesViewModel?.sessionTitle(session))))
+        } else {
+            watchmanJournal?.pick(scope: nil)
+        }
         await openInbox(InboxRoute(entry: .watchman))?.value
     }
 
