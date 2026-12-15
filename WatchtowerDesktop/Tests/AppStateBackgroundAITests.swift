@@ -199,6 +199,23 @@ final class AppStateBackgroundAITests: XCTestCase {
         XCTAssertNotNil(state.backgroundAIConsentSheet.model?.reserve, "the saved reserve is listed")
     }
 
+    /// The catalog read saw one config, then another writer saved another
+    /// before the disclosure read it: the pairs may be the old config's, so
+    /// the saved reserve is listed (over-report, never under) (#2850).
+    func testAConfigChangedAfterTheCatalogReadListsTheSavedReserve() async throws {
+        let (state, path) = try appState(config: "ai: {provider: claude, fallback: {enabled: true, provider: ollama}}\n")
+        state.consentCatalogReloadOverride = {
+            try? self.write("ai: {provider: claude, model: m, fallback: {enabled: true, provider: ollama}}\n", to: path)
+            return true
+        }
+
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
+
+        XCTAssertEqual(state.backgroundAIConsentSheet.opened, .reEntry)
+        XCTAssertNotNil(state.backgroundAIConsentSheet.model?.reserve, "another config than the catalog's: the saved reserve is listed")
+    }
+
     /// Background AI became allowed (on another surface, read back on
     /// activation) while a re-entry waited for its catalog read: that
     /// re-entry is dropped, no sheet opens after the approval (Decision 12).

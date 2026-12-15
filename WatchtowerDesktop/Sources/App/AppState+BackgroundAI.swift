@@ -85,30 +85,36 @@ extension AppState {
         bringMainWindowForward()
         // A sheet already up, or the config error: no read needed.
         if (isBackgroundAIConsentPresented && aiModelCatalog.isLoaded) || backgroundAIConfigUnreadable {
-            openBackgroundAIConsent(catalogRead: false)
+            openBackgroundAIConsent(catalogConfig: nil)
             return
         }
         // The reserve pairs follow the config as saved now: read the catalog
         // once, then open whether or not that read worked (a failed read
-        // lists the saved reserve: over-report, never under). A request
-        // while that read runs joins it; a close, an answer or an allow
-        // meanwhile drops it (Decision 12), and only this request's token
-        // may open.
+        // lists the saved reserve: over-report, never under). The read's
+        // pairs count only for the config it saw: the file's bytes, the same
+        // before and after the read. A request while that read runs joins
+        // it; a close, an answer or an allow meanwhile drops it (Decision
+        // 12), and only this request's token may open.
         guard let token = backgroundAIConsentSheet.beginPendingPresentation() else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let path = self.sharedConfig.connectionConfigPath
+            let before = ConfigService.readConfigSnapshot(atPath: path).bytes
             let read = await self.reloadCatalogForConsent()
+            let after = ConfigService.readConfigSnapshot(atPath: path).bytes
             self.backgroundAIConsentSheet.follow(self.backgroundAI)
             guard self.backgroundAIConsentSheet.endPendingPresentation(token) else { return }
-            self.openBackgroundAIConsent(catalogRead: read)
+            self.openBackgroundAIConsent(catalogConfig: read && before == after ? after : nil)
         }
     }
 
-    private func openBackgroundAIConsent(catalogRead: Bool) {
+    /// `catalogConfig`: the config bytes the catalog this opening read saw;
+    /// nil when it saw none for sure.
+    private func openBackgroundAIConsent(catalogConfig: Data?) {
         backgroundAIConsentSheet.dismissCatalogRetry()
         let outcome = backgroundAIConsentSheet.present(
             configUnreadable: backgroundAIConfigUnreadable, catalogLoaded: aiModelCatalog.isLoaded
-        ) { makeBackgroundAIConsentModel(reservePairsRead: catalogRead) }
+        ) { makeBackgroundAIConsentModel(reservePairsConfig: catalogConfig) }
         switch outcome {
         case let .retry(kind, model):
             backgroundAIConsentSheet.close()
@@ -212,25 +218,29 @@ extension AppState {
     /// Settings' unsaved edits, and after Goals switched the provider. Nil
     /// when the file is there but cannot be read: the host shows the config
     /// error instead (defaults stand only for a missing or empty file).
+    /// `reservePairsConfig`: the config bytes the catalog's reserve pairs
+    /// were read from, when this opening read them.
     func makeBackgroundAIConsentModel(
         runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner(),
-        reservePairsRead: Bool = false
+        reservePairsConfig: Data? = nil
     ) -> BackgroundAIConsentModel? {
         let path = sharedConfig.connectionConfigPath
         let yaml: [String: Any]
-        switch ConfigService.readConfig(atPath: path) {
+        let (read, bytes) = ConfigService.readConfigSnapshot(atPath: path)
+        switch read {
         case .absent, .empty: yaml = [:]
         case .mapping(let read): yaml = read
         case .unreadable: return nil
         }
         let catalog = AIModelCatalog.shared
-        // A reserve is left out only when this opening read the catalog
-        // (`reservePairsRead`): an older read may pair the old providers, so
-        // the saved reserve is listed (over-report, never under).
+        // A reserve is left out only when this opening read the catalog from
+        // the very config disclosed here (`reservePairsConfig`): a read of
+        // another one may pair other providers, so the saved reserve is
+        // listed (over-report, never under).
         // A key set twice in different case reads as unreadable (fail closed).
         guard let setup = try? BackgroundAIConsentSetup.read(
             yaml, displayName: catalog.displayName, subscription: catalog.subscription, reservePeer: catalog.reservePeer(of:),
-            catalogLoaded: reservePairsRead && catalog.isLoaded
+            catalogLoaded: reservePairsConfig != nil && reservePairsConfig == bytes && catalog.isLoaded
         ) else { return nil }
         return BackgroundAIConsentModel(runner: runner, configPath: path, setup: setup)
     }

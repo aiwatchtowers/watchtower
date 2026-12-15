@@ -182,14 +182,24 @@ final class ConfigService {
     }
 
     static func readConfig(atPath path: String) -> ConfigRead {
-        let data: Data
+        readConfigSnapshot(atPath: path).read
+    }
+
+    /// `readConfig` with the bytes it parsed (empty for a missing file, nil
+    /// when the file cannot be read), so a caller can tell whether two reads
+    /// saw the same file.
+    static func readConfigSnapshot(atPath path: String) -> (read: ConfigRead, bytes: Data?) {
         do {
-            data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            return (parseConfig(data), data)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return .absent
+            return (.absent, Data())
         } catch {
-            return .unreadable(reason: "config.yaml can't be read")
+            return (.unreadable(reason: "config.yaml can't be read"), nil)
         }
+    }
+
+    private static func parseConfig(_ data: Data) -> ConfigRead {
         guard let str = String(data: data, encoding: .utf8) else {
             return .unreadable(reason: "config.yaml is not UTF-8 text")
         }
