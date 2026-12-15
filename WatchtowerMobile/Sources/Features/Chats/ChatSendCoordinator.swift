@@ -603,7 +603,7 @@ final class ChatSendCoordinator {
             // sends the same three (mode, message, key), so the hub answers it `already`, never as a plain send.
             let turn = TuneTurnParams(
                 conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded,
-                mode: request.mode, messageID: request.messageID
+                mode: request.mode, messageID: request.messageID, routing: request.routing
             )
             echo = await run(turn, record: &record, \.turnActionID)
         } else {

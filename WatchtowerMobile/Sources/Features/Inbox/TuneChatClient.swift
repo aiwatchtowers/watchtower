@@ -135,7 +135,7 @@ final class TuneChatClient: ChatClient {
         let c = feed.conversation
         let own = tune.ownTurnID(deviceID: deviceID)
         let conversation = ChatFeed.Conversation(
-            id: c.id, title: c.title, project: c.project, routing: c.routing, actualProvider: c.actualProvider,
+            id: c.id, title: c.title, project: c.project, routing: tune.routing ?? c.routing, actualProvider: c.actualProvider,
             actualModel: c.actualModel, routingReason: c.routingReason, liveSlackSince: c.liveSlackSince,
             lease: tune.running ? ChatFeed.Lease(owner: own == nil ? "desktop" : "hub", turnID: own ?? "") : nil
         )
@@ -149,6 +149,28 @@ final class TuneChatClient: ChatClient {
             id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status ?? m.status, errorCode: m.errorCode,
             errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: siblings ?? m.siblings, attachments: m.attachments,
             steps: m.steps, parts: parts ?? m.parts
+        )
+    }
+
+    /// What the Watchman goal chat's pill offers, from the record's `models`; nil without them (an older tower, or any
+    /// other chat): no pill. The rows carry no routing table, so no fallback pair or capability line is drawn.
+    func routingCatalog(_ conversation: Int64) -> ChatRoutingCatalog? {
+        guard watchman != nil, let models = tuneFeed(conversation)?.models else { return nil }
+        var order: [String] = []
+        var rows: [String: (name: String, models: [String], caps: ChatProviderCaps)] = [:]
+        for model in models {
+            var row = rows[model.provider] ?? (model.displayName, [], ChatProviderCaps())
+            if rows[model.provider] == nil { order.append(model.provider) }
+            if !model.model.isEmpty, !row.models.contains(model.model) { row.models.append(model.model) }
+            row.caps.images = row.caps.images || model.images
+            row.caps.pdfs = row.caps.pdfs || model.pdf
+            rows[model.provider] = row
+        }
+        return ChatRoutingCatalog(
+            providers: order.compactMap { id in
+                rows[id].map { ChatRoutingCatalog.Provider(id: id, displayName: $0.name, models: $0.models, caps: $0.caps) }
+            },
+            status: nil, statusError: nil, capabilitiesKnown: false
         )
     }
 
@@ -370,7 +392,8 @@ final class TuneChatClient: ChatClient {
         if let over = ComposerAttachment.overCap(files) { return over }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: mode == .send ? nil : request.messageID,
-            text: mode == .regenerate ? "" : request.text, attachments: files, draft: draft,
+            text: mode == .regenerate ? "" : request.text, attachments: files,
+            routing: watchman != nil ? request.routing : nil, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
             queued: request.draft?.queued ?? false
         )

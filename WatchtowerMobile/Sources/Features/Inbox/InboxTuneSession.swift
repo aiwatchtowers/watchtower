@@ -25,6 +25,8 @@ final class InboxTuneSession: Identifiable {
     let client: TuneChatClient
     let conversation: ChatConversationModel
     let composer: ChatComposerModel
+    /// The Watchman goal chat's model pill (#3014 D-M5): shown only while the record carries `models`.
+    let routing: ChatRoutingModel
     private(set) var content = InboxTuneContent.chat
     /// The artifact the viewer shows (a reply's artifact button).
     var artifact: ChatArtifactContent?
@@ -54,7 +56,9 @@ final class InboxTuneSession: Identifiable {
         self.folderID = folderID
         self.client = client
         self.conversation = conversation
-        composer = ChatComposerModel(conversation: conversation)
+        let composer = ChatComposerModel(conversation: conversation)
+        self.composer = composer
+        routing = ChatRoutingModel(client: client) { composer }
         conversation.onConversationCreated = { [weak self] id in self?.adopted(id) }
         // As the Chats tab's screens (`ChatsCenter.conversation`): a queued message on its way when the sheet closed
         // comes back unsent into the chat's open composer or its kept draft (with its key); a Send applied after the
@@ -120,6 +124,28 @@ final class InboxTuneSession: Identifiable {
         followed = keptFollowUp
         registerComposer()
         updateHold()
+        syncRouting()
+    }
+
+    /// The pill's menu from the record's `models`, and the pick settled: once the record reports the pick the composer
+    /// carries (the hub stored it with a turn), the composer lets it go, so the pill shows what the tower holds and a
+    /// pick made on the Mac meanwhile is never overridden by this phone's old one. A pick the hub refused stays
+    /// carried and shown, and goes again with the next turn.
+    func syncRouting() {
+        guard let id = conversation.conversationID else {
+            routing.catalog = nil
+            return
+        }
+        routing.catalog = client.routingCatalog(id)
+        guard let carried = composer.routing, let held = client.tuneFeed(id)?.routing,
+              Self.samePick(carried, held) else { return }
+        composer.routing = nil
+    }
+
+    /// Auto is one pick whatever else the record names; a pinned provider with no model is Auto's model.
+    private static func samePick(_ a: ChatRouting, _ b: ChatRouting) -> Bool {
+        guard a.mode == b.mode else { return false }
+        return a.mode != "pinned" || (a.provider == b.provider && (a.model ?? "") == (b.model ?? ""))
     }
 
     /// The chat's kept follow-up now.
@@ -163,6 +189,7 @@ final class InboxTuneSession: Identifiable {
     /// The center's snapshot moved: the record, and Send's hold (a send recovered after a relaunch, or settled).
     func snapshotChanged() {
         client.snapshotChanged()
+        syncRouting()
         refreshEditKeepsFiles()
         updateHold()
     }

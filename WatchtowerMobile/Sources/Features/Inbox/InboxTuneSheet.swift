@@ -113,7 +113,7 @@ struct InboxTuneShot {
 }
 
 /// The Tune sheet (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s feed and composer over
-/// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, routing pill, pickers,
+/// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, pickers,
 /// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
 /// while the Mac is away. A reply that ends after the sheet closed is in the record when it opens again (no push).
 struct InboxTuneSheet: View {
@@ -247,6 +247,7 @@ struct TuneChatPane<Header: View>: View {
             if takesFiles {
                 ChatComposerView(
                     model: session.composer, field: session.fieldConfig, attachButton: attachButton,
+                    routing: session.routing.showsPill ? session.routing : nil,
                     onPasteData: { data, name in stage(data, name) }, shellFiles: draftFiles, onSend: send
                 )
             } else {

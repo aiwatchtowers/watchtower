@@ -43,6 +43,9 @@ struct TuneTurnParams: ActionParams {
     let mode: String?
     /// The edited owner message or the regenerated reply; nil for a send.
     let messageID: Int64?
+    /// The Watchman goal chat's model pick for this turn (#3014 D-M5); the key is absent without one. The hub stores
+    /// it before it spawns the turn.
+    let routing: ChatRouting?
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"
@@ -50,6 +53,7 @@ struct TuneTurnParams: ActionParams {
         case attachmentIDs = "attachmentIds"
         case mode
         case messageID = "messageId"
+        case routing
     }
 
     init(
@@ -58,8 +62,10 @@ struct TuneTurnParams: ActionParams {
         clientKey: String,
         attachmentIDs: [Int64] = [],
         mode: ChatTurnMode = .send,
-        messageID: Int64? = nil
+        messageID: Int64? = nil,
+        routing: ChatRouting? = nil
     ) {
+        self.routing = routing
         self.conversationID = conversationID
         self.text = text
         self.clientKey = clientKey
@@ -215,6 +221,10 @@ struct TuneFeed: SliceMirror {
     /// The shown rows that are Watchman notes or goal reports, no turn's answer: no Regenerate or Retry on them, and a
     /// trailing one does not hide Retry on the newest failed reply. Empty from an older tower and for any other chat.
     let notes: Set<Int64>
+    /// A Watchman goal chat's model pick as its next turn runs it (#3014 D-M5), and the models it may pick from; nil
+    /// from an older tower and for any other chat, which show no pill.
+    let routing: ChatRouting?
+    let models: [ChatList.Model]?
 
     init(
         feed: ChatFeed,
@@ -227,8 +237,12 @@ struct TuneFeed: SliceMirror {
         more: Bool,
         branches: Bool = false,
         runningMessageID: Int64? = nil,
-        notes: Set<Int64> = []
+        notes: Set<Int64> = [],
+        routing: ChatRouting? = nil,
+        models: [ChatList.Model]? = nil
     ) {
+        self.routing = routing
+        self.models = models
         self.feed = feed
         self.running = running
         self.stoppable = stoppable
@@ -264,13 +278,14 @@ struct TuneFeed: SliceMirror {
         branches = try c.decodeIfPresent(Bool.self, forKey: .branches) ?? false
         runningMessageID = try c.decodeIfPresent(Int64.self, forKey: .runningMessageID)
         notes = Set(try c.decodeIfPresent([Int64].self, forKey: .notes) ?? [])
-        // `routing` and `models` (the goal chat's model pick, #3014 D-M5) are read by the model picker, not here.
+        routing = try c.decodeIfPresent(ChatRouting.self, forKey: .routing)
+        models = try c.decodeIfPresent([ChatList.Model].self, forKey: .models)
     }
 
     enum CodingKeys: String, CodingKey {
         case feed, running, stoppable
         case turnID = "turnId"
-        case startedBy, proposals, notice, more, branches, notes
+        case startedBy, proposals, notice, more, branches, notes, routing, models
         case runningMessageID = "runningMessageId"
     }
 
