@@ -21,12 +21,15 @@ package enum AgentActionQueries {
     /// except an unknown outcome the owner has not dismissed yet
     /// (`ConnectorCallProposal.awaitsDismissal`, ask #342), which waits on the
     /// owner like a pending proposal. The names are the stored floor
-    /// (`ConnectorCallProposal.tool`) and the registry's, as Go
-    /// `db.ConnectorCallTools`; `toolIn` quotes them; the error constant is a
+    /// (`ConnectorCallProposal.tool`) and the registry's as the cards read
+    /// them (`ConnectorCallProposal.connectorCallToolNames`, set by
+    /// `AgentRegistryLoader` and only ever grown, since a stored row keeps its
+    /// name), so the badge and a card agree after a registry replace; as Go
+    /// `db.ConnectorCallTools`. `toolIn` quotes them; the error constant is a
     /// fixed string without a quote.
     private static var settledSessionCall: String {
         "(status = 'failed' AND "
-            + toolIn(AgentRegistry.shared.connectorCallToolNames.union([ConnectorCallProposal.tool]))
+            + toolIn((ConnectorCallProposal.connectorCallToolNames() ?? []).union([ConnectorCallProposal.tool]))
             + " AND NOT (error = '\(ConnectorCallProposal.sessionEndedWhileRunning)' AND dismissed_at = ''))"
     }
 

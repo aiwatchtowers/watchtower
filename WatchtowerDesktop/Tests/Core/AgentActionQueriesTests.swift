@@ -2,6 +2,7 @@ import XCTest
 import GRDB
 import ChatWire
 @testable import WatchtowerCore
+@testable import WatchtowerInterface
 import WatchtowerTestSupport
 
 final class AgentActionQueriesTests: XCTestCase {
@@ -311,6 +312,44 @@ final class AgentActionQueriesTests: XCTestCase {
         }
         XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwner($0, limit: 10) }.map(\.turnID).sorted(),
                        ["call-unknown", "other-failed"])
+    }
+
+    /// The badge's settled clause reads the names the cards read
+    /// (`ConnectorCallProposal.connectorCallToolNames`, which only grows): a
+    /// registry replace that drops a connector-call name leaves a stored row
+    /// of it settled for both, never a card with no Retry that the badge
+    /// still counts.
+    @MainActor
+    func testSettledClauseAndCardAgreeAfterAReplaceDropsAName() throws {
+        let saved = AgentRegistry.shared.snapshot
+        let inboxNames = InboxListEntry.connectorCallToolNames()
+        let chatNames = ConnectorCallProposal.connectorCallToolNames()
+        defer {
+            AgentRegistry.shared.replace(saved)
+            InboxListEntry.resetConnectorCallToolNames()
+            ConnectorCallProposal.resetConnectorCallToolNames()
+            if let inboxNames { InboxListEntry.setConnectorCallToolNames(inboxNames) }
+            if let chatNames { ConnectorCallProposal.setConnectorCallToolNames(chatNames) }
+        }
+        var grown = saved
+        let index = try XCTUnwrap(grown.rows.firstIndex { !$0.toolClasses.isEmpty })
+        grown.rows[index].toolClasses["other_connector_call"] = ConnectorCallProposal.connectorCallClass
+        AgentRegistry.shared.replace(grown)
+        AgentRegistryLoader.setConnectorCallToolNames(AgentRegistry.shared.connectorCallToolNames)
+        AgentRegistry.shared.replace(saved)
+        XCTAssertFalse(AgentRegistry.shared.connectorCallToolNames.contains("other_connector_call"))
+
+        let dbq = try TestDatabase.create()
+        try dbq.write { db in
+            _ = try TestDatabase.insertAgentAction(db, tool: "other_connector_call", turnID: "call-failed",
+                                                   status: "failed", error: "the connector refused")
+        }
+        let card = try XCTUnwrap(try dbq.read { try AgentAction.fetchOne($0, sql: "SELECT * FROM agent_actions") })
+        XCTAssertTrue(card.isSessionApplied, "the card still knows the stored name")
+        XCTAssertFalse(card.canRetry)
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwner($0, limit: 10) }.map(\.turnID), [],
+                       "the badge agrees: a settled call waits on nobody")
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 0)
     }
 
     /// A name with a quote can't break the clause; no names is a false
