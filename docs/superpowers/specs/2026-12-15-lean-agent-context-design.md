@@ -145,7 +145,7 @@ The inventory (`docs/inventory/dev-surface.md` DEV-04 and the tool list, `docs/i
 
 ## Delivery
 
-An umbrella branch `feature/3123-lean-agent-context` off main. Each task gets its own branch off the umbrella and is merged into it locally after the local CI run, as the owner's target procedure says. One PR goes from the umbrella into main.
+An umbrella branch `feature/3123-lean-agent-context` off main. Each task gets its own branch off the umbrella and is merged into it locally after the local CI run, as the owner's target procedure (returned by `update_target` for #3123) says. One PR goes from the umbrella into main.
 
 ## Tasks (for the plan)
 
@@ -163,5 +163,5 @@ An umbrella branch `feature/3123-lean-agent-context` off main. Each task gets it
 - The on-demand parts come from an MCP read tool, not from files beside SKILL.md. — this spec, owner check in the review
 - `watchtower-flow` stays unchanged. — this spec, owner check in the review
 - The core keeps the review order and the author loop in short form; only their rare cases go to the guide. — spec review round 1
-- Delivery: umbrella `feature/3123-lean-agent-context`, one PR into main. — the owner's target procedure (the brief of #3123)
+- Delivery: umbrella `feature/3123-lean-agent-context`, one PR into main. — the owner's target procedure that `update_target` returned when #3123 went `in_progress` ("each target in its own worktree, branch off the umbrella; merge into the umbrella locally; one PR from the umbrella into main"); not covered by ask #2673
 - The measurement uses agent analytics, not `tokcat.py`. — spec review round 1
