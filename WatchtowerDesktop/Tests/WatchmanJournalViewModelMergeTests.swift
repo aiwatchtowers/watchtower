@@ -417,6 +417,51 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         all.open()
     }
 
+    /// Pressed under session 62, an All read still lists the merge, then the
+    /// owner switches to session 63: the emptied snapshot is no read at all,
+    /// so when the request and its reread fail the line shows.
+    func testSwitchAfterACoveringReadKeepsTheLine() async {
+        let request = FirstHeld(), s62 = FirstHeld(), all = FirstHeld(), s63 = FirstHeld()
+        let waits = snapshot(merges: [merge(50)])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in
+            _ = await request.pass()
+            throw Self.changed
+        }
+        let vm = WatchmanJournalViewModel(readSession: { session in
+            switch session {
+            case 62:
+                _ = await s62.pass()
+                return waits
+            case 63:
+                // 1: filter's own read (held, then stale); 2: the press's reread.
+                _ = await s63.pass()
+                throw ReadError.broken
+            default:
+                // 1: filter's own All read (held, then stale); 2: ours.
+                _ = await all.pass()
+                return waits
+            }
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        vm.filter(session: .init(id: 62, title: "Session 62"))
+        await s62.waitStarted()
+        await vm.load()
+        let press = Task { await vm.merged(itemID: 50, anyway: false) }
+        await request.waitStarted()
+        vm.pick(scope: nil)
+        await all.waitStarted()
+        await vm.load()
+        XCTAssertEqual(ids(vm.allWaiting), ["merge-50"])
+        vm.filter(session: .init(id: 63, title: "Session 63"))
+        await s63.waitStarted()
+        request.open()
+        await press.value
+        XCTAssertEqual(vm.actionError, Self.changed.sentence, "an emptied snapshot proves nothing")
+        s62.open()
+        all.open()
+        s63.open()
+    }
+
     /// Pressed under session 62: a later read under 62 that drops the merge
     /// clears the line.
     func testOwnSessionReadClearsTheLine() async {

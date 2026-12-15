@@ -282,17 +282,19 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private let tick: @Sendable (Duration) async -> Void
     /// Bumped by every read: an older reply never overwrites a newer one.
     @ObservationIgnored private var readToken = 0
-    /// The token of the last read that applied (`readToken`'s numbering): a
-    /// merge press trusts the snapshot only once a read started after it did.
-    @ObservationIgnored private var appliedToken = 0
-    /// The session filter that read was under (nil = every session): a read
-    /// for another session lacks a merge only because it is out of scope.
-    @ObservationIgnored private var appliedSession: Int64?
+    /// The read behind the snapshot on screen, nil while none has applied:
+    /// its token (`readToken`'s numbering; a merge press trusts the snapshot
+    /// only once a read started after it did) and its session filter (nil =
+    /// every session; a read for another session lacks a merge only because
+    /// it is out of scope). `filter` clears it with the snapshot.
+    @ObservationIgnored private var applied: (token: Int, session: Int64?)?
 
-    /// The last applied read saw every merge a press under `pressSession`
-    /// saw: an All read covers any session, a session's read only its own.
+    /// The applied read saw every merge a press under `pressSession` saw: an
+    /// All read covers any session, a session's read only its own; no read
+    /// covers nothing.
     private func appliedReadCovers(_ pressSession: Int64?) -> Bool {
-        appliedSession == nil || appliedSession == pressSession
+        guard let applied else { return false }
+        return applied.session == nil || applied.session == pressSession
     }
     /// The merge whose failed press `actionError` shows, and the session
     /// filter it was pressed under: a read under that filter that no longer
@@ -387,8 +389,7 @@ final class WatchmanJournalViewModel {
         guard token == readToken else { return }
         if case .failure(let error) = result, error is CancellationError { return }
         if case .success = result {
-            appliedToken = token
-            appliedSession = readSession
+            applied = (token, readSession)
         }
         apply(result)
         if case .success = result, !undoReads.isEmpty {
@@ -513,6 +514,7 @@ final class WatchmanJournalViewModel {
         scope = nil
         selectedNight = nil
         snapshot = Snapshot(nights: [], deciding: [])
+        applied = nil
         phase = .loading
         Task { await load() }
     }
@@ -645,7 +647,7 @@ final class WatchmanJournalViewModel {
         guard let line else { return }
         // Fresh only for a read that covers the press's session filter:
         // another session's read misses the merge because it is out of scope.
-        let fresh = appliedToken >= pressRead && appliedReadCovers(pressSession)
+        let fresh = (applied?.token ?? 0) >= pressRead && appliedReadCovers(pressSession)
         if fresh && !snapshot.merges.contains(where: { $0.itemID == itemID }) { return }
         actionError = line
         mergeErrorItem = (itemID, pressSession)
