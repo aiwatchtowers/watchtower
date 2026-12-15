@@ -396,4 +396,114 @@ final class SessionChatTimingTests: XCTestCase {
         timings.putBack(stale)
         XCTAssertEqual(timings.last, newer)
     }
+
+    // MARK: - #3119: the numbers outlive the process and carry its wake
+
+    /// A process that dies before its next request leaves the numbers to the next one, marked carried over; the
+    /// same process reading them back (a new session object) does not mark them.
+    func testUnsentNumbersSurviveTheProcessMarkedCarriedOver() async throws {
+        let store = try makePoolStore()
+        let timing = SessionChatOpenTiming(tapToRecordMs: 32074, firstFrameMs: 32100, source: .kept)
+        let measuring = SessionChatOpenTimings(store: store, process: "p1")
+        measuring.record(timing)
+        await measuring.flushed()
+
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p1").last, timing)
+        var carried = timing
+        carried.carriedOver = true
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p2").last, carried)
+        XCTAssertNil(SessionChatOpenTimings(process: "p2").last, "no store: memory only")
+    }
+
+    /// A kept copy that cannot be read is dropped, not fatal: the next open writes a new one.
+    func testAnUnreadableKeptCopyIsDropped() async throws {
+        let store = try makePoolStore()
+        try store.setLastChatOpen("{not json")
+        let next = SessionChatOpenTimings(store: store, process: "p2")
+        XCTAssertNil(next.last)
+        await next.flushed()
+        XCTAssertNil(try store.lastChatOpen())
+    }
+
+    /// An open tapped within a minute of the return carries that return's wake: how long after it the tap came, how
+    /// its read stood and the socket's verdict; plus the process's age and the time since its launch at the tap.
+    func testAnOpenSoonAfterTheReturnCarriesTheWake() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1", processAge: { 10 + uptime }, launchAge: { uptime - 99 }, uptime: { uptime })
+        let route = SessionChatRoute(sessionID: 11, agentID: nil)
+        let activation = timings.noteActivated()
+        uptime = 100.9
+        timings.noteWakeRead(activation)
+        timings.noteWakeSocket(.retired, for: activation)
+        uptime = 101.5
+        let tap = timings.tapped(route)
+        uptime = 103.5
+        timings.record(SessionChatOpenTiming(tapToRecordMs: 2000, source: .replica), tap: tap)
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            tapToRecordMs: 2000, source: .replica, processAgeMs: 111_500, launchAgeMs: 2500, sinceActiveMs: 1500,
+            wakeMs: 900, wakeRead: .done, wakeSocket: .retired
+        ))
+
+        // A tap more than a minute after the return: the wake is not this open's.
+        uptime = 200
+        timings.record(SessionChatOpenTiming(abandonedMs: 40, source: .replica), tap: timings.tapped(route))
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(abandonedMs: 40, source: .replica, processAgeMs: 210_000, launchAgeMs: 101_000))
+
+        // A new return carries none of the last one's read and verdict.
+        let next = timings.noteActivated()
+        timings.record(SessionChatOpenTiming(abandonedMs: 50, source: .replica), tap: timings.tapped(route))
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            abandonedMs: 50, source: .replica, processAgeMs: 210_000, launchAgeMs: 101_000, sinceActiveMs: 0, wakeRead: .running
+        ))
+        XCTAssertNil(next.wakeSocket)
+    }
+
+    /// #3119 review: an open keeps the return in effect at its tap. The app leaving and coming back while it is
+    /// measured does not move it to the new return, and the new return's wake never lands on the old one.
+    func testAnOpenKeepsTheReturnOfItsTap() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1") { uptime }
+        let first = timings.noteActivated()
+        uptime = 102
+        let tap = timings.tapped(SessionChatRoute(sessionID: 11, agentID: nil))
+        timings.noteLeft()
+        XCTAssertEqual(first.wakeRead, .left, "the read did not end before the app left")
+        uptime = 110
+        let second = timings.noteActivated()
+        timings.noteWakeRead(second)
+        timings.noteWakeSocket(.pong, for: second)
+        // The first return's wake answers late: it is that return's, and a read past `.left` changes nothing.
+        timings.noteWakeRead(first)
+        timings.noteWakeSocket(.retired, for: first)
+        uptime = 111
+        timings.record(SessionChatOpenTiming(abandonedMs: 9000, source: .replica), tap: tap)
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            abandonedMs: 9000, source: .replica, sinceActiveMs: 2000, wakeRead: .left, wakeSocket: .retired
+        ))
+        XCTAssertEqual(second.wakeMs, 0)
+        XCTAssertEqual(second.wakeSocket, .pong)
+    }
+
+    /// #3119 review: a return that ran no read (recent sync) or whose read failed says so; nil verdicts change
+    /// nothing; a negative span (clock read out of order) is never sent.
+    func testAReturnWithoutAReadSaysWhy() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1") { uptime }
+        let skipped = timings.noteActivated()
+        timings.noteWakeSkipped(skipped)
+        timings.noteWakeSocket(nil, for: skipped)
+        timings.noteWakeRead(skipped)
+        XCTAssertEqual(skipped.wakeRead, .skippedRecent)
+        XCTAssertNil(skipped.wakeMs, "no read ran: no read time")
+        XCTAssertNil(skipped.wakeSocket)
+
+        let failed = timings.noteActivated()
+        timings.noteWakeFailed(failed)
+        XCTAssertEqual(failed.wakeRead, .failed)
+
+        let backwards = timings.noteActivated()
+        uptime = 99
+        timings.noteWakeRead(backwards)
+        XCTAssertEqual(backwards.wakeMs, 0)
+    }
 }
