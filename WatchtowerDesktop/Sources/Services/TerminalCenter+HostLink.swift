@@ -157,23 +157,23 @@ extension TerminalCenter {
         setExtraHostRuns(runs.filter { run in
             left.contains { $0.run == run.run } || !stopping.contains { $0.run == run.run }
         }, row: id, session: session)
-        let earlierLeft = only == nil ? await earlierRunStillLive(of: id, stopped: !earlier.isEmpty) : nil
+        let earlierLeft = only == nil ? await earlierRunStillLive(of: id) : nil
         if left.isEmpty, earlierLeft == nil { return nil }
         if Task.isCancelled { return Self.stopCancelledReason }
         return left.isEmpty ? earlierLeft : Self.stopSurvivedReason
     }
 
     /// After `stopLiveHostRuns`' earlier-host stops (#3134): why a run of
-    /// row `id` may still live there (asked again: a stop that did not take
-    /// keeps the bar, and says so), else nil with the bar gone.
-    private func earlierRunStillLive(of id: Int64, stopped: Bool) async -> String? {
+    /// row `id` may still live there, else nil with the bar gone. Asked
+    /// again even when nothing stopped there: a stop that did not take, or
+    /// a run an older client started there meanwhile, keeps the bar and says
+    /// so (no listening earlier host: only a file check).
+    private func earlierRunStillLive(of id: Int64) async -> String? {
         var left: String?
-        if stopped {
-            switch await legacyHostRuns(rows: [id]) {
-            case let .unreachable(reason): left = reason
-            case let .listed(runs) where !runs.isEmpty: left = "its run in the earlier session host is still running"
-            case .listed: break
-            }
+        switch await legacyHostRuns(rows: [id]) {
+        case let .unreachable(reason): left = reason
+        case let .listed(runs) where !runs.isEmpty: left = "its run in the earlier session host is still running"
+        case .listed: break
         }
         if left == nil { earlierHostRows.remove(id) }
         return left

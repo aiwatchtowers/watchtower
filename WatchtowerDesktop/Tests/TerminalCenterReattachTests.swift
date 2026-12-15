@@ -1392,7 +1392,7 @@ final class TerminalCenterReattachTests: XCTestCase {
     func testAStopEndsTheRunsInBothHosts() async throws {
         let row = try await endedRow()
         alive = [7900, 7710]
-        diesOnHangup = [7900, 7710]
+        diesOnHangup = [7710] // the earlier run waits out its grace
         useEarlierHost {
             $0.listed = [Self.earlierRun(row.id)]
             $0.forgetDropsListed = true
@@ -1401,10 +1401,19 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertTrue(center.earlierHostRows.contains(row.id))
         control.listed = [SessionHostSessionInfo(row: row.id, run: "run-primary", pid: 7710, startedAtMs: 2,
                                                  exited: false, code: nil, scope: "ws-a")]
+        var trackedDuringTheEarlierStop: [String]?
+        var primaryStoppedBeforeTheEarlierKill = false
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7900 else { return }
+            if sig == SIGHUP { trackedDuringTheEarlierStop = center.extraHostRuns[row.id]?.map(\.run) }
+            if sig == SIGKILL { primaryStoppedBeforeTheEarlierKill = signals.contains { $0 == (7710, SIGHUP) } }
+        }
 
         let failure = await center.stopLiveHostRuns(of: row.id)
 
         XCTAssertNil(failure)
+        XCTAssertEqual(trackedDuringTheEarlierStop, ["run-primary"], "the primary run is tracked while the earlier one stops")
+        XCTAssertTrue(primaryStoppedBeforeTheEarlierKill, "the stops run alongside, not one after the other")
         XCTAssertEqual(Set(signals.map(\.0)), [7900, 7710], "both runs stopped")
         XCTAssertNil(center.extraHostRuns[row.id], "the primary run is no longer tracked")
         XCTAssertFalse(center.earlierHostRows.contains(row.id), "the bar is gone")
