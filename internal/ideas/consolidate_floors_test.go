@@ -371,3 +371,23 @@ func TestIdeas01_ChatPrefixedTurnsConsumedNotRendered(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, plain, floor)
 }
+
+// TestIdeas01_FreshInstall_RunMakesTheRow: production never seeds the
+// workspace row, so Run creates it before consolidating; the floor write
+// keeps its strict error (TestIdeas01_NoWorkspaceRow_ErrorsAndRollsBack) and
+// lands here.
+func TestIdeas01_FreshInstall_RunMakesTheRow(t *testing.T) {
+	d := newTestDB(t) // deliberately NO seedWorkspace: the fresh install
+	topicID := seedDigestTopicIdeas(t, d, "C1", "general",
+		[]digest.IdeaCandidate{{Text: "try X", By: "Ann", MessageTS: "1.1"}}, nil)
+
+	gen := &fakeGen{reply: func(string) (string, error) { return `{"ops":[]}`, nil }}
+	cfg := testCfg()
+	cfg.Ideas.Enabled = true
+	_, err := New(d, cfg, gen, testLogger()).Run(context.Background())
+	require.NoError(t, err)
+
+	dFloor, _, _, err := d.GetIdeasFloors()
+	require.NoError(t, err)
+	assert.Equal(t, topicID, dFloor)
+}

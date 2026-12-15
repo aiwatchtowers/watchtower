@@ -17,6 +17,7 @@ package ideas
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -187,6 +188,11 @@ func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (proposed int, 
 	p.lastPromptNote = ""
 	if p.cfg != nil && !p.cfg.Ideas.Enabled {
 		return 0, nil
+	}
+	// The floor writes keep their strict "no workspace row" error (IDEA-01);
+	// a fresh install has no row until something makes it, so make it here.
+	if err := p.db.EnsureWorkspaceRow(); err != nil {
+		return 0, fmt.Errorf("ideas: %w", err)
 	}
 	proposed, _, err = p.consolidate(ctx, time.Time{}, time.Time{}, nil, opts.Prompt)
 	return proposed, err
