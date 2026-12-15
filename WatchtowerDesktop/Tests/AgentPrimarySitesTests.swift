@@ -155,6 +155,28 @@ final class AgentPrimarySitesTests: XCTestCase {
         }
     }
 
+    /// Settings → Workbench shows the default agent's path beside a local AI
+    /// server, judged by the provider Settings shows (`effectiveAIProvider`):
+    /// an unset `ai.provider` is the registry's primary provider, local here.
+    func testTheWorkbenchPathFieldReadsTheEffectiveProvider() throws {
+        var snapshot = AgentRegistry.Snapshot.bundled(defaultAgent: "codex")
+        snapshot.primaryProvider = "ollama"
+        AgentRegistry.shared.replace(snapshot)
+        let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-field-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        for (yaml, shown) in [("workbench: {default_agent: codex}\n", true),
+                              ("ai: {provider: \"\"}\nworkbench: {default_agent: codex}\n", true),
+                              ("ai: {provider: claude}\nworkbench: {default_agent: codex}\n", false),
+                              ("ai: {provider: ollama}\nworkbench: {default_agent: claude}\n", false)] {
+            try yaml.write(toFile: path, atomically: true, encoding: .utf8)
+            let field = ConfigService(configPath: path).workbenchPathField(catalog: catalog)
+            XCTAssertEqual(field?.id, shown ? "codex" : nil, yaml)
+        }
+    }
+
     func testAConfigWithoutADefaultAgentReadsClaudeCodeAndWritesNothing() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-primary-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -556,6 +556,14 @@ final class ConfigService {
     /// Why the agent `id`'s path could not be read; nil when it could.
     func agentPathError(_ id: String) -> String? { agentPathErrors[id] }
 
+    /// The path field Settings → Workbench shows for the default agent: only
+    /// beside a local AI server, judged by the provider the form shows
+    /// (`effectiveAIProvider`), as the AI settings judge it.
+    func workbenchPathField(catalog: AIModelCatalog) -> AgentChoicePresentation.PathField? {
+        guard catalog.isLocalServer(effectiveAIProvider) else { return nil }
+        return AgentChoicePresentation.workbenchPathField(workbenchDefaultAgent)
+    }
+
     private func loadCLIPaths(_ yaml: [String: Any]) {
         let (paths, errors) = Self.agentPaths(in: yaml)
         agentPaths = paths

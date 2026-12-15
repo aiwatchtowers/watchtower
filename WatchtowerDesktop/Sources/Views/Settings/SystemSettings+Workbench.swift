@@ -19,8 +19,7 @@ extension SystemSettings {
                 + "The New session and Work on It menus can still start the other one.")
             // Cloud AI settings show the CLI paths; a local AI server does
             // not, so a default agent other than the primary shows its own.
-            if let field = AgentChoicePresentation.workbenchPathField(config.workbenchDefaultAgent),
-               appState.aiModelCatalog.isLocalServer(config.aiProvider ?? "") {
+            if let field = config.workbenchPathField(catalog: appState.aiModelCatalog) {
                 LabeledContent(field.label) {
                     TextField(field.label, text: Binding(
                     get: { config.agentPath(field.id) ?? "" }, set: { config.setAgentPath(field.id, $0) }
