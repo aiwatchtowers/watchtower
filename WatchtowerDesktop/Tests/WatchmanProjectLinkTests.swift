@@ -25,8 +25,12 @@ final class WatchmanProjectLinkTests: XCTestCase {
         layout.show(.files)
         vm.setLayout(layout, projectID: projectID)
         appState.selectedDestination = .home
+        let center = WatchmanCenter(runner: FakeCLIRunner())
+        appState.watchmanCenter = center
+        appState.wireWatchmanProjectLinks()
 
-        appState.openWatchmanProjectSetup(workbench: projectID)
+        let openProjectSettings = try XCTUnwrap(center.openProjectSettings, "the app wires the center's project links")
+        openProjectSettings(projectID)
 
         XCTAssertEqual(appState.selectedDestination, .workbench)
         XCTAssertEqual(vm.selectedWorkbenchID, projectID)

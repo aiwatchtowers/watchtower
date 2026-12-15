@@ -32,7 +32,7 @@ extension AppState {
             try await dbPool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
         }
         watchmanCenter?.readTrayStandings = { try await dbPool.read(WatchmanGoalQueries.trayStandings) }
-        watchmanCenter?.openProjectSettings = { [weak self] in self?.openWatchmanProjectSetup(workbench: $0) }
+        wireWatchmanProjectLinks()
         watchmanCenter?.readGoal = { workbench in
             try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
         }
@@ -190,6 +190,11 @@ extension AppState {
         }
     }
 
+    /// Where the center's Project links go: Project setup at Watchman.
+    func wireWatchmanProjectLinks() {
+        watchmanCenter?.openProjectSettings = { [weak self] in self?.openWatchmanProjectSetup(workbench: $0) }
+    }
+
     /// `WatchmanCenter.openProjectSettings`: the session view's `Project ›`,
     /// the arm sheet's project-settings button and its leave-for-settings path.
     /// Project setup opens over the workbench at its Watchman section; the
@@ -197,6 +202,9 @@ extension AppState {
     func openWatchmanProjectSetup(workbench: Int64) {
         guard let vm = workbenchesViewModel else { return }
         vm.selectedWorkbenchID = workbench
+        // The latest click wins: a session switch still pending here must not
+        // land later, close the sheet and put its session on screen.
+        vm.beginSwitch(projectID: workbench)
         vm.openProjectSetup(projectID: workbench, section: .watchman)
         selectedDestination = .workbench
     }

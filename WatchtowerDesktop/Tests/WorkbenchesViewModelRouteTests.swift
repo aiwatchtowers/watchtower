@@ -34,4 +34,17 @@ final class WorkbenchesViewModelRouteTests: XCTestCase {
         XCTAssertEqual(vm.pageScreen(projectID: 4), .projectSetup)
         XCTAssertEqual(vm.takeProjectSetupSection(projectID: 4), .watchman)
     }
+
+    /// A Board route after the Watchman one (a target's notice) puts the
+    /// Board itself on screen: the setup sheet over it closes, as the header's
+    /// Board tab does.
+    func testBoardRouteClosesSetup() {
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        vm.reveal(WorkbenchRoute(projectID: 4, pane: .watchman))
+        XCTAssertEqual(vm.pageScreen(projectID: 4), .projectSetup)
+        vm.reveal(WorkbenchRoute(projectID: 4, pane: .board))
+        XCTAssertNil(vm.pageScreen(projectID: 4))
+        XCTAssertNil(vm.takeProjectSetupSection(projectID: 4))
+        XCTAssertEqual(vm.layout(projectID: 4).visiblePanes, [.board])
+    }
 }

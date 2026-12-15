@@ -116,6 +116,24 @@ final class WorkbenchSessionSwitchTests: XCTestCase {
         XCTAssertEqual(appState.terminalCenter.focusOrder.last, a.id)
     }
 
+    /// A session switch still pending (its row not in the loaded list yet)
+    /// when the owner follows a Watchman Project link: the link came last, so
+    /// the switch landing afterwards neither closes Project setup nor puts
+    /// its session on screen (#3058).
+    func testAProjectLinkAfterAPendingSwitchKeepsSetup() async throws {
+        let a = try await insertSession("a")
+        let vm = try await page(running: [a])
+        let b = try await insertSession("b")
+
+        let pending = Task { await vm.showSession(id: b.id) }
+        await Task.yield()
+        appState.openWatchmanProjectSetup(workbench: projectID)
+        await pending.value
+
+        XCTAssertEqual(vm.pageScreen(projectID: projectID), .projectSetup, "the link came last")
+        XCTAssertEqual(onScreen(vm), .session(a.id))
+    }
+
     /// One click alone still switches (the ordering guard never blocks the
     /// latest switch).
     func testASingleClickSwitches() async throws {

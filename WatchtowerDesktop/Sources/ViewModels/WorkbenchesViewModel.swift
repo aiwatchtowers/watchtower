@@ -1119,7 +1119,10 @@ final class WorkbenchesViewModel {
 
     private func showPane(of route: WorkbenchRoute) {
         switch route.pane {
-        case .board: layout.show(.board)
+        case .board:
+            // The Board itself on screen, as the header's Board tab: no sheet over it.
+            closePageScreen(projectID: route.projectID)
+            layout.show(.board)
         case .watchman:
             // The project console is gone (#3058): a stored Watchman route
             // lands on the Board with Project setup over it, at Watchman.

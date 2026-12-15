@@ -6,8 +6,6 @@ import WatchtowerCore
 package enum WatchmanSetupFixtures {
     package static let lastProjectHint = "Pre-filled from your last project. Skip it and the first hand-over asks. "
         + "Anything else — tell it in the chat below."
-    package static let firstHint = "Skip it and the first hand-over asks. Anything else — tell it in the chat below."
-    package static let armedHint = "Now: Watchman merges everything, as before. Pick another and Save to change it."
 
     /// Watchman approves all three, stored: no review row is asked.
     package static let allWatchman: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .watchman, .spec: .watchman,
@@ -15,7 +13,6 @@ package enum WatchmanSetupFixtures {
     /// The mockup's pick: design and spec are the owner's.
     package static let mockupReviews: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .me, .spec: .me, .plan: .watchman]
     package static let reviewLastHint = "Pre-filled from your last project."
-    package static let reviewFirstHint = "All three are yours until you change them."
 
     /// `reviews`: the approvers the project stored; any other reads
     /// `watchman` with source `default`, as Go prints it.
@@ -46,9 +43,6 @@ package enum WatchmanSetupFixtures {
              "review_pre_fill": {\(filled.joined(separator: ", ")), "hint": "\(why)"}\(learning)}
             """
     }
-
-    /// Sessions were handed over before the settings existed.
-    package static let armed = settings(armed: true, preFill: "all", hint: armedHint)
 
     package static func rows(
         name: String = "acme-web",
