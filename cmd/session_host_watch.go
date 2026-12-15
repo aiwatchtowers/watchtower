@@ -63,6 +63,13 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 		return nil
 	}
 	write := agentStateWrite{state: agentStateWaiting, onlyFrom: agentStateWorking, at: turn.At}
+	if row.State == agentStateApproval && turn.Aborted && sessionagent.CapsOf(row.Kind).PullEndsApproval() {
+		// Esc in the agent's permission dialog: the abort is the only
+		// signal. An abort newer than the approval moves it to waiting
+		// (recordAgentState's time guard: a later hook wins).
+		write.onlyFrom = agentStateApproval
+		return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
+	}
 	if row.State == agentStateApproval {
 		if !turn.Failed || row.ApprovalTurnID == "" || row.ApprovalTurnID != turn.TurnID {
 			return nil

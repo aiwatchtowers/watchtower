@@ -124,3 +124,13 @@ func (c SessionCaps) Phone() PhoneCaps {
 func (c SessionCaps) RolloutWatch() bool {
 	return c.FailureSignal == SignalPull || c.InterruptSignal == SignalPull
 }
+
+// PullEndsApproval reports that a pulled interrupt also ends an `approval`
+// row: the agent pulls its interrupts but not its failures (Copilot: Esc
+// in a permission dialog fires no hook, only the transcript's abort), so
+// the pull is the only writer that can move such a row. An agent that
+// pulls its failures too (Codex) keeps an approval until its watch
+// corroborates a failed turn (checkFailedApproval).
+func (c SessionCaps) PullEndsApproval() bool {
+	return c.InterruptSignal == SignalPull && c.FailureSignal != SignalPull
+}

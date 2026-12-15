@@ -39,6 +39,32 @@ func executable(t *testing.T, dir string) string {
 // on the login shell's PATH is found anyway; a version manager's copy wins
 // over the inherited PATH's. Nothing anywhere: "" (not installed).
 func TestCopilotFindBinaryRichPATH(t *testing.T) {
+	t.Run("nvm versions sort by number", func(t *testing.T) {
+		home := isolateLookup(t, "")
+		executable(t, filepath.Join(home, ".nvm", "versions", "node", "v22.9.0", "bin"))
+		newest := executable(t, filepath.Join(home, ".nvm", "versions", "node", "v22.10.0", "bin"))
+		t.Setenv("PATH", "/usr/bin:/bin")
+		if got := findBinary(); got != newest {
+			t.Fatalf("findBinary = %q, want %q", got, newest)
+		}
+	})
+	t.Run("a relative PATH entry is never picked", func(t *testing.T) {
+		isolateLookup(t, "")
+		t.Chdir(t.TempDir())
+		executable(t, "rel")
+		t.Setenv("PATH", "rel:/usr/bin:/bin")
+		if got := findBinary(); got != "" {
+			t.Fatalf("findBinary = %q, want none (relative dir)", got)
+		}
+	})
+	t.Run("inherited PATH still searched beside the login shell's", func(t *testing.T) {
+		want := executable(t, filepath.Join(t.TempDir(), "inherited"))
+		isolateLookup(t, "/usr/bin:/bin:/opt/acme/login")
+		t.Setenv("PATH", "/usr/bin:"+filepath.Dir(want))
+		if got := findBinary(); got != want {
+			t.Fatalf("findBinary = %q, want %q", got, want)
+		}
+	})
 	t.Run("nothing found", func(t *testing.T) {
 		isolateLookup(t, "")
 		t.Setenv("PATH", "/usr/bin:/bin")

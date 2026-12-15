@@ -164,6 +164,17 @@ func ParseLaunchable(s string) (Kind, error) {
 	return k, nil
 }
 
+// LaunchRefusal is the refusal of input s for the field what, after
+// ParseLaunchable refused it with err: "<what> must be <launchable kinds>, got <s>", the list said
+// once — err, which repeats it for an unknown value, rides along only for
+// a known kind not launchable yet (its LaunchError says why).
+func LaunchRefusal(what, s string, err error) error {
+	if _, known := Parse(s); known {
+		return fmt.Errorf("%s must be %s, got %q (%w)", what, LaunchChoices("or"), s, err)
+	}
+	return fmt.Errorf("%s must be %s, got %q", what, LaunchChoices("or"), s)
+}
+
 // Parse reads s as an agent kind; false for any other value, `shell`
 // included. The match is exact: the column stores lowercase.
 func Parse(s string) (Kind, bool) {

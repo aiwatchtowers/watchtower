@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
@@ -60,19 +63,29 @@ type hookFile struct {
 // a preToolUse hook fails), and the generic hook is silent outside a
 // Watchtower session (P2).
 func renderHookFile(binary string) []byte {
-	f := hookFile{Version: 1, Hooks: map[string][]hookCommand{}}
-	for event, hook := range copilotEventMap {
-		f.Hooks[event] = []hookCommand{{
-			Type:       "command",
-			Bash:       sessionagent.ShellQuote(binary) + " workbench hook --agent " + string(ID) + " " + hook + " || true",
-			TimeoutSec: hookTimeoutSec,
-		}}
-	}
-	out, err := json.MarshalIndent(f, "", "  ")
+	out, err := json.MarshalIndent(hookFileFor(sessionagent.ShellQuote(binary)), "", "  ")
 	if err != nil {
 		panic(err) // a struct of strings always marshals
 	}
 	return append(out, '\n')
+}
+
+// hookCommandInfix sits between the quoted binary and the generic hook in
+// every command line.
+const hookCommandInfix = " workbench hook --agent " + string(ID) + " "
+
+// hookFileFor is the hook file whose commands start with quoted, the
+// binary path already shell-quoted.
+func hookFileFor(quoted string) hookFile {
+	f := hookFile{Version: 1, Hooks: map[string][]hookCommand{}}
+	for event, hook := range copilotEventMap {
+		f.Hooks[event] = []hookCommand{{
+			Type:       "command",
+			Bash:       quoted + hookCommandInfix + hook + " || true",
+			TimeoutSec: hookTimeoutSec,
+		}}
+	}
+	return f
 }
 
 // hookFilePath is Watchtower's hook file under Copilot's home, "" when the
@@ -95,51 +108,70 @@ var (
 		"move it aside to let Watchtower install its hooks")
 )
 
-// ownHookFile reports whether raw is a hook file Watchtower wrote: it
-// decodes as one, names at least one hook, and every command is
-// `<binary> workbench hook --agent copilot <generic hook> || true` with a
-// hook from the event map. Anything else is someone else's file.
+// ownHookFile reports whether raw is a hook file Watchtower wrote: as JSON
+// it equals the generated file — every event, field, type and timeout —
+// with only the binary path free (read from the sessionStart command).
+// Any edit, an extra field or command included, makes it someone else's.
+// Only today's shape is accepted: a change to copilotEventMap or the
+// command shape must also accept the previous shape, or an upgrade reads
+// its own older file as foreign.
 func ownHookFile(raw []byte) bool {
-	var f hookFile
-	if json.Unmarshal(raw, &f) != nil || len(f.Hooks) == 0 {
+	var got any
+	if json.Unmarshal(raw, &got) != nil {
 		return false
 	}
-	known := map[string]bool{}
-	for _, h := range copilotEventMap {
-		known[h] = true
+	var f hookFile
+	if json.Unmarshal(raw, &f) != nil || len(f.Hooks["sessionStart"]) == 0 {
+		return false
 	}
-	for _, cmds := range f.Hooks {
-		if len(cmds) == 0 {
-			return false
-		}
-		for _, c := range cmds {
-			rest, ok := strings.CutSuffix(c.Bash, " || true")
-			if !ok {
-				return false
-			}
-			_, hook, ok := strings.Cut(rest, " workbench hook --agent "+string(ID)+" ")
-			if !ok || !known[hook] {
-				return false
-			}
-		}
+	quoted, _, ok := strings.Cut(f.Hooks["sessionStart"][0].Bash, hookCommandInfix)
+	if !ok || quoted == "" {
+		return false
 	}
-	return true
+	wantRaw, err := json.Marshal(hookFileFor(quoted))
+	if err != nil {
+		return false
+	}
+	var want any
+	if json.Unmarshal(wantRaw, &want) != nil {
+		return false
+	}
+	return reflect.DeepEqual(got, want)
 }
 
 // checkOwnership is nil when path is missing or holds Watchtower's own
-// file, errForeignHookFile otherwise (an unreadable file included).
+// file, errForeignHookFile otherwise. Anything but a regular file — a
+// symlink (dangling too), a FIFO, a folder — is foreign: the open follows
+// no symlink and never blocks, and the type is read from the open file.
 func checkOwnership(path string) error {
-	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
-	case err != nil:
+	}
+	if err != nil {
 		return fmt.Errorf("%w: %w", errForeignHookFile, err)
-	case !ownHookFile(raw):
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errForeignHookFile, err)
+	}
+	if !info.Mode().IsRegular() {
+		return errForeignHookFile
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxHookFileBytes))
+	if err != nil {
+		return fmt.Errorf("%w: %w", errForeignHookFile, err)
+	}
+	if !ownHookFile(raw) {
 		return errForeignHookFile
 	}
 	return nil
 }
+
+// maxHookFileBytes bounds the read of an existing hook file; Watchtower's
+// is about 1 KB, so a larger one is foreign anyway.
+const maxHookFileBytes = 64 << 10
 
 // InstallUser writes Watchtower's hook file running cli, the stable CLI
 // path the caller passes (temp + rename; the other files in the hook

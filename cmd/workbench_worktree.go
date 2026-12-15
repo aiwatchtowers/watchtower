@@ -50,7 +50,7 @@ func init() {
 	ensure.Flags().StringVar(&workbenchWorktreeFlagBranch, "branch", "", "its wt/… branch")
 	for _, c := range []*cobra.Command{create, ensure} {
 		c.Flags().StringVar(&workbenchWorktreeFlagAgent, "agent", "",
-			"the agent the worktree is for ("+agentkind.Choices("or")+"): one without launch hooks (claude) skips codex's install; empty installs both")
+			"the agent the worktree is for ("+agentkind.LaunchChoices("or")+"): one without launch hooks (claude) skips codex's install; empty installs both")
 	}
 	workbenchCmd.AddCommand(workbenchWorktreeCmd)
 }
@@ -76,13 +76,14 @@ func worktreeTarget(ctx context.Context) (id int64, o workbenchgit.Options, refu
 
 // worktreeAgent is --agent: "" (every integration — a hand-run command; the
 // Desktop always names its session's agent) or an agent kind. Any other
-// value — a newer version's kind — is refused as not supported before
-// anything is made or installed, never treated as "".
+// value — a newer version's kind, or one this version cannot launch yet
+// (agentkind.ParseLaunchable) — is refused before anything is made or
+// installed, never treated as "".
 func worktreeAgent() (agentkind.Kind, error) {
 	if workbenchWorktreeFlagAgent == "" {
 		return "", nil
 	}
-	k, err := agentkind.ParseOrRefuse(workbenchWorktreeFlagAgent)
+	k, err := agentkind.ParseLaunchable(workbenchWorktreeFlagAgent)
 	if err != nil {
 		return "", fmt.Errorf("--agent: %w", err)
 	}

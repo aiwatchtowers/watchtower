@@ -174,4 +174,16 @@ func TestNotLaunchableKind(t *testing.T) {
 	if Claude.LaunchError() != nil || Codex.LaunchError() != nil {
 		t.Fatal("claude and codex must stay launchable")
 	}
+	// The refusal names the launchable kinds once: the unknown value's own
+	// error, which lists them too, is not repeated; a pending kind's reason
+	// rides along.
+	_, unknownErr := ParseLaunchable("gemini")
+	if got := LaunchRefusal("--agent", "gemini", unknownErr).Error(); got != `--agent must be claude or codex, got "gemini"` {
+		t.Fatalf("LaunchRefusal(gemini) = %q", got)
+	}
+	_, pendingErr := ParseLaunchable("newagent")
+	got := LaunchRefusal("--agent", "newagent", pendingErr).Error()
+	if strings.Count(got, "claude or codex") != 1 || !strings.Contains(got, "not wired") {
+		t.Fatalf("LaunchRefusal(newagent) = %q", got)
+	}
 }

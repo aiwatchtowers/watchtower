@@ -700,7 +700,7 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 	if name != "" {
 		k, err := agentkind.ParseLaunchable(name)
 		if err != nil {
-			return "", fmt.Errorf("agent must be %s, got %q: %w", agentkind.LaunchChoices("or"), name, err)
+			return "", agentkind.LaunchRefusal("agent", name, err)
 		}
 		agent = k
 	} else if d.DefaultAgent != nil {

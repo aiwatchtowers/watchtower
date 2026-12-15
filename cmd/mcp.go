@@ -171,7 +171,7 @@ func init() {
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
-	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
+	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.LaunchChoices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
 	mcpCmd.Flags().BoolVar(&mcpFlagBrowser, "browser", false, "agent browser mode: only the browser tools, for the terminal session it runs in (its workbench comes from that session; registered by 'watchtower browser enable')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
@@ -654,7 +654,7 @@ func mcpAgent(raw string) (agentkind.Kind, error) {
 	}
 	k, err := agentkind.ParseLaunchable(raw)
 	if err != nil {
-		return "", fmt.Errorf("--agent must be %s, got %q (%w)", agentkind.LaunchChoices("or"), raw, err)
+		return "", agentkind.LaunchRefusal("--agent", raw, err)
 	}
 	return k, nil
 }

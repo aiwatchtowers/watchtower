@@ -75,6 +75,8 @@ type CodexWatch struct {
 	// reportedError belongs to this PTY launch; a legacy watch has no such signal.
 	reportedError func() bool
 	launchAt      time.Time
+	// abortEndsApproval is the kind's Caps.PullEndsApproval.
+	abortEndsApproval bool
 
 	// seen is the row as this tick read it: a give-up's verdict is about it.
 	seen db.CodexWatchRow
@@ -119,7 +121,8 @@ type fileStamp struct {
 // reading rollouts under codexHome and logging through logf.
 func NewCodexWatch(row int64, kind string, p sessionagent.Puller, store CodexWatchStore, codexHome string, logf func(string, ...any)) *CodexWatch {
 	return &CodexWatch{row: row, kind: kind, store: store, codexHome: codexHome, logf: logf,
-		locate: p.Locate, read: p.LastTurn, approvalFailure: p.ApprovalFailure, logged: map[string]bool{}, notWatched: map[string]bool{}}
+		locate: p.Locate, read: p.LastTurn, approvalFailure: p.ApprovalFailure, logged: map[string]bool{}, notWatched: map[string]bool{},
+		abortEndsApproval: sessionagent.CapsOf(kind).PullEndsApproval()}
 }
 
 // run ticks every interval until ctx ends or the row is gone, then closes
@@ -197,12 +200,16 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 		return true
 	}
 	w.seen = r
-	if r.State == "approval" {
+	// A kind whose pulled abort ends an approval (PullEndsApproval: Esc in
+	// the permission dialog fires no hook) reads an approval row like a
+	// working one; RecordTurn sees the row's own state.
+	pulled := r.State == "working" || r.State == "approval" && w.abortEndsApproval
+	if r.State == "approval" && !pulled {
 		w.disarm()
 		w.checkFailedApproval(r, now)
 		return false
 	}
-	if r.State != "working" || r.Finished || r.Failed || r.WatchIssue != "" || r.TranscriptPath == "" || r.SessionID == "" {
+	if !pulled || r.Finished || r.Failed || r.WatchIssue != "" || r.TranscriptPath == "" || r.SessionID == "" {
 		w.disarm() // not armed: hooks alone drive the row; armed again when it works
 		return false
 	}

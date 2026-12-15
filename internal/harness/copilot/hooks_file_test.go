@@ -130,6 +130,9 @@ func TestCopilotHookFileForeignFileUntouched(t *testing.T) {
 		"empty hooks":     `{"version":1,"hooks":{}}`,
 		"not json":        "example",
 		"one line edited": strings.Replace(ours, "session-state || true", "session-state; acme || true", 1),
+		"timeout changed": strings.Replace(ours, `"timeoutSec": 10`, `"timeoutSec": 30`, 1),
+		"unknown field":   strings.Replace(ours, `"version": 1,`, `"version": 1, "acme": true,`, 1),
+		"event removed":   string(mustJSON(t, withoutEvent(t, ours, "agentStop"))),
 		"extra command": strings.Replace(ours, `"timeoutSec": 10
       }
     ]`, `"timeoutSec": 10
@@ -150,6 +153,57 @@ func TestCopilotHookFileForeignFileUntouched(t *testing.T) {
 			assert.Equal(t, content, string(raw))
 		})
 	}
+}
+
+// A hooks/watchtower.json that is no regular file — a FIFO (the check
+// must not block on it), a dangling symlink, a symlink to Watchtower's own
+// content, a folder — is foreign: install and remove leave it in place.
+func TestCopilotHookFileNonRegularUntouched(t *testing.T) {
+	for name, mk := range map[string]func(t *testing.T, path string){
+		"fifo": func(t *testing.T, path string) { require.NoError(t, syscall.Mkfifo(path, 0o600)) },
+		"dangling symlink": func(t *testing.T, path string) {
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone.json"), path))
+		},
+		"symlink to our content": func(t *testing.T, path string) {
+			target := filepath.Join(t.TempDir(), "real.json")
+			require.NoError(t, os.WriteFile(target, renderHookFile(fakeWatchtower), 0o600))
+			require.NoError(t, os.Symlink(target, path))
+		},
+		"folder": func(t *testing.T, path string) { require.NoError(t, os.Mkdir(path, 0o700)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, home := homeEnv(t)
+			path := filepath.Join(home, "hooks", "watchtower.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			mk(t, path)
+			before, err := os.Lstat(path)
+			require.NoError(t, err)
+			assert.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errForeignHookFile)
+			assert.ErrorIs(t, Module{}.RemoveUser(e), errForeignHookFile)
+			after, err := os.Lstat(path)
+			require.NoError(t, err)
+			assert.Equal(t, before.Mode(), after.Mode())
+			if before.Mode()&os.ModeSymlink != 0 {
+				a, _ := os.Readlink(path)
+				assert.NotEmpty(t, a)
+			}
+		})
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	out, err := json.MarshalIndent(v, "", "  ")
+	require.NoError(t, err)
+	return out
+}
+
+func withoutEvent(t *testing.T, raw, event string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &m))
+	delete(m["hooks"].(map[string]any), event)
+	return m
 }
 
 // Watchtower's own file written for another CLI path (the CLI store moved)

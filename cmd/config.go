@@ -322,8 +322,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	// are case-insensitive).
 	if lk == "workbench.default_agent" {
 		if _, err := agentkind.ParseLaunchable(value); err != nil {
-			return fmt.Errorf("workbench.default_agent must be %s, got %q (%w); nothing was written",
-				agentkind.LaunchChoices("or"), value, err)
+			return fmt.Errorf("%w; nothing was written", agentkind.LaunchRefusal("workbench.default_agent", value, err))
 		}
 	}
 

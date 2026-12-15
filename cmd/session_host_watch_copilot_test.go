@@ -20,8 +20,8 @@ import (
 // host's pull reads (copilot.LastTurn) and writes as the hooks' Interrupt
 // through recordCodexPull's state path. Writers of the row's agent_state:
 // the Copilot hooks (Task C2) and this pull; the pull writes only over
-// `working` and only when the abort is newer than the row's last state
-// change, so a later hook always wins.
+// `working` (or `approval`: Caps.PullEndsApproval) and only when the abort
+// is newer than the row's last state change, so a later hook always wins.
 
 const copilotSession = "00000000-0000-4000-8000-000000000100"
 
@@ -93,16 +93,41 @@ func TestCopilotAbortOlderThanHookLoses(t *testing.T) {
 	assert.Zero(t, writes())
 }
 
-// TestCopilotAbortLeavesApproval: the pull ends only a working turn. An
-// abort under a pending permission prompt (Esc in the dialog, capture row
-// 0.4's second sequence) leaves an approval row as it is, like the Codex
-// pull, which replaces approval only with a corroborated failed turn.
-func TestCopilotAbortLeavesApproval(t *testing.T) {
-	database, pull, record := copilotPull(t, agentStateApproval, copilotAbortAt.Add(-time.Minute))
-	writes := countStateWrites(t, database, pull.ID)
-	require.NoError(t, record())
-	assert.Equal(t, agentStateApproval, codexRow(t, database, pull.ID).AgentState.String)
-	assert.Zero(t, writes())
+// TestCopilotAbortClearsApproval: Esc in Copilot's permission dialog
+// fires no hook, only the abort line (capture row 0.4's second sequence),
+// so the pull ends an approval row too (Caps.PullEndsApproval): an abort
+// newer than the approval makes it waiting, stamped with the abort's time.
+// An abort older than the approval (an earlier turn's) writes nothing: the
+// newer `at` wins between the hooks and the pull.
+func TestCopilotAbortClearsApproval(t *testing.T) {
+	t.Run("newer abort ends the approval", func(t *testing.T) {
+		database, pull, record := copilotPull(t, agentStateApproval, copilotAbortAt.Add(-time.Minute))
+		writes := countStateWrites(t, database, pull.ID)
+		require.NoError(t, record())
+		s := codexRow(t, database, pull.ID)
+		assert.Equal(t, agentStateWaiting, s.AgentState.String)
+		assert.Nil(t, s.AgentFailure)
+		assert.True(t, copilotAbortAt.Equal(s.AgentStateAt), "agent_state_at = %v", s.AgentStateAt)
+		assert.Equal(t, 1, writes())
+	})
+	t.Run("older abort loses", func(t *testing.T) {
+		database, pull, record := copilotPull(t, agentStateApproval, copilotAbortAt.Add(time.Second))
+		writes := countStateWrites(t, database, pull.ID)
+		require.NoError(t, record())
+		assert.Equal(t, agentStateApproval, codexRow(t, database, pull.ID).AgentState.String)
+		assert.Zero(t, writes())
+	})
+}
+
+// TestSessionProbe_CopilotAbortEndsApproval: the app's probe reads an
+// approval Copilot row's transcript too (the host may not watch it), and
+// the abort makes it waiting.
+func TestSessionProbe_CopilotAbortEndsApproval(t *testing.T) {
+	database, pull, _ := copilotPull(t, agentStateApproval, copilotAbortAt.Add(-time.Minute))
+	runSessionProbe(t, pull.WorkbenchID, pull.ID)
+	s := codexRow(t, database, pull.ID)
+	assert.Equal(t, agentStateWaiting, s.AgentState.String)
+	assert.True(t, copilotAbortAt.Equal(s.AgentStateAt), "agent_state_at = %v", s.AgentStateAt)
 }
 
 // TestSessionProbe_CopilotAbortedTurnIsWaiting: the app's probe of a
