@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
 	"watchtower/internal/dbfile"
 	"watchtower/internal/dbkey"
 )
@@ -61,6 +62,10 @@ var startFreshNow = time.Now
 const (
 	startFreshNotNeeded     = "This database opens on this Mac. Start fresh is only for a database this Mac can't unlock."
 	startFreshDaemonRunning = "Watchtower's background sync is running. Stop it (watchtower sync stop) and try again."
+	// startFreshEncryptionUnfinished is spec §6.5's: the swapped state of an
+	// unfinished encryption is never key loss.
+	startFreshEncryptionUnfinished = "Encryption of this database did not finish and its unencrypted copy is still beside it. " +
+		"Run `watchtower db encrypt --restore-plaintext` to go back to it, or open the Watchtower app."
 )
 
 // startFreshError is a refusal or failure: its JSON code and sentence.
@@ -156,11 +161,16 @@ var startFreshLockedHook = func() {}
 var startFreshLock = func(s *dbkey.Store, dir string) (func(), error) { return s.Lock(dir) }
 
 // needsStartFresh is nil only when the workspace database fails to open
-// with a missing or wrong key. A database that opens (or is plaintext or
-// absent) is not_needed; any other failure keeps its own code, so a good,
+// with a missing or wrong key. An unfinished encryption (a database encrypted
+// beside its plaintext original) is encryption_unfinished, whatever the key
+// does: the data is one restore away. A database that opens (or is plaintext
+// or absent) is not_needed; any other failure keeps its own code, so a good,
 // locked or wrong-build database is never set aside. It opens read-only and
 // never creates.
 func needsStartFresh(path string) error {
+	if err := refuseUnfinishedEncryption(filepath.Dir(path)); err != nil {
+		return err
+	}
 	state, err := dbfile.Classify(path)
 	if err != nil {
 		return err
@@ -181,6 +191,23 @@ func needsStartFresh(path string) error {
 		return nil
 	}
 	return &startFreshError{code: ke.code, msg: ke.msg, err: err}
+}
+
+// refuseUnfinishedEncryption is encryption_unfinished when some database in
+// dir is encrypted beside its plaintext original at the .encrypting temp
+// (spec §6.5). A state Inspect cannot read is an error: a guess could set
+// aside the only good copy.
+func refuseUnfinishedEncryption(dir string) error {
+	states, err := dbencrypt.Inspect(dir)
+	if err != nil {
+		return fmt.Errorf("reading the database files: %w", err)
+	}
+	for _, s := range states {
+		if s.Main == dbfile.Encrypted && s.Temp == dbfile.Plaintext {
+			return &startFreshError{code: "encryption_unfinished", msg: startFreshEncryptionUnfinished}
+		}
+	}
+	return nil
 }
 
 // startFreshFiles are the names Start fresh sets aside, when present, in

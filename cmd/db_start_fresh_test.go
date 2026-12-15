@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/sqlcipher"
 )
@@ -618,6 +620,7 @@ func TestStartFresh_Goldens(t *testing.T) {
 			stubStartFreshRename(t, func(string, string) error { return errors.New("no space left on device") })
 			return keyMissingWorkspace(t), false
 		}},
+		{"encryption_unfinished", 1, func(t *testing.T) (keyWorkspace, bool) { return swappedKeyMissingWorkspace(t), false }},
 	}
 	for _, a := range answers {
 		t.Run(a.name, func(t *testing.T) {
@@ -634,6 +637,104 @@ func TestStartFresh_Goldens(t *testing.T) {
 			data, err := os.ReadFile(path)
 			require.NoError(t, err, "golden %s (rewrite with -update)", path)
 			assert.Equal(t, strings.TrimSpace(string(data)), got)
+		})
+	}
+}
+
+// swappedKeyMissingWorkspace is the swapped state of an unfinished
+// encryption (spec §6.3): an encrypted watchtower.db beside its plaintext
+// original at watchtower.db.encrypting, the key gone from the Keychain.
+func swappedKeyMissingWorkspace(t *testing.T) keyWorkspace {
+	t.Helper()
+	w := keyMissingWorkspace(t)
+	plainDir := t.TempDir()
+	plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "watchtower.db")}
+	withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+	data, err := os.ReadFile(plain.dbPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(w.dbPath+dbencrypt.SuffixEncrypting, data, 0o600))
+	return w
+}
+
+// withoutKeySourceDo runs fn with no key source installed, so the files it
+// creates stay plaintext.
+func withoutKeySourceDo(t *testing.T, fn func()) {
+	t.Helper()
+	prev := db.SetKeySource(nil)
+	defer db.SetKeySource(prev)
+	fn()
+}
+
+// TestStartFresh_RefusesSwappedState: an unfinished encryption (an encrypted
+// watchtower.db beside its plaintext original), key missing, is never key
+// loss: start-fresh answers encryption_unfinished, names the restore, and
+// renames nothing. The check runs again under the key lock.
+func TestStartFresh_RefusesSwappedState(t *testing.T) {
+	t.Run("before the lock", func(t *testing.T) {
+		w := swappedKeyMissingWorkspace(t)
+		startFreshSeams(t, false)
+		before := dirContents(t, w.dir)
+
+		code, stdout, stderr := runStartFresh(t, true)
+		assert.Equal(t, 1, code)
+		line := lastStartFreshLine(t, stdout)
+		assert.Equal(t, "encryption_unfinished", line["error"])
+		assert.Equal(t, startFreshEncryptionUnfinished, line["message"])
+		assert.Contains(t, line["message"], "watchtower db encrypt --restore-plaintext")
+		assert.Contains(t, stderr, "watchtower db encrypt --restore-plaintext")
+		assert.Equal(t, before, dirContents(t, w.dir), "nothing renamed")
+	})
+	t.Run("under the lock", func(t *testing.T) {
+		w := keyMissingWorkspace(t)
+		startFreshSeams(t, false)
+		plainDir := t.TempDir()
+		plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "watchtower.db")}
+		withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+		data, err := os.ReadFile(plain.dbPath)
+		require.NoError(t, err)
+		// The swap lands between the first check and the lock.
+		stubStartFreshLock(t, func(s *dbkey.Store, dir string) (func(), error) {
+			require.NoError(t, os.WriteFile(w.dbPath+dbencrypt.SuffixEncrypting, data, 0o600))
+			return s.Lock(dir)
+		})
+
+		code, stdout, _ := runStartFresh(t, true)
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "encryption_unfinished", lastStartFreshLine(t, stdout)["error"])
+		assert.FileExists(t, w.dbPath, "nothing renamed")
+		assert.FileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
+	})
+}
+
+// TestStartFresh_InspectErrorRenamesNothing: a state the encryption step's
+// Inspect cannot read (a torn restore marker, a plaintext temp beside no
+// database) answers failed and renames nothing: a guess could set aside
+// the only good copy.
+func TestStartFresh_InspectErrorRenamesNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, w keyWorkspace){
+		"torn restore marker": func(t *testing.T, w keyWorkspace) {
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, dbencrypt.RestoreMarker), []byte(`{"state":"rest`), 0o600))
+		},
+		"orphan temp": func(t *testing.T, w keyWorkspace) {
+			plainDir := t.TempDir()
+			plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "agentlog.db")}
+			withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+			data, err := os.ReadFile(plain.dbPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, "agentlog.db"+dbencrypt.SuffixEncrypting), data, 0o600))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := keyMissingWorkspace(t)
+			setup(t, w)
+			startFreshSeams(t, false)
+			before := dirContents(t, w.dir)
+
+			code, stdout, _ := runStartFresh(t, true)
+			assert.Equal(t, 1, code)
+			assert.Equal(t, "failed", lastStartFreshLine(t, stdout)["error"])
+			assert.Equal(t, before, dirContents(t, w.dir), "nothing renamed")
 		})
 	}
 }
