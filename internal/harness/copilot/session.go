@@ -206,7 +206,8 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 // an Esc with no tool to cancel is heard only by the feed's abort line,
 // which Watch's reader pulls: InterruptSignal is pull. Failure is not
 // heard yet, so FailureSignal is none; Caps.RolloutWatch is on through
-// InterruptSignal.
+// InterruptSignal. Analytics: the session's events.jsonl is imported
+// (ParseSessionLog, Task C5).
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:     []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "Interrupt", "Stop"},
@@ -214,6 +215,7 @@ func (adapter) Caps() sessionagent.Caps {
 		InterruptSignal: sessionagent.SignalPull,
 		LaunchHooks:     true,
 		AppSessionID:    true,
+		Analytics:       true,
 	}
 }
 

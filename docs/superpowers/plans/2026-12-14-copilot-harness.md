@@ -233,6 +233,15 @@ Each task's tests pin its rows (spec "Writers of the same data").
 - [ ] **Step 2–4:** FAIL → implement → `go test ./internal/harness/... ./internal/agentlog/... ./internal/agentreport ./internal/transporttest/...` PASS.
 - [ ] **Step 5:** commit; controller runs the full gate and merges B alone.
 
+**As built:**
+- `facets.go` is not changed: `harness` cannot import `agentlog`/`agentlogdb` (cycle). The seam is `agentlog.SessionLogs` (`SessionLogFile`, `ParseSessionLog`, `SessionLogParserVersion`), found with `harness.As` the way `CodexRollouts` is, and used only for a module whose `Caps().Session.Analytics` is true. The importer is `agentlog.Scan`'s existing `scanCodexFile` loop (`scanSessionLog`): slices of `batchRows` stored by `ApplyAgentLogBatch`, rows and offset in one tx under the offset compare-and-set. That CAS is "the existing importer lock"; there is no file lock. Claude and Codex keep their paths.
+- Sessions come from the workbench's `terminal_sessions` rows of the module's kind (`db.WorkbenchAgentSessions`), never from listing `~/.copilot/session-state`; a row without a log counts in `Result.SessionLogsMissing`. Keys: turns and API calls `<kind>:copilot:<sid>@<offset>`, tools `tool:copilot:<sid>:<callId>` (so a result pairs with its call). Parser version 3. Costs stay 0 and estimated (`CostFor` has no Copilot price table), so `RepriceAgentLogEvents` leaves them.
+- The conformance cell is `analytics/import` (suite naming), on `testdata/conformance/analytics/events.jsonl`; it also checks that a cut last line is not consumed. Its golden (`rows.golden.json`) carries no offsets or price versions, and the fixture's usage figures are 0 or 1 (`TestCopilotGoldensRedacted`); `TestCopilotAnalyticsTokenColumns` pins each usage figure's column with distinct values.
+- `agentreport.SessionRow.TokensNote` = "tokens not reported by <DisplayName>" when a session has API calls and all their tokens are zero.
+- Failure modes: host closed mid-scan → the last committed slice stays, the next scan resumes at its offset; failure mid-slice → tx rolls back, offset unchanged (`TestCopilotImportIdempotent`); half-written last line → not consumed (same test, conformance cell); concurrent scans → CAS, loser stops (`TestCopilotImportConcurrent`); unreadable log → the file fails naming the session, not the path, retried next scan (`TestCopilotImportUnreadableLog`); foreign session folders never read (`TestCopilotImportSkipsForeignSessions`).
+- Known limits: a denial whose `tool.execution_complete` lands in a later scan is overwritten to `error`; whether Copilot's `inputTokens` include the cached part is unknown; a Copilot build that writes no `usage_record` has no API calls and so no tokens note.
+- Left over: the `--agent` error text in `cmd/agents.go` and `agentreport.ErrUnknownAgent` still says "claude or codex" (C9); AGENTLOG inventory text (C9, owner approval); `TestLLMTRANSPORT01_SessionHarnessComplete` stays red for copilot until C7.
+
 ---
 
 ### Task C6: Plan limits

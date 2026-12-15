@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -33,6 +34,9 @@ type Options struct {
 	Sessions func(sessionagent.Kind) (sessionagent.Adapter, bool)
 	Budget   time.Duration // 0 = unbounded
 	Now      func() time.Time
+	// Env names the homes of the agents whose modules read their own
+	// session logs (SessionLogs); the zero Env is each module's default.
+	Env harness.Env
 }
 
 // Result reports what one Scan did.
@@ -57,6 +61,9 @@ type Result struct {
 	// CodexUsageMismatch counts the codex token lines stored this scan whose
 	// fresh input came out negative (stored as 0).
 	CodexUsageMismatch int `json:"codex_usage_mismatch"`
+	// SessionLogsMissing counts the workbench's sessions of a SessionLogs
+	// agent whose log was not found.
+	SessionLogsMissing int `json:"session_logs_missing"`
 }
 
 // fail records one file's read or store failure.
@@ -145,6 +152,10 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 		res.fail(e)
 	}
 	files = append(files, codexFiles...)
+	logs, err := workbenchSessionLogs(main, id, o, res)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Time{}
 	if o.Budget > 0 {
 		deadline = o.Now().Add(o.Budget)
@@ -159,6 +170,7 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	if err != nil {
 		return nil, err
 	}
+	scanSessionLogs(st, logs, wb, stop, res, sessions)
 	res.Sessions = len(sessions)
 	if err := scanCodexChildren(st, codexFiles, sessions, wb, stop, res); err != nil {
 		return nil, err
@@ -550,8 +562,9 @@ func hasSession(sessions []agentlogdb.AgentLogSession, uuid string) bool {
 }
 
 // resolveTerminalSessions sets each session's TerminalSessionID to the
-// terminal session of the transcript's agent (Claude, or codex for a rollout)
-// that recorded it in watchtower.db, if any.
+// terminal session of the transcript's agent (Claude, codex for a rollout,
+// or the SessionLogs agent of a log) that recorded it in watchtower.db, if
+// any.
 func resolveTerminalSessions(main *db.DB, agent string, sessions []agentlogdb.AgentLogSession) error {
 	if len(sessions) == 0 {
 		return nil
@@ -563,6 +576,8 @@ func resolveTerminalSessions(main *db.DB, agent string, sessions []agentlogdb.Ag
 	lookup := main.ClaudeTerminalSessionIDs
 	if agent == AgentCodex {
 		lookup = main.CodexTerminalSessionIDs
+	} else if _, ok := sessionLogsOf(agent); ok {
+		lookup = func(uuids []string) (map[string]int64, error) { return main.AgentTerminalSessionIDs(agent, uuids) }
 	}
 	ids, err := lookup(uuids)
 	if err != nil {

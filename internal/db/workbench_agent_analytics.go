@@ -62,13 +62,13 @@ func (db *DB) CodexTerminalSessionIDs(uuids []string) (map[string]int64, error) 
 		WHERE a.agent_session_id = ? AND ts.kind = 'codex' ORDER BY ts.id LIMIT 1`, uuids)
 }
 
-// terminalSessionIDs maps each uuid to the terminal session id query (one
-// placeholder: the uuid) returns for it.
-func (db *DB) terminalSessionIDs(query string, uuids []string) (map[string]int64, error) {
+// terminalSessionIDs maps each uuid to the terminal session id query
+// returns for it (its placeholders: the uuid, then args).
+func (db *DB) terminalSessionIDs(query string, uuids []string, args ...any) (map[string]int64, error) {
 	out := map[string]int64{}
 	for _, u := range uuids {
 		var id int64
-		err := db.QueryRow(query, u).Scan(&id)
+		err := db.QueryRow(query, append([]any{u}, args...)...).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -108,6 +108,49 @@ func (db *DB) WorkbenchCodexSessions(workbenchID int64) ([]CodexAnalyticsRow, er
 	var out []CodexAnalyticsRow
 	for rows.Next() {
 		var r CodexAnalyticsRow
+		if err := rows.Scan(&r.ID, &r.SessionID, &r.TranscriptPath); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AgentTerminalSessionIDs is CodexTerminalSessionIDs for the terminal
+// sessions of kind: agent analytics resolve the sessions of an agent whose
+// module imports its own logs with it.
+func (db *DB) AgentTerminalSessionIDs(kind string, uuids []string) (map[string]int64, error) {
+	return db.terminalSessionIDs(`SELECT ts.id FROM terminal_session_agent_sessions a
+		JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
+		WHERE a.agent_session_id = ? AND ts.kind = ? ORDER BY ts.id LIMIT 1`, uuids, kind)
+}
+
+// AgentAnalyticsRow is one agent session of a workbench: the oldest terminal
+// session row that runs it, its agent session id and the log path the row
+// stored ("" = none).
+type AgentAnalyticsRow struct {
+	ID             int64
+	SessionID      string
+	TranscriptPath string
+}
+
+// WorkbenchAgentSessions is WorkbenchCodexSessions for the terminal sessions
+// of kind: the only sessions of that agent whose logs agent analytics read
+// (AGENTLOG-04), one per agent session id, oldest row first. A plain read,
+// no transaction.
+func (db *DB) WorkbenchAgentSessions(workbenchID int64, kind string) ([]AgentAnalyticsRow, error) {
+	rows, err := db.Query(`SELECT MIN(ts.id), a.agent_session_id,
+			COALESCE(MIN(CASE WHEN ts.agent_session_id = a.agent_session_id THEN ts.agent_transcript_path END), '')
+		FROM terminal_session_agent_sessions a JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
+		WHERE ts.project_id = ? AND ts.kind = ? AND a.agent_session_id <> ''
+		GROUP BY a.agent_session_id ORDER BY MIN(ts.id), a.agent_session_id`, workbenchID, kind)
+	if err != nil {
+		return nil, fmt.Errorf("listing %s sessions of workbench %d: %w", kind, workbenchID, err)
+	}
+	defer rows.Close()
+	var out []AgentAnalyticsRow
+	for rows.Next() {
+		var r AgentAnalyticsRow
 		if err := rows.Scan(&r.ID, &r.SessionID, &r.TranscriptPath); err != nil {
 			return nil, err
 		}
