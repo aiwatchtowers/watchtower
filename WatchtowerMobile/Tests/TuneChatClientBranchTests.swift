@@ -55,12 +55,13 @@ class WatchmanBranchHarness: XCTestCase {
         branches: Bool = true,
         messages: [ChatFeed.Message] = messages(),
         running: Bool = false,
-        runningMessageID: Int64? = nil
+        runningMessageID: Int64? = nil,
+        notes: Set<Int64> = []
     ) -> TuneFeed {
         TuneFeed(
             feed: ChatFeed(conversation: .init(id: chat, title: "Goal"), messages: messages),
             running: running, stoppable: running, turnID: running ? "hub-K" : nil, startedBy: nil, proposals: [],
-            notice: nil, more: false, branches: branches, runningMessageID: runningMessageID
+            notice: nil, more: false, branches: branches, runningMessageID: runningMessageID, notes: notes
         )
     }
 
@@ -348,8 +349,10 @@ final class InboxTuneSessionBranchTests: WatchmanBranchHarness {
         context = made.feedContext(openURL: { _ in }, copy: { _ in })
         XCTAssertFalse(context.partActions.canRetry?(2) ?? true, "an older failed reply")
 
-        publish(center, Self.record(messages: Self.messages(replyStatus: "error", errorCode: "internal"), running: true,
-                                    runningMessageID: 7))
+        // A new turn runs: its reply 7 (in the record) is being written after the failed reply 2.
+        let running = Self.messages(replyStatus: "error", errorCode: "internal")
+            + [ChatFixture.message(6, "user", "Try again"), ChatFixture.message(7, "assistant", "", status: "partial")]
+        publish(center, Self.record(messages: running, running: true, runningMessageID: 7))
         try await pollBounded({ made.conversation.isTurnRunning }, "a turn runs")
         context = made.feedContext(openURL: { _ in }, copy: { _ in })
         XCTAssertFalse(context.partActions.canRetry?(2) ?? true, "not while a turn runs")

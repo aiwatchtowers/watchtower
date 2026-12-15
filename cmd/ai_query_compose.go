@@ -487,6 +487,12 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Message: editEmptyMessage}}
 	}
+	if errors.Is(err, chatstore.ErrQuotaStopped) {
+		// Not retryable: the provider's quota stopped the reply; that turn
+		// is never replayed (provider-fallback.md).
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: quotaStoppedMessage}}
+	}
 	if errors.Is(err, chatstore.ErrBranchMoved) {
 		// A select or a clear moved the chat off the branch this turn's
 		// prompt was built from: its rows would hang off the old branch.
@@ -521,6 +527,10 @@ const nothingToResendMessage = "This message has no text and no files left to se
 // editEmptyMessage answers an edit with no text of a message with no files
 // and no new files.
 const editEmptyMessage = "An edit needs text or a file to send."
+
+// quotaStoppedMessage answers a regenerate of a reply the provider's quota
+// stopped (chatstore.ErrQuotaStopped).
+const quotaStoppedMessage = "This reply stopped at the provider's usage limit, so it cannot be regenerated. Send a new message instead."
 
 // branchMovedMessage is branch_moved's sentence.
 const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."

@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -875,16 +876,23 @@ func TestTuneFeed_RunningReplyOffTheVisibleBranch(t *testing.T) {
 // the phone's TuneWireTests decode.
 func TestTuneFeed_WatchmanPayloadMatchesTheKitFixture(t *testing.T) {
 	r := newTuneRig(t)
-	conv, owner, _ := branchedGoalFeedChat(t, r)
+	conv, owner, stopped := branchedGoalFeedChat(t, r)
 	exec(t, r.d, `UPDATE chat_conversations SET provider = 'codex', model = 'gpt-x' WHERE id = ?`, conv)
 	path, _ := r.holdTurnLock(t, conv)
 	r.turns.hub[conv] = "hub-K2"
 	nameHolder(t, path, "hub-K2")
 	execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id)
 		VALUES (?, 'assistant', 'Three', 4, 'hub-K2', 'partial', ?)`, conv, owner)
+	note := execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id, client_key)
+		VALUES (?, 'assistant', 'Goal reached', 5, '', 'complete', ?, 'watchman:goal-reached:1')`, conv, stopped)
+	exec(t, r.d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, note, conv)
 	items, err := r.source().Items(context.Background())
 	if err != nil || len(items) != 1 {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
-	assertWireShape(t, decode(t, items[0].Payload), kitFixture(t, "chat/tune.json")["watchman_tune_feed"].(map[string]any))
+	payload := decode(t, items[0].Payload)
+	assertWireShape(t, payload, kitFixture(t, "chat/tune.json")["watchman_tune_feed"].(map[string]any))
+	if got := fmt.Sprint(payload["notes"]); got != fmt.Sprint([]int64{note}) {
+		t.Errorf("notes %v, want [%d]: only the Watchman note, never the reply", got, note)
+	}
 }

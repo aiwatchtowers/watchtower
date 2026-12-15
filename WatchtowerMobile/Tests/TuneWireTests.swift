@@ -212,14 +212,18 @@ final class TuneWireTests: XCTestCase {
         XCTAssertEqual(tune.runningMessageID, 3)
         XCTAssertTrue(tune.running)
         XCTAssertEqual(tune.proposals, [])
-        let reply = try XCTUnwrap(tune.feed.messages.last)
+        let reply = try XCTUnwrap(tune.feed.messages.first { $0.id == 2 })
         XCTAssertEqual(reply.siblings.count, 2)
         XCTAssertEqual(reply.siblings.ids, [2, 3])
         XCTAssertEqual(reply.siblings.neighbour(1), 3)
+        // Watchman's goal report after it is a note, no reply (`notes`).
+        XCTAssertEqual(tune.notes, [4])
+        XCTAssertEqual(tune.feed.messages.last?.id, 4)
 
         // The Inbox Tune record has neither key: no branches, no running reply.
         let inbox = try TuneFeed.decode(payload: JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["tune_feed"])))
         XCTAssertFalse(inbox.branches)
         XCTAssertNil(inbox.runningMessageID)
+        XCTAssertEqual(inbox.notes, [])
     }
 }

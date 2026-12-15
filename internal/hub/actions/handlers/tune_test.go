@@ -1076,6 +1076,16 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 	if out := run(map[string]any{"conversation_id": bare, "mode": "regenerate", "message_id": lone}); out.Reason != reasonInvalidParams || out.Message != tuneNoOwnerMessage {
 		t.Errorf("a reply with no owner: %+v", out)
 	}
+	// A reply the provider's quota stopped is never replayed (provider-fallback.md).
+	stopped := c.goalChat()
+	asked := c.row(stopped, "user", "How far?", 0, "t8")
+	quota := c.row(stopped, "assistant", "Two crit", asked, "t8")
+	if _, err := c.db.Exec(`UPDATE chat_messages SET status = 'partial', error_code = 'quota_exhausted' WHERE id = ?`, quota); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(map[string]any{"conversation_id": stopped, "mode": "regenerate", "message_id": quota}); out.Reason != reasonInvalidParams || out.Message != tuneQuotaStoppedMessage {
+		t.Errorf("a quota-stopped reply: %+v", out)
+	}
 	if got := c.leaf(conv); got != reply {
 		t.Fatalf("leaf %d", got)
 	}

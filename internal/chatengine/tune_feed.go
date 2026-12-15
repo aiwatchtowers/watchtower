@@ -57,6 +57,12 @@ type TuneFeed struct {
 	// provider runs a child (providers.RunsChild). nil for any other chat.
 	Routing *FeedRouting
 	Models  []ChatModel
+	// Notes are the ids of the shown rows that are Watchman notes — a
+	// decision line or a goal report (db.NotWatchmanNoteSQL), no turn's
+	// answer: the phone offers them no Regenerate or Retry, and a trailing
+	// one does not hide Retry on the newest failed reply. Only a Watchman
+	// goal chat sets it; nil when none is shown.
+	Notes []int64
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -103,12 +109,47 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 			}
 		}
 		fillParts(msgs, meta, nil)
+		if out.Branches {
+			if out.Notes, err = goalNotesTx(ctx, tx, conv, msgs); err != nil {
+				return err
+			}
+		}
 		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
 		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals)
 		return err
 	})
 	return out, err
+}
+
+// goalNotesTx are the ids among msgs of goal chat conv's Watchman notes
+// (db.NotWatchmanNoteSQL), in msgs' order; nil when none.
+func goalNotesTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage) ([]int64, error) {
+	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause; the conversation id is bound.
+	rows, err := tx.QueryContext(ctx, `SELECT m.id FROM chat_messages m
+		WHERE m.conversation_id = ? AND NOT `+db.NotWatchmanNoteSQL, conv)
+	if err != nil {
+		return nil, fmt.Errorf("goal chat notes: %w", err)
+	}
+	defer rows.Close()
+	notes := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("goal chat notes: %w", err)
+		}
+		notes[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("goal chat notes: %w", err)
+	}
+	var out []int64
+	for _, m := range msgs {
+		if notes[m.ID] {
+			out = append(out, m.ID)
+		}
+	}
+	return out, nil
 }
 
 // pickRouting is a Watchman goal chat's pick as the next turn runs it

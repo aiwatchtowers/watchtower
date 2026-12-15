@@ -212,6 +212,9 @@ struct TuneFeed: SliceMirror {
     let branches: Bool
     /// The reply the running turn writes, while `running` (a goal chat's turn on a tower that names it); nil otherwise.
     let runningMessageID: Int64?
+    /// The shown rows that are Watchman notes or goal reports, no turn's answer: no Regenerate or Retry on them, and a
+    /// trailing one does not hide Retry on the newest failed reply. Empty from an older tower and for any other chat.
+    let notes: Set<Int64>
 
     init(
         feed: ChatFeed,
@@ -223,7 +226,8 @@ struct TuneFeed: SliceMirror {
         notice: String?,
         more: Bool,
         branches: Bool = false,
-        runningMessageID: Int64? = nil
+        runningMessageID: Int64? = nil,
+        notes: Set<Int64> = []
     ) {
         self.feed = feed
         self.running = running
@@ -235,6 +239,7 @@ struct TuneFeed: SliceMirror {
         self.more = more
         self.branches = branches
         self.runningMessageID = runningMessageID
+        self.notes = notes
     }
 
     /// The running turn's id when it is the hub's and was sent from `deviceID`: only then does this phone show Stop (the hub
@@ -258,13 +263,14 @@ struct TuneFeed: SliceMirror {
         more = try c.decodeIfPresent(Bool.self, forKey: .more) ?? false
         branches = try c.decodeIfPresent(Bool.self, forKey: .branches) ?? false
         runningMessageID = try c.decodeIfPresent(Int64.self, forKey: .runningMessageID)
+        notes = Set(try c.decodeIfPresent([Int64].self, forKey: .notes) ?? [])
         // `routing` and `models` (the goal chat's model pick, #3014 D-M5) are read by the model picker, not here.
     }
 
     enum CodingKeys: String, CodingKey {
         case feed, running, stoppable
         case turnID = "turnId"
-        case startedBy, proposals, notice, more, branches
+        case startedBy, proposals, notice, more, branches, notes
         case runningMessageID = "runningMessageId"
     }
 

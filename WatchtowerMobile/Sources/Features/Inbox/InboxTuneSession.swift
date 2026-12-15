@@ -41,6 +41,8 @@ final class InboxTuneSession: Identifiable {
     @ObservationIgnored private var followed = ""
     /// The kept draft's quotes the composer last took (`followed`'s twin for the Watchman chat's quotes).
     @ObservationIgnored private var followedQuotes: [ChatQuoteDraft] = []
+    /// The unsent text an edit set aside (the Mac's `draftBeforeEdit`): back on Cancel Edit, or after the edit started.
+    @ObservationIgnored private var draftBeforeEdit = ""
 
     init(center: ChatsCenter, folderID: Int64, client: TuneChatClient, conversation: ChatConversationModel) {
         self.center = center
@@ -88,6 +90,8 @@ final class InboxTuneSession: Identifiable {
             // Into an empty field the kept draft comes whole, with the key of a queued message that came back
             // unanswered: a Send of it repeats that key.
             composer.absorb(ChatComposerDraft(text: kept, quotes: keptDraft.quotes, clientKey: keptDraft.clientKey))
+            // A recovered edit (a relaunch gave it back) is still an edit: the next Send replaces that message.
+            composer.editing = keptDraft.editing
         } else {
             if !kept.isEmpty, kept != composer.draft { composer.draft = kept + "\n\n" + composer.draft }
             let added = keptDraft.quotes.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
@@ -108,7 +112,12 @@ final class InboxTuneSession: Identifiable {
     /// for the kept draft.
     func draftChanged(_ id: Int64) {
         guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
-        if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept { composer.draft = kept }
+        let keptEditing = center?.drafts.draft(id).editing
+        if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept {
+            composer.draft = kept
+            // A send given back while the chat is open (a relaunch's) returns with its edit target.
+            if let keptEditing, composer.editing == nil { composer.editing = keptEditing }
+        }
         // The Watchman chat's quotes follow the same way: a refused send's quotes restored into the kept draft come
         // back to the field while the owner has not changed its quotes since.
         let keptQuotes = center?.drafts.draft(id).quotes ?? []
@@ -142,7 +151,12 @@ final class InboxTuneSession: Identifiable {
             startChat()
             return
         }
-        Task { await composer.send() }
+        let editing = composer.editing
+        Task { [weak self] in
+            guard let self else { return }
+            let applied = await composer.send()
+            if editing != nil, applied, composer.editing == nil { endEdit() }
+        }
     }
 
     /// `tune_start` for the newest Tune chat; one at a time.
@@ -171,7 +185,9 @@ final class InboxTuneSession: Identifiable {
     /// The composer's text and quotes, kept with the chat with the key of an unanswered send it is exactly (the next
     /// edit clears a relaunch's notice). Only the Watchman chat quotes; the Inbox Tune sheet's quotes stay empty.
     func keepDraft() {
-        guard let id = conversation.conversationID else { return }
+        // The field holds an edit's text then, never the chat's draft: the kept draft keeps what was there (the text
+        // set aside, or a recovered edit with its target), and Cancel Edit or the edit's start saves the field again.
+        guard composer.editing == nil, let id = conversation.conversationID else { return }
         center?.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
     }
 
@@ -264,7 +280,11 @@ final class InboxTuneSession: Identifiable {
             copy: copy
         )
         actions.openArtifact = { [weak self] in self?.artifact = $0 }
-        actions.canRetry = { id in branches && Self.isNewestFailedReply(id, of: conversation) }
+        // Watchman's notes and goal reports are no replies (#3014): no Regenerate or Retry, and a trailing one never
+        // hides Retry on the real newest reply. A reply stopped at the provider's quota is never regenerated
+        // (provider-fallback.md: send a new message instead); it keeps its switcher.
+        let notes = conversation.conversationID.flatMap(client.tuneFeed)?.notes ?? []
+        actions.canRetry = { id in branches && Self.isNewestFailedReply(id, of: conversation, notes: notes) }
         if branches { actions.retry = { id in Task { await conversation.retry(id) } } }
         actions.offersContinue = false
         actions.showsSources = false
@@ -272,8 +292,11 @@ final class InboxTuneSession: Identifiable {
         rows.copy = copy
         rows.allowsEdit = branches
         rows.allowsRegenerate = branches
+        // A clipped message (`text_cut`) is not edited: the edit would drop its hidden tail.
+        rows.canEdit = { !$0.textCut }
+        rows.canRegenerate = { !notes.contains($0.id) && $0.errorCode != Self.quotaExhausted }
         if branches {
-            rows.edit = composer.beginEditing
+            rows.edit = { [weak self] in self?.beginEdit($0) }
             rows.regenerate = { id in Task { await conversation.regenerate(id) } }
             rows.selectBranch = { id in Task { await conversation.selectBranch(id) } }
         }
@@ -286,10 +309,53 @@ final class InboxTuneSession: Identifiable {
         return context
     }
 
+    static let quotaExhausted = "quota_exhausted"
+    static let cancelEditLabel = "Cancel Edit"
+
     /// Retry is offered on the chat's newest reply alone, once no turn runs: the tower refuses an older one as stale.
-    static func isNewestFailedReply(_ id: Int64, of conversation: ChatConversationModel) -> Bool {
-        guard !conversation.isTurnRunning, let newest = conversation.messages.last else { return false }
-        return newest.id == id && newest.role == "assistant" && newest.status == ChatMessageStatus.error
+    /// Watchman's notes are skipped (no replies); the reply failed, or stopped part-way (`partial`) with a code a retry
+    /// can help, as on the Mac. A quota stop is never retried.
+    static func isNewestFailedReply(_ id: Int64, of conversation: ChatConversationModel, notes: Set<Int64> = []) -> Bool {
+        guard !conversation.isTurnRunning,
+              let newest = conversation.messages.last(where: { !notes.contains($0.id) }) else { return false }
+        guard newest.id == id, newest.role == "assistant", newest.errorCode != quotaExhausted else { return false }
+        if newest.status == ChatMessageStatus.error { return true }
+        return newest.status == ChatMessageStatus.partial && newest.errorCode != nil
+            && ChatErrorText.isRetryable(newest.errorCode)
+    }
+
+    // MARK: - Editing (the Mac's `EmbeddedChatEngine` edit, copied)
+
+    /// Starts editing an owner message: the unsent text in the field is set aside (once, as the Mac's
+    /// `draftBeforeEdit`) and the message's words take the field. Never while a turn runs (the row hides Edit then).
+    func beginEdit(_ message: ChatFeed.Message) {
+        guard !conversation.isTurnRunning else { return }
+        if composer.editing == nil { draftBeforeEdit = composer.draft }
+        composer.beginEditing(message)
+        composer.editKeepsFiles = !message.attachments.isEmpty
+    }
+
+    /// Cancel Edit: the field gets back what was set aside, and the chat's kept draft no longer names the edit.
+    func cancelEdit() {
+        composer.cancelEditing()
+        composer.draft = draftBeforeEdit
+        draftBeforeEdit = ""
+        forgetKeptEdit()
+        keepDraft()
+    }
+
+    /// The edit started (its send applied): what was set aside comes back after anything typed meanwhile, as on the Mac.
+    private func endEdit() {
+        let aside = draftBeforeEdit
+        draftBeforeEdit = ""
+        if !aside.isEmpty { composer.draft = composer.draft.isEmpty ? aside : "\(composer.draft)\n\(aside)" }
+        forgetKeptEdit()
+        keepDraft()
+    }
+
+    private func forgetKeptEdit() {
+        guard let id = conversation.conversationID else { return }
+        center?.drafts.update(id) { $0.editing = nil }
     }
 
     /// This chat's field: a Watchman chat's placeholder names Watchman.

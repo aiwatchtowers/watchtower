@@ -125,6 +125,11 @@
           "id": 2, "role": "assistant", "text": "Two crit", "text_cut": false, "status": "partial", "created_at": 1764496801,
           "siblings": {"index": 1, "count": 2, "ids": [2, 3]}, "attachments": [], "steps": [],
           "parts": [{"kind": "text", "payload": {"text": "Two crit", "text_cut": false}, "fallback": {"text": "Two crit", "actions": []}}]
+        },
+        {
+          "id": 4, "role": "assistant", "text": "Goal reached", "text_cut": false, "status": "complete", "created_at": 1764496803,
+          "siblings": {"index": 1, "count": 1}, "attachments": [], "steps": [],
+          "parts": [{"kind": "text", "payload": {"text": "Goal reached", "text_cut": false}, "fallback": {"text": "Goal reached", "actions": []}}]
         }
       ],
       "has_more": false,
@@ -143,7 +148,8 @@
     "models": [
       {"provider": "claude", "model": "sonnet", "display_name": "Claude", "images": true, "pdf": true},
       {"provider": "codex", "model": "gpt-x", "display_name": "Codex", "images": true, "pdf": false}
-    ]
+    ],
+    "notes": [4]
   },
   "refusal": {
     "kind": "tune_turn",

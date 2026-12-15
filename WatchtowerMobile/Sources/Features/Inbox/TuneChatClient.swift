@@ -50,6 +50,8 @@ final class TuneChatClient: ChatClient {
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     /// One key per sheet: a second `tune_start` (a send racing the sheet's own start) answers the same chat.
     @ObservationIgnored private let startKey = UUID().uuidString
+    /// The chat the last start answered with (`sheetConversation`).
+    @ObservationIgnored private var started: Int64?
     @ObservationIgnored private var current: ChatReachability = .offline(reason: "")
     @ObservationIgnored private var host = TowerHost.mac
     @ObservationIgnored private var reachabilityWatches: [UUID: AsyncStream<ChatReachability>.Continuation] = [:]
@@ -155,13 +157,11 @@ final class TuneChatClient: ChatClient {
         watchman != nil && tuneFeed(conversation)?.branches == true
     }
 
-    /// The watched goal chat (with `branches`) whose shown messages or their siblings hold `messageID`: a branch
-    /// select names a message only, as the shared feed's switcher sends it.
-    private func branchConversation(of messageID: Int64) -> Int64? {
-        Set(feedWatches.values.map(\.conversation)).sorted().first { conversation in
-            guard branches(conversation), let feed = tuneFeed(conversation)?.feed else { return false }
-            return feed.messages.contains { $0.id == messageID || $0.siblings.ids.contains(messageID) }
-        }
+    /// The sheet's chat: the one `tune_start` (or `watchman_chat_start`) answered, else the one the sheet watches. A
+    /// branch select names a message only (the shared switcher's); it goes into this chat, and the tower checks the
+    /// message is in it (a message gone answers with the tower's own line).
+    private var sheetConversation: Int64? {
+        started ?? feedWatches.values.map(\.conversation).min()
     }
 
     // MARK: - Reachability
@@ -294,7 +294,9 @@ final class TuneChatClient: ChatClient {
             guard isConnected else { return offlineRefusal }
             return try await turn(request)
         case let .branchSelect(messageID):
-            guard let conversation = branchConversation(of: messageID) else { return unsupported }
+            // Not kept for a relaunch: a select is idempotent (the tower sets the leaf the message reaches), so an
+            // unanswered one shows "could not send" and the next tap repeats it safely; a relaunch drops it.
+            guard let conversation = sheetConversation, branches(conversation) else { return unsupported }
             guard isConnected else { return offlineRefusal }
             return await answer(of: TuneBranchSelectParams(conversationID: conversation, messageID: messageID)) { _ in ChatEchoResult.none }
         case let .attach(conversationID, .sealedUpload(upload)) where watchman != nil:
@@ -323,11 +325,15 @@ final class TuneChatClient: ChatClient {
             guard case let .integer(id)? = result?["conversation_id"] else { return nil }
             return .conversation(id: id)
         }
-        guard let watchman else {
-            return await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey), result: read)
+        let echo: ChatEcho
+        if let watchman {
+            let entity = SliceKind.terminalSession.recordName(id: String(watchman.sessionID))
+            echo = await answer(of: WatchmanChatStartParams(targetID: watchman.targetID), entity: entity, result: read)
+        } else {
+            echo = await answer(of: TuneStartParams(folderID: folderID, new: false, clientKey: startKey), result: read)
         }
-        let entity = SliceKind.terminalSession.recordName(id: String(watchman.sessionID))
-        return await answer(of: WatchmanChatStartParams(targetID: watchman.targetID), entity: entity, result: read)
+        if case let .applied(.conversation(id)) = echo { started = id }
+        return echo
     }
 
     /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
@@ -338,6 +344,11 @@ final class TuneChatClient: ChatClient {
     /// a regenerate carries no text and no files.
     private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
         let mode = request.mode == .retry ? ChatTurnMode.regenerate : request.mode
+        // A reply stopped at the provider's quota is never regenerated (provider-fallback.md); the tower refuses it too.
+        if mode == .regenerate, let id = request.messageID,
+           tuneFeed(request.conversationID)?.feed.messages.first(where: { $0.id == id })?.errorCode == InboxTuneSession.quotaExhausted {
+            return .refused(code: "invalid_params", message: Self.quotaStoppedLine)
+        }
         // One turn at a time: a fixed answer while a send of this chat is still on its way waits (the hold says so).
         guard !sender.isSending(request.conversationID) else {
             return .refused(code: "conversation_busy", message: ChatText.waitingForHub(host))
@@ -378,6 +389,9 @@ final class TuneChatClient: ChatClient {
     }
 
     static let filesExpiredLine = "Attached files expired — attach them again"
+    /// The tower's own refusal of a quota-stopped reply's regenerate (`tuneQuotaStoppedMessage`).
+    static let quotaStoppedLine =
+        "This reply stopped at the provider's usage limit, so it cannot be regenerated — send a new message instead"
 
     private func answer<P: ActionParams>(
         of params: P,

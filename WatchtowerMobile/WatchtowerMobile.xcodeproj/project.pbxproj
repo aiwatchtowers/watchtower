@@ -184,6 +184,7 @@
 		591F8B72E1A7576E9E27121A /* WatchmanModeShots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 526493D8506BFFC6C3EB33DE /* WatchmanModeShots.swift */; };
 		598F0F750CFB3F8CF52F078F /* RecordingHoldTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528BE8894EDA75D94D9DDF64 /* RecordingHoldTests.swift */; };
 		5AAD4F0C5B9CCBD77ECB0714 /* ChatBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F901DED70633FBEDDF22415 /* ChatBubble.swift */; };
+		5B2B3B5B5912AB4153DCE0DC /* WatchmanBranchReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDBADFFB995D577E4279206A /* WatchmanBranchReviewTests.swift */; };
 		5B85432D34B475CB6264C3B8 /* InboxRootLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CB6EF73ACE5A3502E01B73F /* InboxRootLayout.swift */; };
 		5D1915145A8684C4D13AEEB6 /* InboxBriefHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2FC369B4026F9BC689F404C /* InboxBriefHistory.swift */; };
 		5DFE9C537D29C8CE6C61C1DC /* ChatConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B217981668550F76482FCC9E /* ChatConversationView.swift */; };
@@ -933,6 +934,7 @@
 		DD28369A2BBD9321119FC85E /* LatencyDiagnosticsModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatencyDiagnosticsModelTests.swift; sourceTree = "<group>"; };
 		DD5811CC2EAE68324393DCDB /* WatchtowerKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WatchtowerKit; path = ../WatchtowerKit; sourceTree = SOURCE_ROOT; };
 		DDA9315541AC7E448FE360EC /* InboxTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxTabView.swift; sourceTree = "<group>"; };
+		DDBADFFB995D577E4279206A /* WatchmanBranchReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanBranchReviewTests.swift; sourceTree = "<group>"; };
 		DE23C9A9206CA7B4CFEC3857 /* KeychainKeyStoreDeviceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainKeyStoreDeviceTests.swift; sourceTree = "<group>"; };
 		DE4862039701C0A52482E44A /* WatchmanDecisionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanDecisionViews.swift; sourceTree = "<group>"; };
 		DECD04105AAA452200ACAD7F /* UsageInboxLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageInboxLine.swift; sourceTree = "<group>"; };
@@ -1278,6 +1280,7 @@
 				BDD32515CBADC42F19EFD005 /* TuneWireTests.swift */,
 				EE0A8363143D6001A33743F0 /* UsageReplicaModelTests.swift */,
 				272A3426C48C3697D2C9446E /* UsageScreenHostedTests.swift */,
+				DDBADFFB995D577E4279206A /* WatchmanBranchReviewTests.swift */,
 				526493D8506BFFC6C3EB33DE /* WatchmanModeShots.swift */,
 				74735C878ABC978550C31535 /* WatchmanModeTests.swift */,
 				43A8CCB9EFDE0D3B47A3E2CD /* WatchmanQuoteTests.swift */,
@@ -2382,6 +2385,7 @@
 				8257E69F67175889318C77E0 /* TuneWireTests.swift in Sources */,
 				6711430DF1B0DEB38DD98D04 /* UsageReplicaModelTests.swift in Sources */,
 				A39570EC6C548D7988C82132 /* UsageScreenHostedTests.swift in Sources */,
+				5B2B3B5B5912AB4153DCE0DC /* WatchmanBranchReviewTests.swift in Sources */,
 				8A39E5D2504F0716942747AC /* WatchmanFeedFixture.swift in Sources */,
 				591F8B72E1A7576E9E27121A /* WatchmanModeShots.swift in Sources */,
 				1177442F90343340859C9AC8 /* WatchmanModeTests.swift in Sources */,

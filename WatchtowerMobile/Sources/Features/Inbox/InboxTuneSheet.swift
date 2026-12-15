@@ -228,6 +228,19 @@ struct TuneChatPane<Header: View>: View {
                     .padding(.horizontal, Spacing.large)
             }
             proposals(tune?.proposals ?? [], inputs: inputs)
+            // Editing a message (the Watchman chat): Cancel Edit puts back what the field held before, as the Mac's
+            // editing line does.
+            if session.composer.editing != nil {
+                HStack {
+                    Text(ChatComposerModel.editingLine)
+                    Spacer()
+                    Button(InboxTuneSession.cancelEditLabel) { session.cancelEdit() }
+                        .accessibilityIdentifier("tune.composer.cancelEdit")
+                }
+                .font(TypeScale.meta)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Spacing.large)
+            }
             // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
             let send = { session.send() }
             if takesFiles {
