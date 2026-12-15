@@ -366,6 +366,9 @@ func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string, 
 		if err != nil {
 			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
 		}
+		if key == "checkin_every" {
+			return retimeWatchmanCheckins(ctx, q, workbenchID, prev, value)
+		}
 		return nil
 	})
 	if err != nil {
@@ -410,28 +413,42 @@ func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, valu
 	}
 	ctx := context.Background()
 	stamp := wmNanoTime(now)
-	var res sql.Result
-	switch {
-	case expect == "" && value == "":
-		var n int
-		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`,
-			workbenchID, key).Scan(&n); err != nil {
-			return false, fmt.Errorf("reading Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+	err = inTx(q, func(q Querier) error {
+		var res sql.Result
+		var err error
+		switch {
+		case expect == "" && value == "":
+			var n int
+			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`,
+				workbenchID, key).Scan(&n); err != nil {
+				return fmt.Errorf("reading Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+			}
+			applied = n == 0
+			return nil
+		case expect == "":
+			res, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+				ON CONFLICT(workbench_id, key) DO NOTHING`, workbenchID, key, value, stamp)
+		case value == "":
+			res, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ? AND value = ?`,
+				workbenchID, key, expect)
+		default:
+			res, err = q.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
+				WHERE workbench_id = ? AND key = ? AND value = ?`, value, stamp, workbenchID, key, expect)
 		}
-		return n == 0, nil
-	case expect == "":
-		res, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT(workbench_id, key) DO NOTHING`, workbenchID, key, value, stamp)
-	case value == "":
-		res, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ? AND value = ?`,
-			workbenchID, key, expect)
-	default:
-		res, err = q.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
-			WHERE workbench_id = ? AND key = ? AND value = ?`, value, stamp, workbenchID, key, expect)
-	}
+		if err != nil {
+			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		if applied = n > 0; applied && key == "checkin_every" {
+			return retimeWatchmanCheckins(ctx, q, workbenchID, expect, value)
+		}
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return applied, nil
 }

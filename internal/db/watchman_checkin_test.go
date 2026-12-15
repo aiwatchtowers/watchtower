@@ -337,16 +337,17 @@ func TestClaimWatchmanCheckins_LeaseExpiryReclaimsSameSlot(t *testing.T) {
 	assert.Equal(t, first[0].Slot, again[0].Slot)
 }
 
-func TestClaimWatchmanCheckins_IntervalChangeAppliesAfterNextFinish(t *testing.T) {
+// A changed checkin_every moves a pending due time by the difference
+// (#3048 codex 6): the owner does not wait out the old interval.
+func TestClaimWatchmanCheckins_IntervalChangeRetimesPendingDue(t *testing.T) {
 	d := openTestDB(t)
 	wb, goal := checkinGoal(t, d)
 	setCheckinEvery(t, d, wb, "6h")
 	assert.Empty(t, claimCheckins(t, d, checkinT0))
-	due := checkinT0.Add(6 * time.Hour)
-	require.Equal(t, nullTime(due), readCheckin(t, d, goal).Due)
+	require.Equal(t, nullTime(checkinT0.Add(6*time.Hour)), readCheckin(t, d, goal).Due)
 
 	setCheckinEvery(t, d, wb, "1h")
-	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Hour+time.Minute)), "the stored due time stands")
+	due := checkinT0.Add(time.Hour)
 	require.Equal(t, nullTime(due), readCheckin(t, d, goal).Due)
 	got := claimCheckins(t, d, due)
 	require.Len(t, got, 1)
@@ -354,6 +355,52 @@ func TestClaimWatchmanCheckins_IntervalChangeAppliesAfterNextFinish(t *testing.T
 	replyAt := due.Add(2 * time.Minute)
 	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7))
 	assert.Equal(t, nullTime(replyAt.Add(time.Hour)), readCheckin(t, d, goal).Due)
+
+	// The undo path (SetWatchmanProjectSettingIf) retimes the same way.
+	applied, err := SetWatchmanProjectSettingIf(d, wb, "checkin_every", "1h", "3h", checkinT0)
+	require.NoError(t, err)
+	require.True(t, applied)
+	assert.Equal(t, nullTime(replyAt.Add(3*time.Hour)), readCheckin(t, d, goal).Due)
+}
+
+// A retime leaves a slot in flight, a busy back-off and a failure back-off
+// alone, and off keeps the due time as before (the claim skips it).
+func TestClaimWatchmanCheckins_IntervalChangeLeavesInFlightAlone(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	leased := readCheckin(t, d, goal)
+	setCheckinEvery(t, d, wb, "6h")
+	assert.Equal(t, leased, readCheckin(t, d, goal), "a leased slot keeps its lease")
+
+	now := due.Add(time.Minute)
+	require.NoError(t, d.DeferWatchmanCheckin(context.Background(), got[0], now))
+	busy := readCheckin(t, d, goal)
+	setCheckinEvery(t, d, wb, "1h")
+	assert.Equal(t, busy, readCheckin(t, d, goal), "a busy back-off stands")
+
+	again := claimCheckins(t, d, now.Add(WatchmanCheckinBusyBackoff))
+	require.Len(t, again, 1)
+	_, err := d.FailWatchmanCheckin(context.Background(), again[0], now.Add(WatchmanCheckinBusyBackoff))
+	require.NoError(t, err)
+	failed := readCheckin(t, d, goal)
+	require.Equal(t, 1, failed.Failures)
+	setCheckinEvery(t, d, wb, "4h")
+	assert.Equal(t, failed, readCheckin(t, d, goal), "a failure back-off stands")
+}
+
+func TestClaimWatchmanCheckins_IntervalOffKeepsPendingDue(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	setCheckinEvery(t, d, wb, "off")
+	assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due)
+	assert.Empty(t, claimCheckins(t, d, due))
+	setCheckinEvery(t, d, wb, "1h")
+	assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due, "back on: the due time from before off fires")
+	assert.Len(t, claimCheckins(t, d, due), 1)
 }
 
 func TestFinishWatchmanCheckin_RecordsReply(t *testing.T) {

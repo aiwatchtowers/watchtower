@@ -75,6 +75,70 @@ func watchmanCheckinIntervalOf(q Querier, workbenchID int64) (time.Duration, err
 	return d, nil
 }
 
+// watchmanCheckinEvery is the interval a stored checkin_every value ("" = no
+// row, the default) stands for; 0 for off.
+func watchmanCheckinEvery(stored string) time.Duration {
+	if stored == "" {
+		stored = watchmanProjectSettingDefault["checkin_every"]
+	}
+	d, _ := WatchmanCheckinInterval(effectiveWatchmanValue("checkin_every", stored))
+	return d
+}
+
+// retimeWatchmanCheckins moves the pending check-ins of workbenchID's goals
+// when checkin_every changes from the stored value `from` to `to` (#3048 codex 6):
+// due = due − old interval + new one, inside the setting's own transaction.
+// Only a waiting due time moves: a slot in flight (its lease, a busy or a
+// failure back-off; all keep checkin_slot) is left alone. off on either side
+// changes nothing: while off the due time stays and the claim skips it, and
+// switched back on it fires (from before off, it is already past).
+func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, from, to string) error {
+	old, now := watchmanCheckinEvery(from), watchmanCheckinEvery(to)
+	if old == 0 || now == 0 || old == now {
+		return nil
+	}
+	all, err := pendingWatchmanCheckins(ctx, q, workbenchID)
+	if err != nil {
+		return fmt.Errorf("reading the check-ins of workbench %d: %w", workbenchID, err)
+	}
+	for _, p := range all {
+		at, err := time.Parse(time.RFC3339, p.due)
+		if err != nil {
+			return fmt.Errorf("reading the check-in due time %q of goal %d: %w", p.due, p.goal, err)
+		}
+		if _, err := q.ExecContext(ctx, `UPDATE watchman_goals SET checkin_due_at = ? WHERE target_id = ? AND checkin_due_at = ? AND checkin_slot IS NULL`,
+			wmTime(at.Add(now-old)), p.goal, p.due); err != nil {
+			return fmt.Errorf("retiming the check-in of goal %d: %w", p.goal, err)
+		}
+	}
+	return nil
+}
+
+type pendingWatchmanCheckin struct {
+	goal int64
+	due  string
+}
+
+// pendingWatchmanCheckins reads the waiting due times retimeWatchmanCheckins
+// moves; all rows are read before any update runs on the same transaction.
+func pendingWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64) ([]pendingWatchmanCheckin, error) {
+	rows, err := q.QueryContext(ctx, `SELECT g.target_id, g.checkin_due_at FROM watchman_goals g JOIN targets t ON t.id = g.target_id
+		WHERE t.project_id = ? AND g.checkin_due_at IS NOT NULL AND g.checkin_slot IS NULL AND g.checkin_failures = 0`, workbenchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []pendingWatchmanCheckin
+	for rows.Next() {
+		var p pendingWatchmanCheckin
+		if err := rows.Scan(&p.goal, &p.due); err != nil {
+			return nil, err
+		}
+		all = append(all, p)
+	}
+	return all, rows.Err()
+}
+
 // watchmanCheckinArmKey is the handover the goal of targetID is armed under
 // (Review Focus 1): the armed_at of its own target row, else of the nearest
 // armed target above it; watchmanCheckinSessionsKey when only rows below arm
