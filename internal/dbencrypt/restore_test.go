@@ -799,3 +799,26 @@ func TestRestoreResult_JSONKeys(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
+
+// TestRestore_ResumeGivesBackTheWALBeforeTheProof: a crash after the
+// encrypted file's -wal/-shm were set aside and before its swap back; the
+// key opens the file again, so the resume gives up, and the file has its
+// -wal/-shm back under its own name: nothing of it stays set aside.
+func TestRestore_ResumeGivesBackTheWALBeforeTheProof(t *testing.T) {
+	w := swappedForRestore(t)
+	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
+	writeFile(t, w.path(dbkey.SetAsideName(Files[0]+"-wal", restoreStamp)), "encrypted wal")
+	writeFile(t, w.path(dbkey.SetAsideName(Files[0]+"-shm", restoreStamp)), "encrypted shm")
+	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
+		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
+	}
+	for c, want := range map[string]string{"-wal": "encrypted wal", "-shm": "encrypted shm"} {
+		if got, err := os.ReadFile(w.path(Files[0] + c)); err != nil || string(got) != want {
+			t.Errorf("%s back as %q, %v", c, got, err)
+		}
+	}
+	if got := w.unreadable(); len(got) != 0 {
+		t.Errorf("still set aside: %v", got)
+	}
+	assertNotExist(t, w.path(RestoreMarker))
+}
