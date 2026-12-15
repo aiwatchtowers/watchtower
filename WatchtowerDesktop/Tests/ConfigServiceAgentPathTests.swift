@@ -179,6 +179,21 @@ struct ConfigServiceAgentPathTests {
         #expect(ConfigService(configPath: path).agentPath("codex") == "/opt/bin-codex")
     }
 
+    /// Only the agent keys' `!!binary` values are rewritten as text: a
+    /// malformed one elsewhere (a character base64 does not have, which Go
+    /// refuses and Yams skips) is never decoded, so an unrelated save cannot
+    /// turn a `background_runs` Go refuses into `allowed` (#2850).
+    @Test("An unrelated save never decodes a malformed binary background_runs")
+    func malformedBinaryBackgroundRunsIsNotDecoded() throws {
+        let path = makeTempConfig("ai:\n  background_runs: !!binary YWxsb3dl!ZA==\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        svc.syncWorkers = 4
+        try svc.save()
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.contains("allowed"), "\(text)")
+        #expect((try onDisk(path)["ai"] as? [String: Any])?["background_runs"] as? String != "allowed", "\(text)")
+    }
+
     /// A path another writer (`watchtower config set`, the daemon's
     /// migration) changed after the load is what the form shows after an
     /// unrelated save: adopted from the file that save wrote (#2850).

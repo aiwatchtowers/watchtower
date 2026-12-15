@@ -58,6 +58,31 @@ package enum AgentPathConfig {
         return nil
     }
 
+    /// `yaml` with each of agent `id`'s path keys (`agents.<id>.path` and
+    /// the fallback keys) that holds a `!!binary` value (Yams: `Data`) set to
+    /// the text Go reads from it (`GoYAMLText.binary`): Yams's dump drops the
+    /// tag, which would write the bytes as their base64 text. A key present
+    /// twice in different cases is left as it is (the read reports it).
+    package static func binaryAsText(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) throws -> [String: Any] {
+        var out = yaml
+        for key in [key(for: id)] + fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
+            out = try binaryAsText(components(key)[...], in: out, key: key)
+        }
+        return out
+    }
+
+    private static func binaryAsText(_ parts: ArraySlice<String>, in node: [String: Any], key: String) throws -> [String: Any] {
+        guard let part = parts.first, let found = try? fold(node, part) else { return node }
+        var node = node
+        if parts.count == 1 {
+            if let data = node[found] as? Data { node[found] = GoYAMLText.binary(data) }
+            return node
+        }
+        guard let child = node[found] as? [String: Any] else { return node }
+        node[found] = try binaryAsText(parts.dropFirst(), in: child, key: key)
+        return node
+    }
+
     /// `yaml` with `path` under `agents.<id>.path`; the fallback keys are
     /// never written or removed. An empty `path` clears the setting: the key
     /// is removed (and the maps it leaves empty), unless a fallback key is set
