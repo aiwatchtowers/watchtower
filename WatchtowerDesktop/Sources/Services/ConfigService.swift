@@ -350,9 +350,14 @@ final class ConfigService {
 
     /// `ai.background_runs` as a string, keys matched as Go's `lookupFold`
     /// matches them; a non-string value reads as nil (absent). Throws when a
-    /// key is ambiguous.
+    /// key is ambiguous, or the value is `!!binary` Go does not read as text
+    /// (still `Data` after `GoYAMLText.load`; Go refuses the whole file
+    /// when its base64 is invalid): never an answer (#2850).
     private static func backgroundRuns(in yaml: [String: Any]) throws -> String? {
         guard let ai = try aiSection(yaml), let key = try foldKey(ai, "background_runs") else { return nil }
+        if ai[key] is Data {
+            throw ConfigUnreadableError(reason: "ai.background_runs holds !!binary data Go does not read as text")
+        }
         return ai[key] as? String
     }
 
@@ -1158,7 +1163,10 @@ final class ConfigService {
             throw ConfigUnreadableError(reason: "not UTF-8 text")
         }
         let loaded: Any?
-        do { loaded = try GoYAMLText.load(yaml: str) } catch {
+        // A key no write keeps (`! <<`, a `!!binary` key) refuses, naming it.
+        do { loaded = try GoYAMLText.load(yaml: str, forWrite: true) } catch let unwritable as GoYAMLText.Unwritable {
+            throw unwritable
+        } catch {
             throw ConfigUnreadableError(reason: "invalid YAML")
         }
         guard let loaded else { return [:] }

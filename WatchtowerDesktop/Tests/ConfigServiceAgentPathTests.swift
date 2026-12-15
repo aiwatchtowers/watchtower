@@ -214,6 +214,69 @@ struct ConfigServiceAgentPathTests {
         #expect(try String(contentsOfFile: path, encoding: .utf8) == original, "nothing was written")
     }
 
+    /// An explicitly `!!binary` value Go refuses (excess padding Foundation
+    /// takes, or text Yams's construct keeps as a string) is unreadable,
+    /// never an answer, and a save refuses it with the file left alone
+    /// (#2850).
+    @Test("A binary background_runs Go refuses is unreadable; a save refuses", arguments: ["a", "YQ==="])
+    func undecodableBinaryBackgroundRuns(_ base64: String) throws {
+        let original = "ai:\n  background_runs: !!binary \(base64)\nsync: {workers: 2}\n"
+        let path = makeTempConfig(original)
+        let svc = ConfigService(configPath: path)
+        #expect(svc.backgroundRuns == nil)
+        #expect(svc.backgroundRunsUnreadable)
+        svc.syncWorkers = 4
+        #expect { try svc.save() } throws: { error in
+            (error as? GoYAMLText.Unwritable)?.key == "ai.background_runs"
+        }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
+    }
+
+    /// A plain `! null` is null to Go: an unrelated save never writes it as
+    /// the string `'null'` (#2850).
+    @Test("An unrelated save keeps a plain ! null as Go reads it")
+    func nonSpecificNullSurvivesASave() throws {
+        let path = makeTempConfig("ai:\n  provider: ! null\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        svc.syncWorkers = 4
+        try svc.save()
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.contains("'null'"), "\(text)")
+        #expect((try onDisk(path)["ai"] as? [String: Any])?["provider"] as? String == nil, "\(text)")
+    }
+
+    /// A `! <<` merge key (Go merges it; Yams would write a string key) and
+    /// a `!!binary` mapping key refuse a save, naming the key; the reader
+    /// still merges as Go does. A plain `<<` is flattened into the values Go
+    /// reads (#2850).
+    @Test("A save refuses a ! << merge key or a !!binary key; a plain << is written as Go reads it")
+    func mergeAndBinaryKeys() throws {
+        for (original, key) in [
+            ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\nsync: {workers: 2}\n", "ai.<<"),
+            ("!!binary YWk=:\n  background_runs: paused\nsync: {workers: 2}\n", "YWk=")
+        ] {
+            let path = makeTempConfig(original)
+            let svc = ConfigService(configPath: path)
+            svc.syncWorkers = 4
+            #expect { try svc.save() } throws: { error in
+                (error as? GoYAMLText.Unwritable)?.key == key
+            }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
+        }
+        #expect(ConfigService(configPath: makeTempConfig(
+            "base: &c {background_runs: paused}\nai:\n  ! <<: *c\n"
+        )).backgroundRuns == "paused")
+
+        let path = makeTempConfig("base: &c {background_runs: paused, note: a}\nai:\n  <<: *c\n  note: b\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.backgroundRuns == "paused")
+        svc.syncWorkers = 4
+        try svc.save()
+        let ai = try #require(try onDisk(path)["ai"] as? [String: Any])
+        #expect(ai["background_runs"] as? String == "paused")
+        #expect(ai["note"] as? String == "b", "the mapping's own key wins, as in Go")
+    }
+
     /// An alias copy of an anchored `!!binary` is judged by its own key: a
     /// default agent's "binary <base64>" placeholder never lands in a path
     /// key; the path copy is unreadable and a save refuses (#2850).

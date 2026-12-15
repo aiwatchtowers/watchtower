@@ -77,6 +77,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
             ("ai:\n  background_runs: !!binary YWxsb3dl!ZA==\n", "ai.background_runs", "not valid base64"),
             ("codex_path: !!binary L29wdC94!\n", "codex_path", "not valid base64"),
             ("workbench:\n  default_agent: !!binary Y29k!ZXg=\n", "workbench.default_agent", "not valid base64"),
+            // Foundation reads excess padding as "a"; Go refuses it.
+            ("ai:\n  background_runs: !!binary YQ===\n", "ai.background_runs", "not valid base64"),
+            // Yams's construct falls back to the text "a"; the explicit tag decides.
+            ("ai:\n  background_runs: !!binary a\n", "ai.background_runs", "not valid base64"),
             ("token: !!binary /w==\n", "token", "not UTF-8 text"),
             ("list:\n  - !!binary 77u/eA==\n", "list[0]", "not UTF-8 text")
         ] {
@@ -88,6 +92,31 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         let wrapped = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "codex_path: !!binary |\n  L29w\n  dC94\n")
         let yaml = try XCTUnwrap(try Yams.load(yaml: wrapped) as? [String: Any], wrapped)
         XCTAssertEqual(yaml["codex_path"] as? String, "/opt/x", wrapped)
+    }
+
+    /// A plain scalar under the non-specific `!` tag reads as Go reads it
+    /// (`! null` is null, never the string `'null'`); a quoted one stays a
+    /// string (#2850).
+    func testSettingKeepsANonSpecificScalarAsGoReadsIt() throws {
+        let out = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "ai:\n  provider: ! null\nname: ! \"null\"\n")
+        XCTAssertFalse(out.contains("'null'"), out)
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+        XCTAssertTrue((read["ai"] as? [String: Any])?["provider"] is NSNull, out)
+        XCTAssertEqual(read["name"] as? String, "null", out)
+    }
+
+    /// A `! <<` merge key anywhere (Yams would write it as a string key,
+    /// losing Go's merge) and a `!!binary` mapping key (written as its
+    /// base64 text) refuse the write, naming the key (#2850).
+    func testSettingRefusesAKeyNoWriterKeeps() {
+        for (content, key) in [
+            ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\n", "ai.<<"),
+            ("!!binary YWk=:\n  background_runs: paused\n", "YWk=")
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in
+                XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, key, "\(error)")
+            }
+        }
     }
 
     /// An alias copy of an anchored `!!binary` is judged by its own key: the

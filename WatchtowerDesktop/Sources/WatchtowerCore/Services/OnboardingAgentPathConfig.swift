@@ -12,7 +12,7 @@ package enum OnboardingAgentPathConfig {
     /// stays a bare `on`, a quoted string stays quoted, `0123` is not turned
     /// into a number; an explicitly tagged scalar reads back as its type:
     /// `keepingTagTypes`; a `!!binary` one as the text Go reads from it, or
-    /// the write throws: `GoYAMLText.textualBinaries`).
+    /// the write throws: `GoYAMLText.writable`).
     /// Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
     /// not a YAML mapping, a non-mapping on the way to the key, or a mapping
@@ -40,7 +40,7 @@ package enum OnboardingAgentPathConfig {
         }
         // The key just set is a plain string by now: its new value wins over
         // whatever `!!binary` it held.
-        let textual = try GoYAMLText.textualBinaries(.mapping(updated), refuse: true)
+        let textual = try GoYAMLText.writable(.mapping(updated))
         return try Yams.serialize(node: keepingTagTypes(textual), allowUnicode: true)
     }
 
@@ -52,7 +52,7 @@ package enum OnboardingAgentPathConfig {
     /// the float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
     /// `!!float 0x10` → `16.0`). Any other tag that disagrees with its text
     /// is dropped. Every other node stays as composed. `!!binary` is gone by
-    /// now (`GoYAMLText.textualBinaries`).
+    /// now (`GoYAMLText.writable`).
     private static func keepingTagTypes(_ node: Node) -> Node {
         switch node {
         case var .scalar(scalar):
