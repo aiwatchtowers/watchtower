@@ -62,7 +62,7 @@ b.w{color:var(--text);font-weight:500}
 </style></head><body><div class="wrap">
 
 <div class="note">Mockup for target #3124 · every number here is made up · dark theme like the app · width = the Analytics pane's 900 pt column.
-Screen 1 is today's Analytics pane, drawn from the app's design shot, with nothing removed: a small amber dot marks each addition. Context gains one Tokens / Cost switch instead of extra columns; the Bash row expands into its split. The new cards each use their own chart form: a donut for the cost split, columns for cache-rewrite reasons, a treemap for subagent roles, a share line for Watchtower's own cost. Screen 2 is the new History screen.</div>
+Screen 1 is today's Analytics pane, drawn from the app's design shot, with nothing removed: a small amber dot marks each addition. Context gains one Tokens / Cost switch instead of extra columns; the Bash row expands into its split. The new cards each use their own chart form: a donut for the cost split, columns for cache-rewrite reasons, a share line for Watchtower's own cost. Screen 2 is the new History screen.</div>
 
 <div class="screens seg" role="tablist"><button id="s1b" class="on" onclick="show(1)">1 · Analytics pane</button><button id="s2b" onclick="show(2)">2 · History screen</button></div>
 
@@ -128,17 +128,6 @@ Screen 1 is today's Analytics pane, drawn from the app's design shot, with nothi
 <div class="chart" id="cw"><svg viewBox="0 0 300 142" id="cwsvg" role="img" aria-label="Cache rewrite reasons by cost"></svg><div class="tip"></div></div>
 <div class="cap">Hover a column for the count of writes.</div></div>
 </div>
-
-<div class="card"><div class="row"><span class="bt">Subagents by role</span><i class="nw" title="new"></i></div>
-<div class="lead">$238 of $412 went on subagents; one implementer costs as much as six reviewers.</div>
-<div class="tm" role="img" aria-label="Subagent cost by role: Implementer $128, Fix round $51, Reviewer $40, Codex $8, Explore $7, Other $4">
-<div style="flex:128;background:#2b4a73"><b>Implementer</b><span>$128 · 21 agents · $6.10 each</span></div>
-<div class="col" style="flex:110">
-<div style="flex:51;background:#30547f"><b>Fix round</b><span>$51 · 44 agents · $1.16 each</span></div>
-<div style="flex:40;background:#365e8c"><b>Reviewer</b><span>$40 · 38 agents · $1.05 each</span></div>
-<div class="rw" style="flex:19"><div style="flex:8;background:#3f6a9a"><b>Codex</b><span>$8</span></div><div style="flex:7;background:#4774a6"><b>Explore</b><span>$7</span></div><div style="flex:4;background:#4f7eb1"><b>Other</b></div></div>
-</div></div>
-<div class="cap" style="margin-top:6px">Area = cost.</div></div>
 
 <div class="card"><div class="bt">Skills</div><div class="lead">The skill list costs 10.1k tokens in every session; 14 of 38 skills were not called in this period.</div><div>› Used (1)</div><div style="margin-top:6px">› Never used (2)</div></div>
 

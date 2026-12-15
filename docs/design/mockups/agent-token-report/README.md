@@ -13,7 +13,6 @@ Drawn from the app's `analytics-statistics` design shot. Every existing block st
   - the Bash growth row expands into "code read with cat/sed/grep" and "tests, builds, git".
 - **Where the money goes** (new, beside the next card): a donut of Work / Output / Instructions / Tooling, with the total in the middle, adding up to the Cost tile.
 - **Cache written again** (new, side by side with the donut): columns by reason (new content, after a compaction, a pause over 5 min, a subagent start, a pause over 1 h), with a hover tooltip that gives the count of writes.
-- **Subagents by role** (new, after those two): a treemap, where area is cost and each tile gives agents and the cost per agent.
 - **What Watchtower itself costs** (new, after Trouble):
   - its total and its share of all AI spend;
   - a line of that share over the last 8 weeks;
