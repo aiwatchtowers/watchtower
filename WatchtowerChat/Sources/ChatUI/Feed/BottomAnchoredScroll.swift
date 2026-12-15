@@ -281,7 +281,10 @@ private struct SplitRoles: ViewModifier {
                         return
                     case .stay:
                         // The target stays while the hold is live: a lazy row resizing under it is held at once. Every
-                        // end of the hold (its deadline, any scroll phase, `followsGrowth` off) drops it.
+                        // end of the hold (its deadline, any scroll phase, `followsGrowth` off) drops it. A view that
+                        // was already at the bottom when the hold armed (seen on macOS 26 CI) had no pull, so the
+                        // target is set here; at the bottom it moves nothing.
+                        if position.edge == nil { pullToBottom() }
                         return
                     case .release:
                         holdUntil = nil
