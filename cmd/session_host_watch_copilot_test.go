@@ -119,6 +119,34 @@ func TestCopilotAbortClearsApproval(t *testing.T) {
 	})
 }
 
+// TestCopilotAbortAfterHookMovedToApproval: the watch read the row as
+// `working`, then a PermissionRequest hook moved it to `approval` before
+// the pulled abort's write. The write goes by the stored state, not the
+// snapshot: an approval older than the abort ends waiting, a newer one
+// (the hook after the abort) stays.
+func TestCopilotAbortAfterHookMovedToApproval(t *testing.T) {
+	for name, c := range map[string]struct {
+		approvalAt time.Time
+		want       string
+	}{
+		"approval older than the abort": {copilotAbortAt.Add(-time.Second), agentStateWaiting},
+		"approval newer than the abort": {copilotAbortAt.Add(time.Second), agentStateApproval},
+	} {
+		t.Run(name, func(t *testing.T) {
+			database, pull, _ := copilotPull(t, agentStateApproval, c.approvalAt)
+			pull.State = agentStateWorking // the watch's snapshot, before the hook
+			p, ok := sessionagent.PullerOf(pull.Kind)
+			require.True(t, ok)
+			path, ok := p.Locate(os.Getenv("COPILOT_HOME"), copilotSession, "")
+			require.True(t, ok)
+			turn, err := p.LastTurn(path)
+			require.NoError(t, err)
+			require.NoError(t, recordCodexPull(database, pull, turn))
+			assert.Equal(t, c.want, codexRow(t, database, pull.ID).AgentState.String)
+		})
+	}
+}
+
 // TestSessionProbe_CopilotAbortEndsApproval: the app's probe reads an
 // approval Copilot row's transcript too (the host may not watch it), and
 // the abort makes it waiting.

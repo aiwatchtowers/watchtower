@@ -77,6 +77,10 @@ type CodexWatch struct {
 	launchAt      time.Time
 	// abortEndsApproval is the kind's Caps.PullEndsApproval.
 	abortEndsApproval bool
+	// approvalGaveUpAt is the agent_state_at of the approval row this
+	// watch gave up on (no not-watched mark lands on an approval row):
+	// the watch reads that approval no more until its state changes.
+	approvalGaveUpAt time.Time
 
 	// seen is the row as this tick read it: a give-up's verdict is about it.
 	seen db.CodexWatchRow
@@ -202,9 +206,10 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 	w.seen = r
 	// A kind whose pulled abort ends an approval (PullEndsApproval: Esc in
 	// the permission dialog fires no hook) reads an approval row like a
-	// working one; RecordTurn sees the row's own state.
-	pulled := r.State == "working" || r.State == "approval" && w.abortEndsApproval
-	if r.State == "approval" && !pulled {
+	// working one; RecordTurn sees the row's own state. An approval it gave
+	// up on (approvalGaveUpAt) is left alone until its state changes.
+	pulled := r.State == "working" || r.State == "approval" && w.abortEndsApproval && !r.StateAt.Equal(w.approvalGaveUpAt)
+	if r.State == "approval" && !pulled && !w.abortEndsApproval {
 		w.disarm()
 		w.checkFailedApproval(r, now)
 		return false
@@ -341,6 +346,12 @@ func (w *CodexWatch) giveUp(issue string, now time.Time) {
 		w.storeError("marking the row not watched", err)
 		w.arm.clean = false
 		return
+	}
+	if w.seen.State == "approval" {
+		// No mark lands on an approval row (SetAgentWatchIssue writes over
+		// `working` only): without this the next tick would arm and fail
+		// again, forever. The next hook's state change re-arms it.
+		w.approvalGaveUpAt = w.seen.StateAt
 	}
 	w.disarm()
 	w.logNotWatched(ok, issue)

@@ -155,6 +155,21 @@ func TestCopilotHookFileForeignFileUntouched(t *testing.T) {
 	}
 }
 
+// A file over maxHookFileBytes is foreign even when it starts with
+// Watchtower's exact JSON: it is never judged by its first bytes.
+func TestCopilotHookFileOversizedUntouched(t *testing.T) {
+	e, home := homeEnv(t)
+	path := filepath.Join(home, "hooks", "watchtower.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	content := append(renderHookFile(fakeWatchtower), bytes.Repeat([]byte(" "), maxHookFileBytes+1)...)
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	assert.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errForeignHookFile)
+	assert.ErrorIs(t, Module{}.RemoveUser(e), errForeignHookFile)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, content, got)
+}
+
 // A hooks/watchtower.json that is no regular file — a FIFO (the check
 // must not block on it), a dangling symlink, a symlink to Watchtower's own
 // content, a folder — is foreign: install and remove leave it in place.

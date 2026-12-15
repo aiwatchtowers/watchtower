@@ -49,3 +49,31 @@ func TestCopilotWatch_ApprovalRowReadsTheAbort(t *testing.T) {
 	assert.True(t, turns[0].Aborted)
 	assert.True(t, copilotAbortAt.Equal(turns[0].At), "turn at %v", turns[0].At)
 }
+
+// An approval row whose transcript stays missing is given up once: no
+// not-watched mark lands on an approval row, so the watch remembers the
+// approval (its agent_state_at) and arms no more until the state changes,
+// instead of locating and giving up again every CodexMissingGiveUp.
+func TestCopilotWatch_ApprovalGiveUpDoesNotRearm(t *testing.T) {
+	w, store := copilotWatch(t, "approval", copilotAbortAt.Add(-time.Minute))
+	store.set(func(r *db.CodexWatchRow) { r.TranscriptPath = filepath.Join(t.TempDir(), "gone", "events.jsonl") })
+	locates := 0
+	w.locate = func(string, string, string) (string, bool) { locates++; return "", false }
+	now := copilotAbortAt
+	tick := func(n int) {
+		for range n {
+			now = now.Add(CodexWatchEvery)
+			require.False(t, w.Tick(now))
+		}
+	}
+	tick(60) // 120 s: four give-up periods
+	assert.Equal(t, 1, locates, "one arm, one give-up")
+	issues, turns := store.snapshot()
+	assert.Empty(t, issues, "no mark lands on an approval row")
+	assert.Empty(t, turns)
+
+	// A hook's new approval (a later agent_state_at) arms the watch again.
+	store.set(func(r *db.CodexWatchRow) { r.StateAt = r.StateAt.Add(time.Hour) })
+	tick(1)
+	assert.Equal(t, 2, locates)
+}

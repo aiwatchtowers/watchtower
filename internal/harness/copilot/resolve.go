@@ -90,7 +90,8 @@ func richPATH() string {
 
 // compareNodeVersions orders nvm folder names ("v22.10.0") by their
 // numeric parts, so v22.10.0 sorts after v22.9.0; a part that is no number
-// compares as text after the numeric ones.
+// sorts below any numeric one (richPATH's newest-first order tries it
+// last), and two such parts compare as text.
 func compareNodeVersions(a, b string) int {
 	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
 	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
@@ -103,9 +104,9 @@ func compareNodeVersions(a, b string) int {
 				return c
 			}
 		case errA == nil:
-			return -1
-		case errB == nil:
 			return 1
+		case errB == nil:
+			return -1
 		default:
 			if c := strings.Compare(pa[i], pb[i]); c != 0 {
 				return c

@@ -156,21 +156,23 @@ func checkOwnership(path string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errForeignHookFile, err)
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || info.Size() > maxHookFileBytes {
 		return errForeignHookFile
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, maxHookFileBytes))
+	// One byte past the cap: a file that grew after the Fstat is still
+	// seen as too large, never judged by its first maxHookFileBytes.
+	raw, err := io.ReadAll(io.LimitReader(file, maxHookFileBytes+1))
 	if err != nil {
 		return fmt.Errorf("%w: %w", errForeignHookFile, err)
 	}
-	if !ownHookFile(raw) {
+	if len(raw) > maxHookFileBytes || !ownHookFile(raw) {
 		return errForeignHookFile
 	}
 	return nil
 }
 
 // maxHookFileBytes bounds the read of an existing hook file; Watchtower's
-// is about 1 KB, so a larger one is foreign anyway.
+// is about 1 KB, so a larger one is foreign.
 const maxHookFileBytes = 64 << 10
 
 // InstallUser writes Watchtower's hook file running cli, the stable CLI
