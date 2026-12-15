@@ -12,14 +12,21 @@ import Foundation
 @MainActor
 @Observable
 package final class AssistantConnectorsModel {
-    /// The last list read; nil when there is none yet or it could not be read.
-    package private(set) var file: AssistantConnectorsList?
+    /// The last list read; nil when there is none yet, it could not be read,
+    /// or it was read under another copy than today's.
+    package var file: AssistantConnectorsList? { readUnderCurrentCopy ? list : nil }
     package private(set) var switches: AssistantConnectorSwitches
     /// Whether `switches` holds the saved values: false until config.yaml
-    /// was read once. Until then nothing shows on and the switches are
-    /// locked, so a config that turned the connectors off never shows them on.
-    package private(set) var switchesKnown = false
+    /// was read once under today's copy (a replaced registry can name
+    /// another config key or server prefix). Until then nothing shows on and
+    /// the switches are locked, so a config that turned the connectors off
+    /// never shows them on.
+    package var switchesKnown: Bool { readUnderCurrentCopy && switchesRead }
     package private(set) var isWriting = false
+    private var list: AssistantConnectorsList?
+    private var switchesRead = false
+    /// The copy the shown list and switches were read under.
+    private var readUnder: ReadKey?
     /// Why the list or the switches could not be read; reset by each read.
     package private(set) var readError: String?
     /// Why the last switch was not saved; kept until a switch is saved, so
@@ -123,17 +130,18 @@ package final class AssistantConnectorsModel {
         do {
             let read = try await Self.read(configPath, copy, readSwitches)
             if Task.isCancelled { return }
-            if generation == started {
-                switches = read
-                switchesKnown = true
-            }
+            if generation == started { adopt(read, under: copy) }
         } catch {
             errors.append("\(copy.switchesError): \(error.localizedDescription)")
         }
         if Task.isCancelled { return }
         do {
-            file = try AssistantConnectorsList.decode(
+            let read = try AssistantConnectorsList.decode(
                 await Self.run(listArgs(), timeout: Self.readTimeout, logsFailures: false, makeRunner: makeRunner))
+            if generation == started {
+                adopt(under: copy)
+                list = read
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -154,8 +162,7 @@ package final class AssistantConnectorsModel {
             guard let copy = self.copy, var current = await self.currentSwitches(copy),
                   await self.write(key: "\(copy.configKey).connectors", value: on ? "true" : "false") else { return }
             current.connectors = on
-            self.switches = current
-            self.switchesKnown = true
+            self.adopt(current, under: copy)
         }
     }
 
@@ -174,12 +181,39 @@ package final class AssistantConnectorsModel {
             guard await self.write(key: "\(copy.configKey).disabled_connectors",
                                    value: disabled.joined(separator: ",")) else { return }
             current.disabled = disabled
-            self.switches = current
-            self.switchesKnown = true
+            self.adopt(current, under: copy)
         }
     }
 
     // MARK: - Private
+
+    /// What ties the switches and the list to a copy.
+    private struct ReadKey: Equatable {
+        let configKey: String
+        let serverPrefix: String
+        init(_ copy: AssistantConnectorsCopy) {
+            configKey = copy.configKey
+            serverPrefix = copy.serverPrefix
+        }
+    }
+
+    private var readUnderCurrentCopy: Bool { readUnder != nil && readUnder == copy.map(ReadKey.init) }
+
+    /// Notes what is about to be stored was read under `copy`; what was read
+    /// under another copy goes.
+    private func adopt(under copy: AssistantConnectorsCopy) {
+        let key = ReadKey(copy)
+        guard key != readUnder else { return }
+        readUnder = key
+        list = nil
+        switchesRead = false
+    }
+
+    private func adopt(_ read: AssistantConnectorSwitches, under copy: AssistantConnectorsCopy) {
+        adopt(under: copy)
+        switches = read
+        switchesRead = true
+    }
 
     private func serialized(_ body: @escaping @MainActor () async -> Void) async {
         let previous = lastWrite

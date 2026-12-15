@@ -111,7 +111,8 @@ package struct AssistantConnectorsList: Decodable, Equatable, Sendable {
         }
     }
 
-    /// `listed`; from an older CLI without it, a non-zero `updated_at`.
+    /// `listed`; from an older CLI without it, a non-zero `updated_at`
+    /// (then required).
     private struct Listed: Decodable {
         let isListed: Bool
 
@@ -128,7 +129,8 @@ package struct AssistantConnectorsList: Decodable, Equatable, Sendable {
             if c.contains(.listed) {
                 isListed = try c.decode(Bool.self, forKey: .listed)
             } else {
-                isListed = try c.decodeIfPresent(String.self, forKey: .updatedAt).map { $0 != Self.goZeroTime } ?? false
+                // Without `listed` the stamp is required: `{}` is no answer.
+                isListed = try c.decode(String.self, forKey: .updatedAt) != Self.goZeroTime
             }
         }
     }

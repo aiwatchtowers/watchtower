@@ -75,6 +75,24 @@ final class AssistantConnectorsListTests: XCTestCase {
         XCTAssertEqual(try AssistantConnectorsList.decode(written)?.servers.map(\.name), ["Acme"])
     }
 
+    /// Without `listed` the stamp is required: `{}` is not "no list" but an
+    /// answer in the wrong shape, so the last good list stays and the error
+    /// shows.
+    func testListedAndStampAbsentIsAnError() async throws {
+        XCTAssertThrowsError(try AssistantConnectorsList.decode(Data("{}".utf8)))
+        let runner = AssistantConnectorsModelTests.ConfigSetRunner(
+            configPath: dir.appendingPathComponent("config.yaml").path,
+            list: .success(Data(AssistantConnectorsModelTests.listedA.utf8)))
+        let model = try AssistantConnectorsModelTests.makeModel(
+            configPath: dir.appendingPathComponent("config.yaml").path, runner: runner)
+        await model.reload()
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+        runner.list = .success(Data("{}".utf8))
+        await model.reload()
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"], "the last good list stays")
+        XCTAssertTrue(try XCTUnwrap(model.readError).hasPrefix(Self.copy.listError + ": "))
+    }
+
     /// An answer that can't be decoded is a third state, never "no list".
     func testUndecodableListThrowsAndTheModelReportsIt() async throws {
         let bad = Data("{\"servers\": [".utf8)

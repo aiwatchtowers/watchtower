@@ -180,8 +180,10 @@ final class AssistantConnectorsModelTests: XCTestCase {
         private let askedContinuation: AsyncStream<Void>.Continuation
         private let lock = NSLock()
         private var release: CheckedContinuation<Void, Never>?
+        private let answer: Data
 
-        init() {
+        init(answer: Data = ConfigSetRunner.notListed) {
+            self.answer = answer
             (asked, askedContinuation) = AsyncStream.makeStream()
         }
 
@@ -200,7 +202,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
                 lock.unlock()
                 askedContinuation.yield()
             }
-            return ConfigSetRunner.notListed
+            return answer
         }
     }
 
@@ -257,6 +259,68 @@ final class AssistantConnectorsModelTests: XCTestCase {
         snapshot.rows[index].connectors = nil
         registry.replace(snapshot)
         XCTAssertNil(model.copy, "no harness with the copy: no section")
+    }
+
+    /// The switches and the list belong to the copy they were read under: a
+    /// replace that changes the config key while a reload is in flight
+    /// leaves both unknown, and the late list is not shown, until a reload
+    /// under the new copy lands.
+    func testAReplaceDuringAReloadDropsTheStaleListAndSwitches() async throws {
+        try "ai:\n  claude_ai:\n    connectors: true\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        let registry = AgentRegistry()
+        let runner = GatedListRunner(answer: Data(Self.listedA.utf8))
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath, makeRunner: makeRunner)
+        let reload = Task { await model.reload() }
+        var asked = runner.asked.makeAsyncIterator()
+        _ = await asked.next()
+        XCTAssertTrue(model.connectorsOn, "read under the first copy")
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors?.configKey = "ai.other_connectors"
+        registry.replace(snapshot)
+        XCTAssertFalse(model.switchesKnown, "read under the old config key")
+        XCTAssertFalse(model.connectorsOn)
+        runner.open()
+        await reload.value
+        XCTAssertNil(model.file, "a list read under the old copy is not shown")
+        XCTAssertEqual(model.servers, [])
+        XCTAssertFalse(model.switchesKnown)
+        XCTAssertFalse(model.isEnabled("Connector A"))
+        XCTAssertFalse(model.isActive("Connector A"))
+
+        let next = Task { await model.reload() }
+        _ = await asked.next()
+        runner.open()
+        await next.value
+        XCTAssertTrue(model.switchesKnown)
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+    }
+
+    /// After a replace that changes the server prefix the switches are
+    /// unknown and the list hidden until the next reload.
+    func testAReplaceLeavesTheSwitchesUnknownUntilTheNextReload() async throws {
+        let registry = AgentRegistry()
+        let runner = ConfigSetRunner(configPath: configPath, list: .success(Data(Self.listedA.utf8)))
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath, makeRunner: makeRunner)
+        await model.reload()
+        XCTAssertTrue(model.switchesKnown)
+        XCTAssertTrue(model.isActive("Connector A"))
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors?.serverPrefix = "other_"
+        registry.replace(snapshot)
+        XCTAssertFalse(model.switchesKnown)
+        XCTAssertFalse(model.connectorsOn)
+        XCTAssertFalse(model.isActive("Connector A"))
+        XCTAssertNil(model.file)
+        await model.reload()
+        XCTAssertTrue(model.switchesKnown)
+        XCTAssertTrue(model.isActive("Connector A"))
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
     }
 
     /// The Profile settings section reads `model.copy` in its body: a registry
