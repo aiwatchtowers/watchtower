@@ -16,7 +16,7 @@ import (
 
 const conv = "00000000-0000-4000-8000-0000000000a1"
 
-type bench struct {
+type wakeBench struct {
 	t      *testing.T
 	d      *db.DB
 	wb     int64
@@ -24,19 +24,19 @@ type bench struct {
 	now    time.Time
 }
 
-func newBench(t *testing.T) *bench {
+func newWakeBench(t *testing.T) *wakeBench {
 	t.Helper()
 	d := db.OpenTestDB(t)
 	folder := t.TempDir()
 	wb, err := d.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
-	return &bench{t: t, d: d, wb: wb, folder: folder, now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	return &wakeBench{t: t, d: d, wb: wb, folder: folder, now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
 }
 
 // session inserts a stopped session in the bench folder that has run
 // before: its last run's SessionStart left the run's mark
 // (MarkTerminalAgentRun), and no turn reported a state after it.
-func (b *bench) session(kind string, parent int64, target int64) int64 {
+func (b *wakeBench) session(kind string, parent int64, target int64) int64 {
 	b.t.Helper()
 	var p, tg any
 	if parent > 0 {
@@ -56,7 +56,7 @@ func (b *bench) session(kind string, parent int64, target int64) int64 {
 }
 
 // markRun is a run's SessionStart on row id: the mark, no state.
-func (b *bench) markRun(id int64) {
+func (b *wakeBench) markRun(id int64) {
 	b.t.Helper()
 	ok, err := b.d.MarkTerminalAgentRun(id, b.wb, conv, b.now.Add(-2*time.Hour), "")
 	require.NoError(b.t, err)
@@ -65,14 +65,14 @@ func (b *bench) markRun(id int64) {
 
 // neverRan clears every report of a run from row id: a row whose first
 // launch has not happened.
-func (b *bench) neverRan(id int64) {
+func (b *wakeBench) neverRan(id int64) {
 	b.t.Helper()
 	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL, agent_turns = NULL,
 		agent_transcript_path = NULL, finished_at = NULL WHERE id = ?`, id)
 	require.NoError(b.t, err)
 }
 
-func (b *bench) target(status string, parent int64) int64 {
+func (b *wakeBench) target(status string, parent int64) int64 {
 	b.t.Helper()
 	var p any
 	if parent > 0 {
@@ -85,14 +85,14 @@ func (b *bench) target(status string, parent int64) int64 {
 	return id
 }
 
-func (b *bench) wake(session int64, state string, at time.Time) {
+func (b *wakeBench) wake(session int64, state string, at time.Time) {
 	b.t.Helper()
 	_, err := b.d.Exec(`INSERT INTO session_wakes (session_id, workbench_id, state, created_at, finished_at)
 		VALUES (?, ?, ?, ?, ?)`, session, b.wb, state, stamp(at), stamp(at))
 	require.NoError(b.t, err)
 }
 
-func (b *bench) decide(receiver, sender int64, live map[int64]bool) WakeDecision {
+func (b *wakeBench) decide(receiver, sender int64, live map[int64]bool) WakeDecision {
 	b.t.Helper()
 	d, err := Wakeable(context.Background(), b.d, receiver, sender, live, b.now)
 	require.NoError(b.t, err)
@@ -100,13 +100,13 @@ func (b *bench) decide(receiver, sender int64, live map[int64]bool) WakeDecision
 }
 
 func TestWake_WakeableClaudeSession(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	got := b.decide(b.session("claude", 0, 0), 0, nil)
 	assert.True(t, got.OK, got.Reason)
 }
 
 func TestWake_LimitPerReceiverAndPerDay(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	r := b.session("claude", 0, 0)
 	b.wake(r, WakeResumed, b.now.Add(-50*time.Minute))
 	b.wake(r, WakeResumed, b.now.Add(-20*time.Minute))
@@ -118,7 +118,7 @@ func TestWake_LimitPerReceiverAndPerDay(t *testing.T) {
 
 	// An hour later the receiver may go again; the workbench's day counts
 	// every row, failed ones included.
-	day := newBench(t)
+	day := newWakeBench(t)
 	other := day.session("claude", 0, 0)
 	for i := range 30 {
 		state := WakeResumed
@@ -133,7 +133,7 @@ func TestWake_LimitPerReceiverAndPerDay(t *testing.T) {
 }
 
 func TestWake_FailedWakesCountTowardTheLimit(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	r := b.session("claude", 0, 0)
 	for _, ago := range []time.Duration{50 * time.Minute, 40 * time.Minute, 30 * time.Minute} {
 		b.wake(r, WakeResumed, b.now.Add(-ago))
@@ -147,7 +147,7 @@ func TestWake_FailedWakesCountTowardTheLimit(t *testing.T) {
 }
 
 func TestWake_CooldownAfterFailure(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	r := b.session("claude", 0, 0)
 	b.wake(r, WakeFailed, b.now.Add(-59*time.Minute))
 	got := b.decide(r, 0, nil)
@@ -159,7 +159,7 @@ func TestWake_CooldownAfterFailure(t *testing.T) {
 }
 
 func TestWake_ArmedSubtreeWithLiveSessionWaits(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	root := b.target("in_progress", 0)
 	leafA := b.target("in_progress", root)
 	leafB := b.target("todo", root)
@@ -181,7 +181,7 @@ func TestWake_ArmedSubtreeWithLiveSessionWaits(t *testing.T) {
 }
 
 func TestWake_FinishedSessionWakesOnlyForItsParent(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	parent := b.session("claude", 0, 0)
 	peer := b.session("claude", 0, 0)
 	child := b.session("claude", parent, 0)
@@ -195,7 +195,7 @@ func TestWake_FinishedSessionWakesOnlyForItsParent(t *testing.T) {
 }
 
 func TestWake_FolderGoneFailsAtOnce(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	wt := filepath.Join(t.TempDir(), "wt")
 	require.NoError(t, os.Mkdir(wt, 0o700))
 	r := b.session("claude", 0, 0)
@@ -219,7 +219,7 @@ func TestWake_FolderGoneFailsAtOnce(t *testing.T) {
 }
 
 func TestWake_SwitchOffWaitsForNextRun(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	r := b.session("claude", 0, 0)
 	ctx := context.Background()
 	on, err := WakesOn(ctx, b.d, b.wb)
@@ -239,7 +239,7 @@ func TestWake_SwitchOffWaitsForNextRun(t *testing.T) {
 func TestWake_ClosedTargetRefused(t *testing.T) {
 	for _, status := range []string{"done", "dismissed"} {
 		t.Run(status, func(t *testing.T) {
-			b := newBench(t)
+			b := newWakeBench(t)
 			got := b.decide(b.session("claude", 0, b.target(status, 0)), 0, nil)
 			assert.False(t, got.OK)
 			assert.Contains(t, got.Reason, "its target is "+status)
@@ -250,7 +250,7 @@ func TestWake_ClosedTargetRefused(t *testing.T) {
 }
 
 func TestWake_OnlyClaudeWithAConversation(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	for _, kind := range []string{"codex", "shell"} {
 		got := b.decide(b.session(kind, 0, 0), 0, nil)
 		assert.False(t, got.OK, kind)
@@ -264,7 +264,7 @@ func TestWake_OnlyClaudeWithAConversation(t *testing.T) {
 // nobody types into never reports a state and the line gate never opens for
 // the message the wake was for. The row waits, and says why.
 func TestWake_CodexNotWokenInV1(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	got := b.decide(b.session("codex", 0, 0), 0, nil)
 	assert.Equal(t, WakeDecision{Reason: "a codex session is not woken by a message"}, got)
 }
@@ -272,7 +272,7 @@ func TestWake_CodexNotWokenInV1(t *testing.T) {
 // A finished child of the armed subtree that runs again (its parent woke
 // it, or the owner opened it) holds the subtree like any live session.
 func TestWake_ArmedSubtreeCountsALiveFinishedSession(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	root := b.target("in_progress", 0)
 	leafA := b.target("in_progress", root)
 	leafB := b.target("todo", root)
@@ -291,7 +291,7 @@ func TestWake_ArmedSubtreeCountsALiveFinishedSession(t *testing.T) {
 }
 
 func TestWake_DeletingOrGoneNotWakeable(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	r := b.session("claude", 0, 0)
 	_, err := b.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, stamp(b.now), r)
 	require.NoError(t, err)
@@ -300,7 +300,7 @@ func TestWake_DeletingOrGoneNotWakeable(t *testing.T) {
 }
 
 func TestWake_OpenFinishAndOrphans(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	ctx := context.Background()
 	r := b.session("claude", 0, 0)
 	other := b.session("claude", 0, 0)
@@ -338,7 +338,7 @@ func TestWake_OpenFinishAndOrphans(t *testing.T) {
 // brief. A run's mark or a transcript path makes it wakeable again; a state
 // alone (no mark) does not.
 func TestWake_NeverRunSessionWaits(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	id := b.session("claude", 0, 0)
 	b.neverRan(id)
 	assert.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil))
@@ -359,7 +359,7 @@ func TestWake_NeverRunSessionWaits(t *testing.T) {
 // never submits a line to it (sessionline): a finished one is not woken
 // for its parent, and the message stays queued.
 func TestWake_FinishedRunWithoutHooksIsNotWoken(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	parent := b.session("claude", 0, 0)
 	id := b.session("claude", parent, 0)
 	ok, err := b.d.ClearTerminalAgentState(id, b.wb, conv)
@@ -379,7 +379,7 @@ func TestWake_FinishedRunWithoutHooksIsNotWoken(t *testing.T) {
 // (SetTerminalClaudeSessionID) inside the same run; the run's mark stays,
 // so a StopFailure after the move does not read as a failed first launch.
 func TestWake_RunMovedToAnotherConversationIsWoken(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	id := b.session("claude", 0, 0) // marked
 	const moved = "8c1e2f3a-4b5c-4d6e-8f70-0a1b2c3d4e5f"
 	ok, err := b.d.SetTerminalClaudeSessionID(id, b.wb, moved)
@@ -404,7 +404,7 @@ func TestWake_RunMovedToAnotherConversationIsWoken(t *testing.T) {
 // reports. A Claude session whose last run ended before any turn has only
 // that mark, and it ran: it is woken.
 func TestWake_ClaudeRunEndedBeforeAnyTurnIsWoken(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	id := b.session("claude", 0, 0)
 	b.neverRan(id)
 	require.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil), "never launched")
@@ -423,7 +423,7 @@ func TestWake_ClaudeRunEndedBeforeAnyTurnIsWoken(t *testing.T) {
 // run mark: the session still never ran. The same error after a real run
 // leaves that run's mark, and the session is woken.
 func TestWake_FailedFirstLaunchIsNotARun(t *testing.T) {
-	b := newBench(t)
+	b := newWakeBench(t)
 	id := b.session("claude", 0, 0)
 	b.neverRan(id)
 	require.NoError(t, b.d.SetTerminalSessionLaunchError(context.Background(), id, "launch failed", b.now.Add(-time.Hour)))

@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
@@ -343,10 +345,6 @@ type sessionView struct {
 	active          bool     // live or starting: kept ahead of stopped rows by the limit
 }
 
-// wakeableFn says whether a wake could revive session id of workbench wb; the
-// agent bus wires the real check, until then no session is wakeable.
-var wakeableFn = func(ctx context.Context, d *db.DB, wb, id int64) bool { return false }
-
 const (
 	listSessionsDefaultLimit = 50
 	listSessionsMaxLimit     = 200
@@ -363,7 +361,7 @@ type listSessionsArgs struct {
 // NewListSessions is the workbench's session directory (spec 2026-12-13 §4.1):
 // the live agent sessions send_to_session can reach, and with include_stopped
 // the recent stopped ones with their target, branch, summary and claims.
-func NewListSessions(deps SessionDeps) *Tool {
+func NewListSessions(sessionEnv func() string, deps SessionDeps) *Tool {
 	return &Tool{
 		Name: "list_sessions",
 		Description: "List the agent sessions of this workbench: by default the live ones (running, or starting), with " +
@@ -390,7 +388,14 @@ func NewListSessions(deps SessionDeps) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			return listSessions(ctx, d, p.ID, runs, a)
+			// The caller is the sender wakeable is read for; outside a
+			// session of this bench (a chat), or when the lookup fails, it
+			// is 0: no parent, so a finished row reads as not wakeable.
+			caller, err := terminalSessionOf(d, p.ID, sessionEnv)
+			if err != nil {
+				caller = sql.NullInt64{}
+			}
+			return listSessions(ctx, d, p.ID, caller.Int64, runs, a)
 		},
 	}
 }
@@ -400,15 +405,16 @@ func NewListSessions(deps SessionDeps) *Tool {
 // every non-deleted one active within the window, filtered by a.Query and cut
 // to the limit. The live-only default is in id order; the stopped view is
 // newest first by the hook-written activity time, so a resume that only bumps
-// last_active_at lifts nothing. Never nil.
-func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, a listSessionsArgs) ([]sessionView, error) {
+// last_active_at lifts nothing. Never nil. sender is the calling session
+// (0 = none), whose message wakeable is read for.
+func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int64]bool, a listSessionsArgs) ([]sessionView, error) {
 	names, home, err := folderNames(ctx, d, wb)
 	if err != nil {
 		return nil, err
 	}
-	claims, err := claimKeys(ctx, d, wb)
+	claims, err := agentbus.HeldBy(ctx, d, wb)
 	if err != nil {
-		return nil, err
+		return nil, err //nolint:wrapcheck // HeldBy names the workbench
 	}
 	limit := a.Limit
 	switch {
@@ -512,10 +518,25 @@ func listSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool, 
 	if a.IncludeStopped && len(out) > limit {
 		out = out[:limit]
 	}
+	now := time.Now()
 	for i := range out {
-		out[i].Wakeable = wakeableFn(ctx, d, wb, out[i].SessionID)
+		out[i].Wakeable = wakeable(ctx, d, out[i], sender, runs, now)
 	}
 	return out, nil
+}
+
+// wakeable is a row's wakeable: a message from sender to it would wake it
+// now (agentbus.Wakeable answers OK), read with the same running set
+// send_to_session hands Send (SessionDeps.Runs, the host's live runs). A
+// live row is never woken (its message is delivered as is), so false. A
+// failed read is false and never fails list_sessions: the field is a hint,
+// the deliverer decides on its own tick.
+func wakeable(ctx context.Context, d *db.DB, v sessionView, sender int64, runs map[int64]bool, now time.Time) bool {
+	if v.Live {
+		return false
+	}
+	dec, err := agentbus.Wakeable(ctx, d, v.SessionID, sender, runs, now)
+	return err == nil && dec.OK
 }
 
 // sessionMatches reports whether the lower-cased needle is a substring of the
@@ -527,29 +548,6 @@ func sessionMatches(needle string, v sessionView, summary string) bool {
 		}
 	}
 	return false
-}
-
-// claimKeys is the claim keys workbench wb's sessions hold, by session id,
-// in key order.
-func claimKeys(ctx context.Context, d *db.DB, wb int64) (map[int64][]string, error) {
-	rows, err := d.QueryContext(ctx, `SELECT session_id, key FROM session_claims WHERE workbench_id = ? ORDER BY key`, wb)
-	if err != nil {
-		return nil, fmt.Errorf("reading the claims of workbench %d: %w", wb, err)
-	}
-	defer rows.Close()
-	out := map[int64][]string{}
-	for rows.Next() {
-		var id int64
-		var key string
-		if err := rows.Scan(&id, &key); err != nil {
-			return nil, fmt.Errorf("reading the claims of workbench %d: %w", wb, err)
-		}
-		out[id] = append(out[id], key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading the claims of workbench %d: %w", wb, err)
-	}
-	return out, nil
 }
 
 // folderNames is every folder of workbench wb (removed ones included) by id

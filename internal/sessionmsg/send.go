@@ -16,13 +16,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionmsg/msgtext"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -38,7 +38,7 @@ const StateQueued = "queued"
 
 // MaxTextRunes caps a message's text (after its control characters are
 // stripped).
-const MaxTextRunes = 4000
+const MaxTextRunes = msgtext.MaxTextRunes
 
 // Send's refusal codes ("<code>: <sentence>", spec D42).
 const (
@@ -46,8 +46,8 @@ const (
 	CodeNotSameWorkbench = "not_same_workbench"
 	CodeNotFound         = workbenchfolders.CodeNotFound
 	CodeNotRunning       = "not_running"
-	CodeTooLong          = "too_long"
-	CodeEmpty            = "empty"
+	CodeTooLong          = msgtext.CodeTooLong
+	CodeEmpty            = msgtext.CodeEmpty
 	// CodeFolderGone: the stopped receiver's folder is gone, so it can
 	// never run again; nothing is queued (the deliverer would fail the row
 	// folder_gone on its next tick).
@@ -88,11 +88,6 @@ const DaemonNotRunningWarning = "daemon_not_running: Watchtower's background syn
 // the session feed classes it as Watchtower's line (ViaOrchestrator).
 const OwnerChatHeader = sessionfeed.OwnerChatPrefix
 
-// forgedPrefixes are the line starts only the deliverer writes; a sender's
-// line that starts with one gets "> " in front. OwnerChatHeader is named on
-// its own, so the guard holds even if "[Message from" ever narrows.
-var forgedPrefixes = []string{OwnerChatHeader, "[Message from", "[Sub-session", "[Message to", "(Reply with", "[Channel"}
-
 // LiveFunc reports whether session sessionID has a run in the session host
 // (the agent process exists, whatever its state).
 type LiveFunc func(ctx context.Context, sessionID int64) (bool, error)
@@ -101,35 +96,11 @@ func refuse(code, format string, args ...any) error {
 	return &workbenchfolders.Refusal{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
-// Clean is text as it is queued: control characters stripped (line breaks
-// kept as LF, tabs kept — what the host's paste keeps), surrounding space
-// trimmed, at most MaxTextRunes, and every line that starts with a fixed
-// prefix quoted. Empty and over-long text are refusals.
+// Clean is text as it is queued (msgtext.Clean, shared with channel posts):
+// control characters stripped, at most MaxTextRunes, every line that starts
+// with a fixed prefix quoted. Empty and over-long text are refusals.
 func Clean(text string) (string, error) {
-	s := strings.TrimSpace(sessionhost.PasteText(text, true, false))
-	switch n := utf8.RuneCountInString(s); {
-	case n == 0:
-		return "", refuse(CodeEmpty, "the message has no text.")
-	case n > MaxTextRunes:
-		return "", refuse(CodeTooLong, "the message is %d characters; at most %d.", n, MaxTextRunes)
-	}
-	return quoteForged(s), nil
-}
-
-// quoteForged puts "> " before every line of s (already LF-only) that
-// starts, after leading blanks, with a fixed prefix.
-func quoteForged(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		t := strings.TrimLeft(l, " \t")
-		for _, p := range forgedPrefixes {
-			if strings.HasPrefix(t, p) {
-				lines[i] = "> " + l
-				break
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
+	return msgtext.Clean(text) //nolint:wrapcheck // a refusal the caller shows as is
 }
 
 // oneLine is s with every control character and line break dropped: a
@@ -160,7 +131,7 @@ func Body(fromID int64, header, text string) string {
 // FinishLine is the message a sub-session's finish_session sends its parent.
 func FinishLine(id int64, title, folder, summary string) string {
 	return fmt.Sprintf("[Sub-session #%d “%s” finished · %s] %s", id, oneLine(title), oneLine(folder),
-		quoteForged(strings.TrimSpace(sessionhost.PasteText(summary, true, false))))
+		msgtext.QuoteForged(strings.TrimSpace(sessionhost.PasteText(summary, true, false))))
 }
 
 // FailureLine tells a sender its message to session toID failed; toID 0 is
