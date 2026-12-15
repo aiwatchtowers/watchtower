@@ -6,8 +6,6 @@ A workbench is a folder on your Mac, usually a code repository, that a coding ag
 
 Coding agents are good at a task and bad at remembering the plan. A workbench gives the agent a shared place for the plan, and gives you one screen that answers "where are we, and is anything waiting on me?"
 
-Picture a feature that takes a week and a dozen agent sessions. The board holds the feature and its tasks, and each session picks up a task.
-
 The agent files an ask when it needs your review or a decision. You come back to the Workbench tab and see the state without reading any terminal history.
 
 ## How it works
@@ -72,7 +70,7 @@ The agent writes board text in the language you use with it. Write to it in anot
 - **"No workbenches yet".** You have not added a folder. Press **Add a folder** and pick one.
 - **A session shows only a green dot, no state caption.** The folder was set up by an older Watchtower. In the title row's **…** menu, **Repair install** adds what is missing, or **Re-run Setup** brings it fully up to date. It only adds: the board, comments, asks and description stay as they are.
 - **An orange install icon next to the workbench name.** Something in the folder install is missing. Hover it for the list, then use **Repair install**.
-- **An orange install icon saying "Set up under the old Projects name".** The folder was set up before the rename to Workbench, and that setup no longer runs: its hooks only tell the agent to ask you for Repair, and its `watchtower-project` connection fails to start. Choose **Repair install** (or **Re-run Setup**) in the **…** menu; it migrates the folder, and keeps your own edited copy of the old skill, which you then delete.
+- **An orange install icon saying "Set up under the old Projects name".** The folder was set up before the rename to Workbench, and that setup no longer runs: its hooks and its `watchtower-project` connection stop working. Choose **Repair install** (or **Re-run Setup**) in the **…** menu; it migrates the folder, and keeps your own edited copy of the old skill, which you then delete.
 - **A state shows only for sessions started in Watchtower's terminal.** A session in your own terminal app, or in a standalone terminal under **Terminals**, reports no state and has no board tools.
 - **Workbench targets do not show elsewhere.** They live only on their board, not in Targets, the day plan or Catch Up. The daily briefing mentions workbench activity on its own.
 - **Deleting a workbench** (**…** → **Delete…**) removes the board, asks and comments and what Watchtower installed in the folder. Your files stay. It also removes the spare worktree kept ready for the next new session, unless that has changes or a session holds it.
@@ -84,6 +82,7 @@ Session or ask stuck? See [A Workbench session or ask is stuck](../../troublesho
 - [Board and targets](board-and-targets.md): the board, Kanban, grouping, archive, drift check.
 - [Sessions](sessions.md): states, the sessions panel, reports, starting and resuming.
 - [Folders and sub-sessions](folders.md): several repositories on one bench, sub-sessions and agent messages.
+- [Agents working together](agents-together.md): channels, claims and waking a stopped session.
 - [Workchat](workchat.md): a session's dialog as a chat you can drive it from.
 - [Asks](asks.md): reviews, checks and questions, how answers reach the agent, and **Not clear?**.
 - [The ask guard](ask-guard.md): a question typed in the terminal still reaches you as an ask.
