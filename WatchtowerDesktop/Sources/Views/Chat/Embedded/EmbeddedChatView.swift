@@ -152,8 +152,9 @@ struct EmbeddedChatFeed<Accessory: View> {
         var context = ChatFeedContext(
             // A reply another process still writes is running too (no
             // answerable question card); the composer's Stop stays the
-            // engine's own (`EmbeddedChatComposer`).
-            isTurnRunning: engine.isBusy || engine.turnHeldElsewhere,
+            // engine's own (`EmbeddedChatComposer`). A surface holding its turns (a pick being stored) answers no
+            // card either: the engine would refuse it.
+            isTurnRunning: engine.isBusy || engine.turnHeldElsewhere || engine.spec.holdsTurns(),
             partActions: partActions(lastAssistantID: lastAssistantID),
             rowActions: rowActions
         )
@@ -211,9 +212,10 @@ struct EmbeddedChatFeed<Accessory: View> {
     }
 
     /// Retry sits on the last failed reply only, and only while nothing runs
-    /// — here or in another process (`turnHeldElsewhere`).
+    /// — here or in another process (`turnHeldElsewhere`) — and the surface holds no turns.
     static func offersRetry(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
-        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
+        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && !engine.spec.holdsTurns()
+            && messageID == lastAssistantID
     }
 
     /// "model · time" under a row.

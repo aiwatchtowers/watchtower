@@ -392,6 +392,9 @@ package struct ChatSurfaceSpec {
     /// The provider the next turn is proposed to run on, read with no side effects (the footer reads it on every
     /// render, never `runOptions`, which a surface runs only at a turn's start); nil = the configured one.
     package let proposedProvider: @MainActor () -> String?
+    /// A provider the owner pinned for this chat, read with no side effects: it outranks the running reply's route
+    /// for the next turn (the route was the old pick's); nil = none pinned, the route and then `proposedProvider` lead.
+    package let pinnedProvider: @MainActor () -> String?
     /// Entries merged over the `ai query` child's environment, for that
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
@@ -439,6 +442,7 @@ package struct ChatSurfaceSpec {
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
         proposedProvider: @escaping @MainActor () -> String? = { nil },
+        pinnedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
         isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
         attachments: Bool = false,
@@ -467,6 +471,7 @@ package struct ChatSurfaceSpec {
         self.starterPrompts = starterPrompts
         self.runOptions = runOptions
         self.proposedProvider = proposedProvider
+        self.pinnedProvider = pinnedProvider
         self.extraEnvironment = extraEnvironment
         self.isNote = isNote
         self.attachments = attachments

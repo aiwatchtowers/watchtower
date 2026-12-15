@@ -1,7 +1,9 @@
 import ChatUI
 import GRDB
 @testable import WatchtowerDesktop
+import SwiftUI
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 import XCTest
 
@@ -161,7 +163,10 @@ final class WatchmanChatToolsTests: XCTestCase {
         XCTAssertFalse(chat.engine.send("And now?"))
         chat.engine.regenerate(replyID: reply)
         chat.engine.sendFollowUp(prompt: "The change was approved.")
-        XCTAssertFalse(chat.engine.isBusy)
+        XCTAssertTrue(chat.engine.isQueued, "the follow-up waits for the hold")
+        let feed = EmbeddedChatFeed(engine: chat.engine, density: .compact, accessory: { _ in EmptyView() },
+                                    openArtifact: { _ in })
+        XCTAssertTrue(feed.context(follows: false).isTurnRunning, "no question card or Regenerate while held")
         XCTAssertEqual(ai.calls.count, 1, "nothing started on the old pick")
 
         held.release()
@@ -175,5 +180,194 @@ final class WatchmanChatToolsTests: XCTestCase {
         await finish(chat, ai)
         try assertToolsAndNoPick(try await start(chat, ai, "And now?"), "after the pick")
         await finish(chat, ai)
+    }
+
+    /// A failed turn keeps its follow-ups for Retry: a pick settling afterwards starts nothing (only a turn the hold
+    /// itself held goes out on release), and Retry carries them.
+    func testAPickAfterAFailedTurnStartsNothingUntilRetry() async throws {
+        ProviderCatalogFixture.seedShared()
+        let ai = ScriptedAIService()
+        let chat = chat(ai)
+        _ = try await start(chat, ai, "How is the goal going?")
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "claude crashed"))
+        _ = await eventually { chat.engine.canRetry }
+        await chat.engine.finished()
+        chat.engine.sendFollowUp(prompt: "The change was approved.")
+
+        await chat.modelPick.pick(.init(label: "", pick: .provider("codex")))
+        XCTAssertNil(chat.modelPick.error)
+        XCTAssertFalse(chat.engine.isBusy, "the pick started no turn")
+        XCTAssertEqual(ai.calls.count, 1)
+        let reply = try XCTUnwrap(chat.engine.newestReply?.id)
+        XCTAssertTrue(EmbeddedChatFeed<EmptyView>.offersRetry(engine: chat.engine, messageID: reply, lastAssistantID: reply))
+
+        chat.engine.retry()
+        await chat.engine.started()
+        await ai.untilCalls(2)
+        XCTAssertEqual(ai.calls.count, 2, "Retry starts the turn")
+        await finish(chat, ai)
+    }
+
+    /// A pick the tower refuses still ends the hold: the held follow-up runs, on the old pick, and the line says why.
+    func testAFailedPickReleasesTheHeldFollowUp() async throws {
+        ProviderCatalogFixture.seedShared()
+        let ai = ScriptedAIService()
+        let tower = RefusedPickTower(FakeChatTower(db: pool))
+        let chat = chat(ai, writes: ChatWrites(tower: tower))
+        _ = try await start(chat, ai, "How is the goal going?")
+        await finish(chat, ai)
+        let reply = try XCTUnwrap(chat.engine.newestReply?.id)
+
+        let picking = Task { await chat.modelPick.pick(.init(label: "", pick: .provider("codex"))) }
+        _ = await eventually { chat.modelPick.storing }
+        chat.engine.sendFollowUp(prompt: "The change was approved.")
+        XCTAssertFalse(EmbeddedChatFeed<EmptyView>.offersRetry(engine: chat.engine, messageID: reply, lastAssistantID: reply))
+        XCTAssertEqual(ai.calls.count, 1)
+
+        tower.open()
+        await picking.value
+        XCTAssertNotNil(chat.modelPick.error)
+        XCTAssertEqual(chat.modelPick.label, WatchmanModelPill.autoLabel, "the old pick stays")
+        await chat.engine.started()
+        await ai.untilCalls(2)
+        let stored = try await pool.read { try String.fetchOne($0, sql: "SELECT provider FROM chat_conversations WHERE id = 1") }
+        XCTAssertNil(stored, "the held turn ran on the old pick")
+        await finish(chat, ai)
+    }
+
+    /// A turn already waiting for a stream slot when the pick began does not start when the slot frees: it stays
+    /// queued, its text kept, and starts once the pick is stored.
+    func testATurnWaitingForASlotWaitsForThePick() async throws {
+        ProviderCatalogFixture.seedShared()
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+                VALUES (2, 'Other goal', 'watchman_goal', '5', '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z')
+                """)
+        }
+        let ai = ScriptedAIService()
+        let pool = self.pool
+        let center = EmbeddedChatCenter(gate: EmbeddedStreamGate(limit: 1), idleTTL: 300, clock: Date.init) { spec, gate in
+            makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
+        }
+        let (writes, tower) = FakeChatTower.writes(pool)
+        let chat = WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center, writes: writes,
+                                decide: { _, _ in nil }, lockHeld: { _ in false })
+        let other = WatchmanChat(targetID: 5, conversationID: 2, dbPool: pool, center: center, writes: .fake(pool),
+                                 decide: { _, _ in nil }, lockHeld: { _ in false })
+        _ = try await start(other, ai, "Busy elsewhere")
+        XCTAssertTrue(chat.engine.send("Queued for a slot"))
+        XCTAssertTrue(chat.engine.isQueued)
+
+        let held = TowerHold(tower)
+        let picking = Task { await chat.modelPick.pick(.init(label: "", pick: .provider("codex"))) }
+        _ = await eventually { chat.modelPick.storing }
+        ai.emit(.text("ok"), .turnComplete("ok"), .done, call: 0)
+        ai.finish(call: 0)
+        _ = await eventually { !other.engine.isBusy }
+        await other.engine.finished()
+        XCTAssertTrue(chat.engine.isQueued, "the freed slot did not start it")
+        XCTAssertEqual(ai.calls.count, 1)
+
+        held.release()
+        await picking.value
+        await chat.engine.started()
+        await ai.untilCalls(2)
+        XCTAssertEqual(ai.calls.last?.prompt.contains("Queued for a slot"), true)
+        let stored = try await pool.read { try String.fetchOne($0, sql: "SELECT provider FROM chat_conversations WHERE id = 1") }
+        XCTAssertEqual(stored, "codex", "stored before the queued turn started")
+        await finish(chat, ai)
+    }
+
+    /// The goal closed and reopened while a pick is stored: the rebuilt chat gets the engine's pill back, so its
+    /// turns stay held and a second pick does not overlap the first.
+    func testAReopenedGoalKeepsThePendingPick() async throws {
+        ProviderCatalogFixture.seedShared()
+        let ai = ScriptedAIService()
+        let center = center(ai)
+        let (writes, tower) = FakeChatTower.writes(pool)
+        func open() -> WatchmanChat {
+            WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center, writes: writes,
+                         decide: { _, _ in nil }, lockHeld: { _ in false })
+        }
+        var first: WatchmanChat? = open()
+        first?.appeared()
+        let held = TowerHold(tower)
+        let pill = try XCTUnwrap(first?.modelPick)
+        let picking = Task { await pill.pick(.init(label: "", pick: .provider("codex"))) }
+        _ = await eventually { pill.storing }
+        first?.disappeared()
+        first = nil
+
+        let reopened = open()
+        reopened.appeared()
+        XCTAssertTrue(reopened.modelPick === pill)
+        XCTAssertTrue(reopened.engine.spec.holdsTurns())
+        XCTAssertFalse(reopened.engine.send("On the old pick?"))
+        await reopened.modelPick.pick(.init(label: "", pick: .provider("claude")))
+
+        held.release()
+        await picking.value
+        // The chat's writes go out one by one, so the held write may not have reached the tower before the release.
+        XCTAssertEqual(tower.calls(.chatSetModel).count, 1, "no second pick overlaps")
+        XCTAssertEqual(reopened.modelPick.pick.provider, "codex")
+        try assertToolsAndNoPick(try await start(reopened, ai, "And now?"), "after the reopen")
+        await finish(reopened, ai)
+        reopened.disappeared()
+    }
+
+    /// A chat pinned to a provider shows that provider's attachment controls even while a reply routed elsewhere
+    /// still runs: the next turn runs on the pin.
+    func testAPinnedPickOutranksTheRunningRoute() async throws {
+        ProviderCatalogFixture.seedShared()
+        let ai = ScriptedAIService()
+        let chat = chat(ai)
+        _ = try await start(chat, ai, "How is the goal going?")
+        ai.emit(.routing(provider: "claude", model: "claude-opus", metadata: nil))
+        _ = await eventually { chat.engine.routedProvider == "claude" }
+        XCTAssertEqual(chat.engine.nextTurnProvider, "claude", "Auto follows the route")
+
+        await chat.modelPick.pick(.init(label: "", pick: .provider("codex")))
+        XCTAssertEqual(chat.engine.nextTurnProvider, "codex")
+        XCTAssertNotNil(AIModelCatalog.shared.capabilities(for: chat.engine.nextTurnProvider).pdfUnavailableReason)
+        await finish(chat, ai)
+    }
+}
+
+/// Holds `chat.set_model` until `open()`, then refuses it; every other command goes to the fake tower.
+private final class RefusedPickTower: TowerSending, @unchecked Sendable {
+    private let inner: FakeChatTower
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(_ inner: FakeChatTower) {
+        self.inner = inner
+    }
+
+    func open() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            defer { waiters = [] }
+            return waiters
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    func act<Resp: Decodable & Sendable, Params: Encodable & Sendable>(
+        _ command: TowerCommand,
+        key: String,
+        params: (String) -> Params
+    ) async -> TowerActOutcome<Resp> {
+        guard command == .chatSetModel else { return await inner.act(command, key: key, params: params) }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let now = lock.withLock { () -> Bool in
+                guard !opened else { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+        return .refused(WatchtowerInterface.Refusal(code: .unsupported, sentence: "The tower is busy."))
     }
 }

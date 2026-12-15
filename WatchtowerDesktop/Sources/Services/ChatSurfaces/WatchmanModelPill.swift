@@ -31,7 +31,16 @@ final class WatchmanModelPill {
     static let autoLabel = "Auto"
     static let failedPrefix = "Couldn't change the model: "
     /// Under the pill when the provider the next turn runs on has no tool child: Go answers that turn draft-only.
-    static let noTools = "Changes to the goal need Claude or Codex — pick one below"
+    /// It names the tool runtimes the menu offers (`noTools(offering:)`).
+    static let noToolsOffered = "This provider can't change the goal: it answers in text only"
+
+    static func noTools(offering names: [String]) -> String {
+        switch names.count {
+        case 0: noToolsOffered
+        case 1: "Changes to the goal need \(names[0]) — pick it below"
+        default: "Changes to the goal need \(names.dropLast().joined(separator: ", ")) or \(names.last ?? "") — pick one below"
+        }
+    }
 
     private(set) var pick = Pick.auto
     /// A pick is being written; the pill takes no other until it is done.
@@ -45,7 +54,7 @@ final class WatchmanModelPill {
     @ObservationIgnored private let catalog: AIModelCatalog
     /// The organization's policy for a provider id (`ManagedPolicy.providerAllowed`).
     @ObservationIgnored private let allowed: @MainActor (String) -> Bool
-    /// The configured provider (`ai.provider`), which an Auto turn runs on.
+    /// The configured provider (`WATCHTOWER_AI_PROVIDER`, else `ai.provider`), which an Auto turn runs on.
     @ObservationIgnored private let configured: @MainActor () -> String
     /// Bumped by every read and every stored pick: a read whose number is no longer the newest is dropped, so a read
     /// begun before a pick was stored never shows the older value after it.
@@ -59,7 +68,7 @@ final class WatchmanModelPill {
         writes: ChatWrites,
         catalog: AIModelCatalog = .shared,
         allowed: @escaping @MainActor (String) -> Bool = { _ in true },
-        configured: @escaping @MainActor () -> String = { Constants.aiProviderID() }
+        configured: @escaping @MainActor () -> String = { Constants.cliAIProviderID() }
     ) {
         self.conversationID = conversationID
         self.dbPool = dbPool
@@ -69,19 +78,53 @@ final class WatchmanModelPill {
         self.configured = configured
     }
 
+    /// The pill of a goal chat whose engine still lives, by database and conversation: a chat rebuilt for a reopened
+    /// goal (the center kept the engine) takes the same pill, so a pick still being stored keeps holding its turns and
+    /// no second pick overlaps it. The engine's spec holds its pill; the entry is weak, so it goes with the engine.
+    private struct LiveKey: Hashable {
+        let database: ObjectIdentifier
+        let conversationID: Int64
+    }
+
+    private final class WeakPill {
+        weak var pill: WatchmanModelPill?
+        init(_ pill: WatchmanModelPill) { self.pill = pill }
+    }
+
+    private static var live: [LiveKey: WeakPill] = [:]
+
+    /// The live pill of `conversationID` in `dbPool`, else a new one.
+    static func forChat(
+        conversationID: Int64,
+        dbPool: DatabasePool,
+        writes: ChatWrites,
+        allowed: @escaping @MainActor (String) -> Bool
+    ) -> WatchmanModelPill {
+        live = live.filter { $0.value.pill != nil }
+        let key = LiveKey(database: ObjectIdentifier(dbPool), conversationID: conversationID)
+        if let pill = live[key]?.pill { return pill }
+        let pill = WatchmanModelPill(conversationID: conversationID, dbPool: dbPool, writes: writes, allowed: allowed)
+        live[key] = WeakPill(pill)
+        return pill
+    }
+
     /// Auto, then each provider the policy allows that runs the tool child, in the catalog's order. Before the
     /// catalog loads: Auto alone.
     var menu: [ChatRoutingMenuSection] {
-        let runtimes = catalog.providers.filter { allowed($0.id) && catalog.isKnownCLI($0.id) }
-        return [ChatRoutingMenuSection(
+        [ChatRoutingMenuSection(
             title: nil,
             items: [ChatRoutingMenuItem(label: Self.autoLabel, pick: .automatic)]
                 + runtimes.map { ChatRoutingMenuItem(label: $0.displayName, pick: .provider($0.id)) })]
     }
 
+    private var runtimes: [AIModelCatalog.Provider] {
+        catalog.providers.filter { allowed($0.id) && catalog.isKnownCLI($0.id) }
+    }
+
     /// The stored pick's provider when it is still offered (the policy allows it, and the catalog, once loaded, has
-    /// it as a tool runtime); nil: the turn runs Auto.
-    private var pickedProvider: String? {
+    /// it as a tool runtime); nil: the turn runs Auto. It outranks a running reply's route for the composer
+    /// (`ChatSurfaceSpec.pinnedProvider`).
+    var pickedProvider: String? {
         guard let provider = pick.provider, allowed(provider),
               !catalog.isLoaded || catalog.isKnownCLI(provider) else { return nil }
         return provider
@@ -103,7 +146,7 @@ final class WatchmanModelPill {
     /// `--tools chat` for that turn and answers draft-only, `applyModelPick`).
     var toolsLine: String? {
         guard catalog.isLoaded, !catalog.isKnownCLI(effectiveProvider) else { return nil }
-        return Self.noTools
+        return Self.noTools(offering: runtimes.map(\.displayName))
     }
 
     /// Reads the chat's stored pick.

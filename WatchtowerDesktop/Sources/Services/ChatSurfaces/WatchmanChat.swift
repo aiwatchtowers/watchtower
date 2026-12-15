@@ -39,7 +39,8 @@ enum WatchmanChatSurface {
     /// mounted, whatever the pick, as the hub mounts them for the phone (`--tools chat --surface watchman`): Go decides
     /// from the turn's provider (D-M4) and, on a provider with no tool child, drops them and answers draft-only; the
     /// pill's `toolsLine` says so beforehand. `pick` (the chat's pill) only informs the composer: its attachment
-    /// controls follow the provider the turn will run on, and no turn starts while a pick is being stored.
+    /// controls follow the provider the turn will run on (a pinned pick over the running reply's route), and no turn
+    /// starts while a pick is being stored.
     @MainActor static func spec(target: Int64, conversationID: Int64, pick: WatchmanModelPill? = nil) -> ChatSurfaceSpec {
         ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(target), conversationID: conversationID),
@@ -55,6 +56,7 @@ enum WatchmanChatSurface {
             emptyHint: emptyHint,
             starterPrompts: [],
             proposedProvider: { pick?.effectiveProvider },
+            pinnedProvider: { pick?.pickedProvider },
             isNote: isNote,
             attachments: true,
             filesNeedText: false,
@@ -118,12 +120,12 @@ final class WatchmanChat {
         self.center = center
         self.lockHeld = lockHeld ?? Self.probe(dbPath: dbPool.path)
         self.remember = remember
-        modelPick = WatchmanModelPill(conversationID: conversationID, dbPool: dbPool, writes: writes,
-                                      allowed: providerAllowed)
-        let spec = WatchmanChatSurface.spec(target: targetID, conversationID: conversationID, pick: modelPick)
-        engine = center.engine(for: spec)
-        // An engine the center kept from an earlier look carries that look's pill: this one's from here on.
-        engine.update(spec: spec)
+        // A goal reopened while its engine lives gets that engine's pill back (a pick still being stored holds on).
+        modelPick = WatchmanModelPill.forChat(conversationID: conversationID, dbPool: dbPool, writes: writes,
+                                              allowed: providerAllowed)
+        // The center repoints an engine it kept to this spec (`EmbeddedChatCenter.engine(for:)`).
+        engine = center.engine(for: WatchmanChatSurface.spec(target: targetID, conversationID: conversationID,
+                                                             pick: modelPick))
         modelPick.onSettled = { [weak engine] in engine?.turnsReleased() }
         // Only the daemon can run what this chat proposes: a decision never goes to the `watchtower actions` child.
         engine.actionFeed?.towerDecide = decide

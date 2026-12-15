@@ -67,6 +67,8 @@ package final class EmbeddedChatEngine {
     /// when the waiting turn is a follow-up with no owner text).
     package private(set) var queuedText: String?
     package private(set) var isQueued = false
+    /// The queued turn waits for the surface's hold to end (`park`), not for a slot in the gate.
+    private var parked = false
     /// Survives navigation along with the engine.
     package var draft = ""
     /// The quoted passages waiting for the next owner message (#3014 C1): they join it through
@@ -807,10 +809,10 @@ package final class EmbeddedChatEngine {
         spec.builtinsNeedClaudeLine(provider: nextTurnProvider)
     }
 
-    /// The provider the next turn runs on: the route's, else the surface's
-    /// pick, else the configured one ("" when none is known).
+    /// The provider the next turn runs on: the surface's pinned pick, else the
+    /// route's, else the surface's proposal, else the configured one ("" when none is known).
     package var nextTurnProvider: String {
-        routedProvider ?? spec.proposedProvider() ?? currentProvider() ?? ""
+        spec.pinnedProvider() ?? routedProvider ?? spec.proposedProvider() ?? currentProvider() ?? ""
     }
 
     /// The surface asked for its engine again (see `spec`).
@@ -831,6 +833,12 @@ package final class EmbeddedChatEngine {
     // MARK: - Turn lifecycle
 
     private func start(_ request: TurnRequest) {
+        // The surface holds its turns (a pick being stored): the turn waits as queued, out of the gate, and
+        // `turnsReleased` starts it.
+        if spec.holdsTurns() {
+            park(request)
+            return
+        }
         if gate.tryAcquire(request.slot) {
             begin(request)
             return
@@ -852,10 +860,25 @@ package final class EmbeddedChatEngine {
             gate.release(request.slot)
             return
         }
+        // The hold began while the turn waited for its slot: the slot goes back, the turn stays queued.
+        if spec.holdsTurns() {
+            gate.release(request.slot)
+            parked = true
+            return
+        }
         self.pending = nil
         isQueued = false
         queuedText = nil
         begin(request)
+    }
+
+    /// Queues `request` outside the gate until the surface stops holding turns.
+    private func park(_ request: TurnRequest) {
+        pending = request
+        isQueued = true
+        parked = true
+        queuedText = request.ownerText
+        if let text = request.ownerText { draftMirror?.save(text, for: spec.key) }
     }
 
     /// Takes the queued turn back out of the gate; its follow-ups return to
@@ -865,6 +888,7 @@ package final class EmbeddedChatEngine {
         defer { onTurnDropped?() }
         gate.cancel(request.slot)
         pending = nil
+        parked = false
         isQueued = false
         queuedText = nil
         queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
@@ -1525,15 +1549,21 @@ package final class EmbeddedChatEngine {
         return queuedFollowUps
     }
 
-    /// The surface stopped holding turns (`ChatSurfaceSpec.holdsTurns`): follow-ups queued meanwhile go out now.
+    /// The surface stopped holding turns (`ChatSurfaceSpec.holdsTurns`): the turn it held, if any, starts now.
+    /// Nothing else does: follow-ups waiting for Retry or the next owner turn keep waiting.
     package func turnsReleased() {
-        startFollowUps()
+        guard parked, !spec.holdsTurns(), let request = pending else { return }
+        parked = false
+        pending = nil
+        isQueued = false
+        queuedText = nil
+        start(request)
     }
 
     /// Queued follow-ups go out together as one turn — unless the surface
     /// says its context is gone (then they are dropped, with a log line).
     private func startFollowUps() {
-        guard !queuedFollowUps.isEmpty, !isBusy, !isQuitting, !spec.holdsTurns() else { return }
+        guard !queuedFollowUps.isEmpty, !isBusy, !isQuitting else { return }
         guard spec.mayContinue() else {
             log("dropping \(queuedFollowUps.count) follow-up(s): the chat's context is gone")
             queuedFollowUps.removeAll()

@@ -161,7 +161,9 @@ final class WatchmanModelPillTests: XCTestCase {
     func testToolsLineFollowsTheProviderTheTurnRunsOn() async throws {
         let (onOllama, _) = pill(configured: "ollama")
         XCTAssertEqual(onOllama.effectiveProvider, "ollama")
-        XCTAssertEqual(onOllama.toolsLine, WatchmanModelPill.noTools)
+        let fixture = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        let offered = ["claude", "codex"].map { fixture.displayName($0) }
+        XCTAssertEqual(onOllama.toolsLine, WatchmanModelPill.noTools(offering: offered))
         await onOllama.pick(item(.provider("claude")))
         XCTAssertEqual(onOllama.effectiveProvider, "claude")
         XCTAssertNil(onOllama.toolsLine)
@@ -170,6 +172,26 @@ final class WatchmanModelPillTests: XCTestCase {
         try await store(nil)
         await onClaude.read()
         XCTAssertNil(onClaude.toolsLine)
+    }
+
+    /// The draft-only line names only the tool runtimes the policy offers: none on an Ollama-only policy, so it asks
+    /// for no pick the menu does not have.
+    func testToolsLineNamesOnlyTheOfferedRuntimes() {
+        let (ollamaOnly, _) = pill(allowed: { $0 == "ollama" }, configured: "ollama")
+        XCTAssertEqual(ollamaOnly.menu.flatMap(\.items).map(\.label), [WatchmanModelPill.autoLabel])
+        XCTAssertEqual(ollamaOnly.toolsLine, WatchmanModelPill.noToolsOffered)
+
+        let (claudeOnly, _) = pill(allowed: { $0 != "codex" }, configured: "ollama")
+        let claude = AIModelCatalog(providers: ProviderCatalogFixture.providers()).displayName("claude")
+        XCTAssertEqual(claudeOnly.toolsLine, WatchmanModelPill.noTools(offering: [claude]))
+        XCTAssertEqual(claudeOnly.toolsLine?.contains("or"), false)
+    }
+
+    /// Auto runs where the CLI child runs: `WATCHTOWER_AI_PROVIDER` over the config file, as Go reads it.
+    func testAutoHonoursTheProviderEnvironmentOverride() {
+        XCTAssertEqual(Constants.cliAIProviderID(environment: ["WATCHTOWER_AI_PROVIDER": "codex"]), "codex")
+        XCTAssertEqual(Constants.cliAIProviderID(environment: ["WATCHTOWER_AI_PROVIDER": " "]), Constants.aiProviderID())
+        XCTAssertEqual(Constants.cliAIProviderID(environment: [:]), Constants.aiProviderID())
     }
 
     /// A failed pick's line goes once a read finds another pick stored (the phone's, say): it no longer describes
