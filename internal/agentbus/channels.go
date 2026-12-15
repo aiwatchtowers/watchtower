@@ -305,7 +305,10 @@ type readFrom struct{ stored, after map[string]int64 }
 // posts into that bench, or moved the session out of it, since the read
 // leaves the cursor unwritten, and they stay unread. Post ids only
 // grow, so a post made after the read is never below the new cursor. A
-// group with no post returned is still joined.
+// group read always leaves a cursor row, which is what joins the session
+// to it (HomeChannels): one the write above skipped gets a zero cursor,
+// never lowering a stored one, so every post stays unread; a group with no
+// post returned is joined the same way.
 func moveCursors(ctx context.Context, d *db.DB, workbenchID, sessionID int64, chans []Channel, returned []ChannelPost, from readFrom) error {
 	last, count := map[string]int64{}, map[string]int{}
 	for _, p := range returned {
@@ -329,6 +332,13 @@ func moveCursors(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch
 			ON CONFLICT(session_id, channel) DO UPDATE SET last_id = max(last_id, excluded.last_id) WHERE last_id >= ?4`,
 			sessionID, c.Name, id, from.stored[c.Name], from.after[c.Name], count[c.Name], workbenchID); err != nil {
 			return fmt.Errorf("moving the cursor of %s: %w", c.Name, err)
+		}
+		if !c.IsGroup() {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id)
+			VALUES (?, ?, 0) ON CONFLICT(session_id, channel) DO NOTHING`, sessionID, c.Name); err != nil {
+			return fmt.Errorf("joining %s: %w", c.Name, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

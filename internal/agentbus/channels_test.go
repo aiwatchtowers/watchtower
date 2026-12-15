@@ -451,9 +451,10 @@ func TestChannel_MergeBeforeAFirstReadsWriteKeepsImportedPostsUnread(t *testing.
 	require.NoError(t, err)
 	require.Len(t, res.Posts, 2)
 	assert.Equal(t, newer, res.Posts[1].ID)
-	var n int
-	require.NoError(t, b.d.QueryRow(`SELECT COUNT(*) FROM channel_cursors WHERE session_id = ?`, r).Scan(&n))
-	assert.Zero(t, n, "no cursor past the imported post")
+	assert.Zero(t, b.cursor(t, r, "group:g"), "no cursor past the imported post, but r joined the group")
+	home, err := HomeChannels(t.Context(), b.d, b.wb, r)
+	require.NoError(t, err)
+	assert.Contains(t, home, g, "the skipped write still joins the group")
 	res, err = Read(t.Context(), b.d, b.wb, r, &g, nil, 10)
 	require.NoError(t, err)
 	require.Len(t, res.Posts, 3, "the imported post is unread")
